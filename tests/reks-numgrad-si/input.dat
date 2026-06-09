@@ -1,0 +1,75 @@
+#! REKS(4,4) pure-HF finite-difference (dertype=0) gradients, started from RHF
+#! orbitals via GUESS=READ (restart_file staged at every displacement):
+#!   1) RHF on stretched linear H4 saves orbitals to a .npy.
+#!   2) SA-REKS gradient   (reks_target_states empty -> CURRENT ENERGY = SA energy).
+#!   3) S0 SI-REKS gradient (reks_target_states [0] -> CURRENT ENERGY = SSR state 0).
+#!   4) S2 SI-REKS gradient (reks_target_states [2] -> CURRENT ENERGY = SSR state 2).
+#! Only the final gradient is checked. SA/S0/S2 are distinct surfaces.
+
+import numpy as np
+
+h4 = psi4.geometry("""
+0 1
+H  0.0 0.0 0.0
+H  0.0 0.0 2.0
+H  0.0 0.0 4.0
+H  0.0 0.0 6.0
+symmetry c1
+""")
+
+# (1) RHF reference orbitals -> .npy that every REKS displacement reads.
+psi4.set_options({
+    'reference': 'rhf', 'basis': 'cc-pvdz', 'scf_type': 'df',
+    'df_scf_guess': False, 'e_convergence': 1e-9, 'd_convergence': 1e-8,
+})
+_, rhf_wfn = psi4.energy('hf', return_wfn=True)
+rhf_wfn.to_file('reks44_rhf.wfn')          # -> reks44_rhf.wfn.npy
+RHF_NPY = 'reks44_rhf.wfn.npy'
+
+# (2)-(4) REKS(4,4) pure HF. Primary SI cassette K=0 = [0,1,2,16,17] -> >=3 states.
+si_boards = [[0, 1, 2, 16, 17], list(range(18))]
+psi4.set_options({
+    'reference': 'reks', 'basis': 'cc-pvdz', 'scf_type': 'df',
+    'df_scf_guess': False, 'maxiter': 150,
+    'e_convergence': 1e-8, 'd_convergence': 1e-6,
+    'guess': 'read',
+    'scf_initial_accelerator': 'NONE', 'diis': False,
+    'level_shift': 0.6, 'level_shift_cutoff': 0.0, 'level_shift_adapt': True,
+    'reks': [4, 4, 0, 0],
+    'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'],
+    'sa_reks_extra': [[1, 1, 1, 1, 0, 0, 0, 0]],
+    'si_reks_configs': si_boards,
+    'reks_diis_formulation': 'ORBITAL',
+    'fail_on_maxiter': True,                 # every displacement must converge
+})
+
+ref_sa = psi4.core.Matrix.from_array(np.array([
+    [ 0.0000000000, -0.0000000000, -0.0111151399],
+    [-0.0000000000,  0.0000000000,  0.0263645940],
+    [ 0.0000000000, -0.0000000000, -0.0263645433],
+    [-0.0000000000,  0.0000000000,  0.0111150892],
+]))
+ref_s0 = psi4.core.Matrix.from_array(np.array([
+    [ 0.0000000009,  0.0000000004, -0.0179956398],
+    [-0.0000000587, -0.0000000000,  0.0290708685],
+    [ 0.0000001148, -0.0000000011, -0.0290724751],
+    [-0.0000000570,  0.0000000007,  0.0179972463],
+]))
+ref_s2 = psi4.core.Matrix.from_array(np.array([
+    [-0.0000000001, -0.0000000001, -0.0225127786],
+    [ 0.0000000002,  0.0000000001,  0.0378439095],
+    [-0.0000000000,  0.0000000000, -0.0378425381],
+    [-0.0000000001, -0.0000000000,  0.0225114072],
+]))
+
+psi4.set_options({'reks_target_states': []})
+g_sa = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
+psi4.compare_matrices(ref_sa, g_sa, 5, 'REKS44 SA-REKS numerical gradient')  #TEST
+
+psi4.set_options({'reks_target_states': [0]})
+g_s0 = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
+psi4.compare_matrices(ref_s0, g_s0, 5, 'REKS44 S0 SI-REKS numerical gradient')  #TEST
+
+psi4.set_options({'reks_target_states': [2]})
+g_s2 = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
+psi4.compare_matrices(ref_s2, g_s2, 5, 'REKS44 S2 SI-REKS numerical gradient')  #TEST

@@ -2183,6 +2183,34 @@ def scf_helper(name, post_scf=True, **kwargs):
         for pv in ["SCF TOTAL ENERGY", "CURRENT ENERGY", "CURRENT REFERENCE ENERGY"]:
             obj.set_variable(pv, e_scf)
 
+    # REKS: redirect CURRENT ENERGY onto a chosen adiabatic SI state so that
+    # energy / finite-difference gradient / optimize follow that surface; SCF
+    # TOTAL ENERGY stays the SA-REKS energy.
+    if core.get_option('SCF', 'REFERENCE') == 'REKS':
+        target_states = [int(round(s)) for s in core.get_option('SCF', 'REKS_TARGET_STATES')]
+        if target_states:
+            if len(target_states) > 1:
+                raise ValidationError(
+                    "REKS_TARGET_STATES takes one state for a numerical gradient:\n"
+                    f"    set reks_target_states [{target_states[0]}]")
+            k = target_states[0]
+            if not scf_wfn.has_array_variable("SSR ENERGIES"):
+                raise ValidationError(
+                    "REKS_TARGET_STATES needs SI states:\n"
+                    "    set si_reks_configs [[0, 1, 2, ...]]")
+            ssr_energies = scf_wfn.array_variable("SSR ENERGIES").to_array().flatten()
+            if k < 0 or k >= ssr_energies.size:
+                raise ValidationError(
+                    f"REKS_TARGET_STATES index {k} out of range, valid 0..{ssr_energies.size - 1}:\n"
+                    f"    set reks_target_states [{max(0, min(k, ssr_energies.size - 1))}]")
+            e_state = float(ssr_energies[k])
+            for obj in [core, scf_wfn]:
+                obj.set_variable("CURRENT ENERGY", e_state)
+            scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
+            core.print_out(
+                f"\n  REKS: CURRENT ENERGY set to adiabatic SI state {k} = {e_state:.10f} Eh "
+                f"(SCF TOTAL ENERGY remains SA-REKS).\n")
+
     # We always would like to print a little property information
     if kwargs.get('scf_do_properties', True):
         oeprop = core.OEProp(scf_wfn)

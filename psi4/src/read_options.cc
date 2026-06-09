@@ -1776,6 +1776,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             in MO basis, bypasses Fock diagonalization for the orbital update.
             Default ORBITAL. -*/
         options.add_str("REKS_DIIS_FORMULATION", "ORBITAL", "CFM ORBITAL");
+        /*- Adiabatic SI state(s) whose energy defines CURRENT ENERGY, selecting the
+            surface that energy/finite-difference-gradient/optimize follow. Each entry
+            is a 0-indexed physical root of the primary SI cassette (K=0), 0 = ground.
+            Empty (default) keeps CURRENT ENERGY = SA-REKS energy (unchanged behavior).
+            Numerical (finite-difference) gradients differentiate one scalar, so exactly
+            one state is allowed; a longer list throws (multi-state-at-once is reserved
+            for the future analytic gradient). Example: set reks_target_states [1]. -*/
+        options.add("REKS_TARGET_STATES", new ArrayType());
         /*- SUBSECTION Fractional Occupation UHF/UKS -*/
 
         /*- The iteration to start fractionally occupying orbitals (or 0 for no fractional occupation) -*/
