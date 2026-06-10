@@ -242,6 +242,18 @@ void export_functional(py::module &m) {
         .def("blocks", &MolecularGrid::blocks, "Returns a list of blocks.")
         .def("atomic_blocks", &MolecularGrid::atomic_blocks, "Returns a list of blocks.");
 
+    m.def(
+        "becke_weight_derivative",
+        [](std::shared_ptr<Molecule> mol, const std::string& scheme, double x, double y, double z, int parent) {
+            static const std::map<std::string, int> schemes = {
+                {"NAIVE", 0}, {"BECKE", 1}, {"TREUTLER", 2}, {"STRATMANN", 3}, {"SBECKE", 4}};
+            BeckeWeightDerivatives engine(mol, schemes.at(scheme));
+            auto dw = std::make_shared<Matrix>("dw_nuc/dR", mol->natom(), 3);
+            double w = engine.weight_derivative(x, y, z, parent, dw->get_pointer());
+            return py::make_tuple(w, dw);
+        },
+        "Nuclear partition weight and its total geometric derivative at a grid point attached to a parent atom.");
+
     py::class_<DFTGrid, std::shared_ptr<DFTGrid>, MolecularGrid>(m, "DFTGrid", "docstring")
         .def_static("build",
                     [](std::shared_ptr<Molecule> &mol, std::shared_ptr<BasisSet> &basis) {
@@ -274,6 +286,8 @@ void export_functional(py::module &m) {
         .def("compute_V", &VBase::compute_V, "doctsring")
         .def("compute_Vx", &VBase::compute_Vx, "doctsring")
         .def("compute_gradient", &VBase::compute_gradient, "Compute the DFT nuclear gradient contribution.")
+        .def("compute_gradient_grid_response", &VBase::compute_gradient_grid_response,
+             "Compute the grid-response (quadrature weight derivative) part of the DFT nuclear gradient.")
         .def("compute_hessain", &VBase::compute_hessian, "Compute the DFT nuclear Hessian contribution.")
 
         .def("set_print", &VBase::set_print, "Sets the print level of the object.")

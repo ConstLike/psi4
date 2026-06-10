@@ -215,6 +215,13 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     // Sum_L C_L E_xc[D_L^a, D_L^b] cannot be folded into one density: sweep the
     // per-microstate XC nuclear gradient on a fresh polarized potential at the
     // current geometry (the SCF potential's grid was released in finalize).
+    //
+    // compute_gradient carries the basis-function-derivative terms only; the grid
+    // response (quadrature points riding on their parent atoms + Becke partition
+    // weight derivatives) is restored by compute_gradient_grid_response. The
+    // response is negligible for smooth physical densities but reaches ~1e-4 for
+    // the structured antibonding-occupied microstates the REKS ensemble uniquely
+    // evaluates with a GGA.
     if (functional->needs_xc()) {
         auto pol = wfn->polarized_functional();
         if (!pol) throw PSIEXCEPTION("reks_sa_gradient: polarized functional not built");
@@ -226,6 +233,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         for (const auto& m : micro) {
             uv->set_D({m.Da, m.Db});
             SharedMatrix g_L = uv->compute_gradient();
+            g_L->add(uv->compute_gradient_grid_response());
             xc->axpy(m.weight, g_L);
         }
         uv->finalize();

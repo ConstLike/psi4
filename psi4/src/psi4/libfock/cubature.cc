@@ -2980,6 +2980,216 @@ double NuclearWeightMgr::computeNuclearWeight(MassPoint mp, int A, double stratm
     return numerator / denominator;
 }
 
+BeckeWeightDerivatives::BeckeWeightDerivatives(std::shared_ptr<Molecule> molecule, int scheme) {
+    if (scheme < NAIVE || scheme > SBECKE) throw PSIEXCEPTION("BeckeWeightDerivatives: unknown nuclear scheme!");
+    scheme_ = (enum NuclearSchemes)scheme;
+    molecule_ = molecule;
+    int natom = molecule->natom();
+    inv_dist_.assign((size_t)natom * natom, 0.0);
+    amatrix_.assign((size_t)natom * natom, 0.0);
+    for (int A = 0; A < natom; A++) {
+        for (int B = 0; B < A; B++) {
+            double inv = 1.0 / molecule->xyz(A).distance(molecule->xyz(B));
+            inv_dist_[A * natom + B] = inv;
+            inv_dist_[B * natom + A] = inv;
+        }
+    }
+    // Atomic-size adjustment a_ij; zero for NAIVE and STRATMANN (matches NuclearWeightMgr)
+    if (scheme_ == BECKE || scheme_ == TREUTLER || scheme_ == SBECKE) {
+        for (int i = 0; i < natom; i++) {
+            for (int j = 0; j < i; j++) {
+                double rad_ratio =
+                    GetBSRadius(molecule->true_atomic_number(i)) / GetBSRadius(molecule->true_atomic_number(j));
+                double chi = (scheme_ == TREUTLER) ? sqrt(rad_ratio) : rad_ratio;
+                double a = (1 - chi * chi) / (4 * chi);
+                a = (a < -0.5) ? -0.5 : (a > 0.5) ? 0.5 : a;
+                amatrix_[i * natom + j] = a;
+                amatrix_[j * natom + i] = -a;
+            }
+        }
+    }
+}
+
+void BeckeWeightDerivatives::cell_function(int i, int j, double mu, double* s, double* ds_dmu) const {
+    int natom = molecule_->natom();
+    double a = amatrix_[i * natom + j];
+    double nu = mu + a * (1.0 - mu * mu);
+    double dnu_dmu = 1.0 - 2.0 * a * mu;
+    if (scheme_ == STRATMANN) {
+        const double aS = 0.64;
+        if (nu <= -aS) {
+            *s = 1.0;
+            *ds_dmu = 0.0;
+        } else if (nu >= aS) {
+            *s = 0.0;
+            *ds_dmu = 0.0;
+        } else {
+            double x = nu / aS;
+            double x2 = x * x;
+            double zf = x * (35 + x2 * (-35 + x2 * (21 + x2 * -5))) / 16;
+            *s = (1.0 - zf) / 2.0;
+            double omx2 = 1.0 - x2;
+            double dz_dx = 35.0 * omx2 * omx2 * omx2 / 16.0;
+            *ds_dmu = -0.5 * (dz_dx / aS) * dnu_dmu;
+        }
+    } else {
+        double f1 = nu * (3 - nu * nu) / 2;
+        double f2 = f1 * (3 - f1 * f1) / 2;
+        double f3 = f2 * (3 - f2 * f2) / 2;
+        *s = (1.0 - f3) / 2.0;
+        double dp = 1.5 * (1 - nu * nu) * 1.5 * (1 - f1 * f1) * 1.5 * (1 - f2 * f2);
+        *ds_dmu = -0.5 * dp * dnu_dmu;
+    }
+}
+
+double BeckeWeightDerivatives::weight(double x, double y, double z, int A) const {
+    int natom = molecule_->natom();
+    std::vector<double> dist(natom);
+    for (int l = 0; l < natom; l++) {
+        double dx = x - molecule_->x(l), dy = y - molecule_->y(l), dz = z - molecule_->z(l);
+        dist[l] = sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    const double invRCut = 1.0 / 5.0;
+    double numerator = 0.0;
+    double denominator = 0.0;
+    for (int i = 0; i < natom; i++) {
+        double prod = 1.0;
+        for (int j = 0; j < natom; j++) {
+            if (i == j) continue;
+            double g = inv_dist_[i * natom + j];
+            if (scheme_ == SBECKE && g < invRCut) g = invRCut;
+            double mu = (dist[i] - dist[j]) * g;
+            if (scheme_ == SBECKE) mu = (mu < -1.0) ? -1.0 : (mu > 1.0) ? 1.0 : mu;
+            double s, ds_dmu;
+            cell_function(i, j, mu, &s, &ds_dmu);
+            prod *= s;
+            if (prod == 0) break;
+        }
+        if (i == A) numerator = prod;
+        denominator += prod;
+    }
+    return numerator / denominator;
+}
+
+double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, int A, double* dw) const {
+    int natom = molecule_->natom();
+    for (int B = 0; B < 3 * natom; B++) dw[B] = 0.0;
+
+    std::vector<double> dist(natom);
+    std::vector<double> uvec(3 * natom);
+    for (int l = 0; l < natom; l++) {
+        double dx = x - molecule_->x(l), dy = y - molecule_->y(l), dz = z - molecule_->z(l);
+        double r = sqrt(dx * dx + dy * dy + dz * dz);
+        dist[l] = r;
+        // Point at a nucleus: direction undefined, but every affected pair sits at
+        // mu = -1 where the cell function derivative vanishes
+        double invr = (r > 1.0e-12) ? 1.0 / r : 0.0;
+        uvec[3 * l + 0] = dx * invr;
+        uvec[3 * l + 1] = dy * invr;
+        uvec[3 * l + 2] = dz * invr;
+    }
+
+    // Pair pass: cell values s_ij and derivative coefficients, with per-row zero tracking
+    std::vector<double> smat(natom * natom, 1.0);
+    std::vector<double> dsmat(natom * natom, 0.0);   // ds/dmu
+    std::vector<double> dmui(3 * natom * natom);     // d mu_ij / d R_i
+    std::vector<double> dmuj(3 * natom * natom);     // d mu_ij / d R_j
+    std::vector<double> prodnz(natom, 1.0);          // product of nonzero s in row i
+    std::vector<int> nzero(natom, 0);
+    std::vector<int> jzero(natom, -1);
+    const double invRCut = 1.0 / 5.0;
+    for (int i = 0; i < natom; i++) {
+        for (int j = 0; j < natom; j++) {
+            if (i == j) continue;
+            double g = inv_dist_[i * natom + j];
+            double gp = -g * g;
+            if (scheme_ == SBECKE && g < invRCut) {
+                g = invRCut;
+                gp = 0.0;
+            }
+            double mu = (dist[i] - dist[j]) * g;
+            bool clipped = false;
+            if (scheme_ == SBECKE && (mu <= -1.0 || mu >= 1.0)) {
+                mu = (mu < 0) ? -1.0 : 1.0;
+                clipped = true;
+            }
+            double s, ds_dmu;
+            cell_function(i, j, mu, &s, &ds_dmu);
+            smat[i * natom + j] = s;
+            dsmat[i * natom + j] = clipped ? 0.0 : ds_dmu;
+            // e_ij = (R_i - R_j) / R_ij
+            double rij_inv = inv_dist_[i * natom + j];
+            double ex = (molecule_->x(i) - molecule_->x(j)) * rij_inv;
+            double ey = (molecule_->y(i) - molecule_->y(j)) * rij_inv;
+            double ez = (molecule_->z(i) - molecule_->z(j)) * rij_inv;
+            double rdiff = dist[i] - dist[j];
+            dmui[3 * (i * natom + j) + 0] = -uvec[3 * i + 0] * g + rdiff * gp * ex;
+            dmui[3 * (i * natom + j) + 1] = -uvec[3 * i + 1] * g + rdiff * gp * ey;
+            dmui[3 * (i * natom + j) + 2] = -uvec[3 * i + 2] * g + rdiff * gp * ez;
+            dmuj[3 * (i * natom + j) + 0] = uvec[3 * j + 0] * g - rdiff * gp * ex;
+            dmuj[3 * (i * natom + j) + 1] = uvec[3 * j + 1] * g - rdiff * gp * ey;
+            dmuj[3 * (i * natom + j) + 2] = uvec[3 * j + 2] * g - rdiff * gp * ez;
+            if (s == 0.0) {
+                nzero[i]++;
+                jzero[i] = j;
+            } else {
+                prodnz[i] *= s;
+            }
+        }
+    }
+
+    std::vector<double> N(natom);
+    double Z = 0.0;
+    for (int i = 0; i < natom; i++) {
+        N[i] = (nzero[i] > 0) ? 0.0 : prodnz[i];
+        Z += N[i];
+    }
+    double wA = N[A] / Z;
+    if (N[A] == 0.0) return 0.0;  // s = 0 implies ds = 0: zero-weight point has zero response
+
+    // Accumulate dN_A and dZ over pair contributions; dN_i/dR_B is nonzero only for B = i or B = j
+    std::vector<double> dNA(3 * natom, 0.0);
+    std::vector<double> dZ(3 * natom, 0.0);
+    for (int i = 0; i < natom; i++) {
+        if (nzero[i] > 1) continue;
+        for (int j = 0; j < natom; j++) {
+            if (i == j) continue;
+            double s = smat[i * natom + j];
+            double prodexcl;
+            if (nzero[i] == 0) {
+                prodexcl = N[i] / s;
+            } else {
+                if (j != jzero[i]) continue;
+                prodexcl = prodnz[i];
+            }
+            double coef = prodexcl * dsmat[i * natom + j];
+            if (coef == 0.0) continue;
+            for (int c = 0; c < 3; c++) {
+                double di = coef * dmui[3 * (i * natom + j) + c];
+                double dj = coef * dmuj[3 * (i * natom + j) + c];
+                dZ[3 * i + c] += di;
+                dZ[3 * j + c] += dj;
+                if (i == A) {
+                    dNA[3 * i + c] += di;
+                    dNA[3 * j + c] += dj;
+                }
+            }
+        }
+    }
+
+    // Fixed-point derivative for B != A; parent row from translational invariance
+    // (this also accounts for the point moving rigidly with the parent)
+    for (int B = 0; B < natom; B++) {
+        if (B == A) continue;
+        for (int c = 0; c < 3; c++) {
+            double val = (dNA[3 * B + c] - wA * dZ[3 * B + c]) / Z;
+            dw[3 * B + c] = val;
+            dw[3 * A + c] -= val;
+        }
+    }
+    return wA;
+}
+
 class OrientationMgr {
     // "Local" vector, matrix, atom, and molecule definitions.
     // It makes some of the code easier to read.

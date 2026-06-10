@@ -140,6 +140,9 @@ class PSI_API VBase {
     virtual void compute_Vx(const std::vector<SharedMatrix> Dx, std::vector<SharedMatrix> ret);
     virtual std::vector<SharedMatrix> compute_fock_derivatives();
     virtual SharedMatrix compute_gradient();
+    /// Grid-response part of the XC nuclear gradient omitted by compute_gradient.
+    /// Throws by default.
+    virtual SharedMatrix compute_gradient_grid_response();
     virtual SharedMatrix compute_hessian();
 
     void set_print(int print) { print_ = print; }
@@ -210,6 +213,12 @@ class UV : public VBase {
     std::vector<SharedMatrix> compute_fock_derivatives() override;
     SharedMatrix compute_gradient() override;
     SharedMatrix compute_hessian() override;
+
+    /// Grid-response part of the XC nuclear gradient omitted by compute_gradient:
+    /// quadrature points translate rigidly with their parent atom and the Becke
+    /// nuclear-partition weights respond to all nuclear displacements.
+    /// Johnson, Gill, Pople, J. Chem. Phys. 98, 5612 (1993).
+    SharedMatrix compute_gradient_grid_response() override;
 
     /// Grid-direct microstate XC. For K microstates sharing the MO basis Ca_full
     /// (all nmo columns), computes WITHOUT materializing a per-microstate AO V_xc:

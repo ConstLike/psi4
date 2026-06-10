@@ -673,6 +673,9 @@ void VBase::initialize() {
 #endif
 }
 SharedMatrix VBase::compute_gradient() { throw PSIEXCEPTION("VBase: gradient not implemented for this V instance."); }
+SharedMatrix VBase::compute_gradient_grid_response() {
+    throw PSIEXCEPTION("VBase: grid response gradient not implemented for this V instance.");
+}
 SharedMatrix VBase::compute_hessian() { throw PSIEXCEPTION("VBase: hessian not implemented for this V instance."); }
 void VBase::compute_V(std::vector<SharedMatrix> ret) {
     throw PSIEXCEPTION("VBase: deriv not implemented for this V instance.");
@@ -4600,6 +4603,316 @@ SharedMatrix UV::compute_gradient() {
     for (size_t i = 0; i < num_threads_; i++) {
         point_workers_[i]->set_deriv(old_deriv);
     }
+
+    return G;
+}
+SharedMatrix UV::compute_gradient_grid_response() {
+    // => Validation <= //
+    if ((D_AO_.size() != 2)) throw PSIEXCEPTION("V: UKS should have two D Matrices");
+
+    if (functional_->needs_vv10()) {
+        throw PSIEXCEPTION("V: UKS cannot compute VV10 gradient contribution.");
+    }
+
+    timer_on("UV: Grid Response");
+
+    auto mol = primary_->molecule();
+    int natom = mol->natom();
+
+    // => Per-atom point blocks <= //
+    // The host blocking scheme may not track parent atoms; atomic_grids() retains
+    // the per-atom point lists for any blocking scheme
+    const auto& atomic_grids = grid_->atomic_grids();
+    if ((int)atomic_grids.size() != natom) {
+        throw PSIEXCEPTION("V: grid does not retain per-atom point lists");
+    }
+
+    size_t max_points = grid_->max_points();
+
+    struct ResponseBlock {
+        int parent;
+        std::vector<double> x, y, z, w;
+        std::shared_ptr<BlockOPoints> block;
+    };
+    std::vector<std::shared_ptr<ResponseBlock>> rblocks;
+    for (int A = 0; A < natom; A++) {
+        const auto& pts = atomic_grids[A];
+        for (size_t off = 0; off < pts.size(); off += max_points) {
+            size_t n = std::min(max_points, pts.size() - off);
+            auto rb = std::make_shared<ResponseBlock>();
+            rb->parent = A;
+            rb->x.resize(n);
+            rb->y.resize(n);
+            rb->z.resize(n);
+            rb->w.resize(n);
+            for (size_t P = 0; P < n; P++) {
+                rb->x[P] = pts[off + P].x;
+                rb->y[P] = pts[off + P].y;
+                rb->z[P] = pts[off + P].z;
+                rb->w[P] = pts[off + P].w;
+            }
+            rb->block = std::make_shared<BlockOPoints>(rblocks.size(), n, rb->x.data(), rb->y.data(), rb->z.data(),
+                                                       rb->w.data(), grid_->extents());
+            if (rb->block->local_nbf()) rblocks.push_back(rb);
+        }
+    }
+
+    size_t max_functions = 0;
+    for (const auto& rb : rblocks) max_functions = std::max(max_functions, rb->block->local_nbf());
+
+    // => Point workers sized for the per-atom blocks <= //
+    // (the host workers are sized for the host blocking)
+    int deriv = (functional_->is_gga() || functional_->is_meta()) ? 2 : 1;
+    std::vector<std::shared_ptr<PointFunctions>> pworkers;
+    for (size_t i = 0; i < num_threads_; i++) {
+        auto pw = std::make_shared<UKSFunctions>(primary_, max_points, max_functions);
+        pw->set_ansatz(functional_->ansatz());
+        pw->set_pointers(D_AO_[0], D_AO_[1]);
+        pw->set_deriv(deriv);
+        pworkers.push_back(pw);
+    }
+
+    BeckeWeightDerivatives wengine(mol, grid_->grid_options().nucscheme);
+
+    std::vector<SharedMatrix> G_local;
+    for (size_t i = 0; i < num_threads_; i++) {
+        G_local.push_back(std::make_shared<Matrix>("G Temp", natom, 3));
+    }
+
+    int rank = 0;
+#pragma omp parallel for private(rank) schedule(dynamic) num_threads(num_threads_)
+    for (size_t Q = 0; Q < rblocks.size(); Q++) {
+#ifdef _OPENMP
+        rank = omp_get_thread_num();
+#endif
+
+        auto fworker = functional_workers_[rank];
+        auto pworker = pworkers[rank];
+        auto Gp = G_local[rank]->pointer();
+
+        auto block = rblocks[Q]->block;
+        int parent = rblocks[Q]->parent;
+        int npoints = block->npoints();
+        auto x = block->x();
+        auto y = block->y();
+        auto z = block->z();
+        auto w = block->w();
+        int nlocal = block->functions_local_to_global().size();
+
+        pworker->compute_points(block);
+        std::map<std::string, SharedVector>& vals = fworker->compute_functional(pworker->point_values(), npoints);
+
+        auto Tap = pworker->scratch()[0]->pointer();
+        auto Tbp = pworker->scratch()[1]->pointer();
+        auto Dap = pworker->D_scratch()[0]->pointer();
+        auto Dbp = pworker->D_scratch()[1]->pointer();
+        auto Ua_local = pworker->scratch()[0]->clone();
+        auto Uap = Ua_local->pointer();
+        auto Ub_local = pworker->scratch()[1]->clone();
+        auto Ubp = Ub_local->pointer();
+        size_t mfun = pworker->scratch()[0]->ncol();
+
+        auto phi = pworker->basis_value("PHI")->pointer();
+        auto phi_x = pworker->basis_value("PHI_X")->pointer();
+        auto phi_y = pworker->basis_value("PHI_Y")->pointer();
+        auto phi_z = pworker->basis_value("PHI_Z")->pointer();
+        auto zk = vals["V"]->pointer();
+        auto v_rho_a = vals["V_RHO_A"]->pointer();
+        auto v_rho_b = vals["V_RHO_B"]->pointer();
+        size_t coll_funcs = pworker->basis_value("PHI")->ncol();
+
+        // ==> Partition-weight response <== //
+        //
+        // dE += Sum_p eps_p lambda_p d w_nuc / dR;  the stored weight is
+        // w_p = lambda_p w_nuc(r_p), so lambda_p eps_p = w_p zk_p / w_nuc
+        std::vector<double> dwbuf(3 * natom);
+        for (int P = 0; P < npoints; P++) {
+            if (w[P] == 0.0 || zk[P] == 0.0) continue;
+            double wnuc = wengine.weight_derivative(x[P], y[P], z[P], parent, dwbuf.data());
+            if (wnuc == 0.0) continue;
+            double lam_eps = (w[P] / wnuc) * zk[P];
+            for (int B = 0; B < natom; B++) {
+                Gp[B][0] += lam_eps * dwbuf[3 * B + 0];
+                Gp[B][1] += lam_eps * dwbuf[3 * B + 1];
+                Gp[B][2] += lam_eps * dwbuf[3 * B + 2];
+            }
+        }
+
+        // ==> Parent-translation response <== //
+        //
+        // Per-point row sums of the same integrand compute_gradient bins to basis-
+        // function centers; by translational invariance of the integrand at a fixed
+        // grid point, Sum_B df/dR_B = -grad_r f, so
+        //   dE/dR_parent += Sum_{p in parent} w_p grad_r f(r_p) = -Sum_p Sum_m g_p(m)
+
+        // ===> LSDA Contribution <=== //
+        for (int P = 0; P < npoints; P++) {
+            std::fill(Tap[P], Tap[P] + nlocal, 0.0);
+            std::fill(Tbp[P], Tbp[P] + nlocal, 0.0);
+            C_DAXPY(nlocal, -2.0 * w[P] * v_rho_a[P], phi[P], 1, Tap[P], 1);
+            C_DAXPY(nlocal, -2.0 * w[P] * v_rho_b[P], phi[P], 1, Tbp[P], 1);
+        }
+
+        // ===> GGA Contribution (Term 1) <=== //
+        if (fworker->is_gga()) {
+            auto rho_ax = pworker->point_value("RHO_AX")->pointer();
+            auto rho_ay = pworker->point_value("RHO_AY")->pointer();
+            auto rho_az = pworker->point_value("RHO_AZ")->pointer();
+            auto rho_bx = pworker->point_value("RHO_BX")->pointer();
+            auto rho_by = pworker->point_value("RHO_BY")->pointer();
+            auto rho_bz = pworker->point_value("RHO_BZ")->pointer();
+            auto v_gamma_aa = vals["V_GAMMA_AA"]->pointer();
+            auto v_gamma_ab = vals["V_GAMMA_AB"]->pointer();
+            auto v_gamma_bb = vals["V_GAMMA_BB"]->pointer();
+
+            for (int P = 0; P < npoints; P++) {
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_ax[P] + v_gamma_ab[P] * rho_bx[P]), phi_x[P],
+                        1, Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_ay[P] + v_gamma_ab[P] * rho_by[P]), phi_y[P],
+                        1, Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_az[P] + v_gamma_ab[P] * rho_bz[P]), phi_z[P],
+                        1, Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_bx[P] + v_gamma_ab[P] * rho_ax[P]), phi_x[P],
+                        1, Tbp[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_by[P] + v_gamma_ab[P] * rho_ay[P]), phi_y[P],
+                        1, Tbp[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_bz[P] + v_gamma_ab[P] * rho_az[P]), phi_z[P],
+                        1, Tbp[P], 1);
+            }
+        }
+
+        // ===> Complete Terms <=== //
+        C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, Tap[0], mfun, Dap[0], mfun, 0.0, Uap[0], mfun);
+        C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, Tbp[0], mfun, Dbp[0], mfun, 0.0, Ubp[0], mfun);
+
+        for (int P = 0; P < npoints; P++) {
+            Gp[parent][0] -= C_DDOT(nlocal, Uap[P], 1, phi_x[P], 1) + C_DDOT(nlocal, Ubp[P], 1, phi_x[P], 1);
+            Gp[parent][1] -= C_DDOT(nlocal, Uap[P], 1, phi_y[P], 1) + C_DDOT(nlocal, Ubp[P], 1, phi_y[P], 1);
+            Gp[parent][2] -= C_DDOT(nlocal, Uap[P], 1, phi_z[P], 1) + C_DDOT(nlocal, Ubp[P], 1, phi_z[P], 1);
+        }
+
+        // => GGA Contribution (Term 2) <= //
+        if (fworker->is_gga()) {
+            double** phi_xx = pworker->basis_value("PHI_XX")->pointer();
+            double** phi_xy = pworker->basis_value("PHI_XY")->pointer();
+            double** phi_xz = pworker->basis_value("PHI_XZ")->pointer();
+            double** phi_yy = pworker->basis_value("PHI_YY")->pointer();
+            double** phi_yz = pworker->basis_value("PHI_YZ")->pointer();
+            double** phi_zz = pworker->basis_value("PHI_ZZ")->pointer();
+            double* rho_ax = pworker->point_value("RHO_AX")->pointer();
+            double* rho_ay = pworker->point_value("RHO_AY")->pointer();
+            double* rho_az = pworker->point_value("RHO_AZ")->pointer();
+            double* rho_bx = pworker->point_value("RHO_BX")->pointer();
+            double* rho_by = pworker->point_value("RHO_BY")->pointer();
+            double* rho_bz = pworker->point_value("RHO_BZ")->pointer();
+            double* v_gamma_aa = vals["V_GAMMA_AA"]->pointer();
+            double* v_gamma_ab = vals["V_GAMMA_AB"]->pointer();
+            double* v_gamma_bb = vals["V_GAMMA_BB"]->pointer();
+
+            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dap[0], mfun, 0.0, Uap[0], mfun);
+            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dbp[0], mfun, 0.0, Ubp[0], mfun);
+
+            // x
+            for (int P = 0; P < npoints; P++) {
+                std::fill(Tap[P], Tap[P] + nlocal, 0.0);
+                std::fill(Tbp[P], Tbp[P] + nlocal, 0.0);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_ax[P] + v_gamma_ab[P] * rho_bx[P]), Uap[P], 1,
+                        Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_bx[P] + v_gamma_ab[P] * rho_ax[P]), Ubp[P], 1,
+                        Tbp[P], 1);
+                Gp[parent][0] -= C_DDOT(nlocal, Tap[P], 1, phi_xx[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_xx[P], 1);
+                Gp[parent][1] -= C_DDOT(nlocal, Tap[P], 1, phi_xy[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_xy[P], 1);
+                Gp[parent][2] -= C_DDOT(nlocal, Tap[P], 1, phi_xz[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_xz[P], 1);
+            }
+
+            // y
+            for (int P = 0; P < npoints; P++) {
+                std::fill(Tap[P], Tap[P] + nlocal, 0.0);
+                std::fill(Tbp[P], Tbp[P] + nlocal, 0.0);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_ay[P] + v_gamma_ab[P] * rho_by[P]), Uap[P], 1,
+                        Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_by[P] + v_gamma_ab[P] * rho_ay[P]), Ubp[P], 1,
+                        Tbp[P], 1);
+                Gp[parent][0] -= C_DDOT(nlocal, Tap[P], 1, phi_xy[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_xy[P], 1);
+                Gp[parent][1] -= C_DDOT(nlocal, Tap[P], 1, phi_yy[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_yy[P], 1);
+                Gp[parent][2] -= C_DDOT(nlocal, Tap[P], 1, phi_yz[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_yz[P], 1);
+            }
+
+            // z
+            for (int P = 0; P < npoints; P++) {
+                std::fill(Tap[P], Tap[P] + nlocal, 0.0);
+                std::fill(Tbp[P], Tbp[P] + nlocal, 0.0);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_aa[P] * rho_az[P] + v_gamma_ab[P] * rho_bz[P]), Uap[P], 1,
+                        Tap[P], 1);
+                C_DAXPY(nlocal, -2.0 * w[P] * (2.0 * v_gamma_bb[P] * rho_bz[P] + v_gamma_ab[P] * rho_az[P]), Ubp[P], 1,
+                        Tbp[P], 1);
+                Gp[parent][0] -= C_DDOT(nlocal, Tap[P], 1, phi_xz[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_xz[P], 1);
+                Gp[parent][1] -= C_DDOT(nlocal, Tap[P], 1, phi_yz[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_yz[P], 1);
+                Gp[parent][2] -= C_DDOT(nlocal, Tap[P], 1, phi_zz[P], 1) + C_DDOT(nlocal, Tbp[P], 1, phi_zz[P], 1);
+            }
+        }
+
+        // => Meta Contribution <= //
+        if (fworker->is_meta()) {
+            double** phi_xx = pworker->basis_value("PHI_XX")->pointer();
+            double** phi_xy = pworker->basis_value("PHI_XY")->pointer();
+            double** phi_xz = pworker->basis_value("PHI_XZ")->pointer();
+            double** phi_yy = pworker->basis_value("PHI_YY")->pointer();
+            double** phi_yz = pworker->basis_value("PHI_YZ")->pointer();
+            double** phi_zz = pworker->basis_value("PHI_ZZ")->pointer();
+            double* v_tau_a = vals["V_TAU_A"]->pointer();
+            double* v_tau_b = vals["V_TAU_B"]->pointer();
+
+            double** phi_i[3];
+            phi_i[0] = phi_x;
+            phi_i[1] = phi_y;
+            phi_i[2] = phi_z;
+
+            double** phi_ij[3][3];
+            phi_ij[0][0] = phi_xx;
+            phi_ij[0][1] = phi_xy;
+            phi_ij[0][2] = phi_xz;
+            phi_ij[1][0] = phi_xy;
+            phi_ij[1][1] = phi_yy;
+            phi_ij[1][2] = phi_yz;
+            phi_ij[2][0] = phi_xz;
+            phi_ij[2][1] = phi_yz;
+            phi_ij[2][2] = phi_zz;
+
+            double** Ds[2];
+            Ds[0] = Dap;
+            Ds[1] = Dbp;
+
+            double* v_tau_s[2];
+            v_tau_s[0] = v_tau_a;
+            v_tau_s[1] = v_tau_b;
+
+            for (int s = 0; s < 2; s++) {
+                double* v_tau = v_tau_s[s];
+                for (int i = 0; i < 3; i++) {
+                    double*** phi_j = phi_ij[i];
+                    C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi_i[i][0], coll_funcs, Ds[s][0], mfun, 0.0,
+                            Uap[0], mfun);
+                    for (int P = 0; P < npoints; P++) {
+                        std::fill(Tap[P], Tap[P] + nlocal, 0.0);
+                        C_DAXPY(nlocal, -2.0 * w[P] * (v_tau[P]), Uap[P], 1, Tap[P], 1);
+                        Gp[parent][0] -= C_DDOT(nlocal, Tap[P], 1, phi_j[0][P], 1);
+                        Gp[parent][1] -= C_DDOT(nlocal, Tap[P], 1, phi_j[1][P], 1);
+                        Gp[parent][2] -= C_DDOT(nlocal, Tap[P], 1, phi_j[2][P], 1);
+                    }
+                }
+            }
+        }
+        Ua_local.reset();
+        Ub_local.reset();
+    }
+
+    auto G = std::make_shared<Matrix>("XC Grid Response Gradient", natom, 3);
+    for (auto const& val : G_local) {
+        G->add(val);
+    }
+
+    timer_off("UV: Grid Response");
 
     return G;
 }
