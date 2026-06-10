@@ -33,6 +33,7 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "psi4/libmints/matrix.h"
@@ -61,6 +62,22 @@ struct MicroTrack {
     SharedMatrix Da;
     SharedMatrix Db;
 };
+
+/// Throw unless D == C C^T to max-norm 1e-10: J (contracted via Dt) and K/wK
+/// (contracted via C) must differentiate the same energy.
+void check_factorization(const SharedMatrix& D, const SharedMatrix& C, int L, const char* spin) {
+    SharedMatrix R;
+    if (C->colspi()[0] > 0) {
+        R = linalg::doublet(C, C, false, true);
+        R->subtract(D);
+    } else {
+        R = D->clone();
+    }
+    const double err = R->absmax();
+    if (err > 1.0e-10)
+        throw PSIEXCEPTION("reks_sa_gradient: microstate " + std::to_string(L) + " " + spin +
+                           " density != C_occ C_occ^T (max |dev| = " + std::to_string(err) + ")");
+}
 }  // namespace
 
 SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
@@ -74,6 +91,13 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         throw PSIEXCEPTION(
             "reks_sa_gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the energy "
             "but not to the analytic gradient; use dertype=0.");
+
+    // VV10 nonlocal correlation enters the total energy but has no nuclear
+    // derivative here.
+    if (functional->needs_vv10())
+        throw PSIEXCEPTION(
+            "reks_sa_gradient: VV10 contributes to the energy but not to the "
+            "analytic gradient; use dertype=0.");
 
     // Track read: SA work list and per-microstate densities off the cassette;
     // P_SA = Sum_L C_L (Da_L + Db_L).
@@ -138,7 +162,9 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         molecule->nuclear_repulsion_energy_deriv1(wfn->get_dipole_field_strength()).clone());
     gradients["Nuclear"]->set_name("Nuclear Gradient");
 
-    auto mints = std::make_shared<MintsHelper>(basisset, options);
+    // The wavefunction's MintsHelper: carries the staged DF_BASIS_SCF that
+    // DFJKGrad resolves through build_JKGrad.
+    auto mints = wfn->mintshelper();
 
     // Term A: one-electron Hellmann-Feynman, all 1e in P_SA.
     gradients["Core"] = mints->core_hamiltonian_grad(P_SA);
@@ -160,8 +186,8 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     gradients["Overlap"] = mints->overlap_grad(W_SA);
     gradients["Overlap"]->scale(-1.0);
 
-    // Term C, J/K channel: per-microstate two-electron sweep with a
-    // density-driven DirectJKGrad.
+    // Term C, J/K channel: per-microstate two-electron sweep through the
+    // SCF_TYPE-matched JKGrad engine (same dispatch as scf_grad.cc).
     {
         const bool   is_hybrid = functional->is_x_hybrid();
         const bool   is_lrc    = functional->is_x_lrc();
@@ -171,27 +197,73 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         auto K_total  = std::make_shared<Matrix>("Exchange Gradient", natom, 3);
         auto wK_total = std::make_shared<Matrix>("Exchange,LR Gradient", natom, 3);
 
-        // DirectJKGrad guards on non-null Ca_/Cb_ but contracts only Da_/Db_/Dt_;
-        // any non-null orbital block satisfies the guard.
-        SharedMatrix Ca_dummy = wfn->Ca_subset("AO", "OCC");
+        // Engine whitelist; keep in sync with the REKS gate in driver.py
+        // gradient(). build_JKGrad's substring dispatch would mis-route
+        // composite SCF_TYPEs (DFDIRJ+*) to DFJKGrad against a non-DF energy.
+        const std::string scf_type = options.get_str("SCF_TYPE");
+        const bool exact_eri = (scf_type == "PK" || scf_type == "DIRECT" ||
+                                scf_type == "OUT_OF_CORE");
+        const bool df_eri = (scf_type == "DF" || scf_type == "MEM_DF" ||
+                             scf_type == "DISK_DF");
+        if (!exact_eri && !df_eri)
+            throw PSIEXCEPTION("reks_sa_gradient: no analytic JK-gradient engine for SCF_TYPE " +
+                               scf_type + "; use dertype=0.");
+        // Staging keys off the global SCF_TYPE; a module-local DF would find the
+        // zero placeholder basis and DFJKGrad would contract garbage silently.
+        if (df_eri && mints->get_basisset("DF_BASIS_SCF")->nbf() == 0)
+            throw PSIEXCEPTION("reks_sa_gradient: DF_BASIS_SCF is staged as the zero basis "
+                               "(SCF_TYPE scope mismatch); the fitted gradient is undefined.");
+
         const size_t jk_memory =
             static_cast<size_t>(options.get_double("SCF_MEM_SAFETY_FACTOR") *
                                 Process::environment.get_memory() / 8L);
 
+        const int n_active = cassette.n_active_orbitals();
+        bool first_jk = true;
         for (const auto& m : micro) {
-            auto jk = std::make_shared<DirectJKGrad>(1, basisset);
+            // Microstates are determinants over Ca_ columns: the occupied-orbital
+            // factorization D = C C^T that K/wK contract is exact by construction.
+            SharedMatrix Ca_occ = wfn->microstate_occupied_orbitals(m.L, /*alpha=*/true);
+            SharedMatrix Cb_occ;
+            {
+                const auto& ms = cassette.microstate(m.L);
+                bool same_occ = true;
+                for (int i = 0; i < n_active; ++i)
+                    if (ms.alpha[i] != ms.beta[i]) { same_occ = false; break; }
+                // Same object -> pointer-equality restricted branch in DFJKGrad.
+                Cb_occ = same_occ ? Ca_occ
+                                  : wfn->microstate_occupied_orbitals(m.L, /*alpha=*/false);
+            }
+
+            // DFJKGrad sizes its shared buffers assuming na >= nb; J contracts
+            // only Dt and K/wK sum over spins, so the spin swap is exact.
+            SharedMatrix Da = m.Da;
+            SharedMatrix Db = m.Db;
+            if (Cb_occ->colspi()[0] > Ca_occ->colspi()[0]) {
+                std::swap(Ca_occ, Cb_occ);
+                std::swap(Da, Db);
+            }
+
+            check_factorization(Da, Ca_occ, m.L, "alpha");
+            check_factorization(Db, Cb_occ, m.L, "beta");
+
+            auto jk = JKGrad::build_JKGrad(1, mints);
             jk->set_memory(jk_memory);
-            jk->set_Ca(Ca_dummy);
-            jk->set_Cb(Ca_dummy);
-            jk->set_Da(m.Da);
-            jk->set_Db(m.Db);
-            auto Dt = m.Da->clone();
-            Dt->add(m.Db);
+            jk->set_Ca(Ca_occ);
+            jk->set_Cb(Cb_occ);
+            jk->set_Da(Da);
+            jk->set_Db(Db);
+            auto Dt = Da->clone();
+            Dt->add(Db);
             jk->set_Dt(Dt);
             jk->set_do_J(true);
             jk->set_do_K(is_hybrid);
             jk->set_do_wK(is_lrc);
             if (is_lrc) jk->set_omega(functional->x_omega());
+            if (first_jk) {
+                jk->print_header();
+                first_jk = false;
+            }
             jk->compute_gradient();
 
             auto& g = jk->gradients();

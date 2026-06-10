@@ -685,6 +685,11 @@ class REKS : public HF {
         return reel_.base_densities[base_idx(L, alpha)];
     }
 
+    /// Occupied-orbital factor of microstate L, one spin: Ca_ columns
+    /// [0..Ncore_) + {active_mo_indices_[i] : occ_spin[i] = 1}, so that
+    /// microstate_density(L, s) == C C^T exactly. May have zero columns.
+    [[nodiscard]] SharedMatrix microstate_occupied_orbitals(int L, bool alpha) const;
+
     /// SA orbitals in the reel layout (AO x MO).
     [[nodiscard]] SharedMatrix sa_orbitals() const { return reel_.Ca_fock_transform; }
 

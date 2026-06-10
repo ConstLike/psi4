@@ -648,8 +648,9 @@ def gradient(name, **kwargs):
 
     # * REKS derivative routing. SA-REKS (empty REKS_TARGET_STATES) has an analytic
     #   gradient; SI/state-specific REKS is finite-difference only. The analytic path
-    #   contracts exact-ERI integral derivatives, so it pairs only with exact-ERI
-    #   SCF_TYPEs; the IPR penalty energy has no nuclear derivative.
+    #   runs the per-microstate JK-derivative sweep through the SCF_TYPE-matched
+    #   JKGrad engine, so it pairs with every SCF_TYPE that has such an engine;
+    #   the IPR penalty and VV10 energies have no nuclear derivative.
     if core.get_global_option('REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
         if _reks_dt_raw is None:
@@ -662,8 +663,18 @@ def gradient(name, **kwargs):
             raise ValidationError(
                 f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
         _reks_is_sa = _reks_request_is_sa(kwargs)
-        _reks_exact_eri = core.get_global_option('SCF_TYPE') in ('PK', 'DIRECT', 'OUT_OF_CORE')
+        # Module-scoped read: the C++ side resolves SCF_TYPE after
+        # prepare_options_for_module("SCF"). Whitelist kept in sync with
+        # reks_sa_gradient (reks_nuclear_gradient.cc).
+        _reks_scf_type = core.get_option('SCF', 'SCF_TYPE')
+        _reks_analytic_eri = _reks_scf_type in ('PK', 'DIRECT', 'OUT_OF_CORE',
+                                                'DF', 'MEM_DF', 'DISK_DF')
         _reks_ipr = core.get_option('SCF', 'REKS_DELOC_IPR_PENALTY') != 0.0
+        from psi4.driver.procrouting.dft import functionals as _dft_functionals
+        _reks_disp = (_dft_functionals.get(lowername) or {}).get("dispersion") or {}
+        _reks_vv10 = (core.has_option_changed("SCF", "DFT_VV10_B")
+                      or _reks_disp.get("type") == "nl"
+                      or bool(_reks_disp.get("nlc", False)))
         if not _reks_is_sa:
             if _reks_dt == 1:
                 raise ValidationError(
@@ -672,19 +683,22 @@ def gradient(name, **kwargs):
                     "\n"
                     f"    psi4.gradient('{lowername}', dertype=0)")
             kwargs['dertype'] = 0
-        elif _reks_dt == 1 and not _reks_exact_eri:
+        elif _reks_dt == 1 and not _reks_analytic_eri:
             raise ValidationError(
-                f"gradient: the analytic SA-REKS gradient contracts exact-ERI integral "
-                f"derivatives; SCF_TYPE {core.get_global_option('SCF_TYPE')} would give a "
-                f"gradient inconsistent with its energy. Set 'scf_type pk' (or direct/"
-                f"out_of_core), or use 'dertype=0' (finite differences).")
+                f"gradient: the analytic SA-REKS gradient has no JK-derivative engine for "
+                f"SCF_TYPE {_reks_scf_type}. Use an SCF_TYPE in (PK, DIRECT, OUT_OF_CORE, "
+                f"DF, MEM_DF, DISK_DF), or 'dertype=0' (finite differences).")
         elif _reks_dt == 1 and _reks_ipr:
             raise ValidationError(
                 f"gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the SA-REKS energy "
                 f"but not to the analytic gradient. Use 'dertype=0' (finite differences).")
-        elif _reks_dt is None and (not _reks_exact_eri or _reks_ipr):
-            _reks_why = (f"SCF_TYPE {core.get_global_option('SCF_TYPE')}"
-                         if not _reks_exact_eri else "REKS_DELOC_IPR_PENALTY != 0")
+        elif _reks_dt == 1 and _reks_vv10:
+            raise ValidationError(
+                f"gradient: VV10 contributes to the SA-REKS energy but not to the "
+                f"analytic gradient. Use 'dertype=0' (finite differences).")
+        elif _reks_dt is None and (not _reks_analytic_eri or _reks_ipr or _reks_vv10):
+            _reks_why = (f"SCF_TYPE {_reks_scf_type}" if not _reks_analytic_eri
+                         else ("REKS_DELOC_IPR_PENALTY != 0" if _reks_ipr else "VV10"))
             core.print_out(f"gradient: SA-REKS analytic gradient unavailable with {_reks_why}; "
                            f"falling back to finite differences (dertype=0).\n")
             kwargs['dertype'] = 0

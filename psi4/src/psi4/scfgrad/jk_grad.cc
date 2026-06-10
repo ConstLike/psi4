@@ -617,13 +617,16 @@ void DFJKGrad::build_Amn_lr_terms() {
 
         // > Beta < //
         if (!restricted) {
-            // > (A|mn) C_ni -> (A|mi) < //
-            C_DGEMM('N', 'N', np * (size_t)nso, nb, nso, 1.0, Amnp[0], nso, Cbp[0], nb, 0.0, Amip[0], na);
+            // skip if there are no beta electrons
+            if (nb > 0) {
+                // > (A|mn) C_ni -> (A|mi) < //
+                C_DGEMM('N', 'N', np * (size_t)nso, nb, nso, 1.0, Amnp[0], nso, Cbp[0], nb, 0.0, Amip[0], na);
 
-            // > (A|mi) C_mj -> (A|ij) < //
+                // > (A|mi) C_mj -> (A|ij) < //
 #pragma omp parallel for
-            for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', nb, nb, nso, 1.0, Amip[p], na, Cbp[0], nb, 0.0, &Aijp[0][p * (size_t)nb * nb], nb);
+                for (int p = 0; p < np; p++) {
+                    C_DGEMM('T', 'N', nb, nb, nso, 1.0, Amip[p], na, Cbp[0], nb, 0.0, &Aijp[0][p * (size_t)nb * nb], nb);
+                }
             }
 
             // > Stripe < //

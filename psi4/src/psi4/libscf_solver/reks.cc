@@ -2883,6 +2883,28 @@ int REKS::base_idx(int L, bool alpha) const {
         sa_cassette_.microstate(L), sa_cassette_.n_active_orbitals(), /*beta=*/!alpha);
 }
 
+SharedMatrix REKS::microstate_occupied_orbitals(int L, bool alpha) const {
+    const auto& m = sa_cassette_.microstate(L);
+    const int nso = nsopi_[0];
+    const int n_active = sa_cassette_.n_active_orbitals();
+
+    std::vector<int> cols(Ncore_);
+    for (int c = 0; c < Ncore_; ++c) cols[c] = c;
+    for (int i = 0; i < n_active; ++i)
+        if (alpha ? m.alpha[i] : m.beta[i]) cols.push_back(active_mo_indices_[i]);
+
+    auto C = std::make_shared<Matrix>("C_occ microstate L=" + std::to_string(L),
+                                      nso, static_cast<int>(cols.size()));
+    if (!cols.empty()) {
+        double** Cp = Ca_->pointer(0);
+        double** Op = C->pointer(0);
+        for (int mu = 0; mu < nso; ++mu)
+            for (size_t j = 0; j < cols.size(); ++j)
+                Op[mu][j] = Cp[mu][cols[j]];
+    }
+    return C;
+}
+
 void REKS::assemble_F_reks_MO() {
     const int N = nsopi_[0];
 
