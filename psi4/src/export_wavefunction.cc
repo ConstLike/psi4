@@ -468,6 +468,11 @@ void export_wavefunction(py::module& m) {
              "wavefunction. Parallel to guess_fon; matrix must have that generation's "
              "active-geminal entries. Boundary clamping identical to guess_fon.",
              "gen"_a, "fon"_a)
+        .def("is_sa", &scf::REKS::is_sa,
+             "True when no SI target state is requested (REKS_TARGET_STATES empty): "
+             "the SA ensemble is the reference.")
+        .def("target_states", &scf::REKS::target_states,
+             "SI target states requested at construction (REKS_TARGET_STATES).")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
         .def("get_f_value", &scf::REKS::get_f_value, "Returns f_interp value for n-geminal i", "pair"_a = 0)

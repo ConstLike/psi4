@@ -2186,8 +2186,8 @@ def scf_helper(name, post_scf=True, **kwargs):
     # REKS: redirect CURRENT ENERGY onto a chosen adiabatic SI state so that
     # energy / finite-difference gradient / optimize follow that surface; SCF
     # TOTAL ENERGY stays the SA-REKS energy.
-    if core.get_option('SCF', 'REFERENCE') == 'REKS':
-        target_states = [int(round(s)) for s in core.get_option('SCF', 'REKS_TARGET_STATES')]
+    if isinstance(scf_wfn, core.REKS):
+        target_states = scf_wfn.target_states()
         if target_states:
             if len(target_states) > 1:
                 raise ValidationError(
@@ -3026,7 +3026,8 @@ def run_scf_gradient(name, **kwargs):
         ref_wfn.set_variable("-D Gradient", disp_grad)
 
     # SA-REKS has a solve-free analytic gradient; SI/state-specific REKS stays FD.
-    if core.get_option('SCF', 'REFERENCE') == 'REKS' and not core.get_option('SCF', 'REKS_TARGET_STATES'):
+    # The wavefunction's own record decides; live options may have drifted since SCF.
+    if isinstance(ref_wfn, core.REKS) and ref_wfn.is_sa():
         grad = core.reksgrad(ref_wfn)
     else:
         grad = core.scfgrad(ref_wfn)

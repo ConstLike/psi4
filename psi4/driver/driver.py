@@ -586,6 +586,15 @@ def energy(name, **kwargs):
         return core.variable('CURRENT ENERGY')
 
 
+def _reks_request_is_sa(kwargs):
+    """True when a REKS derivative request targets the SA ensemble (no SI target
+    state). A supplied REKS ref_wfn is authoritative over the live option."""
+    ref = kwargs.get('ref_wfn')
+    if isinstance(ref, core.REKS):
+        return ref.is_sa()
+    return not core.get_option('SCF', 'REKS_TARGET_STATES')
+
+
 def gradient(name, **kwargs):
     r"""Function complementary to :py:func:`~psi4.driver.optimize()`. Carries out one gradient pass,
     deciding analytic or finite difference.
@@ -652,7 +661,7 @@ def gradient(name, **kwargs):
         else:
             raise ValidationError(
                 f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
-        _reks_is_sa = not core.get_option('SCF', 'REKS_TARGET_STATES')
+        _reks_is_sa = _reks_request_is_sa(kwargs)
         _reks_exact_eri = core.get_global_option('SCF_TYPE') in ('PK', 'DIRECT', 'OUT_OF_CORE')
         _reks_ipr = core.get_option('SCF', 'REKS_DELOC_IPR_PENALTY') != 0.0
         if not _reks_is_sa:
@@ -1535,7 +1544,7 @@ def hessian(name, **kwargs):
     # * REKS hessian routing: no analytic hessian. SA-REKS (empty REKS_TARGET_STATES)
     #   runs dertype=1 (finite difference of analytic gradients); SI-REKS runs dertype=0.
     if core.get_global_option('REFERENCE') == 'REKS':
-        _reks_is_sa = not core.get_option('SCF', 'REKS_TARGET_STATES')
+        _reks_is_sa = _reks_request_is_sa(kwargs)
         _reks_dt = str(kwargs.get('dertype')).lower()
         if _reks_dt in ('none', '2', 'hessian', 'second'):
             kwargs['dertype'] = 1 if _reks_is_sa else 0

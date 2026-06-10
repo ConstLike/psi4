@@ -2314,6 +2314,11 @@ void REKS::reks_common_init() {
     if (lambda_ipr_ < 0.0)
         reks::report::input_error("REKS_DELOC_IPR_PENALTY must be >= 0.", false);
 
+    target_states_.clear();
+    for (int i = 0; i < options_["REKS_TARGET_STATES"].size(); ++i)
+        target_states_.push_back(
+            static_cast<int>(std::lround(options_["REKS_TARGET_STATES"][i].to_double())));
+
     ipr_prev_ = -1.0;
     ipr_prevprev_ = -1.0;
     ipr_guard_streak_ = 0;

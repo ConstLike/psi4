@@ -182,6 +182,7 @@ class REKS : public HF {
     int                               n_atoms_ipr_ = 0;  ///< molecule_->natom()
 
     double      lambda_ipr_ = 0.0;       ///< REKS_DELOC_IPR_PENALTY (constant over SCF)
+    std::vector<int> target_states_;     ///< REKS_TARGET_STATES rounded to int; empty = SA
     std::string ipr_method_ = "LOWDIN";  ///< LOWDIN | MULLIKEN
 
     /// Last-computed IPR diagnostics: total penalty, energy term, max gradient.
@@ -694,6 +695,12 @@ class REKS : public HF {
 
     /// IPR delocalization-penalty strength; 0.0 = penalty off.
     [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }
+
+    /// SI target states requested at construction (REKS_TARGET_STATES, rounded to int).
+    [[nodiscard]] const std::vector<int>& target_states() const { return target_states_; }
+
+    /// True when no SI target state is requested: the SA ensemble is the reference.
+    [[nodiscard]] bool is_sa() const { return target_states_.empty(); }
 
 };
 
