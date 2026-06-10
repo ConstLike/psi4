@@ -186,16 +186,14 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     gradients["Overlap"] = mints->overlap_grad(W_SA);
     gradients["Overlap"]->scale(-1.0);
 
-    // Term C, J/K channel: per-microstate two-electron sweep through the
-    // SCF_TYPE-matched JKGrad engine (same dispatch as scf_grad.cc).
+    // Term C, J/K channel: one multi-density two-electron derivative sweep
+    // through the SCF_TYPE-matched JKGrad engine (same dispatch as scf_grad.cc);
+    // the engine folds the ensemble weights C_L into the contraction tensors.
     {
         const bool   is_hybrid = functional->is_x_hybrid();
         const bool   is_lrc    = functional->is_x_lrc();
         const double g_hf      = functional->x_alpha();
         const double g_hf_lr   = functional->x_beta();
-        auto J_total  = std::make_shared<Matrix>("Coulomb Gradient", natom, 3);
-        auto K_total  = std::make_shared<Matrix>("Exchange Gradient", natom, 3);
-        auto wK_total = std::make_shared<Matrix>("Exchange,LR Gradient", natom, 3);
 
         // Engine whitelist; keep in sync with the REKS gate in driver.py
         // gradient(). build_JKGrad's substring dispatch would mis-route
@@ -219,7 +217,13 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                                 Process::environment.get_memory() / 8L);
 
         const int n_active = cassette.n_active_orbitals();
-        bool first_jk = true;
+        auto jk = JKGrad::build_JKGrad(1, mints);
+        jk->set_memory(jk_memory);
+        jk->set_do_J(true);
+        jk->set_do_K(is_hybrid);
+        jk->set_do_wK(is_lrc);
+        if (is_lrc) jk->set_omega(functional->x_omega());
+
         for (const auto& m : micro) {
             // Microstates are determinants over Ca_ columns: the occupied-orbital
             // factorization D = C C^T that K/wK contract is exact by construction.
@@ -230,13 +234,13 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                 bool same_occ = true;
                 for (int i = 0; i < n_active; ++i)
                     if (ms.alpha[i] != ms.beta[i]) { same_occ = false; break; }
-                // Same object -> pointer-equality restricted branch in DFJKGrad.
+                // Same object -> pointer-equality restricted stream in JKGrad.
                 Cb_occ = same_occ ? Ca_occ
                                   : wfn->microstate_occupied_orbitals(m.L, /*alpha=*/false);
             }
 
-            // DFJKGrad sizes its shared buffers assuming na >= nb; J contracts
-            // only Dt and K/wK sum over spins, so the spin swap is exact.
+            // JKGrad requires na >= nb per density set; J contracts only Dt and
+            // K/wK sum over spins, so the spin swap is exact.
             SharedMatrix Da = m.Da;
             SharedMatrix Db = m.Db;
             if (Cb_occ->colspi()[0] > Ca_occ->colspi()[0]) {
@@ -247,38 +251,22 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             check_factorization(Da, Ca_occ, m.L, "alpha");
             check_factorization(Db, Cb_occ, m.L, "beta");
 
-            auto jk = JKGrad::build_JKGrad(1, mints);
-            jk->set_memory(jk_memory);
-            jk->set_Ca(Ca_occ);
-            jk->set_Cb(Cb_occ);
-            jk->set_Da(Da);
-            jk->set_Db(Db);
             auto Dt = Da->clone();
             Dt->add(Db);
-            jk->set_Dt(Dt);
-            jk->set_do_J(true);
-            jk->set_do_K(is_hybrid);
-            jk->set_do_wK(is_lrc);
-            if (is_lrc) jk->set_omega(functional->x_omega());
-            if (first_jk) {
-                jk->print_header();
-                first_jk = false;
-            }
-            jk->compute_gradient();
-
-            auto& g = jk->gradients();
-            J_total->axpy(m.weight, g.at("Coulomb"));
-            if (is_hybrid) K_total->axpy(m.weight, g.at("Exchange"));
-            if (is_lrc) wK_total->axpy(m.weight, g.at("Exchange,LR"));
+            jk->add_density(Ca_occ, Cb_occ, Da, Db, Dt, m.weight);
         }
 
-        gradients["Coulomb"] = J_total;
+        jk->print_header();
+        jk->compute_gradient();
+
+        auto& g = jk->gradients();
+        gradients["Coulomb"] = g.at("Coulomb");
         if (is_hybrid) {
-            gradients["Exchange"] = K_total;
+            gradients["Exchange"] = g.at("Exchange");
             gradients["Exchange"]->scale(-g_hf);
         }
         if (is_lrc) {
-            gradients["Exchange,LR"] = wK_total;
+            gradients["Exchange,LR"] = g.at("Exchange,LR");
             gradients["Exchange,LR"]->scale(-g_hf_lr);
         }
     }

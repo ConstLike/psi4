@@ -43,6 +43,21 @@ class MintsHelper;
 
 namespace scfgrad {
 
+/// One weighted density set for the JK gradient: the engine accumulates
+///   sum_d weight_d * dE_JK[D_d]/dx
+/// over the list in a single derivative-integral sweep. Cb == Ca (same
+/// object) marks a restricted set; nb <= na is required (swap spins at the
+/// call site). Weights may be negative; every contraction is linear in the
+/// accumulated tensors.
+struct JKGradDensitySet {
+    SharedMatrix Ca;
+    SharedMatrix Cb;
+    SharedMatrix Da;
+    SharedMatrix Db;
+    SharedMatrix Dt;
+    double weight;
+};
+
 class JKGrad {
 
 protected:
@@ -69,6 +84,15 @@ protected:
     SharedMatrix Da_;
     SharedMatrix Db_;
     SharedMatrix Dt_;
+
+    /// Density list filled by add_density(); gradient-only.
+    std::vector<JKGradDensitySet> density_sets_;
+
+    /// Working list for one compute_gradient call: density_sets_, or the
+    /// single legacy Ca_/Cb_/Da_/Db_/Dt_ set at weight 1 when the list is
+    /// empty. Throws if neither is complete.
+    std::vector<JKGradDensitySet> dens_;
+    void stage_densities();
 
     bool do_J_;
     bool do_K_;
@@ -98,6 +122,16 @@ public:
     void set_Da(SharedMatrix Da) { Da_ = Da; }
     void set_Db(SharedMatrix Db) { Db_ = Db; }
     void set_Dt(SharedMatrix Dt) { Dt_ = Dt; }
+
+    /**
+    * Append one weighted density set for a multi-density gradient; the
+    * computed gradients are  sum_d weight_d * dE_JK[D_d]/dx  from one
+    * derivative-integral sweep. Requires nb <= na per set (swap spins at
+    * the call site); pass Cb = Ca (same object) for a restricted set.
+    * Gradient-only: compute_hessian throws when the list is non-empty.
+    */
+    void add_density(SharedMatrix Ca, SharedMatrix Cb, SharedMatrix Da, SharedMatrix Db,
+                     SharedMatrix Dt, double weight);
 
     /**
      * Cutoff for individual contributions to the J/K matrices
@@ -190,6 +224,10 @@ protected:
     size_t unit_b_;
     /// File number for J tensors
     size_t unit_c_;
+
+    /// Per-density fitting vectors: c_A = (A|mn) Dt_mn in build_Amn_terms,
+    /// metric-transformed in place to d_A = (A|B)^-1 c_B in build_AB_inv_terms.
+    std::vector<SharedVector> dvec_;
 
 public:
     DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints);

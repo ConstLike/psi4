@@ -209,6 +209,14 @@ foreach(test_name aediis-1
                   reks-rv-uv-equivalence
                   reks-guess-reorder
                   reks-numgrad-si
+                  reks-c2h4-22-grad-df-r1339
+                  reks-c2h4-22-grad-df-r1800
+                  reks-c2h4-22-grad-df-r2320
+                  reks-c2h4-22-grad-df-r3200
+                  reks-c2h4-44-grad-df-r1339
+                  reks-c2h4-44-grad-df-r1800
+                  reks-c2h4-44-grad-df-r2320
+                  reks-c2h4-44-grad-df-r3200
                   )
     add_subdirectory(${test_name})
 endforeach()

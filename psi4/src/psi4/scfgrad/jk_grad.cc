@@ -68,6 +68,39 @@ using namespace psi;
 namespace psi {
 namespace scfgrad {
 
+namespace {
+/// One (density, spin) K-side stream of the multi-density DF gradient: which
+/// disk entries it owns, which orbitals transform it, and the factor its
+/// quadratic contractions carry (weight, doubled for a restricted set whose
+/// beta stream is skipped).
+struct KStream {
+    int d;
+    size_t unit;
+    std::string entry;
+    std::string entry_w;
+    SharedMatrix C;
+    int nmo;
+    double kfactor;
+};
+
+std::vector<KStream> k_streams(const std::vector<JKGradDensitySet>& dens, size_t unit_a,
+                               size_t unit_b) {
+    std::vector<KStream> streams;
+    for (int d = 0; d < static_cast<int>(dens.size()); d++) {
+        const auto& ds = dens[d];
+        const bool restricted = (ds.Ca == ds.Cb);
+        const std::string tag = " " + std::to_string(d);
+        if (ds.Ca->colspi()[0] > 0)
+            streams.push_back({d, unit_a, "(A|ij)" + tag, "(A|w|ij)" + tag, ds.Ca,
+                               ds.Ca->colspi()[0], ds.weight * (restricted ? 2.0 : 1.0)});
+        if (!restricted && ds.Cb->colspi()[0] > 0)
+            streams.push_back({d, unit_b, "(A|ij)" + tag, "(A|w|ij)" + tag, ds.Cb,
+                               ds.Cb->colspi()[0], ds.weight});
+    }
+    return streams;
+}
+}  // namespace
+
 JKGrad::JKGrad(int deriv, std::shared_ptr<BasisSet> primary) :
     deriv_(deriv), primary_(primary)
 {
@@ -136,6 +169,21 @@ void JKGrad::common_init() {
     do_wK_ = false;
     omega_ = 0.0;
 }
+void JKGrad::add_density(SharedMatrix Ca, SharedMatrix Cb, SharedMatrix Da, SharedMatrix Db,
+                         SharedMatrix Dt, double weight) {
+    if (!(Ca && Cb && Da && Db && Dt))
+        throw PSIEXCEPTION("JKGrad::add_density: incomplete density set");
+    if (Cb->colspi()[0] > Ca->colspi()[0])
+        throw PSIEXCEPTION("JKGrad::add_density: nb > na (swap spins at the call site)");
+    density_sets_.push_back({Ca, Cb, Da, Db, Dt, weight});
+}
+void JKGrad::stage_densities() {
+    dens_ = density_sets_;
+    if (dens_.empty()) {
+        if (!(Ca_ && Cb_ && Da_ && Db_ && Dt_)) throw PSIEXCEPTION("Occupation/Density not set");
+        dens_.push_back({Ca_, Cb_, Da_, Db_, Dt_, 1.0});
+    }
+}
 DFJKGrad::DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints) :
     JKGrad(deriv,mints->get_basisset("ORBITAL")), auxiliary_(mints->get_basisset("DF_BASIS_SCF")), mints_(mints)
 {
@@ -175,7 +223,7 @@ void DFJKGrad::print_header() const {
 void DFJKGrad::compute_gradient() {
     if (!do_J_ && !do_K_ && !do_wK_) return;
 
-    if (!(Ca_ && Cb_ && Da_ && Db_ && Dt_)) throw PSIEXCEPTION("Occupation/Density not set");
+    stage_densities();
 
     // => Set up gradients <= //
     int natom = primary_->molecule()->natom();
@@ -296,10 +344,10 @@ void DFJKGrad::build_Amn_terms() {
 
     int nso = primary_->nbf();
     int naux = auxiliary_->nbf();
-    int na = Ca_->colspi()[0];
-    int nb = Cb_->colspi()[0];
-
-    bool restricted = (Ca_ == Cb_);
+    const int nd = static_cast<int>(dens_.size());
+    const auto streams = k_streams(dens_, unit_a_, unit_b_);
+    int na_max = 0;
+    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
 
     // => Integrals <= //
 
@@ -320,8 +368,8 @@ void DFJKGrad::build_Amn_terms() {
     size_t row_cost = 0L;
     row_cost += nso * (size_t)nso;
     if (do_K_ || do_wK_) {
-        row_cost += nso * (size_t)na;
-        row_cost += na * (size_t)na;
+        row_cost += nso * (size_t)na_max;
+        row_cost += na_max * (size_t)na_max;
     }
     size_t rows = memory_ / row_cost;
     rows = (rows > naux ? naux : rows);
@@ -345,12 +393,9 @@ void DFJKGrad::build_Amn_terms() {
 
     // => Temporary Buffers <= //
 
-    SharedVector c;
-    double* cp;
-
+    dvec_.clear();
     if (do_J_) {
-        c = std::make_shared<Vector>("c", naux);
-        cp = c->pointer();
+        for (int d = 0; d < nd; d++) dvec_.push_back(std::make_shared<Vector>("c", naux));
     }
 
     SharedMatrix Amn;
@@ -365,19 +410,14 @@ void DFJKGrad::build_Amn_terms() {
         Amn = std::make_shared<Matrix>("Amn", max_rows, nso * (size_t)nso);
         Amnp = Amn->pointer();
     }
-    if (do_K_ || do_wK_) {
-        Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na);
-        Aij = std::make_shared<Matrix>("Aij", max_rows, na * (size_t)na);
+    if ((do_K_ || do_wK_) && na_max > 0) {
+        Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na_max);
+        Aij = std::make_shared<Matrix>("Aij", max_rows, na_max * (size_t)na_max);
         Amip = Ami->pointer();
         Aijp = Aij->pointer();
     }
 
-    double** Dtp = Dt_->pointer();
-    double** Cap = Ca_->pointer();
-    double** Cbp = Cb_->pointer();
-
-    psio_address next_Aija = PSIO_ZERO;
-    psio_address next_Aijb = PSIO_ZERO;
+    std::vector<psio_address> next_Aij(streams.size(), PSIO_ZERO);
 
     // => Master Loop <= //
 
@@ -431,46 +471,37 @@ void DFJKGrad::build_Amn_terms() {
             }
         }
 
-        // > (A|mn) D_mn -> c_A < //
+        // > (A|mn) Dt_mn -> c_A, per density < //
         if (do_J_) {
-            C_DGEMV('N', np, nso * (size_t)nso, 1.0, Amnp[0], nso * (size_t)nso, Dtp[0], 1, 0.0, &cp[pstart], 1);
-        }
-
-        // > Alpha < //
-        if (do_K_ || do_wK_) {
-            // > (A|mn) C_ni -> (A|mi) < //
-            C_DGEMM('N', 'N', np * (size_t)nso, na, nso, 1.0, Amnp[0], nso, Cap[0], na, 0.0, Amip[0], na);
-
-            // > (A|mi) C_mj -> (A|ij) < //
-#pragma omp parallel for
-            for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', na, na, nso, 1.0, Amip[p], na, Cap[0], na, 0.0, &Aijp[0][p * (size_t)na * na], na);
+            for (int d = 0; d < nd; d++) {
+                C_DGEMV('N', np, nso * (size_t)nso, 1.0, Amnp[0], nso * (size_t)nso,
+                        dens_[d].Dt->pointer()[0], 1, 0.0, &dvec_[d]->pointer()[pstart], 1);
             }
-
-            // > Stripe < //
-            psio_->write(unit_a_, "(A|ij)", (char*)Aijp[0], sizeof(double) * np * na * na, next_Aija, &next_Aija);
         }
 
-        // > Beta < //
-        if (!restricted && (do_K_ || do_wK_)) {
-            // skip if there are no beta electrons
-            if (nb > 0){
-                // > (A|mn) C_ni -> (A|mi) < //
-                    C_DGEMM('N', 'N', np * (size_t)nso, nb, nso, 1.0, Amnp[0], nso, Cbp[0], nb, 0.0, Amip[0], na);
+        // > (A|ij) per K stream; the integral block is shared < //
+        if (do_K_ || do_wK_) {
+            for (size_t si = 0; si < streams.size(); si++) {
+                const auto& s = streams[si];
+                const int nmo = s.nmo;
+                double** Cp = s.C->pointer();
+
+                // > (A|mn) C_ni -> (A|mi) < //   (na_max row stride, nmo used)
+                C_DGEMM('N', 'N', np * (size_t)nso, nmo, nso, 1.0, Amnp[0], nso, Cp[0], nmo, 0.0,
+                        Amip[0], na_max);
 
                 // > (A|mi) C_mj -> (A|ij) < //
 #pragma omp parallel for
                 for (int p = 0; p < np; p++) {
-                    C_DGEMM('T', 'N', nb, nb, nso, 1.0, Amip[p], na, Cbp[0], nb, 0.0, &Aijp[0][p * (size_t)nb * nb], nb);
+                    C_DGEMM('T', 'N', nmo, nmo, nso, 1.0, Amip[p], na_max, Cp[0], nmo, 0.0,
+                            &Aijp[0][p * (size_t)nmo * nmo], nmo);
                 }
-            }
-            // > Stripe < //
-            psio_->write(unit_b_, "(A|ij)", (char*)Aijp[0], sizeof(double) * np * nb * nb, next_Aijb, &next_Aijb);
-        }
-    }
 
-    if (do_J_) {
-        psio_->write_entry(unit_c_, "c", (char*)cp, sizeof(double) * naux);
+                // > Stripe < //
+                psio_->write(s.unit, s.entry.c_str(), (char*)Aijp[0],
+                             sizeof(double) * np * nmo * nmo, next_Aij[si], &next_Aij[si]);
+            }
+        }
     }
 }
 void DFJKGrad::build_Amn_lr_terms() {
@@ -480,10 +511,9 @@ void DFJKGrad::build_Amn_lr_terms() {
 
     int nso = primary_->nbf();
     int naux = auxiliary_->nbf();
-    int na = Ca_->colspi()[0];
-    int nb = Cb_->colspi()[0];
-
-    bool restricted = (Ca_ == Cb_);
+    const auto streams = k_streams(dens_, unit_a_, unit_b_);
+    int na_max = 0;
+    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
 
     // => Integrals <= //
 
@@ -502,8 +532,8 @@ void DFJKGrad::build_Amn_lr_terms() {
     int maxP = auxiliary_->max_function_per_shell();
     size_t row_cost = 0L;
     row_cost += nso * (size_t)nso;
-    row_cost += nso * (size_t)na;
-    row_cost += na * (size_t)na;
+    row_cost += nso * (size_t)na_max;
+    row_cost += na_max * (size_t)na_max;
     size_t rows = memory_ / row_cost;
     rows = (rows > naux ? naux : rows);
     rows = (rows < maxP ? maxP : rows);
@@ -535,18 +565,14 @@ void DFJKGrad::build_Amn_lr_terms() {
     double** Aijp;
 
     Amn = std::make_shared<Matrix>("Amn", max_rows, nso * (size_t)nso);
-    Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na);
-    Aij = std::make_shared<Matrix>("Aij", max_rows, na * (size_t)na);
+    Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na_max);
+    Aij = std::make_shared<Matrix>("Aij", max_rows, na_max * (size_t)na_max);
 
     Amnp = Amn->pointer();
     Amip = Ami->pointer();
     Aijp = Aij->pointer();
 
-    double** Cap = Ca_->pointer();
-    double** Cbp = Cb_->pointer();
-
-    psio_address next_Aija = PSIO_ZERO;
-    psio_address next_Aijb = PSIO_ZERO;
+    std::vector<psio_address> next_Aij(streams.size(), PSIO_ZERO);
 
     // => Master Loop <= //
 
@@ -600,37 +626,26 @@ void DFJKGrad::build_Amn_lr_terms() {
             }
         }
 
-        // > Alpha < //
-        if (true) {
+        // > (A|w|ij) per K stream < //
+        for (size_t si = 0; si < streams.size(); si++) {
+            const auto& s = streams[si];
+            const int nmo = s.nmo;
+            double** Cp = s.C->pointer();
+
             // > (A|mn) C_ni -> (A|mi) < //
-            C_DGEMM('N', 'N', np * (size_t)nso, na, nso, 1.0, Amnp[0], nso, Cap[0], na, 0.0, Amip[0], na);
+            C_DGEMM('N', 'N', np * (size_t)nso, nmo, nso, 1.0, Amnp[0], nso, Cp[0], nmo, 0.0,
+                    Amip[0], na_max);
 
             // > (A|mi) C_mj -> (A|ij) < //
 #pragma omp parallel for
             for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', na, na, nso, 1.0, Amip[p], na, Cap[0], na, 0.0, &Aijp[0][p * (size_t)na * na], na);
+                C_DGEMM('T', 'N', nmo, nmo, nso, 1.0, Amip[p], na_max, Cp[0], nmo, 0.0,
+                        &Aijp[0][p * (size_t)nmo * nmo], nmo);
             }
 
             // > Stripe < //
-            psio_->write(unit_a_, "(A|w|ij)", (char*)Aijp[0], sizeof(double) * np * na * na, next_Aija, &next_Aija);
-        }
-
-        // > Beta < //
-        if (!restricted) {
-            // skip if there are no beta electrons
-            if (nb > 0) {
-                // > (A|mn) C_ni -> (A|mi) < //
-                C_DGEMM('N', 'N', np * (size_t)nso, nb, nso, 1.0, Amnp[0], nso, Cbp[0], nb, 0.0, Amip[0], na);
-
-                // > (A|mi) C_mj -> (A|ij) < //
-#pragma omp parallel for
-                for (int p = 0; p < np; p++) {
-                    C_DGEMM('T', 'N', nb, nb, nso, 1.0, Amip[p], na, Cbp[0], nb, 0.0, &Aijp[0][p * (size_t)nb * nb], nb);
-                }
-            }
-
-            // > Stripe < //
-            psio_->write(unit_b_, "(A|w|ij)", (char*)Aijp[0], sizeof(double) * np * nb * nb, next_Aijb, &next_Aijb);
+            psio_->write(s.unit, s.entry_w.c_str(), (char*)Aijp[0],
+                         sizeof(double) * np * nmo * nmo, next_Aij[si], &next_Aij[si]);
         }
     }
 }
@@ -638,10 +653,10 @@ void DFJKGrad::build_AB_inv_terms() {
     // => Sizing <= //
 
     int naux = auxiliary_->nbf();
-    int na = Ca_->colspi()[0];
-    int nb = Cb_->colspi()[0];
-
-    bool restricted = (Ca_ == Cb_);
+    const int nd = static_cast<int>(dens_.size());
+    const auto streams = k_streams(dens_, unit_a_, unit_b_);
+    int na_max = 0;
+    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
 
     // => Fitting Metric Full Inverse <= //
 
@@ -650,28 +665,24 @@ void DFJKGrad::build_AB_inv_terms() {
     SharedMatrix J = metric->get_metric();
     double** Jp = J->pointer();
 
-    // => d_A = (A|B)^{-1} c_B <= //
+    // => d_A = (A|B)^{-1} c_B, per density (dvec_ transformed in place) <= //
     if (do_J_) {
-        auto c = std::make_shared<Vector>("c", naux);
         auto d = std::make_shared<Vector>("d", naux);
-        double* cp = c->pointer();
         double* dp = d->pointer();
-
-        psio_->read_entry(unit_c_, "c", (char*)cp, sizeof(double) * naux);
-
-        C_DGEMV('N', naux, naux, 1.0, Jp[0], naux, cp, 1, 0.0, dp, 1);
-
-        psio_->write_entry(unit_c_, "c", (char*)dp, sizeof(double) * naux);
+        for (int di = 0; di < nd; di++) {
+            C_DGEMV('N', naux, naux, 1.0, Jp[0], naux, dvec_[di]->pointer(), 1, 0.0, dp, 1);
+            C_DCOPY(naux, dp, 1, dvec_[di]->pointer(), 1);
+        }
     }
 
-    if (!(do_K_ || do_wK_)) return;
+    if (!(do_K_ || do_wK_) || na_max == 0) return;
 
     int max_cols;
     size_t effective_memory = memory_ - 1L * naux * naux;
     size_t col_cost = 2L * naux;
     size_t cols = effective_memory / col_cost;
-    cols = (cols > na * (size_t)na ? na * (size_t)na : cols);
-    cols = (cols < na ? na : cols);
+    cols = (cols > na_max * (size_t)na_max ? na_max * (size_t)na_max : cols);
+    cols = (cols < na_max ? na_max : cols);
     max_cols = (int)cols;
 
     auto Aij = std::make_shared<Matrix>("Aij", naux, max_cols);
@@ -679,45 +690,45 @@ void DFJKGrad::build_AB_inv_terms() {
     double** Aijp = Aij->pointer();
     double** Bijp = Bij->pointer();
 
-    // K and wK 3 index temps
-    std::vector<std::string> buffers;
-    buffers.push_back("(A|ij)");
-    if (do_wK_) buffers.push_back("(A|w|ij)");
-
-    // Units and sizing for alpha/beta
-    std::vector<std::pair<size_t, size_t>> us_vec;
-    us_vec.push_back(std::make_pair(unit_a_, na));
-    if (!restricted) us_vec.push_back(std::make_pair(unit_b_, nb));
+    // K and wK 3 index temps: per stream, per buffer kind
+    std::vector<std::pair<std::string, size_t>> entries;  // (entry name, unit)
+    for (const auto& s : streams) {
+        entries.push_back(std::make_pair(s.entry, s.unit));
+        if (do_wK_) entries.push_back(std::make_pair(s.entry_w, s.unit));
+    }
+    std::vector<size_t> entry_nmo;
+    for (const auto& s : streams) {
+        entry_nmo.push_back(s.nmo);
+        if (do_wK_) entry_nmo.push_back(s.nmo);
+    }
 
     // Transform all three index buffers (A|B)(B|ij) -> (A|ij)
-    for (const auto& buff_name : buffers) {
-        for (const auto& us : us_vec) {
-            size_t unit_name = us.first;
-            size_t nmo_size = us.second;
-            size_t nmo_size2 = nmo_size * nmo_size;
-            // printf("%s | %zu %zu\n", buff_name.c_str(), unit_name, nmo_size);
+    for (size_t e = 0; e < entries.size(); e++) {
+        const std::string& buff_name = entries[e].first;
+        size_t unit_name = entries[e].second;
+        size_t nmo_size = entry_nmo[e];
+        size_t nmo_size2 = nmo_size * nmo_size;
 
-            psio_address next_Aija = PSIO_ZERO;
+        psio_address next_Aija = PSIO_ZERO;
 
-            for (long int ij = 0L; ij < nmo_size2; ij += max_cols) {
-                int ncols = (ij + max_cols >= nmo_size2 ? nmo_size2 - ij : max_cols);
+        for (long int ij = 0L; ij < nmo_size2; ij += max_cols) {
+            int ncols = (ij + max_cols >= nmo_size2 ? nmo_size2 - ij : max_cols);
 
-                // > Read < //
-                for (int Q = 0; Q < naux; Q++) {
-                    next_Aija = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * (size_t)nmo_size2 + ij));
-                    psio_->read(unit_name, buff_name.c_str(), (char*)Aijp[Q], sizeof(double) * ncols, next_Aija,
-                                &next_Aija);
-                }
+            // > Read < //
+            for (int Q = 0; Q < naux; Q++) {
+                next_Aija = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * (size_t)nmo_size2 + ij));
+                psio_->read(unit_name, buff_name.c_str(), (char*)Aijp[Q], sizeof(double) * ncols, next_Aija,
+                            &next_Aija);
+            }
 
-                // > GEMM <//
-                C_DGEMM('N', 'N', naux, ncols, naux, 1.0, Jp[0], naux, Aijp[0], max_cols, 0.0, Bijp[0], max_cols);
+            // > GEMM <//
+            C_DGEMM('N', 'N', naux, ncols, naux, 1.0, Jp[0], naux, Aijp[0], max_cols, 0.0, Bijp[0], max_cols);
 
-                // > Stripe < //
-                for (int Q = 0; Q < naux; Q++) {
-                    next_Aija = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * (size_t)nmo_size2 + ij));
-                    psio_->write(unit_name, buff_name.c_str(), (char*)Bijp[Q], sizeof(double) * ncols, next_Aija,
-                                 &next_Aija);
-                }
+            // > Stripe < //
+            for (int Q = 0; Q < naux; Q++) {
+                next_Aija = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * (size_t)nmo_size2 + ij));
+                psio_->write(unit_name, buff_name.c_str(), (char*)Bijp[Q], sizeof(double) * ncols, next_Aija,
+                             &next_Aija);
             }
         }
     }
@@ -728,10 +739,10 @@ void DFJKGrad::build_UV_terms() {
     // => Sizing <= //
 
     int naux = auxiliary_->nbf();
-    int na = Ca_->colspi()[0];
-    int nb = Cb_->colspi()[0];
-
-    bool restricted = (Ca_ == Cb_);
+    const auto streams = k_streams(dens_, unit_a_, unit_b_);
+    int na_max = 0;
+    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
+    if (na_max == 0) return;
 
     auto V = std::make_shared<Matrix>("W", naux, naux);
     double** Vp = V->pointer();
@@ -739,8 +750,7 @@ void DFJKGrad::build_UV_terms() {
     // => Memory Constraints <= //
 
     int max_rows;
-    size_t effective_memory = memory_ - 1L * naux * naux;
-    size_t row_cost = 2L * na * (size_t)na;
+    size_t row_cost = 2L * na_max * (size_t)na_max;
     size_t rows = memory_ / row_cost;
     rows = (rows > naux ? naux : rows);
     rows = (rows < 1L ? 1L : rows);
@@ -748,87 +758,52 @@ void DFJKGrad::build_UV_terms() {
 
     // => Temporary Buffers <= //
 
-    auto Aij = std::make_shared<Matrix>("Aij", max_rows, na * (size_t)na);
-    auto Bij = std::make_shared<Matrix>("Bij", max_rows, na * (size_t)na);
+    auto Aij = std::make_shared<Matrix>("Aij", max_rows, na_max * (size_t)na_max);
+    auto Bij = std::make_shared<Matrix>("Bij", max_rows, na_max * (size_t)na_max);
     double** Aijp = Aij->pointer();
     double** Bijp = Bij->pointer();
 
-    // => V < = //
+    // => V = sum_streams kfactor (A|ij)(B|ij) <= //
 
-    // > Alpha < //
-    if (true) {
+    V->zero();
+    for (const auto& s : streams) {
+        const size_t nmo2 = s.nmo * (size_t)s.nmo;
         psio_address next_Aij = PSIO_ZERO;
         for (int P = 0; P < naux; P += max_rows) {
             psio_address next_Bij = PSIO_ZERO;
             int nP = (P + max_rows >= naux ? naux - P : max_rows);
-            psio_->read(unit_a_, "(A|ij)", (char*)Aijp[0], sizeof(double) * nP * na * na, next_Aij, &next_Aij);
+            psio_->read(s.unit, s.entry.c_str(), (char*)Aijp[0], sizeof(double) * nP * nmo2, next_Aij, &next_Aij);
             for (int Q = 0; Q < naux; Q += max_rows) {
                 int nQ = (Q + max_rows >= naux ? naux - Q : max_rows);
-                psio_->read(unit_a_, "(A|ij)", (char*)Bijp[0], sizeof(double) * nQ * na * na, next_Bij, &next_Bij);
+                psio_->read(s.unit, s.entry.c_str(), (char*)Bijp[0], sizeof(double) * nQ * nmo2, next_Bij, &next_Bij);
 
-                C_DGEMM('N', 'T', nP, nQ, na * (size_t)na, 1.0, Aijp[0], na * (size_t)na, Bijp[0], na * (size_t)na, 0.0,
+                C_DGEMM('N', 'T', nP, nQ, nmo2, s.kfactor, Aijp[0], nmo2, Bijp[0], nmo2, 1.0,
                         &Vp[P][Q], naux);
             }
         }
-    }
-    // > Beta < //
-    if (!restricted) {
-        psio_address next_Aij = PSIO_ZERO;
-        for (int P = 0; P < naux; P += max_rows) {
-            psio_address next_Bij = PSIO_ZERO;
-            int nP = (P + max_rows >= naux ? naux - P : max_rows);
-            psio_->read(unit_b_, "(A|ij)", (char*)Aijp[0], sizeof(double) * nP * nb * nb, next_Aij, &next_Aij);
-            for (int Q = 0; Q < naux; Q += max_rows) {
-                int nQ = (Q + max_rows >= naux ? naux - Q : max_rows);
-                psio_->read(unit_b_, "(A|ij)", (char*)Bijp[0], sizeof(double) * nQ * nb * nb, next_Bij, &next_Bij);
-
-                C_DGEMM('N', 'T', nP, nQ, nb * (size_t)nb, 1.0, Aijp[0], nb * (size_t)nb, Bijp[0], nb * (size_t)nb, 1.0,
-                        &Vp[P][Q], naux);
-            }
-        }
-    } else {
-        V->scale(2.0);
     }
     psio_->write_entry(unit_c_, "V", (char*)Vp[0], sizeof(double) * naux * naux);
 
     if (!do_wK_) return;
 
-    // => W < = //
+    // => W = sum_streams kfactor sym[(A|ij)(B|w|ij)] <= //
+
     V->zero();
-
-    // > Alpha < //
-    if (true) {
+    for (const auto& s : streams) {
+        const size_t nmo2 = s.nmo * (size_t)s.nmo;
         psio_address next_Aij = PSIO_ZERO;
         for (int P = 0; P < naux; P += max_rows) {
             psio_address next_Bij = PSIO_ZERO;
             int nP = (P + max_rows >= naux ? naux - P : max_rows);
-            psio_->read(unit_a_, "(A|ij)", (char*)Aijp[0], sizeof(double) * nP * na * na, next_Aij, &next_Aij);
+            psio_->read(s.unit, s.entry.c_str(), (char*)Aijp[0], sizeof(double) * nP * nmo2, next_Aij, &next_Aij);
             for (int Q = 0; Q < naux; Q += max_rows) {
                 int nQ = (Q + max_rows >= naux ? naux - Q : max_rows);
-                psio_->read(unit_a_, "(A|w|ij)", (char*)Bijp[0], sizeof(double) * nQ * na * na, next_Bij, &next_Bij);
+                psio_->read(s.unit, s.entry_w.c_str(), (char*)Bijp[0], sizeof(double) * nQ * nmo2, next_Bij, &next_Bij);
 
-                C_DGEMM('N', 'T', nP, nQ, na * (size_t)na, 1.0, Aijp[0], na * (size_t)na, Bijp[0], na * (size_t)na, 0.0,
+                C_DGEMM('N', 'T', nP, nQ, nmo2, s.kfactor, Aijp[0], nmo2, Bijp[0], nmo2, 1.0,
                         &Vp[P][Q], naux);
             }
         }
-    }
-    // > Beta < //
-    if (!restricted) {
-        psio_address next_Aij = PSIO_ZERO;
-        for (int P = 0; P < naux; P += max_rows) {
-            psio_address next_Bij = PSIO_ZERO;
-            int nP = (P + max_rows >= naux ? naux - P : max_rows);
-            psio_->read(unit_b_, "(A|ij)", (char*)Aijp[0], sizeof(double) * nP * nb * nb, next_Aij, &next_Aij);
-            for (int Q = 0; Q < naux; Q += max_rows) {
-                int nQ = (Q + max_rows >= naux ? naux - Q : max_rows);
-                psio_->read(unit_b_, "(A|w|ij)", (char*)Bijp[0], sizeof(double) * nQ * nb * nb, next_Bij, &next_Bij);
-
-                C_DGEMM('N', 'T', nP, nQ, nb * (size_t)nb, 1.0, Aijp[0], nb * (size_t)nb, Bijp[0], nb * (size_t)nb, 1.0,
-                        &Vp[P][Q], naux);
-            }
-        }
-    } else {
-        V->scale(2.0);
     }
     V->hermitivitize();
     psio_->write_entry(unit_c_, "W", (char*)Vp[0], sizeof(double) * naux * naux);
@@ -841,12 +816,12 @@ void DFJKGrad::build_AB_x_terms()
     std::map<std::string, SharedMatrix> densities;
 
     if (do_J_) {
-        auto d = std::make_shared<Vector>("d", naux);
-        auto dp = d->pointer();
-        psio_->read_entry(unit_c_, "c", (char*) dp, sizeof(double) * naux);
         auto D = std::make_shared<Matrix>("D", naux, naux);
         auto Dp = D->pointer();
-        C_DGER(naux, naux, 1, dp, 1, dp, 1, Dp[0], naux);
+        for (size_t d = 0; d < dens_.size(); d++) {
+            double* dp = dvec_[d]->pointer();
+            C_DGER(naux, naux, dens_[d].weight, dp, 1, dp, 1, Dp[0], naux);
+        }
         densities["Coulomb"] = D;
     }
     if (do_K_) {
@@ -874,10 +849,10 @@ void DFJKGrad::build_Amn_x_terms() {
     int natom = primary_->molecule()->natom();
     int nso = primary_->nbf();
     int naux = auxiliary_->nbf();
-    int na = Ca_->colspi()[0];
-    int nb = Cb_->colspi()[0];
-
-    bool restricted = (Ca_ == Cb_);
+    const int nd = static_cast<int>(dens_.size());
+    const auto streams = k_streams(dens_, unit_a_, unit_b_);
+    int na_max = 0;
+    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
 
     // => Integrals <= //
 
@@ -901,21 +876,24 @@ void DFJKGrad::build_Amn_x_terms() {
     // => Memory Constraints <= //
 
     int max_rows;
-    if (do_K_ || do_wK_) {
+    {
         int maxP = auxiliary_->max_function_per_shell();
         size_t row_cost = 0L;
-        row_cost += nso * (size_t)nso;
-        if (do_wK_) {
+        if (do_J_) {
             row_cost += nso * (size_t)nso;
         }
-        row_cost += nso * (size_t)na;
-        row_cost += na * (size_t)na;
+        if (do_K_ || do_wK_) {
+            row_cost += nso * (size_t)nso;
+            if (do_wK_) {
+                row_cost += nso * (size_t)nso;
+            }
+            row_cost += nso * (size_t)na_max;
+            row_cost += na_max * (size_t)na_max;
+        }
         size_t rows = memory_ / row_cost;
         rows = (rows > naux ? naux : rows);
         rows = (rows < maxP ? maxP : rows);
         max_rows = (int)rows;
-    } else {
-        max_rows = auxiliary_->nshell();
     }
 
     // => Block Sizing <= //
@@ -935,29 +913,26 @@ void DFJKGrad::build_Amn_x_terms() {
 
     // => Temporary Buffers <= //
 
-    SharedVector d;
-    double* dp;
-
-    if (do_J_) {
-        d = std::make_shared<Vector>("d", naux);
-        dp = d->pointer();
-        psio_->read_entry(unit_c_, "c", (char*)dp, sizeof(double) * naux);
-    }
-
+    SharedMatrix Jmn;
     SharedMatrix Kmn;
     SharedMatrix wKmn;
     SharedMatrix Ami;
     SharedMatrix Aij;
 
+    double** Jmnp;
     double** Kmnp;
     double** wKmnp;
     double** Amip;
     double** Aijp;
 
-    if (do_K_ || do_wK_) {
+    if (do_J_) {
+        Jmn = std::make_shared<Matrix>("Jmn", max_rows, nso * (size_t)nso);
+        Jmnp = Jmn->pointer();
+    }
+    if ((do_K_ || do_wK_) && na_max > 0) {
         Kmn = std::make_shared<Matrix>("Kmn", max_rows, nso * (size_t)nso);
-        Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na);
-        Aij = std::make_shared<Matrix>("Aij", max_rows, na * (size_t)na);
+        Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na_max);
+        Aij = std::make_shared<Matrix>("Aij", max_rows, na_max * (size_t)na_max);
         Kmnp = Kmn->pointer();
         Amip = Ami->pointer();
         Aijp = Aij->pointer();
@@ -966,15 +941,6 @@ void DFJKGrad::build_Amn_x_terms() {
         wKmn = std::make_shared<Matrix>("wKmn", max_rows, nso * (size_t)nso);
         wKmnp = wKmn->pointer();
     }
-
-    double** Dtp = Dt_->pointer();
-    double** Cap = Ca_->pointer();
-    double** Cbp = Cb_->pointer();
-
-    psio_address next_Aija = PSIO_ZERO;
-    psio_address next_Aijb = PSIO_ZERO;
-    psio_address next_Awija = PSIO_ZERO;
-    psio_address next_Awijb = PSIO_ZERO;
 
     // => Temporary Gradients <= //
 
@@ -993,27 +959,27 @@ void DFJKGrad::build_Amn_x_terms() {
         }
     }
 
-    // => R/U doubling factor <= //
-
-    double factor = (restricted ? 2.0 : 1.0);
-
     // => Figure out required transforms <= //
 
-    // unit, disk buffer name, nmo_size, psio_address, output_buffer
-    std::vector<std::tuple<size_t, std::string, double**, size_t, psio_address*, double**>> transforms;
+    // One back-transform task per (K stream, disk buffer kind); the stream's
+    // kfactor folds the weight and the restricted doubling into the DGEMM.
+    struct TransformTask {
+        size_t unit;
+        std::string entry;
+        double** Cp;
+        size_t nmo;
+        psio_address addr;
+        double** retp;
+        double factor;
+    };
+    std::vector<TransformTask> transforms;
     if (do_K_ || do_wK_) {
-        transforms.push_back(std::make_tuple(unit_a_, "(A|ij)", Cap, na, &next_Aija, Kmnp));
-        // skip if there are no beta electrons
-        if (!restricted && nb > 0) {
-            transforms.push_back(std::make_tuple(unit_b_, "(A|ij)", Cbp, nb, &next_Aijb, Kmnp));
-        }
+        for (const auto& s : streams)
+            transforms.push_back({s.unit, s.entry, s.C->pointer(), (size_t)s.nmo, PSIO_ZERO, Kmnp, s.kfactor});
     }
     if (do_wK_) {
-        transforms.push_back(std::make_tuple(unit_a_, "(A|w|ij)", Cap, na, &next_Awija, wKmnp));
-        // skip if there are no beta electrons        
-        if (!restricted && nb > 0) {
-            transforms.push_back(std::make_tuple(unit_b_, "(A|w|ij)", Cbp, nb, &next_Awijb, wKmnp));
-        }
+        for (const auto& s : streams)
+            transforms.push_back({s.unit, s.entry_w, s.C->pointer(), (size_t)s.nmo, PSIO_ZERO, wKmnp, s.kfactor});
     }
 
     // => Master Loop <= //
@@ -1029,32 +995,36 @@ void DFJKGrad::build_Amn_x_terms() {
         int pstop = (Pstop == auxiliary_->nshell() ? naux : auxiliary_->shell(Pstop).function_index());
         int np = pstop - pstart;
 
-        // => J_mn^A <= //
+        // => J_mn^A / K_mn^A <= //
 
+        if (do_J_) {
+            Jmn->zero();
+            for (int d = 0; d < nd; d++) {
+                C_DGER(np, nso * (size_t)nso, dens_[d].weight, &dvec_[d]->pointer()[pstart], 1,
+                       dens_[d].Dt->pointer()[0], 1, Jmnp[0], nso * (size_t)nso);
+            }
+        }
         if (do_K_ || do_wK_) Kmn->zero();
         if (do_wK_) wKmn->zero();
-        for (const auto& trans : transforms) {
-            // > Unpack transform < //
-            size_t unit = std::get<0>(trans);
-            std::string buffer = std::get<1>(trans);
-            double** Cp = std::get<2>(trans);
-            size_t nmo = std::get<3>(trans);
-            psio_address* address = std::get<4>(trans);
-            double** retp = std::get<5>(trans);
+        for (auto& trans : transforms) {
+            double** Cp = trans.Cp;
+            size_t nmo = trans.nmo;
+            double** retp = trans.retp;
 
             size_t nmo2 = nmo * nmo;
 
             // > Stripe < //
-            psio_->read(unit, buffer.c_str(), (char*)Aijp[0], sizeof(double) * np * nmo2, *address, address);
+            psio_->read(trans.unit, trans.entry.c_str(), (char*)Aijp[0], sizeof(double) * np * nmo2,
+                        trans.addr, &trans.addr);
 
             // > (A|ij) C_mi -> (A|mj) < //
 #pragma omp parallel for
             for (int P = 0; P < np; P++) {
-                C_DGEMM('N', 'N', nso, nmo, nmo, 1.0, Cp[0], nmo, &Aijp[0][P * nmo2], nmo, 0.0, Amip[P], na);
+                C_DGEMM('N', 'N', nso, nmo, nmo, 1.0, Cp[0], nmo, &Aijp[0][P * nmo2], nmo, 0.0, Amip[P], na_max);
             }
 
             // > (A|mj) C_nj -> (A|mn) < //
-            C_DGEMM('N', 'T', np * (size_t)nso, nso, nmo, factor, Amip[0], na, Cp[0], nmo, 1.0, retp[0], nso);
+            C_DGEMM('N', 'T', np * (size_t)nso, nso, nmo, trans.factor, Amip[0], na_max, Cp[0], nmo, 1.0, retp[0], nso);
         }
 
         // > Integrals < //
@@ -1120,9 +1090,9 @@ void DFJKGrad::build_Amn_x_terms() {
             for (int p = 0; p < nP; p++) {
                 for (int m = 0; m < nM; m++) {
                     for (int n = 0; n < nN; n++) {
-                        //  J^x = (A|pq)^x d_A Dt_pq
+                        //  J^x = (A|pq)^x sum_d w_d d^d_A Dt^d_pq
                         if (do_J_) {
-                            double Ival = 1.0 * perm * dp[p + oP + pstart] * Dtp[m + oM][n + oN];
+                            double Ival = 1.0 * perm * Jmnp[p + oP][(m + oM) * nso + (n + oN)];
                             grad_Jp[aP][0] += Ival * (*Px);
                             grad_Jp[aP][1] += Ival * (*Py);
                             grad_Jp[aP][2] += Ival * (*Pz);
@@ -1281,6 +1251,9 @@ void DFJKGrad::compute_hessian() {
      *
      */
      // clang-format on
+
+    if (!density_sets_.empty())
+        throw PSIEXCEPTION("DFJKGrad::compute_hessian: density list is gradient-only");
 
     // => Set up hessians <= //
     int natom = primary_->molecule()->natom();
@@ -2230,15 +2203,16 @@ void DirectJKGrad::print_header() const {
 void DirectJKGrad::compute_gradient() {
     if (!do_J_ && !do_K_ && !do_wK_) return;
 
-    if (!(Ca_ && Cb_ && Da_ && Db_ && Dt_))
-        throw PSIEXCEPTION("Occupation/Density not set");
-    
+    stage_densities();
+
 #ifdef USING_BrianQC
     if (brianEnable) {
+        if (dens_.size() > 1 || dens_[0].weight != 1.0)
+            throw PSIEXCEPTION("DirectJKGrad: BrianQC has no multi-density gradient path");
         brianBool computeCoulomb = (do_J_ ? BRIAN_TRUE : BRIAN_FALSE);
         brianBool computeExchange = ((do_K_ || do_wK_) ? BRIAN_TRUE : BRIAN_FALSE);
         bool betaFlag = (brianRestrictionType != BRIAN_RESTRICTION_TYPE_RHF);
-        
+
         std::shared_ptr<Matrix> Jgrad, Kgrada, Kgradb;
         if (computeCoulomb) {
             Jgrad = std::make_shared<Matrix>("Coulomb Gradient", primary_->molecule()->natom(), 3);
@@ -2249,12 +2223,12 @@ void DirectJKGrad::compute_gradient() {
                 Kgradb = std::make_shared<Matrix>("Exchange Gradient beta", primary_->molecule()->natom(), 3);
             }
         }
-        
+
         brianOPTBuildGradientRepulsionDeriv(&brianCookie,
             &computeCoulomb,
             &computeExchange,
-            Da_->get_pointer(),
-            (betaFlag ? Db_->get_pointer() : nullptr),
+            dens_[0].Da->get_pointer(),
+            (betaFlag ? dens_[0].Db->get_pointer() : nullptr),
             (computeCoulomb ? Jgrad->get_pointer() : nullptr),
             (computeExchange ? Kgrada->get_pointer() : nullptr),
             ((computeExchange && betaFlag) ? Kgradb->get_pointer() : nullptr)
@@ -2341,9 +2315,15 @@ std::map<std::string, std::shared_ptr<Matrix>> DirectJKGrad::compute1(
         Kgrad.push_back(std::make_shared<Matrix>("KGrad", natom, 3));
     }
 
-    double** Dtp = Dt_->pointer();
-    double** Dap = Da_->pointer();
-    double** Dbp = Db_->pointer();
+    const int nd = static_cast<int>(dens_.size());
+    std::vector<double**> Dtp(nd), Dap(nd), Dbp(nd);
+    std::vector<double> wd(nd);
+    for (int d = 0; d < nd; d++) {
+        Dtp[d] = dens_[d].Dt->pointer();
+        Dap[d] = dens_[d].Da->pointer();
+        Dbp[d] = dens_[d].Db->pointer();
+        wd[d] = dens_[d].weight;
+    }
 
     size_t computed_shells = 0L;
     // shell pair blocks
@@ -2466,9 +2446,13 @@ std::map<std::string, std::shared_ptr<Matrix>> DirectJKGrad::compute1(
                         for (int q = 0; q < Qsize; q++) {
                             for (int r = 0; r < Rsize; r++) {
                                 for (int s = 0; s < Ssize; s++) {
-                                    Dpq = Dtp[p + Poff][q + Qoff];
-                                    Drs = Dtp[r + Roff][s + Soff];
-                                    val = prefactor * Dpq * Drs;
+                                    double dsum = 0.0;
+                                    for (int d = 0; d < nd; d++) {
+                                        Dpq = Dtp[d][p + Poff][q + Qoff];
+                                        Drs = Dtp[d][r + Roff][s + Soff];
+                                        dsum += wd[d] * Dpq * Drs;
+                                    }
+                                    val = prefactor * dsum;
                                     Ax += val * pAx[delta];
                                     Ay += val * pAy[delta];
                                     Az += val * pAz[delta];
@@ -2519,20 +2503,24 @@ std::map<std::string, std::shared_ptr<Matrix>> DirectJKGrad::compute1(
                         for (int q = 0; q < Qsize; q++) {
                             for (int r = 0; r < Rsize; r++) {
                                 for (int s = 0; s < Ssize; s++) {
-                                    val = 0.0;
-                                    Dpq = Dap[p + Poff][r + Roff];
-                                    Drs = Dap[q + Qoff][s + Soff];
-                                    val += prefactor * Dpq * Drs;
-                                    Dpq = Dap[p + Poff][s + Soff];
-                                    Drs = Dap[q + Qoff][r + Roff];
-                                    val += prefactor * Dpq * Drs;
-                                    Dpq = Dbp[p + Poff][r + Roff];
-                                    Drs = Dbp[q + Qoff][s + Soff];
-                                    val += prefactor * Dpq * Drs;
-                                    Dpq = Dbp[p + Poff][s + Soff];
-                                    Drs = Dbp[q + Qoff][r + Roff];
-                                    val += prefactor * Dpq * Drs;
-                                    val *= 0.5;
+                                    double dsum = 0.0;
+                                    for (int d = 0; d < nd; d++) {
+                                        double dval = 0.0;
+                                        Dpq = Dap[d][p + Poff][r + Roff];
+                                        Drs = Dap[d][q + Qoff][s + Soff];
+                                        dval += Dpq * Drs;
+                                        Dpq = Dap[d][p + Poff][s + Soff];
+                                        Drs = Dap[d][q + Qoff][r + Roff];
+                                        dval += Dpq * Drs;
+                                        Dpq = Dbp[d][p + Poff][r + Roff];
+                                        Drs = Dbp[d][q + Qoff][s + Soff];
+                                        dval += Dpq * Drs;
+                                        Dpq = Dbp[d][p + Poff][s + Soff];
+                                        Drs = Dbp[d][q + Qoff][r + Roff];
+                                        dval += Dpq * Drs;
+                                        dsum += wd[d] * dval;
+                                    }
+                                    val = 0.5 * prefactor * dsum;
                                     Ax += val * pAx[delta];
                                     Ay += val * pAy[delta];
                                     Az += val * pAz[delta];
@@ -2597,6 +2585,8 @@ std::map<std::string, std::shared_ptr<Matrix>> DirectJKGrad::compute1(
 void DirectJKGrad::compute_hessian() {
     if (!do_J_ && !do_K_ && !do_wK_) return;
 
+    if (!density_sets_.empty())
+        throw PSIEXCEPTION("DirectJKGrad::compute_hessian: density list is gradient-only");
     if (!(Ca_ && Cb_ && Da_ && Db_ && Dt_)) throw PSIEXCEPTION("Occupation/Density not set");
 
     // => Set up hessians <= //
