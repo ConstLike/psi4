@@ -637,13 +637,48 @@ def gradient(name, **kwargs):
     if lowername in integrated_basis_methods and userbas is None:
         kwargs['basis'] = '(auto)'
 
-    # * Analytic gradient segfaults on a REKS wavefunction; force finite differences.
-    if core.get_global_option('REFERENCE') == 'REKS' and str(kwargs.get('dertype')) != '0':
-        raise ValidationError(
-            f"gradient: REKS has no analytic gradient yet. Use 'dertype=0' (finite differences):\n"
-            "\n"
-            f"    psi4.optimize('{lowername}', dertype=0)\n"
-            f"    psi4.gradient('{lowername}', dertype=0)")
+    # * REKS derivative routing. SA-REKS (empty REKS_TARGET_STATES) has an analytic
+    #   gradient; SI/state-specific REKS is finite-difference only. The analytic path
+    #   contracts exact-ERI integral derivatives, so it pairs only with exact-ERI
+    #   SCF_TYPEs; the IPR penalty energy has no nuclear derivative.
+    if core.get_global_option('REFERENCE') == 'REKS':
+        _reks_dt_raw = kwargs.get('dertype', None)
+        if _reks_dt_raw is None:
+            _reks_dt = None
+        elif str(_reks_dt_raw).lower() in ('0', 'energy'):
+            _reks_dt = 0
+        elif str(_reks_dt_raw).lower() in ('1', 'gradient', 'first'):
+            _reks_dt = 1
+        else:
+            raise ValidationError(
+                f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
+        _reks_is_sa = not core.get_option('SCF', 'REKS_TARGET_STATES')
+        _reks_exact_eri = core.get_global_option('SCF_TYPE') in ('PK', 'DIRECT', 'OUT_OF_CORE')
+        _reks_ipr = core.get_option('SCF', 'REKS_DELOC_IPR_PENALTY') != 0.0
+        if not _reks_is_sa:
+            if _reks_dt == 1:
+                raise ValidationError(
+                    f"gradient: SI-REKS (REKS_TARGET_STATES set) has no analytic gradient. "
+                    f"Use 'dertype=0' (finite differences):\n"
+                    "\n"
+                    f"    psi4.gradient('{lowername}', dertype=0)")
+            kwargs['dertype'] = 0
+        elif _reks_dt == 1 and not _reks_exact_eri:
+            raise ValidationError(
+                f"gradient: the analytic SA-REKS gradient contracts exact-ERI integral "
+                f"derivatives; SCF_TYPE {core.get_global_option('SCF_TYPE')} would give a "
+                f"gradient inconsistent with its energy. Set 'scf_type pk' (or direct/"
+                f"out_of_core), or use 'dertype=0' (finite differences).")
+        elif _reks_dt == 1 and _reks_ipr:
+            raise ValidationError(
+                f"gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the SA-REKS energy "
+                f"but not to the analytic gradient. Use 'dertype=0' (finite differences).")
+        elif _reks_dt is None and (not _reks_exact_eri or _reks_ipr):
+            _reks_why = (f"SCF_TYPE {core.get_global_option('SCF_TYPE')}"
+                         if not _reks_exact_eri else "REKS_DELOC_IPR_PENALTY != 0")
+            core.print_out(f"gradient: SA-REKS analytic gradient unavailable with {_reks_why}; "
+                           f"falling back to finite differences (dertype=0).\n")
+            kwargs['dertype'] = 0
 
     # Orbital restart for finite differences: stage the user file before planning so
     # every displacement reads it. Pin the label so the points resolve the staged
@@ -1497,13 +1532,21 @@ def hessian(name, **kwargs):
     if lowername in integrated_basis_methods and userbas is None:
         kwargs['basis'] = '(auto)'
 
-    # * Analytic hessian crashes on a REKS wavefunction; force finite differences.
-    if core.get_global_option('REFERENCE') == 'REKS' and str(kwargs.get('dertype')) != '0':
-        raise ValidationError(
-            f"hessian: REKS has no analytic hessian yet. Use 'dertype=0' (finite differences):\n"
-            "\n"
-            f"    psi4.frequencies('{lowername}', dertype=0)\n"
-            f"    psi4.hessian('{lowername}', dertype=0)")
+    # * REKS hessian routing: no analytic hessian. SA-REKS (empty REKS_TARGET_STATES)
+    #   runs dertype=1 (finite difference of analytic gradients); SI-REKS runs dertype=0.
+    if core.get_global_option('REFERENCE') == 'REKS':
+        _reks_is_sa = not core.get_option('SCF', 'REKS_TARGET_STATES')
+        _reks_dt = str(kwargs.get('dertype')).lower()
+        if _reks_dt in ('none', '2', 'hessian', 'second'):
+            kwargs['dertype'] = 1 if _reks_is_sa else 0
+            core.print_out(f"hessian: REKS has no analytic hessian; "
+                           f"using dertype={kwargs['dertype']}.\n")
+        elif _reks_dt in ('1', 'gradient', 'first') and not _reks_is_sa:
+            raise ValidationError(
+                f"hessian: SI-REKS (REKS_TARGET_STATES set) has no analytic gradient for "
+                f"dertype=1. Use 'dertype=0' (finite differences):\n"
+                "\n"
+                f"    psi4.frequencies('{lowername}', dertype=0)")
 
     # Orbital restart for finite differences: stage the user file before planning so
     # every displacement reads it. Pin the label so the points resolve the staged

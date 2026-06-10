@@ -214,6 +214,9 @@ namespace scfgrad {
 SharedMatrix scfgrad(std::shared_ptr<scf::HF>, Options&);
 }
 namespace scfgrad {
+SharedMatrix reksgrad(std::shared_ptr<scf::HF>, Options&);
+}
+namespace scfgrad {
 SharedMatrix scfhess(std::shared_ptr<scf::HF>, Options&);
 }
 
@@ -321,6 +324,11 @@ void py_psi_prepare_options_for_module(std::string const& name) {
 SharedMatrix py_psi_scfgrad(std::shared_ptr<scf::HF> ref_wfn) {
     py_psi_prepare_options_for_module("SCF");
     return scfgrad::scfgrad(ref_wfn, Process::environment.options);
+}
+
+SharedMatrix py_psi_reksgrad(std::shared_ptr<scf::HF> ref_wfn) {
+    py_psi_prepare_options_for_module("SCF");
+    return scfgrad::reksgrad(ref_wfn, Process::environment.options);
 }
 
 SharedMatrix py_psi_scfhess(std::shared_ptr<scf::HF> ref_wfn) {
@@ -1379,6 +1387,7 @@ PYBIND11_MODULE(core, core) {
              "Doesn't work with Windows.");
     // modules
     core.def("scfgrad", py_psi_scfgrad, "ref_wfn"_a, "Run scfgrad, which is a specialized DF-SCF gradient program.");
+    core.def("reksgrad", py_psi_reksgrad, "ref_wfn"_a, "Run the analytic SA-REKS nuclear gradient.");
     core.def("scfhess", py_psi_scfhess, "ref_wfn"_a, "Run scfhess, which is a specialized DF-SCF hessian program.");
     core.def("dct", py_psi_dct, "ref_wfn"_a, "Runs the density cumulant (functional) theory code.");
     core.def("dfmp2", py_psi_dfmp2, "ref_wfn"_a, "Runs the DF-MP2 code.");

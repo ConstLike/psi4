@@ -5097,7 +5097,7 @@ double REKS::compute_E() {
 
     double dashD_E = scalar_variable("-D Energy");
     double E_pen   = compute_ipr_penalty_energy();
-    double E_total = E_SA + E_pen + vv10_E_rv_;
+    double E_total = E_SA + E_pen + vv10_E_rv_ + dashD_E;
 
     energies_["Nuclear"]      = nuclearrep_;
     energies_["One-Electron"] = one_electron_E;

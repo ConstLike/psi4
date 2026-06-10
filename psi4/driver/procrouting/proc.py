@@ -2203,7 +2203,13 @@ def scf_helper(name, post_scf=True, **kwargs):
                 raise ValidationError(
                     f"REKS_TARGET_STATES index {k} out of range, valid 0..{ssr_energies.size - 1}:\n"
                     f"    set reks_target_states [{max(0, min(k, ssr_energies.size - 1))}]")
+            # SSR ENERGIES are electronic; the additive -D correction (geometry-only,
+            # state-independent) shifts every adiabatic state equally. finalize_energy
+            # consumed the transient "-D Energy" input and published the correction
+            # under "DISPERSION CORRECTION ENERGY".
             e_state = float(ssr_energies[k])
+            if hasattr(scf_wfn, "_disp_functor"):
+                e_state += scf_wfn.scalar_variable("DISPERSION CORRECTION ENERGY")
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT ENERGY", e_state)
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
@@ -3019,7 +3025,11 @@ def run_scf_gradient(name, **kwargs):
         disp_grad = ref_wfn._disp_functor.compute_gradient(ref_wfn.molecule(), ref_wfn)
         ref_wfn.set_variable("-D Gradient", disp_grad)
 
-    grad = core.scfgrad(ref_wfn)
+    # SA-REKS has a solve-free analytic gradient; SI/state-specific REKS stays FD.
+    if core.get_option('SCF', 'REFERENCE') == 'REKS' and not core.get_option('SCF', 'REKS_TARGET_STATES'):
+        grad = core.reksgrad(ref_wfn)
+    else:
+        grad = core.scfgrad(ref_wfn)
 
     ref_wfn.set_gradient(grad)
 

@@ -539,11 +539,6 @@ class REKS : public HF {
         std::vector<double>& gamma_aa,
         std::vector<double>& gamma_ca) const;
 
-    /// Asymmetric generalized Fock for orbital gradient G[i,a] = 2*(F_gen[i,a]-F_gen[a,i]):
-    ///   F_gen[p,q] = sum_L C_L * (n_alpha_L[p] * Fa_L[p,q] + n_beta_L[p] * Fb_L[p,q]).
-    /// Asymmetric because row occupation weights differ across core/active/virt.
-    SharedMatrix build_generalized_fock() const;
-
     /// Build reel_.F_acc_MO = transform of Sum_L C_L (Fa_AO_L + Fb_AO_L), the
     /// C_L-weighted accumulated MO Fock.
     void build_F_acc_MO();
@@ -672,6 +667,33 @@ class REKS : public HF {
     /// Active accelerators this SCF iter for `@REKS iter ...` status string;
     /// labels in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","kDIIS"}, empty at iter<=0.
     [[nodiscard]] std::vector<std::string> get_iter_accel_labels() const;
+
+    /// Asymmetric generalized Fock for orbital gradient G[i,a] = 2*(F_gen[i,a]-F_gen[a,i]):
+    ///   F_gen[p,q] = sum_L C_L * (n_alpha_L[p] * Fa_L[p,q] + n_beta_L[p] * Fb_L[p,q]).
+    /// Asymmetric because row occupation weights differ across core/active/virt.
+    SharedMatrix build_generalized_fock() const;
+
+    /// SA pool manifest (immutable after make_cassette).
+    [[nodiscard]] const reks::studio::Cassette& sa_cassette() const { return sa_cassette_; }
+
+    /// Ensemble weight C_L of global microstate L.
+    [[nodiscard]] double microstate_weight(int L) const { return reel_.C_L[L]; }
+
+    /// AO base density of global microstate L, one spin.
+    [[nodiscard]] SharedMatrix microstate_density(int L, bool alpha) const {
+        return reel_.base_densities[base_idx(L, alpha)];
+    }
+
+    /// SA orbitals in the reel layout (AO x MO).
+    [[nodiscard]] SharedMatrix sa_orbitals() const { return reel_.Ca_fock_transform; }
+
+    /// Polarized two-spin clone of the functional; null until built.
+    [[nodiscard]] std::shared_ptr<SuperFunctional> polarized_functional() const {
+        return polarized_functional_;
+    }
+
+    /// IPR delocalization-penalty strength; 0.0 = penalty off.
+    [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }
 
 };
 

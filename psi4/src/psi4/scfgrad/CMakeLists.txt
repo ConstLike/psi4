@@ -1,5 +1,6 @@
 list(APPEND sources
   jk_grad.cc
+  reks_nuclear_gradient.cc
   response.cc
   scf_grad.cc
   wrapper.cc

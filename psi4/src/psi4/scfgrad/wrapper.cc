@@ -27,13 +27,16 @@
  */
 
 #include "scf_grad.h"
+#include "reks_nuclear_gradient.h"
 
 #include "psi4/psi4-dec.h"
 #include "psi4/libpsi4util/process.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libciomr/libciomr.h"
 #include "psi4/libscf_solver/rhf.h"
 #include "psi4/libscf_solver/uhf.h"
+#include "psi4/libscf_solver/reks.h"
 
 namespace psi{
 namespace scfgrad {
@@ -44,6 +47,19 @@ SharedMatrix scfgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
 
     SCFDeriv grad(ref_wfn, options);
     SharedMatrix G = grad.compute_gradient();
+
+    tstop();
+    return G;
+}
+
+SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
+{
+    tstart();
+
+    auto reks_wfn = std::dynamic_pointer_cast<scf::REKS>(ref_wfn);
+    if (!reks_wfn)
+        throw PSIEXCEPTION("reksgrad: wavefunction is not a REKS reference");
+    SharedMatrix G = reks_sa_gradient(reks_wfn, options);
 
     tstop();
     return G;
