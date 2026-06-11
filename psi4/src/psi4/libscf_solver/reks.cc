@@ -2344,11 +2344,6 @@ void REKS::reks_common_init() {
     if (lambda_ipr_ < 0.0)
         reks::report::input_error("REKS_DELOC_IPR_PENALTY must be >= 0.", false);
 
-    target_states_.clear();
-    for (int i = 0; i < options_["REKS_TARGET_STATES"].size(); ++i)
-        target_states_.push_back(
-            static_cast<int>(std::lround(options_["REKS_TARGET_STATES"][i].to_double())));
-
     ipr_prev_ = -1.0;
     ipr_prevprev_ = -1.0;
     ipr_guard_streak_ = 0;
@@ -3180,16 +3175,19 @@ void REKS::compute_si() {
         }
         bool any = false;
         for (const auto& roots : grad_orders) any = any || !roots.empty();
+        if (any && !reks::studio::grad::grad_catalog_available(catalog_.variant)) {
+            // No gradient catalog for this variant: the CURRENT ENERGY redirect
+            // (driver-side, reads SI_REKS_GRAD) still works; the analytic
+            // gradient does not. reksgrad refuses loudly without a deck.
+            outfile->Printf(
+                "  SI_REKS_GRAD ordered, but no gradient catalog is registered for "
+                "this REKS variant; no gradient deck built (dertype=0 available).\n");
+            any = false;
+        }
         if (any) {
-            std::vector<int> follow;
-            if (options_["REKS_FOLLOW_ROOT"].has_changed()) {
-                Data& src = options_["REKS_FOLLOW_ROOT"];
-                for (int i = 0; i < static_cast<int>(src.size()); ++i)
-                    follow.push_back(src[i].to_integer());
-            }
             grad_deck_ = reks::studio::grad::make_grad_deck(
                 catalog_, reks::studio::grad::make_grad_catalog(catalog_.variant),
-                sa_cassette_, si_cassettes_, si_results_, grad_orders, follow,
+                sa_cassette_, si_cassettes_, si_results_, grad_orders,
                 options_.get_double("REKS_GRAD_DEGEN_TOL"));
             grad_deck_built_ = true;
             reks::studio::grad::print_deck(grad_deck_);
@@ -3398,6 +3396,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         SIGradTargetData d;
         d.cassette = tg.cassette;
         d.root = tg.root;
+        d.followed = (static_cast<int>(t) == grad_deck_.followed);
         d.E_m = tg.E_m;
         d.C_eff = dens.C_eff;
         d.P_relax_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);

@@ -2183,26 +2183,29 @@ def scf_helper(name, post_scf=True, **kwargs):
         for pv in ["SCF TOTAL ENERGY", "CURRENT ENERGY", "CURRENT REFERENCE ENERGY"]:
             obj.set_variable(pv, e_scf)
 
-    # REKS: redirect CURRENT ENERGY onto a chosen adiabatic SI state so that
-    # energy / finite-difference gradient / optimize follow that surface; SCF
-    # TOTAL ENERGY stays the SA-REKS energy.
-    if isinstance(scf_wfn, core.REKS):
-        target_states = scf_wfn.target_states()
-        if target_states:
-            if len(target_states) > 1:
+    # REKS: SI_REKS_GRAD's followed target (the FIRST-LISTED root of the first
+    # nonempty cassette order; -1 = all -> lowest) redirects CURRENT ENERGY onto
+    # that adiabatic SI state, so energy / gradient / optimize follow that
+    # surface; SCF TOTAL ENERGY stays the SA-REKS energy.
+    if isinstance(scf_wfn, core.REKS) and core.has_option_changed('SCF', 'SI_REKS_GRAD'):
+        followed = None
+        for cassette, inner in enumerate(core.get_option('SCF', 'SI_REKS_GRAD')):
+            if inner:
+                k = int(round(inner[0]))
+                followed = (cassette, 0 if k == -1 else k)
+                break
+        if followed is not None:
+            cassette, k = followed
+            key = "SSR ENERGIES" if cassette == 0 else f"SSR ENERGIES K={cassette}"
+            if not scf_wfn.has_array_variable(key):
                 raise ValidationError(
-                    "REKS_TARGET_STATES takes one state for a numerical gradient:\n"
-                    f"    set reks_target_states [{target_states[0]}]")
-            k = target_states[0]
-            if not scf_wfn.has_array_variable("SSR ENERGIES"):
-                raise ValidationError(
-                    "REKS_TARGET_STATES needs SI states:\n"
-                    "    set si_reks_configs [[0, 1, 2, ...]]")
-            ssr_energies = scf_wfn.array_variable("SSR ENERGIES").to_array().flatten()
+                    f"SI_REKS_GRAD orders SI cassette {cassette} but the run has no "
+                    "such cassette:\n    set si_reks_configs [[0, 1, 2, ...], ...]")
+            ssr_energies = scf_wfn.array_variable(key).to_array().flatten()
             if k < 0 or k >= ssr_energies.size:
                 raise ValidationError(
-                    f"REKS_TARGET_STATES index {k} out of range, valid 0..{ssr_energies.size - 1}:\n"
-                    f"    set reks_target_states [{max(0, min(k, ssr_energies.size - 1))}]")
+                    f"SI_REKS_GRAD root {k} of cassette {cassette} out of range, "
+                    f"valid 0..{ssr_energies.size - 1}")
             # SSR ENERGIES are electronic; the additive -D correction (geometry-only,
             # state-independent) shifts every adiabatic state equally. finalize_energy
             # consumed the transient "-D Energy" input and published the correction
@@ -2214,8 +2217,8 @@ def scf_helper(name, post_scf=True, **kwargs):
                 obj.set_variable("CURRENT ENERGY", e_state)
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
             core.print_out(
-                f"\n  REKS: CURRENT ENERGY set to adiabatic SI state {k} = {e_state:.10f} Eh "
-                f"(SCF TOTAL ENERGY remains SA-REKS).\n")
+                f"\n  REKS: CURRENT ENERGY set to adiabatic SI state {k} (cassette "
+                f"{cassette}) = {e_state:.10f} Eh (SCF TOTAL ENERGY remains SA-REKS).\n")
 
     # We always would like to print a little property information
     if kwargs.get('scf_do_properties', True):
@@ -3016,69 +3019,25 @@ def run_scf_gradient(name, **kwargs):
     # Bypass the scf call if a reference wavefunction is given
     ref_wfn = kwargs.get('ref_wfn', None)
 
-    # SI-targeted REKS: order the gradient deck before SCF -- it is built at the
-    # end of compute_si. REKS_TARGET_STATES indexes the physical roots of the
-    # primary SI cassette, so cassette 0 carries the single target.
-    optstash_reks = None
-    if (ref_wfn is None and core.get_option('SCF', 'REFERENCE') == 'REKS'
-            and core.get_option('SCF', 'REKS_TARGET_STATES')):
-        target = int(round(core.get_option('SCF', 'REKS_TARGET_STATES')[0]))
-        # Cassette count mirrors the C++ build: unset SI_REKS_CONFIGS (and
-        # alias) -> the default pool, one cassette of all configs; explicit
-        # lists -> empty inner lists are dropped.
-        si_cfg = None
-        for si_opt in ('SI_REKS_CONFIGS', 'REKS_SI_CONFIGS'):
-            if core.has_option_changed('SCF', si_opt):
-                si_cfg = core.get_option('SCF', si_opt)
-                break
-        n_cassettes = 1 if si_cfg is None else max(
-            1, sum(1 for inner in si_cfg if inner))
-        optstash_reks = p4util.OptionsState(['SCF', 'SI_REKS_GRAD'])
-        if core.has_option_changed('SCF', 'SI_REKS_GRAD'):
-            core.print_out(
-                "run_scf_gradient: REKS_TARGET_STATES overrides the explicit "
-                "SI_REKS_GRAD orders for this gradient (restored afterwards).\n")
-        core.set_local_option('SCF', 'SI_REKS_GRAD',
-                              [[target]] + [[] for _ in range(n_cassettes - 1)])
+    if ref_wfn is None:
+        ref_wfn = run_scf(name, **kwargs)
 
-    # The stash must survive every throw below (SCF non-convergence, deck
-    # degeneracy guard, MINRES cap): a leaked SI_REKS_GRAD would order decks
-    # in every later calculation of the session, findif points included.
-    try:
-        if ref_wfn is None:
-            ref_wfn = run_scf(name, **kwargs)
+    if core.get_option('SCF', 'REFERENCE') in ['ROHF', 'CUHF']:
+        ref_wfn.semicanonicalize()
 
-        if core.get_option('SCF', 'REFERENCE') in ['ROHF', 'CUHF']:
-            ref_wfn.semicanonicalize()
+    if hasattr(ref_wfn, "_disp_functor"):
+        disp_grad = ref_wfn._disp_functor.compute_gradient(ref_wfn.molecule(), ref_wfn)
+        ref_wfn.set_variable("-D Gradient", disp_grad)
 
-        if hasattr(ref_wfn, "_disp_functor"):
-            disp_grad = ref_wfn._disp_functor.compute_gradient(ref_wfn.molecule(), ref_wfn)
-            ref_wfn.set_variable("-D Gradient", disp_grad)
-
-        # SA-REKS: the solve-free analytic gradient. SI-targeted REKS: the
-        # per-state response gradient on the deck ordered above. reksgrad
-        # dispatches on the deck. Mismatched record/deck combinations have no
-        # consistent "SCF TOTAL GRADIENT" -- refuse rather than publish an SI
-        # root gradient for an SA request (or the SA gradient for an SI target).
-        if isinstance(ref_wfn, core.REKS):
-            if not ref_wfn.is_sa() and not ref_wfn.has_si_gradient_deck():
-                raise ValidationError(
-                    "run_scf_gradient: SI-REKS target state without a gradient deck. "
-                    "Recompute through gradient() (it orders the deck before SCF), "
-                    "or use dertype=0 (finite differences).")
-            if ref_wfn.is_sa() and ref_wfn.has_si_gradient_deck():
-                raise ValidationError(
-                    "run_scf_gradient: SI_REKS_GRAD ordered a gradient deck but no "
-                    "target state is requested (REKS_TARGET_STATES empty), so the "
-                    "returned gradient would be an SI root mislabeled as the SA "
-                    "gradient. Set REKS_TARGET_STATES, unset SI_REKS_GRAD, or call "
-                    "core.reksgrad(wfn) directly for per-root publications.")
-            grad = core.reksgrad(ref_wfn)
-        else:
-            grad = core.scfgrad(ref_wfn)
-    finally:
-        if optstash_reks is not None:
-            optstash_reks.restore()
+    # REKS: reksgrad dispatches on the SI gradient deck (built at compute_si
+    # from the SI_REKS_GRAD orders; the followed target's gradient is returned,
+    # matching the CURRENT ENERGY redirect of run_scf). Without orders the
+    # solve-free SA path runs. Ordered-but-deckless runs are refused inside
+    # reksgrad rather than silently returning the SA gradient.
+    if isinstance(ref_wfn, core.REKS):
+        grad = core.reksgrad(ref_wfn)
+    else:
+        grad = core.scfgrad(ref_wfn)
 
     ref_wfn.set_gradient(grad)
 

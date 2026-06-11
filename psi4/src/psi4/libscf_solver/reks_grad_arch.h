@@ -207,20 +207,20 @@ struct GradDeck {
 };
 
 /// Build the gradient deck. orders[e] lists the requested roots of cassette e
-/// ({-1} = all physical roots); follow = {cassette, root} selects the target
-/// whose gradient the driver returns (empty = first ordered cassette's lowest
-/// ordered root). Validates every root against its cassette's n_physical,
-/// raises on quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against
-/// any other physical root), and derives the v-range with the same set
-/// algebra the energy run used (SA geminals_active; fon_relax::relax_groups
-/// over the union cassette).
+/// ({-1} = all physical roots). The followed target -- the one gradient the
+/// driver returns -- is the FIRST-LISTED root of the first nonempty order list
+/// ({-1} follows the lowest root); targets themselves are stored sorted.
+/// Validates every root against its cassette's n_physical, raises on
+/// quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against any other
+/// physical root), and derives the v-range with the same set algebra the
+/// energy run used (SA geminals_active; fon_relax::relax_groups over the
+/// union cassette).
 GradDeck make_grad_deck(const Catalog& catalog,
                         const GradCatalog& gcat,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
-                        const std::vector<int>& follow,
                         double degen_tol);
 
 /// One-block deck summary print: targets (with energies), followed target,

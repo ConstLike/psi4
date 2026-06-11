@@ -1,9 +1,9 @@
 #! REKS(4,4) pure-HF finite-difference (dertype=0) gradients, started from RHF
 #! orbitals via GUESS=READ (restart_file staged at every displacement):
 #!   1) RHF on stretched linear H4 saves orbitals to a .npy.
-#!   2) SA-REKS gradient   (reks_target_states empty -> CURRENT ENERGY = SA energy).
-#!   3) S0 SI-REKS gradient (reks_target_states [0] -> CURRENT ENERGY = SSR state 0).
-#!   4) S2 SI-REKS gradient (reks_target_states [2] -> CURRENT ENERGY = SSR state 2).
+#!   2) SA-REKS gradient   (si_reks_grad empty -> CURRENT ENERGY = SA energy).
+#!   3) S0 SI-REKS gradient (si_reks_grad [[0]] -> CURRENT ENERGY = SSR state 0).
+#!   4) S2 SI-REKS gradient (si_reks_grad [[2]] -> CURRENT ENERGY = SSR state 2).
 #! Only the final gradient is checked. SA/S0/S2 are distinct surfaces.
 
 import numpy as np
@@ -62,14 +62,14 @@ ref_s2 = psi4.core.Matrix.from_array(np.array([
     [-0.0000000001, -0.0000000000,  0.0225114072],
 ]))
 
-psi4.set_options({'reks_target_states': []})
+psi4.set_options({'si_reks_grad': [[]]})
 g_sa = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
 psi4.compare_matrices(ref_sa, g_sa, 5, 'REKS44 SA-REKS numerical gradient')  #TEST
 
-psi4.set_options({'reks_target_states': [0]})
+psi4.set_options({'si_reks_grad': [[0]]})
 g_s0 = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
 psi4.compare_matrices(ref_s0, g_s0, 5, 'REKS44 S0 SI-REKS numerical gradient')  #TEST
 
-psi4.set_options({'reks_target_states': [2]})
+psi4.set_options({'si_reks_grad': [[2]]})
 g_s2 = psi4.gradient('hf', dertype=0, restart_file=RHF_NPY)
 psi4.compare_matrices(ref_s2, g_s2, 5, 'REKS44 S2 SI-REKS numerical gradient')  #TEST

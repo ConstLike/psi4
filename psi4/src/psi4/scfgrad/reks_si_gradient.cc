@@ -305,8 +305,10 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             "SSR ROOT " + std::to_string(d.root) + " GRADIENT CASSETTE " +
                 std::to_string(d.cassette),
             total);
-        if (!followed_total) followed_total = total;
+        if (d.followed) followed_total = total;
     }
+    if (!followed_total)
+        throw PSIEXCEPTION("reks_si_gradient: no followed target in the deck.");
 
     return followed_total;
 }

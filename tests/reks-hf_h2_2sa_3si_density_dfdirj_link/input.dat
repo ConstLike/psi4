@@ -105,9 +105,9 @@ def run_point(R, mode, prev_backup):
     else:
         opts["guess"] = "sad"
     psi4.set_options(opts)
-    if OPTS.get("reks_target_states"):
+    if any(OPTS.get("si_reks_grad", [])):
         # SI-gradient test: gradient() routes to the analytic per-state
-        # response gradient (REKS_TARGET_STATES). E_sa stays the ensemble.
+        # response gradient (SI_REKS_GRAD orders). E_sa stays the ensemble.
         G, wfn = psi4.gradient(FUNCTIONAL, return_wfn=True)
         E = wfn.scalar_variable("SCF TOTAL ENERGY")
         grad = {}

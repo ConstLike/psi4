@@ -598,7 +598,6 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
-                        const std::vector<int>& follow,
                         double degen_tol) {
     if (gcat.n_configs != sa_cassette.n_configs() ||
         gcat.n_microstates != sa_cassette.n_catalog_microstates()) {
@@ -664,26 +663,22 @@ GradDeck make_grad_deck(const Catalog& catalog,
             "REKS grad::make_grad_deck: no ordered targets (every order list empty).");
     }
 
-    // Followed target: explicit (cassette, root), or the first ordered cassette's
-    // lowest ordered root (= targets[0] by construction order).
-    if (!follow.empty()) {
-        if (follow.size() != 2) {
-            throw std::runtime_error(
-                "REKS grad::make_grad_deck: REKS_FOLLOW_ROOT must be [cassette, root].");
-        }
-        deck.followed = -1;
+    // Followed target: the FIRST-LISTED root of the first nonempty order list
+    // ({-1} = all -> the lowest root). Input listing order is user intent here,
+    // exactly like cassette 0 = primary in SI_REKS_CONFIGS.
+    deck.followed = -1;
+    for (size_t e = 0; e < orders.size() && deck.followed < 0; ++e) {
+        if (orders[e].empty()) continue;
+        const int m_follow = (orders[e][0] == -1) ? 0 : orders[e][0];
         for (size_t t = 0; t < deck.targets.size(); ++t) {
-            if (deck.targets[t].cassette == follow[0] && deck.targets[t].root == follow[1])
+            if (deck.targets[t].cassette == static_cast<int>(e) &&
+                deck.targets[t].root == m_follow)
                 deck.followed = static_cast<int>(t);
         }
-        if (deck.followed < 0) {
-            throw std::runtime_error(
-                "REKS grad::make_grad_deck: followed target (cassette " +
-                std::to_string(follow[0]) + ", root " + std::to_string(follow[1]) +
-                ") is not among the ordered targets.");
-        }
-    } else {
-        deck.followed = 0;
+    }
+    if (deck.followed < 0) {
+        throw std::runtime_error(
+            "REKS grad::make_grad_deck: could not resolve the followed target.");
     }
 
     // v-range. SA variables: the SCF pool's active slots (dE_SA/dn = 0 holds for

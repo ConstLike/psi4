@@ -65,7 +65,7 @@ psi4.set_options(
         "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
         "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],  # extra dets [alpha(M)|beta(M)], SA-only
         "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
-        "reks_target_states": [],  # SA target -> analytic gradient path
+        # SA target (no si_reks_grad orders) -> analytic gradient path
         # TRAH seeded at the bundled converged solution stays in its basin;
         # the reference solve used exactly this (GVB-DIIS prep -> TRAH polish).
         "reks_use_trah": True,

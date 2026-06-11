@@ -1782,23 +1782,19 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             in MO basis, bypasses Fock diagonalization for the orbital update.
             Default ORBITAL. -*/
         options.add_str("REKS_DIIS_FORMULATION", "ORBITAL", "CFM ORBITAL");
-        /*- Adiabatic SI state(s) whose energy defines CURRENT ENERGY, selecting the
-            surface that energy/finite-difference-gradient/optimize follow. Each entry
-            is a 0-indexed physical root of the primary SI cassette (K=0), 0 = ground.
-            Empty (default) keeps CURRENT ENERGY = SA-REKS energy (unchanged behavior).
-            Numerical (finite-difference) gradients differentiate one scalar, so exactly
-            one state is allowed; a longer list throws (multi-state-at-once is reserved
-            for the future analytic gradient). Example: set reks_target_states [1]. -*/
-        options.add("REKS_TARGET_STATES", new ArrayType());
-        /*- SI analytic-gradient orders: list-of-lists mirroring SI_REKS_CONFIGS.
-            Inner list e = the physical roots of SI cassette e whose gradients
-            are ordered; [] = none for that cassette, [-1] = all physical roots.
-            Top-level empty (default) = no gradient deck. -*/
+        /*- SI state targeting, the single REKS surface-selection option:
+            list-of-lists mirroring SI_REKS_CONFIGS. Inner list e = the
+            0-indexed adiabatic physical roots of SI cassette e (sorted by
+            energy, 0 = ground) whose gradients are ordered; [] = none for
+            that cassette, [-1] = all physical roots. The FIRST-LISTED root of
+            the first nonempty list is the followed target: its energy defines
+            CURRENT ENERGY (the surface energy/gradient/optimize follow) and
+            its gradient is the one the driver returns; every ordered gradient
+            is published as "SSR ROOT m GRADIENT CASSETTE e". Top-level empty
+            (default) = SA ensemble, no gradient deck.
+            Example: set si_reks_grad [[1, 0], []] follows S1 of cassette 0
+            and also publishes the S0 gradient. -*/
         options.add("SI_REKS_GRAD", new ArrayType());
-        /*- Followed SI gradient target [cassette, root]: the single gradient the
-            driver returns. Default: the first ordered cassette's lowest ordered
-            root. Must name an ordered target. -*/
-        options.add("REKS_FOLLOW_ROOT", new ArrayType());
         /*- Quasi-degeneracy guard of the SI gradient deck (Hartree): ordering a
             root whose gap to any other physical root of its cassette is below
             this threshold raises -- individual eigenvector gradients are
