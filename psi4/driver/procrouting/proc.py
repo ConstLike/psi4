@@ -3015,22 +3015,70 @@ def run_scf_gradient(name, **kwargs):
 
     # Bypass the scf call if a reference wavefunction is given
     ref_wfn = kwargs.get('ref_wfn', None)
-    if ref_wfn is None:
-        ref_wfn = run_scf(name, **kwargs)
 
-    if core.get_option('SCF', 'REFERENCE') in ['ROHF', 'CUHF']:
-        ref_wfn.semicanonicalize()
+    # SI-targeted REKS: order the gradient deck before SCF -- it is built at the
+    # end of compute_si. REKS_TARGET_STATES indexes the physical roots of the
+    # primary SI cassette, so cassette 0 carries the single target.
+    optstash_reks = None
+    if (ref_wfn is None and core.get_option('SCF', 'REFERENCE') == 'REKS'
+            and core.get_option('SCF', 'REKS_TARGET_STATES')):
+        target = int(round(core.get_option('SCF', 'REKS_TARGET_STATES')[0]))
+        # Cassette count mirrors the C++ build: unset SI_REKS_CONFIGS (and
+        # alias) -> the default pool, one cassette of all configs; explicit
+        # lists -> empty inner lists are dropped.
+        si_cfg = None
+        for si_opt in ('SI_REKS_CONFIGS', 'REKS_SI_CONFIGS'):
+            if core.has_option_changed('SCF', si_opt):
+                si_cfg = core.get_option('SCF', si_opt)
+                break
+        n_cassettes = 1 if si_cfg is None else max(
+            1, sum(1 for inner in si_cfg if inner))
+        optstash_reks = p4util.OptionsState(['SCF', 'SI_REKS_GRAD'])
+        if core.has_option_changed('SCF', 'SI_REKS_GRAD'):
+            core.print_out(
+                "run_scf_gradient: REKS_TARGET_STATES overrides the explicit "
+                "SI_REKS_GRAD orders for this gradient (restored afterwards).\n")
+        core.set_local_option('SCF', 'SI_REKS_GRAD',
+                              [[target]] + [[] for _ in range(n_cassettes - 1)])
 
-    if hasattr(ref_wfn, "_disp_functor"):
-        disp_grad = ref_wfn._disp_functor.compute_gradient(ref_wfn.molecule(), ref_wfn)
-        ref_wfn.set_variable("-D Gradient", disp_grad)
+    # The stash must survive every throw below (SCF non-convergence, deck
+    # degeneracy guard, MINRES cap): a leaked SI_REKS_GRAD would order decks
+    # in every later calculation of the session, findif points included.
+    try:
+        if ref_wfn is None:
+            ref_wfn = run_scf(name, **kwargs)
 
-    # SA-REKS has a solve-free analytic gradient; SI/state-specific REKS stays FD.
-    # The wavefunction's own record decides; live options may have drifted since SCF.
-    if isinstance(ref_wfn, core.REKS) and ref_wfn.is_sa():
-        grad = core.reksgrad(ref_wfn)
-    else:
-        grad = core.scfgrad(ref_wfn)
+        if core.get_option('SCF', 'REFERENCE') in ['ROHF', 'CUHF']:
+            ref_wfn.semicanonicalize()
+
+        if hasattr(ref_wfn, "_disp_functor"):
+            disp_grad = ref_wfn._disp_functor.compute_gradient(ref_wfn.molecule(), ref_wfn)
+            ref_wfn.set_variable("-D Gradient", disp_grad)
+
+        # SA-REKS: the solve-free analytic gradient. SI-targeted REKS: the
+        # per-state response gradient on the deck ordered above. reksgrad
+        # dispatches on the deck. Mismatched record/deck combinations have no
+        # consistent "SCF TOTAL GRADIENT" -- refuse rather than publish an SI
+        # root gradient for an SA request (or the SA gradient for an SI target).
+        if isinstance(ref_wfn, core.REKS):
+            if not ref_wfn.is_sa() and not ref_wfn.has_si_gradient_deck():
+                raise ValidationError(
+                    "run_scf_gradient: SI-REKS target state without a gradient deck. "
+                    "Recompute through gradient() (it orders the deck before SCF), "
+                    "or use dertype=0 (finite differences).")
+            if ref_wfn.is_sa() and ref_wfn.has_si_gradient_deck():
+                raise ValidationError(
+                    "run_scf_gradient: SI_REKS_GRAD ordered a gradient deck but no "
+                    "target state is requested (REKS_TARGET_STATES empty), so the "
+                    "returned gradient would be an SI root mislabeled as the SA "
+                    "gradient. Set REKS_TARGET_STATES, unset SI_REKS_GRAD, or call "
+                    "core.reksgrad(wfn) directly for per-root publications.")
+            grad = core.reksgrad(ref_wfn)
+        else:
+            grad = core.scfgrad(ref_wfn)
+    finally:
+        if optstash_reks is not None:
+            optstash_reks.restore()
 
     ref_wfn.set_gradient(grad)
 

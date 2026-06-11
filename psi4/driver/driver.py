@@ -647,10 +647,11 @@ def gradient(name, **kwargs):
         kwargs['basis'] = '(auto)'
 
     # * REKS derivative routing. SA-REKS (empty REKS_TARGET_STATES) has an analytic
-    #   gradient; SI/state-specific REKS is finite-difference only. The analytic path
-    #   runs the per-microstate JK-derivative sweep through the SCF_TYPE-matched
-    #   JKGrad engine, so it pairs with every SCF_TYPE that has such an engine;
-    #   the IPR penalty and VV10 energies have no nuclear derivative.
+    #   gradient; SI/state-specific REKS has an analytic per-state response gradient
+    #   for HF with an emitted gradient catalog, finite differences otherwise. Both
+    #   analytic paths run the per-microstate JK-derivative sweep through the
+    #   SCF_TYPE-matched JKGrad engine, so they pair with every SCF_TYPE that has
+    #   such an engine; the IPR penalty and VV10 energies have no nuclear derivative.
     if core.get_global_option('REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
         if _reks_dt_raw is None:
@@ -676,13 +677,59 @@ def gradient(name, **kwargs):
                       or _reks_disp.get("type") == "nl"
                       or bool(_reks_disp.get("nlc", False)))
         if not _reks_is_sa:
-            if _reks_dt == 1:
+            # Analytic SI gradient feasibility: HF functional (the response solve
+            # is HF-only until the f_xc kernel extension), a JK-derivative engine,
+            # an emitted gradient catalog for the variant, one target state, and
+            # an SI pool to target.
+            _ref = kwargs.get('ref_wfn')
+            if isinstance(_ref, core.REKS):
+                _reks_targets = list(_ref.target_states())
+            else:
+                _reks_targets = list(core.get_option('SCF', 'REKS_TARGET_STATES'))
+            _reks_spec = core.get_option('SCF', 'REKS')
+            _reks_catalog = (len(_reks_spec) == 4
+                             and core.reks_si_grad_catalog_available(
+                                 int(round(_reks_spec[0])), int(round(_reks_spec[1])),
+                                 int(round(_reks_spec[3])), int(round(_reks_spec[2]))))
+            _reks_is_hf = lowername in ('hf', 'scf')
+            # SI pool: unset option (and its alias) means the DEFAULT pool
+            # (one cassette of all configs); explicitly-set empty means SA-only.
+            _reks_si_pool = True
+            for _reks_si_opt in ('SI_REKS_CONFIGS', 'REKS_SI_CONFIGS'):
+                if core.has_option_changed('SCF', _reks_si_opt):
+                    _reks_si_pool = any(core.get_option('SCF', _reks_si_opt))
+                    break
+            _reks_si_why = []
+            if not _reks_is_hf:
+                _reks_si_why.append(f"functional {lowername} (HF-only stage)")
+            if not _reks_analytic_eri:
+                _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
+            if _reks_ipr:
+                _reks_si_why.append("REKS_DELOC_IPR_PENALTY != 0")
+            if _reks_vv10:
+                _reks_si_why.append("VV10")
+            if not _reks_catalog:
+                _reks_si_why.append("no gradient catalog for this REKS variant")
+            if len(_reks_targets) != 1:
+                _reks_si_why.append("REKS_TARGET_STATES needs exactly one state")
+            if not _reks_si_pool:
+                _reks_si_why.append("SI_REKS_CONFIGS empty")
+            if _reks_dt == 0:
+                pass
+            elif not _reks_si_why:
+                pass  # planner negotiates the analytic SI path (dertype 1)
+            elif _reks_dt == 1:
                 raise ValidationError(
-                    f"gradient: SI-REKS (REKS_TARGET_STATES set) has no analytic gradient. "
-                    f"Use 'dertype=0' (finite differences):\n"
+                    f"gradient: the analytic SI-REKS gradient is unavailable with "
+                    f"{'; '.join(_reks_si_why)}. Use 'dertype=0' (finite differences):\n"
                     "\n"
                     f"    psi4.gradient('{lowername}', dertype=0)")
-            kwargs['dertype'] = 0
+            else:
+                core.print_out(
+                    f"gradient: SI-REKS analytic gradient unavailable with "
+                    f"{'; '.join(_reks_si_why)}; falling back to finite differences "
+                    f"(dertype=0).\n")
+                kwargs['dertype'] = 0
         elif _reks_dt == 1 and not _reks_analytic_eri:
             raise ValidationError(
                 f"gradient: the analytic SA-REKS gradient has no JK-derivative engine for "

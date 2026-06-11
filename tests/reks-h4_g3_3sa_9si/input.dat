@@ -7,16 +7,17 @@ TEST_NAME  = 'h4_g3_3sa_9si'
 R_VALUES   = [2.9, 2.95]
 N_ATOMS    = 4
 OUT_DIR    = os.getcwd()
-OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_debug': 1, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [4, 4, 0, 0], 'reks_sa_weights': [0.3333333333333333, 0.3333333333333333, 0.3333333333333333], 'reks_m_fon': 1.99999999, 'si_reks_configs': [[0, 1, 2, 4, 5, 16, 17, 6, 7]]}
+OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_debug': 1, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [4, 4, 0, 0], 'reks_grad_selfcheck': True, 'reks_sa_weights': [0.3333333333333333, 0.3333333333333333, 0.3333333333333333], 'reks_m_fon': 1.99999999, 'si_reks_configs': [[0, 1, 2, 4, 5, 16, 17, 6, 7]]}
 FUNCTIONAL = 'bhhlyp'
 MODES      = ["cold", "read"]
 
 ATOL_E    = 1e-07
 ATOL_E_SI = 1e-05
 ATOL_FON  = 1e-05
+ATOL_GRAD = 1e-05
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=2.9000': {'E_sa': -1.7390131560331654, 'n_iter': 13, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3913570696959383, 'm1_1_3': 1.4046285073722447, 'n0_0_3': 1.5526557189764438, 'n0_1_2': 1.3233331653978826, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.9922845270258753, 'K0_S1': -1.7431810655089757, 'K0_S2': -1.7233908406886014, 'K0_S3': -1.7096680739668053, 'K0_S4': -1.706516005642312, 'K0_S5': -1.690991693789481, 'K0_S6': -1.6505144595533323, 'K0_S7': -1.572333576116616, 'K0_S8': -1.389823577635161}}, 'R=2.9500': {'E_sa': -1.7359205349155031, 'n_iter': 15, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3714825164943405, 'm1_1_3': 1.3826521017387927, 'n0_0_3': 1.5286003686322682, 'n0_1_2': 1.3065280888594124, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.991616617830592, 'K0_S1': -1.740965008246814, 'K0_S2': -1.72096603161608, 'K0_S3': -1.7069189129420574, 'K0_S4': -1.7063004557267438, 'K0_S5': -1.6897820945605397, 'K0_S6': -1.6464803296698394, 'K0_S7': -1.5713224920783833, 'K0_S8': -1.3882358532548236}}}, 'read': {'R=2.9500': {'E_sa': -1.7359205349502502, 'n_iter': 9, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3714727620978049, 'm1_1_3': 1.3826540463855104, 'n0_0_3': 1.5286016499020707, 'n0_1_2': 1.3065277838745128, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.9916162724470752, 'K0_S1': -1.7409597707499644, 'K0_S2': -1.720971498318524, 'K0_S3': -1.7069177465379037, 'K0_S4': -1.7063025516099157, 'K0_S5': -1.6897813346571093, 'K0_S6': -1.6464806571615886, 'K0_S7': -1.5713208768686888, 'K0_S8': -1.38823702061267}}}}
+REF = {'cold': {'R=2.9000': {'E_sa': -1.7390131560331625, 'n_iter': 13, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3913641929174119, 'm1_1_3': 1.4046298456194684, 'n0_0_3': 1.552655718976439, 'n0_1_2': 1.3233331653978597, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.992284636626162, 'K0_S1': -1.7431809908609552, 'K0_S2': -1.7233910392180454, 'K0_S3': -1.7096680739668013, 'K0_S4': -1.7065160153777157, 'K0_S5': -1.6909916748266176, 'K0_S6': -1.6505144595533296, 'K0_S7': -1.5723335907534164, 'K0_S8': -1.389823820632216}}, 'R=2.9500': {'E_sa': -1.735920534915501, 'n_iter': 15, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3714605653867724, 'm1_1_3': 1.3826521485200032, 'n0_0_3': 1.5286003686336633, 'n0_1_2': 1.3065280888627036, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.991616024000669, 'K0_S1': -1.7409653165509666, 'K0_S2': -1.7209660521145367, 'K0_S3': -1.7069189129420925, 'K0_S4': -1.7063004202613796, 'K0_S5': -1.6897822984164672, 'K0_S6': -1.6464803296698312, 'K0_S7': -1.5713224723554835, 'K0_S8': -1.388234593620525}}}, 'read': {'R=2.9500': {'E_sa': -1.735920534950252, 'n_iter': 9, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.3714682265327, 'm1_1_3': 1.3826506837630839, 'n0_0_3': 1.5286016499020723, 'n0_1_2': 1.3065277838745164, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -1.991616242331161, 'K0_S1': -1.740959873505551, 'K0_S2': -1.7209711783288546, 'K0_S3': -1.7069177465379037, 'K0_S4': -1.7063025714407165, 'K0_S5': -1.6897813918440412, 'K0_S6': -1.6464806571615886, 'K0_S7': -1.571320861538403, 'K0_S8': -1.3882369490606823}}}}
 
 
 def make_mol(R):
@@ -106,13 +107,26 @@ def run_point(R, mode, prev_backup):
     else:
         opts["guess"] = "sad"
     psi4.set_options(opts)
-    E, wfn = psi4.energy(FUNCTIONAL, return_wfn=True)
+    if OPTS.get("reks_target_states"):
+        # SI-gradient test: gradient() routes to the analytic per-state
+        # response gradient (REKS_TARGET_STATES). E_sa stays the ensemble.
+        G, wfn = psi4.gradient(FUNCTIONAL, return_wfn=True)
+        E = wfn.scalar_variable("SCF TOTAL ENERGY")
+        grad = {}
+        for a in range(G.rows(0)):
+            for x, ax in enumerate("xyz"):
+                grad[f"a{a}_{ax}"] = float(G.get(a, x))
+    else:
+        E, wfn = psi4.energy(FUNCTIONAL, return_wfn=True)
+        grad = {}
     rec = {
         "E_sa":   float(E),
         "n_iter": int(wfn.iteration_),
         "fon":    _collect_fons(wfn),
         "E_si":   _collect_e_si(wfn),
     }
+    if grad:
+        rec["grad"] = grad
     src_npy = wfn.get_scratch_filename(180) + ".npy"
     backup = None
     if os.path.exists(src_npy):
@@ -139,6 +153,11 @@ def _check(prefix, rec, ref):
         if got is None:
             raise AssertionError(f"{prefix} E_si[{k}] missing")
         compare_values(v, got, ATOL_E_SI, f"{prefix} E_si[{k}]")  #TEST
+    for k, v in ref.get("grad", {}).items():
+        got = rec.get("grad", {}).get(k)
+        if got is None:
+            raise AssertionError(f"{prefix} grad[{k}] missing")
+        compare_values(v, got, ATOL_GRAD, f"{prefix} grad[{k}]")  #TEST
     # Set equality: no extra physical SI state may appear (rank-increase
     # regression). rec E_si uses the same penalty filter as REF, so any key in
     # rec but not REF is a genuinely new physical eigenstate, not a sentinel.

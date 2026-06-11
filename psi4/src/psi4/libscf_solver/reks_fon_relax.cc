@@ -290,24 +290,15 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     return max_delta;
 }
 
-// One side (generation): relax the SI.active \ SA.active geminals, grouped by
-// primary K, by outer Gauss-Seidel sweeps over the groups until
-// max_delta < OUTER_TOL. SA-active geminals are skipped (keep their SCF FON).
+// One side (generation): relax this side's relax_groups() geminals by outer
+// Gauss-Seidel sweeps over the primary-K groups until max_delta < OUTER_TOL.
 // No iteration cap: block-coordinate descent with a descent guarantee converges.
 void optimize_side(const studio::Cassette&      si_cassette,
-                   const studio::Cassette&      sa_cassette,
                    const SideOps&             side,
+                   const std::map<int, std::vector<int>>& groups,
                    const std::vector<double>& E_L,
                    studio::FONSnapshot&         snap,
                    int                        debug_level) {
-    std::map<int, std::vector<int>> groups;
-    const std::vector<int>& sa_active = side.active(sa_cassette);
-    for (int g : side.active(si_cassette)) {
-        if (std::find(sa_active.begin(), sa_active.end(), g) != sa_active.end()) continue;
-        int K = find_primary_K(si_cassette, side, g);
-        if (K < 0) continue;
-        groups[K].push_back(g);
-    }
     if (groups.empty()) return;
 
     auto preset = Config1DNR::post_scf_preset();
@@ -328,17 +319,36 @@ void optimize_side(const studio::Cassette&      si_cassette,
 
 }  // namespace
 
+std::array<std::map<int, std::vector<int>>, studio::kMaxGen>
+relax_groups(const studio::Cassette& si_cassette,
+             const studio::Cassette& sa_cassette) {
+    std::array<std::map<int, std::vector<int>>, studio::kMaxGen> groups;
+    for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
+        SideOps side{ gen, studio::generation_letter(gen) };
+        const std::vector<int>& sa_active = side.active(sa_cassette);
+        for (int g : side.active(si_cassette)) {
+            if (std::find(sa_active.begin(), sa_active.end(), g) != sa_active.end())
+                continue;
+            int K = find_primary_K(si_cassette, side, g);
+            if (K < 0) continue;
+            groups[gen][K].push_back(g);
+        }
+    }
+    return groups;
+}
+
 Result optimize(const studio::Cassette&      si_cassette,
                            const studio::Cassette&      sa_cassette,
                            const studio::FONSnapshot&   fons_initial,
                            const std::vector<double>& E_L,
                            int                        debug_level) {
     studio::FONSnapshot snap = fons_initial;
+    const auto groups = relax_groups(si_cassette, sa_cassette);
     // Relax every FON generation the SI cassette carries (n, m, u, ...): each is
     // an independent block-coordinate side, all driven by the same N-dim NR.
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
         SideOps side{ gen, studio::generation_letter(gen) };
-        optimize_side(si_cassette, sa_cassette, side, E_L, snap, debug_level);
+        optimize_side(si_cassette, side, groups[gen], E_L, snap, debug_level);
     }
     return Result{ std::move(snap.layers) };
 }

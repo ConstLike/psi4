@@ -45,6 +45,7 @@
 #include "reks_naturals.h"
 #include "reks_report.h"
 #include "reks_fon_relax.h"
+#include "reks_grad_arch.h"
 #include "psi4/libfock/v.h"
 #include <vector>
 #include <memory>
@@ -131,6 +132,51 @@ class REKS : public HF {
 
     std::vector<reks::SIResult> si_results_;
 
+    /// SI gradient deck, built at the end of compute_si() when SI_REKS_GRAD
+    /// orders targets. Eigenvector pointers reference si_results_ -- valid for
+    /// this object's lifetime only.
+    reks::studio::grad::GradDeck grad_deck_;
+    bool grad_deck_built_ = false;
+
+   public:
+    /// One ordered SI target's state-side gradient inputs: everything the
+    /// nuclear crew contracts with derivative integrals. AO basis throughout.
+    struct SIGradTargetData {
+        int cassette = -1;
+        int root = -1;
+        double E_m = 0.0;
+        std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
+        SharedMatrix P_relax_ao;       ///< channel (A) relaxed density
+        SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights
+        /// Channels (D)/(E): derivative-Fock contraction entries
+        /// tr(R T^{s,l(2e)}_L) * weight; R symmetric AO.
+        struct RTEntry {
+            int L;
+            int spin;
+            SharedMatrix R_ao;
+            double weight;
+        };
+        std::vector<RTEntry> rt_entries;
+        /// Channel (F): weight * d'(D1|D2)_J cross-Coulomb bilinears.
+        struct FEntry {
+            SharedMatrix D1_ao;
+            SharedMatrix D2_ao;
+            double weight;
+        };
+        std::vector<FEntry> f_entries;
+    };
+
+    /// True when compute_si built an SI gradient deck (SI_REKS_GRAD orders).
+    [[nodiscard]] bool has_si_gradient_deck() const { return grad_deck_built_; }
+
+    /// Run the CP-REKS response for every ordered target of the gradient deck
+    /// and package the nuclear-sweep inputs. Requires compute_si() to have
+    /// built the deck (SI_REKS_GRAD); HF-content only until the f_xc kernel
+    /// extension. Throws without a deck.
+    std::vector<SIGradTargetData> build_si_gradient_data();
+
+   protected:
+
     /// Refill C_core_active_buffer_ with [Ca_(:,0..Ncore_), Ca_(:,active_mo_indices_)].
     /// Lazy-allocates if shape mismatch.
     void fill_C_core_active();
@@ -158,6 +204,10 @@ class REKS : public HF {
     std::shared_ptr<SuperFunctional> polarized_functional_;
 
     int reks_debug_ = 0;           ///< 0=none, 1=energies, 2=matrices, 3=all
+
+    /// REKS_GRAD_SELFCHECK: rebuild each SI cassette's H/S from the gradient
+    /// term tables in compute_si and throw on disparity with the runtime build.
+    bool reks_grad_selfcheck_ = false;
 
     /// Stage timing (parallel to timer_on/off; gated by reks_debug_>=1).
     mutable std::map<std::string, double> scf_iter_times_;
@@ -685,8 +735,9 @@ class REKS : public HF {
         return reel_.base_densities[base_idx(L, alpha)];
     }
 
-    /// Occupied-orbital factor of microstate L, one spin: Ca_ columns
-    /// [0..Ncore_) + {active_mo_indices_[i] : occ_spin[i] = 1}, so that
+    /// Occupied-orbital factor of microstate L, one spin: Fock-snapshot
+    /// (reel_.Ca_fock_transform) columns [0..Ncore_) +
+    /// {active_mo_indices_[i] : occ_spin[i] = 1}, so that
     /// microstate_density(L, s) == C C^T exactly. May have zero columns.
     [[nodiscard]] SharedMatrix microstate_occupied_orbitals(int L, bool alpha) const;
 

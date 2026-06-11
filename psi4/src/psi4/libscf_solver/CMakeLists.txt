@@ -5,10 +5,16 @@ list(APPEND sources
   mom.cc
   reks.cc
   reks22_scheme0_spin0.cc
+  reks22_scheme0_spin0_grad.cc
   reks44_scheme0_spin0.cc
+  reks44_scheme0_spin0_grad.cc
   reks44_scheme1_spin0.cc
   reks66_scheme0_spin0.cc
+  reks66_scheme0_spin0_grad.cc
   reks_arch.cc
+  reks_grad_arch.cc
+  reks_cpreks.cc
+  reks_response.cc
   reks_cassette.cc
   reks_rdm.cc
   reks_scf.cc

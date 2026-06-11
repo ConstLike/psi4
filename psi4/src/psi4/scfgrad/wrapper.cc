@@ -59,7 +59,11 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
     auto reks_wfn = std::dynamic_pointer_cast<scf::REKS>(ref_wfn);
     if (!reks_wfn)
         throw PSIEXCEPTION("reksgrad: wavefunction is not a REKS reference");
-    SharedMatrix G = reks_sa_gradient(reks_wfn, options);
+    // SI deck ordered -> per-state response gradient; otherwise the
+    // shipped solve-free SA path (bit-identical without a deck).
+    SharedMatrix G = reks_wfn->has_si_gradient_deck()
+                         ? reks_si_gradient(reks_wfn, options)
+                         : reks_sa_gradient(reks_wfn, options);
 
     tstop();
     return G;

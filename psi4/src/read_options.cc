@@ -1748,6 +1748,12 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Debug level for REKS output. 0=none, 1=energies/diagnostics per iteration,
             2=matrices, 3=all. If not set (default -1), falls back to the global DEBUG option. -*/
         options.add_int("REKS_DEBUG", -1);
+        /*- Gradient-catalog parity self-check: rebuild each SI cassette's
+            Hamiltonian and overlap from the gradient term tables after
+            compute_si and compare element-wise against the runtime build.
+            Throws on disparity. Requires a variant with an emitted gradient
+            catalog. Default false. -*/
+        options.add_bool("REKS_GRAD_SELFCHECK", false);
         /*- Trust-Region Augmented Hessian (TRAH) combined solver (Helmich-Paris,
             JCP 154, 164104 (2021); 156, 204104 (2022)): orbital rotations and FON
             optimized jointly via a trust-region step. Default false: GVB-DIIS is the
@@ -1784,6 +1790,26 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             one state is allowed; a longer list throws (multi-state-at-once is reserved
             for the future analytic gradient). Example: set reks_target_states [1]. -*/
         options.add("REKS_TARGET_STATES", new ArrayType());
+        /*- SI analytic-gradient orders: list-of-lists mirroring SI_REKS_CONFIGS.
+            Inner list e = the physical roots of SI cassette e whose gradients
+            are ordered; [] = none for that cassette, [-1] = all physical roots.
+            Top-level empty (default) = no gradient deck. -*/
+        options.add("SI_REKS_GRAD", new ArrayType());
+        /*- Followed SI gradient target [cassette, root]: the single gradient the
+            driver returns. Default: the first ordered cassette's lowest ordered
+            root. Must name an ordered target. -*/
+        options.add("REKS_FOLLOW_ROOT", new ArrayType());
+        /*- Quasi-degeneracy guard of the SI gradient deck (Hartree): ordering a
+            root whose gap to any other physical root of its cassette is below
+            this threshold raises -- individual eigenvector gradients are
+            ill-defined at a degeneracy. -*/
+        options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
+        /*- Publish the SI-gradient response intermediates (multiplier vectors,
+            response densities, W parts, weight derivatives, dense A_eff dump)
+            as wavefunction arrays for the external rebuild oracles. The dense
+            A_eff dump costs one operator apply per rotation pair per target --
+            debug-grade, never needed for the gradient itself. Default false. -*/
+        options.add_bool("REKS_GRAD_ORACLE", false);
         /*- SUBSECTION Fractional Occupation UHF/UKS -*/
 
         /*- The iteration to start fractionally occupying orbitals (or 0 for no fractional occupation) -*/

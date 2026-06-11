@@ -28,7 +28,10 @@
 
 #include "reks.h"
 #include "reks_arch.h"
+#include "reks_cpreks.h"
+#include "reks_grad_arch.h"
 #include "reks_objectives.h"
+#include "reks_response.h"
 
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/process.h"
@@ -445,6 +448,22 @@ void REKS::form_V() {
 }
 
 void REKS::finalize() {
+    // Re-anchor the base densities on the Fock-snapshot orbitals. The SCF loop
+    // applies the solver's orbital step (form_C) and rebuilds densities
+    // (form_D) AFTER the Fock build that passed convergence, so at exit
+    // base_densities sit one never-evaluated step ahead of the state of
+    // record (reel: E_L, Focks, lagrangians, FONs, Ca_fock_transform). Every
+    // post-SCF consumer -- SI Hamiltonian gap states, properties, SA and SI
+    // gradient sweeps -- must read densities of the SAME orbital set as the
+    // multipliers, or the gradient identity inherits an O(d_convergence)
+    // inconsistency (exposed by the two-form gate at 1e-10; invisible to FD).
+    if (catalog_.data && reel_.Ca_fock_transform &&
+        !call_sheet_.sa_referenced_bitmask.empty()) {
+        reks::scf::build_base_densities(
+            sa_cassette_, call_sheet_.sa_referenced_bitmask, reel_, Ncore_,
+            active_mo_indices_, reel_.Ca_fock_transform);
+    }
+
     // Print the converged E[SA-REKS] energy decomposition (per-config + extra-microstate terms).
     if (catalog_.data && !sa_cassette_.K_indices.empty()) {
         std::vector<double> e_config;
@@ -622,7 +641,16 @@ void REKS::finalize() {
     K_.reset();
     wK_.reset();
 
-    HF::finalize();
+    // The SI gradient's response solve (build_si_gradient_data) applies
+    // A_eff through the SCF JK object at gradient time; keep it alive when
+    // a gradient deck is ordered (architecture Sec. 8.2).
+    if (grad_deck_built_) {
+        auto jk_keep = jk_;
+        HF::finalize();
+        jk_ = jk_keep;
+    } else {
+        HF::finalize();
+    }
 }
 
 SharedMatrix REKS::build_generalized_fock() const {
@@ -2277,6 +2305,8 @@ void REKS::reks_common_init() {
     int reks_dbg = options_.get_int("REKS_DEBUG");
     reks_debug_ = (reks_dbg >= 0) ? reks_dbg : options_.get_int("DEBUG");
 
+    reks_grad_selfcheck_ = options_.get_bool("REKS_GRAD_SELFCHECK");
+
     si_computed_ = false;
 
     // FON interpolant delta (process-wide global).
@@ -2896,7 +2926,12 @@ SharedMatrix REKS::microstate_occupied_orbitals(int L, bool alpha) const {
     auto C = std::make_shared<Matrix>("C_occ microstate L=" + std::to_string(L),
                                       nso, static_cast<int>(cols.size()));
     if (!cols.empty()) {
-        double** Cp = Ca_->pointer(0);
+        // Fock-snapshot orbitals: base_densities were built from these, so the
+        // factorization contract C C^T == microstate_density holds exactly
+        // (live Ca_ carries the solver's post-convergence orbital update).
+        const SharedMatrix& C_src =
+            reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
+        double** Cp = C_src->pointer(0);
         double** Op = C->pointer(0);
         for (int mu = 0; mu < nso; ++mu)
             for (size_t j = 0; j < cols.size(); ++j)
@@ -3025,11 +3060,14 @@ void REKS::compute_si() {
     const bool needs_xc = functional_->needs_xc();
 
     // SCF form_D built only the SA-referenced patterns; build the SI-only patterns
-    // here from the live Ca_. Ca_ is unchanged since the converged form_D, so these
-    // gap densities are bit-identical to a per-iteration form_D build.
+    // here from the Reel's Fock-snapshot orbitals. The live Ca_ carries the
+    // solver's last (never re-evaluated) orbital update past the convergence
+    // check, so only the snapshot is consistent with the frozen E_L / Focks /
+    // SA densities the SI Hamiltonian and the gradient deck read.
     if (!call_sheet_.si_only_bitmask.empty()) {
         reks::scf::build_base_densities(sa_cassette_, call_sheet_.si_only_bitmask,
-                                        reel_, Ncore_, active_mo_indices_, Ca_);
+                                        reel_, Ncore_, active_mo_indices_,
+                                        reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_);
     }
 
     // SCF built the per-L Fock cache only for the SA cassette's L set; each SI
@@ -3100,6 +3138,20 @@ void REKS::compute_si() {
                 reel_.lagrangians, functional_->x_alpha(), H_si, n_out);
             reks::si::build_overlap(
                 reel_, cassette, S_si, n_overlap);
+            if (reks_grad_selfcheck_) {
+                const auto gcat =
+                    reks::studio::grad::make_grad_catalog(catalog_.variant);
+                reks::studio::grad::selfcheck_si_parity(
+                    gcat, cassette, reel_.fon_state, reel_.E_L,
+                    reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
+                    active_mo_indices_, active_eri_pool, reel_.lagrangians,
+                    functional_->x_alpha(), H_si, S_si, n_out);
+                reks::studio::grad::selfcheck_dfon_parity(
+                    gcat, cassette, sa_cassette_, reel_.fon_state, reel_.E_L,
+                    reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
+                    active_mo_indices_, active_eri_pool, reel_.lagrangians,
+                    functional_->x_alpha());
+            }
             si_results_[k] = reks::si::diagonalize(
                 cassette, std::move(H_si), std::move(S_si), n_out);
         }
@@ -3107,9 +3159,476 @@ void REKS::compute_si() {
 
     if (!si_results_.empty()) si_result_ = si_results_[0];
     si_computed_ = true;
+
+    // Gradient deck: built only when SI_REKS_GRAD orders targets. Validates
+    // roots/degeneracy and derives the v-range; consumption is the response
+    // stage's job.
+    if (options_["SI_REKS_GRAD"].has_changed() && !si_results_.empty()) {
+        std::vector<std::vector<int>> grad_orders;
+        {
+            Data& src = options_["SI_REKS_GRAD"];
+            const int n = static_cast<int>(src.size());
+            grad_orders.reserve(n);
+            for (int i = 0; i < n; ++i) {
+                std::vector<int> roots;
+                const int n_inner = static_cast<int>(src[i].size());
+                roots.reserve(n_inner);
+                for (int j = 0; j < n_inner; ++j)
+                    roots.push_back(src[i][j].to_integer());
+                grad_orders.push_back(std::move(roots));
+            }
+        }
+        bool any = false;
+        for (const auto& roots : grad_orders) any = any || !roots.empty();
+        if (any) {
+            std::vector<int> follow;
+            if (options_["REKS_FOLLOW_ROOT"].has_changed()) {
+                Data& src = options_["REKS_FOLLOW_ROOT"];
+                for (int i = 0; i < static_cast<int>(src.size()); ++i)
+                    follow.push_back(src[i].to_integer());
+            }
+            grad_deck_ = reks::studio::grad::make_grad_deck(
+                catalog_, reks::studio::grad::make_grad_catalog(catalog_.variant),
+                sa_cassette_, si_cassettes_, si_results_, grad_orders, follow,
+                options_.get_double("REKS_GRAD_DEGEN_TOL"));
+            grad_deck_built_ = true;
+            reks::studio::grad::print_deck(grad_deck_);
+
+            // FON response block + per-target Y_m. Under REKS_GRAD_SELFCHECK the
+            // block self-validates (H_nn FD incl. cross-generation zeros, relax
+            // Jacobian h-stability) and every Y/y1 is reported.
+            if (reks_grad_selfcheck_) {
+                std::vector<int> union_K;
+                for (const reks::studio::Cassette& cassette : si_cassettes_)
+                    union_K.insert(union_K.end(),
+                                   cassette.K_indices.begin(), cassette.K_indices.end());
+                std::sort(union_K.begin(), union_K.end());
+                union_K.erase(std::unique(union_K.begin(), union_K.end()),
+                              union_K.end());
+                reks::studio::Cassette union_cassette = reks::studio::make_cassette(
+                    catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
+
+                const auto fsys = reks::cpreks::build_fon_system(
+                    grad_deck_, sa_cassette_, union_cassette, reel_.fon_state,
+                    reel_.E_L);
+                reks::cpreks::selfcheck_fon_system(
+                    fsys, sa_cassette_, union_cassette, reel_.fon_state, reel_.E_L);
+                for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
+                    const auto& tg = grad_deck_.targets[t];
+                    const auto Y = reks::cpreks::assemble_Y(
+                        grad_deck_, static_cast<int>(t), fsys,
+                        si_cassettes_[tg.cassette], sa_cassette_, reel_.fon_state,
+                        reel_.E_L, reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
+                        active_mo_indices_, active_eri_pool, reel_.lagrangians,
+                        functional_->x_alpha());
+                    const auto y1 = reks::cpreks::solve_relax_multipliers(fsys, Y);
+                    double Y_norm = 0.0, y1_norm = 0.0;
+                    for (double y : Y) Y_norm += y * y;
+                    for (double y : y1) y1_norm += y * y;
+                    outfile->Printf(
+                        "  [GRAD-Y] target %zu (cassette %d root %d): |Y| = %.6e "
+                        "(%d sa + %d relax), |y1| = %.6e\n",
+                        t, tg.cassette, tg.root, std::sqrt(Y_norm), fsys.n_sa(),
+                        fsys.n_relax(), std::sqrt(y1_norm));
+                }
+
+                // Ensemble-Fock reconstruction parity, then X_m assembly.
+                // X is HF-only: the Reel stores no full per-L V_xc.
+                const auto pol =
+                    reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
+                reks::cpreks::selfcheck_ensemble_fock(
+                    sa_cassette_, reel_, H_, pol, Ncore_, active_mo_indices_);
+                if (!functional_->needs_xc()) {
+                    const auto rot = reks::cpreks::make_rotation_space(
+                        reel_.Ca_fock_transform->colspi()[0], Ncore_,
+                        active_mo_indices_);
+                    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
+                        const auto& tg = grad_deck_.targets[t];
+                        const auto xr = reks::cpreks::assemble_X(
+                            grad_deck_, static_cast<int>(t), rot,
+                            si_cassettes_[tg.cassette], sa_cassette_, reel_, H_,
+                            pol, Ncore_, active_mo_indices_, active_eri_pool,
+                            functional_->x_alpha());
+                        double X_norm = 0.0;
+                        for (double x : xr.X) X_norm += x * x;
+                        outfile->Printf(
+                            "  [GRAD-X] target %zu (cassette %d root %d): |X| = "
+                            "%.6e (%d rot), carriers fock=%zu eri=%zu\n",
+                            t, tg.cassette, tg.root, std::sqrt(X_norm), rot.n(),
+                            xr.fock_carriers.size(), xr.eri_carriers.size());
+                    }
+
+                    // Response-operator gates, then per-target CP solves.
+                    reks::cpreks::AEffEngine aeff(
+                        rot, fsys, sa_cassette_, reel_, H_, pol, Ncore_,
+                        active_mo_indices_, *jk_, functional_->x_alpha());
+                    {
+                        // The dense reference needs full active-pair ERI
+                        // coverage; the run pool is scoped to the SI needs.
+                        const int n_act =
+                            static_cast<int>(active_mo_indices_.size());
+                        std::vector<std::pair<int, int>> all_pairs;
+                        for (int i = 0; i < n_act; ++i)
+                            for (int j = i; j < n_act; ++j)
+                                all_pairs.push_back({i, j});
+                        const auto gate_eri = compute_active_mo_eri(
+                            active_mo_indices_, all_pairs);
+                        reks::cpreks::selfcheck_aeff_vs_dense(
+                            aeff, sa_cassette_, reel_, gate_eri,
+                            active_mo_indices_, functional_->x_alpha());
+                    }
+                    {
+                        // Gate (c): zero RHS returns Z = 0 in 0 iterations.
+                        int it0 = 0;
+                        const auto Z0 = reks::cpreks::solve_cg(
+                            aeff, std::vector<double>(rot.n(), 0.0), 1e-9, 50, it0);
+                        double zn = 0.0;
+                        for (double z : Z0) zn += z * z;
+                        if (it0 != 0 || zn != 0.0) {
+                            throw PSIEXCEPTION(
+                                "REKS gradient: zero-RHS CG gate failed.");
+                        }
+                    }
+                    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
+                        const auto& tg = grad_deck_.targets[t];
+                        const auto sol = reks::cpreks::solve_target(
+                            grad_deck_, static_cast<int>(t), rot, fsys, aeff,
+                            si_cassettes_[tg.cassette], sa_cassette_,
+                            union_cassette, reel_, H_, pol, Ncore_,
+                            active_mo_indices_, active_eri_pool,
+                            functional_->x_alpha());
+                        double zn = 0.0, yn = 0.0;
+                        for (double z : sol.Z) zn += z * z;
+                        for (double y : sol.y) yn += y * y;
+                        outfile->Printf(
+                            "  [GRAD-Z] target %zu (cassette %d root %d): |RHS| = "
+                            "%.6e, |Z| = %.6e (%d CG iters), |y| = %.6e\n",
+                            t, tg.cassette, tg.root, sol.rhs_norm, std::sqrt(zn),
+                            sol.cg_iters, std::sqrt(yn));
+
+                        // Response densities (C~_L, P^r) for this target.
+                        const auto dens = reks::response::build_target_densities(
+                            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol,
+                            si_cassettes_[tg.cassette], sa_cassette_,
+                            union_cassette, reel_, H_, pol, Ncore_,
+                            active_mo_indices_, active_eri_pool,
+                            functional_->x_alpha());
+                        reks::response::selfcheck_target_densities(
+                            dens, grad_deck_, static_cast<int>(t),
+                            si_cassettes_[tg.cassette], Ncore_,
+                            nalpha_ + nbeta_);
+                    }
+                }
+            }
+        }
+    }
+
     timer_off("REKS: compute_si");
     _ss_csi.release();
     if (reks_debug_ >= 1) log_post_scf_summary_("compute_si");
+}
+
+std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
+    if (!grad_deck_built_) {
+        throw PSIEXCEPTION(
+            "REKS::build_si_gradient_data: no gradient deck (set SI_REKS_GRAD).");
+    }
+    if (functional_->needs_xc()) {
+        throw PSIEXCEPTION(
+            "REKS::build_si_gradient_data: the analytic SI gradient is HF-only "
+            "until the f_xc kernel extension; use dertype=0.");
+    }
+    const bool grad_oracle = options_.get_bool("REKS_GRAD_ORACLE");
+
+    reks::ActiveEriTiles eri_pool;
+    if (!call_sheet_.eri_pairs.empty())
+        eri_pool = compute_active_mo_eri(active_mo_indices_, call_sheet_.eri_pairs);
+
+    std::vector<int> union_K;
+    for (const reks::studio::Cassette& cassette : si_cassettes_)
+        union_K.insert(union_K.end(), cassette.K_indices.begin(),
+                       cassette.K_indices.end());
+    std::sort(union_K.begin(), union_K.end());
+    union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
+    reks::studio::Cassette union_cassette = reks::studio::make_cassette(
+        catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
+
+    const auto fsys = reks::cpreks::build_fon_system(
+        grad_deck_, sa_cassette_, union_cassette, reel_.fon_state, reel_.E_L);
+    const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
+    const SharedMatrix& Ca = reel_.Ca_fock_transform;
+    const int nmo = Ca->colspi()[0];
+    const int n_active = static_cast<int>(active_mo_indices_.size());
+    const auto rot =
+        reks::cpreks::make_rotation_space(nmo, Ncore_, active_mo_indices_);
+    reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, H_, pol,
+                                  Ncore_, active_mo_indices_, *jk_,
+                                  functional_->x_alpha());
+
+    // SA ensemble weights for the channel-D fold.
+    std::vector<double> C_sa(
+        static_cast<size_t>(sa_cassette_.n_total_microstates()), 0.0);
+    {
+        std::vector<double> C_tmp(
+            static_cast<size_t>(sa_cassette_.n_catalog_microstates()), 0.0);
+        for (size_t k = 0; k < sa_cassette_.K_indices.size(); ++k) {
+            sa_cassette_.compute_C_L(sa_cassette_.K_indices[k], reel_.fon_state,
+                                     C_tmp);
+            for (int L :
+                 sa_cassette_.config_microstate_writes(sa_cassette_.K_indices[k]))
+                C_sa[L] += sa_cassette_.K_weights[k] * C_tmp[L];
+        }
+        for (int x = 0; x < sa_cassette_.n_extra_microstates(); ++x)
+            C_sa[sa_cassette_.n_catalog_microstates() + x] =
+                sa_cassette_.extra_weights[x];
+    }
+
+    std::vector<SIGradTargetData> out;
+    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
+        const auto& tg = grad_deck_.targets[t];
+        const auto sol = reks::cpreks::solve_target(
+            grad_deck_, static_cast<int>(t), rot, fsys, aeff,
+            si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
+            pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
+        const auto dens = reks::response::build_target_densities(
+            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol,
+            si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
+            pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
+
+        SIGradTargetData d;
+        d.cassette = tg.cassette;
+        d.root = tg.root;
+        d.E_m = tg.E_m;
+        d.C_eff = dens.C_eff;
+        d.P_relax_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
+        d.P_relax_ao->set_name("SI P_relax AO");
+        d.W_ew_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
+        d.W_ew_ao->set_name("SI W_ew AO");
+
+        // Channel (D): Z-induced microstate response densities
+        // R^s_L = Ca [Ztilde, N^s_L] Ca^T, weight -C^SA_L.
+        auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
+        {
+            double** Zp = Zt->pointer(0);
+            for (int r = 0; r < rot.n(); ++r) {
+                const auto& pq = rot.pairs[r];
+                Zp[pq.first][pq.second] = sol.Z[r];
+                Zp[pq.second][pq.first] = -sol.Z[r];
+            }
+        }
+        for (int L : sa_cassette_.microstates()) {
+            if (C_sa[L] == 0.0) continue;
+            const auto& m = sa_cassette_.microstate(L);
+            for (int s = 0; s < 2; ++s) {
+                std::vector<double> N(static_cast<size_t>(nmo), 0.0);
+                for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
+                for (int i = 0; i < n_active; ++i)
+                    N[active_mo_indices_[i]] = (s == 0) ? m.alpha[i] : m.beta[i];
+                auto Mz = std::make_shared<Matrix>("Mz", nmo, nmo);
+                double** Mzp = Mz->pointer(0);
+                double** Zp = Zt->pointer(0);
+                for (int u = 0; u < nmo; ++u)
+                    for (int v = 0; v < nmo; ++v)
+                        Mzp[u][v] = Zp[u][v] * (N[v] - N[u]);
+                SIGradTargetData::RTEntry e;
+                e.L = L;
+                e.spin = s;
+                e.R_ao = linalg::triplet(Ca, Mz, Ca, false, false, true);
+                // Channel (D), doc (7): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
+                // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
+                e.weight = C_sa[L];
+                d.rt_entries.push_back(std::move(e));
+            }
+        }
+
+        // Channel (E): carrier aggregates by (L, spin), symmetric AO.
+        {
+            std::map<std::pair<int, int>, SharedMatrix> agg;
+            double** Cp = Ca->pointer(0);
+            const int nso = Ca->rowspi()[0];
+            for (const auto& fc : sol.fock_carriers) {
+                auto& Dm = agg[{fc.L, fc.spin}];
+                if (!Dm) Dm = std::make_shared<Matrix>("D_carr", nso, nso);
+                double** Dp = Dm->pointer(0);
+                const int smo = active_mo_indices_[fc.s];
+                const int rmo = active_mo_indices_[fc.r];
+                for (int mu = 0; mu < nso; ++mu)
+                    for (int nu = 0; nu < nso; ++nu)
+                        Dp[mu][nu] += 0.5 * fc.weight *
+                                      (Cp[mu][smo] * Cp[nu][rmo] +
+                                       Cp[mu][rmo] * Cp[nu][smo]);
+            }
+            for (auto& kv : agg) {
+                SIGradTargetData::RTEntry e;
+                e.L = kv.first.first;
+                e.spin = kv.first.second;
+                e.R_ao = kv.second;
+                e.weight = 1.0;
+                d.rt_entries.push_back(std::move(e));
+            }
+        }
+
+        // Channel (F): K2c cross-Coulomb bilinears.
+        {
+            double** Cp = Ca->pointer(0);
+            const int nso = Ca->rowspi()[0];
+            auto pair_density = [&](int x, int y) {
+                auto Dm = std::make_shared<Matrix>("D_pair", nso, nso);
+                double** Dp = Dm->pointer(0);
+                const int xmo = active_mo_indices_[x];
+                const int ymo = active_mo_indices_[y];
+                for (int mu = 0; mu < nso; ++mu)
+                    for (int nu = 0; nu < nso; ++nu)
+                        Dp[mu][nu] = 0.5 * (Cp[mu][xmo] * Cp[nu][ymo] +
+                                            Cp[mu][ymo] * Cp[nu][xmo]);
+                return Dm;
+            };
+            for (const auto& ec : sol.eri_carriers) {
+                SIGradTargetData::FEntry f;
+                f.D1_ao = pair_density(ec.p, ec.q);
+                f.D2_ao = pair_density(ec.r, ec.s);
+                f.weight = ec.weight;
+                d.f_entries.push_back(std::move(f));
+            }
+        }
+
+        // Debug-grade publications for the frozen-rebuild oracle
+        // (REKS_GRAD_ORACLE; the A_eff dump alone costs n_rot applies).
+        if (grad_oracle) {
+            auto vec_to_mat = [](const std::vector<double>& v, const char* nm) {
+                auto m = std::make_shared<Matrix>(nm, 1, std::max<int>(1, (int)v.size()));
+                for (size_t i = 0; i < v.size(); ++i) m->pointer(0)[0][i] = v[i];
+                return m;
+            };
+            const std::string tagm = std::to_string(tg.root);
+            set_array_variable("SSR GRAD Z ROOT " + tagm, vec_to_mat(sol.Z, "Z"));
+            set_array_variable("SSR GRAD YV ROOT " + tagm, vec_to_mat(sol.y, "y"));
+            set_array_variable("SSR GRAD Y1 ROOT " + tagm,
+                               vec_to_mat(sol.y1, "y1"));
+            set_array_variable("SSR GRAD CEFF ROOT " + tagm,
+                               vec_to_mat(d.C_eff, "Ceff"));
+            set_array_variable("SSR GRAD CL SA", vec_to_mat(C_sa, "CLSA"));
+            set_array_variable("SSR GRAD CA", reel_.Ca_fock_transform);
+            {
+                // Oracle dumps: X (pre-kernel + kernel) and dense A columns.
+                auto xr2 = reks::cpreks::assemble_X(
+                    grad_deck_, static_cast<int>(t), rot, si_cassettes_[tg.cassette],
+                    sa_cassette_, reel_, H_, pol, Ncore_, active_mo_indices_,
+                    eri_pool, functional_->x_alpha());
+                set_array_variable("SSR GRAD XNOK ROOT " + tagm,
+                                   vec_to_mat(xr2.X, "Xnok"));
+                aeff.add_carrier_kernel(xr2.fock_carriers, xr2.eri_carriers,
+                                        si_cassettes_[tg.cassette], xr2.X);
+                set_array_variable("SSR GRAD X ROOT " + tagm,
+                                   vec_to_mat(xr2.X, "X"));
+                const int nrot2 = rot.n();
+                auto Amat = std::make_shared<Matrix>("A", nrot2, nrot2);
+                for (int col = 0; col < nrot2; ++col) {
+                    std::vector<double> ee(nrot2, 0.0);
+                    ee[col] = 1.0;
+                    const auto Acol = aeff.apply(ee, /*fon_fold=*/false);
+                    for (int rr = 0; rr < nrot2; ++rr)
+                        Amat->pointer(0)[rr][col] = Acol[rr];
+                }
+                set_array_variable("SSR GRAD AMAT", Amat);
+            }
+            set_array_variable("SSR GRAD W ROOT " + tagm, d.W_ew_ao);
+            set_array_variable("SSR GRAD PRELAX ROOT " + tagm, d.P_relax_ao);
+            const SharedMatrix& Ca2 = reel_.Ca_fock_transform;
+            set_array_variable("SSR GRAD WPV ROOT " + tagm,
+                linalg::triplet(Ca2, dens.W_part_value, Ca2, false, false, true));
+            set_array_variable("SSR GRAD WPB ROOT " + tagm,
+                linalg::triplet(Ca2, dens.W_part_bz, Ca2, false, false, true));
+            set_array_variable("SSR GRAD WPY ROOT " + tagm,
+                linalg::triplet(Ca2, dens.W_part_y, Ca2, false, false, true));
+            {
+                // dC^SA_L/dn_v per free SA variable (oracle input).
+                const int n_cat = sa_cassette_.n_catalog_microstates();
+                std::vector<double> dC(n_cat, 0.0), d2C(n_cat, 0.0);
+                for (int v = 0; v < fsys.n_sa(); ++v) {
+                    std::vector<double> dC_sa_v(
+                        sa_cassette_.n_total_microstates(), 0.0);
+                    const auto& var = fsys.sa[v];
+                    for (size_t k = 0; k < sa_cassette_.K_indices.size(); ++k) {
+                        const int K = sa_cassette_.K_indices[k];
+                        sa_cassette_.compute_weight_derivs(var.gen, K, var.g,
+                                                           reel_.fon_state, dC, d2C);
+                        for (int L : sa_cassette_.config_microstate_writes(K))
+                            dC_sa_v[L] += sa_cassette_.K_weights[k] * dC[L];
+                    }
+                    set_array_variable("SSR GRAD DCSA V" + std::to_string(v),
+                                       vec_to_mat(dC_sa_v, "dCSA"));
+                }
+                // dC^{Kprim}_L/dn_r per relax variable (oracle input; mirrors
+                // the y1 fold of build_target_densities).
+                for (int r = 0; r < fsys.n_relax(); ++r) {
+                    std::vector<double> dC_rx(
+                        union_cassette.n_catalog_microstates(), 0.0);
+                    const auto& var = fsys.relax[r];
+                    const int Kp = fsys.relax_primary[r];
+                    union_cassette.compute_weight_derivs(var.gen, Kp, var.g,
+                                                         reel_.fon_state, dC,
+                                                         d2C);
+                    for (int L : union_cassette.config_microstate_writes(Kp))
+                        dC_rx[L] = dC[L];
+                    set_array_variable("SSR GRAD DCRX R" + std::to_string(r),
+                                       vec_to_mat(dC_rx, "dCRX"));
+                }
+            }
+            {
+                // Two-form oracle inputs: full FON snapshot (incl relax slots),
+                // frozen lagrangians, per-config microstate weights C^K_L.
+                const auto& fons = reel_.fon_state;
+                int n_slots = 1;
+                for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
+                    n_slots = std::max(
+                        n_slots, static_cast<int>(fons.layers[gen].size()));
+                auto fp = std::make_shared<Matrix>("FONS P",
+                                                   reks::studio::kMaxGen, n_slots);
+                auto fq = std::make_shared<Matrix>("FONS Q",
+                                                   reks::studio::kMaxGen, n_slots);
+                for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
+                    for (size_t g = 0; g < fons.layers[gen].size(); ++g) {
+                        fp->set(0, gen, static_cast<int>(g),
+                                fons.layers[gen][g].p);
+                        fq->set(0, gen, static_cast<int>(g),
+                                fons.layers[gen][g].q);
+                    }
+                }
+                set_array_variable("SSR GRAD FONS P", fp);
+                set_array_variable("SSR GRAD FONS Q", fq);
+                set_array_variable("SSR GRAD LAGR",
+                                   vec_to_mat(reel_.lagrangians, "lagr"));
+                const auto& cas = si_cassettes_[tg.cassette];
+                std::vector<double> C_K(
+                    static_cast<size_t>(cas.n_catalog_microstates()), 0.0);
+                for (int K : cas.K_indices) {
+                    cas.compute_C_L(K, fons, C_K);
+                    std::vector<double> full(C_K.size(), 0.0);
+                    for (int L : cas.config_microstate_writes(K))
+                        full[L] = C_K[L];
+                    set_array_variable("SSR GRAD CK " + std::to_string(K),
+                                       vec_to_mat(full, "CK"));
+                }
+            }
+        }
+        if (grad_oracle) {
+            double zn = 0, yn = 0, y1n = 0, wsum = 0;
+            for (double z : sol.Z) zn += z * z;
+            for (double yy : sol.y) yn += yy * yy;
+            for (double yy : sol.y1) y1n += yy * yy;
+            for (const auto& e : d.rt_entries) wsum += std::abs(e.weight);
+            outfile->Printf(
+                "  [GRAD-DATA] root %d: |Z|=%.8e |y|=%.8e |y1|=%.8e |P|=%.8e "
+                "|W|=%.8e rt=%zu sum|w|=%.3e Ceff0=%.8e\n",
+                d.root, std::sqrt(zn), std::sqrt(yn), std::sqrt(y1n),
+                std::sqrt(d.P_relax_ao->vector_dot(d.P_relax_ao)),
+                std::sqrt(d.W_ew_ao->vector_dot(d.W_ew_ao)),
+                d.rt_entries.size(), wsum, d.C_eff.empty() ? 0.0 : d.C_eff[0]);
+        }
+        out.push_back(std::move(d));
+    }
+    return out;
 }
 
 // Pair-driven active-space (ij|kl) MO ERI build. For each canonical pair (k<=l)
