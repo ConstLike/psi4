@@ -3015,13 +3015,22 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                   std::vector<double>& E_xc,
                                   SharedMatrix V_acc_a,
                                   SharedMatrix V_acc_b,
-                                  bool need_diag) {
+                                  bool need_diag,
+                                  std::vector<SharedMatrix>* Vfull_a,
+                                  std::vector<SharedMatrix>* Vfull_b) {
     timer_on("UV: Form V mo");
 
     const int n_micro = static_cast<int>(occ_alpha.size());
     if (n_micro == 0) { timer_off("UV: Form V mo"); return; }
     if (AO2USO_) throw PSIEXCEPTION("UV::compute_V_microstates_mo: symmetry (AO2USO_) not supported; REKS runs C1.");
     if (functional_->needs_grac()) throw PSIEXCEPTION("UV::compute_V_microstates_mo: GRAC not supported.");
+    const bool emit_full = (Vfull_a != nullptr);
+    if (emit_full) {
+        if (!Vfull_b || (int)Vfull_a->size() != n_micro || (int)Vfull_b->size() != n_micro)
+            throw PSIEXCEPTION("UV::compute_V_microstates_mo: per-L AO emission needs both Vfull vectors sized n_micro.");
+        if (functional_->ansatz() >= 2)
+            throw PSIEXCEPTION("UV::compute_V_microstates_mo: per-L AO V_xc emission not implemented for MGGA.");
+    }
 
     const int nmo   = Ca_full->colspi()[0];
     const int n_p   = Ncore + n_active;        // occupied+active columns participating in rho
@@ -3052,6 +3061,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         tr_a[L] = tr_b[L] = E_xc[L] = 0.0;
     }
     V_acc_a->zero(); V_acc_b->zero();
+    if (emit_full)
+        for (int L = 0; L < n_micro; ++L) { (*Vfull_a)[L]->zero(); (*Vfull_b)[L]->zero(); }
 
     // Per-thread scratch.
     std::vector<SharedMatrix> Cloc_T(num_threads_);
@@ -3067,6 +3078,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     std::vector<std::vector<double>> arA_T(num_threads_), arB_T(num_threads_), diA_T(num_threads_), diB_T(num_threads_);
     std::vector<std::vector<double>> trA_T(num_threads_), trB_T(num_threads_), excT(num_threads_);
     std::vector<std::vector<double>> stauA_T(num_threads_), stauB_T(num_threads_);  // meta E1 per-point
+    // Per-thread per-L AO accumulators for the optional full-V_xc emission.
+    std::vector<std::vector<SharedMatrix>> VfA_T(num_threads_), VfB_T(num_threads_);
     for (size_t t = 0; t < num_threads_; ++t) {
         Cloc_T[t] = std::make_shared<Matrix>("Cloc", max_functions, nmo);
         Chi_T[t] = std::make_shared<Matrix>("chi", max_points, nmo);
@@ -3099,6 +3112,14 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         trB_T[t].assign(n_micro, 0.0);
         excT[t].assign(n_micro, 0.0);
         if (ansatz >= 2) { stauA_T[t].assign(max_points, 0.0); stauB_T[t].assign(max_points, 0.0); }
+        if (emit_full) {
+            VfA_T[t].resize(n_micro);
+            VfB_T[t].resize(n_micro);
+            for (int L = 0; L < n_micro; ++L) {
+                VfA_T[t][L] = std::make_shared<Matrix>("VfA", nbf_, nbf_);
+                if (!closed_ms[L]) VfB_T[t][L] = std::make_shared<Matrix>("VfB", nbf_, nbf_);
+            }
+        }
     }
 
     double** Ca_p = Ca_full->pointer();
@@ -3279,6 +3300,22 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                     C_DAXPY(nlocal, cl, Tap_b_e1[P], 1, TapAcc_b[P], 1);
                 }
 
+                // Per-L full AO V_xc emission: V^L += sym back-projection of Tap
+                // (same M + M^T convention as the E1 block below).
+                if (emit_full) {
+                    for (int sp = 0; sp < (closed ? 1 : 2); ++sp) {
+                        double** Tap_sp = (sp == 0) ? Tap_a : Tap_b;
+                        double** Vf = ((sp == 0) ? VfA_T[rank][L] : VfB_T[rank][L])->pointer();
+                        C_DGEMM('T', 'N', nlocal, nlocal, npoints, 1.0, phi[0], coll_funcs,
+                                Tap_sp[0], max_functions, 0.0, Vloc_p[0], max_functions);
+                        for (int ml = 0; ml < nlocal; ++ml) {
+                            const int mg = function_map[ml];
+                            for (int nl = 0; nl < nlocal; ++nl)
+                                Vf[mg][function_map[nl]] += Vloc_p[ml][nl] + Vloc_p[nl][ml];
+                        }
+                    }
+                }
+
                 double* arAL = arA + (size_t)L*nact*nmo;
                 double* arBL = arB + (size_t)L*nact*nmo;
 
@@ -3393,6 +3430,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             double** va = Vacc_a_T[rank]->pointer(); double** vb = Vacc_b_T[rank]->pointer();
             for (int m = 0; m < nbf_; ++m)
                 for (int n = 0; n < nbf_; ++n) { Va[m][n] += va[m][n]; Vb[m][n] += vb[m][n]; }
+            if (emit_full) {
+                for (int L = 0; L < n_micro; ++L) {
+                    (*Vfull_a)[L]->add(VfA_T[rank][L]);
+                    if (!closed_ms[L]) (*Vfull_b)[L]->add(VfB_T[rank][L]);
+                }
+            }
         }
     }  // end omp parallel
 
@@ -3401,6 +3444,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         if (!closed_ms[L]) continue;
         arows_b[L]->copy(arows_a[L]);
         if (need_diag) diag_b[L] = diag_a[L];
+        if (emit_full) (*Vfull_b)[L]->copy((*Vfull_a)[L]);
     }
 
     // The active-orbital XC diagonal (C^T V_xc C)[Ncore+i][Ncore+i] is consumed by the
@@ -4914,6 +4958,523 @@ SharedMatrix UV::compute_gradient_grid_response() {
 
     timer_off("UV: Grid Response");
 
+    return G;
+}
+
+namespace {
+
+/// Per-block buffers of the UKS response gradient: response-density point
+/// values and the two channels' scalar/vector coefficient arrays.
+struct UKSResponseCoeffs {
+    std::vector<double> pa, pb, gpax, gpay, gpaz, gpbx, gpby, gpbz;
+    std::vector<double> sPa, sPb, sDa, sDb, zkI;
+    std::vector<double> vPax, vPay, vPaz, vPbx, vPby, vPbz;
+    std::vector<double> vDax, vDay, vDaz, vDbx, vDby, vDbz;
+    void ensure(int n) {
+        for (auto* v : {&pa, &pb, &gpax, &gpay, &gpaz, &gpbx, &gpby, &gpbz,
+                        &sPa, &sPb, &sDa, &sDb, &zkI, &vPax, &vPay, &vPaz,
+                        &vPbx, &vPby, &vPbz, &vDax, &vDay, &vDaz, &vDbx,
+                        &vDby, &vDbz})
+            if (static_cast<int>(v->size()) < n) v->assign(n, 0.0);
+    }
+};
+
+/// Channel coefficients of d/dR tr(P V_xc[rho]) at one block:
+///   P channel (response density moves):  s = f', vec = standard GGA vector;
+///   D channel (base density moves):      s = f''-fold A_rho, vec = W
+/// (A_gamma folds + f' x grad-P terms); zkI = the bilinear integrand for the
+/// partition-weight response. f''-bearing pieces screened at v2_rho_cutoff.
+void uks_response_coeffs(int npoints, bool gga, PointFunctions& pworker,
+                         std::map<std::string, SharedVector>& vals,
+                         double v2_rho_cutoff, UKSResponseCoeffs& C) {
+    auto rho_a = pworker.point_value("RHO_A")->pointer();
+    auto rho_b = pworker.point_value("RHO_B")->pointer();
+    auto v_ra = vals["V_RHO_A"]->pointer();
+    auto v_rb = vals["V_RHO_B"]->pointer();
+    auto v2_ra_ra = vals["V_RHO_A_RHO_A"]->pointer();
+    auto v2_ra_rb = vals["V_RHO_A_RHO_B"]->pointer();
+    auto v2_rb_rb = vals["V_RHO_B_RHO_B"]->pointer();
+    double *gax = nullptr, *gay = nullptr, *gaz = nullptr;
+    double *gbx = nullptr, *gby = nullptr, *gbz = nullptr;
+    double *v_gaa = nullptr, *v_gab = nullptr, *v_gbb = nullptr;
+    double *v2_ra_gaa = nullptr, *v2_ra_gab = nullptr, *v2_ra_gbb = nullptr;
+    double *v2_rb_gaa = nullptr, *v2_rb_gab = nullptr, *v2_rb_gbb = nullptr;
+    double *v2_gaa_gaa = nullptr, *v2_gaa_gab = nullptr, *v2_gaa_gbb = nullptr;
+    double *v2_gab_gab = nullptr, *v2_gab_gbb = nullptr, *v2_gbb_gbb = nullptr;
+    if (gga) {
+        gax = pworker.point_value("RHO_AX")->pointer();
+        gay = pworker.point_value("RHO_AY")->pointer();
+        gaz = pworker.point_value("RHO_AZ")->pointer();
+        gbx = pworker.point_value("RHO_BX")->pointer();
+        gby = pworker.point_value("RHO_BY")->pointer();
+        gbz = pworker.point_value("RHO_BZ")->pointer();
+        v_gaa = vals["V_GAMMA_AA"]->pointer();
+        v_gab = vals["V_GAMMA_AB"]->pointer();
+        v_gbb = vals["V_GAMMA_BB"]->pointer();
+        v2_ra_gaa = vals["V_RHO_A_GAMMA_AA"]->pointer();
+        v2_ra_gab = vals["V_RHO_A_GAMMA_AB"]->pointer();
+        v2_ra_gbb = vals["V_RHO_A_GAMMA_BB"]->pointer();
+        v2_rb_gaa = vals["V_RHO_B_GAMMA_AA"]->pointer();
+        v2_rb_gab = vals["V_RHO_B_GAMMA_AB"]->pointer();
+        v2_rb_gbb = vals["V_RHO_B_GAMMA_BB"]->pointer();
+        v2_gaa_gaa = vals["V_GAMMA_AA_GAMMA_AA"]->pointer();
+        v2_gaa_gab = vals["V_GAMMA_AA_GAMMA_AB"]->pointer();
+        v2_gaa_gbb = vals["V_GAMMA_AA_GAMMA_BB"]->pointer();
+        v2_gab_gab = vals["V_GAMMA_AB_GAMMA_AB"]->pointer();
+        v2_gab_gbb = vals["V_GAMMA_AB_GAMMA_BB"]->pointer();
+        v2_gbb_gbb = vals["V_GAMMA_BB_GAMMA_BB"]->pointer();
+    }
+
+    for (int P = 0; P < npoints; P++) {
+        const double pa = C.pa[P];
+        const double pb = C.pb[P];
+        const bool live = (std::fabs(rho_a[P]) + std::fabs(rho_b[P]) > v2_rho_cutoff);
+
+        C.sPa[P] = v_ra[P];
+        C.sPb[P] = v_rb[P];
+        double Gaa = 0.0, Gab = 0.0, Gbb = 0.0;
+        if (gga) {
+            Gaa = 2.0 * (gax[P] * C.gpax[P] + gay[P] * C.gpay[P] + gaz[P] * C.gpaz[P]);
+            Gbb = 2.0 * (gbx[P] * C.gpbx[P] + gby[P] * C.gpby[P] + gbz[P] * C.gpbz[P]);
+            Gab = gax[P] * C.gpbx[P] + gay[P] * C.gpby[P] + gaz[P] * C.gpbz[P] +
+                  gbx[P] * C.gpax[P] + gby[P] * C.gpay[P] + gbz[P] * C.gpaz[P];
+        }
+        C.zkI[P] = v_ra[P] * pa + v_rb[P] * pb;
+        double Agaa = 0.0, Agab = 0.0, Agbb = 0.0;
+        if (live) {
+            C.sDa[P] = v2_ra_ra[P] * pa + v2_ra_rb[P] * pb;
+            C.sDb[P] = v2_ra_rb[P] * pa + v2_rb_rb[P] * pb;
+        } else {
+            C.sDa[P] = 0.0;
+            C.sDb[P] = 0.0;
+        }
+        if (gga) {
+            C.zkI[P] += v_gaa[P] * Gaa + v_gab[P] * Gab + v_gbb[P] * Gbb;
+            if (live) {
+                C.sDa[P] += v2_ra_gaa[P] * Gaa + v2_ra_gab[P] * Gab + v2_ra_gbb[P] * Gbb;
+                C.sDb[P] += v2_rb_gaa[P] * Gaa + v2_rb_gab[P] * Gab + v2_rb_gbb[P] * Gbb;
+                Agaa = v2_ra_gaa[P] * pa + v2_rb_gaa[P] * pb + v2_gaa_gaa[P] * Gaa +
+                       v2_gaa_gab[P] * Gab + v2_gaa_gbb[P] * Gbb;
+                Agab = v2_ra_gab[P] * pa + v2_rb_gab[P] * pb + v2_gaa_gab[P] * Gaa +
+                       v2_gab_gab[P] * Gab + v2_gab_gbb[P] * Gbb;
+                Agbb = v2_ra_gbb[P] * pa + v2_rb_gbb[P] * pb + v2_gaa_gbb[P] * Gaa +
+                       v2_gab_gbb[P] * Gab + v2_gbb_gbb[P] * Gbb;
+            }
+            C.vPax[P] = 2.0 * v_gaa[P] * gax[P] + v_gab[P] * gbx[P];
+            C.vPay[P] = 2.0 * v_gaa[P] * gay[P] + v_gab[P] * gby[P];
+            C.vPaz[P] = 2.0 * v_gaa[P] * gaz[P] + v_gab[P] * gbz[P];
+            C.vPbx[P] = 2.0 * v_gbb[P] * gbx[P] + v_gab[P] * gax[P];
+            C.vPby[P] = 2.0 * v_gbb[P] * gby[P] + v_gab[P] * gay[P];
+            C.vPbz[P] = 2.0 * v_gbb[P] * gbz[P] + v_gab[P] * gaz[P];
+            C.vDax[P] = 2.0 * Agaa * gax[P] + Agab * gbx[P] +
+                        2.0 * v_gaa[P] * C.gpax[P] + v_gab[P] * C.gpbx[P];
+            C.vDay[P] = 2.0 * Agaa * gay[P] + Agab * gby[P] +
+                        2.0 * v_gaa[P] * C.gpay[P] + v_gab[P] * C.gpby[P];
+            C.vDaz[P] = 2.0 * Agaa * gaz[P] + Agab * gbz[P] +
+                        2.0 * v_gaa[P] * C.gpaz[P] + v_gab[P] * C.gpbz[P];
+            C.vDbx[P] = 2.0 * Agbb * gbx[P] + Agab * gax[P] +
+                        2.0 * v_gbb[P] * C.gpbx[P] + v_gab[P] * C.gpax[P];
+            C.vDby[P] = 2.0 * Agbb * gby[P] + Agab * gay[P] +
+                        2.0 * v_gbb[P] * C.gpby[P] + v_gab[P] * C.gpay[P];
+            C.vDbz[P] = 2.0 * Agbb * gbz[P] + Agab * gaz[P] +
+                        2.0 * v_gbb[P] * C.gpbz[P] + v_gab[P] * C.gpaz[P];
+        }
+    }
+}
+
+/// One spin channel of the response gradient:
+///   sum_P w [ s drho/dl + vec . d(grad rho)/dl ],  rho built from Dloc.
+/// bin_center: bin per basis-function center into Gp (basis-derivative part);
+/// else subtract per-point row sums into Gp[parent] (rigid translation).
+void uks_response_bin_channel(
+    int npoints, int nlocal, bool gga, const double* w, const double* s,
+    const double* vx, const double* vy, const double* vz, double** Dloc,
+    PointFunctions& pworker, double** T, double** U, size_t mfun,
+    const std::vector<int>& function_map,
+    const std::shared_ptr<BasisSet>& primary, bool bin_center, int parent,
+    double** Gp) {
+    double** phi = pworker.basis_value("PHI")->pointer();
+    double** phi_x = pworker.basis_value("PHI_X")->pointer();
+    double** phi_y = pworker.basis_value("PHI_Y")->pointer();
+    double** phi_z = pworker.basis_value("PHI_Z")->pointer();
+    const size_t coll_funcs = pworker.basis_value("PHI")->ncol();
+
+    // Term 1: phi^l against U = T Dloc.
+    for (int P = 0; P < npoints; P++) {
+        std::fill(T[P], T[P] + nlocal, 0.0);
+        C_DAXPY(nlocal, -2.0 * w[P] * s[P], phi[P], 1, T[P], 1);
+        if (gga) {
+            C_DAXPY(nlocal, -2.0 * w[P] * vx[P], phi_x[P], 1, T[P], 1);
+            C_DAXPY(nlocal, -2.0 * w[P] * vy[P], phi_y[P], 1, T[P], 1);
+            C_DAXPY(nlocal, -2.0 * w[P] * vz[P], phi_z[P], 1, T[P], 1);
+        }
+    }
+    C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, T[0], mfun, Dloc[0], mfun,
+            0.0, U[0], mfun);
+    if (bin_center) {
+        for (int ml = 0; ml < nlocal; ml++) {
+            const int A = primary->function_to_center(function_map[ml]);
+            Gp[A][0] += C_DDOT(npoints, &U[0][ml], mfun, &phi_x[0][ml], coll_funcs);
+            Gp[A][1] += C_DDOT(npoints, &U[0][ml], mfun, &phi_y[0][ml], coll_funcs);
+            Gp[A][2] += C_DDOT(npoints, &U[0][ml], mfun, &phi_z[0][ml], coll_funcs);
+        }
+    } else {
+        for (int P = 0; P < npoints; P++) {
+            Gp[parent][0] -= C_DDOT(nlocal, U[P], 1, phi_x[P], 1);
+            Gp[parent][1] -= C_DDOT(nlocal, U[P], 1, phi_y[P], 1);
+            Gp[parent][2] -= C_DDOT(nlocal, U[P], 1, phi_z[P], 1);
+        }
+    }
+
+    // Term 2: grad-phi^l against vec x (phi Dloc).
+    if (gga) {
+        double** phi_xx = pworker.basis_value("PHI_XX")->pointer();
+        double** phi_xy = pworker.basis_value("PHI_XY")->pointer();
+        double** phi_xz = pworker.basis_value("PHI_XZ")->pointer();
+        double** phi_yy = pworker.basis_value("PHI_YY")->pointer();
+        double** phi_yz = pworker.basis_value("PHI_YZ")->pointer();
+        double** phi_zz = pworker.basis_value("PHI_ZZ")->pointer();
+        C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs,
+                Dloc[0], mfun, 0.0, U[0], mfun);
+        const double* vd[3] = {vx, vy, vz};
+        double** ph2[3][3] = {{phi_xx, phi_xy, phi_xz},
+                              {phi_xy, phi_yy, phi_yz},
+                              {phi_xz, phi_yz, phi_zz}};
+        for (int d1 = 0; d1 < 3; d1++) {
+            for (int P = 0; P < npoints; P++) {
+                std::fill(T[P], T[P] + nlocal, 0.0);
+                C_DAXPY(nlocal, -2.0 * w[P] * vd[d1][P], U[P], 1, T[P], 1);
+            }
+            if (bin_center) {
+                for (int ml = 0; ml < nlocal; ml++) {
+                    const int A = primary->function_to_center(function_map[ml]);
+                    for (int d2 = 0; d2 < 3; d2++)
+                        Gp[A][d2] += C_DDOT(npoints, &T[0][ml], mfun,
+                                            &ph2[d1][d2][0][ml], coll_funcs);
+                }
+            } else {
+                for (int P = 0; P < npoints; P++)
+                    for (int d2 = 0; d2 < 3; d2++)
+                        Gp[parent][d2] -= C_DDOT(nlocal, T[P], 1, ph2[d1][d2][P], 1);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+SharedMatrix UV::compute_response_gradient(SharedMatrix Pa, SharedMatrix Pb) {
+    if (D_AO_.size() != 2) throw PSIEXCEPTION("V: UKS should have two D Matrices");
+    if (!Pa || !Pb) throw PSIEXCEPTION("V: UKS response gradient needs both response densities.");
+    if (functional_->needs_vv10())
+        throw PSIEXCEPTION("V: UKS response gradient cannot include VV10.");
+    if (functional_->ansatz() >= 2)
+        throw PSIEXCEPTION("V: UKS response gradient does not support MGGA.");
+    if (AO2USO_) throw PSIEXCEPTION("V: UKS response gradient requires C1.");
+
+    timer_on("UV: Response Gradient");
+    const int natom = primary_->molecule()->natom();
+    const bool gga = functional_->is_gga();
+    const size_t max_functions = grid_->max_functions();
+    const size_t max_points = grid_->max_points();
+
+    const int old_point_deriv = point_workers_[0]->deriv();
+    const int old_func_deriv = functional_->deriv();
+    for (size_t i = 0; i < num_threads_; i++) {
+        point_workers_[i]->set_pointers(D_AO_[0], D_AO_[1]);
+        point_workers_[i]->set_deriv(gga ? 2 : 1);
+        functional_workers_[i]->set_deriv(2);
+        functional_workers_[i]->allocate();
+    }
+
+    double** Pap = Pa->pointer();
+    double** Pbp = Pb->pointer();
+
+    std::vector<SharedMatrix> G_local, T_T, U_T, Ploc_a_T, Ploc_b_T;
+    std::vector<UKSResponseCoeffs> C_T(num_threads_);
+    for (size_t i = 0; i < num_threads_; i++) {
+        G_local.push_back(std::make_shared<Matrix>("G Temp", natom, 3));
+        T_T.push_back(std::make_shared<Matrix>("T", max_points, max_functions));
+        U_T.push_back(std::make_shared<Matrix>("U", max_points, max_functions));
+        Ploc_a_T.push_back(std::make_shared<Matrix>("Ploc a", max_functions, max_functions));
+        Ploc_b_T.push_back(std::make_shared<Matrix>("Ploc b", max_functions, max_functions));
+    }
+
+    int rank = 0;
+#pragma omp parallel for private(rank) schedule(dynamic) num_threads(num_threads_)
+    for (size_t Q = 0; Q < grid_->blocks().size(); Q++) {
+#ifdef _OPENMP
+        rank = omp_get_thread_num();
+#endif
+        auto fworker = functional_workers_[rank];
+        auto pworker = point_workers_[rank];
+        auto block = grid_->blocks()[Q];
+        const int npoints = block->npoints();
+        const double* w = block->w();
+        const auto& function_map = block->functions_local_to_global();
+        const int nlocal = static_cast<int>(function_map.size());
+
+        pworker->compute_points(block);
+        auto& vals = fworker->compute_functional(pworker->point_values(), npoints);
+
+        double** phi = pworker->basis_value("PHI")->pointer();
+        double** Ploc_a = Ploc_a_T[rank]->pointer();
+        double** Ploc_b = Ploc_b_T[rank]->pointer();
+        for (int ml = 0; ml < nlocal; ml++) {
+            const int mg = function_map[ml];
+            for (int nl = 0; nl < nlocal; nl++) {
+                const int ng = function_map[nl];
+                Ploc_a[ml][nl] = 0.5 * (Pap[mg][ng] + Pap[ng][mg]);
+                Ploc_b[ml][nl] = 0.5 * (Pbp[mg][ng] + Pbp[ng][mg]);
+            }
+        }
+
+        // Response point values: U = phi Ploc; p = phi.U, grad p = 2 phi_d.U.
+        UKSResponseCoeffs& C = C_T[rank];
+        C.ensure(npoints);
+        double** T = T_T[rank]->pointer();
+        double** U = U_T[rank]->pointer();
+        const size_t mfun = max_functions;
+        const size_t coll_funcs = pworker->basis_value("PHI")->ncol();
+        double** phi_x = pworker->basis_value("PHI_X")->pointer();
+        double** phi_y = pworker->basis_value("PHI_Y")->pointer();
+        double** phi_z = pworker->basis_value("PHI_Z")->pointer();
+        for (int sp = 0; sp < 2; sp++) {
+            double** Ploc = (sp == 0) ? Ploc_a : Ploc_b;
+            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs,
+                    Ploc[0], mfun, 0.0, U[0], mfun);
+            double* p = (sp == 0) ? C.pa.data() : C.pb.data();
+            double* gx = (sp == 0) ? C.gpax.data() : C.gpbx.data();
+            double* gy = (sp == 0) ? C.gpay.data() : C.gpby.data();
+            double* gz = (sp == 0) ? C.gpaz.data() : C.gpbz.data();
+            for (int P = 0; P < npoints; P++) {
+                p[P] = C_DDOT(nlocal, phi[P], 1, U[P], 1);
+                if (gga) {
+                    gx[P] = 2.0 * C_DDOT(nlocal, phi_x[P], 1, U[P], 1);
+                    gy[P] = 2.0 * C_DDOT(nlocal, phi_y[P], 1, U[P], 1);
+                    gz[P] = 2.0 * C_DDOT(nlocal, phi_z[P], 1, U[P], 1);
+                }
+            }
+        }
+
+        uks_response_coeffs(npoints, gga, *pworker, vals, v2_rho_cutoff_, C);
+
+        double** Gp = G_local[rank]->pointer();
+        double** Dap = pworker->D_scratch()[0]->pointer();
+        double** Dbp = pworker->D_scratch()[1]->pointer();
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sPa.data(),
+                                 C.vPax.data(), C.vPay.data(), C.vPaz.data(),
+                                 Ploc_a, *pworker, T, U, mfun, function_map,
+                                 primary_, true, 0, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sPb.data(),
+                                 C.vPbx.data(), C.vPby.data(), C.vPbz.data(),
+                                 Ploc_b, *pworker, T, U, mfun, function_map,
+                                 primary_, true, 0, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sDa.data(),
+                                 C.vDax.data(), C.vDay.data(), C.vDaz.data(),
+                                 Dap, *pworker, T, U, mfun, function_map,
+                                 primary_, true, 0, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sDb.data(),
+                                 C.vDbx.data(), C.vDby.data(), C.vDbz.data(),
+                                 Dbp, *pworker, T, U, mfun, function_map,
+                                 primary_, true, 0, Gp);
+    }
+
+    auto G = std::make_shared<Matrix>("XC Response Gradient", natom, 3);
+    for (const auto& val : G_local) G->add(val);
+    for (size_t i = 0; i < num_threads_; i++) {
+        point_workers_[i]->set_deriv(old_point_deriv);
+        functional_workers_[i]->set_deriv(old_func_deriv);
+        functional_workers_[i]->allocate();
+    }
+    timer_off("UV: Response Gradient");
+    return G;
+}
+
+SharedMatrix UV::compute_response_gradient_grid_response(SharedMatrix Pa, SharedMatrix Pb) {
+    if (D_AO_.size() != 2) throw PSIEXCEPTION("V: UKS should have two D Matrices");
+    if (!Pa || !Pb) throw PSIEXCEPTION("V: UKS response gradient needs both response densities.");
+    if (functional_->needs_vv10())
+        throw PSIEXCEPTION("V: UKS response gradient cannot include VV10.");
+    if (functional_->ansatz() >= 2)
+        throw PSIEXCEPTION("V: UKS response gradient does not support MGGA.");
+    if (AO2USO_) throw PSIEXCEPTION("V: UKS response gradient requires C1.");
+
+    timer_on("UV: Response Grid Response");
+    auto mol = primary_->molecule();
+    const int natom = mol->natom();
+    const bool gga = functional_->is_gga();
+
+    const auto& atomic_grids = grid_->atomic_grids();
+    if (static_cast<int>(atomic_grids.size()) != natom)
+        throw PSIEXCEPTION("V: grid does not retain per-atom point lists");
+
+    const size_t max_points = grid_->max_points();
+    struct ResponseBlock {
+        int parent;
+        std::vector<double> x, y, z, w;
+        std::shared_ptr<BlockOPoints> block;
+    };
+    std::vector<std::shared_ptr<ResponseBlock>> rblocks;
+    for (int A = 0; A < natom; A++) {
+        const auto& pts = atomic_grids[A];
+        for (size_t off = 0; off < pts.size(); off += max_points) {
+            const size_t n = std::min(max_points, pts.size() - off);
+            auto rb = std::make_shared<ResponseBlock>();
+            rb->parent = A;
+            rb->x.resize(n);
+            rb->y.resize(n);
+            rb->z.resize(n);
+            rb->w.resize(n);
+            for (size_t P = 0; P < n; P++) {
+                rb->x[P] = pts[off + P].x;
+                rb->y[P] = pts[off + P].y;
+                rb->z[P] = pts[off + P].z;
+                rb->w[P] = pts[off + P].w;
+            }
+            rb->block = std::make_shared<BlockOPoints>(
+                rblocks.size(), n, rb->x.data(), rb->y.data(), rb->z.data(),
+                rb->w.data(), grid_->extents());
+            if (rb->block->local_nbf()) rblocks.push_back(rb);
+        }
+    }
+    size_t max_functions = 0;
+    for (const auto& rb : rblocks)
+        max_functions = std::max(max_functions, rb->block->local_nbf());
+
+    const int old_func_deriv = functional_->deriv();
+    std::vector<std::shared_ptr<PointFunctions>> pworkers;
+    for (size_t i = 0; i < num_threads_; i++) {
+        auto pw = std::make_shared<UKSFunctions>(primary_, max_points, max_functions);
+        pw->set_ansatz(functional_->ansatz());
+        pw->set_pointers(D_AO_[0], D_AO_[1]);
+        pw->set_deriv(gga ? 2 : 1);
+        pworkers.push_back(pw);
+        functional_workers_[i]->set_deriv(2);
+        functional_workers_[i]->allocate();
+    }
+
+    BeckeWeightDerivatives wengine(mol, grid_->grid_options().nucscheme);
+
+    double** Pap = Pa->pointer();
+    double** Pbp = Pb->pointer();
+    std::vector<SharedMatrix> G_local, T_T, U_T, Ploc_a_T, Ploc_b_T;
+    std::vector<UKSResponseCoeffs> C_T(num_threads_);
+    for (size_t i = 0; i < num_threads_; i++) {
+        G_local.push_back(std::make_shared<Matrix>("G Temp", natom, 3));
+        T_T.push_back(std::make_shared<Matrix>("T", max_points, max_functions));
+        U_T.push_back(std::make_shared<Matrix>("U", max_points, max_functions));
+        Ploc_a_T.push_back(std::make_shared<Matrix>("Ploc a", max_functions, max_functions));
+        Ploc_b_T.push_back(std::make_shared<Matrix>("Ploc b", max_functions, max_functions));
+    }
+
+    int rank = 0;
+#pragma omp parallel for private(rank) schedule(dynamic) num_threads(num_threads_)
+    for (size_t Q = 0; Q < rblocks.size(); Q++) {
+#ifdef _OPENMP
+        rank = omp_get_thread_num();
+#endif
+        auto fworker = functional_workers_[rank];
+        auto pworker = pworkers[rank];
+        auto block = rblocks[Q]->block;
+        const int parent = rblocks[Q]->parent;
+        const int npoints = block->npoints();
+        const double* x = block->x();
+        const double* y = block->y();
+        const double* z = block->z();
+        const double* w = block->w();
+        const auto& function_map = block->functions_local_to_global();
+        const int nlocal = static_cast<int>(function_map.size());
+
+        pworker->compute_points(block);
+        auto& vals = fworker->compute_functional(pworker->point_values(), npoints);
+
+        double** phi = pworker->basis_value("PHI")->pointer();
+        double** Ploc_a = Ploc_a_T[rank]->pointer();
+        double** Ploc_b = Ploc_b_T[rank]->pointer();
+        for (int ml = 0; ml < nlocal; ml++) {
+            const int mg = function_map[ml];
+            for (int nl = 0; nl < nlocal; nl++) {
+                const int ng = function_map[nl];
+                Ploc_a[ml][nl] = 0.5 * (Pap[mg][ng] + Pap[ng][mg]);
+                Ploc_b[ml][nl] = 0.5 * (Pbp[mg][ng] + Pbp[ng][mg]);
+            }
+        }
+
+        UKSResponseCoeffs& C = C_T[rank];
+        C.ensure(npoints);
+        double** T = T_T[rank]->pointer();
+        double** U = U_T[rank]->pointer();
+        const size_t mfun = max_functions;
+        const size_t coll_funcs = pworker->basis_value("PHI")->ncol();
+        double** phi_x = pworker->basis_value("PHI_X")->pointer();
+        double** phi_y = pworker->basis_value("PHI_Y")->pointer();
+        double** phi_z = pworker->basis_value("PHI_Z")->pointer();
+        for (int sp = 0; sp < 2; sp++) {
+            double** Ploc = (sp == 0) ? Ploc_a : Ploc_b;
+            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs,
+                    Ploc[0], mfun, 0.0, U[0], mfun);
+            double* p = (sp == 0) ? C.pa.data() : C.pb.data();
+            double* gx = (sp == 0) ? C.gpax.data() : C.gpbx.data();
+            double* gy = (sp == 0) ? C.gpay.data() : C.gpby.data();
+            double* gz = (sp == 0) ? C.gpaz.data() : C.gpbz.data();
+            for (int P = 0; P < npoints; P++) {
+                p[P] = C_DDOT(nlocal, phi[P], 1, U[P], 1);
+                if (gga) {
+                    gx[P] = 2.0 * C_DDOT(nlocal, phi_x[P], 1, U[P], 1);
+                    gy[P] = 2.0 * C_DDOT(nlocal, phi_y[P], 1, U[P], 1);
+                    gz[P] = 2.0 * C_DDOT(nlocal, phi_z[P], 1, U[P], 1);
+                }
+            }
+        }
+
+        uks_response_coeffs(npoints, gga, *pworker, vals, v2_rho_cutoff_, C);
+
+        double** Gp = G_local[rank]->pointer();
+
+        // Partition-weight response against the bilinear integrand.
+        std::vector<double> dwbuf(3 * natom);
+        for (int P = 0; P < npoints; P++) {
+            if (w[P] == 0.0 || C.zkI[P] == 0.0) continue;
+            const double wnuc =
+                wengine.weight_derivative(x[P], y[P], z[P], parent, dwbuf.data());
+            if (wnuc == 0.0) continue;
+            const double lam_eps = (w[P] / wnuc) * C.zkI[P];
+            for (int B = 0; B < natom; B++) {
+                Gp[B][0] += lam_eps * dwbuf[3 * B + 0];
+                Gp[B][1] += lam_eps * dwbuf[3 * B + 1];
+                Gp[B][2] += lam_eps * dwbuf[3 * B + 2];
+            }
+        }
+
+        // Parent-translation response: minus row sums of the same channels.
+        double** Dap = pworker->D_scratch()[0]->pointer();
+        double** Dbp = pworker->D_scratch()[1]->pointer();
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sPa.data(),
+                                 C.vPax.data(), C.vPay.data(), C.vPaz.data(),
+                                 Ploc_a, *pworker, T, U, mfun, function_map,
+                                 primary_, false, parent, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sPb.data(),
+                                 C.vPbx.data(), C.vPby.data(), C.vPbz.data(),
+                                 Ploc_b, *pworker, T, U, mfun, function_map,
+                                 primary_, false, parent, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sDa.data(),
+                                 C.vDax.data(), C.vDay.data(), C.vDaz.data(),
+                                 Dap, *pworker, T, U, mfun, function_map,
+                                 primary_, false, parent, Gp);
+        uks_response_bin_channel(npoints, nlocal, gga, w, C.sDb.data(),
+                                 C.vDbx.data(), C.vDby.data(), C.vDbz.data(),
+                                 Dbp, *pworker, T, U, mfun, function_map,
+                                 primary_, false, parent, Gp);
+    }
+
+    auto G = std::make_shared<Matrix>("XC Response Grid Response Gradient", natom, 3);
+    for (const auto& val : G_local) G->add(val);
+    for (size_t i = 0; i < num_threads_; i++) {
+        functional_workers_[i]->set_deriv(old_func_deriv);
+        functional_workers_[i]->allocate();
+    }
+    timer_off("UV: Response Grid Response");
     return G;
 }
 SharedMatrix UV::compute_hessian() {

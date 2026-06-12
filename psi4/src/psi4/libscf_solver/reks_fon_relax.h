@@ -48,8 +48,7 @@ struct Result {
 /// groups[gen] maps a primary config K (min-index reader of the geminal,
 /// invariant under pool reordering) to the generation-gen geminal slots
 /// relaxed against its diagonal (SI.active \ SA.active). Single source of
-/// the relax-variable set: optimize() drives its Gauss-Seidel sweeps from
-/// it, and the gradient deck derives its v-range from the same call.
+/// the relax-variable set.
 std::array<std::map<int, std::vector<int>>, studio::kMaxGen>
 relax_groups(const studio::Cassette& si_cassette,
              const studio::Cassette& sa_cassette);

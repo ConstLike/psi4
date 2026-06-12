@@ -89,7 +89,7 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
                                       const std::vector<int>& active_mo_indices);
 
 /// dW[w]/dn_{gen,g} for every lagrangian pair w: the weight-derivative channel
-/// of the lagrangian reads (equations doc Section 2.3). Zero for FON variables
+/// of the lagrangian reads. Zero for FON variables
 /// the SA pool does not read.
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   int gen, int g,
@@ -137,7 +137,7 @@ void selfcheck_si_parity(const GradCatalog& gcat,
                          const std::vector<double>& S_runtime,
                          int n);
 
-/// FON-derivative parity self-check of one SI cassette (Phase 2 gate):
+/// FON-derivative parity self-check of one SI cassette:
 /// (1) W rebuilt from per-L Focks == the Reel's frozen lagrangians;
 /// (2) central-difference FD of every pair's H (with W re-evaluated at the
 ///     displaced FON) and S against eval_pair_dH_dn / eval_pair_dS_dn, over

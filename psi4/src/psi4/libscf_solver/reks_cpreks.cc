@@ -30,6 +30,7 @@
 #include "reks_gradient_engine.h"
 #include "reks_math.h"
 #include "psi4/libfock/jk.h"
+#include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libqt/qt.h"
@@ -97,8 +98,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     //   interior-stationary (|residual| <= stat_tol)  -> free response variable
     //   cap-pinned (at the FON box edge, residual big) -> FROZEN constant: the
     //     box constraint stays active under perturbation, the variable has no
-    //     response and no multiplier row (the frozen-FON regime, FD-validated
-    //     prototype pool P3)
+    //     response and no multiplier row
     //   interior with a big residual                   -> unconverged, throw.
     // The cap test mirrors the optimizers' boxes (POSTSCF_UPPER_BOUND
     // = 2 - 1e-8; the SCF m-FON seed REKS_M_FON typically sits there).
@@ -282,7 +282,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
 
-    // Normalization hypothesis of the Y diagonal (doc 3.2): self-normalized
+    // Normalization hypothesis of the Y diagonal: self-normalized
     // configs, S_KK == 1 identically in n, so the -E_m dS_KK/dn term vanishes.
     for (int i = 0; i < n; ++i) {
         const double S_KK = si_cassette.compute_S_overlap(
@@ -413,7 +413,8 @@ inline void add_rot(std::vector<double>& X, const RotationSpace& rot, int nmo,
 
 // AO accumulation of a (L, spin)-weighted Fock sum from the Reel JK cache:
 //   F = (sum V) H + J_core [2 sum(Va+Vb)] + J_act[i] [sum (Va+Vb)(na+nb)_i]
-//     - exchange(core: sum V_s; act i: sum V_s n^s_i), per the policy.
+//     - exchange(core: sum V_s; act i: sum V_s n^s_i), per the policy,
+//     + sum_L (V_a[L] V_xc^a_L + V_b[L] V_xc^b_L) when XC content is stored.
 // V_a/V_b are per-L weights over the cassette's microstates() work set.
 void weighted_fock_AO(const studio::Cassette& cassette,
                       const studio::Reel& reel,
@@ -449,6 +450,26 @@ void weighted_fock_AO(const studio::Cassette& cassette,
     // Exchange splits by spin weight; two pattern calls.
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Va, wK_a.data());
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Vb, wK_b.data());
+
+    // XC: per-L full AO operators (no aggregated cache exists -- V_xc is
+    // nonlinear in the density). Stored arows without the AO store = the
+    // gradient host skipped scf::build_full_vxc_ao.
+    for (int L : cassette.microstates()) {
+        const double va = V_a[L];
+        const double vb = V_b[L];
+        if (va == 0.0 && vb == 0.0) continue;
+        if (static_cast<size_t>(L) >= reel.Vxc_arows_a_L.size() ||
+            !reel.Vxc_arows_a_L[L])
+            continue;  // HF content for this L
+        if (static_cast<size_t>(L) >= reel.Vxc_AO_a_L.size() ||
+            !reel.Vxc_AO_a_L[L])
+            throw std::runtime_error(
+                "REKS cpreks::weighted_fock_AO: microstate " + std::to_string(L) +
+                " has XC content but no full AO V_xc store; call "
+                "scf::build_full_vxc_ao before the CP-REKS operators.");
+        if (va != 0.0) out->axpy(va, reel.Vxc_AO_a_L[L]);
+        if (vb != 0.0) out->axpy(vb, reel.Vxc_AO_b_L[L]);
+    }
 }
 
 }  // namespace
@@ -465,18 +486,6 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                    const std::vector<int>& active_mo_indices,
                    const ActiveEriTiles& active_eri,
                    double hf_exchange_fraction) {
-    for (int L : si_cassette.microstates()) {
-        if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
-            reel.Vxc_arows_a_L[L]) {
-            // DFT: the occupation-difference channel needs V_xc^L entries at
-            // core/virtual rotation rows; the Reel stores active rows + diag
-            // only. Fail loud until the full-V_xc storage extension lands.
-            throw std::runtime_error(
-                "REKS cpreks::assemble_X: DFT X_m needs per-microstate V_xc "
-                "beyond the stored active rows (full-V_xc Reel extension "
-                "pending); the analytic SI gradient is HF-only at this stage.");
-        }
-    }
     const studio::grad::GradTarget& tg = deck.targets[target_idx];
     const double* c = tg.c;
     const int n = static_cast<int>(si_cassette.K_indices.size());
@@ -576,7 +585,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             }
 
             // Fock terms (K2b quartets): stored-arows rotation entries + a
-            // kernel carrier each (equations doc 2.3).
+            // kernel carrier each.
             for (int t = 0; t < pe.n_fock; ++t) {
                 const studio::grad::GradFockTerm& f = pe.fock_terms[t];
                 const double wt = cc * D * f.coeff *
@@ -588,7 +597,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                 double** Fp = Fr->pointer(0);
                 const int rmo = active_mo_indices[f.p];
                 const int smo = active_mo_indices[f.q];
-                // Index channel (doc 6.5): M_Delta[p, r] += wt F[p, s],
+                // Index channel: M_Delta[p, r] += wt F[p, s],
                 // M_Delta[p, s] += wt F[r, p]. Stored as crew rows
                 // (1/2) M_Delta^T, hence row-side writes at 0.5.
                 for (int v = 0; v < nmo; ++v) {
@@ -630,7 +639,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             }
 
             // K2c ERI terms: Coulomb carriers (rotation entries are MO elements
-            // of J(C_x C_y^T); contracted in the Phase-4 batch).
+            // of J(C_x C_y^T)).
             for (int t = 0; t < pe.n_eri; ++t) {
                 const studio::grad::GradEriTerm& g = pe.eri_terms[t];
                 const double wt = cc * D * g.coeff *
@@ -709,7 +718,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
         }
     }
 
-    // X_m[pq] = d(c^T H c)/dtheta_pq, absolute (doc 3.1). M is stored in crew
+    // X_m[pq] = d(c^T H c)/dtheta_pq, absolute. M is stored in crew
     // rows, M_stored = (1/2) M_Delta^T, so the antisym projection carries -2.
     for (int t = 0; t < rot.n(); ++t) {
         const auto& pq = rot.pairs[t];
@@ -750,11 +759,31 @@ void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
     std::vector<double> V_a(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> V_b(static_cast<size_t>(n_micro), 0.0);
 
+    // DFT: the weighted rebuild reads the full AO V_xc store; build it if the
+    // gradient host has not yet (selfcheck may run first).
+    const bool has_xc = [&]() {
+        for (int L : sa_cassette.microstates())
+            if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
+                reel.Vxc_arows_a_L[L])
+                return true;
+        return false;
+    }();
+    if (has_xc) {
+        bool built_ao = true;
+        for (int L : sa_cassette.microstates())
+            if (static_cast<size_t>(L) >= reel.Vxc_AO_a_L.size() ||
+                !reel.Vxc_AO_a_L[L]) { built_ao = false; break; }
+        if (!built_ao)
+            throw std::runtime_error(
+                "REKS cpreks::selfcheck_ensemble_fock: XC content without the "
+                "full AO V_xc store; call scf::build_full_vxc_ao first.");
+    }
+
     int n_bad = 0;
     double max_d = 0.0;
     // Per spin: rebuild sum_L C^SA_L F^s_L through the aggregated cache
-    // pattern and compare every active row against the stored per-L rows
-    // (V_xc rows added identically on both sides when present).
+    // pattern (incl. the per-L AO V_xc store) and compare every active row
+    // against the stored per-L rows.
     for (int s = 0; s < 2; ++s) {
         std::fill(V_a.begin(), V_a.end(), 0.0);
         std::fill(V_b.begin(), V_b.end(), 0.0);
@@ -774,18 +803,7 @@ void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
                                                       : reel.F_MO_arows_b_L[L];
                     stored += C_sa[L] * Fr->pointer(0)[i][v];
                 }
-                // V_xc rows enter the stored Fock; add the same stored rows to
-                // the cache-built side so the comparison isolates the J/K
-                // aggregation.
-                double vxc = 0.0;
-                for (int L : sa_cassette.microstates()) {
-                    if (C_sa[L] == 0.0) continue;
-                    if (static_cast<size_t>(L) >= reel.Vxc_arows_a_L.size()) continue;
-                    const SharedMatrix& Vr = (s == 0) ? reel.Vxc_arows_a_L[L]
-                                                      : reel.Vxc_arows_b_L[L];
-                    if (Vr) vxc += C_sa[L] * Vr->pointer(0)[i][v];
-                }
-                const double d = std::abs((built[v] + vxc) - stored);
+                const double d = std::abs(built[v] - stored);
                 if (d > max_d) max_d = d;
                 if (d > 1e-10) {
                     ++n_bad;
@@ -793,7 +811,7 @@ void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
                         outfile->Printf(
                             "  [GRAD-ENS] spin %d row %d col %d: built %20.12e "
                             "stored %20.12e d %.3e\n",
-                            s, i, v, built[v] + vxc, stored, d);
+                            s, i, v, built[v], stored, d);
                     }
                 }
             }
@@ -949,13 +967,28 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                        int Ncore,
                        const std::vector<int>& active_mo_indices,
                        psi::JK& jk,
-                       double x_alpha)
+                       double x_alpha,
+                       std::shared_ptr<psi::UV> uv_potential)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
       H_core_(H_core), pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
-      jk_(jk), x_alpha_(x_alpha) {
+      jk_(jk), x_alpha_(x_alpha), uv_(std::move(uv_potential)) {
     nmo_ = reel.Ca_fock_transform->colspi()[0];
     nso_ = reel.Ca_fock_transform->rowspi()[0];
     n_active_ = sa_cassette.n_active_orbitals();
+
+    // XC content detection (the kernel evaluation points resolve lazily
+    // through base_density).
+    for (int L : sa_cassette.microstates()) {
+        if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
+            reel.Vxc_arows_a_L[L]) {
+            kernel_xc_ = true;
+            break;
+        }
+    }
+    if (kernel_xc_ && !uv_)
+        throw std::runtime_error(
+            "REKS cpreks::AEffEngine: XC content needs a UV potential for "
+            "the f_xc kernel (none supplied).");
     cls_.assign(static_cast<size_t>(nmo_), 2);
     act_order_.assign(static_cast<size_t>(nmo_), -1);
     for (int u = 0; u < Ncore_; ++u) cls_[u] = 0;
@@ -1022,7 +1055,7 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                 dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
         }
         // A^w rows with W_L = dC^SA_L/dn_v; Omega_v[pq] = d2E_SA/dn_v dtheta_pq
-        // absolute (doc 2.4) = -2 x the crew-row antisym.
+        // absolute = -2 x the crew-row antisym.
         SharedMatrix Gt;
         std::vector<SharedMatrix> Gi(static_cast<size_t>(n_active_));
         for (int L = 0; L < n_total; ++L) {
@@ -1058,6 +1091,44 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     }
 }
 
+SharedMatrix AEffEngine::base_density(int L, bool beta) const {
+    const auto& m = sa_cassette_.microstate(L);
+    const int idx = studio::base_density_index(m, n_active_, beta);
+    if (idx < 0 || static_cast<size_t>(idx) >= reel_.base_densities.size() ||
+        !reel_.base_densities[idx])
+        throw std::runtime_error(
+            "REKS cpreks::AEffEngine::base_density: no base density for "
+            "microstate " + std::to_string(L) + " (kernel evaluation point).");
+    return reel_.base_densities[idx];
+}
+
+std::vector<std::pair<SharedMatrix, SharedMatrix>> AEffEngine::xc_kernel_batch(
+    const std::vector<int>& Ls,
+    const std::vector<SharedMatrix>& R_a,
+    const std::vector<SharedMatrix>& R_b) const {
+    const size_t nreq = Ls.size();
+    std::vector<std::pair<SharedMatrix, SharedMatrix>> out(nreq);
+    if (nreq == 0) return out;
+    std::map<int, std::vector<size_t>> by_L;
+    for (size_t k = 0; k < nreq; ++k) by_L[Ls[k]].push_back(k);
+    auto zero = std::make_shared<Matrix>("R_zero", nso_, nso_);
+    for (const auto& kv : by_L) {
+        const int L = kv.first;
+        uv_->set_D({base_density(L, false), base_density(L, true)});
+        std::vector<SharedMatrix> Dx, Vx;
+        for (size_t k : kv.second) {
+            Dx.push_back(R_a[k] ? R_a[k] : zero);
+            Dx.push_back(R_b[k] ? R_b[k] : zero);
+            Vx.push_back(std::make_shared<Matrix>("Vx_a", nso_, nso_));
+            Vx.push_back(std::make_shared<Matrix>("Vx_b", nso_, nso_));
+        }
+        uv_->compute_Vx(Dx, Vx);
+        for (size_t i = 0; i < kv.second.size(); ++i)
+            out[kv.second[i]] = {Vx[2 * i], Vx[2 * i + 1]};
+    }
+    return out;
+}
+
 std::vector<double> AEffEngine::omega_dot(const std::vector<double>& Y) const {
     std::vector<double> out(omega_.size(), 0.0);
     for (size_t v = 0; v < omega_.size(); ++v) {
@@ -1087,64 +1158,83 @@ std::vector<double> AEffEngine::diagonal() const {
 
 std::vector<double> AEffEngine::apply(const std::vector<double>& Y,
                                       bool fon_fold) const {
-    const SharedMatrix B = lagrangian_fock_B(Y);
-    double** Bp = B->pointer(0);
-    std::vector<double> AY(static_cast<size_t>(rot_.n()), 0.0);
-    // A Y = (dg/dtheta) Y, absolute (doc 2.3) = -2 x the crew-row antisym.
-    for (int t = 0; t < rot_.n(); ++t) {
-        const auto& pq = rot_.pairs[t];
-        AY[t] = -2.0 * (Bp[pq.first][pq.second] - Bp[pq.second][pq.first]);
-    }
+    return apply_block({Y}, fon_fold)[0];
+}
 
-    // Schur fold (doc 5.4): A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y, per
-    // generation (H_nn cross-generation blocks vanish).
-    if (fon_fold && !fsys_.sa.empty()) {
-        const std::vector<double> oy = omega_dot(Y);
-        int off = 0;
-        for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-            const int n = fsys_.n_sa_gen[gen];
-            if (n == 0) continue;
-            std::vector<double> rhs(oy.begin() + off, oy.begin() + off + n);
-            std::vector<double> Hcopy = fsys_.H_nn[gen];
-            std::vector<int> ipiv(static_cast<size_t>(n), 0);
-            const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(),
-                                     rhs.data(), n);
-            if (info != 0) {
-                throw std::runtime_error(
-                    "REKS cpreks::AEffEngine::apply: H_nn solve failed (gen " +
-                    std::to_string(gen) + ", info " + std::to_string(info) + ").");
-            }
-            for (int v = 0; v < n; ++v)
-                for (int t = 0; t < rot_.n(); ++t)
-                    AY[t] -= omega_[off + v][t] * rhs[v];
-            off += n;
+std::vector<std::vector<double>> AEffEngine::apply_block(
+    const std::vector<std::vector<double>>& Ys, bool fon_fold) const {
+    const auto Bs = lagrangian_fock_B_block(Ys);
+    std::vector<std::vector<double>> out(Ys.size());
+    for (size_t c = 0; c < Ys.size(); ++c) {
+        double** Bp = Bs[c]->pointer(0);
+        std::vector<double> AY(static_cast<size_t>(rot_.n()), 0.0);
+        // A Y = (dg/dtheta) Y, absolute = -2 x the crew-row antisym.
+        for (int t = 0; t < rot_.n(); ++t) {
+            const auto& pq = rot_.pairs[t];
+            AY[t] = -2.0 * (Bp[pq.first][pq.second] - Bp[pq.second][pq.first]);
         }
-    }
 
-    return AY;
+        // Schur fold: A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y, per
+        // generation (H_nn cross-generation blocks vanish).
+        if (fon_fold && !fsys_.sa.empty()) {
+            const std::vector<double> oy = omega_dot(Ys[c]);
+            int off = 0;
+            for (int gen = 0; gen < studio::kMaxGen; ++gen) {
+                const int n = fsys_.n_sa_gen[gen];
+                if (n == 0) continue;
+                std::vector<double> rhs(oy.begin() + off, oy.begin() + off + n);
+                std::vector<double> Hcopy = fsys_.H_nn[gen];
+                std::vector<int> ipiv(static_cast<size_t>(n), 0);
+                const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(),
+                                         rhs.data(), n);
+                if (info != 0) {
+                    throw std::runtime_error(
+                        "REKS cpreks::AEffEngine::apply: H_nn solve failed (gen " +
+                        std::to_string(gen) + ", info " + std::to_string(info) + ").");
+                }
+                for (int v = 0; v < n; ++v)
+                    for (int t = 0; t < rot_.n(); ++t)
+                        AY[t] -= omega_[off + v][t] * rhs[v];
+                off += n;
+            }
+        }
+        out[c] = std::move(AY);
+    }
+    return out;
 }
 
 SharedMatrix AEffEngine::lagrangian_fock_B(const std::vector<double>& Y) const {
+    return lagrangian_fock_B_block({Y})[0];
+}
+
+std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
+    const std::vector<std::vector<double>>& Ys) const {
     const int nmo = nmo_;
-    // Antisymmetric Ytilde: theta_pq mixes +C_q into p, -C_p into q
-    // (doc 2.3 convention; matches the X assembly).
-    auto Yt = std::make_shared<Matrix>("Yt", nmo, nmo);
-    double** Yp = Yt->pointer(0);
-    for (int t = 0; t < rot_.n(); ++t) {
-        const auto& pq = rot_.pairs[t];
-        Yp[pq.first][pq.second] = Y[t];
-        Yp[pq.second][pq.first] = -Y[t];
+    const int nY = static_cast<int>(Ys.size());
+    std::vector<SharedMatrix> Bs(static_cast<size_t>(nY));
+    if (nY == 0) return Bs;
+
+    // Antisymmetric Ytilde per column: theta_pq mixes +C_q into p, -C_p into
+    // q (matches the X assembly).
+    std::vector<SharedMatrix> Yts(static_cast<size_t>(nY));
+    for (int c = 0; c < nY; ++c) {
+        Yts[c] = std::make_shared<Matrix>("Yt", nmo, nmo);
+        double** Yp = Yts[c]->pointer(0);
+        for (int t = 0; t < rot_.n(); ++t) {
+            const auto& pq = rot_.pairs[t];
+            Yp[pq.first][pq.second] = Ys[c][t];
+            Yp[pq.second][pq.first] = -Ys[c][t];
+        }
+        Bs[c] = std::make_shared<Matrix>("B_Z", nmo, nmo);
     }
 
-    auto B = std::make_shared<Matrix>("B_Z", nmo, nmo);
-    double** Bp = B->pointer(0);
-
-    // 1e channel: row-class rows of the commutators [G, Yt].
-    {
+    // 1e channel: row-class rows of the commutators [G, Yt], per column.
+    for (int c = 0; c < nY; ++c) {
+        double** Bp = Bs[c]->pointer(0);
         auto comm = [&](const SharedMatrix& G) {
             auto M1 = std::make_shared<Matrix>("GY", nmo, nmo);
-            M1->gemm(false, false, 1.0, G, Yt, 0.0);
-            M1->gemm(false, false, -1.0, Yt, G, 1.0);
+            M1->gemm(false, false, 1.0, G, Yts[c], 0.0);
+            M1->gemm(false, false, -1.0, Yts[c], G, 1.0);
             return M1;  // [G, Yt]
         };
         const auto Ct = comm(G_tot_);
@@ -1160,21 +1250,14 @@ SharedMatrix AEffEngine::lagrangian_fock_B(const std::vector<double>& Y) const {
         }
     }
 
-    // 2e channel: rotation-induced microstate densities, one JK pass, then
-    // weighted aggregation I_tot / I_i and their occupation-pattern rows.
+    // 2e channel: rotation-induced microstate densities of every column, ONE
+    // JK pass, then per-column weighted aggregation I_tot / I_i and their
+    // occupation-pattern rows. The (L, spin) slot structure is
+    // column-independent; only the left factors carry Yt.
     {
         const SharedMatrix& Ca = reel_.Ca_fock_transform;
-        // Occupied-orbital list per (L, spin): core + occupied active.
-        struct Slot { int L; int spin; };
+        struct Slot { int L; int spin; std::vector<int> occ; SharedMatrix cr; };
         std::vector<Slot> slots;
-        auto& C_left = jk_.C_left();
-        auto& C_right = jk_.C_right();
-        C_left.clear();
-        C_right.clear();
-        // W = C Yt N C^T per (L, s): C_left = (C Yt)*occupied cols,
-        // C_right = C*occupied cols. R^s_L = W + W^T.
-        auto CY = std::make_shared<Matrix>("CY", nso_, nmo);
-        CY->gemm(false, false, 1.0, Ca, Yt, 0.0);
         for (int L : sa_cassette_.microstates()) {
             if (C_sa_[L] == 0.0) continue;
             const auto& m = sa_cassette_.microstate(L);
@@ -1184,78 +1267,162 @@ SharedMatrix AEffEngine::lagrangian_fock_B(const std::vector<double>& Y) const {
                 for (int i = 0; i < n_active_; ++i)
                     if ((s == 0 ? m.alpha[i] : m.beta[i]) != 0)
                         occ.push_back(active_mo_[i]);
-                auto cl = std::make_shared<Matrix>("cl", nso_, (int)occ.size());
                 auto cr = std::make_shared<Matrix>("cr", nso_, (int)occ.size());
-                for (size_t o = 0; o < occ.size(); ++o) {
-                    C_DCOPY(nso_, &CY->pointer(0)[0][occ[o]], nmo,
-                            &cl->pointer(0)[0][o], (int)occ.size());
+                for (size_t o = 0; o < occ.size(); ++o)
                     C_DCOPY(nso_, &Ca->pointer(0)[0][occ[o]], nmo,
                             &cr->pointer(0)[0][o], (int)occ.size());
-                }
+                slots.push_back({L, s, std::move(occ), cr});
+            }
+        }
+        auto& C_left = jk_.C_left();
+        auto& C_right = jk_.C_right();
+        C_left.clear();
+        C_right.clear();
+        // W = C Yt N C^T per (column, L, s): C_left = (C Yt)*occupied cols,
+        // C_right = C*occupied cols. R^s_L = W + W^T.
+        auto CY = std::make_shared<Matrix>("CY", nso_, nmo);
+        for (int c = 0; c < nY; ++c) {
+            CY->gemm(false, false, 1.0, Ca, Yts[c], 0.0);
+            for (const Slot& sl : slots) {
+                const int nocc = (int)sl.occ.size();
+                auto cl = std::make_shared<Matrix>("cl", nso_, nocc);
+                for (size_t o = 0; o < sl.occ.size(); ++o)
+                    C_DCOPY(nso_, &CY->pointer(0)[0][sl.occ[o]], nmo,
+                            &cl->pointer(0)[0][o], nocc);
                 C_left.push_back(cl);
-                C_right.push_back(cr);
-                slots.push_back({L, s});
+                C_right.push_back(sl.cr);
             }
         }
         jk_.compute();
         const auto& Js = jk_.J();
         const auto& Ks = jk_.K();
 
-        // AO aggregates: I rows by class.
+        // f_xc kernel requests: symmetric trial densities R^s = W + W^T per
+        // (column, L); one compute_Vx per microstate across all columns.
+        std::vector<int> uniq_L;
+        std::vector<std::array<int, 2>> slot_of;  // per uniq L: slot per spin
+        std::vector<std::pair<SharedMatrix, SharedMatrix>> Vx_req;
+        if (kernel_xc_) {
+            std::map<int, std::array<int, 2>> by_L;
+            for (size_t d = 0; d < slots.size(); ++d) {
+                auto it = by_L.emplace(slots[d].L,
+                                       std::array<int, 2>{-1, -1}).first;
+                it->second[slots[d].spin] = static_cast<int>(d);
+            }
+            for (auto& kv : by_L) {
+                uniq_L.push_back(kv.first);
+                slot_of.push_back(kv.second);
+            }
+            const auto& CLs = jk_.C_left();
+            const auto& CRs = jk_.C_right();
+            std::vector<int> req_L;
+            std::vector<SharedMatrix> req_Ra, req_Rb;
+            for (int c = 0; c < nY; ++c) {
+                for (size_t u = 0; u < uniq_L.size(); ++u) {
+                    SharedMatrix Ra, Rb;
+                    for (int s = 0; s < 2; ++s) {
+                        const int d = slot_of[u][s];
+                        if (d < 0) continue;
+                        const size_t jd = static_cast<size_t>(c) * slots.size() + d;
+                        auto R = std::make_shared<Matrix>("R_trial", nso_, nso_);
+                        R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
+                        R->add(R->transpose());
+                        (s == 0 ? Ra : Rb) = R;
+                    }
+                    req_L.push_back(uniq_L[u]);
+                    req_Ra.push_back(Ra);
+                    req_Rb.push_back(Rb);
+                }
+            }
+            Vx_req = xc_kernel_batch(req_L, req_Ra, req_Rb);
+        }
+
+        // AO aggregates per column: I rows by class.
         auto I_tot = std::make_shared<Matrix>("I_tot", nso_, nso_);
         std::vector<SharedMatrix> I_act(static_cast<size_t>(n_active_));
         for (int i = 0; i < n_active_; ++i)
             I_act[i] = std::make_shared<Matrix>("I_i", nso_, nso_);
         auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
-        for (size_t d = 0; d < slots.size(); ++d) {
-            const int L = slots[d].L;
-            const int s = slots[d].spin;
-            const auto& m = sa_cassette_.microstate(L);
-            // J(R) = 2 J(W) (J of the symmetric part doubles); K(R) = K + K^T.
-            Ksym->copy(Ks[d]);
-            Ksym->add(Ks[d]->transpose());
-            // I^s' = J(R_tot) - g K(R^{s'}): J goes to both spins, K to s.
-            // core rows: sum_s' n_core (=1 each spin) -> 2 J - g (K^a + K^b).
-            I_tot->axpy(2.0 * 2.0 * C_sa_[L], Js[d]);          // both spins' J
-            I_tot->axpy(-x_alpha_ * C_sa_[L], Ksym);           // K of spin s
-            for (int i = 0; i < n_active_; ++i) {
-                const double na = m.alpha[i];
-                const double nb = m.beta[i];
-                I_act[i]->axpy((na + nb) * 2.0 * C_sa_[L], Js[d]);
-                const double ns = (s == 0) ? na : nb;
-                if (ns != 0.0) I_act[i]->axpy(-x_alpha_ * C_sa_[L] * ns, Ksym);
-            }
-        }
-        C_left.clear();
-        C_right.clear();
-
-        // MO rows: core rows of I_tot, active row i of I_act[i].
         double** Cp = Ca->pointer(0);
         auto Gm = std::make_shared<Matrix>("Gm", nso_, nmo);
         auto core_rows = std::make_shared<Matrix>("cr", std::max(Ncore_, 1), nmo);
         std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
-        if (Ncore_ > 0) {
-            Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
-            C_DGEMM('T', 'N', Ncore_, nmo, nso_, 1.0, &Cp[0][0], nmo,
-                    Gm->pointer(0)[0], nmo, 0.0, core_rows->pointer(0)[0], nmo);
-        }
-        for (int i = 0; i < n_active_; ++i) {
-            act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
-            Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
-            C_DGEMM('T', 'N', 1, nmo, nso_, 1.0, &Cp[0][active_mo_[i]], nmo,
-                    Gm->pointer(0)[0], nmo, 0.0, act_rows[i].data(), nmo);
-        }
-        for (int u = 0; u < nmo; ++u) {
-            if (cls_[u] == 0) {
-                for (int v = 0; v < nmo; ++v) Bp[u][v] += core_rows->pointer(0)[u][v];
-            } else if (cls_[u] == 1) {
-                const auto& row = act_rows[act_order_[u]];
-                for (int v = 0; v < nmo; ++v) Bp[u][v] += row[v];
+        for (int c = 0; c < nY; ++c) {
+            I_tot->zero();
+            for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
+            for (size_t d = 0; d < slots.size(); ++d) {
+                const size_t jd = static_cast<size_t>(c) * slots.size() + d;
+                const int L = slots[d].L;
+                const int s = slots[d].spin;
+                const auto& m = sa_cassette_.microstate(L);
+                // I^s' = J(R_tot) - g K(R^{s'}): J goes to both spins, K to s.
+                // core rows: sum_s' n_core (=1 each spin) -> 2 J - g (K^a + K^b).
+                // J(R) = 2 J(W) (J of the symmetric part doubles).
+                // x_alpha == 0: the JK object carries no K vector; skip K reads.
+                const bool use_k = (x_alpha_ != 0.0);
+                if (use_k) {
+                    // K(R) = K + K^T.
+                    Ksym->copy(Ks[jd]);
+                    Ksym->add(Ks[jd]->transpose());
+                }
+                I_tot->axpy(2.0 * 2.0 * C_sa_[L], Js[jd]);          // both spins' J
+                if (use_k) I_tot->axpy(-x_alpha_ * C_sa_[L], Ksym); // K of spin s
+                for (int i = 0; i < n_active_; ++i) {
+                    const double na = m.alpha[i];
+                    const double nb = m.beta[i];
+                    I_act[i]->axpy((na + nb) * 2.0 * C_sa_[L], Js[jd]);
+                    const double ns = (s == 0) ? na : nb;
+                    if (use_k && ns != 0.0)
+                        I_act[i]->axpy(-x_alpha_ * C_sa_[L] * ns, Ksym);
+                }
+            }
+
+            // f_xc kernel rows: dF^s_L picks V^s (alpha-beta coupled inside);
+            // core occupation 1 in both spins, active row i spin-resolved.
+            if (kernel_xc_) {
+                for (size_t u = 0; u < uniq_L.size(); ++u) {
+                    const int L = uniq_L[u];
+                    const auto& vx =
+                        Vx_req[static_cast<size_t>(c) * uniq_L.size() + u];
+                    const auto& m = sa_cassette_.microstate(L);
+                    I_tot->axpy(C_sa_[L], vx.first);
+                    I_tot->axpy(C_sa_[L], vx.second);
+                    for (int i = 0; i < n_active_; ++i) {
+                        const double na = m.alpha[i];
+                        const double nb = m.beta[i];
+                        if (na != 0.0) I_act[i]->axpy(C_sa_[L] * na, vx.first);
+                        if (nb != 0.0) I_act[i]->axpy(C_sa_[L] * nb, vx.second);
+                    }
+                }
+            }
+
+            // MO rows: core rows of I_tot, active row i of I_act[i].
+            double** Bp = Bs[c]->pointer(0);
+            if (Ncore_ > 0) {
+                Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
+                C_DGEMM('T', 'N', Ncore_, nmo, nso_, 1.0, &Cp[0][0], nmo,
+                        Gm->pointer(0)[0], nmo, 0.0, core_rows->pointer(0)[0], nmo);
+            }
+            for (int i = 0; i < n_active_; ++i) {
+                act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
+                Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
+                C_DGEMM('T', 'N', 1, nmo, nso_, 1.0, &Cp[0][active_mo_[i]], nmo,
+                        Gm->pointer(0)[0], nmo, 0.0, act_rows[i].data(), nmo);
+            }
+            for (int u = 0; u < nmo; ++u) {
+                if (cls_[u] == 0) {
+                    for (int v = 0; v < nmo; ++v) Bp[u][v] += core_rows->pointer(0)[u][v];
+                } else if (cls_[u] == 1) {
+                    const auto& row = act_rows[act_order_[u]];
+                    for (int v = 0; v < nmo; ++v) Bp[u][v] += row[v];
+                }
             }
         }
+        C_left.clear();
+        C_right.clear();
     }
 
-    return B;
+    return Bs;
 }
 
 SharedMatrix AEffEngine::lagrangian_fock_W_delta(
@@ -1282,7 +1449,7 @@ SharedMatrix AEffEngine::lagrangian_fock_W_delta(
         }
     }
 
-    // delta = [Zt, B0] (doc 6.7 minus the Jacobian-form 1e rows).
+    // delta = [Zt, B0]: the Pulay correction minus the Jacobian-form 1e rows.
     auto D = std::make_shared<Matrix>("BZ_W_delta", nmo, nmo);
     D->gemm(false, false, 1.0, Zt, B0, 0.0);
     D->gemm(false, false, -1.0, B0, Zt, 1.0);
@@ -1291,66 +1458,124 @@ SharedMatrix AEffEngine::lagrangian_fock_W_delta(
 
 void AEffEngine::add_carrier_kernel(const std::vector<FockCarrier>& fock_carriers,
                                     const std::vector<EriCarrier>& eri_carriers,
-                                    const studio::Cassette& si_cassette,
                                     std::vector<double>& X,
                                     SharedMatrix M_out) const {
-    if (fock_carriers.empty() && eri_carriers.empty()) return;
+    std::vector<std::vector<FockCarrier>> fls{fock_carriers};
+    std::vector<std::vector<EriCarrier>> els{eri_carriers};
+    std::vector<std::vector<double>*> Xs{&X};
+    add_carrier_kernel_block(fls, els, Xs, {M_out});
+}
+
+void AEffEngine::add_carrier_kernel_block(
+    const std::vector<std::vector<FockCarrier>>& fock_lists,
+    const std::vector<std::vector<EriCarrier>>& eri_lists,
+    std::vector<std::vector<double>*>& Xs,
+    const std::vector<SharedMatrix>& M_outs) const {
+    const size_t nT = fock_lists.size();
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
     double** Cp = Ca->pointer(0);
 
-    // Aggregate Fock carriers by (L, spin): D^{(L,s)} = sum w C_s C_r^T.
-    // Each aggregate is one rank-(#terms) JK density; the kernel contraction
-    // is linear in the density.
-    std::map<std::pair<int, int>, std::vector<const FockCarrier*>> by_slot;
-    for (const FockCarrier& fc : fock_carriers)
-        by_slot[{fc.L, fc.spin}].push_back(&fc);
-    // Unique active pairs of the ERI carriers (Coulomb-only densities).
-    std::map<std::pair<int, int>, int> eri_pair_slot;
-    for (const EriCarrier& ec : eri_carriers) {
-        eri_pair_slot.emplace(std::make_pair(ec.r, ec.s), 0);
-        eri_pair_slot.emplace(std::make_pair(ec.p, ec.q), 0);
-    }
+    // Per-target slot construction; one shared JK density list. The slot
+    // structure and FP accumulation order per target match the single call.
+    struct SlotInfo { int L; int spin; bool eri; std::pair<int, int> pair; };
+    std::vector<std::vector<SlotInfo>> slots(nT);
+    std::vector<std::vector<int>> slot_jk(nT);   // JK density index per slot
+    std::vector<std::map<std::pair<int, int>, int>> eri_pair_slot(nT);
 
     auto& C_left = jk_.C_left();
     auto& C_right = jk_.C_right();
     C_left.clear();
     C_right.clear();
-    struct SlotInfo { int L; int spin; bool eri; std::pair<int, int> pair; };
-    std::vector<SlotInfo> slots;
-    for (const auto& kv : by_slot) {
-        const int nterm = static_cast<int>(kv.second.size());
-        auto cl = std::make_shared<Matrix>("cl", nso_, nterm);
-        auto cr = std::make_shared<Matrix>("cr", nso_, nterm);
-        for (int t = 0; t < nterm; ++t) {
-            const FockCarrier& fc = *kv.second[t];
-            // D += w C_s C_r^T  (one-sided; w folded into the left factor).
-            for (int mu = 0; mu < nso_; ++mu) {
-                cl->pointer(0)[mu][t] = fc.weight * Cp[mu][active_mo_[fc.s]];
-                cr->pointer(0)[mu][t] = Cp[mu][active_mo_[fc.r]];
+    bool any = false;
+    for (size_t t = 0; t < nT; ++t) {
+        if (fock_lists[t].empty() && eri_lists[t].empty()) continue;
+        any = true;
+        // Aggregate Fock carriers by (L, spin): D^{(L,s)} = sum w C_s C_r^T.
+        // Each aggregate is one rank-(#terms) JK density; the kernel
+        // contraction is linear in the density.
+        std::map<std::pair<int, int>, std::vector<const FockCarrier*>> by_slot;
+        for (const FockCarrier& fc : fock_lists[t])
+            by_slot[{fc.L, fc.spin}].push_back(&fc);
+        for (const auto& kv : by_slot) {
+            const int nterm = static_cast<int>(kv.second.size());
+            auto cl = std::make_shared<Matrix>("cl", nso_, nterm);
+            auto cr = std::make_shared<Matrix>("cr", nso_, nterm);
+            for (int tt = 0; tt < nterm; ++tt) {
+                const FockCarrier& fc = *kv.second[tt];
+                // D += w C_s C_r^T  (one-sided; w folded into the left factor).
+                for (int mu = 0; mu < nso_; ++mu) {
+                    cl->pointer(0)[mu][tt] = fc.weight * Cp[mu][active_mo_[fc.s]];
+                    cr->pointer(0)[mu][tt] = Cp[mu][active_mo_[fc.r]];
+                }
             }
+            slot_jk[t].push_back(static_cast<int>(C_left.size()));
+            C_left.push_back(cl);
+            C_right.push_back(cr);
+            slots[t].push_back({kv.first.first, kv.first.second, false, {}});
         }
-        C_left.push_back(cl);
-        C_right.push_back(cr);
-        slots.push_back({kv.first.first, kv.first.second, false, {}});
-    }
-    for (auto& kv : eri_pair_slot) {
-        auto cl = std::make_shared<Matrix>("cl", nso_, 1);
-        auto cr = std::make_shared<Matrix>("cr", nso_, 1);
-        for (int mu = 0; mu < nso_; ++mu) {
-            cl->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.first]];
-            cr->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.second]];
+        // Unique active pairs of the ERI carriers (Coulomb-only densities).
+        for (const EriCarrier& ec : eri_lists[t]) {
+            eri_pair_slot[t].emplace(std::make_pair(ec.r, ec.s), 0);
+            eri_pair_slot[t].emplace(std::make_pair(ec.p, ec.q), 0);
         }
-        kv.second = static_cast<int>(slots.size());
-        C_left.push_back(cl);
-        C_right.push_back(cr);
-        slots.push_back({-1, -1, true, kv.first});
+        for (auto& kv : eri_pair_slot[t]) {
+            auto cl = std::make_shared<Matrix>("cl", nso_, 1);
+            auto cr = std::make_shared<Matrix>("cr", nso_, 1);
+            for (int mu = 0; mu < nso_; ++mu) {
+                cl->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.first]];
+                cr->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.second]];
+            }
+            kv.second = static_cast<int>(C_left.size());
+            C_left.push_back(cl);
+            C_right.push_back(cr);
+            slots[t].push_back({-1, -1, true, kv.first});
+            slot_jk[t].push_back(kv.second);
+        }
     }
+    if (!any) return;
     jk_.compute();
     const auto& Js = jk_.J();
     const auto& Ks = jk_.K();
 
-    // Fock-carrier channel: per slot (L, s), I^{s'} = J(D + D^T) - g K-part;
-    // contribution to X via the occupation-pattern rows of L.
+    // f_xc kernel requests: per (target, L) symmetric carrier densities
+    // R^s = D + D^T from the slot factors; one compute_Vx per microstate.
+    std::vector<std::vector<size_t>> xc_req_of(nT);  // per t: request per uniq L
+    std::vector<std::vector<int>> xc_uniq_L(nT);
+    std::vector<std::pair<SharedMatrix, SharedMatrix>> Vx_req;
+    if (kernel_xc_) {
+        const auto& CLs = jk_.C_left();
+        const auto& CRs = jk_.C_right();
+        std::vector<int> req_L;
+        std::vector<SharedMatrix> req_Ra, req_Rb;
+        for (size_t t = 0; t < nT; ++t) {
+            std::map<int, std::array<int, 2>> by_L;
+            for (size_t d = 0; d < slots[t].size(); ++d) {
+                if (slots[t][d].eri) continue;
+                auto it = by_L.emplace(slots[t][d].L,
+                                       std::array<int, 2>{-1, -1}).first;
+                it->second[slots[t][d].spin] = static_cast<int>(d);
+            }
+            for (const auto& kv : by_L) {
+                SharedMatrix Ra, Rb;
+                for (int s = 0; s < 2; ++s) {
+                    const int d = kv.second[s];
+                    if (d < 0) continue;
+                    const size_t jd = static_cast<size_t>(slot_jk[t][d]);
+                    auto R = std::make_shared<Matrix>("R_carr", nso_, nso_);
+                    R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
+                    R->add(R->transpose());
+                    (s == 0 ? Ra : Rb) = R;
+                }
+                xc_uniq_L[t].push_back(kv.first);
+                xc_req_of[t].push_back(req_L.size());
+                req_L.push_back(kv.first);
+                req_Ra.push_back(Ra);
+                req_Rb.push_back(Rb);
+            }
+        }
+        Vx_req = xc_kernel_batch(req_L, req_Ra, req_Rb);
+    }
+
     auto Gm = std::make_shared<Matrix>("Gm", nso_, nmo_);
     auto core_rows = std::make_shared<Matrix>("cr2", std::max(Ncore_, 1), nmo_);
     std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
@@ -1360,87 +1585,120 @@ void AEffEngine::add_carrier_kernel(const std::vector<FockCarrier>& fock_carrier
     for (int i = 0; i < n_active_; ++i)
         I_act[i] = std::make_shared<Matrix>("I_i", nso_, nso_);
 
-    bool any_fock = false;
-    for (size_t d = 0; d < slots.size(); ++d) {
-        if (slots[d].eri) continue;
-        any_fock = true;
-        // sa_cassette dispatches the full global-L space (catalog + extras).
-        const auto& m = sa_cassette_.microstate(slots[d].L);
-        const int s = slots[d].spin;
-        Ksym->copy(Ks[d]);
-        Ksym->add(Ks[d]->transpose());
-        I_tot->axpy(2.0 * 2.0, Js[d]);
-        I_tot->axpy(-x_alpha_, Ksym);
-        for (int i = 0; i < n_active_; ++i) {
-            const double na = m.alpha[i];
-            const double nb = m.beta[i];
-            I_act[i]->axpy((na + nb) * 2.0, Js[d]);
-            const double ns = (s == 0) ? na : nb;
-            if (ns != 0.0) I_act[i]->axpy(-x_alpha_ * ns, Ksym);
-        }
-    }
-    if (any_fock) {
-        if (Ncore_ > 0) {
-            Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
-            C_DGEMM('T', 'N', Ncore_, nmo_, nso_, 1.0, &Cp[0][0], nmo_,
-                    Gm->pointer(0)[0], nmo_, 0.0, core_rows->pointer(0)[0], nmo_);
-        }
-        for (int i = 0; i < n_active_; ++i) {
-            act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
-            Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
-            C_DGEMM('T', 'N', 1, nmo_, nso_, 1.0, &Cp[0][active_mo_[i]], nmo_,
-                    Gm->pointer(0)[0], nmo_, 0.0, act_rows[i].data(), nmo_);
-        }
-        auto B_at = [&](int u, int v) -> double {
-            if (cls_[u] == 0) return core_rows->pointer(0)[u][v];
-            if (cls_[u] == 1) return act_rows[act_order_[u]][v];
-            return 0.0;
-        };
-        // Kernel channel (doc 6.6): B_at rows = M_Delta^T; crew-row M_out
-        // takes 0.5, absolute X takes -2 x 0.5 = -1 x antisym.
-        for (int t = 0; t < rot_.n(); ++t) {
-            const auto& pq = rot_.pairs[t];
-            X[t] -= B_at(pq.first, pq.second) - B_at(pq.second, pq.first);
-        }
-        if (M_out) {
-            double** Mo = M_out->pointer(0);
-            for (int u = 0; u < nmo_; ++u)
-                for (int v = 0; v < nmo_; ++v) Mo[u][v] += 0.5 * B_at(u, v);
-        }
-    }
+    for (size_t t = 0; t < nT; ++t) {
+        if (fock_lists[t].empty() && eri_lists[t].empty()) continue;
+        std::vector<double>& X = *Xs[t];
+        const SharedMatrix& M_out = M_outs[t];
 
-    // ERI-carrier channel: rotation entries of (p,q|r,s) read MO elements of
-    // J(C_x C_y^T) -- delta positions p/q via J(D_rs), r/s via J(D_pq).
-    if (!eri_carriers.empty()) {
-        std::map<std::pair<int, int>, SharedMatrix> Jmo;
-        for (const auto& kv : eri_pair_slot)
-            Jmo[kv.first] = mo_full(Js[kv.second], Ca);
-        for (const EriCarrier& ec : eri_carriers) {
-            // (v,q|r,s) = [J(C_r C_s^T)]_MO[v,q] exactly: J of the one-sided
-            // pair density reproduces the single Mulliken ERI, no doubling.
-            // ERI channel (doc 6.8): crew-row M_out at 0.5 x weight, absolute
-            // X at -2 x 0.5 = -1 x weight.
-            double** Jrs = Jmo[{ec.r, ec.s}]->pointer(0);
-            double** Jpq = Jmo[{ec.p, ec.q}]->pointer(0);
-            const int pmo = active_mo_[ec.p];
-            const int qmo = active_mo_[ec.q];
-            const int rmo = active_mo_[ec.r];
-            const int smo = active_mo_[ec.s];
-            const double wh = 0.5 * ec.weight;
-            const double wx = -ec.weight;
-            for (int v = 0; v < nmo_; ++v) {
-                add_rot(X, rot_, nmo_, pmo, v, wx * Jrs[v][qmo]);
-                add_rot(X, rot_, nmo_, qmo, v, wx * Jrs[pmo][v]);
-                add_rot(X, rot_, nmo_, rmo, v, wx * Jpq[v][smo]);
-                add_rot(X, rot_, nmo_, smo, v, wx * Jpq[rmo][v]);
+        // Fock-carrier channel: per slot (L, s), I^{s'} = J(D + D^T) - g
+        // K-part; contribution to X via the occupation-pattern rows of L.
+        I_tot->zero();
+        for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
+        bool any_fock = false;
+        for (size_t d = 0; d < slots[t].size(); ++d) {
+            if (slots[t][d].eri) continue;
+            any_fock = true;
+            const int jd = slot_jk[t][d];
+            // sa_cassette dispatches the full global-L space (catalog + extras).
+            const auto& m = sa_cassette_.microstate(slots[t][d].L);
+            const int s = slots[t][d].spin;
+            // x_alpha == 0: the JK object carries no K vector; skip K reads.
+            const bool use_k = (x_alpha_ != 0.0);
+            if (use_k) {
+                Ksym->copy(Ks[jd]);
+                Ksym->add(Ks[jd]->transpose());
+            }
+            I_tot->axpy(2.0 * 2.0, Js[jd]);
+            if (use_k) I_tot->axpy(-x_alpha_, Ksym);
+            for (int i = 0; i < n_active_; ++i) {
+                const double na = m.alpha[i];
+                const double nb = m.beta[i];
+                I_act[i]->axpy((na + nb) * 2.0, Js[jd]);
+                const double ns = (s == 0) ? na : nb;
+                if (use_k && ns != 0.0) I_act[i]->axpy(-x_alpha_ * ns, Ksym);
+            }
+        }
+        // f_xc kernel of the carrier densities, evaluated at each carrier's
+        // own microstate densities; rows via that L's occupation pattern.
+        if (kernel_xc_) {
+            for (size_t u = 0; u < xc_uniq_L[t].size(); ++u) {
+                const int L = xc_uniq_L[t][u];
+                const auto& vx = Vx_req[xc_req_of[t][u]];
+                const auto& m = sa_cassette_.microstate(L);
+                any_fock = true;
+                I_tot->axpy(1.0, vx.first);
+                I_tot->axpy(1.0, vx.second);
+                for (int i = 0; i < n_active_; ++i) {
+                    const double na = m.alpha[i];
+                    const double nb = m.beta[i];
+                    if (na != 0.0) I_act[i]->axpy(na, vx.first);
+                    if (nb != 0.0) I_act[i]->axpy(nb, vx.second);
+                }
+            }
+        }
+        if (any_fock) {
+            if (Ncore_ > 0) {
+                Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
+                C_DGEMM('T', 'N', Ncore_, nmo_, nso_, 1.0, &Cp[0][0], nmo_,
+                        Gm->pointer(0)[0], nmo_, 0.0, core_rows->pointer(0)[0], nmo_);
+            }
+            for (int i = 0; i < n_active_; ++i) {
+                act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
+                Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
+                C_DGEMM('T', 'N', 1, nmo_, nso_, 1.0, &Cp[0][active_mo_[i]], nmo_,
+                        Gm->pointer(0)[0], nmo_, 0.0, act_rows[i].data(), nmo_);
+            }
+            auto B_at = [&](int u, int v) -> double {
+                if (cls_[u] == 0) return core_rows->pointer(0)[u][v];
+                if (cls_[u] == 1) return act_rows[act_order_[u]][v];
+                return 0.0;
+            };
+            // Kernel channel: B_at rows = M_Delta^T; crew-row M_out
+            // takes 0.5, absolute X takes -2 x 0.5 = -1 x antisym.
+            for (int tt = 0; tt < rot_.n(); ++tt) {
+                const auto& pq = rot_.pairs[tt];
+                X[tt] -= B_at(pq.first, pq.second) - B_at(pq.second, pq.first);
             }
             if (M_out) {
                 double** Mo = M_out->pointer(0);
+                for (int u = 0; u < nmo_; ++u)
+                    for (int v = 0; v < nmo_; ++v) Mo[u][v] += 0.5 * B_at(u, v);
+            }
+        }
+
+        // ERI-carrier channel: rotation entries of (p,q|r,s) read MO elements
+        // of J(C_x C_y^T) -- delta positions p/q via J(D_rs), r/s via J(D_pq).
+        if (!eri_lists[t].empty()) {
+            std::map<std::pair<int, int>, SharedMatrix> Jmo;
+            for (const auto& kv : eri_pair_slot[t])
+                Jmo[kv.first] = mo_full(Js[kv.second], Ca);
+            for (const EriCarrier& ec : eri_lists[t]) {
+                // (v,q|r,s) = [J(C_r C_s^T)]_MO[v,q] exactly: J of the
+                // one-sided pair density reproduces the single Mulliken ERI,
+                // no doubling. ERI channel: crew-row M_out at
+                // 0.5 x weight, absolute X at -2 x 0.5 = -1 x weight.
+                double** Jrs = Jmo[{ec.r, ec.s}]->pointer(0);
+                double** Jpq = Jmo[{ec.p, ec.q}]->pointer(0);
+                const int pmo = active_mo_[ec.p];
+                const int qmo = active_mo_[ec.q];
+                const int rmo = active_mo_[ec.r];
+                const int smo = active_mo_[ec.s];
+                const double wh = 0.5 * ec.weight;
+                const double wx = -ec.weight;
                 for (int v = 0; v < nmo_; ++v) {
-                    Mo[pmo][v] += wh * Jrs[v][qmo];
-                    Mo[qmo][v] += wh * Jrs[pmo][v];
-                    Mo[rmo][v] += wh * Jpq[v][smo];
-                    Mo[smo][v] += wh * Jpq[rmo][v];
+                    add_rot(X, rot_, nmo_, pmo, v, wx * Jrs[v][qmo]);
+                    add_rot(X, rot_, nmo_, qmo, v, wx * Jrs[pmo][v]);
+                    add_rot(X, rot_, nmo_, rmo, v, wx * Jpq[v][smo]);
+                    add_rot(X, rot_, nmo_, smo, v, wx * Jpq[rmo][v]);
+                }
+                if (M_out) {
+                    double** Mo = M_out->pointer(0);
+                    for (int v = 0; v < nmo_; ++v) {
+                        Mo[pmo][v] += wh * Jrs[v][qmo];
+                        Mo[qmo][v] += wh * Jrs[pmo][v];
+                        Mo[rmo][v] += wh * Jpq[v][smo];
+                        Mo[smo][v] += wh * Jpq[rmo][v];
+                    }
                 }
             }
         }
@@ -1449,193 +1707,300 @@ void AEffEngine::add_carrier_kernel(const std::vector<FockCarrier>& fock_carrier
     C_right.clear();
 }
 
-// Preconditioned MINRES (Paige & Saunders, SIAM J. Numer. Anal. 12, 617
-// (1975)) for A x = b with symmetric indefinite A. Jacobi preconditioner
-// M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires. The Lanczos
-// recursion tracks the M^{-1}-norm residual (phibar); acceptance is
-// verified in the true 2-norm against thresh, tightening the inner
-// estimate until both pass. n_applies counts A.apply() calls. Throws if
-// the iteration cap is reached without meeting thresh.
-static std::vector<double> solve_minres(const AEffEngine& A,
-                                        const std::vector<double>& b,
-                                        double thresh, int max_iter,
-                                        int& n_applies, double& true_resid) {
-    const int n = static_cast<int>(b.size());
-    std::vector<double> x(static_cast<size_t>(n), 0.0);
+namespace {
+/// One target's Krylov state in the lockstep block solve: preconditioned CG
+/// until negative curvature, then preconditioned MINRES (Paige & Saunders,
+/// SIAM J. Numer. Anal. 12, 617 (1975); Jacobi preconditioner
+/// M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires; the Lanczos
+/// recursion tracks the M^{-1}-norm residual phibar, acceptance verified in
+/// the true 2-norm, tightening the inner estimate until both pass).
+/// Per-target recurrences are exactly the sequential solver's; only the
+/// A applications are batched across targets.
+struct KrylovState {
+    enum class Mode { CG, MINRES, DONE };
+    Mode mode = Mode::CG;
+    std::vector<double> Z;
+    double thresh = 0.0;
+    int n_applies = 0;     ///< CG steps + MINRES applies (incl. verifies)
+    double resid = 0.0;
+    int it = 0;            ///< mode-local iteration counter
+    int cap = 0;           ///< mode-local iteration cap
+    // CG recurrence
+    std::vector<double> r, z, p;
+    double rz = 0.0, rn = 0.0;
+    // MINRES recurrence
+    std::vector<double> b, r1, r2, y, v, w, w1, w2;
+    double beta1 = 0.0, oldb = 0.0, beta = 0.0, dbar = 0.0, epsln = 0.0,
+           phibar = 0.0, cs = -1.0, sn = 0.0, thresh_pre = 0.0;
+    bool verify_pending = false;
+    bool breakdown = false;
+};
+}  // namespace
 
-    const std::vector<double> adiag = A.diagonal();
-    std::vector<double> d(static_cast<size_t>(n));
-    double dmax = 0.0;
-    for (int i = 0; i < n; ++i) dmax = std::max(dmax, std::abs(adiag[i]));
-    if (dmax <= 0.0) dmax = 1.0;
-    for (int i = 0; i < n; ++i) d[i] = std::max(std::abs(adiag[i]), 1e-8 * dmax);
+std::vector<std::vector<double>> solve_cg_block(
+    const AEffEngine& A,
+    const std::vector<std::vector<double>>& RHSs,
+    double tol, int max_iter,
+    std::vector<int>& n_iters,
+    std::vector<double>& resid_norms) {
+    const int nT = static_cast<int>(RHSs.size());
+    n_iters.assign(static_cast<size_t>(nT), 0);
+    resid_norms.assign(static_cast<size_t>(nT), 0.0);
+    std::vector<std::vector<double>> Zs(static_cast<size_t>(nT));
+    if (nT == 0) return Zs;
+    const int n = static_cast<int>(RHSs[0].size());
 
+    const std::vector<double> diag = A.diagonal();
+    std::vector<double> dpre(static_cast<size_t>(n));
+    {
+        double dmax = 0.0;
+        for (int i = 0; i < n; ++i) dmax = std::max(dmax, std::abs(diag[i]));
+        if (dmax <= 0.0) dmax = 1.0;
+        for (int i = 0; i < n; ++i)
+            dpre[i] = std::max(std::abs(diag[i]), 1e-8 * dmax);
+    }
     auto dot = [n](const std::vector<double>& u, const std::vector<double>& v) {
         double s = 0.0;
         for (int i = 0; i < n; ++i) s += u[i] * v[i];
         return s;
     };
 
-    true_resid = std::sqrt(dot(b, b));
-    if (true_resid <= thresh) return x;
-
-    std::vector<double> r1 = b;
-    std::vector<double> y(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) y[i] = r1[i] / d[i];
-    const double beta1 = std::sqrt(dot(r1, y));
-
-    std::vector<double> r2 = r1;
-    std::vector<double> v(static_cast<size_t>(n));
-    std::vector<double> w(static_cast<size_t>(n), 0.0);
-    std::vector<double> w1(static_cast<size_t>(n), 0.0);
-    std::vector<double> w2(static_cast<size_t>(n), 0.0);
-    double oldb = 0.0, beta = beta1, dbar = 0.0, epsln = 0.0;
-    double phibar = beta1, cs = -1.0, sn = 0.0;
-    // Inner (preconditioned-norm) target; tightened whenever the true-norm
-    // verification fails.
-    double thresh_pre = thresh * beta1 / true_resid;
-
-    for (int it = 0; it < max_iter; ++it) {
-        const double s = 1.0 / beta;
-        for (int i = 0; i < n; ++i) v[i] = s * y[i];
-        std::vector<double> ay = A.apply(v);
-        ++n_applies;
-        if (it >= 1) {
-            const double c = beta / oldb;
-            for (int i = 0; i < n; ++i) ay[i] -= c * r1[i];
+    std::vector<KrylovState> st(static_cast<size_t>(nT));
+    for (int t = 0; t < nT; ++t) {
+        KrylovState& s = st[t];
+        s.Z.assign(static_cast<size_t>(n), 0.0);
+        const double rhs_norm = std::sqrt(dot(RHSs[t], RHSs[t]));
+        if (rhs_norm < 1e-14) {  // zero RHS -> zero solution in 0 iters
+            s.mode = KrylovState::Mode::DONE;
+            continue;
         }
-        const double alfa = dot(v, ay);
-        {
-            const double c = alfa / beta;
-            for (int i = 0; i < n; ++i) ay[i] -= c * r2[i];
+        s.thresh = tol * std::max(1.0, rhs_norm);
+        s.cap = max_iter;
+        // Solve A Z = -RHS.
+        s.r.assign(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) s.r[i] = -RHSs[t][i];
+        s.z.assign(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) s.z[i] = s.r[i] / diag[i];
+        s.p = s.z;
+        s.rz = dot(s.r, s.z);
+        s.rn = rhs_norm * rhs_norm;
+    }
+
+    // MINRES (re)start of one target after a CG negative-curvature exit.
+    auto minres_init = [&](int t) {
+        KrylovState& s = st[t];
+        outfile->Printf(
+            "  [GRAD-CG] negative A_eff curvature detected (iteration %d, "
+            "n = %d): saddle-type SA solution.\n", s.n_applies, n);
+        s.mode = KrylovState::Mode::MINRES;
+        s.Z.assign(static_cast<size_t>(n), 0.0);
+        s.b.assign(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) s.b[i] = -RHSs[t][i];
+        s.cap = std::max(4 * n + 100, max_iter);
+        s.it = 0;
+        s.resid = std::sqrt(dot(s.b, s.b));
+        if (s.resid <= s.thresh) {
+            s.mode = KrylovState::Mode::DONE;
+            return;
         }
-        r1 = r2;
-        r2 = std::move(ay);
-        for (int i = 0; i < n; ++i) y[i] = r2[i] / d[i];
-        oldb = beta;
-        beta = std::sqrt(dot(r2, y));
+        s.r1 = s.b;
+        s.y.assign(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) s.y[i] = s.r1[i] / dpre[i];
+        s.beta1 = std::sqrt(dot(s.r1, s.y));
+        s.r2 = s.r1;
+        s.v.assign(static_cast<size_t>(n), 0.0);
+        s.w.assign(static_cast<size_t>(n), 0.0);
+        s.w1.assign(static_cast<size_t>(n), 0.0);
+        s.w2.assign(static_cast<size_t>(n), 0.0);
+        s.oldb = 0.0;
+        s.beta = s.beta1;
+        s.dbar = 0.0;
+        s.epsln = 0.0;
+        s.phibar = s.beta1;
+        s.cs = -1.0;
+        s.sn = 0.0;
+        // Inner (preconditioned-norm) target; tightened whenever the
+        // true-norm verification fails.
+        s.thresh_pre = s.thresh * s.beta1 / s.resid;
+        s.verify_pending = false;
+        s.breakdown = false;
+    };
 
-        const double oldeps = epsln;
-        const double delta = cs * dbar + sn * alfa;
-        const double gbar = sn * dbar - cs * alfa;
-        epsln = sn * beta;
-        dbar = -cs * beta;
-        double gamma = std::sqrt(gbar * gbar + beta * beta);
-        gamma = std::max(gamma, 1e-300);
-        cs = gbar / gamma;
-        sn = beta / gamma;
-        const double phi = cs * phibar;
-        phibar = sn * phibar;
-
-        w1 = w2;
-        w2 = w;
-        for (int i = 0; i < n; ++i)
-            w[i] = (v[i] - oldeps * w1[i] - delta * w2[i]) / gamma;
-        for (int i = 0; i < n; ++i) x[i] += phi * w[i];
-
-        // Lanczos breakdown (beta -> 0): the Krylov space is invariant and
-        // the current x is its exact least-squares solution -- verify and
-        // stop (the next iteration would divide by beta).
-        const bool breakdown = (beta <= 1e-14 * beta1);
-        if (breakdown || phibar <= thresh_pre) {
-            const std::vector<double> ax = A.apply(x);
-            ++n_applies;
-            double rn = 0.0;
-            for (int i = 0; i < n; ++i) {
-                const double ri = b[i] - ax[i];
-                rn += ri * ri;
+    while (true) {
+        // One request per unconverged target: CG direction, MINRES Lanczos
+        // vector, or MINRES verify point. One A application serves all.
+        std::vector<int> req_t;
+        std::vector<std::vector<double>> req_v;
+        for (int t = 0; t < nT; ++t) {
+            KrylovState& s = st[t];
+            if (s.mode == KrylovState::Mode::DONE) continue;
+            if (s.mode == KrylovState::Mode::CG) {
+                req_v.push_back(s.p);
+            } else if (s.verify_pending) {
+                req_v.push_back(s.Z);
+            } else {
+                const double sc = 1.0 / s.beta;
+                for (int i = 0; i < n; ++i) s.v[i] = sc * s.y[i];
+                req_v.push_back(s.v);
             }
-            true_resid = std::sqrt(rn);
-            if (true_resid <= thresh) return x;
-            if (breakdown) {
-                throw std::runtime_error(
-                    "REKS cpreks::solve_minres: Lanczos breakdown at residual " +
-                    std::to_string(true_resid) +
-                    " above threshold (A_eff singular on the Krylov space).");
+            req_t.push_back(t);
+        }
+        if (req_t.empty()) break;
+        const auto AVs = A.apply_block(req_v);
+
+        for (size_t k = 0; k < req_t.size(); ++k) {
+            const int t = req_t[k];
+            KrylovState& s = st[t];
+            const std::vector<double>& Av = AVs[k];
+            if (s.mode == KrylovState::Mode::CG) {
+                double pAp = 0.0, p2 = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    pAp += s.p[i] * Av[i];
+                    p2 += s.p[i] * s.p[i];
+                }
+                // A_eff is PSD at a joint SA minimum; negative curvature
+                // = saddle-type SA solution, CG invalid.
+                if (pAp < -1e-12 * p2) {
+                    minres_init(t);
+                    continue;
+                }
+                if (std::abs(pAp) < 1e-30) {
+                    s.mode = KrylovState::Mode::DONE;
+                    s.resid = std::sqrt(s.rn);
+                    continue;
+                }
+                const double alpha = s.rz / pAp;
+                s.rn = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    s.Z[i] += alpha * s.p[i];
+                    s.r[i] -= alpha * Av[i];
+                    s.rn += s.r[i] * s.r[i];
+                }
+                ++s.n_applies;
+                ++s.it;
+                if (std::sqrt(s.rn) < s.thresh || s.it >= s.cap) {
+                    s.mode = KrylovState::Mode::DONE;
+                    s.resid = std::sqrt(s.rn);
+                    continue;
+                }
+                double rz_new = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    s.z[i] = s.r[i] / diag[i];
+                    rz_new += s.r[i] * s.z[i];
+                }
+                const double beta = rz_new / s.rz;
+                s.rz = rz_new;
+                for (int i = 0; i < n; ++i) s.p[i] = s.z[i] + beta * s.p[i];
+            } else if (s.verify_pending) {
+                // True-norm verification at the current MINRES point.
+                ++s.n_applies;
+                double rn2 = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    const double ri = s.b[i] - Av[i];
+                    rn2 += ri * ri;
+                }
+                s.resid = std::sqrt(rn2);
+                if (s.resid <= s.thresh) {
+                    s.mode = KrylovState::Mode::DONE;
+                    outfile->Printf(
+                        "  [GRAD-CG] MINRES: |residual| = %.3e (%d applies)\n",
+                        s.resid, s.n_applies);
+                    continue;
+                }
+                if (s.breakdown) {
+                    throw std::runtime_error(
+                        "REKS cpreks::solve_minres: Lanczos breakdown at "
+                        "residual " + std::to_string(s.resid) +
+                        " above threshold (A_eff singular on the Krylov "
+                        "space).");
+                }
+                s.thresh_pre *= 0.1;
+                s.verify_pending = false;
+                ++s.it;
+                if (s.it >= s.cap) {
+                    throw std::runtime_error(
+                        "REKS cpreks::solve_minres: no convergence in " +
+                        std::to_string(s.cap) + " iterations (n = " +
+                        std::to_string(n) +
+                        "); A_eff may be singular (degenerate SA solution).");
+                }
+            } else {
+                // MINRES Lanczos step along v.
+                std::vector<double> ay = Av;
+                ++s.n_applies;
+                if (s.it >= 1) {
+                    const double c = s.beta / s.oldb;
+                    for (int i = 0; i < n; ++i) ay[i] -= c * s.r1[i];
+                }
+                const double alfa = dot(s.v, ay);
+                {
+                    const double c = alfa / s.beta;
+                    for (int i = 0; i < n; ++i) ay[i] -= c * s.r2[i];
+                }
+                s.r1 = s.r2;
+                s.r2 = std::move(ay);
+                for (int i = 0; i < n; ++i) s.y[i] = s.r2[i] / dpre[i];
+                s.oldb = s.beta;
+                s.beta = std::sqrt(dot(s.r2, s.y));
+
+                const double oldeps = s.epsln;
+                const double delta = s.cs * s.dbar + s.sn * alfa;
+                const double gbar = s.sn * s.dbar - s.cs * alfa;
+                s.epsln = s.sn * s.beta;
+                s.dbar = -s.cs * s.beta;
+                double gamma = std::sqrt(gbar * gbar + s.beta * s.beta);
+                gamma = std::max(gamma, 1e-300);
+                s.cs = gbar / gamma;
+                s.sn = s.beta / gamma;
+                const double phi = s.cs * s.phibar;
+                s.phibar = s.sn * s.phibar;
+
+                s.w1 = s.w2;
+                s.w2 = s.w;
+                for (int i = 0; i < n; ++i)
+                    s.w[i] = (s.v[i] - oldeps * s.w1[i] - delta * s.w2[i]) / gamma;
+                for (int i = 0; i < n; ++i) s.Z[i] += phi * s.w[i];
+
+                // Lanczos breakdown (beta -> 0): the Krylov space is
+                // invariant and the current x is its exact least-squares
+                // solution -- verify and stop (the next iteration would
+                // divide by beta).
+                s.breakdown = (s.beta <= 1e-14 * s.beta1);
+                if (s.breakdown || s.phibar <= s.thresh_pre) {
+                    s.verify_pending = true;
+                } else {
+                    ++s.it;
+                    if (s.it >= s.cap) {
+                        throw std::runtime_error(
+                            "REKS cpreks::solve_minres: no convergence in " +
+                            std::to_string(s.cap) + " iterations (n = " +
+                            std::to_string(n) +
+                            "); A_eff may be singular (degenerate SA "
+                            "solution).");
+                    }
+                }
             }
-            thresh_pre *= 0.1;
         }
     }
-    throw std::runtime_error(
-        "REKS cpreks::solve_minres: no convergence in " +
-        std::to_string(max_iter) + " iterations (n = " + std::to_string(n) +
-        "); A_eff may be singular (degenerate SA solution).");
+
+    for (int t = 0; t < nT; ++t) {
+        Zs[t] = std::move(st[t].Z);
+        n_iters[t] = st[t].n_applies;
+        resid_norms[t] = st[t].resid;
+    }
+    return Zs;
 }
 
 std::vector<double> solve_cg(const AEffEngine& A,
                              const std::vector<double>& RHS,
                              double tol, int max_iter, int& n_iter,
                              double* resid_norm) {
-    const int n = static_cast<int>(RHS.size());
-    std::vector<double> Z(static_cast<size_t>(n), 0.0);
-    double rhs_norm = 0.0;
-    for (double r : RHS) rhs_norm += r * r;
-    rhs_norm = std::sqrt(rhs_norm);
-    n_iter = 0;
-    if (resid_norm) *resid_norm = 0.0;
-    if (rhs_norm < 1e-14) return Z;  // gate (c): zero RHS -> zero in 0 iters
-
-    const std::vector<double> diag = A.diagonal();
-    // Solve A Z = -RHS.
-    std::vector<double> r(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) r[i] = -RHS[i];
-    std::vector<double> z(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) z[i] = r[i] / diag[i];
-    std::vector<double> p = z;
-    double rz = 0.0;
-    for (int i = 0; i < n; ++i) rz += r[i] * z[i];
-    const double thresh = tol * std::max(1.0, rhs_norm);
-    double rn = rhs_norm * rhs_norm;
-    bool negative_curvature = false;
-    for (int it = 0; it < max_iter; ++it) {
-        const std::vector<double> Ap = A.apply(p);
-        double pAp = 0.0, p2 = 0.0;
-        for (int i = 0; i < n; ++i) {
-            pAp += p[i] * Ap[i];
-            p2 += p[i] * p[i];
-        }
-        // A_eff is PSD at a joint SA minimum (doc Section 2 qualifier);
-        // negative curvature = saddle-type SA solution, CG invalid.
-        if (pAp < -1e-12 * p2) {
-            negative_curvature = true;
-            break;
-        }
-        if (std::abs(pAp) < 1e-30) break;
-        const double alpha = rz / pAp;
-        rn = 0.0;
-        for (int i = 0; i < n; ++i) {
-            Z[i] += alpha * p[i];
-            r[i] -= alpha * Ap[i];
-            rn += r[i] * r[i];
-        }
-        ++n_iter;
-        if (std::sqrt(rn) < thresh) break;
-        double rz_new = 0.0;
-        for (int i = 0; i < n; ++i) {
-            z[i] = r[i] / diag[i];
-            rz_new += r[i] * z[i];
-        }
-        const double beta = rz_new / rz;
-        rz = rz_new;
-        for (int i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
-    }
-
-    if (negative_curvature) {
-        outfile->Printf(
-            "  [GRAD-CG] negative A_eff curvature detected (iteration %d, "
-            "n = %d): saddle-type SA solution.\n", n_iter, n);
-        std::vector<double> b(static_cast<size_t>(n));
-        for (int i = 0; i < n; ++i) b[i] = -RHS[i];
-        const int minres_cap = std::max(4 * n + 100, max_iter);
-        double true_resid = 0.0;
-        Z = solve_minres(A, b, thresh, minres_cap, n_iter, true_resid);
-        rn = true_resid * true_resid;
-        outfile->Printf("  [GRAD-CG] MINRES: |residual| = %.3e (%d applies)\n",
-                        true_resid, n_iter);
-    }
-
-    if (resid_norm) *resid_norm = std::sqrt(rn);
-    return Z;
+    std::vector<int> iters;
+    std::vector<double> resids;
+    auto Zs = solve_cg_block(A, {RHS}, tol, max_iter, iters, resids);
+    n_iter = iters[0];
+    if (resid_norm) *resid_norm = resids[0];
+    return std::move(Zs[0]);
 }
 
 SharedMatrix occupation_fock_rows(const studio::Cassette& cassette,
@@ -1759,45 +2124,70 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     return W_L;
 }
 
-TargetSolution solve_target(const studio::grad::GradDeck& deck,
-                            int target_idx,
-                            const RotationSpace& rot,
-                            const FonSystem& fsys,
-                            const AEffEngine& A,
-                            const studio::Cassette& si_cassette,
-                            const studio::Cassette& sa_cassette,
-                            const studio::Cassette& union_si_cassette,
-                            const studio::Reel& reel,
-                            const SharedMatrix& H_core,
-                            const scf::FockExchangePolicy& pol,
-                            int Ncore,
-                            const std::vector<int>& active_mo_indices,
-                            const ActiveEriTiles& active_eri,
-                            double hf_exchange_fraction,
-                            double cg_tol,
-                            int cg_max_iter) {
+std::vector<TargetSolution> solve_targets(
+    const studio::grad::GradDeck& deck,
+    const RotationSpace& rot,
+    const FonSystem& fsys,
+    const AEffEngine& A,
+    const std::vector<studio::Cassette>& si_cassettes,
+    const studio::Cassette& sa_cassette,
+    const studio::Cassette& union_si_cassette,
+    const studio::Reel& reel,
+    const SharedMatrix& H_core,
+    const scf::FockExchangePolicy& pol,
+    int Ncore,
+    const std::vector<int>& active_mo_indices,
+    const ActiveEriTiles& active_eri,
+    double hf_exchange_fraction,
+    double cg_tol,
+    int cg_max_iter) {
     const auto& fons = reel.fon_state;
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
+    const int nT = static_cast<int>(deck.targets.size());
 
-    // FON RHS and the triangular relax multipliers.
-    std::vector<double> Y = assemble_Y(deck, target_idx, fsys, si_cassette,
-                                       sa_cassette, fons, reel.E_L,
-                                       reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
-                                       active_mo_indices, active_eri,
-                                       reel.lagrangians, hf_exchange_fraction);
-    TargetSolution sol;
-    sol.y1 = solve_relax_multipliers(fsys, Y);
+    std::vector<TargetSolution> sols(static_cast<size_t>(nT));
+    std::vector<std::vector<double>> Ys(static_cast<size_t>(nT));
+    std::vector<XResult> xrs(static_cast<size_t>(nT));
 
-    // Orbital RHS: occupation/rotation channels + the carrier kernel.
-    XResult xr = assemble_X(deck, target_idx, rot, si_cassette, sa_cassette,
-                            reel, H_core, pol, Ncore, active_mo_indices,
-                            active_eri, hf_exchange_fraction);
-    sol.M_kernel = std::make_shared<Matrix>(
-        "M_kernel", reel.Ca_fock_transform->colspi()[0],
-        reel.Ca_fock_transform->colspi()[0]);
-    A.add_carrier_kernel(xr.fock_carriers, xr.eri_carriers, si_cassette, xr.X,
-                         sol.M_kernel);
+    // Per target: FON RHS, triangular relax multipliers, and the
+    // occupation/rotation channels of X_m (all integral-free).
+    for (int t = 0; t < nT; ++t) {
+        const studio::Cassette& si_cassette =
+            si_cassettes[deck.targets[t].cassette];
+        Ys[t] = assemble_Y(deck, t, fsys, si_cassette, sa_cassette, fons,
+                           reel.E_L, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
+                           active_mo_indices, active_eri, reel.lagrangians,
+                           hf_exchange_fraction);
+        sols[t].y1 = solve_relax_multipliers(fsys, Ys[t]);
+        xrs[t] = assemble_X(deck, t, rot, si_cassette, sa_cassette, reel,
+                            H_core, pol, Ncore, active_mo_indices, active_eri,
+                            hf_exchange_fraction);
+        sols[t].M_kernel = std::make_shared<Matrix>(
+            "M_kernel", reel.Ca_fock_transform->colspi()[0],
+            reel.Ca_fock_transform->colspi()[0]);
+    }
+
+    // Carrier kernel: ONE JK serves every target's carrier lists.
+    {
+        std::vector<std::vector<FockCarrier>> fls(static_cast<size_t>(nT));
+        std::vector<std::vector<EriCarrier>> els(static_cast<size_t>(nT));
+        std::vector<std::vector<double>*> Xps(static_cast<size_t>(nT));
+        std::vector<SharedMatrix> Ms(static_cast<size_t>(nT));
+        for (int t = 0; t < nT; ++t) {
+            fls[t] = xrs[t].fock_carriers;
+            els[t] = xrs[t].eri_carriers;
+            Xps[t] = &xrs[t].X;
+            Ms[t] = sols[t].M_kernel;
+        }
+        A.add_carrier_kernel_block(fls, els, Xps, Ms);
+    }
+
+    std::vector<std::vector<double>> RHSs(static_cast<size_t>(nT));
+    for (int ti = 0; ti < nT; ++ti) {
+    TargetSolution& sol = sols[ti];
+    XResult& xr = xrs[ti];
+    std::vector<double>& Y = Ys[ti];
 
     // Relax forcing: X += y1 . dG/dtheta (occupation-difference channel of the
     // primary configs with weights dC^{K_prim}/dn_r); Y[sa] += y1 . dG/dn_sa
@@ -1857,7 +2247,7 @@ TargetSolution solve_target(const studio::grad::GradDeck& deck,
             };
             // The y1.G term's Lagrangian-Fock rows: crew rows into M_value
             // (Pulay weights read the symmetric part); X' takes the absolute
-            // dG_r/dtheta (doc 4.2/4.3) = -2 x the crew-row antisym.
+            // dG_r/dtheta = -2 x the crew-row antisym.
             double** Mvp = xr.M_value->pointer(0);
             for (int u = 0; u < nmo; ++u)
                 for (int w = 0; w < nmo; ++w)
@@ -1900,8 +2290,9 @@ TargetSolution solve_target(const studio::grad::GradDeck& deck,
         }
     }
 
-    // Schur fold of the SA FON block (doc 5.5): A_eff Z = -X' + Omega
-    // H_nn^{-1} Y'[sa]. solve_cg negates, so RHS = X' - Omega H_nn^{-1} Y'.
+    // Schur fold of the SA FON block: A_eff Z = -X' + Omega
+    // H_nn^{-1} Y'[sa]. The block solver negates, so RHS = X' - Omega
+    // H_nn^{-1} Y'.
     std::vector<double> RHS = xr.X;
     std::vector<double> hinv_Y(static_cast<size_t>(n_sa), 0.0);
     {
@@ -1916,7 +2307,7 @@ TargetSolution solve_target(const studio::grad::GradDeck& deck,
                                      rhs.data(), n);
             if (info != 0) {
                 throw std::runtime_error(
-                    "REKS cpreks::solve_target: H_nn solve failed (gen " +
+                    "REKS cpreks::solve_targets: H_nn solve failed (gen " +
                     std::to_string(gen) + ", info " + std::to_string(info) + ").");
             }
             for (int v = 0; v < n; ++v) hinv_Y[off + v] = rhs[v];
@@ -1933,15 +2324,29 @@ TargetSolution solve_target(const studio::grad::GradDeck& deck,
     sol.fock_carriers = std::move(xr.fock_carriers);
     sol.eri_carriers = std::move(xr.eri_carriers);
     sol.M_value = xr.M_value;
+    RHSs[ti] = std::move(RHS);
+    }
 
-    sol.Z = solve_cg(A, RHS, cg_tol, cg_max_iter, sol.cg_iters, &sol.cg_resid);
+    // Block solve: one A_eff application per round serves every target.
+    {
+        std::vector<int> iters;
+        std::vector<double> resids;
+        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids);
+        for (int ti = 0; ti < nT; ++ti) {
+            sols[ti].Z = std::move(Zs[ti]);
+            sols[ti].cg_iters = iters[ti];
+            sols[ti].cg_resid = resids[ti];
+        }
+    }
 
-    // y back-substitution (doc 5.3): y = -H_nn^{-1} (Y'[sa] + Omega^T Z).
-    sol.y.assign(static_cast<size_t>(n_sa), 0.0);
-    if (n_sa > 0) {
+    // y back-substitution: y = -H_nn^{-1} (Y'[sa] + Omega^T Z).
+    for (int ti = 0; ti < nT; ++ti) {
+        TargetSolution& sol = sols[ti];
+        sol.y.assign(static_cast<size_t>(n_sa), 0.0);
+        if (n_sa == 0) continue;
         const std::vector<double> oZ = A.omega_dot(sol.Z);
         std::vector<double> w(static_cast<size_t>(n_sa), 0.0);
-        for (int v = 0; v < n_sa; ++v) w[v] = Y[v] + oZ[v];
+        for (int v = 0; v < n_sa; ++v) w[v] = Ys[ti][v] + oZ[v];
         int off = 0;
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
             const int n = fsys.n_sa_gen[gen];
@@ -1954,7 +2359,7 @@ TargetSolution solve_target(const studio::grad::GradDeck& deck,
             off += n;
         }
     }
-    return sol;
+    return sols;
 }
 
 void selfcheck_aeff_vs_dense(const AEffEngine& A,
@@ -2002,7 +2407,7 @@ void selfcheck_aeff_vs_dense(const AEffEngine& A,
             mine[static_cast<size_t>(rr) * n_rot_act + c] = AY[act_rot[rr]];
     }
 
-    // The dense reference is symmetrized by construction; my operator is the
+    // The dense reference is symmetrized by construction; apply() is the
     // raw Jacobian d g_orb/dtheta, whose antisymmetric part is first order in
     // the converged gradient residual. Compare the symmetric part; report the
     // asymmetry separately.

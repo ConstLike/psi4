@@ -297,6 +297,12 @@ void export_functional(py::module &m) {
         .def("finalize", &VBase::finalize, "Finalizes the V object.")
         .def("print_header", &VBase::print_header, "Prints the objects header.");
 
+    py::class_<UV, VBase, std::shared_ptr<UV>>(m, "UV", "UKS V potential")
+        .def("compute_response_gradient", &UV::compute_response_gradient,
+             "Basis-derivative part of d/dR tr(Pa V_xc^a[rho] + Pb V_xc^b[rho]) at the set_D densities.")
+        .def("compute_response_gradient_grid_response", &UV::compute_response_gradient_grid_response,
+             "Grid-response part omitted by compute_response_gradient.");
+
     py::class_<RKSFunctions, std::shared_ptr<RKSFunctions>, PointFunctions>(m, "RKSFunctions", "docstring")
         .def(py::init<std::shared_ptr<BasisSet>, int, int>());
 

@@ -651,10 +651,12 @@ def gradient(name, **kwargs):
 
     # * REKS derivative routing. SA-REKS (empty SI_REKS_GRAD) has an analytic
     #   gradient; SI/state-specific REKS has an analytic per-state response gradient
-    #   for HF with an emitted gradient catalog, finite differences otherwise. Both
-    #   analytic paths run the per-microstate JK-derivative sweep through the
-    #   SCF_TYPE-matched JKGrad engine, so they pair with every SCF_TYPE that has
-    #   such an engine; the IPR penalty and VV10 energies have no nuclear derivative.
+    #   for HF and LDA/GGA functionals (and their hybrids) with an emitted gradient
+    #   catalog. Both analytic paths run the per-microstate JK-derivative sweep
+    #   through the SCF_TYPE-matched JKGrad engine, so they pair with every SCF_TYPE
+    #   that has such an engine; the IPR penalty and VV10 energies have no nuclear
+    #   derivative. Finite differences run only on an explicit dertype=0; an
+    #   infeasible analytic request raises ValidationError.
     if core.get_global_option('REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
         if _reks_dt_raw is None:
@@ -680,11 +682,12 @@ def gradient(name, **kwargs):
                       or _reks_disp.get("type") == "nl"
                       or bool(_reks_disp.get("nlc", False)))
         if not _reks_is_sa:
-            # Analytic SI gradient feasibility: HF functional (the response solve
-            # is HF-only until the f_xc kernel extension), a JK-derivative engine,
-            # an emitted gradient catalog for the variant, and an SI pool to
-            # target. Any number of ordered roots; the followed (first-listed)
-            # target's gradient is returned, every order is published.
+            # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid)
+            # functional (MGGA and LRC have no f_xc kernel in the response
+            # solve), a JK-derivative engine, an emitted gradient catalog for
+            # the variant, and an SI pool to target. Any number of ordered
+            # roots; the followed (first-listed) target's gradient is
+            # returned, every order is published.
             _reks_orders = (core.get_option('SCF', 'SI_REKS_GRAD')
                             if core.has_option_changed('SCF', 'SI_REKS_GRAD') else [])
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
@@ -703,7 +706,12 @@ def gradient(name, **kwargs):
                     break
             _reks_si_why = []
             if not _reks_is_hf:
-                _reks_si_why.append(f"functional {lowername} (HF-only stage)")
+                from psi4.driver.procrouting.dft import build_superfunctional as _reks_build_sup
+                _reks_sup = _reks_build_sup(lowername, restricted=False)[0]
+                if _reks_sup.is_meta():
+                    _reks_si_why.append(f"functional {lowername} (MGGA)")
+                if _reks_sup.is_x_lrc():
+                    _reks_si_why.append(f"functional {lowername} (LRC)")
             if not _reks_analytic_eri:
                 _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
             if _reks_ipr:
@@ -722,23 +730,12 @@ def gradient(name, **kwargs):
                         "gradients in FD mode.\n")
             elif not _reks_si_why:
                 pass  # planner negotiates the analytic SI path (dertype 1)
-            elif _reks_dt == 1:
+            else:
                 raise ValidationError(
                     f"gradient: the analytic SI-REKS gradient is unavailable with "
                     f"{'; '.join(_reks_si_why)}. Use 'dertype=0' (finite differences):\n"
                     "\n"
                     f"    psi4.gradient('{lowername}', dertype=0)")
-            else:
-                core.print_out(
-                    f"gradient: SI-REKS analytic gradient unavailable with "
-                    f"{'; '.join(_reks_si_why)}; falling back to finite differences "
-                    f"(dertype=0).\n")
-                if _reks_n_ordered > 1 or any(-1 in _inner for _inner in _reks_orders):
-                    core.print_out(
-                        "gradient: finite differences differentiate the followed "
-                        "target only; the other SI_REKS_GRAD orders produce no "
-                        "gradients in FD mode.\n")
-                kwargs['dertype'] = 0
         elif _reks_dt == 1 and not _reks_analytic_eri:
             raise ValidationError(
                 f"gradient: the analytic SA-REKS gradient has no JK-derivative engine for "
@@ -755,9 +752,11 @@ def gradient(name, **kwargs):
         elif _reks_dt is None and (not _reks_analytic_eri or _reks_ipr or _reks_vv10):
             _reks_why = (f"SCF_TYPE {_reks_scf_type}" if not _reks_analytic_eri
                          else ("REKS_DELOC_IPR_PENALTY != 0" if _reks_ipr else "VV10"))
-            core.print_out(f"gradient: SA-REKS analytic gradient unavailable with {_reks_why}; "
-                           f"falling back to finite differences (dertype=0).\n")
-            kwargs['dertype'] = 0
+            raise ValidationError(
+                f"gradient: the analytic SA-REKS gradient is unavailable with "
+                f"{_reks_why}. Use 'dertype=0' (finite differences):\n"
+                "\n"
+                f"    psi4.gradient('{lowername}', dertype=0)")
 
     # Orbital restart for finite differences: stage the user file before planning so
     # every displacement reads it. Pin the label so the points resolve the staged

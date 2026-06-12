@@ -44,18 +44,44 @@ class MintsHelper;
 namespace scfgrad {
 
 /// One weighted density set for the JK gradient: the engine accumulates
-///   sum_d weight_d * dE_JK[D_d]/dx
-/// over the list in a single derivative-integral sweep. Cb == Ca (same
-/// object) marks a restricted set; nb <= na is required (swap spins at the
-/// call site). Weights may be negative; every contraction is linear in the
-/// accumulated tensors.
+///   wJ_d * dJ[D_d]/dx  and  wK_d * dK[D_d]/dx
+/// into the set's output slot, all sets in a single derivative-integral
+/// sweep. Cb == Ca (same object) marks a restricted set; nb <= na is
+/// required (swap spins at the call site). Weights may be negative; every
+/// contraction is linear in the accumulated tensors. The wK gradient (LRC)
+/// reuses wK.
 struct JKGradDensitySet {
     SharedMatrix Ca;
     SharedMatrix Cb;
     SharedMatrix Da;
     SharedMatrix Db;
     SharedMatrix Dt;
-    double weight;
+    double wJ;
+    double wK;
+    int slot;
+};
+
+/// One bilinear (cross) density set: the engine accumulates into its slot
+///   wJ * dJx(D1, D2)/dx + wK * dKx(D1, D2)/dx
+/// defined as the polarization of the quadratic path,
+///   cross(D1, D2) == quad(D1 + D2) - quad(D1) - quad(D2),
+/// with D1 placed on the K-paired spin of the source set D2. D1 is the
+/// symmetrized bilinear (U V^T + V U^T)/2 when factors are present, else the
+/// dense D1 member. J pairs D1 with the source total density D2t; K pairs it
+/// with the same-spin source density D2s = C2 C2^T. wK != 0 requires U, V,
+/// C2 and D2s; J-only sets (wK == 0) need only D1 and D2t. Cross sets have
+/// no wK (LRC) path. Cross streams carry wK verbatim: no restricted
+/// doubling applies.
+struct JKGradCrossSet {
+    SharedMatrix U;
+    SharedMatrix V;
+    SharedMatrix D1;
+    SharedMatrix C2;
+    SharedMatrix D2s;
+    SharedMatrix D2t;
+    double wJ;
+    double wK;
+    int slot;
 };
 
 class JKGrad {
@@ -88,11 +114,24 @@ protected:
     /// Density list filled by add_density(); gradient-only.
     std::vector<JKGradDensitySet> density_sets_;
 
-    /// Working list for one compute_gradient call: density_sets_, or the
-    /// single legacy Ca_/Cb_/Da_/Db_/Dt_ set at weight 1 when the list is
-    /// empty. Throws if neither is complete.
+    /// Cross (bilinear) list filled by add_cross_density(); gradient-only.
+    std::vector<JKGradCrossSet> cross_sets_;
+
+    /// Working lists for one compute_gradient call: density_sets_ and
+    /// cross_sets_, or the single legacy Ca_/Cb_/Da_/Db_/Dt_ set at weight 1
+    /// when both lists are empty. Validates cross sets, forms any missing
+    /// dense D1 from the factors, and sizes slot_gradients_. Throws on an
+    /// incomplete set and on cross sets under do_wK.
     std::vector<JKGradDensitySet> dens_;
+    std::vector<JKGradCrossSet> cross_;
     void stage_densities();
+
+    /// Slot count staged for this call: 1 + max slot over both lists.
+    int n_slots_ = 1;
+
+    /// Per-slot gradient maps ("Coulomb"/"Exchange"/"Exchange,LR");
+    /// gradients_ aliases slot 0 after compute_gradient.
+    std::vector<std::map<std::string, SharedMatrix>> slot_gradients_;
 
     bool do_J_;
     bool do_K_;
@@ -126,12 +165,33 @@ public:
     /**
     * Append one weighted density set for a multi-density gradient; the
     * computed gradients are  sum_d weight_d * dE_JK[D_d]/dx  from one
-    * derivative-integral sweep. Requires nb <= na per set (swap spins at
-    * the call site); pass Cb = Ca (same object) for a restricted set.
-    * Gradient-only: compute_hessian throws when the list is non-empty.
+    * derivative-integral sweep, accumulated into slot 0. Requires nb <= na
+    * per set (swap spins at the call site); pass Cb = Ca (same object) for
+    * a restricted set. Gradient-only: compute_hessian throws when the list
+    * is non-empty.
     */
     void add_density(SharedMatrix Ca, SharedMatrix Cb, SharedMatrix Da, SharedMatrix Db,
                      SharedMatrix Dt, double weight);
+
+    /**
+    * Slot-addressed variant with split J/K weights: accumulates
+    * wJ * dJ[D]/dx and wK * dK[D]/dx into slot_gradients(slot).
+    */
+    void add_density(int slot, SharedMatrix Ca, SharedMatrix Cb, SharedMatrix Da,
+                     SharedMatrix Db, SharedMatrix Dt, double wJ, double wK);
+
+    /**
+    * Append one bilinear (cross) set, accumulated into slot_gradients(slot):
+    * wJ * dJx(D1, D2t)/dx + wK * dKx(D1, D2s)/dx with
+    * cross(D1, D2) == quad(D1+D2) - quad(D1) - quad(D2) of the quadratic
+    * path and D1 on the K-paired spin. D1 = (U V^T + V U^T)/2 when factors
+    * are given (D1 may be null then); wK != 0 requires U, V, C2 (with
+    * D2s = C2 C2^T) and D2s; J-only sets may pass null for all of U, V, C2,
+    * D2s. Gradient-only; incompatible with do_wK.
+    */
+    void add_cross_density(int slot, SharedMatrix U, SharedMatrix V, SharedMatrix D1,
+                           SharedMatrix C2, SharedMatrix D2s, SharedMatrix D2t,
+                           double wJ, double wK);
 
     /**
      * Cutoff for individual contributions to the J/K matrices
@@ -190,6 +250,11 @@ public:
     std::map<std::string, SharedMatrix>& gradients() { return gradients_; }
     std::map<std::string, SharedMatrix>& hessians() { return hessians_; }
 
+    /// Per-slot gradients of the last compute_gradient; slot 0 == gradients().
+    std::map<std::string, SharedMatrix>& slot_gradients(int slot) { return slot_gradients_.at(slot); }
+    /// Slot count of the last compute_gradient call.
+    int n_slots() const { return n_slots_; }
+
     virtual void compute_gradient() = 0;
     virtual void compute_hessian() = 0;
 
@@ -228,6 +293,11 @@ protected:
     /// Per-density fitting vectors: c_A = (A|mn) Dt_mn in build_Amn_terms,
     /// metric-transformed in place to d_A = (A|B)^-1 c_B in build_AB_inv_terms.
     std::vector<SharedVector> dvec_;
+
+    /// Per-cross-set fitting vectors: x1 from D1, x2 from D2t; same lifecycle
+    /// as dvec_.
+    std::vector<SharedVector> dvec_x1_;
+    std::vector<SharedVector> dvec_x2_;
 
 public:
     DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints);
@@ -277,7 +347,8 @@ protected:
 
     void common_init();
 
-    std::map<std::string, std::shared_ptr<Matrix> > compute1(std::vector<std::shared_ptr<TwoBodyAOInt> >& ints);
+    /// Per-slot J/K derivative contractions: vals["J"][slot], vals["K"][slot].
+    std::map<std::string, std::vector<SharedMatrix>> compute1(std::vector<std::shared_ptr<TwoBodyAOInt> >& ints);
     std::map<std::string, std::shared_ptr<Matrix> > compute2(std::vector<std::shared_ptr<TwoBodyAOInt> >& ints);
 public:
     DirectJKGrad(int deriv, std::shared_ptr<BasisSet> primary);

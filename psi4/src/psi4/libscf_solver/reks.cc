@@ -615,7 +615,10 @@ void REKS::finalize() {
         }
     }
 
-    if (uv_potential_) {
+    // The SI gradient's CP solve applies the f_xc kernel and reads the per-L
+    // full V_xc store through the SCF UV potential at gradient time; keep it
+    // alive when a gradient deck is ordered (as jk_).
+    if (uv_potential_ && !grad_deck_built_) {
         uv_potential_->finalize();
     }
     if (rv_potential_) {
@@ -643,7 +646,7 @@ void REKS::finalize() {
 
     // The SI gradient's response solve (build_si_gradient_data) applies
     // A_eff through the SCF JK object at gradient time; keep it alive when
-    // a gradient deck is ordered (architecture Sec. 8.2).
+    // a gradient deck is ordered.
     if (grad_deck_built_) {
         auto jk_keep = jk_;
         HF::finalize();
@@ -3156,8 +3159,7 @@ void REKS::compute_si() {
     si_computed_ = true;
 
     // Gradient deck: built only when SI_REKS_GRAD orders targets. Validates
-    // roots/degeneracy and derives the v-range; consumption is the response
-    // stage's job.
+    // roots/degeneracy and derives the v-range.
     if (options_["SI_REKS_GRAD"].has_changed() && !si_results_.empty()) {
         std::vector<std::vector<int>> grad_orders;
         {
@@ -3231,7 +3233,10 @@ void REKS::compute_si() {
                 }
 
                 // Ensemble-Fock reconstruction parity, then X_m assembly.
-                // X is HF-only: the Reel stores no full per-L V_xc.
+                // DFT: the rebuilds read the per-L full AO V_xc store.
+                reks::scf::build_full_vxc_ao(
+                    reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
+                    uv_potential_, reel_.Ca_fock_transform, active_mo_indices_);
                 const auto pol =
                     reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
                 reks::cpreks::selfcheck_ensemble_fock(
@@ -3259,7 +3264,8 @@ void REKS::compute_si() {
                     // Response-operator gates, then per-target CP solves.
                     reks::cpreks::AEffEngine aeff(
                         rot, fsys, sa_cassette_, reel_, H_, pol, Ncore_,
-                        active_mo_indices_, *jk_, functional_->x_alpha());
+                        active_mo_indices_, *jk_, functional_->x_alpha(),
+                        uv_potential_);
                     {
                         // The dense reference needs full active-pair ERI
                         // coverage; the run pool is scoped to the SI needs.
@@ -3276,7 +3282,7 @@ void REKS::compute_si() {
                             active_mo_indices_, functional_->x_alpha());
                     }
                     {
-                        // Gate (c): zero RHS returns Z = 0 in 0 iterations.
+                        // Zero RHS must return Z = 0 in 0 iterations.
                         int it0 = 0;
                         const auto Z0 = reks::cpreks::solve_cg(
                             aeff, std::vector<double>(rot.n(), 0.0), 1e-9, 50, it0);
@@ -3287,14 +3293,20 @@ void REKS::compute_si() {
                                 "REKS gradient: zero-RHS CG gate failed.");
                         }
                     }
+                    const auto sols = reks::cpreks::solve_targets(
+                        grad_deck_, rot, fsys, aeff, si_cassettes_,
+                        sa_cassette_, union_cassette, reel_, H_, pol, Ncore_,
+                        active_mo_indices_, active_eri_pool,
+                        functional_->x_alpha());
+                    std::vector<SharedMatrix> BZs;
+                    {
+                        std::vector<std::vector<double>> Zs;
+                        for (const auto& sol : sols) Zs.push_back(sol.Z);
+                        BZs = aeff.lagrangian_fock_B_block(Zs);
+                    }
                     for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
                         const auto& tg = grad_deck_.targets[t];
-                        const auto sol = reks::cpreks::solve_target(
-                            grad_deck_, static_cast<int>(t), rot, fsys, aeff,
-                            si_cassettes_[tg.cassette], sa_cassette_,
-                            union_cassette, reel_, H_, pol, Ncore_,
-                            active_mo_indices_, active_eri_pool,
-                            functional_->x_alpha());
+                        const auto& sol = sols[t];
                         double zn = 0.0, yn = 0.0;
                         for (double z : sol.Z) zn += z * z;
                         for (double y : sol.y) yn += y * y;
@@ -3307,12 +3319,12 @@ void REKS::compute_si() {
                         // Response densities (C~_L, P^r) for this target.
                         const auto dens = reks::response::build_target_densities(
                             grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol,
-                            si_cassettes_[tg.cassette], sa_cassette_,
+                            BZs[t], si_cassettes_[tg.cassette], sa_cassette_,
                             union_cassette, reel_, H_, pol, Ncore_,
                             active_mo_indices_, active_eri_pool,
                             functional_->x_alpha());
                         reks::response::selfcheck_target_densities(
-                            dens, grad_deck_, static_cast<int>(t),
+                            dens, sol, grad_deck_, static_cast<int>(t),
                             si_cassettes_[tg.cassette], Ncore_,
                             nalpha_ + nbeta_);
                     }
@@ -3332,9 +3344,19 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
             "REKS::build_si_gradient_data: no gradient deck (set SI_REKS_GRAD).");
     }
     if (functional_->needs_xc()) {
-        throw PSIEXCEPTION(
-            "REKS::build_si_gradient_data: the analytic SI gradient is HF-only "
-            "until the f_xc kernel extension; use dertype=0.");
+        if (functional_->ansatz() >= 2)
+            throw PSIEXCEPTION(
+                "REKS::build_si_gradient_data: no analytic SI gradient for "
+                "MGGA functionals; use dertype=0.");
+        if (functional_->needs_vv10())
+            throw PSIEXCEPTION(
+                "REKS::build_si_gradient_data: no analytic SI gradient for "
+                "VV10 functionals; use dertype=0.");
+        if (functional_->is_x_lrc())
+            throw PSIEXCEPTION(
+                "REKS::build_si_gradient_data: no analytic SI gradient for "
+                "LRC functionals (trial-wK kernel not implemented); use "
+                "dertype=0.");
     }
     const bool grad_oracle = options_.get_bool("REKS_GRAD_ORACLE");
 
@@ -3353,6 +3375,9 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
 
     const auto fsys = reks::cpreks::build_fon_system(
         grad_deck_, sa_cassette_, union_cassette, reel_.fon_state, reel_.E_L);
+    reks::scf::build_full_vxc_ao(
+        reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
+        uv_potential_, reel_.Ca_fock_transform, active_mo_indices_);
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
     const int nmo = Ca->colspi()[0];
@@ -3361,7 +3386,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         reks::cpreks::make_rotation_space(nmo, Ncore_, active_mo_indices_);
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, H_, pol,
                                   Ncore_, active_mo_indices_, *jk_,
-                                  functional_->x_alpha());
+                                  functional_->x_alpha(), uv_potential_);
 
     // SA ensemble weights for the channel-D fold.
     std::vector<double> C_sa(
@@ -3381,15 +3406,25 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 sa_cassette_.extra_weights[x];
     }
 
+    // Block response solve: every target's CP system in one batched Krylov
+    // run, then one B(Z) block build for the Pulay weights.
+    const auto sols = reks::cpreks::solve_targets(
+        grad_deck_, rot, fsys, aeff, si_cassettes_, sa_cassette_,
+        union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
+        functional_->x_alpha());
+    std::vector<SharedMatrix> BZs;
+    {
+        std::vector<std::vector<double>> Zs;
+        for (const auto& sol : sols) Zs.push_back(sol.Z);
+        BZs = aeff.lagrangian_fock_B_block(Zs);
+    }
+
     std::vector<SIGradTargetData> out;
     for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
         const auto& tg = grad_deck_.targets[t];
-        const auto sol = reks::cpreks::solve_target(
-            grad_deck_, static_cast<int>(t), rot, fsys, aeff,
-            si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
-            pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
+        const auto& sol = sols[t];
         const auto dens = reks::response::build_target_densities(
-            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol,
+            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol, BZs[t],
             si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
             pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
 
@@ -3404,8 +3439,10 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         d.W_ew_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ew_ao->set_name("SI W_ew AO");
 
-        // Channel (D): Z-induced microstate response densities
-        // R^s_L = Ca [Ztilde, N^s_L] Ca^T, weight -C^SA_L.
+        // Channels (D)+(E), folded per (L, spin) at the MO level into
+        //   M_tot = C^SA_L (Ztilde o (N^s_v - N^s_u)) + carrier aggregate,
+        // one bilinear entry R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot,
+        // V = Ca; the nuclear crew contracts the factors natively.
         auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
         {
             double** Zp = Zt->pointer(0);
@@ -3415,54 +3452,48 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 Zp[pq.second][pq.first] = -sol.Z[r];
             }
         }
-        for (int L : sa_cassette_.microstates()) {
-            if (C_sa[L] == 0.0) continue;
-            const auto& m = sa_cassette_.microstate(L);
-            for (int s = 0; s < 2; ++s) {
-                std::vector<double> N(static_cast<size_t>(nmo), 0.0);
-                for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
-                for (int i = 0; i < n_active; ++i)
-                    N[active_mo_indices_[i]] = (s == 0) ? m.alpha[i] : m.beta[i];
-                auto Mz = std::make_shared<Matrix>("Mz", nmo, nmo);
-                double** Mzp = Mz->pointer(0);
-                double** Zp = Zt->pointer(0);
-                for (int u = 0; u < nmo; ++u)
-                    for (int v = 0; v < nmo; ++v)
-                        Mzp[u][v] = Zp[u][v] * (N[v] - N[u]);
-                SIGradTargetData::RTEntry e;
-                e.L = L;
-                e.spin = s;
-                e.R_ao = linalg::triplet(Ca, Mz, Ca, false, false, true);
-                // Channel (D), doc (7): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
-                // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
-                e.weight = C_sa[L];
-                d.rt_entries.push_back(std::move(e));
-            }
-        }
-
-        // Channel (E): carrier aggregates by (L, spin), symmetric AO.
         {
             std::map<std::pair<int, int>, SharedMatrix> agg;
-            double** Cp = Ca->pointer(0);
-            const int nso = Ca->rowspi()[0];
+            auto agg_at = [&](int L, int s) {
+                auto& M = agg[{L, s}];
+                if (!M) M = std::make_shared<Matrix>("M_tot", nmo, nmo);
+                return M;
+            };
+
+            // Channel (D): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
+            // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
+            for (int L : sa_cassette_.microstates()) {
+                if (C_sa[L] == 0.0) continue;
+                const auto& m = sa_cassette_.microstate(L);
+                for (int s = 0; s < 2; ++s) {
+                    std::vector<double> N(static_cast<size_t>(nmo), 0.0);
+                    for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
+                    for (int i = 0; i < n_active; ++i)
+                        N[active_mo_indices_[i]] = (s == 0) ? m.alpha[i] : m.beta[i];
+                    double** Mp = agg_at(L, s)->pointer(0);
+                    double** Zp = Zt->pointer(0);
+                    for (int u = 0; u < nmo; ++u)
+                        for (int v = 0; v < nmo; ++v)
+                            Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
+                }
+            }
+
+            // Channel (E): carrier aggregates on the active block.
             for (const auto& fc : sol.fock_carriers) {
-                auto& Dm = agg[{fc.L, fc.spin}];
-                if (!Dm) Dm = std::make_shared<Matrix>("D_carr", nso, nso);
-                double** Dp = Dm->pointer(0);
+                double** Mp = agg_at(fc.L, fc.spin)->pointer(0);
                 const int smo = active_mo_indices_[fc.s];
                 const int rmo = active_mo_indices_[fc.r];
-                for (int mu = 0; mu < nso; ++mu)
-                    for (int nu = 0; nu < nso; ++nu)
-                        Dp[mu][nu] += 0.5 * fc.weight *
-                                      (Cp[mu][smo] * Cp[nu][rmo] +
-                                       Cp[mu][rmo] * Cp[nu][smo]);
+                Mp[smo][rmo] += 0.5 * fc.weight;
+                Mp[rmo][smo] += 0.5 * fc.weight;
             }
+
             for (auto& kv : agg) {
                 SIGradTargetData::RTEntry e;
                 e.L = kv.first.first;
                 e.spin = kv.first.second;
-                e.R_ao = kv.second;
-                e.weight = 1.0;
+                e.U_ao = linalg::doublet(Ca, kv.second, false, false);
+                e.U_ao->set_name("SI RT U");
+                e.V_ao = Ca;
                 d.rt_entries.push_back(std::move(e));
             }
         }
@@ -3517,7 +3548,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 set_array_variable("SSR GRAD XNOK ROOT " + tagm,
                                    vec_to_mat(xr2.X, "Xnok"));
                 aeff.add_carrier_kernel(xr2.fock_carriers, xr2.eri_carriers,
-                                        si_cassettes_[tg.cassette], xr2.X);
+                                        xr2.X);
                 set_array_variable("SSR GRAD X ROOT " + tagm,
                                    vec_to_mat(xr2.X, "X"));
                 const int nrot2 = rot.n();
@@ -3612,18 +3643,19 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
             }
         }
         if (grad_oracle) {
-            double zn = 0, yn = 0, y1n = 0, wsum = 0;
+            double zn = 0, yn = 0, y1n = 0, un = 0;
             for (double z : sol.Z) zn += z * z;
             for (double yy : sol.y) yn += yy * yy;
             for (double yy : sol.y1) y1n += yy * yy;
-            for (const auto& e : d.rt_entries) wsum += std::abs(e.weight);
+            for (const auto& e : d.rt_entries) un += e.U_ao->vector_dot(e.U_ao);
             outfile->Printf(
                 "  [GRAD-DATA] root %d: |Z|=%.8e |y|=%.8e |y1|=%.8e |P|=%.8e "
-                "|W|=%.8e rt=%zu sum|w|=%.3e Ceff0=%.8e\n",
+                "|W|=%.8e rt=%zu |U|=%.3e Ceff0=%.8e\n",
                 d.root, std::sqrt(zn), std::sqrt(yn), std::sqrt(y1n),
                 std::sqrt(d.P_relax_ao->vector_dot(d.P_relax_ao)),
                 std::sqrt(d.W_ew_ao->vector_dot(d.W_ew_ao)),
-                d.rt_entries.size(), wsum, d.C_eff.empty() ? 0.0 : d.C_eff[0]);
+                d.rt_entries.size(), std::sqrt(un),
+                d.C_eff.empty() ? 0.0 : d.C_eff[0]);
         }
         out.push_back(std::move(d));
     }

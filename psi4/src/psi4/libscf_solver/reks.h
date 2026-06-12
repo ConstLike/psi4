@@ -149,13 +149,14 @@ class REKS : public HF {
         std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
         SharedMatrix P_relax_ao;       ///< channel (A) relaxed density
         SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights
-        /// Channels (D)/(E): derivative-Fock contraction entries
-        /// tr(R T^{s,l(2e)}_L) * weight; R symmetric AO.
+        /// Channels (D)+(E), folded per (L, spin): derivative-Fock contraction
+        /// tr(R T^{s,l(2e)}_L) with R = (U V^T + V U^T)/2 = Ca M_tot Ca^T,
+        /// M_tot the weight-folded MO response + carrier aggregate (symmetric).
         struct RTEntry {
             int L;
             int spin;
-            SharedMatrix R_ao;
-            double weight;
+            SharedMatrix U_ao;  ///< Ca M_tot
+            SharedMatrix V_ao;  ///< Ca
         };
         std::vector<RTEntry> rt_entries;
         /// Channel (F): weight * d'(D1|D2)_J cross-Coulomb bilinears.
@@ -172,8 +173,8 @@ class REKS : public HF {
 
     /// Run the CP-REKS response for every ordered target of the gradient deck
     /// and package the nuclear-sweep inputs. Requires compute_si() to have
-    /// built the deck (SI_REKS_GRAD); HF-content only until the f_xc kernel
-    /// extension. Throws without a deck.
+    /// built the deck (SI_REKS_GRAD). Throws without a deck and for
+    /// MGGA / VV10 / LRC functionals (no analytic SI gradient there).
     std::vector<SIGradTargetData> build_si_gradient_data();
 
    protected:

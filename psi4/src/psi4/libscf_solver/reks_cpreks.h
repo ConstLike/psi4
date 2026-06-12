@@ -154,12 +154,12 @@ struct EriCarrier {
 
 /// X_m of one target over the rotation space, WITHOUT the potential-response
 /// (kernel) channel -- that channel contracts the carrier lists through the
-/// Phase-4 JK/f_xc batch. X holds the occupation-difference channel
+/// batched JK/f_xc kernel apply. X holds the occupation-difference channel
 /// (diagonal + off-diagonal E + damping chain) and the stored-arows rotation
 /// entries of the Fock/lagrangian channels.
 struct XResult {
     std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq,
-                                          ///< absolute (doc 3.1)
+                                          ///< absolute
     SharedMatrix M_value;                 ///< value-channel Lagrangian Fock (MO),
                                           ///< crew rows (1/2) M_Delta^T;
                                           ///< X = -2 x antisym, the Pulay
@@ -181,7 +181,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                    const ActiveEriTiles& active_eri,
                    double hf_exchange_fraction);
 
-/// Gate (a) of Phase 3: the aggregated-pattern weighted Fock must reproduce
+/// Self-check: the aggregated-pattern weighted Fock must reproduce
 /// the stored per-L MO active rows for ensemble and selector weight vectors
 /// (machine precision; HF content -- V_xc rows are added identically on both
 /// sides). Throws on mismatch, prints a PASS line otherwise.
@@ -193,12 +193,13 @@ void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
                              const std::vector<int>& active_mo_indices);
 
 /// Matrix-free SA response operator A_eff = A - Omega H_nn^{-1} Omega^T
-/// (doc 5.4) over the full rotation space, absolute convention, plus the
+/// over the full rotation space, absolute convention, plus the
 /// carrier-kernel RHS channel. Precomputes every target-independent piece:
 /// the SA-ensemble weighted Focks (full MO; 1e commutator channel), the
 /// per-variable Omega vectors (FON fold), and the per-generation H_nn
-/// factors. The 2e channel runs one multi-density JK per apply. HF-only
-/// until the f_xc kernel extension (task: full-V_xc / compute_Vx).
+/// factors. The 2e channel runs one multi-density JK per apply; with XC
+/// content it adds the per-microstate f_xc kernel (UV::compute_Vx at each
+/// L's densities, alpha-beta coupled) to the same row aggregates.
 class AEffEngine {
    public:
     AEffEngine(const RotationSpace& rot,
@@ -210,14 +211,20 @@ class AEffEngine {
                int Ncore,
                const std::vector<int>& active_mo_indices,
                psi::JK& jk,
-               double x_alpha);
+               double x_alpha,
+               std::shared_ptr<psi::UV> uv_potential = nullptr);
 
-    /// A_eff * Y, absolute (doc 2.3 + 5.4): -2 x the crew-row antisym of
+    /// A_eff * Y, absolute: -2 x the crew-row antisym of
     /// lagrangian_fock_B, minus the Omega H_nn^{-1} Omega^T fold.
     /// fon_fold=false applies the bare orbital Hessian A = d2E_SA/dtheta2
     /// (validation against the dense TRAH block at scale exactly 1).
     std::vector<double> apply(const std::vector<double>& Y,
                               bool fon_fold = true) const;
+
+    /// Block apply: one multi-density JK serves every column of Ys; per-column
+    /// math identical to apply().
+    std::vector<std::vector<double>> apply_block(
+        const std::vector<std::vector<double>>& Ys, bool fon_fold = true) const;
 
     /// Crew-row theta-directional derivative of the SA Lagrangian-Fock rows
     /// along antisymmetric Y: row-class rows of the 1e commutators [G, Yt]
@@ -225,10 +232,15 @@ class AEffEngine {
     /// Jacobian dg/dtheta); the stationarity assert reads the same matrix.
     SharedMatrix lagrangian_fock_B(const std::vector<double>& Y) const;
 
-    /// Pulay correction of the Z channel (doc 6.7): delta = [Zt, B0] with
+    /// Block variant: one jk_.compute() for all Ys (the per-(L,spin) trial
+    /// slots are Y-independent; only the left factors differ per column).
+    std::vector<SharedMatrix> lagrangian_fock_B_block(
+        const std::vector<std::vector<double>>& Ys) const;
+
+    /// Pulay correction of the Z channel: delta = [Zt, B0] with
     /// B0 the class-row crew matrix at C^SA weights (core rows of G_tot,
     /// active row i of G_i, virtual rows zero). lagrangian_fock_B(Z) + delta
-    /// = the crew form (1/2) M^{Zg,T} of doc (6.7) -- same 2e rows, the 1e
+    /// = the crew form (1/2) M^{Zg,T} -- same 2e rows, the 1e
     /// class-row terms cancel in the difference. antisym(delta) =
     /// [Zt, antisym(B0)] = O(|g_SA|), so the W~ Pulay weights read the
     /// corrected matrix while the multiplier algebra keeps the Jacobian form.
@@ -236,19 +248,27 @@ class AEffEngine {
 
     /// Kernel (potential-response) channel of the RHS: J - g K contraction of
     /// the carrier lists, occupation-pattern rows of each carrier's
-    /// microstate, accumulated onto X (equations doc 2.3 kernel lines).
+    /// microstate, accumulated onto X.
     /// M_out (optional) also receives the kernel Lagrangian-Fock rows for the
     /// Pulay weights.
     void add_carrier_kernel(const std::vector<FockCarrier>& fock_carriers,
                             const std::vector<EriCarrier>& eri_carriers,
-                            const studio::Cassette& si_cassette,
                             std::vector<double>& X,
                             SharedMatrix M_out = nullptr) const;
+
+    /// Block variant: one jk_.compute() for every target's carrier lists;
+    /// per-target accumulation into Xs[t] / M_outs[t] identical to the
+    /// single call.
+    void add_carrier_kernel_block(
+        const std::vector<std::vector<FockCarrier>>& fock_lists,
+        const std::vector<std::vector<EriCarrier>>& eri_lists,
+        std::vector<std::vector<double>*>& Xs,
+        const std::vector<SharedMatrix>& M_outs) const;
 
     /// Omega_v . Y for every free SA variable (flat fsys.sa order).
     std::vector<double> omega_dot(const std::vector<double>& Y) const;
 
-    /// Omega_v[t] = d2E_SA/dn_v dtheta_t, absolute (doc 2.4).
+    /// Omega_v[t] = d2E_SA/dn_v dtheta_t, absolute.
     double omega_at(int v, int t) const { return omega_[v][t]; }
 
     /// Rough diagonal of H_oo for preconditioning (generalized-Fock orbital
@@ -273,6 +293,21 @@ class AEffEngine {
     std::vector<int> active_mo_;
     psi::JK& jk_;
     double x_alpha_;
+    std::shared_ptr<psi::UV> uv_;          ///< f_xc kernel; null = HF content
+    bool kernel_xc_ = false;               ///< any worklist L carries XC
+
+    /// Spin base density of any global microstate L (kernel evaluation
+    /// point), resolved through the Reel bitmask table; throws when absent.
+    SharedMatrix base_density(int L, bool beta) const;
+
+    /// Per-request f_xc kernel: request k gets (V^a, V^b) = f_xc[D_{Ls[k]}]
+    /// applied to the SYMMETRIC AO trial pair (R_a[k], R_b[k]); one
+    /// UV::compute_Vx per distinct L (per-microstate kernel), alpha-beta
+    /// coupled. Null R entries mean a zero trial density for that spin.
+    std::vector<std::pair<SharedMatrix, SharedMatrix>> xc_kernel_batch(
+        const std::vector<int>& Ls,
+        const std::vector<SharedMatrix>& R_a,
+        const std::vector<SharedMatrix>& R_b) const;
 
     int nmo_ = 0;
     int nso_ = 0;
@@ -286,18 +321,29 @@ class AEffEngine {
     SharedMatrix G_tot_;
     std::vector<SharedMatrix> G_act_;
 
-    /// Omega_v rotation-space vectors, absolute (doc 2.4), one per free SA
-    /// variable.
+    /// Omega_v rotation-space vectors, absolute, one per free SA variable.
     std::vector<std::vector<double>> omega_;
 };
 
-/// Preconditioned CG on A_eff for one RHS; returns Z with
-/// |A Z + RHS| <= tol * max(1, |RHS|). RHS convention: solves
-/// A_eff Z = -RHS (the multiplier equation, doc 5.5). Probes curvature:
-/// p^T A p < 0 (saddle-type SA solution) aborts CG and restarts with
-/// preconditioned MINRES (symmetric-indefinite Krylov solve, same
-/// acceptance criterion in the true residual norm). resid_norm (optional)
-/// receives the achieved |A Z + RHS|.
+/// Batched preconditioned CG on A_eff, one RHS per target; returns Z_t with
+/// |A Z_t + RHS_t| <= tol * max(1, |RHS_t|). RHS convention: solves
+/// A_eff Z = -RHS (the multiplier equation, doc 5.5). Per-target recurrences
+/// run in lockstep: every round applies A_eff ONCE (apply_block) to the
+/// vector each unconverged target requests (CG direction, MINRES Lanczos
+/// vector, or MINRES verify point), so the JK cost per round is flat in the
+/// target count. Curvature probe per target: p^T A p < 0 (saddle-type SA
+/// solution) restarts that target with preconditioned MINRES (true-residual
+/// acceptance, thresh_pre tightening); |pAp| < 1e-30 stops it silently.
+/// n_iters[t] counts that target's applies (CG steps + MINRES applies incl.
+/// verifies); resid_norms[t] receives the achieved |A Z_t + RHS_t|.
+std::vector<std::vector<double>> solve_cg_block(
+    const AEffEngine& A,
+    const std::vector<std::vector<double>>& RHSs,
+    double tol, int max_iter,
+    std::vector<int>& n_iters,
+    std::vector<double>& resid_norms);
+
+/// Single-RHS wrapper over solve_cg_block; identical semantics.
 std::vector<double> solve_cg(const AEffEngine& A,
                              const std::vector<double>& RHS,
                              double tol, int max_iter, int& n_iter,
@@ -318,7 +364,7 @@ SharedMatrix occupation_fock_rows(const studio::Cassette& cassette,
 /// Per-microstate weights of one target's SI-element value channel: c_K^2
 /// diagonal weights + 2 c_K c_K' damped E-term weights + the damping-chain
 /// diagonal fold. The d'E_L/dl coefficients of the element values -- the
-/// C~_L base before the y/y1 response folds (equations doc Section 4).
+/// C~_L base before the y/y1 response folds.
 std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                                     int target_idx,
                                     const studio::Cassette& si_cassette,
@@ -346,27 +392,31 @@ struct TargetSolution {
     double cg_resid = 0.0;   ///< achieved |A_eff Z + RHS|
 };
 
-/// Full response solve of one target (doc 5.3-5.5):
-///   Y_m -> y1 (triangular relax rows) -> X_m + carrier kernel + relax theta
-///   forcing -> Schur fold A_eff Z = -X' + Omega H_nn^{-1} Y' -> CG ->
-///   back-substitution y = -H_nn^{-1} (Y' + Omega^T Z).
-TargetSolution solve_target(const studio::grad::GradDeck& deck,
-                            int target_idx,
-                            const RotationSpace& rot,
-                            const FonSystem& fsys,
-                            const AEffEngine& A,
-                            const studio::Cassette& si_cassette,
-                            const studio::Cassette& sa_cassette,
-                            const studio::Cassette& union_si_cassette,
-                            const studio::Reel& reel,
-                            const SharedMatrix& H_core,
-                            const scf::FockExchangePolicy& pol,
-                            int Ncore,
-                            const std::vector<int>& active_mo_indices,
-                            const ActiveEriTiles& active_eri,
-                            double hf_exchange_fraction,
-                            double cg_tol = 1e-9,
-                            int cg_max_iter = 200);
+/// Full response solve of EVERY deck target, batched:
+///   per target: Y_m -> y1 (triangular relax rows) -> X_m (occupation/rotation
+///   channels); ONE carrier-kernel JK serves all targets; per target: relax
+///   theta forcing -> Schur fold A_eff Z = -X' + Omega H_nn^{-1} Y'; ONE
+///   block-CG solves all targets (one A_eff application per round); per
+///   target: back-substitution y = -H_nn^{-1} (Y' + Omega^T Z).
+/// si_cassettes is the host's full cassette list (each target indexes its
+/// own); returns one TargetSolution per deck target, deck order.
+std::vector<TargetSolution> solve_targets(
+    const studio::grad::GradDeck& deck,
+    const RotationSpace& rot,
+    const FonSystem& fsys,
+    const AEffEngine& A,
+    const std::vector<studio::Cassette>& si_cassettes,
+    const studio::Cassette& sa_cassette,
+    const studio::Cassette& union_si_cassette,
+    const studio::Reel& reel,
+    const SharedMatrix& H_core,
+    const scf::FockExchangePolicy& pol,
+    int Ncore,
+    const std::vector<int>& active_mo_indices,
+    const ActiveEriTiles& active_eri,
+    double hf_exchange_fraction,
+    double cg_tol = 1e-9,
+    int cg_max_iter = 200);
 
 /// apply(e_pq, fon_fold=false) restricted to the active-active block against
 /// the dense FD-validated TRAH Hessian (compute_orbital_hessian_exact). In

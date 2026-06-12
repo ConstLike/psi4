@@ -54,7 +54,8 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options);
 /// Analytic SI-SA-REKS state gradients: one nuclear assembly per ordered
 /// deck target (channels A-G over the CP-REKS response data); returns the
 /// followed target's gradient and publishes every ordered one as
-/// "SSR ROOT m GRADIENT CASSETTE e" wavefunction arrays.
+/// "SSR ROOT m GRADIENT CASSETTE e" plus its relaxed density as
+/// "SSR ROOT m RELAXED DENSITY CASSETTE e" (AO basis, symmetric).
 SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options);
 
 }  // namespace scfgrad

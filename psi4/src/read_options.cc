@@ -1790,8 +1790,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE e". Top-level empty
-            (default) = SA ensemble, no gradient deck.
+            is published as "SSR ROOT m GRADIENT CASSETTE e" and its relaxed
+            density as "SSR ROOT m RELAXED DENSITY CASSETTE e" (analytic path
+            only). Top-level empty (default) = SA ensemble, no gradient deck.
             Example: set si_reks_grad [[1, 0], []] follows S1 of cassette 0
             and also publishes the S0 gradient. -*/
         options.add("SI_REKS_GRAD", new ArrayType());

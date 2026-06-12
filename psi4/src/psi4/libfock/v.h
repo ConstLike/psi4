@@ -220,6 +220,18 @@ class UV : public VBase {
     /// Johnson, Gill, Pople, J. Chem. Phys. 98, 5612 (1993).
     SharedMatrix compute_gradient_grid_response() override;
 
+    /// Basis-derivative part of d/dR tr(P^a V_xc^a[rho] + P^b V_xc^b[rho]) at
+    /// the set_D densities: f'-chain against the moving response density plus
+    /// the full f''-chain (rho and gamma blocks, alpha-beta coupled) against
+    /// the moving base density. UKS LDA/GGA; throws for MGGA/VV10. P is read
+    /// through its symmetric part.
+    SharedMatrix compute_response_gradient(SharedMatrix Pa, SharedMatrix Pb);
+
+    /// Grid-response part omitted by compute_response_gradient: partition-
+    /// weight derivatives against the bilinear integrand + rigid parent-atom
+    /// point translation.
+    SharedMatrix compute_response_gradient_grid_response(SharedMatrix Pa, SharedMatrix Pb);
+
     /// Grid-direct microstate XC. For K microstates sharing the MO basis Ca_full
     /// (all nmo columns), computes WITHOUT materializing a per-microstate AO V_xc:
     ///   - E_xc[L], tr_a[L]=tr(rho^L_a V_xc^L_a), tr_b[L]   (self-trace, grid form);
@@ -229,6 +241,8 @@ class UV : public VBase {
     ///     (E1) for the F_acc bulk.
     /// occ over the first n_p = Ncore+n_active columns (active contiguous: active_mo[i]=Ncore+i).
     /// Exact reorganization of the per-L back-projection.
+    /// Vfull_a/Vfull_b (optional): per-L FULL AO V_xc^L into caller-allocated
+    /// nbf x nbf matrices (LDA/GGA only; throws for MGGA).
     void compute_V_microstates_mo(SharedMatrix Ca_full,
                                   int Ncore, int n_active,
                                   const std::vector<int>& active_mo,
@@ -244,7 +258,9 @@ class UV : public VBase {
                                   std::vector<double>& E_xc,
                                   SharedMatrix V_acc_a,
                                   SharedMatrix V_acc_b,
-                                  bool need_diag);
+                                  bool need_diag,
+                                  std::vector<SharedMatrix>* Vfull_a = nullptr,
+                                  std::vector<SharedMatrix>* Vfull_b = nullptr);
 
     void print_header() const override;
 };

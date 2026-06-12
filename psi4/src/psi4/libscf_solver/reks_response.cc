@@ -47,6 +47,7 @@ TargetDensities build_target_densities(
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
     const cpreks::TargetSolution& sol,
+    const SharedMatrix& BZ,
     const studio::Cassette& si_cassette,
     const studio::Cassette& sa_cassette,
     const studio::Cassette& union_si_cassette,
@@ -101,7 +102,7 @@ TargetDensities build_target_densities(
     // Full C~ support, NOT the cassette's active work list: the y/y1 folds
     // write on SA/union microstate sets that can exceed this pool's coverage
     // (the nuclear sweep's channel C runs the same full support; truncating
-    // here drops the folds' h^l content -- the P2 OSS1-single deficit).
+    // here drops the folds' h^l content).
     // microstate(L) is catalog/extra data, valid for every global L.
     {
         double csum = 0.0;
@@ -119,7 +120,7 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (2) Orbital-response part (doc 6.9): [Zt, 2 f^SA], entries
+    // (2) Orbital-response part: [Zt, 2 f^SA], entries
     // 2 Z_pq (f^SA_q - f^SA_p) -- symmetric, written to BOTH slots (the
     // final symmetrization leaves it unchanged). f^SA: core 1, active =
     // SA occupation / 2, virtual 0.
@@ -155,14 +156,14 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (3) Transition part (doc 6.9): a one-sided carrier coefficient w of
+    // (3) Transition part: a one-sided carrier coefficient w of
     // h_MO[r,s] enters as w/2 at BOTH (r,s) and (s,r) -- the one-slot write
     // plus the final symmetrization lands exactly that. The carrier weights
     // are the differentiated W-form couplings (2 c c' k phi [D] x C^SA n^s
     // for lagrangian terms); spin summation cancels the K2b quartets' h
     // content exactly (F_beta - F_alpha differences carry no h), keeping
     // K1's. compute_RDM_block is NOT used here: a determinant-form RDM
-    // would reintroduce the det-vs-W discrepancy Fix 5 removed from the
+    // disagrees with the differentiated W-form couplings of the element
     // values.
     for (const cpreks::FockCarrier& fc : sol.fock_carriers) {
         P[active_mo_indices[fc.r]][active_mo_indices[fc.s]] += fc.weight;
@@ -172,14 +173,14 @@ TargetDensities build_target_densities(
     // target's full Lagrangian Fock (value channel incl. y1 theta rows +
     // carrier kernel + the Z term's B matrix + the y_SA fold rows). All
     // parts are crew rows (1/2) M_Delta^T, so the crew formula
-    // W = (M + M^T)/2 equals the absolute (M_Delta + M_Delta^T)/4 (doc 6.2).
+    // W = (M + M^T)/2 equals the absolute (M_Delta + M_Delta^T)/4.
     {
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
         M_tot->add(sol.M_value);
         M_tot->add(sol.M_kernel);
         // B(Z) = theta-directional derivative of the crew rows along Z:
-        // already crew-normalized, enters unscaled.
-        const auto BZ = aeff.lagrangian_fock_B(sol.Z);
+        // already crew-normalized, enters unscaled. Caller-supplied (one
+        // block build for all targets).
         M_tot->add(BZ);
         {
             std::vector<double> W_y(
@@ -208,10 +209,10 @@ TargetDensities build_target_densities(
             }
         }
 
-        // Stationarity assert (doc 5.2a): at the multiplier solution
+        // Stationarity assert: at the multiplier solution
         // antisym(M_total) over the rotation space = (1/2) x the CG
         // residual; anything larger is an assembly/convention defect.
-        // Runs on the Jacobian-form BZ -- the (6.7) Pulay correction below
+        // Runs on the Jacobian-form BZ -- the Pulay correction below
         // shifts the antisym part by O(|g_SA| |Z|) (Jacobian vs transposed
         // contraction of dg/dtheta) and must stay out of this check.
         {
@@ -235,13 +236,13 @@ TargetDensities build_target_densities(
             }
         }
 
-        // (6.7) Pulay correction: BZ above is the Jacobian form (correct
+        // Pulay correction: BZ above is the Jacobian form (correct
         // antisym = A Z, wrong symmetric part); adding [Zt, B0] turns it into
         // the crew (1/2) M^{Zg,T}, whose symmetric part the W~ weights need.
         const auto dBZ = aeff.lagrangian_fock_W_delta(sol.Z);
         M_tot->add(dBZ);
 
-        // Pulay weights: crew W = 0.5 (M + M^T) == absolute (doc 6.2).
+        // Pulay weights: crew W = 0.5 (M + M^T) == absolute.
         out.W_ew = std::make_shared<Matrix>("W_ew", nmo, nmo);
         double** Wp = out.W_ew->pointer(0);
         double** Mp2 = M_tot->pointer(0);
@@ -270,7 +271,6 @@ TargetDensities build_target_densities(
         out.W_part_y->subtract(out.W_part_bz);
     }
 
-    // Symmetrize (Eq. 74).
     for (int u = 0; u < nmo; ++u) {
         for (int v = u + 1; v < nmo; ++v) {
             const double s = 0.5 * (P[u][v] + P[v][u]);
@@ -282,25 +282,55 @@ TargetDensities build_target_densities(
 }
 
 void selfcheck_target_densities(const TargetDensities& dens,
+                                const cpreks::TargetSolution& sol,
                                 const studio::grad::GradDeck& deck,
                                 int target_idx,
                                 const studio::Cassette& si_cassette,
                                 int Ncore,
                                 int n_electrons_total) {
     const auto& tg = deck.targets[target_idx];
-    double tr = 0.0;
     const int nmo = dens.P_relax->rowspi()[0];
+
+    // Symmetry of P^r and W~ post-assembly.
+    auto max_asym = [nmo](const SharedMatrix& M) {
+        double a = 0.0;
+        double** Mp = M->pointer(0);
+        for (int u = 0; u < nmo; ++u)
+            for (int v = u + 1; v < nmo; ++v)
+                a = std::max(a, std::abs(Mp[u][v] - Mp[v][u]));
+        return a;
+    };
+    const double p_asym = max_asym(dens.P_relax);
+    const double w_asym = max_asym(dens.W_ew);
+    if (p_asym > 1e-12 || w_asym > 1e-12) {
+        throw std::runtime_error(
+            "REKS response::selfcheck_target_densities: asymmetric response "
+            "density (|P - P^T| = " + std::to_string(p_asym) +
+            ", |W - W^T| = " + std::to_string(w_asym) + ").");
+    }
+
+    // Trace identity: tr(P^r) = N_e sum_L C~_L + diagonal carrier content
+    // (off-diagonal carriers and the Z part are traceless).
+    double tr = 0.0;
     for (int u = 0; u < nmo; ++u) tr += dens.P_relax->pointer(0)[u][u];
     double csum = 0.0;
     for (size_t L = 0; L < dens.C_eff.size(); ++L) csum += dens.C_eff[L];
-    // Occupation-channel identity: tr(P^r) = N_e * sum_L C~_L + diagonal
-    // carrier content (off-diagonal carriers and the Z part are traceless).
-    // For an orthogonal pool with no E-channel folds sum_L C~_L = c^T c = 1.
+    double carrier_diag = 0.0;
+    for (const cpreks::FockCarrier& fc : sol.fock_carriers)
+        if (fc.r == fc.s) carrier_diag += fc.weight;
+    const double expected =
+        static_cast<double>(n_electrons_total) * csum + carrier_diag;
+    if (std::abs(tr - expected) > 1e-10) {
+        throw std::runtime_error(
+            "REKS response::selfcheck_target_densities: trace identity "
+            "violated: tr(P^r) = " + std::to_string(tr) + " vs N_e sum(C~) + "
+            "diag carriers = " + std::to_string(expected) + ".");
+    }
     outfile->Printf(
-        "  [GRAD-P] target %d (cassette %d root %d): tr(P^r) = %.10f, "
-        "N_e sum(C~) = %.10f, sum(C~) = %.10f\n",
-        target_idx, tg.cassette, tg.root, tr,
-        static_cast<double>(n_electrons_total) * csum, csum);
+        "  [GRAD-P] target %d (cassette %d root %d): tr(P^r) = %.10f == "
+        "N_e sum(C~) + diag carriers = %.10f (sum(C~) = %.10f), "
+        "asym(P,W) = (%.1e, %.1e)\n",
+        target_idx, tg.cassette, tg.root, tr, expected, csum, p_asym, w_asym);
     (void)Ncore;
     (void)si_cassette;
 }

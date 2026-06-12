@@ -34,7 +34,7 @@ namespace psi {
 namespace reks {
 namespace response {
 
-/// One target's response densities (equations doc Section 4): the effective
+/// One target's response densities: the effective
 /// per-microstate weights C~_L (value channel + y/y1 folds) and the relaxed
 /// MO difference density P^r (occupation + orbital-response + transition-RDM
 /// parts, symmetrized).
@@ -43,7 +43,7 @@ struct TargetDensities {
     SharedMatrix P_relax;        ///< nmo x nmo MO relaxed density
     SharedMatrix W_ew;           ///< nmo x nmo MO energy-weighted (Pulay) density
     SharedMatrix W_part_value;   ///< oracle decomposition: sym(M_value)
-    SharedMatrix W_part_bz;      ///< sym(B_Z + [Zt, B0]) = sym(M^{Zg})/2 (doc 6.7)
+    SharedMatrix W_part_bz;      ///< sym(B_Z + [Zt, B0]) = sym(M^{Zg})/2
     SharedMatrix W_part_y;       ///< W_ew - W_part_value - W_part_bz
 };
 
@@ -53,6 +53,8 @@ struct TargetDensities {
 ///      + orbital part Z_pq-folded occupation differences
 ///      + active transition-RDM blocks 2 c_K c_K' gamma^(KK') (damped pairs
 ///        scaled by the same D the energy applied).
+/// BZ must equal aeff.lagrangian_fock_B(sol.Z); caller-supplied so that one
+/// lagrangian_fock_B_block serves every target.
 TargetDensities build_target_densities(
     const studio::grad::GradDeck& deck,
     int target_idx,
@@ -60,6 +62,7 @@ TargetDensities build_target_densities(
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
     const cpreks::TargetSolution& sol,
+    const SharedMatrix& BZ,
     const studio::Cassette& si_cassette,
     const studio::Cassette& sa_cassette,
     const studio::Cassette& union_si_cassette,
@@ -71,11 +74,12 @@ TargetDensities build_target_densities(
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction);
 
-/// Phase-5 gates on one target: P^r symmetry (exact by construction --
-/// asserted), trace identity tr(P^r) = c^T S c * N_e... the canonical
-/// normalization gives tr(P^r) = N_electrons for the diagonal part and zero
-/// for the response parts. Throws on violation, prints a PASS line.
+/// Post-assembly gates on one target:
+/// P^r and W~ symmetry; trace identity tr(P^r) = N_e sum_L C~_L + the
+/// diagonal carrier content (the Z and off-diagonal carrier parts are
+/// traceless). Throws on violation, prints a one-line summary.
 void selfcheck_target_densities(const TargetDensities& dens,
+                                const cpreks::TargetSolution& sol,
                                 const studio::grad::GradDeck& deck,
                                 int target_idx,
                                 const studio::Cassette& si_cassette,
