@@ -318,6 +318,59 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<double> Y(static_cast<size_t>(n_var), 0.0);
     std::vector<double> dHdiag(static_cast<size_t>(n), 0.0);
 
+    // Rank-deficient-S correction. The standard generalized-Hellmann-Feynman
+    // dE_m/dn = c^T(dH/dn - E_m dS/dn)c is exact only for a full-space eigenpair.
+    // When the microstate overlap S is rank-deficient (over-complete config
+    // basis), dE_m/dn carries an extra term 2 r_null^T (dS/dn) p with
+    // r_null = (H - E_m S)c (the S-null leakage of Hc) and p = S^+ c. dS/dn is
+    // the only S-derivative channel (S depends on FONs alone), so the whole
+    // correction folds into Y. r_null == 0 for non-singular S -> inert for
+    // orthonormal boards.
+    std::vector<double> S_mat(static_cast<size_t>(n) * n, 0.0);
+    std::vector<double> r_null(static_cast<size_t>(n), 0.0);
+    std::vector<double> p_vec(static_cast<size_t>(n), 0.0);
+    {
+        std::vector<double> Hc(static_cast<size_t>(n), 0.0);
+        std::vector<double> Sc(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) {
+            S_mat[i * n + i] = 1.0;
+            Hc[i] += Hdiag[i] * c[i];
+            Sc[i] += c[i];
+            for (int j = i + 1; j < n; ++j) {
+                int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
+                if (lo > hi) std::swap(lo, hi);
+                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog.n_configs + hi];
+                if (p < 0) continue;
+                const studio::grad::GradPairEntry& pe = deck.catalog.pairs[p];
+                double Hij = studio::grad::eval_pair_H(pe, fons, E_L, F_arows_a_L,
+                                                       F_arows_b_L, active_mo_indices,
+                                                       active_eri, lagrangians);
+                if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
+                    const double dE = Hdiag[i] - Hdiag[j];
+                    Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
+                }
+                const double Sij = studio::grad::eval_pair_S(pe, fons);
+                S_mat[i * n + j] = S_mat[j * n + i] = Sij;
+                Hc[i] += Hij * c[j];
+                Hc[j] += Hij * c[i];
+                Sc[i] += Sij * c[j];
+                Sc[j] += Sij * c[i];
+            }
+        }
+        for (int i = 0; i < n; ++i) r_null[i] = Hc[i] - tg.E_m * Sc[i];
+        // p = S^+ c (pseudoinverse drops the rank-deficient null space).
+        std::vector<double> s_evals, s_evecs;  // s_evecs[i*n+k] = comp i of vec k
+        lapack_diagonalize(S_mat.data(), n, s_evals, s_evecs);
+        constexpr double sigma = 1e-10;
+        for (int k = 0; k < n; ++k) {
+            if (s_evals[k] <= sigma) continue;
+            double uc = 0.0;
+            for (int i = 0; i < n; ++i) uc += s_evecs[i * n + k] * c[i];
+            const double w = uc / s_evals[k];
+            for (int i = 0; i < n; ++i) p_vec[i] += w * s_evecs[i * n + k];
+        }
+    }
+
     for (int v = 0; v < n_var; ++v) {
         const FonVar& var = (v < fsys.n_sa()) ? fsys.sa[v]
                                               : fsys.relax[v - fsys.n_sa()];
@@ -354,6 +407,9 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 }
                 const double dS = studio::grad::eval_pair_dS_dn(pe, var.gen, var.g, fons);
                 Yv += 2.0 * c[i] * c[j] * (dH - tg.E_m * dS);
+                // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
+                // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S).
+                Yv += 2.0 * (r_null[i] * p_vec[j] + r_null[j] * p_vec[i]) * dS;
             }
         }
         Y[v] = Yv;
@@ -1735,6 +1791,13 @@ struct KrylovState {
            phibar = 0.0, cs = -1.0, sn = 0.0, thresh_pre = 0.0;
     bool verify_pending = false;
     bool breakdown = false;
+    // Diagnostic-only fields: per-target apply split and a crude spectral
+    // estimate from CG Rayleigh quotients; never feeds a convergence decision.
+    bool used_minres = false;
+    int cg_applies = 0;
+    int minres_applies = 0;
+    double lam_min = 0.0, lam_max = 0.0;
+    bool lam_seen = false;
 };
 }  // namespace
 
@@ -1744,7 +1807,8 @@ std::vector<std::vector<double>> solve_cg_block(
     double tol, int max_iter,
     std::vector<int>& n_iters,
     std::vector<double>& resid_norms,
-    int print_lvl) {
+    int print_lvl,
+    int reks_debug) {
     const int nT = static_cast<int>(RHSs.size());
     n_iters.assign(static_cast<size_t>(nT), 0);
     resid_norms.assign(static_cast<size_t>(nT), 0.0);
@@ -1796,6 +1860,7 @@ std::vector<std::vector<double>> solve_cg_block(
                 "      (equation %d: negative A_eff curvature -> MINRES, "
                 "saddle-type SA solution)\n", t);
         s.mode = KrylovState::Mode::MINRES;
+        s.used_minres = true;
         s.Z.assign(static_cast<size_t>(n), 0.0);
         s.b.assign(static_cast<size_t>(n), 0.0);
         for (int i = 0; i < n; ++i) s.b[i] = -RHSs[t][i];
@@ -1829,8 +1894,8 @@ std::vector<std::vector<double>> solve_cg_block(
         s.breakdown = false;
     };
 
-    // Convergence table, mirroring Psi4's CPHF solver (RHF::cphf_solve): one row
-    // per lockstep Krylov round, gated by the global PRINT option.
+    // Convergence table mirroring Psi4's RHF::cphf_solve: one row per lockstep
+    // Krylov round.
     const std::time_t start = std::time(nullptr);
     if (print_lvl) {
         outfile->Printf("\n");
@@ -1881,10 +1946,22 @@ std::vector<std::vector<double>> solve_cg_block(
             KrylovState& s = st[t];
             const std::vector<double>& Av = AVs[k];
             if (s.mode == KrylovState::Mode::CG) {
+                ++s.cg_applies;
                 double pAp = 0.0, p2 = 0.0;
                 for (int i = 0; i < n; ++i) {
                     pAp += s.p[i] * Av[i];
                     p2 += s.p[i] * s.p[i];
+                }
+                // Rayleigh-quotient spectral estimate (profiling only).
+                if (p2 > 0.0) {
+                    const double rq = pAp / p2;
+                    if (!s.lam_seen) {
+                        s.lam_min = s.lam_max = rq;
+                        s.lam_seen = true;
+                    } else {
+                        s.lam_min = std::min(s.lam_min, rq);
+                        s.lam_max = std::max(s.lam_max, rq);
+                    }
                 }
                 // A_eff is PSD at a joint SA minimum; negative curvature
                 // = saddle-type SA solution, CG invalid.
@@ -1921,6 +1998,7 @@ std::vector<std::vector<double>> solve_cg_block(
                 for (int i = 0; i < n; ++i) s.p[i] = s.z[i] + beta * s.p[i];
             } else if (s.verify_pending) {
                 // True-norm verification at the current MINRES point.
+                ++s.minres_applies;
                 ++s.n_applies;
                 double rn2 = 0.0;
                 for (int i = 0; i < n; ++i) {
@@ -1952,6 +2030,7 @@ std::vector<std::vector<double>> solve_cg_block(
             } else {
                 // MINRES Lanczos step along v.
                 std::vector<double> ay = Av;
+                ++s.minres_applies;
                 ++s.n_applies;
                 if (s.it >= 1) {
                     const double c = s.beta / s.oldb;
@@ -2035,6 +2114,63 @@ std::vector<std::vector<double>> solve_cg_block(
                             "converge.\n\n", nremain);
         else
             outfile->Printf("\n    Z-vector solver has converged.\n\n");
+    }
+
+    // Z-vector profile (reks_debug > 0): per-target CG/MINRES applies, MINRES
+    // fire-rate, rounds = JK builds, RHS Gram spectrum, crude conditioning.
+    if (reks_debug > 0) {
+        long cg_tot = 0, mr_tot = 0;
+        int n_minres = 0;
+        for (int t = 0; t < nT; ++t) {
+            cg_tot += st[t].cg_applies;
+            mr_tot += st[t].minres_applies;
+            if (st[t].used_minres) ++n_minres;
+        }
+        // RHS overlap: Gram spectrum of the stacked right-hand sides.
+        std::vector<double> gram(static_cast<size_t>(nT) * nT, 0.0);
+        for (int i = 0; i < nT; ++i)
+            for (int j = i; j < nT; ++j) {
+                double s = 0.0;
+                for (int k = 0; k < n; ++k) s += RHSs[i][k] * RHSs[j][k];
+                gram[i * nT + j] = s;
+                gram[j * nT + i] = s;
+            }
+        std::vector<double> gev, gvec;
+        lapack_diagonalize(gram.data(), nT, gev, gvec);
+        const double gmax = gev.empty() ? 0.0 : gev[nT - 1];
+        int grank = 0;
+        for (double e : gev)
+            if (e > 1e-10 * std::max(gmax, 1e-300)) ++grank;
+
+        outfile->Printf("\n   ==> CP-REKS Z-Vector Profile <==\n\n");
+        outfile->Printf("    [PROF] equations(nT)   = %d\n", nT);
+        outfile->Printf("    [PROF] vector length n = %d\n", n);
+        outfile->Printf("    [PROF] rounds(JK)      = %d\n", round);
+        outfile->Printf("    [PROF] applies total   = %ld (CG %ld, MINRES %ld)\n",
+                        cg_tot + mr_tot, cg_tot, mr_tot);
+        outfile->Printf("    [PROF] MINRES fired    = %d / %d (%.1f%%)\n",
+                        n_minres, nT,
+                        nT ? 100.0 * n_minres / nT : 0.0);
+        outfile->Printf("    [PROF] RHS Gram rank   = %d / %d  (eval %.3e .. %.3e)\n",
+                        grank, nT, gev.empty() ? 0.0 : gev[0], gmax);
+        outfile->Printf("    [PROF] %4s %8s %8s %8s %12s %12s %11s\n", "tgt",
+                        "branch", "cg_app", "mr_app", "rhs_norm", "resid",
+                        "cond_est");
+        for (int t = 0; t < nT; ++t) {
+            const KrylovState& s = st[t];
+            double rn = 0.0;
+            for (int k = 0; k < n; ++k) rn += RHSs[t][k] * RHSs[t][k];
+            rn = std::sqrt(rn);
+            const double cond =
+                (s.lam_seen && std::abs(s.lam_min) > 1e-300)
+                    ? std::abs(s.lam_max / s.lam_min)
+                    : 0.0;
+            outfile->Printf("    [PROF] %4d %8s %8d %8d %12.3e %12.3e %11.3e\n",
+                            t, s.used_minres ? "MINRES" : "CG",
+                            s.cg_applies, s.minres_applies, rn, s.resid,
+                            cond);
+        }
+        outfile->Printf("\n");
     }
 
     for (int t = 0; t < nT; ++t) {
@@ -2195,7 +2331,8 @@ std::vector<TargetSolution> solve_targets(
     double hf_exchange_fraction,
     double cg_tol,
     int cg_max_iter,
-    int print_lvl) {
+    int print_lvl,
+    int reks_debug) {
     const auto& fons = reel.fon_state;
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
@@ -2386,8 +2523,8 @@ std::vector<TargetSolution> solve_targets(
     {
         std::vector<int> iters;
         std::vector<double> resids;
-        auto Zs =
-            solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids, print_lvl);
+        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids,
+                                 print_lvl, reks_debug);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
             sols[ti].cg_iters = iters[ti];

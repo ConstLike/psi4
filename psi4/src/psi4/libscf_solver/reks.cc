@@ -3297,7 +3297,7 @@ void REKS::compute_si() {
                         grad_deck_, rot, fsys, aeff, si_cassettes_,
                         sa_cassette_, union_cassette, reel_, H_, pol, Ncore_,
                         active_mo_indices_, active_eri_pool,
-                        functional_->x_alpha());
+                        functional_->x_alpha(), 1e-9, 200, 1, reks_debug_);
                     std::vector<SharedMatrix> BZs;
                     {
                         std::vector<std::vector<double>> Zs;
@@ -3426,7 +3426,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     const auto sols = reks::cpreks::solve_targets(
         grad_deck_, rot, fsys, aeff, si_cassettes_, sa_cassette_,
         union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
-        functional_->x_alpha(), 1e-9, 200, options_.get_int("PRINT"));
+        functional_->x_alpha(), 1e-9, 200, options_.get_int("PRINT"),
+        reks_debug_);
 
     std::vector<SharedMatrix> BZs;
     {
