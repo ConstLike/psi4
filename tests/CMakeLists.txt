@@ -219,6 +219,7 @@ foreach(test_name aediis-1
                   reks-c2h4-44-grad-df-r1800
                   reks-c2h4-44-grad-df-r2320
                   reks-c2h4-44-grad-df-r3200
+                  reks-c2h4-44-sigrad-r2320
                   )
     add_subdirectory(${test_name})
 endforeach()
