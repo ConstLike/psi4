@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -1742,7 +1743,8 @@ std::vector<std::vector<double>> solve_cg_block(
     const std::vector<std::vector<double>>& RHSs,
     double tol, int max_iter,
     std::vector<int>& n_iters,
-    std::vector<double>& resid_norms) {
+    std::vector<double>& resid_norms,
+    int print_lvl) {
     const int nT = static_cast<int>(RHSs.size());
     n_iters.assign(static_cast<size_t>(nT), 0);
     resid_norms.assign(static_cast<size_t>(nT), 0.0);
@@ -1789,9 +1791,10 @@ std::vector<std::vector<double>> solve_cg_block(
     // MINRES (re)start of one target after a CG negative-curvature exit.
     auto minres_init = [&](int t) {
         KrylovState& s = st[t];
-        outfile->Printf(
-            "  [GRAD-CG] negative A_eff curvature detected (iteration %d, "
-            "n = %d): saddle-type SA solution.\n", s.n_applies, n);
+        if (print_lvl)
+            outfile->Printf(
+                "      (equation %d: negative A_eff curvature -> MINRES, "
+                "saddle-type SA solution)\n", t);
         s.mode = KrylovState::Mode::MINRES;
         s.Z.assign(static_cast<size_t>(n), 0.0);
         s.b.assign(static_cast<size_t>(n), 0.0);
@@ -1826,6 +1829,31 @@ std::vector<std::vector<double>> solve_cg_block(
         s.breakdown = false;
     };
 
+    // Convergence table, mirroring Psi4's CPHF solver (RHF::cphf_solve): one row
+    // per lockstep Krylov round, gated by the global PRINT option.
+    const std::time_t start = std::time(nullptr);
+    if (print_lvl) {
+        outfile->Printf("\n");
+        outfile->Printf("   ==> Coupled-Perturbed REKS (Z-Vector) Solver <==\n\n");
+        outfile->Printf("    Maxiter             = %11d\n", max_iter);
+        outfile->Printf("    Convergence         = %11.3E\n", tol);
+        outfile->Printf("    Number of equations = %11d\n", nT);
+        outfile->Printf("    Vector length       = %11d\n", n);
+        outfile->Printf("   -----------------------------------------------------\n");
+        outfile->Printf("     %4s %14s %12s  %6s  %6s\n", "Iter", "Mean |R|",
+                        "Max |R|", "Remain", "Time [s]");
+        outfile->Printf("   -----------------------------------------------------\n");
+    }
+
+    // Current residual estimate of one target: true 2-norm in CG / DONE, the
+    // preconditioned monitor in MINRES.
+    auto cur_res = [](const KrylovState& s) -> double {
+        if (s.mode == KrylovState::Mode::DONE) return s.resid;
+        if (s.mode == KrylovState::Mode::CG) return std::sqrt(s.rn);
+        return s.phibar;
+    };
+
+    int round = 0;
     while (true) {
         // One request per unconverged target: CG direction, MINRES Lanczos
         // vector, or MINRES verify point. One A application serves all.
@@ -1902,9 +1930,6 @@ std::vector<std::vector<double>> solve_cg_block(
                 s.resid = std::sqrt(rn2);
                 if (s.resid <= s.thresh) {
                     s.mode = KrylovState::Mode::DONE;
-                    outfile->Printf(
-                        "  [GRAD-CG] MINRES: |residual| = %.3e (%d applies)\n",
-                        s.resid, s.n_applies);
                     continue;
                 }
                 if (s.breakdown) {
@@ -1981,6 +2006,35 @@ std::vector<std::vector<double>> solve_cg_block(
                 }
             }
         }
+
+        // One table row per completed lockstep round.
+        ++round;
+        if (print_lvl) {
+            double sum_r = 0.0, max_r = 0.0;
+            for (int t : req_t) {
+                const double r = cur_res(st[t]);
+                sum_r += r;
+                max_r = std::max(max_r, r);
+            }
+            int remain = 0;
+            for (int t = 0; t < nT; ++t)
+                if (st[t].mode != KrylovState::Mode::DONE) ++remain;
+            outfile->Printf("    %5d %14.3e %12.3e %7d %9ld\n", round,
+                            sum_r / static_cast<double>(req_t.size()), max_r,
+                            remain, static_cast<long>(std::time(nullptr) - start));
+        }
+    }
+
+    if (print_lvl) {
+        int nremain = 0;
+        for (int t = 0; t < nT; ++t)
+            if (st[t].resid > st[t].thresh) ++nremain;
+        outfile->Printf("   -----------------------------------------------------\n");
+        if (nremain)
+            outfile->Printf("\n    Warning! %d Z-vector equation(s) did not "
+                            "converge.\n\n", nremain);
+        else
+            outfile->Printf("\n    Z-vector solver has converged.\n\n");
     }
 
     for (int t = 0; t < nT; ++t) {
@@ -2140,7 +2194,8 @@ std::vector<TargetSolution> solve_targets(
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction,
     double cg_tol,
-    int cg_max_iter) {
+    int cg_max_iter,
+    int print_lvl) {
     const auto& fons = reel.fon_state;
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
@@ -2331,7 +2386,8 @@ std::vector<TargetSolution> solve_targets(
     {
         std::vector<int> iters;
         std::vector<double> resids;
-        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids);
+        auto Zs =
+            solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids, print_lvl);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
             sols[ti].cg_iters = iters[ti];

@@ -3360,6 +3360,11 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     }
     const bool grad_oracle = options_.get_bool("REKS_GRAD_ORACLE");
 
+    outfile->Printf("\n");
+    outfile->Printf("   ==> REKS SI Gradient: Response Data <==\n");
+    outfile->Printf("       targets (ordered roots): %zu\n",
+                    grad_deck_.targets.size());
+
     reks::ActiveEriTiles eri_pool;
     if (!call_sheet_.eri_pairs.empty())
         eri_pool = compute_active_mo_eri(active_mo_indices_, call_sheet_.eri_pairs);
@@ -3388,6 +3393,16 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                                   Ncore_, active_mo_indices_, *jk_,
                                   functional_->x_alpha(), uv_potential_);
 
+    if (reks_debug_ >= 1) {
+        outfile->Printf("       active orbitals: %d   nmo: %d\n", n_active, nmo);
+        outfile->Printf("       active-ERI pool pairs: %d\n", eri_pool.n_pairs());
+        outfile->Printf("       union SI cassette microstates (K): %zu\n",
+                        union_cassette.K_indices.size());
+        outfile->Printf("       FON response: n_sa = %d   n_relax = %d\n",
+                        fsys.n_sa(), fsys.n_relax());
+        outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
+    }
+
     // SA ensemble weights for the channel-D fold.
     std::vector<double> C_sa(
         static_cast<size_t>(sa_cassette_.n_total_microstates()), 0.0);
@@ -3411,7 +3426,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     const auto sols = reks::cpreks::solve_targets(
         grad_deck_, rot, fsys, aeff, si_cassettes_, sa_cassette_,
         union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
-        functional_->x_alpha());
+        functional_->x_alpha(), 1e-9, 200, options_.get_int("PRINT"));
+
     std::vector<SharedMatrix> BZs;
     {
         std::vector<std::vector<double>> Zs;
@@ -3438,6 +3454,26 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         d.P_relax_ao->set_name("SI P_relax AO");
         d.W_ew_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ew_ao->set_name("SI W_ew AO");
+
+        if (reks_debug_ >= 1) {
+            double z2 = 0.0;
+            for (double z : sol.Z) z2 += z * z;
+            const int c_nz = static_cast<int>(std::count_if(
+                d.C_eff.begin(), d.C_eff.end(),
+                [](double w) { return std::abs(w) > 1e-14; }));
+            outfile->Printf(
+                "       response root %d: |Z| = %.3e  C_eff nonzero = %d  "
+                "|P_relax| = %.3e  |W_ew| = %.3e\n",
+                tg.root, std::sqrt(z2), c_nz, dens.P_relax->absmax(),
+                dens.W_ew->absmax());
+            outfile->Printf(
+                "                       tr(P_relax . S) = %.10f  (N_e = %d)\n",
+                d.P_relax_ao->vector_dot(S_), nalpha_ + nbeta_);
+        }
+        if (reks_debug_ >= 2) {
+            dens.P_relax->print();
+            dens.W_ew->print();
+        }
 
         // Channels (D)+(E), folded per (L, spin) at the MO level into
         //   M_tot = C^SA_L (Ztilde o (N^s_v - N^s_u)) + carrier aggregate,

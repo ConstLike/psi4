@@ -256,10 +256,17 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         static_cast<size_t>(options.get_double("SCF_MEM_SAFETY_FACTOR") *
                             Process::environment.get_memory() / 8L);
 
+    const int dbg = wfn->reks_debug();
+
     outfile->Printf("\n");
     outfile->Printf("         ------------------------------------------------------------\n");
     outfile->Printf("                             SI-SA-REKS ANALYTIC GRAD                \n");
     outfile->Printf("         ------------------------------------------------------------\n\n");
+    outfile->Printf("    SCF_TYPE = %s   hybrid = %s   x_alpha = %.4f   needs_xc = %s\n",
+                    scf_type.c_str(), (is_hybrid ? "yes" : "no"), g_hf,
+                    (functional->needs_xc() ? "yes" : "no"));
+    outfile->Printf("    state targets = %zu   channel-(C) microstates = (see below)\n\n",
+                    targets.size());
 
     if (std::getenv("REKS_JKGRAD_PARITY")) run_jkgrad_parity_probe(wfn, mints, jk_memory);
 
@@ -295,6 +302,8 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         }
     }
     const int nL = static_cast<int>(c_Ls.size());
+    if (dbg >= 1)
+        outfile->Printf("    [SI-GRAD] channel-(C) union microstates: %d\n", nL);
 
     auto jk = JKGrad::build_JKGrad(1, mints);
     jk->set_memory(jk_memory);
@@ -380,18 +389,27 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         total->add(g_nuclear);
         if (g_disp) total->add(g_disp);
 
+        // Per-channel report copies (norm/atom-vector breakdown only); total is
+        // summed in place exactly as shipped so the followed gradient is
+        // bit-for-bit unchanged by the instrumentation.
+        auto g_coul = std::make_shared<Matrix>("Coulomb", natom, 3);
+        auto g_exch = std::make_shared<Matrix>("Exchange", natom, 3);
+        auto g_xc_r = std::make_shared<Matrix>("XC", natom, 3);
+
         // Channel (A) + external potential on the relaxed density.
-        total->add(mints->core_hamiltonian_grad(d.P_relax_ao));
-        if (wfn->external_pot())
-            total->add(wfn->external_pot()->computePotentialGradients(
-                basisset, d.P_relax_ao));
+        auto g_core = mints->core_hamiltonian_grad(d.P_relax_ao);
+        total->add(g_core);
+        SharedMatrix g_ext;
+        if (wfn->external_pot()) {
+            g_ext = wfn->external_pot()->computePotentialGradients(
+                basisset, d.P_relax_ao);
+            total->add(g_ext);
+        }
 
         // Channel (B).
-        {
-            auto ov = mints->overlap_grad(d.W_ew_ao);
-            ov->scale(-1.0);
-            total->add(ov);
-        }
+        auto g_ov = mints->overlap_grad(d.W_ew_ao);
+        g_ov->scale(-1.0);
+        total->add(g_ov);
 
         // Channel (C): C~-weighted fold of the shared per-L slot gradients.
         for (int li = 0; li < nL; ++li) {
@@ -399,17 +417,29 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             const double w =
                 (static_cast<size_t>(L) < d.C_eff.size() ? d.C_eff[L] : 0.0);
             if (std::abs(w) < 1e-14) continue;
-            total->axpy(w, jk->slot_gradients(li).at("Coulomb"));
-            if (is_hybrid)
-                total->axpy(-g_hf * w, jk->slot_gradients(li).at("Exchange"));
-            if (needs_xc) total->axpy(w, gxc_L[li]);
+            const auto& cJ = jk->slot_gradients(li).at("Coulomb");
+            total->axpy(w, cJ);
+            g_coul->axpy(w, cJ);
+            if (is_hybrid) {
+                const auto& cK = jk->slot_gradients(li).at("Exchange");
+                total->axpy(-g_hf * w, cK);
+                g_exch->axpy(-g_hf * w, cK);
+            }
+            if (needs_xc) {
+                total->axpy(w, gxc_L[li]);
+                g_xc_r->axpy(w, gxc_L[li]);
+            }
         }
 
         // Channels (D)/(E)/(F): this target's slot.
         if (slot_used[t]) {
             auto& gt = jk->slot_gradients(nL + static_cast<int>(t));
             total->add(gt.at("Coulomb"));
-            if (is_hybrid) total->axpy(-g_hf, gt.at("Exchange"));
+            g_coul->add(gt.at("Coulomb"));
+            if (is_hybrid) {
+                total->axpy(-g_hf, gt.at("Exchange"));
+                g_exch->axpy(-g_hf, gt.at("Exchange"));
+            }
         }
 
         // Channels (D)/(E), XC part: per source microstate, both spins in one
@@ -429,20 +459,46 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                 if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
                 uv_xc->set_D({wfn->microstate_density(L, true),
                               wfn->microstate_density(L, false)});
-                total->add(uv_xc->compute_response_gradient(P.first, P.second));
-                total->add(
-                    uv_xc->compute_response_gradient_grid_response(P.first, P.second));
+                auto gr = uv_xc->compute_response_gradient(P.first, P.second);
+                total->add(gr);
+                g_xc_r->add(gr);
+                auto grr =
+                    uv_xc->compute_response_gradient_grid_response(P.first, P.second);
+                total->add(grr);
+                g_xc_r->add(grr);
             }
         }
 
         total->symmetrize_gradient(molecule);
         total->set_name("SI Total Gradient");
+
+        // Per-channel report (raw, pre-symmetrization magnitudes).
+        std::vector<std::pair<std::string, SharedMatrix>> chans;
+        chans.emplace_back("Nuclear", g_nuclear);
+        if (g_disp) chans.emplace_back("Dispersion", g_disp);
+        chans.emplace_back("Core (1e)", g_core);
+        if (g_ext) chans.emplace_back("External", g_ext);
+        chans.emplace_back("Overlap (Pulay)", g_ov);
+        chans.emplace_back("Coulomb", g_coul);
+        if (is_hybrid) chans.emplace_back("Exchange", g_exch);
+        if (needs_xc) chans.emplace_back("XC", g_xc_r);
+
+        outfile->Printf("\n  [SI-GRAD] root %d (cassette %d)  E = %20.12f\n",
+                        d.root, d.cassette, d.E_m);
         outfile->Printf(
-            "  [SI-GRAD] target root %d: rt_entries=%zu f_entries=%zu "
-            "C_eff nonzero=%d\n",
-            d.root, d.rt_entries.size(), d.f_entries.size(),
+            "    rt_entries = %zu   f_entries = %zu   C_eff nonzero = %d\n",
+            d.rt_entries.size(), d.f_entries.size(),
             static_cast<int>(std::count_if(d.C_eff.begin(), d.C_eff.end(),
                                            [](double w) { return std::abs(w) > 1e-14; })));
+        outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
+        for (const auto& c : chans)
+            outfile->Printf("    %-18s %14.3e\n", c.first.c_str(),
+                            c.second->absmax());
+        if (dbg >= 1)
+            for (const auto& c : chans) {
+                outfile->Printf("    -- channel %s --\n", c.first.c_str());
+                c.second->print_atom_vector();
+            }
         outfile->Printf("  SSR root %d (cassette %d), E = %20.12f:\n", d.root,
                         d.cassette, d.E_m);
         total->print_atom_vector();

@@ -85,6 +85,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     auto basisset = wfn->basisset();
     auto functional = wfn->functional();
     const int natom = molecule->natom();
+    const int dbg = wfn->reks_debug();
 
     // The IPR penalty enters E_SA through F_gen but has no nuclear derivative here.
     if (wfn->lambda_ipr() != 0.0)
@@ -151,6 +152,19 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     outfile->Printf("         ------------------------------------------------------------\n");
     outfile->Printf("                              SA-REKS ANALYTIC GRAD                  \n");
     outfile->Printf("         ------------------------------------------------------------\n\n");
+    outfile->Printf("    SA microstates (weighted): %zu   tr(P_SA . S) = %.10f  (N_e = %d)\n",
+                    micro.size(), P_SA->vector_dot(wfn->S()),
+                    wfn->nalpha() + wfn->nbeta());
+    outfile->Printf("    |W_SA| (max) = %.3e\n", W_SA->absmax());
+    if (dbg >= 1) {
+        outfile->Printf("    per-microstate ensemble weights C_L:\n");
+        for (const auto& m : micro)
+            outfile->Printf("      microstate %3d : C_L = %15.10f\n", m.L, m.weight);
+    }
+    if (dbg >= 2) {
+        P_SA->print();
+        W_SA->print();
+    }
 
     std::vector<std::string> gradient_terms = {
         "Nuclear",  "Core", "External Potential", "Overlap", "Coulomb",
@@ -309,7 +323,14 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     total->set_name("Total Gradient");
     gradients["Total"] = total;
 
-    if (options.get_int("PRINT") > 1) {
+    // Per-channel magnitude table (user level): every contribution at a glance.
+    outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
+    for (const std::string& t : gradient_terms)
+        if (gradients.count(t) && t != "Total")
+            outfile->Printf("    %-18s %14.3e\n", t.c_str(),
+                            gradients[t]->absmax());
+
+    if (options.get_int("PRINT") > 1 || dbg >= 1) {
         for (const std::string& t : gradient_terms)
             if (gradients.count(t)) gradients[t]->print_atom_vector();
     } else {

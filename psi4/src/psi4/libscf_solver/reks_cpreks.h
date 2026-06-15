@@ -341,7 +341,8 @@ std::vector<std::vector<double>> solve_cg_block(
     const std::vector<std::vector<double>>& RHSs,
     double tol, int max_iter,
     std::vector<int>& n_iters,
-    std::vector<double>& resid_norms);
+    std::vector<double>& resid_norms,
+    int print_lvl = 0);
 
 /// Single-RHS wrapper over solve_cg_block; identical semantics.
 std::vector<double> solve_cg(const AEffEngine& A,
@@ -416,7 +417,8 @@ std::vector<TargetSolution> solve_targets(
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction,
     double cg_tol = 1e-9,
-    int cg_max_iter = 200);
+    int cg_max_iter = 200,
+    int print_lvl = 1);
 
 /// apply(e_pq, fon_fold=false) restricted to the active-active block against
 /// the dense FD-validated TRAH Hessian (compute_orbital_hessian_exact). In

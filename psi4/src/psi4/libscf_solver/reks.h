@@ -753,6 +753,9 @@ class REKS : public HF {
     /// IPR delocalization-penalty strength; 0.0 = penalty off.
     [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }
 
+    /// Print verbosity: 0=user, 1=flow/energies, 2=matrices, 3=all.
+    [[nodiscard]] int reks_debug() const { return reks_debug_; }
+
 };
 
 }  // namespace scf
