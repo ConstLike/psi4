@@ -1807,6 +1807,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             A_eff dump costs one operator apply per rotation pair per target --
             debug-grade, never needed for the gradient itself. Default false. -*/
         options.add_bool("REKS_GRAD_ORACLE", false);
+        /*- Restrict the REKS SCF to the molecule's spatial point-group symmetry. When
+            true, the orbitals are projected onto the real point-group irreps at the top
+            of every SCF iteration, removing the spurious symmetry-breaking mode (e.g.
+            pi_x<->pi_y in linear molecules) so the SCF converges on the symmetric
+            solution. Requires REKS_DIIS_FORMULATION=CFM and is not compatible with
+            REKS_USE_TRAH. Default false. -*/
+        options.add_bool("REKS_SYMMETRIZE", false);
         /*- SUBSECTION Fractional Occupation UHF/UKS -*/
 
         /*- The iteration to start fractionally occupying orbitals (or 0 for no fractional occupation) -*/

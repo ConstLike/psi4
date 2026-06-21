@@ -4,12 +4,8 @@ list(APPEND sources
   hf.cc
   mom.cc
   reks.cc
-  reks22_scheme0_spin0.cc
   reks22_scheme0_spin0_grad.cc
-  reks44_scheme0_spin0.cc
   reks44_scheme0_spin0_grad.cc
-  reks44_scheme1_spin0.cc
-  reks66_scheme0_spin0.cc
   reks66_scheme0_spin0_grad.cc
   reks_arch.cc
   reks_grad_arch.cc
@@ -25,11 +21,16 @@ list(APPEND sources
   reks_reel.cc
   reks_fon_relax.cc
   reks_si_types.cc
+  reks_symmetry.cc
   rhf.cc
   rohf.cc
   sad.cc
   uhf.cc
   )
+include(${CMAKE_CURRENT_SOURCE_DIR}/reks22_scheme0_spin0_sources.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/reks44_scheme0_spin0_sources.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/reks44_scheme1_spin0_sources.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/reks66_scheme0_spin0_sources.cmake)
 psi4_add_module(lib scf_solver sources)
 
 if(ENABLE_GTFOCK)
