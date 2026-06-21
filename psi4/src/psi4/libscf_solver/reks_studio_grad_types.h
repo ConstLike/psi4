@@ -46,7 +46,8 @@ struct GradSTerm   { double coeff; int fon_off; int fon_n; };
 struct GradPairEntry {
     int K_i, K_j;            // config pair, energy-catalog K-order, K_i < K_j
     int has_scaling;         // element carries an empirical damping header
-    const GradFonFactor* fon_pool;
+    // Each channel term's (fon_off, fon_n) indexes GradCatalog::fon_pool, the
+    // single global product-interned pool -- pairs no longer own a FON pool.
     const GradETerm*    e_terms;    int n_e;
     const GradFockTerm* fock_terms; int n_fock;
     const GradLagrTerm* lagr_terms; int n_lagr;
@@ -55,10 +56,15 @@ struct GradPairEntry {
 };
 
 struct GradCatalog {
+    int catalog_format_version;       // bumped on binary-layout change (== 2)
     int n_configs;
     int n_microstates;
     int n_pairs;
     const GradPairEntry* pairs;
+    // Single GLOBAL product-interned FON pool; every term's (fon_off, fon_n)
+    // slices a contiguous window of this array (P1 unify-tables).
+    const GradFonFactor* fon_pool;
+    int n_fon_pool;
 };
 
 // Generic factor evaluation.  FonsT must provide layers[gen][g].p / .q

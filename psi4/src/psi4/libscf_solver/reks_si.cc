@@ -29,6 +29,8 @@
 #include "reks_si.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
+#include "reks_grad_arch.h"
+#include "reks_studio_grad_types.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 
@@ -105,7 +107,12 @@ void build_hamiltonian(const studio::Reel&                 reel,
                             const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
-                            int&                              n_out) {
+                            int&                              n_out,
+                            const studio::grad::GradCatalog*  gcat,
+                            const std::vector<SharedMatrix>*  F_arows_a_L,
+                            const std::vector<SharedMatrix>*  F_arows_b_L,
+                            const std::vector<int>*           active_mo_indices,
+                            const ActiveEriTiles*             active_eri) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
     n_out = n;
     H.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
@@ -123,14 +130,47 @@ void build_hamiltonian(const studio::Reel&                 reel,
         H[i * n + i] = E_K;
     }
 
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        for (int j = i + 1; j < n; ++j) {
-            const int K_j = si_cassette.K_indices[j];
-            const double H_ij = si_cassette.compute_H_offdiag(
-                K_i, K_j, reel.fon_state, E_L, deltas, lagrangians);
-            H[i * n + j] = H_ij;
-            H[j * n + i] = H_ij;
+    // Off-diagonal source: GRADIENT term tables (eval_pair_H) when a grad
+    // catalog is supplied -- the unified table serving both value and gradient
+    // (Decision D5). When no catalog is registered for the variant, fall back
+    // to the data-form compute_H_offdiag delta path. Both paths produce the
+    // identical off-diagonal H (selfcheck_si_parity cross-checks at 1e-10).
+    if (gcat != nullptr) {
+        // Pair lookup by global (K_lo, K_hi); -1 = no nonzero tables (H_ij = 0).
+        std::vector<int> pair_of(
+            static_cast<size_t>(gcat->n_configs) * gcat->n_configs, -1);
+        for (int p = 0; p < gcat->n_pairs; ++p) {
+            const studio::grad::GradPairEntry& pe = gcat->pairs[p];
+            pair_of[static_cast<size_t>(pe.K_i) * gcat->n_configs + pe.K_j] = p;
+        }
+        for (int i = 0; i < n; ++i) {
+            const int K_i = si_cassette.K_indices[i];
+            for (int j = i + 1; j < n; ++j) {
+                const int K_j = si_cassette.K_indices[j];
+                const int lo = (K_i < K_j) ? K_i : K_j;
+                const int hi = (K_i < K_j) ? K_j : K_i;
+                const int p = pair_of[static_cast<size_t>(lo) * gcat->n_configs + hi];
+                double H_ij = 0.0;
+                if (p >= 0) {
+                    H_ij = studio::grad::eval_pair_H(
+                        gcat->pairs[p], gcat->fon_pool, reel.fon_state, E_L,
+                        *F_arows_a_L, *F_arows_b_L, *active_mo_indices,
+                        *active_eri, lagrangians);
+                }
+                H[i * n + j] = H_ij;
+                H[j * n + i] = H_ij;
+            }
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            const int K_i = si_cassette.K_indices[i];
+            for (int j = i + 1; j < n; ++j) {
+                const int K_j = si_cassette.K_indices[j];
+                const double H_ij = si_cassette.compute_H_offdiag(
+                    K_i, K_j, reel.fon_state, E_L, deltas, lagrangians);
+                H[i * n + j] = H_ij;
+                H[j * n + i] = H_ij;
+            }
         }
     }
 

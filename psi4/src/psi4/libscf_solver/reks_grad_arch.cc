@@ -49,17 +49,31 @@ namespace reks {
 namespace studio {
 namespace grad {
 
+// Binary layout this consumer expects from the generated GradCatalog. The
+// generator stamps GradCatalog::catalog_format_version with the same value;
+// bumped together on any ABI change (P1: global interned fon_pool -> 2).
+constexpr int kExpectedGradCatalogFormatVersion = 2;
+
 GradCatalog make_grad_catalog(Variant v) {
+    GradCatalog gcat;
     switch (v) {
-        case Variant::Reks22_Scheme0_Spin0: return make_grad_catalog_reks22_scheme0_spin0();
-        case Variant::Reks44_Scheme0_Spin0: return make_grad_catalog_reks44_scheme0_spin0();
-        case Variant::Reks66_Scheme0_Spin0: return make_grad_catalog_reks66_scheme0_spin0();
+        case Variant::Reks22_Scheme0_Spin0: gcat = make_grad_catalog_reks22_scheme0_spin0(); break;
+        case Variant::Reks44_Scheme0_Spin0: gcat = make_grad_catalog_reks44_scheme0_spin0(); break;
+        case Variant::Reks66_Scheme0_Spin0: gcat = make_grad_catalog_reks66_scheme0_spin0(); break;
         default:
             throw std::runtime_error(
                 "REKS grad::make_grad_catalog: no gradient catalog registered for this "
                 "variant. Registered: [2,2,scheme0,spin0], [4,4,scheme0,spin0], "
                 "[6,6,scheme0,spin0].");
     }
+    if (gcat.catalog_format_version != kExpectedGradCatalogFormatVersion) {
+        throw std::runtime_error(
+            "REKS grad::make_grad_catalog: gradient catalog format version mismatch "
+            "(catalog reports " + std::to_string(gcat.catalog_format_version) +
+            ", consumer expects " + std::to_string(kExpectedGradCatalogFormatVersion) +
+            "). Regenerate the grad catalogs from the current generator.");
+    }
+    return gcat;
 }
 
 bool grad_catalog_available(Variant v) {
@@ -75,6 +89,7 @@ bool grad_catalog_available(int N, int M, int scheme, int spin) {
 }
 
 double eval_pair_H(const GradPairEntry& pair,
+                   const GradFonFactor* fon_pool,
                    const FONSnapshot& fons,
                    const std::vector<double>& E_L,
                    const std::vector<SharedMatrix>& F_arows_a_L,
@@ -85,19 +100,19 @@ double eval_pair_H(const GradPairEntry& pair,
     double v = 0.0;
     for (int t = 0; t < pair.n_e; ++t) {
         const GradETerm& e = pair.e_terms[t];
-        v += e.coeff * grad_fon_product(pair.fon_pool, e.fon_off, e.fon_n, fons, &f_interp)
+        v += e.coeff * grad_fon_product(fon_pool, e.fon_off, e.fon_n, fons, &f_interp)
                * E_L[e.L];
     }
     for (int t = 0; t < pair.n_fock; ++t) {
         const GradFockTerm& f = pair.fock_terms[t];
         // F_MO symmetric: row by active-order index, column by MO index.
         const SharedMatrix& F = (f.spin == 0) ? F_arows_a_L[f.L] : F_arows_b_L[f.L];
-        v += f.coeff * grad_fon_product(pair.fon_pool, f.fon_off, f.fon_n, fons, &f_interp)
+        v += f.coeff * grad_fon_product(fon_pool, f.fon_off, f.fon_n, fons, &f_interp)
                * (*F)(f.p, active_mo_indices[f.q]);
     }
     for (int t = 0; t < pair.n_lagr; ++t) {
         const GradLagrTerm& w = pair.lagr_terms[t];
-        v += w.coeff * grad_fon_product(pair.fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
+        v += w.coeff * grad_fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
                * lagrangians[w.w];
     }
     for (int t = 0; t < pair.n_eri; ++t) {
@@ -107,17 +122,18 @@ double eval_pair_H(const GradPairEntry& pair,
                 "REKS grad::eval_pair_H: K2b_ERI fallback term is not emitted by any "
                 "registered variant (live K2b goes through the Fock channel).");
         }
-        v += g.coeff * grad_fon_product(pair.fon_pool, g.fon_off, g.fon_n, fons, &f_interp)
+        v += g.coeff * grad_fon_product(fon_pool, g.fon_off, g.fon_n, fons, &f_interp)
                * active_eri.at(g.p, g.q, g.r, g.s);
     }
     return v;
 }
 
-double eval_pair_S(const GradPairEntry& pair, const FONSnapshot& fons) {
+double eval_pair_S(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                   const FONSnapshot& fons) {
     double v = 0.0;
     for (int t = 0; t < pair.n_s; ++t) {
         const GradSTerm& s = pair.s_terms[t];
-        v += s.coeff * grad_fon_product(pair.fon_pool, s.fon_off, s.fon_n, fons, &f_interp);
+        v += s.coeff * grad_fon_product(fon_pool, s.fon_off, s.fon_n, fons, &f_interp);
     }
     return v;
 }
@@ -192,7 +208,8 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
-double eval_pair_dH_dn(const GradPairEntry& pair, int gen, int g,
+double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                       int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
                        const std::vector<SharedMatrix>& F_arows_a_L,
@@ -204,23 +221,23 @@ double eval_pair_dH_dn(const GradPairEntry& pair, int gen, int g,
     double v = 0.0;
     for (int t = 0; t < pair.n_e; ++t) {
         const GradETerm& e = pair.e_terms[t];
-        v += e.coeff * grad_fon_product_deriv(pair.fon_pool, e.fon_off, e.fon_n,
+        v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * E_L[e.L];
     }
     for (int t = 0; t < pair.n_fock; ++t) {
         const GradFockTerm& f = pair.fock_terms[t];
         const SharedMatrix& F = (f.spin == 0) ? F_arows_a_L[f.L] : F_arows_b_L[f.L];
-        v += f.coeff * grad_fon_product_deriv(pair.fon_pool, f.fon_off, f.fon_n,
+        v += f.coeff * grad_fon_product_deriv(fon_pool, f.fon_off, f.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * (*F)(f.p, active_mo_indices[f.q]);
     }
     for (int t = 0; t < pair.n_lagr; ++t) {
         const GradLagrTerm& w = pair.lagr_terms[t];
-        v += w.coeff * grad_fon_product_deriv(pair.fon_pool, w.fon_off, w.fon_n,
+        v += w.coeff * grad_fon_product_deriv(fon_pool, w.fon_off, w.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * lagrangians[w.w];
-        v += w.coeff * grad_fon_product(pair.fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
+        v += w.coeff * grad_fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
                * dW[w.w];
     }
     for (int t = 0; t < pair.n_eri; ++t) {
@@ -230,19 +247,20 @@ double eval_pair_dH_dn(const GradPairEntry& pair, int gen, int g,
                 "REKS grad::eval_pair_dH_dn: K2b_ERI fallback term is not emitted by "
                 "any registered variant.");
         }
-        v += e.coeff * grad_fon_product_deriv(pair.fon_pool, e.fon_off, e.fon_n,
+        v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * active_eri.at(e.p, e.q, e.r, e.s);
     }
     return v;
 }
 
-double eval_pair_dS_dn(const GradPairEntry& pair, int gen, int g,
+double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                       int gen, int g,
                        const FONSnapshot& fons) {
     double v = 0.0;
     for (int t = 0; t < pair.n_s; ++t) {
         const GradSTerm& s = pair.s_terms[t];
-        v += s.coeff * grad_fon_product_deriv(pair.fon_pool, s.fon_off, s.fon_n,
+        v += s.coeff * grad_fon_product_deriv(fon_pool, s.fon_off, s.fon_n,
                                               gen, g, fons, &f_interp, &df_interp);
     }
     return v;
@@ -316,9 +334,10 @@ void selfcheck_si_parity(const GradCatalog& gcat,
             double H_ij = 0.0;
             double S_ij = 0.0;
             if (p >= 0) {
-                H_ij = eval_pair_H(gcat.pairs[p], fons, E_L, F_arows_a_L, F_arows_b_L,
+                H_ij = eval_pair_H(gcat.pairs[p], gcat.fon_pool, fons, E_L,
+                                   F_arows_a_L, F_arows_b_L,
                                    active_mo_indices, active_eri, lagrangians);
-                S_ij = eval_pair_S(gcat.pairs[p], fons);
+                S_ij = eval_pair_S(gcat.pairs[p], gcat.fon_pool, fons);
             }
             H[i * n + j] = H_ij;
             H[j * n + i] = H_ij;
@@ -492,13 +511,16 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
 
             for (size_t t = 0; t < entries.size(); ++t) {
                 const GradPairEntry& pe = *entries[t];
-                const double H_p = eval_pair_H(pe, fp, E_L, F_arows_a_L, F_arows_b_L,
-                                               active_mo_indices, active_eri, Wp);
-                const double H_m = eval_pair_H(pe, fm, E_L, F_arows_a_L, F_arows_b_L,
-                                               active_mo_indices, active_eri, Wm);
+                const double H_p = eval_pair_H(pe, gcat.fon_pool, fp, E_L, F_arows_a_L,
+                                               F_arows_b_L, active_mo_indices,
+                                               active_eri, Wp);
+                const double H_m = eval_pair_H(pe, gcat.fon_pool, fm, E_L, F_arows_a_L,
+                                               F_arows_b_L, active_mo_indices,
+                                               active_eri, Wm);
                 const double fd = (H_p - H_m) / (2.0 * h);
-                const double ana = eval_pair_dH_dn(pe, gen, g, fons, E_L, F_arows_a_L,
-                                                   F_arows_b_L, active_mo_indices,
+                const double ana = eval_pair_dH_dn(pe, gcat.fon_pool, gen, g, fons, E_L,
+                                                   F_arows_a_L, F_arows_b_L,
+                                                   active_mo_indices,
                                                    active_eri, W0, dW);
                 const double d = std::abs(fd - ana) / std::max(1.0, std::abs(ana));
                 if (d > max_dH) max_dH = d;
@@ -509,8 +531,9 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                         "rel %.3e\n",
                         pe.K_i, pe.K_j, gen, g, fd, ana, d);
                 }
-                const double S_fd = (eval_pair_S(pe, fp) - eval_pair_S(pe, fm)) / (2.0 * h);
-                const double S_ana = eval_pair_dS_dn(pe, gen, g, fons);
+                const double S_fd = (eval_pair_S(pe, gcat.fon_pool, fp) -
+                                     eval_pair_S(pe, gcat.fon_pool, fm)) / (2.0 * h);
+                const double S_ana = eval_pair_dS_dn(pe, gcat.fon_pool, gen, g, fons);
                 const double dS = std::abs(S_fd - S_ana) / std::max(1.0, std::abs(S_ana));
                 if (dS > max_dS) max_dS = dS;
                 if (dS > tol) {
@@ -549,16 +572,19 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                         const double dE = diag_H(kpairs[t].first, f) -
                                           diag_H(kpairs[t].second, f);
                         const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                        return D * eval_pair_H(pe, f, E_L, F_arows_a_L, F_arows_b_L,
+                        return D * eval_pair_H(pe, gcat.fon_pool, f, E_L, F_arows_a_L,
+                                               F_arows_b_L,
                                                active_mo_indices, active_eri, Wf);
                     };
                     const double fd = (damped(fp, Wp) - damped(fm, Wm)) / (2.0 * h);
                     const double dE0 = diag_H(kpairs[t].first, fons) -
                                        diag_H(kpairs[t].second, fons);
                     const double D0 = p1 * std::exp(-p2 * dE0 * dE0 * dE0 * dE0);
-                    const double H0 = eval_pair_H(pe, fons, E_L, F_arows_a_L, F_arows_b_L,
+                    const double H0 = eval_pair_H(pe, gcat.fon_pool, fons, E_L,
+                                                  F_arows_a_L, F_arows_b_L,
                                                   active_mo_indices, active_eri, W0);
-                    const double dH0 = eval_pair_dH_dn(pe, gen, g, fons, E_L, F_arows_a_L,
+                    const double dH0 = eval_pair_dH_dn(pe, gcat.fon_pool, gen, g, fons,
+                                                       E_L, F_arows_a_L,
                                                        F_arows_b_L, active_mo_indices,
                                                        active_eri, W0, dW);
                     const double ddE = diag_dH(kpairs[t].first, gen, g) -

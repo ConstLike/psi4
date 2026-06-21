@@ -32,12 +32,16 @@
 #include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_reel.h"
+#include "reks_studio_grad_types.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <vector>
 
 namespace psi {
 namespace reks {
+
+class ActiveEriTiles;
+
 namespace si {
 
 /// Fill the FON-independent delta pool. Returns a length-n_delta_specs() vector
@@ -53,11 +57,14 @@ std::vector<double> build_delta_pool(
                             const std::vector<int>&           active_mo_indices,
                             const ActiveEriTiles&             active_eri);
 
-/// Build the n x n SI Hamiltonian over si_cassette.K_indices via the cassette's
-/// capability formulas. Diagonal H[i,i] = sum_L C_L(K_i) * E_L[L];
-/// off-diagonal via compute_H_offdiag, reading the precomputed delta pool
-/// (full-size n_delta_specs(); empty for variants without off-diagonal delta
-/// integrals). B50 scaling fires when hf_exchange_fraction is
+/// Build the n x n SI Hamiltonian over si_cassette.K_indices. Diagonal
+/// H[i,i] = sum_L C_L(K_i) * E_L[L]. Off-diagonal source (Decision D5): when
+/// gcat is non-null, the GRADIENT term tables via studio::grad::eval_pair_H
+/// (the unified table serving both value and gradient), using F_arows_*_L,
+/// active_mo_indices, and active_eri exactly as selfcheck_si_parity does;
+/// otherwise the data-form compute_H_offdiag delta path (gcat == nullptr; used
+/// for variants without a registered gradient catalog). Both produce the
+/// identical off-diagonal H. B50 scaling fires when hf_exchange_fraction is
 /// below 1. H is resized to n*n; n_out returns si_cassette.K_indices.size().
 void build_hamiltonian(const studio::Reel&                 reel,
                             const studio::Cassette&             si_cassette,
@@ -66,7 +73,12 @@ void build_hamiltonian(const studio::Reel&                 reel,
                             const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
-                            int&                              n_out);
+                            int&                              n_out,
+                            const studio::grad::GradCatalog*  gcat = nullptr,
+                            const std::vector<SharedMatrix>*  F_arows_a_L = nullptr,
+                            const std::vector<SharedMatrix>*  F_arows_b_L = nullptr,
+                            const std::vector<int>*           active_mo_indices = nullptr,
+                            const ActiveEriTiles*             active_eri = nullptr);
 
 /// Build the n x n SI overlap over si_cassette.K_indices via per-pair
 /// compute_S_overlap. S is resized to n*n; n_out returns

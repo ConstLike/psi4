@@ -65,6 +65,7 @@ bool grad_catalog_available(int N, int M, int scheme, int spin);
 /// the SA-ensemble lagrangians (B1-substituted K1 form); ERI terms read the
 /// active-orbital tiles. Throws on an is_k2b ERI term (dead K2b_ERI fallback).
 double eval_pair_H(const GradPairEntry& pair,
+                   const GradFonFactor* fon_pool,
                    const FONSnapshot& fons,
                    const std::vector<double>& E_L,
                    const std::vector<SharedMatrix>& F_arows_a_L,
@@ -74,7 +75,8 @@ double eval_pair_H(const GradPairEntry& pair,
                    const std::vector<double>& lagrangians);
 
 /// Off-diagonal S_KL of one pair entry (pure-FON channel).
-double eval_pair_S(const GradPairEntry& pair, const FONSnapshot& fons);
+double eval_pair_S(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                   const FONSnapshot& fons);
 
 /// SA-ensemble lagrangian values rebuilt from the Reel's per-L Focks:
 /// W[w] = sum_K w_K sum_L C^K_L(fons) (n^a_L[from] F^a_L[from,to]
@@ -101,7 +103,8 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 /// d(H_KL)/dn_{gen,g} of one pair entry: product-rule over the FON prefactors
 /// of every channel, plus the LAGR weight-derivative channel phi * dW (dW =
 /// the matching lagrangian_dW slot).
-double eval_pair_dH_dn(const GradPairEntry& pair, int gen, int g,
+double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                       int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
                        const std::vector<SharedMatrix>& F_arows_a_L,
@@ -112,7 +115,8 @@ double eval_pair_dH_dn(const GradPairEntry& pair, int gen, int g,
                        const std::vector<double>& dW);
 
 /// d(S_KL)/dn_{gen,g} of one pair entry (pure-FON product rule).
-double eval_pair_dS_dn(const GradPairEntry& pair, int gen, int g,
+double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+                       int gen, int g,
                        const FONSnapshot& fons);
 
 /// Parity self-check of one SI cassette: rebuild H (diagonal from the energy

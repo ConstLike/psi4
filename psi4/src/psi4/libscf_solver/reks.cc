@@ -3154,6 +3154,15 @@ void REKS::compute_si() {
             reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
             active_mo_indices_, active_eri_pool);
 
+    // Off-diagonal SI H source (Decision D5): the GRADIENT term tables, one
+    // table serving both value and gradient. Built once (zero-cost constexpr)
+    // for variants with a registered catalog; build_hamiltonian falls back to
+    // the data-form compute_H_offdiag delta path when no catalog exists.
+    const bool si_grad_table = reks::studio::grad::grad_catalog_available(catalog_.variant);
+    reks::studio::grad::GradCatalog si_offdiag_gcat{};
+    if (si_grad_table)
+        si_offdiag_gcat = reks::studio::grad::make_grad_catalog(catalog_.variant);
+
     for (size_t k = 0; k < si_cassettes_.size(); ++k) {
         const reks::studio::Cassette& cassette = si_cassettes_[k];
 
@@ -3163,7 +3172,10 @@ void REKS::compute_si() {
             ScopedStage _ss_cse(reks_debug_ >= 1 ? &post_scf_times_ : nullptr, "compute_SI_energies");
             reks::si::build_hamiltonian(
                 reel_, cassette, reel_.E_L, deltas_pool,
-                reel_.lagrangians, functional_->x_alpha(), H_si, n_out);
+                reel_.lagrangians, functional_->x_alpha(), H_si, n_out,
+                si_grad_table ? &si_offdiag_gcat : nullptr,
+                &reel_.F_MO_arows_a_L, &reel_.F_MO_arows_b_L,
+                &active_mo_indices_, &active_eri_pool);
             reks::si::build_overlap(
                 reel_, cassette, S_si, n_overlap);
             if (reks_grad_selfcheck_) {
