@@ -29,10 +29,9 @@
 #include "reks_arch.h"
 
 #include "reks_cassette.h"
-#include "reks22_scheme0_spin0.h"
-#include "reks44_scheme0_spin0.h"
-#include "reks44_scheme1_spin0.h"
-#include "reks66_scheme0_spin0.h"
+#include "reks_catalog/reks22_spin0.h"
+#include "reks_catalog/reks44_spin0.h"
+#include "reks_catalog/reks66_spin0.h"
 
 #include "psi4/libpsi4util/exception.h"
 
@@ -47,16 +46,15 @@ namespace psi {
 namespace reks {
 namespace studio {
 
-bool variant_supported(int N, int M, int scheme, int spin) {
-    if (N == 2 && M == 2 && scheme == 0 && spin == 0) return true;
-    if (N == 4 && M == 4 && scheme == 0 && spin == 0) return true;
-    if (N == 4 && M == 4 && scheme == 1 && spin == 0) return true;
-    if (N == 6 && M == 6 && scheme == 0 && spin == 0) return true;
+bool variant_supported(int N, int M, int spin) {
+    if (N == 2 && M == 2 && spin == 0) return true;
+    if (N == 4 && M == 4 && spin == 0) return true;
+    if (N == 6 && M == 6 && spin == 0) return true;
     return false;
 }
 
 std::string supported_variants_str() {
-    return "[2,2,0,0], [4,4,0,0], [4,4,0,1], [6,6,0,0]";
+    return "[2,2,0], [4,4,0], [6,6,0]";
 }
 
 // The joint FON Hessian is block-diagonal across generations only if no config's
@@ -94,17 +92,15 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
-Catalog make_catalog(int N, int M, int scheme, int spin) {
+Catalog make_catalog(int N, int M, int spin) {
     Catalog s;
-    if (N == 2 && M == 2 && scheme == 0 && spin == 0) s = make_studio_reks22_scheme0_spin0();
-    else if (N == 4 && M == 4 && scheme == 0 && spin == 0) s = make_studio_reks44_scheme0_spin0();
-    else if (N == 4 && M == 4 && scheme == 1 && spin == 0) s = make_studio_reks44_scheme1_spin0();
-    else if (N == 6 && M == 6 && scheme == 0 && spin == 0) s = make_studio_reks66_scheme0_spin0();
+    if (N == 2 && M == 2 && spin == 0) s = make_studio_reks22_spin0();
+    else if (N == 4 && M == 4 && spin == 0) s = make_studio_reks44_spin0();
+    else if (N == 6 && M == 6 && spin == 0) s = make_studio_reks66_spin0();
     else
         throw std::runtime_error(
             "make_catalog: variant (N=" + std::to_string(N) +
             ",M=" + std::to_string(M) +
-            ",scheme=" + std::to_string(scheme) +
             ",spin=" + std::to_string(spin) + ") not registered");
     assert_fon_layer_separability(s);
     return s;
@@ -152,10 +148,9 @@ int config_index_by_name(const Catalog& s, const std::string& name) {
 
 bool has_diabatic_rdm(Variant v) {
     switch (v) {
-        case Variant::Reks22_Scheme0_Spin0: return true;
-        case Variant::Reks44_Scheme0_Spin0: return true;
-        case Variant::Reks44_Scheme1_Spin0: return true;
-        case Variant::Reks66_Scheme0_Spin0: return true;
+        case Variant::Reks22_Spin0: return true;
+        case Variant::Reks44_Spin0: return true;
+        case Variant::Reks66_Spin0: return true;
     }
     throw PSIEXCEPTION("studio::has_diabatic_rdm: unknown variant");
 }

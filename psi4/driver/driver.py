@@ -692,10 +692,10 @@ def gradient(name, **kwargs):
                             if core.has_option_changed('SCF', 'SI_REKS_GRAD') else [])
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_spec = core.get_option('SCF', 'REKS')
-            _reks_catalog = (len(_reks_spec) == 4
+            _reks_catalog = (len(_reks_spec) == 3
                              and core.reks_si_grad_catalog_available(
                                  int(round(_reks_spec[0])), int(round(_reks_spec[1])),
-                                 int(round(_reks_spec[3])), int(round(_reks_spec[2]))))
+                                 int(round(_reks_spec[2]))))
             _reks_is_hf = lowername in ('hf', 'scf')
             # SI pool: unset option (and its alias) means the DEFAULT pool
             # (one cassette of all configs); explicitly-set empty means SA-only.

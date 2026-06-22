@@ -32,7 +32,7 @@
 #include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_reel.h"
-#include "reks_studio_grad_types.h"
+#include "reks_catalog/reks_studio_grad_types.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <vector>
@@ -44,32 +44,16 @@ class ActiveEriTiles;
 
 namespace si {
 
-/// Fill the FON-independent delta pool. Returns a length-n_delta_specs() vector
-/// (spec_cassette is any cassette of the run -- delta specs are variant-global)
-/// with the entries listed in delta_keys computed from the converged orbitals
-/// (K2b_Fock from the per-L active Fock rows, K2c_ERI from active_eri); all
-/// other entries stay 0.0. delta_keys is the cassette-union of deltas_active.
-std::vector<double> build_delta_pool(
-                            const studio::Cassette&             spec_cassette,
-                            const std::vector<int>&           delta_keys,
-                            const std::vector<SharedMatrix>&  F_arows_a_L,
-                            const std::vector<SharedMatrix>&  F_arows_b_L,
-                            const std::vector<int>&           active_mo_indices,
-                            const ActiveEriTiles&             active_eri);
-
 /// Build the n x n SI Hamiltonian over si_cassette.K_indices. Diagonal
-/// H[i,i] = sum_L C_L(K_i) * E_L[L]. Off-diagonal source (Decision D5): when
-/// gcat is non-null, the GRADIENT term tables via studio::grad::eval_pair_H
-/// (the unified table serving both value and gradient), using F_arows_*_L,
-/// active_mo_indices, and active_eri exactly as selfcheck_si_parity does;
-/// otherwise the data-form compute_H_offdiag delta path (gcat == nullptr; used
-/// for variants without a registered gradient catalog). Both produce the
-/// identical off-diagonal H. B50 scaling fires when hf_exchange_fraction is
-/// below 1. H is resized to n*n; n_out returns si_cassette.K_indices.size().
+/// H[i,i] = sum_L C_L(K_i) * E_L[L]. Off-diagonal source (Decision D5): the
+/// GRADIENT term tables via studio::grad::eval_pair_H (the unified table
+/// serving both value and gradient), using F_arows_*_L, active_mo_indices, and
+/// active_eri. Every registered variant has a grad catalog, so gcat is required
+/// (a null gcat throws). B50 scaling fires when hf_exchange_fraction is below 1.
+/// H is resized to n*n; n_out returns si_cassette.K_indices.size().
 void build_hamiltonian(const studio::Reel&                 reel,
                             const studio::Cassette&             si_cassette,
                             const std::vector<double>&        E_L,
-                            const std::vector<double>&        deltas,
                             const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,

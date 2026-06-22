@@ -30,7 +30,7 @@
 
 #include "reks_arch.h"
 #include "reks_si_types.h"
-#include "reks_studio_grad_types.h"
+#include "reks_catalog/reks_studio_grad_types.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <array>
@@ -56,14 +56,14 @@ GradCatalog make_grad_catalog(Variant v);
 bool grad_catalog_available(Variant v);
 
 /// Int-spec twin of the Variant overload for callers without a catalog
-/// (python derivative routing); [N, M, scheme, spin] as in make_catalog.
-bool grad_catalog_available(int N, int M, int scheme, int spin);
+/// (python derivative routing); [N, M, spin] as in make_catalog.
+bool grad_catalog_available(int N, int M, int spin);
 
 /// Off-diagonal H_KL of one pair entry from its term tables + live Reel data:
 /// E terms read E_L; Fock terms read F_arows (row = active-order index, column
 /// = MO index via active_mo_indices; F_MO symmetric); lagrangian terms read
 /// the SA-ensemble lagrangians (B1-substituted K1 form); ERI terms read the
-/// active-orbital tiles. Throws on an is_k2b ERI term (dead K2b_ERI fallback).
+/// active-orbital tiles.
 double eval_pair_H(const GradPairEntry& pair,
                    const GradFonFactor* fon_pool,
                    const FONSnapshot& fons,
@@ -118,28 +118,6 @@ double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
 double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
                        int gen, int g,
                        const FONSnapshot& fons);
-
-/// Parity self-check of one SI cassette: rebuild H (diagonal from the energy
-/// cassette's compute_C_L x E_L, off-diagonal from the gradient term tables,
-/// B50 damping mirrored from si::build_hamiltonian) and the off-diagonal S,
-/// then compare element-wise against the runtime matrices. H_runtime /
-/// S_runtime are the row-major n x n outputs of si::build_hamiltonian /
-/// si::build_overlap over the same cassette and fons. Prints a per-pair
-/// breakdown of every mismatch and throws; prints a one-line PASS summary
-/// otherwise.
-void selfcheck_si_parity(const GradCatalog& gcat,
-                         const Cassette& si_cassette,
-                         const FONSnapshot& fons,
-                         const std::vector<double>& E_L,
-                         const std::vector<SharedMatrix>& F_arows_a_L,
-                         const std::vector<SharedMatrix>& F_arows_b_L,
-                         const std::vector<int>& active_mo_indices,
-                         const ActiveEriTiles& active_eri,
-                         const std::vector<double>& lagrangians,
-                         double hf_exchange_fraction,
-                         const std::vector<double>& H_runtime,
-                         const std::vector<double>& S_runtime,
-                         int n);
 
 /// FON-derivative parity self-check of one SI cassette:
 /// (1) W rebuilt from per-L Focks == the Reel's frozen lagrangians;

@@ -219,7 +219,7 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF>, Options&);
 namespace reks {
 namespace studio {
 namespace grad {
-bool grad_catalog_available(int N, int M, int scheme, int spin);
+bool grad_catalog_available(int N, int M, int spin);
 }
 }  // namespace studio
 }  // namespace reks
@@ -1396,8 +1396,8 @@ PYBIND11_MODULE(core, core) {
     core.def("scfgrad", py_psi_scfgrad, "ref_wfn"_a, "Run scfgrad, which is a specialized DF-SCF gradient program.");
     core.def("reksgrad", py_psi_reksgrad, "ref_wfn"_a, "Run the analytic SA-REKS nuclear gradient.");
     core.def("reks_si_grad_catalog_available", &reks::studio::grad::grad_catalog_available,
-             "N"_a, "M"_a, "scheme"_a, "spin"_a,
-             "True when the REKS variant [N, M, scheme, spin] has an emitted gradient "
+             "N"_a, "M"_a, "spin"_a,
+             "True when the REKS variant [N, M, spin] has an emitted gradient "
              "catalog, i.e. the analytic SI-SA-REKS gradient is available for it.");
     core.def("scfhess", py_psi_scfhess, "ref_wfn"_a, "Run scfhess, which is a specialized DF-SCF hessian program.");
     core.def("dct", py_psi_dct, "ref_wfn"_a, "Runs the density cumulant (functional) theory code.");

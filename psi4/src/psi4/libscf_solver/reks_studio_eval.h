@@ -75,33 +75,13 @@ inline double fon_product(const FonFactor* fp, const FonSlot* sp, int off, int n
 }
 
 struct EvalCtx {
-    const std::vector<double>* E_L;        // null for S / RDM / weights
-    const std::vector<double>* deltas;     // null for S / RDM / weights
-    const std::vector<double>* lagrangians;// null for S / RDM / weights
-    const EriAux* eri_aux;                 // H only; null otherwise
-    const double* eri;                     // active-ERI accessor (H only)
     double (*f_interp)(double);
 };
-
-// Active ERI value at row idx.
-inline double eval_eri(const EvalCtx& ctx, int idx) {
-    const EriAux& a = ctx.eri_aux[idx];
-    (void)a;
-    return ctx.eri[idx];
-}
 
 template <typename FonsT>
 inline double eval_term(const Term& tm, const FonFactor* fp, const FonSlot* sp,
                         const FonsT& fons, const EvalCtx& ctx) {
-    double v = tm.coeff * fon_product(fp, sp, tm.fon_off, tm.fon_n, fons, ctx.f_interp);
-    switch (tm.payload) {
-        case kPayNone:                                          break;
-        case kPayEnergy: v *= (*ctx.E_L)[tm.idx];               break;
-        case kPayLagr:   v *= (*ctx.lagrangians)[tm.idx];       break;
-        case kPayDelta:  v *= (*ctx.deltas)[tm.idx];            break;
-        case kPayEri:    v *= eval_eri(ctx, tm.idx);            break;
-    }
-    return v;
+    return tm.coeff * fon_product(fp, sp, tm.fon_off, tm.fon_n, fons, ctx.f_interp);
 }
 
 template <typename FonsT>

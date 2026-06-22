@@ -27,9 +27,9 @@
  */
 
 #include "reks_grad_arch.h"
-#include "reks22_scheme0_spin0_grad.h"
-#include "reks44_scheme0_spin0_grad.h"
-#include "reks66_scheme0_spin0_grad.h"
+#include "reks_catalog/reks22_spin0_grad.h"
+#include "reks_catalog/reks44_spin0_grad.h"
+#include "reks_catalog/reks66_spin0_grad.h"
 #include "reks_cassette.h"
 #include "reks_fon_relax.h"
 #include "reks_si_types.h"
@@ -51,20 +51,19 @@ namespace grad {
 
 // Binary layout this consumer expects from the generated GradCatalog. The
 // generator stamps GradCatalog::catalog_format_version with the same value;
-// bumped together on any ABI change (P1: global interned fon_pool -> 2).
+// bumped together on any ABI change.
 constexpr int kExpectedGradCatalogFormatVersion = 2;
 
 GradCatalog make_grad_catalog(Variant v) {
     GradCatalog gcat;
     switch (v) {
-        case Variant::Reks22_Scheme0_Spin0: gcat = make_grad_catalog_reks22_scheme0_spin0(); break;
-        case Variant::Reks44_Scheme0_Spin0: gcat = make_grad_catalog_reks44_scheme0_spin0(); break;
-        case Variant::Reks66_Scheme0_Spin0: gcat = make_grad_catalog_reks66_scheme0_spin0(); break;
+        case Variant::Reks22_Spin0: gcat = make_grad_catalog_reks22_spin0(); break;
+        case Variant::Reks44_Spin0: gcat = make_grad_catalog_reks44_spin0(); break;
+        case Variant::Reks66_Spin0: gcat = make_grad_catalog_reks66_spin0(); break;
         default:
             throw std::runtime_error(
                 "REKS grad::make_grad_catalog: no gradient catalog registered for this "
-                "variant. Registered: [2,2,scheme0,spin0], [4,4,scheme0,spin0], "
-                "[6,6,scheme0,spin0].");
+                "variant. Registered: [2,2,spin0], [4,4,spin0], [6,6,spin0].");
     }
     if (gcat.catalog_format_version != kExpectedGradCatalogFormatVersion) {
         throw std::runtime_error(
@@ -77,15 +76,14 @@ GradCatalog make_grad_catalog(Variant v) {
 }
 
 bool grad_catalog_available(Variant v) {
-    return v == Variant::Reks22_Scheme0_Spin0 || v == Variant::Reks44_Scheme0_Spin0 ||
-           v == Variant::Reks66_Scheme0_Spin0;
+    return v == Variant::Reks22_Spin0 || v == Variant::Reks44_Spin0 ||
+           v == Variant::Reks66_Spin0;
 }
 
-// Keep in sync with make_grad_catalog and the Variant overload above.
-bool grad_catalog_available(int N, int M, int scheme, int spin) {
-    return (N == 2 && M == 2 && scheme == 0 && spin == 0) ||
-           (N == 4 && M == 4 && scheme == 0 && spin == 0) ||
-           (N == 6 && M == 6 && scheme == 0 && spin == 0);
+bool grad_catalog_available(int N, int M, int spin) {
+    return (N == 2 && M == 2 && spin == 0) ||
+           (N == 4 && M == 4 && spin == 0) ||
+           (N == 6 && M == 6 && spin == 0);
 }
 
 double eval_pair_H(const GradPairEntry& pair,
@@ -117,11 +115,6 @@ double eval_pair_H(const GradPairEntry& pair,
     }
     for (int t = 0; t < pair.n_eri; ++t) {
         const GradEriTerm& g = pair.eri_terms[t];
-        if (g.is_k2b) {
-            throw std::runtime_error(
-                "REKS grad::eval_pair_H: K2b_ERI fallback term is not emitted by any "
-                "registered variant (live K2b goes through the Fock channel).");
-        }
         v += g.coeff * grad_fon_product(fon_pool, g.fon_off, g.fon_n, fons, &f_interp)
                * active_eri.at(g.p, g.q, g.r, g.s);
     }
@@ -242,11 +235,6 @@ double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
     }
     for (int t = 0; t < pair.n_eri; ++t) {
         const GradEriTerm& e = pair.eri_terms[t];
-        if (e.is_k2b) {
-            throw std::runtime_error(
-                "REKS grad::eval_pair_dH_dn: K2b_ERI fallback term is not emitted by "
-                "any registered variant.");
-        }
         v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * active_eri.at(e.p, e.q, e.r, e.s);
@@ -264,150 +252,6 @@ double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
                                               gen, g, fons, &f_interp, &df_interp);
     }
     return v;
-}
-
-void selfcheck_si_parity(const GradCatalog& gcat,
-                         const Cassette& si_cassette,
-                         const FONSnapshot& fons,
-                         const std::vector<double>& E_L,
-                         const std::vector<SharedMatrix>& F_arows_a_L,
-                         const std::vector<SharedMatrix>& F_arows_b_L,
-                         const std::vector<int>& active_mo_indices,
-                         const ActiveEriTiles& active_eri,
-                         const std::vector<double>& lagrangians,
-                         double hf_exchange_fraction,
-                         const std::vector<double>& H_runtime,
-                         const std::vector<double>& S_runtime,
-                         int n) {
-    if (gcat.n_configs != si_cassette.n_configs() ||
-        gcat.n_microstates != si_cassette.n_catalog_microstates()) {
-        throw std::runtime_error(
-            "REKS grad::selfcheck_si_parity: gradient/energy catalog dimension mismatch "
-            "(n_configs " + std::to_string(gcat.n_configs) + " vs " +
-            std::to_string(si_cassette.n_configs()) + ", n_microstates " +
-            std::to_string(gcat.n_microstates) + " vs " +
-            std::to_string(si_cassette.n_catalog_microstates()) + ").");
-    }
-    if (static_cast<int>(si_cassette.K_indices.size()) != n) {
-        throw std::runtime_error(
-            "REKS grad::selfcheck_si_parity: runtime matrix dimension " + std::to_string(n) +
-            " does not match cassette pool size " +
-            std::to_string(si_cassette.K_indices.size()) + ".");
-    }
-
-    // Pair lookup by global (K_i, K_j), K_i < K_j; -1 = no nonzero tables.
-    std::vector<int> pair_of(static_cast<size_t>(gcat.n_configs) * gcat.n_configs, -1);
-    for (int p = 0; p < gcat.n_pairs; ++p) {
-        const GradPairEntry& pe = gcat.pairs[p];
-        pair_of[static_cast<size_t>(pe.K_i) * gcat.n_configs + pe.K_j] = p;
-        // The table flag feeds the damping chain; it must name the same pair set
-        // the runtime damps.
-        if ((pe.has_scaling != 0) != si_cassette.has_b50_pair(pe.K_i, pe.K_j)) {
-            throw std::runtime_error(
-                "REKS grad::selfcheck_si_parity: has_scaling flag of pair (" +
-                std::to_string(pe.K_i) + "," + std::to_string(pe.K_j) +
-                ") disagrees with the energy catalog's has_b50_pair.");
-        }
-    }
-
-    // Rebuild H over the cassette pool: diagonal from the energy cassette
-    // (compute_C_L x E_L), off-diagonal from the gradient term tables, B50
-    // damping as in si::build_hamiltonian.
-    std::vector<double> H(static_cast<size_t>(n) * n, 0.0);
-    std::vector<double> S(static_cast<size_t>(n) * n, 0.0);
-    std::vector<double> C_K(gcat.n_microstates, 0.0);
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        si_cassette.compute_C_L(K_i, fons, C_K);
-        double E_K = 0.0;
-        for (int L : si_cassette.config_microstate_writes(K_i)) E_K += C_K[L] * E_L[L];
-        H[i * n + i] = E_K;
-        S[i * n + i] = S_runtime[i * n + i];
-    }
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        for (int j = i + 1; j < n; ++j) {
-            const int K_j = si_cassette.K_indices[j];
-            const int lo = (K_i < K_j) ? K_i : K_j;
-            const int hi = (K_i < K_j) ? K_j : K_i;
-            const int p = pair_of[static_cast<size_t>(lo) * gcat.n_configs + hi];
-            double H_ij = 0.0;
-            double S_ij = 0.0;
-            if (p >= 0) {
-                H_ij = eval_pair_H(gcat.pairs[p], gcat.fon_pool, fons, E_L,
-                                   F_arows_a_L, F_arows_b_L,
-                                   active_mo_indices, active_eri, lagrangians);
-                S_ij = eval_pair_S(gcat.pairs[p], gcat.fon_pool, fons);
-            }
-            H[i * n + j] = H_ij;
-            H[j * n + i] = H_ij;
-            S[i * n + j] = S_ij;
-            S[j * n + i] = S_ij;
-        }
-    }
-    if (hf_exchange_fraction < 1.0 - 1e-10) {
-        constexpr double p1 = 0.619;
-        constexpr double p2 = 3.27;
-        for (int i = 0; i < n; ++i) {
-            const int K_i = si_cassette.K_indices[i];
-            for (int j = i + 1; j < n; ++j) {
-                const int K_j = si_cassette.K_indices[j];
-                if (!si_cassette.has_b50_pair(K_i, K_j)) continue;
-                const double dE = H[i * n + i] - H[j * n + j];
-                const double dE4 = dE * dE * dE * dE;
-                const double scale = p1 * std::exp(-p2 * dE4);
-                H[i * n + j] *= scale;
-                H[j * n + i] *= scale;
-            }
-        }
-    }
-
-    constexpr double tol = 1e-10;
-    double max_dH = 0.0, max_dS = 0.0;
-    int n_bad = 0;
-    for (int i = 0; i < n; ++i) {
-        for (int j = i; j < n; ++j) {
-            const double dH = std::abs(H[i * n + j] - H_runtime[i * n + j]);
-            const double dS = std::abs(S[i * n + j] - S_runtime[i * n + j]);
-            if (dH > max_dH) max_dH = dH;
-            if (dS > max_dS) max_dS = dS;
-            if (dH <= tol && dS <= tol) continue;
-            ++n_bad;
-            const int K_i = si_cassette.K_indices[i];
-            const int K_j = si_cassette.K_indices[j];
-            const char* name_i = si_cassette.si_config_name(K_i);
-            const char* name_j = si_cassette.si_config_name(K_j);
-            int n_e = 0, n_fock = 0, n_lagr = 0, n_eri = 0, n_s = 0;
-            if (i != j) {
-                const int lo = (K_i < K_j) ? K_i : K_j;
-                const int hi = (K_i < K_j) ? K_j : K_i;
-                const int p = pair_of[static_cast<size_t>(lo) * gcat.n_configs + hi];
-                if (p >= 0) {
-                    n_e = gcat.pairs[p].n_e;
-                    n_fock = gcat.pairs[p].n_fock;
-                    n_lagr = gcat.pairs[p].n_lagr;
-                    n_eri = gcat.pairs[p].n_eri;
-                    n_s = gcat.pairs[p].n_s;
-                }
-            }
-            outfile->Printf(
-                "  [GRAD-PARITY] (%s|%s) K=(%d,%d): H tables %20.14f runtime %20.14f "
-                "dH %.3e | S tables %18.14f runtime %18.14f dS %.3e | terms E=%d FOCK=%d "
-                "LAGR=%d ERI=%d S=%d\n",
-                name_i ? name_i : "?", name_j ? name_j : "?", K_i, K_j, H[i * n + j],
-                H_runtime[i * n + j], dH, S[i * n + j], S_runtime[i * n + j], dS, n_e,
-                n_fock, n_lagr, n_eri, n_s);
-        }
-    }
-    if (n_bad > 0) {
-        throw std::runtime_error(
-            "REKS grad::selfcheck_si_parity: " + std::to_string(n_bad) +
-            " SI element(s) differ between the gradient term tables and the runtime "
-            "Hamiltonian/overlap (see [GRAD-PARITY] lines; tol 1e-10).");
-    }
-    outfile->Printf(
-        "  Gradient-catalog SI parity: PASS (dim %d, max|dH| = %.3e, max|dS| = %.3e)\n",
-        n, max_dH, max_dS);
 }
 
 void selfcheck_dfon_parity(const GradCatalog& gcat,
@@ -441,7 +285,6 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
         }
     }
 
-    // Pair entries of this cassette's K-pairs.
     std::vector<const GradPairEntry*> entries;
     std::vector<std::pair<int, int>> kpairs;
     {
@@ -559,8 +402,7 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                 }
             }
 
-            // Damped-element chain D(n) H(n), live only under fractional HF
-            // exchange (mirrors si::build_hamiltonian).
+            // Damped-element chain D(n) H(n), live only under fractional HF exchange.
             if (hf_exchange_fraction < 1.0 - 1e-10) {
                 constexpr double p1 = 0.619;
                 constexpr double p2 = 3.27;
@@ -690,8 +532,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     // Followed target: the FIRST-LISTED root of the first nonempty order list
-    // ({-1} = all -> the lowest root). Input listing order is user intent here,
-    // exactly like cassette 0 = primary in SI_REKS_CONFIGS.
+    // ({-1} = all -> the lowest root).
     deck.followed = -1;
     for (size_t e = 0; e < orders.size() && deck.followed < 0; ++e) {
         if (orders[e].empty()) continue;
@@ -708,9 +549,8 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     // v-range. SA variables: the SCF pool's active slots (dE_SA/dn = 0 holds for
-    // exactly these). Relax variables: re-derived by the same pure function the
-    // energy run's fon_relax used, over the same union cassette compute_si built
-    // -- ALL SI cassettes, not only ordered ones (stationarity is global).
+    // exactly these). Relax variables: union over ALL SI cassettes, not only
+    // ordered ones -- stationarity is global.
     for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
         deck.sa_vars[gen] = sa_cassette.geminals_active[gen];
     {
@@ -732,7 +572,6 @@ GradDeck make_grad_deck(const Catalog& catalog,
         }
     }
 
-    // Pair slots of every cassette that carries orders.
     std::vector<int> pair_of(static_cast<size_t>(gcat.n_configs) * gcat.n_configs, -1);
     for (int p = 0; p < gcat.n_pairs; ++p) {
         const GradPairEntry& pe = gcat.pairs[p];

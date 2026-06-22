@@ -1673,12 +1673,12 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
 
         /*- SUBSECTION REKS (Restricted Ensemble Kohn-Sham) -*/
 
-        /*- REKS active space tuple: [N, M, S, scheme] (4 entries).
+        /*- REKS active space tuple: [N, M, S] (3 entries).
             0 (N=active electrons), 1 (M=active orbitals),
-            2 (S=2*total spin, 0=singlet), 3 (scheme=method variant).
+            2 (S=2*total spin, 0=singlet).
             Use SA_REKS_CONFIGS, SI_REKS_CONFIGS, and SA_REKS_WEIGHTS to
             shape the SA pool, SI edit_lists, and weights.
-            Example: set reks [4, 4, 0, 0]. -*/
+            Example: set reks [4, 4, 0]. -*/
         options.add("REKS", new ArrayType());
         /*- SA-REKS configurations for SA-averaging. Each entry is a config index
             (in [0, n_configs), unique) or a config name (e.g. PPS1, OSS1).

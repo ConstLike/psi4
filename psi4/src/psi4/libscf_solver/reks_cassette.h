@@ -76,10 +76,6 @@ struct Cassette {
                                      std::vector<double>& d2C_mixed) const;
 
     /// SI per-pair formulas. Valid for any (K_i, K_j).
-    double compute_H_offdiag(int K_i, int K_j, const FONSnapshot& fons,
-                             const std::vector<double>& E_L,
-                             const std::vector<double>& deltas,
-                             const std::vector<double>& lagrangians) const;
     double compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const;
     void   compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
                              double* block_out, int N_active) const;
@@ -193,9 +189,8 @@ struct CallSheet {
     std::vector<int>  si_only_bitmask;
     /// Union over the SI cassettes of the FON-independent inputs their SI
     /// Hamiltonians dereference: active-orbital ERI pairs (canonical k<=l,
-    /// sorted-unique) and delta-spec keys.
+    /// sorted-unique).
     std::vector<std::pair<int,int>>  eri_pairs;
-    std::vector<int>                 delta_keys;
 };
 
 /// Build the CallSheet from the SA cassette and the SI cassettes. Pure

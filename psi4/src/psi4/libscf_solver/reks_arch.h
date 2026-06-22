@@ -41,10 +41,9 @@ namespace studio {
 struct Cassette;
 
 enum class Variant {
-    Reks22_Scheme0_Spin0,
-    Reks44_Scheme0_Spin0,
-    Reks44_Scheme1_Spin0,
-    Reks66_Scheme0_Spin0
+    Reks22_Spin0,
+    Reks44_Spin0,
+    Reks66_Spin0
 };
 
 /// Maximum FON generations (openness orders): n, m, u, v, w; covers REKS up to (10,10).
@@ -130,14 +129,9 @@ struct DeltaSpec {
     const char* label;         ///< canonical "<pair1>_<pair2>", e.g. "ab_ad"
 };
 
-// Unified data-form IR. Every per-element REKS value formula -- an off-diagonal
-// Hamiltonian element, a diabatic 1-RDM block cell, an overlap, a config weight
-// C_L -- is one shape: a signed sum of terms, each coeff * product(FON factors)
-// * optional payload.
-//
-// kFonSqrtGroup forms the LINEAR product of its radicand window first, then takes
-// ONE std::sqrt of the group: sqrt(a*b*c).
-
+// Data-form IR. Every per-element REKS value formula -- a diabatic 1-RDM
+// block cell, an overlap, a config weight C_L -- is a signed sum of terms,
+// each coeff * product(FON factors).
 enum FonKind : int {
     kFonLinear    = 0,   // * (use_q ? q : p)
     kFonSqrtGroup = 1,   // * sqrt( prod over radicand window of (use_q ? q : p) )
@@ -157,33 +151,20 @@ struct FonFactor {       // one multiplicative factor of a term
     int rad_n;           // kFonSqrtGroup: radicand length (>=1); 0 for non-group kinds
 };
 
-enum PayloadKind : int {
-    kPayNone   = 0,      // pure FON product (S-overlap, RDM cell, weight)
-    kPayEnergy = 1,      // * E_L[idx]
-    kPayLagr   = 2,      // * lagrangians[idx]
-    kPayDelta  = 3,      // * deltas[idx]
-    kPayEri    = 4       // * (p,q|r,s);  idx -> ERI_AUX[] (4 orbital ints + is_k2b)
-};
-
-struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n]) * payload
+struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
     double coeff;
     int    fon_off;      // window into the shard FonFactor pool
     int    fon_n;
-    int    payload;      // PayloadKind
-    int    idx;          // L / w / delta index;  kPayEri: row index into ERI_AUX[]
 };
 
-// Scalar element: one (K_i,K_j) of H or S.
+// Scalar element: one (K_i,K_j) of the SI overlap S (key_i <= key_j; carries the
+// diagonal rows key_i==key_j).
 struct ElemRow {
-    int key_i, key_j;            // pair key. H: key_i < key_j (off-diagonal-only).
-                                 // S: key_i <= key_j -- carries DIAGONAL rows (key_i==key_j).
+    int key_i, key_j;
     int term_off, term_n;        // window into shard Term pool
     const FonFactor* fon_pool;   // shard-local bases, bound at catalog assembly
     const FonSlot*   slot_pool;
     const Term*      terms;
-    int  has_scaling;            // 1 if this element carries the empirical scaling
-                                 // H_kl <- p1 H_kl exp(-p2 (E_k - E_l)^4); Eq. B50 of
-                                 // Filatov, Martinez, Kim, J. Chem. Phys. 147, 064104 (2017)
 };
 
 // Block / vector output: RDM (cells over (p,q)) AND weights (cells over (config, L)).
@@ -196,9 +177,6 @@ struct BlockRow {
     const Cell*      cells;
     const Term*      terms;
 };
-
-// ERI auxiliary table (H-only; one row per kPayEri term); Term.idx indexes it.
-struct EriAux { int p, q, r, s; int is_k2b; };   // shard-local
 
 struct CatalogData {
     int n_microstates;
@@ -247,12 +225,6 @@ struct CatalogFns {
 
     const PairDeps* (*pair_deps_lookup)(int K_i, int K_j);
 
-    double (*compute_H_offdiag)(int K_i, int K_j,
-                                const FONSnapshot& fons,
-                                const std::vector<double>& E_L,
-                                const std::vector<double>& deltas,
-                                const std::vector<double>& lagrangians);
-
     void   (*compute_RDM_block)(int K_i, int K_j,
                                 const FONSnapshot& fons,
                                 double* block_out, int N);
@@ -278,7 +250,7 @@ struct Catalog {
     const CatalogFns*   fns;
 };
 
-Catalog make_catalog(int N, int M, int scheme, int spin);
+Catalog make_catalog(int N, int M, int spin);
 
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
 /// 4->'w'. Throws if gen is outside [0, kMaxGen).
@@ -288,10 +260,10 @@ char generation_letter(int gen);
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
 
-/// True iff make_catalog(N, M, scheme, spin) is a registered variant.
-bool variant_supported(int N, int M, int scheme, int spin);
+/// True iff make_catalog(N, M, spin) is a registered variant.
+bool variant_supported(int N, int M, int spin);
 
-/// Registered variants formatted as "[N,M,S,scheme], ...".
+/// Registered variants formatted as "[N,M,S], ...".
 std::string supported_variants_str();
 
 /// Default SI si_cassettes: single si_cassette containing all K indices in [0, n_configs).

@@ -35,7 +35,7 @@ psi4.set_options({
     'guess': 'read',
     'scf_initial_accelerator': 'NONE', 'diis': False,
     'level_shift': 0.6, 'level_shift_cutoff': 0.0, 'level_shift_adapt': True,
-    'reks': [4, 4, 0, 0],
+    'reks': [4, 4, 0],
     'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'],
     'sa_reks_extra': [[1, 1, 1, 1, 0, 0, 0, 0]],
     'si_reks_configs': si_boards,

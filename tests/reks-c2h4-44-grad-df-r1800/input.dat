@@ -61,7 +61,7 @@ psi4.set_options(
         "damping_percentage": 0.0,
         "soscf": False,
         "soscf_start_convergence": 1e-2,
-        "reks": [4, 4, 0, 0],
+        "reks": [4, 4, 0],
         "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
         "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],  # extra dets [alpha(M)|beta(M)], SA-only
         "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
