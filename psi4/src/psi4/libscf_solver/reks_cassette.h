@@ -106,6 +106,12 @@ struct Cassette {
     int scheme()                const;
     int n_orbitals_per_geminal() const;
 
+    /// Off-diagonal SI-Hamiltonian coupling tables: pair coupling records and
+    /// FON-factor pool.
+    int n_pairs() const;
+    const coupling::PairCoupling* pairs() const;
+    const coupling::FonFactor*    fon_pool() const;
+
     const std::vector<int>& geminals_active_gen(int gen) const {
         return geminals_active[gen];
     }

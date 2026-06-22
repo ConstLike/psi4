@@ -298,11 +298,11 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     }
 
     // Pair entry lookup over this cassette's K-pairs.
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog.n_configs) *
-                                 deck.catalog.n_configs, -1);
-    for (int p = 0; p < deck.catalog.n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog.pairs[p].K_i) * deck.catalog.n_configs +
-                deck.catalog.pairs[p].K_j] = p;
+    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
+                                 deck.catalog->data->n_configs, -1);
+    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
+        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->data->pairs[p].K_j] = p;
 
     const int n_micro = si_cassette.n_catalog_microstates();
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
@@ -339,10 +339,10 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
             for (int j = i + 1; j < n; ++j) {
                 int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
                 if (lo > hi) std::swap(lo, hi);
-                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog.n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
-                const studio::grad::GradPairEntry& pe = deck.catalog.pairs[p];
-                double Hij = studio::grad::eval_pair_H(pe, deck.catalog.fon_pool, fons,
+                const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+                double Hij = studio::coupling::eval_pair_H(pe, deck.catalog->data->fon_pool, fons,
                                                        E_L, F_arows_a_L,
                                                        F_arows_b_L, active_mo_indices,
                                                        active_eri, lagrangians);
@@ -350,7 +350,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                     const double dE = Hdiag[i] - Hdiag[j];
                     Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
                 }
-                const double Sij = studio::grad::eval_pair_S(pe, deck.catalog.fon_pool,
+                const double Sij = studio::coupling::eval_pair_S(pe, deck.catalog->data->fon_pool,
                                                              fons);
                 S_mat[i * n + j] = S_mat[j * n + i] = Sij;
                 Hc[i] += Hij * c[j];
@@ -390,16 +390,16 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
             for (int j = i + 1; j < n; ++j) {
                 int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
                 if (lo > hi) std::swap(lo, hi);
-                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog.n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
-                const studio::grad::GradPairEntry& pe = deck.catalog.pairs[p];
-                double dH = studio::grad::eval_pair_dH_dn(pe, deck.catalog.fon_pool,
+                const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+                double dH = studio::grad::eval_pair_dH_dn(pe, deck.catalog->data->fon_pool,
                                                   var.gen, var.g, fons, E_L,
                                                   F_arows_a_L, F_arows_b_L,
                                                   active_mo_indices, active_eri,
                                                   lagrangians, dW);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
-                    const double H0 = studio::grad::eval_pair_H(pe, deck.catalog.fon_pool,
+                    const double H0 = studio::coupling::eval_pair_H(pe, deck.catalog->data->fon_pool,
                                                         fons, E_L, F_arows_a_L,
                                                         F_arows_b_L, active_mo_indices,
                                                         active_eri, lagrangians);
@@ -409,7 +409,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                       (dHdiag[i] - dHdiag[j]);
                     dH = D * dH + H0 * dD;
                 }
-                const double dS = studio::grad::eval_pair_dS_dn(pe, deck.catalog.fon_pool,
+                const double dS = studio::grad::eval_pair_dS_dn(pe, deck.catalog->data->fon_pool,
                                                                 var.gen, var.g, fons);
                 Yv += 2.0 * c[i] * c[j] * (dH - tg.E_m * dS);
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
@@ -568,11 +568,11 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     double** Mp = res.M_value->pointer(0);
 
     // Pair lookup + damping data.
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog.n_configs) *
-                                 deck.catalog.n_configs, -1);
-    for (int p = 0; p < deck.catalog.n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog.pairs[p].K_i) * deck.catalog.n_configs +
-                deck.catalog.pairs[p].K_j] = p;
+    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
+                                 deck.catalog->data->n_configs, -1);
+    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
+        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->data->pairs[p].K_j] = p;
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
     for (int i = 0; i < n; ++i) {
@@ -614,9 +614,9 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
         for (int j = i + 1; j < n; ++j) {
             int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
             if (lo > hi) std::swap(lo, hi);
-            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog.n_configs + hi];
+            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
             if (p < 0) continue;
-            const studio::grad::GradPairEntry& pe = deck.catalog.pairs[p];
+            const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
             const double cc = 2.0 * c[i] * c[j];
 
             double D = 1.0;
@@ -626,8 +626,8 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
                 // diagonal occupation-difference channels of K_i and K_j.
-                const double H0 = studio::grad::eval_pair_H(
-                    pe, deck.catalog.fon_pool, fons, reel.E_L, reel.F_MO_arows_a_L,
+                const double H0 = studio::coupling::eval_pair_H(
+                    pe, deck.catalog->data->fon_pool, fons, reel.E_L, reel.F_MO_arows_a_L,
                     reel.F_MO_arows_b_L,
                     active_mo_indices, active_eri, reel.lagrangians);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
@@ -641,18 +641,18 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
 
             // E terms: occupation-difference channel at the term's microstate.
             for (int t = 0; t < pe.n_e; ++t) {
-                const studio::grad::GradETerm& e = pe.e_terms[t];
+                const studio::coupling::ETerm& e = pe.e_terms[t];
                 W_L[e.L] += cc * D * e.coeff *
-                            studio::grad::grad_fon_product(deck.catalog.fon_pool, e.fon_off,
+                            studio::coupling::fon_product(deck.catalog->data->fon_pool, e.fon_off,
                                                            e.fon_n, fons, &f_interp);
             }
 
             // Fock terms (K2b quartets): stored-arows rotation entries + a
             // kernel carrier each.
             for (int t = 0; t < pe.n_fock; ++t) {
-                const studio::grad::GradFockTerm& f = pe.fock_terms[t];
+                const studio::coupling::FockTerm& f = pe.fock_terms[t];
                 const double wt = cc * D * f.coeff *
-                                  studio::grad::grad_fon_product(deck.catalog.fon_pool, f.fon_off,
+                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, f.fon_off,
                                                                  f.fon_n, fons, &f_interp);
                 if (wt == 0.0) continue;
                 const SharedMatrix& Fr = (f.spin == 0) ? reel.F_MO_arows_a_L[f.L]
@@ -672,9 +672,9 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
 
             // Lagrangian terms: per-L expansion with weights C^SA_L n^s_from.
             for (int t = 0; t < pe.n_lagr; ++t) {
-                const studio::grad::GradLagrTerm& w = pe.lagr_terms[t];
+                const studio::coupling::LagrTerm& w = pe.lagr_terms[t];
                 const double wt = cc * D * w.coeff *
-                                  studio::grad::grad_fon_product(deck.catalog.fon_pool, w.fon_off,
+                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, w.fon_off,
                                                                  w.fon_n, fons, &f_interp);
                 if (wt == 0.0) continue;
                 const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(w.w);
@@ -704,9 +704,9 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             // K2c ERI terms: Coulomb carriers (rotation entries are MO elements
             // of J(C_x C_y^T)).
             for (int t = 0; t < pe.n_eri; ++t) {
-                const studio::grad::GradEriTerm& g = pe.eri_terms[t];
+                const studio::coupling::EriTerm& g = pe.eri_terms[t];
                 const double wt = cc * D * g.coeff *
-                                  studio::grad::grad_fon_product(deck.catalog.fon_pool, g.fon_off,
+                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, g.fon_off,
                                                                  g.fon_n, fons, &f_interp);
                 if (wt == 0.0) continue;
                 res.eri_carriers.push_back(EriCarrier{g.p, g.q, g.r, g.s, wt});
@@ -2268,11 +2268,11 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
 
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog.n_configs) *
-                                 deck.catalog.n_configs, -1);
-    for (int p = 0; p < deck.catalog.n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog.pairs[p].K_i) * deck.catalog.n_configs +
-                deck.catalog.pairs[p].K_j] = p;
+    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
+                                 deck.catalog->data->n_configs, -1);
+    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
+        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->data->pairs[p].K_j] = p;
 
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
@@ -2290,16 +2290,16 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
         for (int j = i + 1; j < n; ++j) {
             int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
             if (lo > hi) std::swap(lo, hi);
-            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog.n_configs + hi];
+            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
             if (p < 0) continue;
-            const studio::grad::GradPairEntry& pe = deck.catalog.pairs[p];
+            const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
             const double cc = 2.0 * c[i] * c[j];
             double D = 1.0;
             if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                 const double dE = Hdiag[i] - Hdiag[j];
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                const double H0 = studio::grad::eval_pair_H(
-                    pe, deck.catalog.fon_pool, fons, E_L, F_arows_a_L, F_arows_b_L,
+                const double H0 = studio::coupling::eval_pair_H(
+                    pe, deck.catalog->data->fon_pool, fons, E_L, F_arows_a_L, F_arows_b_L,
                     active_mo_indices,
                     active_eri, lagrangians);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
@@ -2311,9 +2311,9 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                     W_L[L] -= chain * C_K[L];
             }
             for (int t = 0; t < pe.n_e; ++t) {
-                const studio::grad::GradETerm& e = pe.e_terms[t];
+                const studio::coupling::ETerm& e = pe.e_terms[t];
                 W_L[e.L] += cc * D * e.coeff *
-                            studio::grad::grad_fon_product(deck.catalog.fon_pool, e.fon_off,
+                            studio::coupling::fon_product(deck.catalog->data->fon_pool, e.fon_off,
                                                            e.fon_n, fons, &f_interp);
             }
         }

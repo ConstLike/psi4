@@ -32,9 +32,15 @@
 #include <vector>
 
 #include "reks_arch.h"
+#include "psi4/libmints/typedefs.h"   // SharedMatrix
 
 namespace psi {
 namespace reks {
+
+// Forward-declared in namespace reks (not coupling) so eval_pair_H/S below
+// reference psi::reks::ActiveEriTiles without a full include.
+class ActiveEriTiles;
+
 namespace studio {
 
 // Variant-independent IR evaluator.
@@ -247,6 +253,47 @@ inline void eval_weight_mixed_deriv(const BlockRow& w, const FonsT& fons, const 
         d2C_mixed[cell.p] = acc;
     }
 }
+
+// Off-diagonal SI-Hamiltonian coupling VALUE evaluators.
+namespace coupling {
+
+// FonsT must provide layers[gen][g].p / .q.
+template <typename FonsT>
+inline double fon_value(const FonFactor& f, const FonsT& fons,
+                        double (*f_interp)(double)) {
+    const double p = fons.layers[f.gen][f.g].p;
+    const double q = fons.layers[f.gen][f.g].q;
+    switch (f.kind) {
+        case kFonLinear:  return f.use_q ? q : p;
+        case kFonSqrt:    return std::sqrt(f.use_q ? q : p);
+        default:          return f_interp(p * q);
+    }
+}
+
+template <typename FonsT>
+inline double fon_product(const FonFactor* pool, int off, int n,
+                          const FonsT& fons, double (*f_interp)(double)) {
+    double v = 1.0;
+    for (int i = 0; i < n; ++i) v *= fon_value(pool[off + i], fons, f_interp);
+    return v;
+}
+
+// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element.
+double eval_pair_H(const PairCoupling& pair,
+                   const FonFactor* fon_pool,
+                   const FONSnapshot& fons,
+                   const std::vector<double>& E_L,
+                   const std::vector<SharedMatrix>& F_arows_a_L,
+                   const std::vector<SharedMatrix>& F_arows_b_L,
+                   const std::vector<int>& active_mo_indices,
+                   const reks::ActiveEriTiles& active_eri,
+                   const std::vector<double>& lagrangians);
+
+// S_ij = <K_i|K_j> pure-FON SI overlap.
+double eval_pair_S(const PairCoupling& pair, const FonFactor* fon_pool,
+                   const FONSnapshot& fons);
+
+}  // namespace coupling
 
 }  // namespace studio
 }  // namespace reks

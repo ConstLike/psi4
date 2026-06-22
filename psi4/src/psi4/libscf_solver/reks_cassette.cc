@@ -186,6 +186,10 @@ int Cassette::n_electrons()           const { return catalog_.data->n_electrons;
 int Cassette::scheme()                const { return catalog_.data->scheme; }
 int Cassette::n_orbitals_per_geminal() const { return catalog_.data->n_orbitals_per_geminal; }
 
+int Cassette::n_pairs() const { return catalog_.data->n_pairs; }
+const coupling::PairCoupling* Cassette::pairs() const { return catalog_.data->pairs; }
+const coupling::FonFactor* Cassette::fon_pool() const { return catalog_.data->fon_pool; }
+
 int Cassette::n_delta_specs() const { return catalog_.data->n_delta_specs; }
 const DeltaSpec& Cassette::delta_spec(int i) const {
     return catalog_.data->delta_specs[i];

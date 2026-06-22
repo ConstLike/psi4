@@ -3152,14 +3152,7 @@ void REKS::compute_si() {
     if (!call_sheet_.eri_pairs.empty())
         active_eri_pool = compute_active_mo_eri(active_mo_indices_, call_sheet_.eri_pairs);
 
-    // Off-diagonal SI H source (Decision D5): the GRADIENT term tables, one
-    // table serving both value and gradient. Built once (zero-cost constexpr).
-    // Every registered variant has a catalog, so si_grad_table is always true.
-    const bool si_grad_table = reks::studio::grad::grad_catalog_available(catalog_.variant);
-    reks::studio::grad::GradCatalog si_offdiag_gcat{};
-    if (si_grad_table)
-        si_offdiag_gcat = reks::studio::grad::make_grad_catalog(catalog_.variant);
-
+    // SI H/S built from SCF-catalog coupling tables via cassette.pairs()/fon_pool().
     for (size_t k = 0; k < si_cassettes_.size(); ++k) {
         const reks::studio::Cassette& cassette = si_cassettes_[k];
 
@@ -3170,16 +3163,13 @@ void REKS::compute_si() {
             reks::si::build_hamiltonian(
                 reel_, cassette, reel_.E_L,
                 reel_.lagrangians, functional_->x_alpha(), H_si, n_out,
-                si_grad_table ? &si_offdiag_gcat : nullptr,
                 &reel_.F_MO_arows_a_L, &reel_.F_MO_arows_b_L,
                 &active_mo_indices_, &active_eri_pool);
             reks::si::build_overlap(
                 reel_, cassette, S_si, n_overlap);
             if (reks_grad_selfcheck_) {
-                const auto gcat =
-                    reks::studio::grad::make_grad_catalog(catalog_.variant);
                 reks::studio::grad::selfcheck_dfon_parity(
-                    gcat, cassette, sa_cassette_, reel_.fon_state, reel_.E_L,
+                    catalog_, cassette, sa_cassette_, reel_.fon_state, reel_.E_L,
                     reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
                     active_mo_indices_, active_eri_pool, reel_.lagrangians,
                     functional_->x_alpha());
@@ -3212,9 +3202,7 @@ void REKS::compute_si() {
         bool any = false;
         for (const auto& roots : grad_orders) any = any || !roots.empty();
         if (any && !reks::studio::grad::grad_catalog_available(catalog_.variant)) {
-            // No gradient catalog for this variant: the CURRENT ENERGY redirect
-            // (driver-side, reads SI_REKS_GRAD) still works; the analytic
-            // gradient does not. reksgrad refuses loudly without a deck.
+            // No gradient catalog for this variant: no deck built.
             outfile->Printf(
                 "  SI_REKS_GRAD ordered, but no gradient catalog is registered for "
                 "this REKS variant; no gradient deck built (dertype=0 available).\n");
@@ -3222,8 +3210,7 @@ void REKS::compute_si() {
         }
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
-                catalog_, reks::studio::grad::make_grad_catalog(catalog_.variant),
-                sa_cassette_, si_cassettes_, si_results_, grad_orders,
+                catalog_, sa_cassette_, si_cassettes_, si_results_, grad_orders,
                 options_.get_double("REKS_GRAD_DEGEN_TOL"));
             grad_deck_built_ = true;
             reks::studio::grad::print_deck(grad_deck_);

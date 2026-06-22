@@ -29,11 +29,12 @@
 #pragma once
 
 #include "reks_arch.h"
+#include "reks_studio_eval.h"
 #include "reks_si_types.h"
-#include "reks_catalog/reks_studio_grad_types.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace psi {
@@ -47,52 +48,62 @@ struct Cassette;
 
 namespace grad {
 
-/// Gradient term-table catalog of a registered variant. Same K-order, global
-/// L-order, and (gen, g) slot indices as the variant's energy catalog. Throws
-/// for variants without emitted gradient tables.
-GradCatalog make_grad_catalog(Variant v);
-
-/// True iff make_grad_catalog(v) is registered.
+/// True iff the variant has registered gradient support.
 bool grad_catalog_available(Variant v);
 
 /// Int-spec twin of the Variant overload for callers without a catalog
 /// (python derivative routing); [N, M, spin] as in make_catalog.
 bool grad_catalog_available(int N, int M, int spin);
 
-/// Off-diagonal H_KL of one pair entry from its term tables + live Reel data:
-/// E terms read E_L; Fock terms read F_arows (row = active-order index, column
-/// = MO index via active_mo_indices; F_MO symmetric); lagrangian terms read
-/// the SA-ensemble lagrangians (B1-substituted K1 form); ERI terms read the
-/// active-orbital tiles.
-double eval_pair_H(const GradPairEntry& pair,
-                   const GradFonFactor* fon_pool,
-                   const FONSnapshot& fons,
-                   const std::vector<double>& E_L,
-                   const std::vector<SharedMatrix>& F_arows_a_L,
-                   const std::vector<SharedMatrix>& F_arows_b_L,
-                   const std::vector<int>& active_mo_indices,
-                   const ActiveEriTiles& active_eri,
-                   const std::vector<double>& lagrangians);
+// Geminal free variable: .p, .q = 2 - .p, so d(.q)/d(.p) = -1.
+// f_interp is the Filatov interpolating function of p*q.
 
-/// Off-diagonal S_KL of one pair entry (pure-FON channel).
-double eval_pair_S(const GradPairEntry& pair, const GradFonFactor* fon_pool,
-                   const FONSnapshot& fons);
+// d(factor)/d(n_{gen,g}); zero when the factor lives on a different (gen, g).
+template <typename FonsT>
+inline double grad_fon_deriv(const coupling::FonFactor& f, int gen, int g,
+                             const FonsT& fons,
+                             double (*f_interp)(double),
+                             double (*df_interp)(double)) {
+    if (f.gen != gen || f.g != g) return 0.0;
+    const double p = fons.layers[f.gen][f.g].p;
+    const double q = fons.layers[f.gen][f.g].q;
+    switch (f.kind) {
+        case coupling::kFonLinear:  return f.use_q ? -1.0 : 1.0;
+        case coupling::kFonSqrt:    return f.use_q ? -0.5 / std::sqrt(q)
+                                                   :  0.5 / std::sqrt(p);
+        default:                    return df_interp(p * q) * (q - p);
+    }
+}
 
-/// SA-ensemble lagrangian values rebuilt from the Reel's per-L Focks:
-/// W[w] = sum_K w_K sum_L C^K_L(fons) (n^a_L[from] F^a_L[from,to]
-///        + n^b_L[from] F^b_L[from,to]).
-/// At the converged FON state this equals the Reel's frozen lagrangians
-/// (the SCF accumulation reads the same weights); away from it, it is the
-/// FON-continued W(n) the gradient differentiates.
+// d(prod)/d(n_{gen,g}): product rule over the n-factor pool[off..off+n-1].
+template <typename FonsT>
+inline double grad_fon_product_deriv(const coupling::FonFactor* pool, int off, int n,
+                                     int gen, int g, const FonsT& fons,
+                                     double (*f_interp)(double),
+                                     double (*df_interp)(double)) {
+    double total = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double d = grad_fon_deriv(pool[off + i], gen, g, fons,
+                                        f_interp, df_interp);
+        if (d == 0.0) continue;
+        double rest = 1.0;
+        for (int k = 0; k < n; ++k) {
+            if (k != i) rest *= coupling::fon_value(pool[off + k], fons, f_interp);
+        }
+        total += d * rest;
+    }
+    return total;
+}
+
+/// SA-ensemble lagrangian values from per-L Focks:
+///   W[w] = sum_K w_K sum_L C^K_L(fons) (n^a_L F^a_L + n^b_L F^b_L)
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
                                       const FONSnapshot& fons,
                                       const std::vector<SharedMatrix>& F_arows_a_L,
                                       const std::vector<SharedMatrix>& F_arows_b_L,
                                       const std::vector<int>& active_mo_indices);
 
-/// dW[w]/dn_{gen,g} for every lagrangian pair w: the weight-derivative channel
-/// of the lagrangian reads. Zero for FON variables
-/// the SA pool does not read.
+/// dW[w]/dn_{gen,g} for every lagrangian w. Zero when the SA pool does not read (gen, g).
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   int gen, int g,
                                   const FONSnapshot& fons,
@@ -100,10 +111,10 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices);
 
-/// d(H_KL)/dn_{gen,g} of one pair entry: product-rule over the FON prefactors
-/// of every channel, plus the LAGR weight-derivative channel phi * dW (dW =
-/// the matching lagrangian_dW slot).
-double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+/// d(H_KL)/dn_{gen,g}: product-rule over FON prefactors of every channel plus
+/// the LAGR weight-derivative channel phi * dW.
+double eval_pair_dH_dn(const coupling::PairCoupling& pair,
+                       const coupling::FonFactor* fon_pool,
                        int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
@@ -115,23 +126,21 @@ double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
                        const std::vector<double>& dW);
 
 /// d(S_KL)/dn_{gen,g} of one pair entry (pure-FON product rule).
-double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+double eval_pair_dS_dn(const coupling::PairCoupling& pair,
+                       const coupling::FonFactor* fon_pool,
                        int gen, int g,
                        const FONSnapshot& fons);
 
 /// FON-derivative parity self-check of one SI cassette:
-/// (1) W rebuilt from per-L Focks == the Reel's frozen lagrangians;
-/// (2) central-difference FD of every pair's H (with W re-evaluated at the
-///     displaced FON) and S against eval_pair_dH_dn / eval_pair_dS_dn, over
-///     every interior (gen, g) slot; slots within 5e-3 of the FON box boundary
-///     are skipped and counted (the factor third derivatives diverge there and
-///     the box caps the step, so FD truncation does not vanish with h);
-/// (3) FD of every diagonal H_KK against the weight-derivative contraction;
-/// (4) under fractional HF exchange, FD of the damped element D(n) H(n)
-///     against the chain D dH + H dD, dD = -4 p2 dE^3 D (dH_ii - dH_jj).
-/// Prints a per-entry breakdown of every mismatch and throws; prints a
-/// one-line PASS summary otherwise.
-void selfcheck_dfon_parity(const GradCatalog& gcat,
+/// (1) W rebuilt from per-L Focks == frozen lagrangians;
+/// (2) central-difference FD of H and S for every pair vs eval_pair_dH_dn /
+///     eval_pair_dS_dn, over interior (gen, g) slots (slots within 5e-3 of
+///     the FON box boundary are skipped -- third derivatives diverge there);
+/// (3) FD of diagonal H_KK vs weight-derivative contraction;
+/// (4) under fractional HF exchange: FD of D(n)H(n) vs D dH + H dD,
+///     where dD = -4 p2 dE^3 D (dH_ii - dH_jj).
+/// Throws on any mismatch; prints one-line PASS otherwise.
+void selfcheck_dfon_parity(const Catalog& catalog,
                            const Cassette& si_cassette,
                            const Cassette& sa_cassette,
                            const FONSnapshot& fons,
@@ -143,9 +152,9 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                            const std::vector<double>& lagrangians,
                            double hf_exchange_fraction);
 
-/// One response-work unit: a physical root of one SI cassette. c points into
-/// the host's SIResult coeffs row (stride = that cassette's n_states); the
-/// deck is valid only while the SIResults it was built from stay alive.
+/// One response-work unit: a physical root of one SI cassette.
+/// c points into the SIResult coeffs row (stride = cassette's n_states).
+/// Precondition: the SIResults the deck was built from must remain alive.
 struct GradTarget {
     int cassette;
     int root;
@@ -160,23 +169,21 @@ struct RelaxVar {
     int K_primary;
 };
 
-/// One off-diagonal SI element of a cassette that carries orders: the bound
-/// term-table entry (nullptr when the catalog has no nonzero tables for the
-/// pair) plus the damping flag the runtime applied.
+/// One off-diagonal SI element of a cassette that carries orders.
+/// entry is nullptr when the catalog has no nonzero tables for this pair.
 struct PairSlot {
     int cassette;
     int K_i;
     int K_j;
-    const GradPairEntry* entry;
+    const coupling::PairCoupling* entry;
     bool damped;
 };
 
-/// Layer-1 gradient pool object: the ordered targets, the run's stationary
-/// FON variable set (target-independent), and the pair slots of every
-/// cassette with orders. Built by make_grad_deck -- the gradient's one
-/// catalog touch.
+/// Gradient pool: ordered targets, stationary FON variable set, and pair
+/// slots of every cassette with orders. Built by make_grad_deck.
 struct GradDeck {
-    GradCatalog catalog;
+    /// SCF energy catalog; .data is static rodata -- outlives the deck.
+    const studio::Catalog* catalog;
     std::vector<GradTarget> targets;
     int followed = -1;                 ///< index into targets
 
@@ -198,7 +205,6 @@ struct GradDeck {
 /// energy run used (SA geminals_active; fon_relax::relax_groups over the
 /// union cassette).
 GradDeck make_grad_deck(const Catalog& catalog,
-                        const GradCatalog& gcat,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,

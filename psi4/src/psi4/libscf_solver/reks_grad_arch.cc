@@ -27,9 +27,7 @@
  */
 
 #include "reks_grad_arch.h"
-#include "reks_catalog/reks22_spin0_grad.h"
-#include "reks_catalog/reks44_spin0_grad.h"
-#include "reks_catalog/reks66_spin0_grad.h"
+#include "reks_studio_eval.h"
 #include "reks_cassette.h"
 #include "reks_fon_relax.h"
 #include "reks_si_types.h"
@@ -49,32 +47,6 @@ namespace reks {
 namespace studio {
 namespace grad {
 
-// Binary layout this consumer expects from the generated GradCatalog. The
-// generator stamps GradCatalog::catalog_format_version with the same value;
-// bumped together on any ABI change.
-constexpr int kExpectedGradCatalogFormatVersion = 2;
-
-GradCatalog make_grad_catalog(Variant v) {
-    GradCatalog gcat;
-    switch (v) {
-        case Variant::Reks22_Spin0: gcat = make_grad_catalog_reks22_spin0(); break;
-        case Variant::Reks44_Spin0: gcat = make_grad_catalog_reks44_spin0(); break;
-        case Variant::Reks66_Spin0: gcat = make_grad_catalog_reks66_spin0(); break;
-        default:
-            throw std::runtime_error(
-                "REKS grad::make_grad_catalog: no gradient catalog registered for this "
-                "variant. Registered: [2,2,spin0], [4,4,spin0], [6,6,spin0].");
-    }
-    if (gcat.catalog_format_version != kExpectedGradCatalogFormatVersion) {
-        throw std::runtime_error(
-            "REKS grad::make_grad_catalog: gradient catalog format version mismatch "
-            "(catalog reports " + std::to_string(gcat.catalog_format_version) +
-            ", consumer expects " + std::to_string(kExpectedGradCatalogFormatVersion) +
-            "). Regenerate the grad catalogs from the current generator.");
-    }
-    return gcat;
-}
-
 bool grad_catalog_available(Variant v) {
     return v == Variant::Reks22_Spin0 || v == Variant::Reks44_Spin0 ||
            v == Variant::Reks66_Spin0;
@@ -84,51 +56,6 @@ bool grad_catalog_available(int N, int M, int spin) {
     return (N == 2 && M == 2 && spin == 0) ||
            (N == 4 && M == 4 && spin == 0) ||
            (N == 6 && M == 6 && spin == 0);
-}
-
-double eval_pair_H(const GradPairEntry& pair,
-                   const GradFonFactor* fon_pool,
-                   const FONSnapshot& fons,
-                   const std::vector<double>& E_L,
-                   const std::vector<SharedMatrix>& F_arows_a_L,
-                   const std::vector<SharedMatrix>& F_arows_b_L,
-                   const std::vector<int>& active_mo_indices,
-                   const ActiveEriTiles& active_eri,
-                   const std::vector<double>& lagrangians) {
-    double v = 0.0;
-    for (int t = 0; t < pair.n_e; ++t) {
-        const GradETerm& e = pair.e_terms[t];
-        v += e.coeff * grad_fon_product(fon_pool, e.fon_off, e.fon_n, fons, &f_interp)
-               * E_L[e.L];
-    }
-    for (int t = 0; t < pair.n_fock; ++t) {
-        const GradFockTerm& f = pair.fock_terms[t];
-        // F_MO symmetric: row by active-order index, column by MO index.
-        const SharedMatrix& F = (f.spin == 0) ? F_arows_a_L[f.L] : F_arows_b_L[f.L];
-        v += f.coeff * grad_fon_product(fon_pool, f.fon_off, f.fon_n, fons, &f_interp)
-               * (*F)(f.p, active_mo_indices[f.q]);
-    }
-    for (int t = 0; t < pair.n_lagr; ++t) {
-        const GradLagrTerm& w = pair.lagr_terms[t];
-        v += w.coeff * grad_fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
-               * lagrangians[w.w];
-    }
-    for (int t = 0; t < pair.n_eri; ++t) {
-        const GradEriTerm& g = pair.eri_terms[t];
-        v += g.coeff * grad_fon_product(fon_pool, g.fon_off, g.fon_n, fons, &f_interp)
-               * active_eri.at(g.p, g.q, g.r, g.s);
-    }
-    return v;
-}
-
-double eval_pair_S(const GradPairEntry& pair, const GradFonFactor* fon_pool,
-                   const FONSnapshot& fons) {
-    double v = 0.0;
-    for (int t = 0; t < pair.n_s; ++t) {
-        const GradSTerm& s = pair.s_terms[t];
-        v += s.coeff * grad_fon_product(fon_pool, s.fon_off, s.fon_n, fons, &f_interp);
-    }
-    return v;
 }
 
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
@@ -201,7 +128,8 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
-double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+double eval_pair_dH_dn(const coupling::PairCoupling& pair,
+                       const coupling::FonFactor* fon_pool,
                        int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
@@ -213,28 +141,28 @@ double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
                        const std::vector<double>& dW) {
     double v = 0.0;
     for (int t = 0; t < pair.n_e; ++t) {
-        const GradETerm& e = pair.e_terms[t];
+        const coupling::ETerm& e = pair.e_terms[t];
         v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * E_L[e.L];
     }
     for (int t = 0; t < pair.n_fock; ++t) {
-        const GradFockTerm& f = pair.fock_terms[t];
+        const coupling::FockTerm& f = pair.fock_terms[t];
         const SharedMatrix& F = (f.spin == 0) ? F_arows_a_L[f.L] : F_arows_b_L[f.L];
         v += f.coeff * grad_fon_product_deriv(fon_pool, f.fon_off, f.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * (*F)(f.p, active_mo_indices[f.q]);
     }
     for (int t = 0; t < pair.n_lagr; ++t) {
-        const GradLagrTerm& w = pair.lagr_terms[t];
+        const coupling::LagrTerm& w = pair.lagr_terms[t];
         v += w.coeff * grad_fon_product_deriv(fon_pool, w.fon_off, w.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * lagrangians[w.w];
-        v += w.coeff * grad_fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
+        v += w.coeff * coupling::fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
                * dW[w.w];
     }
     for (int t = 0; t < pair.n_eri; ++t) {
-        const GradEriTerm& e = pair.eri_terms[t];
+        const coupling::EriTerm& e = pair.eri_terms[t];
         v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
                                               gen, g, fons, &f_interp, &df_interp)
                * active_eri.at(e.p, e.q, e.r, e.s);
@@ -242,19 +170,20 @@ double eval_pair_dH_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
     return v;
 }
 
-double eval_pair_dS_dn(const GradPairEntry& pair, const GradFonFactor* fon_pool,
+double eval_pair_dS_dn(const coupling::PairCoupling& pair,
+                       const coupling::FonFactor* fon_pool,
                        int gen, int g,
                        const FONSnapshot& fons) {
     double v = 0.0;
     for (int t = 0; t < pair.n_s; ++t) {
-        const GradSTerm& s = pair.s_terms[t];
+        const coupling::STerm& s = pair.s_terms[t];
         v += s.coeff * grad_fon_product_deriv(fon_pool, s.fon_off, s.fon_n,
                                               gen, g, fons, &f_interp, &df_interp);
     }
     return v;
 }
 
-void selfcheck_dfon_parity(const GradCatalog& gcat,
+void selfcheck_dfon_parity(const Catalog& catalog,
                            const Cassette& si_cassette,
                            const Cassette& sa_cassette,
                            const FONSnapshot& fons,
@@ -285,21 +214,23 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
         }
     }
 
-    std::vector<const GradPairEntry*> entries;
+    const CatalogData* cdata = catalog.data;
+    const int n_configs = cdata->n_configs;
+    std::vector<const coupling::PairCoupling*> entries;
     std::vector<std::pair<int, int>> kpairs;
     {
-        std::vector<int> pair_of(static_cast<size_t>(gcat.n_configs) * gcat.n_configs, -1);
-        for (int p = 0; p < gcat.n_pairs; ++p)
-            pair_of[static_cast<size_t>(gcat.pairs[p].K_i) * gcat.n_configs +
-                    gcat.pairs[p].K_j] = p;
+        std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
+        for (int p = 0; p < cdata->n_pairs; ++p)
+            pair_of[static_cast<size_t>(cdata->pairs[p].K_i) * n_configs +
+                    cdata->pairs[p].K_j] = p;
         const int n = static_cast<int>(si_cassette.K_indices.size());
         for (int i = 0; i < n; ++i) {
             for (int j = i + 1; j < n; ++j) {
                 int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
                 if (lo > hi) std::swap(lo, hi);
-                const int p = pair_of[static_cast<size_t>(lo) * gcat.n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
                 if (p < 0) continue;
-                entries.push_back(&gcat.pairs[p]);
+                entries.push_back(&cdata->pairs[p]);
                 kpairs.push_back({lo, hi});
             }
         }
@@ -307,15 +238,15 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
 
     // Diagonal H_KK(n) of config K, summed over its microstate writes.
     auto diag_H = [&](int K, const FONSnapshot& f) {
-        std::vector<double> C_K(static_cast<size_t>(gcat.n_microstates), 0.0);
+        std::vector<double> C_K(static_cast<size_t>(cdata->n_microstates), 0.0);
         si_cassette.compute_C_L(K, f, C_K);
         double E = 0.0;
         for (int L : si_cassette.config_microstate_writes(K)) E += C_K[L] * E_L[L];
         return E;
     };
     // Analytic dH_KK/dn via the weight derivatives.
-    std::vector<double> dC(static_cast<size_t>(gcat.n_microstates), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(gcat.n_microstates), 0.0);
+    std::vector<double> dC(static_cast<size_t>(cdata->n_microstates), 0.0);
+    std::vector<double> d2C(static_cast<size_t>(cdata->n_microstates), 0.0);
     auto diag_dH = [&](int K, int gen, int g) {
         si_cassette.compute_weight_derivs(gen, K, g, fons, dC, d2C);
         double dE = 0.0;
@@ -353,15 +284,15 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                 sa_cassette, gen, g, fons, F_arows_a_L, F_arows_b_L, active_mo_indices);
 
             for (size_t t = 0; t < entries.size(); ++t) {
-                const GradPairEntry& pe = *entries[t];
-                const double H_p = eval_pair_H(pe, gcat.fon_pool, fp, E_L, F_arows_a_L,
+                const coupling::PairCoupling& pe = *entries[t];
+                const double H_p = coupling::eval_pair_H(pe, cdata->fon_pool, fp, E_L, F_arows_a_L,
                                                F_arows_b_L, active_mo_indices,
                                                active_eri, Wp);
-                const double H_m = eval_pair_H(pe, gcat.fon_pool, fm, E_L, F_arows_a_L,
+                const double H_m = coupling::eval_pair_H(pe, cdata->fon_pool, fm, E_L, F_arows_a_L,
                                                F_arows_b_L, active_mo_indices,
                                                active_eri, Wm);
                 const double fd = (H_p - H_m) / (2.0 * h);
-                const double ana = eval_pair_dH_dn(pe, gcat.fon_pool, gen, g, fons, E_L,
+                const double ana = eval_pair_dH_dn(pe, cdata->fon_pool, gen, g, fons, E_L,
                                                    F_arows_a_L, F_arows_b_L,
                                                    active_mo_indices,
                                                    active_eri, W0, dW);
@@ -374,9 +305,9 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                         "rel %.3e\n",
                         pe.K_i, pe.K_j, gen, g, fd, ana, d);
                 }
-                const double S_fd = (eval_pair_S(pe, gcat.fon_pool, fp) -
-                                     eval_pair_S(pe, gcat.fon_pool, fm)) / (2.0 * h);
-                const double S_ana = eval_pair_dS_dn(pe, gcat.fon_pool, gen, g, fons);
+                const double S_fd = (coupling::eval_pair_S(pe, cdata->fon_pool, fp) -
+                                     coupling::eval_pair_S(pe, cdata->fon_pool, fm)) / (2.0 * h);
+                const double S_ana = eval_pair_dS_dn(pe, cdata->fon_pool, gen, g, fons);
                 const double dS = std::abs(S_fd - S_ana) / std::max(1.0, std::abs(S_ana));
                 if (dS > max_dS) max_dS = dS;
                 if (dS > tol) {
@@ -407,14 +338,14 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                 constexpr double p1 = 0.619;
                 constexpr double p2 = 3.27;
                 for (size_t t = 0; t < entries.size(); ++t) {
-                    const GradPairEntry& pe = *entries[t];
+                    const coupling::PairCoupling& pe = *entries[t];
                     if (!si_cassette.has_b50_pair(kpairs[t].first, kpairs[t].second))
                         continue;
                     auto damped = [&](const FONSnapshot& f, const std::vector<double>& Wf) {
                         const double dE = diag_H(kpairs[t].first, f) -
                                           diag_H(kpairs[t].second, f);
                         const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                        return D * eval_pair_H(pe, gcat.fon_pool, f, E_L, F_arows_a_L,
+                        return D * coupling::eval_pair_H(pe, cdata->fon_pool, f, E_L, F_arows_a_L,
                                                F_arows_b_L,
                                                active_mo_indices, active_eri, Wf);
                     };
@@ -422,10 +353,10 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
                     const double dE0 = diag_H(kpairs[t].first, fons) -
                                        diag_H(kpairs[t].second, fons);
                     const double D0 = p1 * std::exp(-p2 * dE0 * dE0 * dE0 * dE0);
-                    const double H0 = eval_pair_H(pe, gcat.fon_pool, fons, E_L,
+                    const double H0 = coupling::eval_pair_H(pe, cdata->fon_pool, fons, E_L,
                                                   F_arows_a_L, F_arows_b_L,
                                                   active_mo_indices, active_eri, W0);
-                    const double dH0 = eval_pair_dH_dn(pe, gcat.fon_pool, gen, g, fons,
+                    const double dH0 = eval_pair_dH_dn(pe, cdata->fon_pool, gen, g, fons,
                                                        E_L, F_arows_a_L,
                                                        F_arows_b_L, active_mo_indices,
                                                        active_eri, W0, dW);
@@ -461,17 +392,11 @@ void selfcheck_dfon_parity(const GradCatalog& gcat,
 }
 
 GradDeck make_grad_deck(const Catalog& catalog,
-                        const GradCatalog& gcat,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
                         double degen_tol) {
-    if (gcat.n_configs != sa_cassette.n_configs() ||
-        gcat.n_microstates != sa_cassette.n_catalog_microstates()) {
-        throw std::runtime_error(
-            "REKS grad::make_grad_deck: gradient/energy catalog dimension mismatch.");
-    }
     if (si_cassettes.size() != si_results.size()) {
         throw std::runtime_error(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
@@ -485,7 +410,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     GradDeck deck;
-    deck.catalog = gcat;
+    deck.catalog = &catalog;
 
     // Targets, cassette-ascending / root-ascending (deterministic, order-invariant
     // in the option's listing order). {-1} expands to all physical roots.
@@ -572,10 +497,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
         }
     }
 
-    std::vector<int> pair_of(static_cast<size_t>(gcat.n_configs) * gcat.n_configs, -1);
-    for (int p = 0; p < gcat.n_pairs; ++p) {
-        const GradPairEntry& pe = gcat.pairs[p];
-        pair_of[static_cast<size_t>(pe.K_i) * gcat.n_configs + pe.K_j] = p;
+    const CatalogData* cdata = catalog.data;
+    const int n_configs = cdata->n_configs;
+    std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
+    for (int p = 0; p < cdata->n_pairs; ++p) {
+        const coupling::PairCoupling& pe = cdata->pairs[p];
+        pair_of[static_cast<size_t>(pe.K_i) * n_configs + pe.K_j] = p;
     }
     std::vector<char> ordered(si_cassettes.size(), 0);
     for (const GradTarget& t : deck.targets) ordered[t.cassette] = 1;
@@ -589,9 +516,9 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 const int K_j = cassette.K_indices[j];
                 const int lo = (K_i < K_j) ? K_i : K_j;
                 const int hi = (K_i < K_j) ? K_j : K_i;
-                const int p = pair_of[static_cast<size_t>(lo) * gcat.n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
                 const bool damped = cassette.has_b50_pair(K_i, K_j);
-                const GradPairEntry* entry = (p >= 0) ? &gcat.pairs[p] : nullptr;
+                const coupling::PairCoupling* entry = (p >= 0) ? &cdata->pairs[p] : nullptr;
                 if (entry && (entry->has_scaling != 0) != damped) {
                     throw std::runtime_error(
                         "REKS grad::make_grad_deck: has_scaling flag of pair (" +

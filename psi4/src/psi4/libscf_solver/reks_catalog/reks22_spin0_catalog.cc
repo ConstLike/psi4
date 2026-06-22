@@ -89,6 +89,33 @@ static const char* const SI_CONFIG_DEFS[N_CONFIGS] = {
     "A[(core) Psi_2(a,b) ]",
 };
 
+constexpr int N_PAIRS = 2;
+constexpr int N_FON_POOL = 2;
+
+// Global product-interned FON pool: every coupling term's (fon_off, fon_n)
+// indexes a contiguous window of this array (P1 unify-tables).
+constexpr coupling::FonFactor FON_POOL[] = {
+    {coupling::kFonSqrt, 0, 0, 0},
+    {coupling::kFonSqrt, 0, 0, 1},
+};
+
+// -- H[0,1]  PPS1 | OSS1
+constexpr coupling::LagrTerm LAGR_0_1[] = {
+    {0, 1.0, 0, 1},
+    {0, -1.0, 1, 1},
+};
+
+// -- H[1,2]  OSS1 | DES1
+constexpr coupling::LagrTerm LAGR_1_2[] = {
+    {0, 1.0, 1, 1},
+    {0, 1.0, 0, 1},
+};
+
+constexpr coupling::PairCoupling PAIRS[] = {
+    {0, 1, 0, nullptr, 0, nullptr, 0, LAGR_0_1, 2, nullptr, 0, nullptr, 0},
+    {1, 2, 0, nullptr, 0, nullptr, 0, LAGR_1_2, 2, nullptr, 0, nullptr, 0},
+};
+
 extern const FonSlot FON_SLOT_POOL_00[];
 extern const FonFactor FON_POOL_00[];
 extern const Term TERM_POOL_00[];
@@ -260,6 +287,7 @@ const CatalogData STUDIO_DATA = {
     N_DELTAS, nullptr,
     N_B50_PAIRS, nullptr,
     SI_CONFIG_NAMES, SI_CONFIG_DEFS,
+    N_PAIRS, PAIRS, N_FON_POOL, FON_POOL,
 };
 
 const CatalogFns STUDIO_FNS = {

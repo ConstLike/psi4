@@ -32,7 +32,6 @@
 #include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_reel.h"
-#include "reks_catalog/reks_studio_grad_types.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <vector>
@@ -44,13 +43,12 @@ class ActiveEriTiles;
 
 namespace si {
 
-/// Build the n x n SI Hamiltonian over si_cassette.K_indices. Diagonal
-/// H[i,i] = sum_L C_L(K_i) * E_L[L]. Off-diagonal source (Decision D5): the
-/// GRADIENT term tables via studio::grad::eval_pair_H (the unified table
-/// serving both value and gradient), using F_arows_*_L, active_mo_indices, and
-/// active_eri. Every registered variant has a grad catalog, so gcat is required
-/// (a null gcat throws). B50 scaling fires when hf_exchange_fraction is below 1.
-/// H is resized to n*n; n_out returns si_cassette.K_indices.size().
+/// Build the n x n SI Hamiltonian over si_cassette.K_indices.
+/// Diagonal: H[i,i] = sum_L C_L(K_i) * E_L[L].
+/// Off-diagonal: coupling tables from si_cassette.pairs()/fon_pool() via
+/// F_arows_*_L, active_mo_indices, and active_eri; zero when no pair entry.
+/// B50 damping applied when hf_exchange_fraction < 1.
+/// H is resized to n*n; n_out = si_cassette.K_indices.size().
 void build_hamiltonian(const studio::Reel&                 reel,
                             const studio::Cassette&             si_cassette,
                             const std::vector<double>&        E_L,
@@ -58,7 +56,6 @@ void build_hamiltonian(const studio::Reel&                 reel,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
                             int&                              n_out,
-                            const studio::grad::GradCatalog*  gcat = nullptr,
                             const std::vector<SharedMatrix>*  F_arows_a_L = nullptr,
                             const std::vector<SharedMatrix>*  F_arows_b_L = nullptr,
                             const std::vector<int>*           active_mo_indices = nullptr,
@@ -72,12 +69,9 @@ void build_overlap(const studio::Reel&      reel,
                         std::vector<double>&   S,
                         int&                   n_out);
 
-/// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
-/// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to
-/// rank-revealing Lowdin generalized diagonalization otherwise.
-///
-/// H and S are consumed; the returned SIResult retains copies in
-/// .hamiltonian / .overlap.
+/// Solve the n x n SI eigenproblem H c = E S c. Uses standard LAPACK
+/// diagonalization when S == I (max off-diagonal < 1e-12), Lowdin
+/// rank-revealing generalized diagonalization otherwise.
 reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                                           std::vector<double>    H,
                                           std::vector<double>    S,

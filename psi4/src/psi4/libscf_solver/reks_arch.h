@@ -178,6 +178,45 @@ struct BlockRow {
     const Term*      terms;
 };
 
+// Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 5-channel decomposition
+// (energy, Fock, Lagrangian, ERI, overlap-FON), distinct from the diagonal ElemRow above.
+namespace coupling {
+
+enum FonKind { kFonLinear = 0, kFonSqrt = 1, kFonFinterp = 2 };
+
+struct FonFactor {
+    int kind;    // FonKind
+    int gen;     // FON generation (n=0, m=1, u=2, ...)
+    int g;       // global geminal slot
+    int use_q;   // LINEAR/SQRT: read .q; FINTERP reads p*q (field unused)
+};
+
+// coeff * prod(fons) * E_L[L]
+struct ETerm   { int L; double coeff; int fon_off; int fon_n; };
+// coeff * prod(fons) * F^spin_L[p, q]   (spin: 0 = alpha, 1 = beta)
+struct FockTerm{ int L; int spin; int p; int q;
+                 double coeff; int fon_off; int fon_n; };
+// coeff * prod(fons) * W[w]   (SA-ensemble lagrangian read; w indexes
+// reel.lagrangians / lagrangian_pair(w)).
+struct LagrTerm{ int w; double coeff; int fon_off; int fon_n; };
+// coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI.
+struct EriTerm { int p; int q; int r; int s;
+                 double coeff; int fon_off; int fon_n; };
+// coeff * prod(fons)   (pure-FON overlap term)
+struct STerm   { double coeff; int fon_off; int fon_n; };
+
+struct PairCoupling {
+    int K_i, K_j;            // config pair, energy-catalog K-order, K_i < K_j
+    int has_scaling;         // element carries an empirical damping header
+    const ETerm*    e_terms;    int n_e;
+    const FockTerm* fock_terms; int n_fock;
+    const LagrTerm* lagr_terms; int n_lagr;
+    const EriTerm*  eri_terms;  int n_eri;
+    const STerm*    s_terms;    int n_s;
+};
+
+}  // namespace coupling
+
 struct CatalogData {
     int n_microstates;
     int n_configs;
@@ -208,6 +247,14 @@ struct CatalogData {
     /// SI config wavefunction def strings, parallel to si_config_names
     /// (length = n_configs); nullptr when the variant supplies none.
     const char* const* si_config_defs;
+
+    /// Off-diagonal (K_i < K_j) coupling entries for the SI-Hamiltonian VALUE.
+    int                            n_pairs;
+    const coupling::PairCoupling*  pairs;       // length n_pairs
+    /// Global product-interned FON-factor pool; coupling terms index it via
+    /// (fon_off, fon_n). Variants with no off-diagonal coupling: {0, nullptr}.
+    int                            n_fon_pool;
+    const coupling::FonFactor*     fon_pool;     // length n_fon_pool
 };
 
 struct CatalogFns {
