@@ -91,14 +91,6 @@ inline double eval_term(const Term& tm, const FonFactor* fp, const FonSlot* sp,
 }
 
 template <typename FonsT>
-inline double eval_element(const ElemRow& e, const FonsT& fons, const EvalCtx& ctx) {
-    double acc = 0.0;
-    for (int t = 0; t < e.term_n; ++t)
-        acc += eval_term(e.terms[e.term_off + t], e.fon_pool, e.slot_pool, fons, ctx);
-    return acc;                          // fixed left-to-right summation order (bitwise reproducible)
-}
-
-template <typename FonsT>
 inline void eval_rdm_block(const BlockRow& r, const FonsT& fons, const EvalCtx& ctx,
                            double* out, int N) {
     for (int c = 0; c < r.cell_n; ++c) {

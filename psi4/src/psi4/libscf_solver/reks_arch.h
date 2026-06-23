@@ -157,16 +157,6 @@ struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
     int    fon_n;
 };
 
-// Scalar element: one (K_i,K_j) of the SI overlap S (key_i <= key_j; carries the
-// diagonal rows key_i==key_j).
-struct ElemRow {
-    int key_i, key_j;
-    int term_off, term_n;        // window into shard Term pool
-    const FonFactor* fon_pool;   // shard-local bases, bound at catalog assembly
-    const FonSlot*   slot_pool;
-    const Term*      terms;
-};
-
 // Block / vector output: RDM (cells over (p,q)) AND weights (cells over (config, L)).
 struct Cell   { int p, q; int term_off, term_n; };   // RDM: out[p*N+q]; weight: p=L, q=-1
 struct BlockRow {
@@ -179,7 +169,7 @@ struct BlockRow {
 };
 
 // Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 5-channel decomposition
-// (energy, Fock, Lagrangian, ERI, overlap-FON), distinct from the diagonal ElemRow above.
+// (energy, Fock, Lagrangian, ERI, overlap-FON), distinct from the diagonal Term/BlockRow IR above.
 namespace coupling {
 
 enum FonKind { kFonLinear = 0, kFonSqrt = 1, kFonFinterp = 2 };

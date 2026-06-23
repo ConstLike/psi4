@@ -3494,44 +3494,6 @@ extern const Cell CELL_POOL_00[];
 
 namespace {
 
-constexpr int S_ELEMS_N = 34;
-const ElemRow S_ELEMS[S_ELEMS_N] = {
-    {0, 0, 0, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {0, 3, 4, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {0, 8, 6, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {0, 9, 8, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {0, 15, 10, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {1, 1, 12, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {2, 2, 14, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {3, 3, 16, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {3, 6, 20, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {3, 7, 22, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {3, 14, 24, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {4, 4, 26, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {5, 5, 28, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {6, 6, 30, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {6, 8, 34, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {6, 9, 36, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {6, 15, 38, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {7, 7, 40, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {7, 8, 44, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {7, 9, 46, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {7, 15, 48, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {8, 8, 50, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {8, 14, 54, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {9, 9, 56, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {9, 14, 60, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {10, 10, 62, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {11, 11, 64, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {12, 12, 66, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {13, 13, 68, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {14, 14, 70, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {14, 15, 74, 2, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {15, 15, 76, 4, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {16, 16, 80, 1, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-    {17, 17, 81, 1, FON_POOL_00, FON_SLOT_POOL_00, TERM_POOL_00},
-};
-
 constexpr int RDM_ELEMS_N = 112;
 const BlockRow RDM_ELEMS[RDM_ELEMS_N] = {
     {0, 1, 0, 1, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
@@ -3670,18 +3632,7 @@ const BlockRow WEIGHT_ELEMS[WEIGHT_ELEMS_N] = {
     {17, -1, 330, 7, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
 };
 
-// Binary search over a sorted-(key_i,key_j) ElemRow / BlockRow index.
-inline const ElemRow* find_elem(const ElemRow* rows, int n, int ki, int kj) {
-    int lo = 0, hi = n;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        const ElemRow& r = rows[mid];
-        if (r.key_i < ki || (r.key_i == ki && r.key_j < kj)) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < n && rows[lo].key_i == ki && rows[lo].key_j == kj) return &rows[lo];
-    return nullptr;
-}
+// Binary search over a sorted-(key_i,key_j) BlockRow index.
 inline const BlockRow* find_block(const BlockRow* rows, int n, int ki, int kj) {
     int lo = 0, hi = n;
     while (lo < hi) {
@@ -3691,6 +3642,19 @@ inline const BlockRow* find_block(const BlockRow* rows, int n, int ki, int kj) {
         else hi = mid;
     }
     if (lo < n && rows[lo].key_i == ki && rows[lo].key_j == kj) return &rows[lo];
+    return nullptr;
+}
+// Binary search over the sorted-(K_i,K_j) off-diagonal coupling PAIRS.
+inline const coupling::PairCoupling* find_pair(const coupling::PairCoupling* rows,
+                                               int n, int ki, int kj) {
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const coupling::PairCoupling& r = rows[mid];
+        if (r.K_i < ki || (r.K_i == ki && r.K_j < kj)) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < n && rows[lo].K_i == ki && rows[lo].K_j == kj) return &rows[lo];
     return nullptr;
 }
 
@@ -4111,13 +4075,13 @@ const PairDeps* pair_deps_lookup(int K_i, int K_j) {
 namespace {
 
 double studio_compute_S_overlap(int Ki, int Kj, const FONSnapshot& fons) {
-    // S_ELEMS carries diagonal rows (Ki==Kj).
-    // Canonicalize: tables stored key_i < key_j; S symmetric.
+    // S_KK == 1 by SI-basis normalization; off-diagonal S_ij from the
+    // coupling s_terms (single source, shared with the gradient).
     int a = Ki, b = Kj; if (a > b) std::swap(a, b);
-    const ElemRow* e = find_elem(S_ELEMS, S_ELEMS_N, a, b);
-    if (!e) return (a == b) ? 1.0 : 0.0;
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    return eval_element(*e, fons, ctx);
+    if (a == b) return 1.0;
+    const coupling::PairCoupling* p = find_pair(PAIRS, N_PAIRS, a, b);
+    if (!p) return 0.0;
+    return coupling::eval_pair_S(*p, FON_POOL, fons);
 }
 
 void studio_compute_RDM_block(int Ki, int Kj, const FONSnapshot& fons,
