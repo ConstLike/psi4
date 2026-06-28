@@ -45,7 +45,7 @@ class ActiveEriTiles;
 
 namespace cpreks {
 
-/// One FON response variable (gen, g) of the deck's v-range.
+/// FON response variable: generation gen, intra-generation slot g.
 struct FonVar {
     int gen;
     int g;
@@ -161,9 +161,7 @@ struct XResult {
     std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq,
                                           ///< absolute
     SharedMatrix M_value;                 ///< value-channel Lagrangian Fock (MO),
-                                          ///< crew rows (1/2) M_Delta^T;
-                                          ///< X = -2 x antisym, the Pulay
-                                          ///< weights take the symmetric part
+                                          ///< crew rows (1/2) M_Delta^T; X = -2 x antisym.
     std::vector<FockCarrier> fock_carriers;
     std::vector<EriCarrier> eri_carriers;
 };
@@ -228,8 +226,7 @@ class AEffEngine {
 
     /// Crew-row theta-directional derivative of the SA Lagrangian-Fock rows
     /// along antisymmetric Y: row-class rows of the 1e commutators [G, Yt]
-    /// + the 2e trial-density kernel rows. apply() reads -2 x antisym (the
-    /// Jacobian dg/dtheta); the stationarity assert reads the same matrix.
+    /// + the 2e trial-density kernel rows.
     SharedMatrix lagrangian_fock_B(const std::vector<double>& Y) const;
 
     /// Block variant: one jk_.compute() for all Ys (the per-(L,spin) trial
@@ -327,7 +324,7 @@ class AEffEngine {
 
 /// Batched preconditioned CG on A_eff, one RHS per target; returns Z_t with
 /// |A Z_t + RHS_t| <= tol * max(1, |RHS_t|). RHS convention: solves
-/// A_eff Z = -RHS (the multiplier equation, doc 5.5). Per-target recurrences
+/// A_eff Z = -RHS (the multiplier equation). Per-target recurrences
 /// run in lockstep: every round applies A_eff ONCE (apply_block) to the
 /// vector each unconverged target requests (CG direction, MINRES Lanczos
 /// vector, or MINRES verify point), so the JK cost per round is flat in the
@@ -385,7 +382,7 @@ struct TargetSolution {
     std::vector<double> Z;
     std::vector<double> y;
     std::vector<double> y1;
-    std::vector<FockCarrier> fock_carriers;   ///< from the RHS assembly
+    std::vector<FockCarrier> fock_carriers;
     std::vector<EriCarrier> eri_carriers;
     SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows
     SharedMatrix M_kernel;   ///< carrier-kernel crew rows

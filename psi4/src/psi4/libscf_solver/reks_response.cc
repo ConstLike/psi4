@@ -100,9 +100,8 @@ TargetDensities build_target_densities(
 
     // (1) Occupation part: per-microstate MO densities are diagonal.
     // Full C~ support, NOT the cassette's active work list: the y/y1 folds
-    // write on SA/union microstate sets that can exceed this pool's coverage
-    // (the nuclear sweep's channel C runs the same full support; truncating
-    // here drops the folds' h^l content).
+    // write on SA/union microstate sets that can exceed this pool's coverage;
+    // truncating drops the folds' h^l content.
     // microstate(L) is catalog/extra data, valid for every global L.
     {
         double csum = 0.0;
@@ -161,10 +160,7 @@ TargetDensities build_target_densities(
     // plus the final symmetrization lands exactly that. The carrier weights
     // are the differentiated W-form couplings (2 c c' k phi [D] x C^SA n^s
     // for lagrangian terms); spin summation cancels the K2b quartets' h
-    // content exactly (F_beta - F_alpha differences carry no h), keeping
-    // K1's. compute_RDM_block is NOT used here: a determinant-form RDM
-    // disagrees with the differentiated W-form couplings of the element
-    // values.
+    // content exactly (F_beta - F_alpha differences carry no h), keeping K1's.
     for (const cpreks::FockCarrier& fc : sol.fock_carriers) {
         P[active_mo_indices[fc.r]][active_mo_indices[fc.s]] += fc.weight;
     }
@@ -178,9 +174,8 @@ TargetDensities build_target_densities(
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
         M_tot->add(sol.M_value);
         M_tot->add(sol.M_kernel);
-        // B(Z) = theta-directional derivative of the crew rows along Z:
-        // already crew-normalized, enters unscaled. Caller-supplied (one
-        // block build for all targets).
+        // B(Z) = theta-directional derivative of the crew rows along Z,
+        // already crew-normalized.
         M_tot->add(BZ);
         {
             std::vector<double> W_y(
@@ -249,7 +244,7 @@ TargetDensities build_target_densities(
         for (int u = 0; u < nmo; ++u)
             for (int v = 0; v < nmo; ++v)
                 Wp[u][v] = 0.5 * (Mp2[u][v] + Mp2[v][u]);
-        // Oracle decomposition: the three W parts, symmetrized alike.
+        // Three W parts (value, BZ, y), symmetrized alike.
         auto sym_of = [&](const SharedMatrix& Min) {
             auto S = std::make_shared<Matrix>("Wpart", nmo, nmo);
             double** Sp2 = S->pointer(0);

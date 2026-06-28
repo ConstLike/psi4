@@ -596,7 +596,6 @@ class REKSGradientEngine {
             const double h = H_oo_diag[i];
             result.H[i * N + i] = std::max(std::abs(h), H_oo_min);
         }
-        // Orbital-Hessian spectrum for diagnostics.
         if (want_diagnostics) {
             if (n_rot > 1) {
                 auto H_oo_full = compute_orbital_hessian_full(F_MO_arows_a_L, F_MO_arows_b_L,
@@ -609,9 +608,6 @@ class REKSGradientEngine {
             }
         }
 
-        // Per-generation FON blocks: g_fon[gen], H_ff[gen] diagonal block,
-        // H_of[gen] orbital cross-coupling. Cross-generation FON x FON blocks
-        // are identically zero (block-diagonal Hessian) and never written.
         for (int gen = 0; gen < n_gen; ++gen) {
             const int nf  = result.n_fon_gen[gen];
             if (nf == 0) continue;
@@ -625,7 +621,7 @@ class REKSGradientEngine {
                 for (int j = 0; j < nf; ++j)
                     result.H[(off + i) * N + (off + j)] = H_ff[i * nf + j];
 
-            // H_of[gen]: orbital x gen-FON cross-coupling (symmetric across diagonal).
+            // H_of symmetric: write both H[orb, fon] and H[fon, orb].
             auto H_of = compute_cross_hessian(gen, F_MO_arows_a_L, F_MO_arows_b_L,
                                               sa_cassette, fons, active);
             for (int i = 0; i < n_rot; ++i)
@@ -635,7 +631,6 @@ class REKSGradientEngine {
                     result.H[(off + k) * N + i] = v;
                 }
 
-            // Diagnostics: per-generation FON-Hessian spectrum + block.
             if (want_diagnostics) {
                 std::vector<double> H_work(H_ff);
                 std::vector<double> evals, evecs;

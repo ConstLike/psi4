@@ -297,7 +297,6 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
         }
     }
 
-    // Pair entry lookup over this cassette's K-pairs.
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
     for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
@@ -308,6 +307,33 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
+
+    // Bind the compact interned coupling pools once;
+    // H/S value and FON-derivative evaluators read the SAME tables.
+    const studio::CatalogData* cd = deck.catalog->data;
+    auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_H(pr, cd->fon_pool, cd->fon_idx,
+            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
+            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
+            cd->eri_pack, cd->lagr_row_pool, f, E_L, F_arows_a_L, F_arows_b_L,
+            active_mo_indices, active_eri, lagrangians);
+    };
+    auto ES = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_S(pr, cd->fon_pool, cd->fon_idx,
+            cd->fon_slot_pool, cd->fon_slot_idx, cd->s_row_pool, f);
+    };
+    auto dEH = [&](const studio::coupling::PairCoupling& pr, int gen, int g,
+                   const std::vector<double>& dW) {
+        return studio::grad::eval_pair_dH_dn(pr, cd->fon_pool, cd->fon_idx,
+            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
+            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
+            cd->eri_pack, cd->lagr_row_pool, gen, g, fons, E_L, F_arows_a_L,
+            F_arows_b_L, active_mo_indices, active_eri, lagrangians, dW);
+    };
+    auto dES = [&](const studio::coupling::PairCoupling& pr, int gen, int g) {
+        return studio::grad::eval_pair_dS_dn(pr, cd->fon_pool, cd->fon_idx,
+            cd->fon_slot_pool, cd->fon_slot_idx, cd->s_row_pool, gen, g, fons);
+    };
 
     // Diagonal values once (damping arguments).
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
@@ -342,16 +368,12 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
                 const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
-                double Hij = studio::coupling::eval_pair_H(pe, deck.catalog->data->fon_pool, fons,
-                                                       E_L, F_arows_a_L,
-                                                       F_arows_b_L, active_mo_indices,
-                                                       active_eri, lagrangians);
+                double Hij = EH(pe, fons);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                     const double dE = Hdiag[i] - Hdiag[j];
                     Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
                 }
-                const double Sij = studio::coupling::eval_pair_S(pe, deck.catalog->data->fon_pool,
-                                                             fons);
+                const double Sij = ES(pe, fons);
                 S_mat[i * n + j] = S_mat[j * n + i] = Sij;
                 Hc[i] += Hij * c[j];
                 Hc[j] += Hij * c[i];
@@ -393,24 +415,16 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
                 const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
-                double dH = studio::grad::eval_pair_dH_dn(pe, deck.catalog->data->fon_pool,
-                                                  var.gen, var.g, fons, E_L,
-                                                  F_arows_a_L, F_arows_b_L,
-                                                  active_mo_indices, active_eri,
-                                                  lagrangians, dW);
+                double dH = dEH(pe, var.gen, var.g, dW);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
-                    const double H0 = studio::coupling::eval_pair_H(pe, deck.catalog->data->fon_pool,
-                                                        fons, E_L, F_arows_a_L,
-                                                        F_arows_b_L, active_mo_indices,
-                                                        active_eri, lagrangians);
+                    const double H0 = EH(pe, fons);
                     const double dE = Hdiag[i] - Hdiag[j];
                     const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                     const double dD = -4.0 * p2 * dE * dE * dE * D *
                                       (dHdiag[i] - dHdiag[j]);
                     dH = D * dH + H0 * dD;
                 }
-                const double dS = studio::grad::eval_pair_dS_dn(pe, deck.catalog->data->fon_pool,
-                                                                var.gen, var.g, fons);
+                const double dS = dES(pe, var.gen, var.g);
                 Yv += 2.0 * c[i] * c[j] * (dH - tg.E_m * dS);
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
                 // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S).
@@ -509,7 +523,6 @@ void weighted_fock_AO(const studio::Cassette& cassette,
     out->axpy(sum_Va + sum_Vb, H_core);
     scf::add_coulomb_pattern(out, reel, Ncore, n_active, 2.0 * (sum_Va + sum_Vb),
                              wJ.data());
-    // Exchange splits by spin weight; two pattern calls.
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Va, wK_a.data());
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Vb, wK_b.data());
 
@@ -567,7 +580,20 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
     double** Mp = res.M_value->pointer(0);
 
-    // Pair lookup + damping data.
+    // Bind the compact interned coupling pools once.
+    const studio::CatalogData* cd = deck.catalog->data;
+    auto fonp = [&](int off, int nf, const studio::FONSnapshot& f) {
+        return studio::fon_product(cd->fon_pool, cd->fon_slot_pool, cd->fon_idx,
+                                   cd->fon_slot_idx, off, nf, f, &f_interp);
+    };
+    auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_H(pr, cd->fon_pool, cd->fon_idx,
+            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
+            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
+            cd->eri_pack, cd->lagr_row_pool, f, reel.E_L, reel.F_MO_arows_a_L,
+            reel.F_MO_arows_b_L, active_mo_indices, active_eri, reel.lagrangians);
+    };
+
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
     for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
@@ -609,7 +635,6 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             W_L[L] += c[i] * c[i] * C_K[L];
     }
 
-    // Off-diagonal channels.
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
             int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
@@ -626,10 +651,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
                 // diagonal occupation-difference channels of K_i and K_j.
-                const double H0 = studio::coupling::eval_pair_H(
-                    pe, deck.catalog->data->fon_pool, fons, reel.E_L, reel.F_MO_arows_a_L,
-                    reel.F_MO_arows_b_L,
-                    active_mo_indices, active_eri, reel.lagrangians);
+                const double H0 = EH(pe, fons);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
                 si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
@@ -641,41 +663,42 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
 
             // E terms: occupation-difference channel at the term's microstate.
             for (int t = 0; t < pe.n_e; ++t) {
-                const studio::coupling::ETerm& e = pe.e_terms[t];
-                W_L[e.L] += cc * D * e.coeff *
-                            studio::coupling::fon_product(deck.catalog->data->fon_pool, e.fon_off,
-                                                           e.fon_n, fons, &f_interp);
+                const int L = pe.e_pack[2 * t];
+                const studio::coupling::ETermVal& e = cd->e_val_pool[pe.e_pack[2 * t + 1]];
+                W_L[L] += cc * D * e.coeff * fonp(e.fon_off, e.fon_n, fons);
             }
 
             // Fock terms (K2b quartets): stored-arows rotation entries + a
-            // kernel carrier each.
+            // kernel carrier each. Spin-fold: the energy term is
+            // coeff*fon*(F_a - F_b); emit BOTH spin channels with folded sign
+            // (alpha = +wt on F_a, beta = -wt on F_b).
             for (int t = 0; t < pe.n_fock; ++t) {
-                const studio::coupling::FockTerm& f = pe.fock_terms[t];
-                const double wt = cc * D * f.coeff *
-                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, f.fon_off,
-                                                                 f.fon_n, fons, &f_interp);
+                const studio::coupling::FockTerm f = studio::coupling::gather_fock(
+                    cd->fock_idxpart, cd->fock_valpart, cd->fock_pack, pe.fock_idx[t]);
+                const double wt = cc * D * f.coeff * fonp(f.fon_off, f.fon_n, fons);
                 if (wt == 0.0) continue;
-                const SharedMatrix& Fr = (f.spin == 0) ? reel.F_MO_arows_a_L[f.L]
-                                                       : reel.F_MO_arows_b_L[f.L];
-                double** Fp = Fr->pointer(0);
                 const int rmo = active_mo_indices[f.p];
                 const int smo = active_mo_indices[f.q];
-                // Index channel: M_Delta[p, r] += wt F[p, s],
-                // M_Delta[p, s] += wt F[r, p]. Stored as crew rows
-                // (1/2) M_Delta^T, hence row-side writes at 0.5.
-                for (int v = 0; v < nmo; ++v) {
-                    Mp[rmo][v] += 0.5 * wt * Fp[f.q][v];
-                    Mp[smo][v] += 0.5 * wt * Fp[f.p][v];
+                for (int s = 0; s < 2; ++s) {
+                    const double wts = (s == 0) ? wt : -wt;
+                    const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[f.L]
+                                                      : reel.F_MO_arows_b_L[f.L];
+                    double** Fp = Fr->pointer(0);
+                    // Index channel: M_Delta[p, r] += wts F[p, s],
+                    // M_Delta[p, s] += wts F[r, p]. Stored as crew rows
+                    // (1/2) M_Delta^T, hence row-side writes at 0.5.
+                    for (int v = 0; v < nmo; ++v) {
+                        Mp[rmo][v] += 0.5 * wts * Fp[f.q][v];
+                        Mp[smo][v] += 0.5 * wts * Fp[f.p][v];
+                    }
+                    res.fock_carriers.push_back(FockCarrier{f.L, s, f.p, f.q, wts});
                 }
-                res.fock_carriers.push_back(FockCarrier{f.L, f.spin, f.p, f.q, wt});
             }
 
             // Lagrangian terms: per-L expansion with weights C^SA_L n^s_from.
             for (int t = 0; t < pe.n_lagr; ++t) {
-                const studio::coupling::LagrTerm& w = pe.lagr_terms[t];
-                const double wt = cc * D * w.coeff *
-                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, w.fon_off,
-                                                                 w.fon_n, fons, &f_interp);
+                const studio::coupling::LagrTerm& w = cd->lagr_row_pool[pe.lagr_idx[t]];
+                const double wt = cc * D * w.coeff * fonp(w.fon_off, w.fon_n, fons);
                 if (wt == 0.0) continue;
                 const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(w.w);
                 const int rmo = active_mo_indices[pr.orb_from];
@@ -704,10 +727,9 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             // K2c ERI terms: Coulomb carriers (rotation entries are MO elements
             // of J(C_x C_y^T)).
             for (int t = 0; t < pe.n_eri; ++t) {
-                const studio::coupling::EriTerm& g = pe.eri_terms[t];
-                const double wt = cc * D * g.coeff *
-                                  studio::coupling::fon_product(deck.catalog->data->fon_pool, g.fon_off,
-                                                                 g.fon_n, fons, &f_interp);
+                const studio::coupling::EriTerm g = studio::coupling::gather_eri(
+                    cd->eri_idxpart, cd->eri_valpart, cd->eri_pack, pe.eri_idx[t]);
+                const double wt = cc * D * g.coeff * fonp(g.fon_off, g.fon_n, fons);
                 if (wt == 0.0) continue;
                 res.eri_carriers.push_back(EriCarrier{g.p, g.q, g.r, g.s, wt});
             }
@@ -804,7 +826,6 @@ void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
     const int nmo = Ca->colspi()[0];
     double** Cp = Ca->pointer(0);
 
-    // SA-ensemble per-L weights.
     std::vector<double> C_sa(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> C_tmp(
         static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
@@ -1424,7 +1445,6 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                 // x_alpha == 0: the JK object carries no K vector; skip K reads.
                 const bool use_k = (x_alpha_ != 0.0);
                 if (use_k) {
-                    // K(R) = K + K^T.
                     Ksym->copy(Ks[jd]);
                     Ksym->add(Ks[jd]->transpose());
                 }
@@ -1459,7 +1479,6 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                 }
             }
 
-            // MO rows: core rows of I_tot, active row i of I_act[i].
             double** Bp = Bs[c]->pointer(0);
             if (Ncore_ > 0) {
                 Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
@@ -1900,8 +1919,7 @@ std::vector<std::vector<double>> solve_cg_block(
         s.breakdown = false;
     };
 
-    // Convergence table mirroring Psi4's RHF::cphf_solve: one row per lockstep
-    // Krylov round.
+    // Convergence table: one row per lockstep round.
     const std::time_t start = std::time(nullptr);
     if (print_lvl) {
         outfile->Printf("\n");
@@ -2267,6 +2285,7 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
+    const studio::CatalogData* cd = deck.catalog->data;
 
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
@@ -2299,9 +2318,11 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                 const double dE = Hdiag[i] - Hdiag[j];
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 const double H0 = studio::coupling::eval_pair_H(
-                    pe, deck.catalog->data->fon_pool, fons, E_L, F_arows_a_L, F_arows_b_L,
-                    active_mo_indices,
-                    active_eri, lagrangians);
+                    pe, cd->fon_pool, cd->fon_idx, cd->fon_slot_pool, cd->fon_slot_idx,
+                    cd->e_val_pool, cd->fock_idxpart, cd->fock_valpart, cd->fock_pack,
+                    cd->eri_idxpart, cd->eri_valpart, cd->eri_pack, cd->lagr_row_pool,
+                    fons, E_L, F_arows_a_L, F_arows_b_L, active_mo_indices, active_eri,
+                    lagrangians);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
                 si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
@@ -2311,10 +2332,12 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                     W_L[L] -= chain * C_K[L];
             }
             for (int t = 0; t < pe.n_e; ++t) {
-                const studio::coupling::ETerm& e = pe.e_terms[t];
-                W_L[e.L] += cc * D * e.coeff *
-                            studio::coupling::fon_product(deck.catalog->data->fon_pool, e.fon_off,
-                                                           e.fon_n, fons, &f_interp);
+                const int L = pe.e_pack[2 * t];
+                const studio::coupling::ETermVal& e = cd->e_val_pool[pe.e_pack[2 * t + 1]];
+                W_L[L] += cc * D * e.coeff *
+                          studio::fon_product(cd->fon_pool, cd->fon_slot_pool, cd->fon_idx,
+                                              cd->fon_slot_idx, e.fon_off, e.fon_n, fons,
+                                              &f_interp);
             }
         }
     }
@@ -2571,7 +2594,7 @@ void selfcheck_aeff_vs_dense(const AEffEngine& A,
     const int n_act = static_cast<int>(active_mo_indices.size());
     const int n_rot_act = n_act * (n_act - 1) / 2;
 
-    // SA per-L weights incl. extras (same vector the engine holds).
+    // SA per-L weights incl. extras.
     std::vector<double> C_sa(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
     {
         std::vector<double> C_tmp(

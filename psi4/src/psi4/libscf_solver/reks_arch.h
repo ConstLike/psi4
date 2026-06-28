@@ -26,6 +26,28 @@
  * @END LICENSE
  */
 
+/*
+ * [MERGE c1] Three-way merge result: REKS Studio reader ABI (reks_arch.h).
+ *   base = 3fbace80d  (pre-compaction: function-pointer CatalogFns + payload IR).
+ *   v37  = grad-unify branch, HEAD 6f0b6556a. Header delta vs base:
+ *          e0edd45fa added namespace coupling{} (5-channel PairCoupling:
+ *          energy/Fock/Lagrangian/ERI/overlap-FON) owned by the catalog, plus
+ *          CatalogData{n_pairs, pairs, n_fon_pool, fon_pool}; 6f0b6556a dropped
+ *          the diagonal-IR ElemRow S table (S now rides the coupling s channel).
+ *   v22  = compact branch (main HEAD 3de44cb08): SOURCE OF TRUTH for the layout.
+ *
+ *   Resolution: this file == v22 verbatim. v22 independently implements the SAME
+ *   grad-unify (off-diagonal SI-Hamiltonian VALUE owned by the catalog + one
+ *   shared off-diagonal S table) and carries it further as interned column-store
+ *   pools. Every v37 grad-unify field/struct already exists here in compact form,
+ *   so NO v37-only line had to be folded in -- there are no per-line [MERGE] tags.
+ *   The only v37-specific items absent here (CatalogFns / Catalog.fns / compute_*)
+ *   are base-era weight/RDM machinery, NOT grad-unify; v22 deliberately replaced
+ *   them with data-table weight_elems/rdm_elems + the eval_* templates.
+ *   CatalogData = 51 fields; positional order matches the brace-init in
+ *   reks_catalog/reks22_spin0_catalog.cc (STUDIO_DATA).
+ */
+
 #pragma once
 
 #include <array>
@@ -129,9 +151,9 @@ struct DeltaSpec {
     const char* label;         ///< canonical "<pair1>_<pair2>", e.g. "ab_ad"
 };
 
-// Data-form IR. Every per-element REKS value formula -- a diabatic 1-RDM
-// block cell, an overlap, a config weight C_L -- is a signed sum of terms,
-// each coeff * product(FON factors).
+// Value-formula IR: each element (H off-diagonal, 1-RDM cell, overlap, config weight)
+// is a signed sum of terms, each coeff * product(FON factors) * optional payload.
+
 enum FonKind : int {
     kFonLinear    = 0,   // * (use_q ? q : p)
     kFonSqrtGroup = 1,   // * sqrt( prod over radicand window of (use_q ? q : p) )
@@ -146,48 +168,74 @@ struct FonSlot {         // one geminal read: fons.layers[gen][g].p (or .q)
 
 struct FonFactor {       // one multiplicative factor of a term
     int kind;            // FonKind
-    int slot;            // kFonLinear / kFonFinterp: index into the shard FonSlot pool
+    int slot;            // kFonLinear / kFonFinterp: index into the FonSlot pool
     int rad_off;         // kFonSqrtGroup: window [rad_off, rad_off+rad_n) into FonSlot pool
     int rad_n;           // kFonSqrtGroup: radicand length (>=1); 0 for non-group kinds
 };
 
 struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
     double coeff;
-    int    fon_off;      // window into the shard FonFactor pool
+    int    fon_off;      // window into the FonFactor pool
     int    fon_n;
 };
 
+// TERM_POOL column-store: Term splits into coeff (TermCoeff) and window (TermWin),
+// each a distinct-value sub-pool; the row is a (coeff_id, win_id) pack entry.
+struct TermCoeff { double coeff; };
+struct TermWin   { int fon_off, fon_n; };
+
 // Block / vector output: RDM (cells over (p,q)) AND weights (cells over (config, L)).
 struct Cell   { int p, q; int term_off, term_n; };   // RDM: out[p*N+q]; weight: p=L, q=-1
+
+// CELL_POOL column-store: a distinct Cell splits into its leading (p, q) index part and
+// the (term_off, term_n) window, each interned into its own distinct-value sub-pool;
+// the row is a (pq_id, win_id) pack entry.
+struct CellPq  { int p, q; };
+struct CellWin { int term_off, term_n; };
+
 struct BlockRow {
     int key_i, key_j;            // RDM: (K_i,K_j);  weight: key_i=K, key_j=-1
-    int cell_off, cell_n;        // window into shard Cell pool
-    const FonFactor* fon_pool;
-    const FonSlot*   slot_pool;
-    const Cell*      cells;
-    const Term*      terms;
+    int cell_off, cell_n;        // window into the Cell pool
+    const FonFactor* fon_pool;   // shared FON_VALUE_POOL; fon_idx selects the row
+    const int*       fon_idx;    // FON_VALUE_POOL row selector (offset-preserving)
+    const FonSlot*   slot_pool;  // shared FON_SLOT_VALUE_POOL; fon_slot_idx selects the row
+    const int*       fon_slot_idx;  // FON_SLOT_VALUE_POOL row selector (offset-preserving)
+    const CellPq*    cell_pq;     // CELL_POOL column-store: (p, q) sub-pool
+    const CellWin*   cell_win;    //                        (term_off, term_n) sub-pool
+    const int*       cell_pack;   //                        (pq_id, win_id) per cell
+    const TermCoeff* term_coeff;  // TERM_POOL column-store: coeff sub-pool
+    const TermWin*   term_win;    //                        (fon_off, fon_n) sub-pool
+    const int*       term_pack;   //                        (coeff_id, win_id) per term
 };
+
+// Reassemble Cell c from the BlockRow's CELL_POOL sub-pools: (p, q) from
+// cell_pq, the (term_off, term_n) window from cell_win, selected by the
+// (pq_id, win_id) pack entry.
+inline Cell load_cell(const BlockRow& w, int c) {
+    const CellPq&  pq = w.cell_pq[w.cell_pack[2 * c]];
+    const CellWin& wn = w.cell_win[w.cell_pack[2 * c + 1]];
+    return Cell{pq.p, pq.q, wn.term_off, wn.term_n};
+}
+
+// Reassemble Term t from the BlockRow's TERM_POOL sub-pools: coeff from term_coeff,
+// the (fon_off, fon_n) window from term_win, selected by the (coeff_id, win_id) pack entry.
+inline Term load_term(const BlockRow& w, int t) {
+    const TermCoeff& cf = w.term_coeff[w.term_pack[2 * t]];
+    const TermWin&   wn = w.term_win[w.term_pack[2 * t + 1]];
+    return Term{cf.coeff, wn.fon_off, wn.fon_n};
+}
 
 // Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 5-channel decomposition
-// (energy, Fock, Lagrangian, ERI, overlap-FON), distinct from the diagonal Term/BlockRow IR above.
+// (energy, Fock, Lagrangian, ERI, overlap-FON).
 namespace coupling {
 
-enum FonKind { kFonLinear = 0, kFonSqrt = 1, kFonFinterp = 2 };
-
-struct FonFactor {
-    int kind;    // FonKind
-    int gen;     // FON generation (n=0, m=1, u=2, ...)
-    int g;       // global geminal slot
-    int use_q;   // LINEAR/SQRT: read .q; FINTERP reads p*q (field unused)
-};
-
-// coeff * prod(fons) * E_L[L]
-struct ETerm   { int L; double coeff; int fon_off; int fon_n; };
-// coeff * prod(fons) * F^spin_L[p, q]   (spin: 0 = alpha, 1 = beta)
-struct FockTerm{ int L; int spin; int p; int q;
+// Value part of an E row; L stays inline in E_PACK_INTS (one (L, val_id) pack
+// entry per row, into ETERM_VAL_POOL).
+struct ETermVal{ double coeff; int fon_off; int fon_n; };
+// coeff * prod(fons) * (F^alpha_L - F^beta_L)[p, q]
+struct FockTerm{ int L; int p; int q;
                  double coeff; int fon_off; int fon_n; };
-// coeff * prod(fons) * W[w]   (SA-ensemble lagrangian read; w indexes
-// reel.lagrangians / lagrangian_pair(w)).
+// coeff * prod(fons) * W[w];  w = lagrangian_pairs index.
 struct LagrTerm{ int w; double coeff; int fon_off; int fon_n; };
 // coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI.
 struct EriTerm { int p; int q; int r; int s;
@@ -195,14 +243,43 @@ struct EriTerm { int p; int q; int r; int s;
 // coeff * prod(fons)   (pure-FON overlap term)
 struct STerm   { double coeff; int fon_off; int fon_n; };
 
+// FockTerm split: (L,p,q) -> FockIdxPart, (coeff,fon_off,fon_n) -> FockValPart; each distinct-value interned; row = (idxpart_id, valpart_id).
+struct FockIdxPart { int L; int p; int q; };
+struct FockValPart { double coeff; int fon_off; int fon_n; };
+
+inline FockTerm gather_fock(const FockIdxPart* idxpart, const FockValPart* valpart,
+                            const int* pack, int t) {
+    const FockIdxPart& ip = idxpart[pack[2 * t]];
+    const FockValPart& vp = valpart[pack[2 * t + 1]];
+    return FockTerm{ip.L, ip.p, ip.q, vp.coeff, vp.fon_off, vp.fon_n};
+}
+
+// ERI row column-store: a distinct EriTerm row splits into an index part
+// (p, q, r, s) and a value part (coeff, fon_off, fon_n), each interned into its
+// own distinct-value sub-pool; the row is a (idxpart_id, valpart_id) pack entry.
+struct EriIdxPart { int p; int q; int r; int s; };
+struct EriValPart { double coeff; int fon_off; int fon_n; };
+
+inline EriTerm gather_eri(const EriIdxPart* idxpart, const EriValPart* valpart,
+                          const int* pack, int t) {
+    const EriIdxPart& ip = idxpart[pack[2 * t]];
+    const EriValPart& vp = valpart[pack[2 * t + 1]];
+    return EriTerm{ip.p, ip.q, ip.r, ip.s, vp.coeff, vp.fon_off, vp.fon_n};
+}
+
+// e_pack / fock_idx / lagr_idx / eri_idx / s_idx are int* windows.  e_pack holds
+// n_e (L, val_id) pairs into ETERM_VAL_POOL; fock_idx / eri_idx select a row t
+// gathered from the FOCK / ERI sub-pools (idxpart/valpart via the pack); lagr_idx /
+// s_idx index CatalogData.lagr_row_pool / s_row_pool.
 struct PairCoupling {
     int K_i, K_j;            // config pair, energy-catalog K-order, K_i < K_j
     int has_scaling;         // element carries an empirical damping header
-    const ETerm*    e_terms;    int n_e;
-    const FockTerm* fock_terms; int n_fock;
-    const LagrTerm* lagr_terms; int n_lagr;
-    const EriTerm*  eri_terms;  int n_eri;
-    const STerm*    s_terms;    int n_s;
+    const int*      e_pack;   int n_e;   // n_e (L, val_id) pairs into E_PACK_INTS
+    const int*      fock_idx; int n_fock;
+    const int*      lagr_idx; int n_lagr;
+    const int*      eri_idx;  int n_eri;
+    const int*      s_idx;    int n_s;
+    PairDeps        deps;     // SI active-set footprint: fock/geminal/delta reads
 };
 
 }  // namespace coupling
@@ -226,8 +303,9 @@ struct CatalogData {
     int                     n_delta_specs;            ///< 0 if the variant has no off-diagonal delta integrals
     const DeltaSpec*        delta_specs;              ///< length n_delta_specs
 
-    /// (K_i, K_j) pairs (K_i < K_j) that need an Eq. B50 ERI tile (empirical scaling
-    /// of Filatov, Martinez, Kim, J. Chem. Phys. 147, 064104 (2017)).
+    /// Sorted (K_i <= K_j) pairs taking the Eq. B50 empirical off-diagonal damping
+    /// under fractional HF exchange (Filatov, Martinez, Kim, J. Chem. Phys. 147,
+    /// 064104 (2017)).
     int                     n_b50_pairs;
     const std::pair<int,int>* b50_pairs;
 
@@ -241,50 +319,63 @@ struct CatalogData {
     /// Off-diagonal (K_i < K_j) coupling entries for the SI-Hamiltonian VALUE.
     int                            n_pairs;
     const coupling::PairCoupling*  pairs;       // length n_pairs
-    /// Global product-interned FON-factor pool; coupling terms index it via
-    /// (fon_off, fon_n). Variants with no off-diagonal coupling: {0, nullptr}.
+    /// Global distinct-row FonFactor VALUE pool (FON_VALUE_POOL). Access:
+    /// fon_pool[fon_idx[fon_off + k]]; fon_idx (FON_IDX) is the per-element row
+    /// selector (offset-preserving). n_fon_pool = pool length (never iterated).
     int                            n_fon_pool;
-    const coupling::FonFactor*     fon_pool;     // length n_fon_pool
-};
+    const FonFactor*               fon_pool;     // length n_fon_pool (FON_VALUE_POOL)
+    int                            n_fon_idx;
+    const int*                     fon_idx;      // length n_fon_idx (coupling row selector)
 
-struct CatalogFns {
-    void   (*compute_C_L)(int K,
-                          const FONSnapshot& fons,
-                          std::vector<double>& C_L);
+    /// Global per-family distinct-row pools for the interned coupling channels.
+    /// {0, nullptr} when the variant has no terms of that family.
+    /// FOCK and ERI are column-decomposed: *_idx selects row t; pack entry
+    /// (*_pack[2t], *_pack[2t+1]) names the idx/val sub-pool rows. n_*_pack == 2 * n_*_rows.
+    int                            n_fock_idxpart;
+    const coupling::FockIdxPart*   fock_idxpart;    // length n_fock_idxpart
+    int                            n_fock_valpart;
+    const coupling::FockValPart*   fock_valpart;    // length n_fock_valpart
+    int                            n_fock_pack;
+    const int*                     fock_pack;       // length n_fock_pack (2 ints/row)
+    int                            n_eri_idxpart;
+    const coupling::EriIdxPart*    eri_idxpart;     // length n_eri_idxpart
+    int                            n_eri_valpart;
+    const coupling::EriValPart*    eri_valpart;     // length n_eri_valpart
+    int                            n_eri_pack;
+    const int*                     eri_pack;        // length n_eri_pack (2 ints/row)
+    int                            n_lagr_pool;
+    const coupling::LagrTerm*      lagr_row_pool;   // length n_lagr_pool
 
-    /// dC_L/dx_g and d2C_L/dx_g^2 within generation gen (x = that generation's
-    /// FON); slot gen is the generation index (0=n, 1=m, 2=u, ...). Slots >=
-    /// n_generations are nullptr.
-    void   (*compute_weight_derivs[kMaxGen])(int K, int g,
-                                             const FONSnapshot& fons,
-                                             std::vector<double>& dC,
-                                             std::vector<double>& d2C);
+    /// E channel global value pool; val_id from (L, val_id) e_pack entries indexes this.
+    /// {0, nullptr} when the variant has no E terms.
+    int                            n_e_val_pool;
+    const coupling::ETermVal*      e_val_pool;      // length n_e_val_pool
 
-    const PairDeps* (*pair_deps_lookup)(int K_i, int K_j);
+    /// S channel global distinct-row pool; plain whole-row intern, no column-store.
+    /// {0, nullptr} when the variant has no S terms.
+    int                            n_s_row_pool;
+    const coupling::STerm*         s_row_pool;      // length n_s_row_pool
 
-    void   (*compute_RDM_block)(int K_i, int K_j,
-                                const FONSnapshot& fons,
-                                double* block_out, int N);
+    /// Config weights and diabatic 1-RDM blocks; each BlockRow carries its own
+    /// fon_pool/slot_pool/cells/terms inline (not the CatalogData-level shared pools).
+    const BlockRow*                weight_elems;   // length n_weight_elems
+    int                            n_weight_elems;
+    const BlockRow*                rdm_elems;      // length n_rdm_elems
+    int                            n_rdm_elems;
 
-    bool   (*has_b50_pair)(int K_i, int K_j);
-
-    /// SI overlap element S[K_i, K_j] from FONs; valid for any i, j including i == j.
-    double (*compute_S_overlap)(int K_i, int K_j,
-                                const FONSnapshot& fons);
-
-    /// d^2 C_L[K] / (dx_{g_i} dx_{g_j}) within generation gen (x = that
-    /// generation's FON); zero when g_i == g_j. Cross-generation mixed second
-    /// derivatives are identically zero (block-diagonal Hessian), so there is one
-    /// builder per generation, indexed by gen; slots >= n_generations are nullptr.
-    void   (*compute_mixed_weight_derivs[kMaxGen])(int K, int g_i, int g_j,
-                                                   const FONSnapshot& fons,
-                                                   std::vector<double>& d2C_mixed);
+    /// Global distinct-row FonSlot VALUE pool (FON_SLOT_VALUE_POOL): distinct {gen,g,use_q}
+    /// rows. Access: sp[fon_slot_idx[slot]] (LINEAR/FINTERP) or sp[fon_slot_idx[rad_off+j]]
+    /// (SQRT radicand). n_fon_slot_pool = pool length (never iterated);
+    /// n_fon_slot_idx = row-selector length (offset-preserving).
+    const FonSlot*                 fon_slot_pool;  // length n_fon_slot_pool (FON_SLOT_VALUE_POOL)
+    int                            n_fon_slot_pool;
+    const int*                     fon_slot_idx;   // length n_fon_slot_idx (row selector)
+    int                            n_fon_slot_idx;
 };
 
 struct Catalog {
     Variant            variant;
-    const CatalogData*  data;
-    const CatalogFns*   fns;
+    const CatalogData* data;
 };
 
 Catalog make_catalog(int N, int M, int spin);

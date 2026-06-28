@@ -51,45 +51,96 @@ namespace grad {
 /// True iff the variant has registered gradient support.
 bool grad_catalog_available(Variant v);
 
-/// Int-spec twin of the Variant overload for callers without a catalog
-/// (python derivative routing); [N, M, spin] as in make_catalog.
+/// Int-spec overload; [N, M, spin] as in make_catalog.
 bool grad_catalog_available(int N, int M, int spin);
 
-// Geminal free variable: .p, .q = 2 - .p, so d(.q)/d(.p) = -1.
-// f_interp is the Filatov interpolating function of p*q.
+// Geminal free variable: slot.p, slot.q = 2 - slot.p, so d(.q)/d(.p) = -1.
+// f_interp is the Filatov interpolating function of p*q. The compact factor model
+// (reks_arch.h) keys every factor through the shared FonSlot pool: FonFactor.slot
+// (LINEAR/FINTERP) or the radicand window [rad_off, rad_off+rad_n) (SQRT group)
+// indexes slot_idx -> slot_pool.
 
-// d(factor)/d(n_{gen,g}); zero when the factor lives on a different (gen, g).
+// Scalar value of one compact factor.
 template <typename FonsT>
-inline double grad_fon_deriv(const coupling::FonFactor& f, int gen, int g,
-                             const FonsT& fons,
-                             double (*f_interp)(double),
-                             double (*df_interp)(double)) {
-    if (f.gen != gen || f.g != g) return 0.0;
-    const double p = fons.layers[f.gen][f.g].p;
-    const double q = fons.layers[f.gen][f.g].q;
+inline double fon_factor_value(const FonFactor& f, const FonSlot* sp,
+                               const int* slot_idx, const FonsT& fons,
+                               double (*f_interp)(double)) {
     switch (f.kind) {
-        case coupling::kFonLinear:  return f.use_q ? -1.0 : 1.0;
-        case coupling::kFonSqrt:    return f.use_q ? -0.5 / std::sqrt(q)
-                                                   :  0.5 / std::sqrt(p);
-        default:                    return df_interp(p * q) * (q - p);
+        case kFonLinear:
+            return fon_slot_value(sp[slot_idx[f.slot]], fons);
+        case kFonSqrtGroup: {
+            double r = 1.0;
+            for (int j = 0; j < f.rad_n; ++j)
+                r *= fon_slot_value(sp[slot_idx[f.rad_off + j]], fons);
+            return std::sqrt(r);
+        }
+        default: {                                   // kFonFinterp
+            const FonSlot& s = sp[slot_idx[f.slot]];
+            const auto& c = fons.layers[s.gen][s.g];
+            return f_interp(c.p * c.q);
+        }
     }
 }
 
-// d(prod)/d(n_{gen,g}): product rule over the n-factor pool[off..off+n-1].
+// d(one compact factor)/d(n_{gen,g}); zero when no slot of the factor reads (gen,g).
+// SQRT group: d/dn sqrt(prod_j v_j) = 0.5/sqrt(prod) * sum_j (dv_j/dn) prod_{k!=j} v_k.
+// General over rad_n (the catalog emits rad_n>=2 groups); rad_n==1 reduces to the
+// per-factor 0.5/sqrt(p) (or -0.5/sqrt(q)) law.
 template <typename FonsT>
-inline double grad_fon_product_deriv(const coupling::FonFactor* pool, int off, int n,
-                                     int gen, int g, const FonsT& fons,
+inline double grad_fon_factor_deriv(const FonFactor& f, const FonSlot* sp,
+                                    const int* slot_idx, int gen, int g,
+                                    const FonsT& fons,
+                                    double (*f_interp)(double),
+                                    double (*df_interp)(double)) {
+    switch (f.kind) {
+        case kFonLinear: {
+            const FonSlot& s = sp[slot_idx[f.slot]];
+            if (s.gen != gen || s.g != g) return 0.0;
+            return s.use_q ? -1.0 : 1.0;
+        }
+        case kFonSqrtGroup: {
+            double r = 1.0;
+            for (int j = 0; j < f.rad_n; ++j)
+                r *= fon_slot_value(sp[slot_idx[f.rad_off + j]], fons);
+            double dr = 0.0;
+            for (int j = 0; j < f.rad_n; ++j) {
+                const FonSlot& sj = sp[slot_idx[f.rad_off + j]];
+                if (sj.gen != gen || sj.g != g) continue;
+                const double dvj = sj.use_q ? -1.0 : 1.0;
+                double rest = 1.0;
+                for (int k = 0; k < f.rad_n; ++k)
+                    if (k != j) rest *= fon_slot_value(sp[slot_idx[f.rad_off + k]], fons);
+                dr += dvj * rest;
+            }
+            return dr == 0.0 ? 0.0 : 0.5 / std::sqrt(r) * dr;
+        }
+        default: {                                   // kFonFinterp
+            const FonSlot& s = sp[slot_idx[f.slot]];
+            if (s.gen != gen || s.g != g) return 0.0;
+            const double p = fons.layers[s.gen][s.g].p;
+            const double q = fons.layers[s.gen][s.g].q;
+            return df_interp(p * q) * (q - p);
+        }
+    }
+}
+
+// d(prod)/d(n_{gen,g}): product rule over the n-factor window fon_idx[off..off+n-1].
+template <typename FonsT>
+inline double grad_fon_product_deriv(const FonFactor* fp, const FonSlot* sp,
+                                     const int* fon_idx, const int* slot_idx,
+                                     int off, int n, int gen, int g, const FonsT& fons,
                                      double (*f_interp)(double),
                                      double (*df_interp)(double)) {
     double total = 0.0;
     for (int i = 0; i < n; ++i) {
-        const double d = grad_fon_deriv(pool[off + i], gen, g, fons,
-                                        f_interp, df_interp);
+        const FonFactor& fi = fp[fon_idx[off + i]];
+        const double d = grad_fon_factor_deriv(fi, sp, slot_idx, gen, g, fons,
+                                               f_interp, df_interp);
         if (d == 0.0) continue;
         double rest = 1.0;
-        for (int k = 0; k < n; ++k) {
-            if (k != i) rest *= coupling::fon_value(pool[off + k], fons, f_interp);
-        }
+        for (int k = 0; k < n; ++k)
+            if (k != i) rest *= fon_factor_value(fp[fon_idx[off + k]], sp, slot_idx,
+                                                 fons, f_interp);
         total += d * rest;
     }
     return total;
@@ -113,8 +164,20 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 
 /// d(H_KL)/dn_{gen,g}: product-rule over FON prefactors of every channel plus
 /// the LAGR weight-derivative channel phi * dW.
+/// FOCK is spin-folded (beta = -coeff, F_a - F_b).
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
-                       const coupling::FonFactor* fon_pool,
+                       const FonFactor* fon_pool,
+                       const int* fon_idx,
+                       const FonSlot* slot_pool,
+                       const int* slot_idx,
+                       const coupling::ETermVal* e_val_pool,
+                       const coupling::FockIdxPart* fock_idxpart,
+                       const coupling::FockValPart* fock_valpart,
+                       const int* fock_pack,
+                       const coupling::EriIdxPart* eri_idxpart,
+                       const coupling::EriValPart* eri_valpart,
+                       const int* eri_pack,
+                       const coupling::LagrTerm* lagr_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
@@ -127,7 +190,11 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
 
 /// d(S_KL)/dn_{gen,g} of one pair entry (pure-FON product rule).
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
-                       const coupling::FonFactor* fon_pool,
+                       const FonFactor* fon_pool,
+                       const int* fon_idx,
+                       const FonSlot* slot_pool,
+                       const int* slot_idx,
+                       const coupling::STerm* s_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons);
 
@@ -180,7 +247,7 @@ struct PairSlot {
 };
 
 /// Gradient pool: ordered targets, stationary FON variable set, and pair
-/// slots of every cassette with orders. Built by make_grad_deck.
+/// slots of every cassette with orders.
 struct GradDeck {
     /// SCF energy catalog; .data is static rodata -- outlives the deck.
     const studio::Catalog* catalog;
@@ -196,14 +263,12 @@ struct GradDeck {
 };
 
 /// Build the gradient deck. orders[e] lists the requested roots of cassette e
-/// ({-1} = all physical roots). The followed target -- the one gradient the
-/// driver returns -- is the FIRST-LISTED root of the first nonempty order list
-/// ({-1} follows the lowest root); targets themselves are stored sorted.
-/// Validates every root against its cassette's n_physical, raises on
-/// quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against any other
-/// physical root), and derives the v-range with the same set algebra the
-/// energy run used (SA geminals_active; fon_relax::relax_groups over the
-/// union cassette).
+/// ({-1} = all physical roots). The followed target is the FIRST-LISTED root
+/// of the first nonempty order list ({-1} follows the lowest root); targets
+/// are stored sorted. Validates every root against its cassette's n_physical,
+/// raises on quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against
+/// any other physical root), and derives the v-range via SA geminals_active
+/// and fon_relax::relax_groups over the union cassette.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,

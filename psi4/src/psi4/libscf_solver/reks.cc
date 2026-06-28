@@ -874,11 +874,7 @@ void REKS::print_orbitals() {
     std::sort(schemes.begin(), schemes.end());
     const int n_scheme = static_cast<int>(schemes.size());
 
-    std::vector<std::pair<double, int>> orb_e(nmo);
-    for (int a = 0; a < nmo; ++a) orb_e[a] = std::make_pair(epsilon_a_->get(h, a), a);
-    std::sort(orb_e.begin(), orb_e.end());
-    std::vector<int> rank(nmo);
-    for (int a = 0; a < nmo; ++a) rank[orb_e[a].second] = a;
+    const std::vector<int> rank = mo_energy_rank();
 
     using OrbEntry = std::pair<double, std::pair<std::string, int>>;
     std::vector<OrbEntry> core, vir;
@@ -921,6 +917,7 @@ void REKS::print_orbitals() {
             std::vector<std::vector<double>> fon_by_scheme(
                 n_scheme, std::vector<double>(n_active, std::numeric_limits<double>::quiet_NaN()));
             std::vector<std::string> scheme_pairs(n_scheme);
+            std::vector<std::string> scheme_ranks(n_scheme);
             for (int g : sa_cassette_.geminals_active[0]) {
                 const auto& tpl = sa_cassette_.geminal_templates()[g];
                 const int col = static_cast<int>(
@@ -932,9 +929,17 @@ void REKS::print_orbitals() {
                 if (!scheme_pairs[col].empty()) scheme_pairs[col] += "&";
                 scheme_pairs[col] += "(" + reks::report::orbital_label(p) + ","
                                          + reks::report::orbital_label(q) + ")";
+                // Energy-rank twin of the slot-letter pair, same column.
+                const std::string r_p = std::to_string(rank[active_mo_indices_[p]] + 1) + labels_irrep[h];
+                const std::string r_q = std::to_string(rank[active_mo_indices_[q]] + 1) + labels_irrep[h];
+                if (!scheme_ranks[col].empty()) scheme_ranks[col] += "&";
+                scheme_ranks[col] += "(" + r_p + "," + r_q + ")";
             }
+            // Fold the rank translation into each column header so col_w covers it.
+            for (int c = 0; c < n_scheme; ++c)
+                scheme_pairs[c] += " = " + scheme_ranks[c];
 
-            constexpr int prefix_w = 28;   // "    %4d%-4s%11.6f" (23) + 5-space gap
+            constexpr int prefix_w = 28;   // "    %4d%-4s(%s) %9.6f" (25) + 3-space gap, lbl 1 char
             constexpr int data_w   = 16;   // "n0_a =  1.942743"
             constexpr int col_gap  = 2;
             std::vector<int> col_w(n_scheme);
@@ -955,8 +960,8 @@ void REKS::print_orbitals() {
                 const int apos = std::get<2>(it);
                 const std::string lbl = reks::report::orbital_label(apos);
                 char prefix[64];
-                std::snprintf(prefix, sizeof(prefix), "    %4d%-4s%11.6f     ",
-                              rk, labels_irrep[h].c_str(), e);
+                std::snprintf(prefix, sizeof(prefix), "    %4d%-4s(%s) %9.6f   ",
+                              rk, labels_irrep[h].c_str(), lbl.c_str(), e);
                 std::string row = prefix;
                 for (int c = 0; c < n_scheme; ++c) {
                     const double v = fon_by_scheme[c][apos];
@@ -992,6 +997,7 @@ void REKS::print_orbitals() {
                 std::sort(pairs.begin(), pairs.end());
 
                 std::string scheme;
+                std::string scheme_rank;
                 for (size_t i = 0; i < pairs.size(); ++i) {
                     const int p = pairs[i].first;
                     const int q = pairs[i].second;
@@ -999,8 +1005,14 @@ void REKS::print_orbitals() {
                     const std::string lbl_q = reks::report::orbital_label(q);
                     if (i > 0) scheme += " & ";
                     scheme += "(" + lbl_p + "," + lbl_q + ")";
+                    // Energy-rank twin of the slot-letter pair.
+                    const std::string r_p = std::to_string(rank[active_mo_indices_[p]] + 1) + labels_irrep[h];
+                    const std::string r_q = std::to_string(rank[active_mo_indices_[q]] + 1) + labels_irrep[h];
+                    if (i > 0) scheme_rank += " & ";
+                    scheme_rank += "(" + r_p + "," + r_q + ")";
                 }
-                outfile->Printf("      Geminal Pairs Scheme: %s\n\n", scheme.c_str());
+                outfile->Printf("      Geminal Pairs Scheme: %s  =  %s\n\n",
+                                scheme.c_str(), scheme_rank.c_str());
             }
 
             for (const auto& it : active) {
@@ -1008,8 +1020,8 @@ void REKS::print_orbitals() {
                 const int rk = std::get<1>(it);
                 const int apos = std::get<2>(it);
                 const std::string lbl = reks::report::orbital_label(apos);
-                outfile->Printf("    %4d%-4s%11.6f     n_%s = %9.6f\n",
-                                rk, labels_irrep[h].c_str(), e, lbl.c_str(),
+                outfile->Printf("    %4d%-4s(%s) %9.6f    n_%s = %9.6f\n",
+                                rk, labels_irrep[h].c_str(), lbl.c_str(), e, lbl.c_str(),
                                 fon_of_active_pos[apos]);
             }
         }
@@ -1018,6 +1030,29 @@ void REKS::print_orbitals() {
 
     std::snprintf(hdr, sizeof(hdr), "Virtual (%d):", static_cast<int>(vir.size()));
     print_orbital_pairs(hdr, vir);
+}
+
+// rank[mo] = position of mo when all MOs are sorted by (epsilon_a_, mo_index)
+// ascending, on irrep 0.
+std::vector<int> REKS::mo_energy_rank() const {
+    const int h = 0;
+    const int nmo = nmopi_[h];
+    std::vector<std::pair<double, int>> orb_e(nmo);
+    for (int a = 0; a < nmo; ++a) orb_e[a] = std::make_pair(epsilon_a_->get(h, a), a);
+    std::sort(orb_e.begin(), orb_e.end());
+    std::vector<int> rank(nmo);
+    for (int a = 0; a < nmo; ++a) rank[orb_e[a].second] = a;
+    return rank;
+}
+
+// Energy-rank + irrep label per active slot. Irrep is always "A": REKS forces C1.
+std::vector<std::string> REKS::active_orbital_labels() const {
+    const auto rank = mo_energy_rank();
+    const std::string irrep = molecule_->irrep_labels()[0];
+    std::vector<std::string> out(active_mo_indices_.size());
+    for (size_t k = 0; k < active_mo_indices_.size(); ++k)
+        out[k] = std::to_string(rank[active_mo_indices_[k]] + 1) + irrep;
+    return out;
 }
 
 void REKS::combined_step() {
@@ -1401,7 +1436,8 @@ void REKS::combined_step() {
     }
 
     // BFGS quasi-Newton update for H_oo only. Activation max|g_orb| < 0.25
-    // (Chaban 1997). Powell-damped rank-2; H_ff / H_of recomputed exactly.
+    // (Chaban, Schmidt, Gordon, Theor. Chem. Acc. 97, 88 (1997)).
+    // Powell-damped rank-2; H_ff / H_of recomputed exactly.
     {
         double g_orb_max = 0.0;
         for (int i = 0; i < n_rot; ++i) g_orb_max = std::max(g_orb_max, std::abs(gh.g[i]));
@@ -1626,7 +1662,7 @@ void REKS::combined_step() {
     }
 
     // kDIIS: orbital-gradient DIIS on kappa only at boundary stagnation
-    // (Fischer-Almlof 1992 SO/DIIS, simplified for kappa-reset basis).
+    // (Fischer, Almlof, J. Phys. Chem. 96, 9768 (1992) SO/DIIS, simplified for kappa-reset basis).
     bool kdiis_used = false;
     bool aitken_fired_step = false;
     if (kdiis_stag_count_ >= KDIIS_TRIGGER && kdiis_count_ >= KDIIS_MIN_VEC && n_rot > 0 && !trah_kappa_disabled_) {
@@ -2590,7 +2626,7 @@ void REKS::reks_common_init() {
         trah_state_.trust_radius = 0.1;
     }
 
-    // GVB-DIIS (Muller et al., JCP 100, 1226, 1994).
+    // GVB-DIIS (Muller et al., J. Chem. Phys. 100, 1226 (1994)).
     use_gvb_diis_ = options_.get_bool("REKS_GVB_DIIS");
     if (!use_trah_ && !use_gvb_diis_) {
         reks::report::input_error(
@@ -5814,6 +5850,19 @@ void REKS::print_iteration_diagnostics() {
     for (int p = 0; p < np; ++p) prev_fon_[p] = reel_.fon_state.layers[0][sa_cassette_.geminals_active[0][p]].p;
 }
 
+SharedVector REKS::fon_occupation() const {
+    SharedVector occ = occupation_a();
+    for (int g : sa_cassette_.geminals_active[0]) {    // gen 0 = n
+        const auto& tpl = sa_cassette_.geminal_templates()[g];
+        if (tpl.scheme != 0) continue;                 // scheme 0 = canonical SCF pairs
+        const int mo_p = active_mo_indices_[tpl.orbitals[0]];
+        const int mo_q = active_mo_indices_[tpl.orbitals[1]];
+        occ->set(0, mo_p, 0.5 * reel_.fon_state.layers[0][g].p);
+        occ->set(0, mo_q, 0.5 * reel_.fon_state.layers[0][g].q);
+    }
+    return occ;
+}
+
 SharedMatrix REKS::SI_hamiltonian() const {
     int n = si_result_.n_states;
     auto H = std::make_shared<Matrix>("SI Hamiltonian", n, n);
@@ -6167,6 +6216,8 @@ void REKS::print_state_natural(
     const int n_cfg = sir.n_states;   // config-space dimension (Table A columns, coeffs/rho_diab stride)
     const int N    = nos.n_active;
     if (n_st < 1 || N < 1) return;
+    // active_orbital_labels() dereferences epsilon_a_.
+    if (!epsilon_a_) return;
 
     const std::string ml = reks::report::method_label(
         sa_cassette_,
@@ -6223,7 +6274,13 @@ void REKS::print_state_natural(
 
     outfile->Printf("\n    Table B: per-state FONs and natural orbitals\n");
     outfile->Printf("    --------------------------------------------\n");
-    outfile->Printf("    (u_alpha rows = expansion of NO alpha in active SCF MOs)\n");
+    outfile->Printf("    (u_alpha rows = NO expansion in active SCF MOs; columns = active SCF MO by energy-rank label)\n");
+    // Slot-letter -> energy-rank key; state-independent, printed once.
+    const std::vector<std::string> rk_lab = active_orbital_labels();
+    outfile->Printf("      active SCF MO columns: ");
+    for (int p = 0; p < N; ++p)
+        outfile->Printf(" %s=%s", reks::report::orbital_label(p).c_str(), rk_lab[p].c_str());
+    outfile->Printf("\n");
     for (int k = 0; k < n_st; ++k) {
         outfile->Printf("\n      SSR state %d:\n", k);
 
@@ -6237,8 +6294,7 @@ void REKS::print_state_natural(
             outfile->Printf("        u_alpha[%d]:", alpha);
             for (int p = 0; p < N; ++p) {
                 const double cpa = nos.orbitals[k * N * N + p * N + alpha];
-                const std::string lab = reks::report::orbital_label(p);
-                outfile->Printf("  %+8.4f %-2s", cpa, lab.c_str());
+                outfile->Printf("  %+8.4f %-3s", cpa, rk_lab[p].c_str());
             }
             outfile->Printf("\n");
         }
@@ -6559,13 +6615,11 @@ void REKS::print_fon_table(const reks::studio::Cassette& cassette) const {
     }
     outfile->Printf("    %s\n", rule.c_str());
 
-    // Irrep label is always "A": REKS forces C1.
+    // Energy-rank labels (slot order), matching the orbital-energy block.
+    const std::vector<std::string> rk_lab = active_orbital_labels();
     outfile->Printf("      %-14s ", "Orbital");
-    for (int k = 0; k < n_active; ++k) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%d%s", active_mo_indices_[k] + 1, "A");
-        outfile->Printf(" %10s ", buf);
-    }
+    for (int k = 0; k < n_active; ++k)
+        outfile->Printf(" %10s ", rk_lab[k].c_str());
     outfile->Printf("\n");
 
     // epsilon_a_ irrep 0: REKS is C1.

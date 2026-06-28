@@ -89,188 +89,65 @@ static const char* const SI_CONFIG_DEFS[N_CONFIGS] = {
     "A[(core) Psi_2(a,b) ]",
 };
 
+static const int PAIR_DEPS_INTS[1] = {
+    0,
+};
+
 constexpr int N_PAIRS = 2;
-constexpr int N_FON_POOL = 2;
+constexpr int N_FON_POOL = 5;
+constexpr int N_FON_IDX = 2;
+constexpr int N_FON_SLOT_POOL = 2;
+constexpr int N_FON_SLOT_IDX = 2;
+constexpr int N_FOCK_IDXPART = 0;
+constexpr int N_FOCK_VALPART = 0;
+constexpr int N_FOCK_PACK = 0;
+constexpr int N_ERI_IDXPART = 0;
+constexpr int N_ERI_VALPART = 0;
+constexpr int N_ERI_PACK = 0;
+constexpr int N_LAGR_POOL = 3;
+constexpr int N_E_VAL_POOL = 0;
+constexpr int N_S_ROW_POOL = 0;
 
-// Global product-interned FON pool: every coupling term's (fon_off, fon_n)
-// indexes a contiguous window of this array (P1 unify-tables).
-constexpr coupling::FonFactor FON_POOL[] = {
-    {coupling::kFonSqrt, 0, 0, 0},
-    {coupling::kFonSqrt, 0, 0, 1},
+constexpr FonSlot FON_SLOT_VALUE_POOL[] = {
+    {0, 0, 0},
+    {0, 0, 1},
+};
+constexpr int FON_SLOT_IDX[] = {
+    0, 1,
 };
 
-// -- H[0,1]  PPS1 | OSS1
-constexpr coupling::LagrTerm LAGR_0_1[] = {
-    {0, 1.0, 0, 1},
-    {0, -1.0, 1, 1},
+extern const FonFactor FON_VALUE_POOL[];
+extern const int FON_IDX[];
+extern const coupling::LagrTerm LAGR_ROW_POOL[];
+extern const int LAGR_IDX_INTS[];
+
+const coupling::PairCoupling PAIRS[] = {
+    {0, 1, 0, nullptr, 0, nullptr, 0, &LAGR_IDX_INTS[0], 2, nullptr, 0, nullptr, 0, { {nullptr, 0}, {{&PAIR_DEPS_INTS[0], 1}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}}, {nullptr, 0} }},
+    {1, 2, 0, nullptr, 0, nullptr, 0, &LAGR_IDX_INTS[2], 2, nullptr, 0, nullptr, 0, { {nullptr, 0}, {{&PAIR_DEPS_INTS[0], 1}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}}, {nullptr, 0} }},
 };
 
-// -- H[1,2]  OSS1 | DES1
-constexpr coupling::LagrTerm LAGR_1_2[] = {
-    {0, 1.0, 1, 1},
-    {0, 1.0, 0, 1},
-};
-
-constexpr coupling::PairCoupling PAIRS[] = {
-    {0, 1, 0, nullptr, 0, nullptr, 0, LAGR_0_1, 2, nullptr, 0, nullptr, 0},
-    {1, 2, 0, nullptr, 0, nullptr, 0, LAGR_1_2, 2, nullptr, 0, nullptr, 0},
-};
-
-extern const FonSlot FON_SLOT_POOL_00[];
-extern const FonFactor FON_POOL_00[];
-extern const Term TERM_POOL_00[];
-extern const Cell CELL_POOL_00[];
+extern const TermCoeff TERM_COEFF_POOL[];
+extern const TermWin TERM_WIN_POOL[];
+extern const int TERM_PACK_INTS[];
+extern const CellPq CELL_PQ_POOL[];
+extern const CellWin CELL_WIN_POOL[];
+extern const int CELL_PACK_INTS[];
+extern const int DIAG_FON_IDX[];
 
 namespace {
 
 constexpr int RDM_ELEMS_N = 2;
 const BlockRow RDM_ELEMS[RDM_ELEMS_N] = {
-    {0, 1, 0, 1, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
-    {1, 2, 1, 1, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
+    {0, 1, 10, 1, FON_VALUE_POOL, DIAG_FON_IDX, FON_SLOT_VALUE_POOL, FON_SLOT_IDX, CELL_PQ_POOL, CELL_WIN_POOL, CELL_PACK_INTS, TERM_COEFF_POOL, TERM_WIN_POOL, TERM_PACK_INTS},
+    {1, 2, 11, 1, FON_VALUE_POOL, DIAG_FON_IDX, FON_SLOT_VALUE_POOL, FON_SLOT_IDX, CELL_PQ_POOL, CELL_WIN_POOL, CELL_PACK_INTS, TERM_COEFF_POOL, TERM_WIN_POOL, TERM_PACK_INTS},
 };
 
 constexpr int WEIGHT_ELEMS_N = 3;
 const BlockRow WEIGHT_ELEMS[WEIGHT_ELEMS_N] = {
-    {0, -1, 2, 4, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
-    {1, -1, 6, 2, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
-    {2, -1, 8, 4, FON_POOL_00, FON_SLOT_POOL_00, CELL_POOL_00, TERM_POOL_00},
+    {0, -1, 0, 4, FON_VALUE_POOL, DIAG_FON_IDX, FON_SLOT_VALUE_POOL, FON_SLOT_IDX, CELL_PQ_POOL, CELL_WIN_POOL, CELL_PACK_INTS, TERM_COEFF_POOL, TERM_WIN_POOL, TERM_PACK_INTS},
+    {1, -1, 4, 2, FON_VALUE_POOL, DIAG_FON_IDX, FON_SLOT_VALUE_POOL, FON_SLOT_IDX, CELL_PQ_POOL, CELL_WIN_POOL, CELL_PACK_INTS, TERM_COEFF_POOL, TERM_WIN_POOL, TERM_PACK_INTS},
+    {2, -1, 6, 4, FON_VALUE_POOL, DIAG_FON_IDX, FON_SLOT_VALUE_POOL, FON_SLOT_IDX, CELL_PQ_POOL, CELL_WIN_POOL, CELL_PACK_INTS, TERM_COEFF_POOL, TERM_WIN_POOL, TERM_PACK_INTS},
 };
-
-// Binary search over a sorted-(key_i,key_j) BlockRow index.
-inline const BlockRow* find_block(const BlockRow* rows, int n, int ki, int kj) {
-    int lo = 0, hi = n;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        const BlockRow& r = rows[mid];
-        if (r.key_i < ki || (r.key_i == ki && r.key_j < kj)) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < n && rows[lo].key_i == ki && rows[lo].key_j == kj) return &rows[lo];
-    return nullptr;
-}
-// Binary search over the sorted-(K_i,K_j) off-diagonal coupling PAIRS.
-inline const coupling::PairCoupling* find_pair(const coupling::PairCoupling* rows,
-                                               int n, int ki, int kj) {
-    int lo = 0, hi = n;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        const coupling::PairCoupling& r = rows[mid];
-        if (r.K_i < ki || (r.K_i == ki && r.K_j < kj)) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < n && rows[lo].K_i == ki && rows[lo].K_j == kj) return &rows[lo];
-    return nullptr;
-}
-
-bool has_b50_pair(int K_i, int K_j) {
-    int a = K_i, b = K_j;
-    if (a > b) std::swap(a, b);
-    (void)a; (void)b;
-    return false;
-}
-
-}  // namespace
-
-namespace {
-// PAIR_DEPS_TABLE rows hold IntSpan windows into the flat PAIR_DEPS_INTS[] blob.
-static const int PAIR_DEPS_INTS[2] = {
-    0, 0,
-};
-static const PairDeps PAIR_DEPS_TABLE[2] = {
-    /* [0,1] */ { {nullptr, 0}, {{&PAIR_DEPS_INTS[0], 1}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}}, {nullptr, 0} },
-    /* [1,2] */ { {nullptr, 0}, {{&PAIR_DEPS_INTS[1], 1}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}, {nullptr, 0}}, {nullptr, 0} },
-};
-static const int PAIR_DEPS_KEYS[2][2] = {
-    {0, 1},
-    {1, 2},
-};
-
-const PairDeps* pair_deps_lookup(int K_i, int K_j) {
-    int a = K_i, b = K_j;
-    if (a > b) std::swap(a, b);
-    int lo = 0, hi = 2;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        int kj = PAIR_DEPS_KEYS[mid][0], kk = PAIR_DEPS_KEYS[mid][1];
-        if (kj < a || (kj == a && kk < b)) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < 2 && PAIR_DEPS_KEYS[lo][0] == a && PAIR_DEPS_KEYS[lo][1] == b)
-        return &PAIR_DEPS_TABLE[lo];
-    return nullptr;
-}
-}  // namespace
-
-namespace {
-
-double studio_compute_S_overlap(int Ki, int Kj, const FONSnapshot& fons) {
-    // S_KK == 1 by SI-basis normalization; off-diagonal S_ij from the
-    // coupling s_terms (single source, shared with the gradient).
-    int a = Ki, b = Kj; if (a > b) std::swap(a, b);
-    if (a == b) return 1.0;
-    const coupling::PairCoupling* p = find_pair(PAIRS, N_PAIRS, a, b);
-    if (!p) return 0.0;
-    return coupling::eval_pair_S(*p, FON_POOL, fons);
-}
-
-void studio_compute_RDM_block(int Ki, int Kj, const FONSnapshot& fons,
-                              double* block_out, int N) {
-    for (int i = 0; i < N * N; ++i) block_out[i] = 0.0;
-    int a = Ki, b = Kj; if (a > b) std::swap(a, b);
-    const BlockRow* r = find_block(RDM_ELEMS, RDM_ELEMS_N, a, b);
-    if (!r) return;
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_rdm_block(*r, fons, ctx, block_out, N);
-}
-
-void studio_compute_C_L(int K, const FONSnapshot& fons, std::vector<double>& C_L) {
-    // zero+resize first, never early-return on miss.
-    C_L.assign(N_MICROSTATES, 0.0);
-    const BlockRow* w = find_block(WEIGHT_ELEMS, WEIGHT_ELEMS_N, K, -1);
-    if (!w) return;
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_weight(*w, fons, ctx, C_L);
-}
-
-void studio_weight_derivs_n(int K, int g, const FONSnapshot& fons,
-                             std::vector<double>& dC, std::vector<double>& d2C) {
-    dC.assign(N_MICROSTATES, 0.0);
-    d2C.assign(N_MICROSTATES, 0.0);
-    const BlockRow* w = find_block(WEIGHT_ELEMS, WEIGHT_ELEMS_N, K, -1);
-    if (!w) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp, ::psi::reks::d2f_interp };
-    eval_weight_deriv(*w, fons, dctx, 0, g, dC, d2C);
-}
-
-void studio_weight_mixed_derivs_n(int K, int g_i, int g_j, const FONSnapshot& fons,
-                                   std::vector<double>& d2C_mixed) {
-    d2C_mixed.assign(N_MICROSTATES, 0.0);
-    if (g_i == g_j) return;
-    const BlockRow* w = find_block(WEIGHT_ELEMS, WEIGHT_ELEMS_N, K, -1);
-    if (!w) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp, ::psi::reks::d2f_interp };
-    eval_weight_mixed_deriv(*w, fons, dctx, 0, g_i, g_j, d2C_mixed);
-}
-
-void studio_weight_derivs_m(int K, int g, const FONSnapshot& fons,
-                             std::vector<double>& dC, std::vector<double>& d2C) {
-    dC.assign(N_MICROSTATES, 0.0);
-    d2C.assign(N_MICROSTATES, 0.0);
-    const BlockRow* w = find_block(WEIGHT_ELEMS, WEIGHT_ELEMS_N, K, -1);
-    if (!w) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp, ::psi::reks::d2f_interp };
-    eval_weight_deriv(*w, fons, dctx, 1, g, dC, d2C);
-}
-
-void studio_weight_mixed_derivs_m(int K, int g_i, int g_j, const FONSnapshot& fons,
-                                   std::vector<double>& d2C_mixed) {
-    d2C_mixed.assign(N_MICROSTATES, 0.0);
-    if (g_i == g_j) return;
-    const BlockRow* w = find_block(WEIGHT_ELEMS, WEIGHT_ELEMS_N, K, -1);
-    if (!w) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp, ::psi::reks::d2f_interp };
-    eval_weight_mixed_deriv(*w, fons, dctx, 1, g_i, g_j, d2C_mixed);
-}
 
 }  // namespace
 
@@ -282,23 +159,20 @@ const CatalogData STUDIO_DATA = {
     N_DELTAS, nullptr,
     N_B50_PAIRS, nullptr,
     SI_CONFIG_NAMES, SI_CONFIG_DEFS,
-    N_PAIRS, PAIRS, N_FON_POOL, FON_POOL,
-};
-
-const CatalogFns STUDIO_FNS = {
-    &studio_compute_C_L,
-    { &studio_weight_derivs_n, &studio_weight_derivs_m, nullptr, nullptr, nullptr },
-    &pair_deps_lookup,
-    &studio_compute_RDM_block,
-    &has_b50_pair,
-    &studio_compute_S_overlap,
-    { &studio_weight_mixed_derivs_n, &studio_weight_mixed_derivs_m, nullptr, nullptr, nullptr },
+    N_PAIRS, PAIRS, N_FON_POOL, FON_VALUE_POOL, N_FON_IDX, FON_IDX,
+    N_FOCK_IDXPART, nullptr, N_FOCK_VALPART, nullptr, N_FOCK_PACK, nullptr,
+    N_ERI_IDXPART, nullptr, N_ERI_VALPART, nullptr, N_ERI_PACK, nullptr,
+    N_LAGR_POOL, LAGR_ROW_POOL,
+    N_E_VAL_POOL, nullptr,
+    N_S_ROW_POOL, nullptr,
+    WEIGHT_ELEMS, WEIGHT_ELEMS_N, RDM_ELEMS, RDM_ELEMS_N,
+    FON_SLOT_VALUE_POOL, N_FON_SLOT_POOL, FON_SLOT_IDX, N_FON_SLOT_IDX,
 };
 
 }  // namespace reks22_spin0
 
 Catalog make_studio_reks22_spin0() {
-    return Catalog{ Variant::Reks22_Spin0, &reks22_spin0::STUDIO_DATA, &reks22_spin0::STUDIO_FNS };
+    return Catalog{ Variant::Reks22_Spin0, &reks22_spin0::STUDIO_DATA };
 }
 
 }  // namespace studio

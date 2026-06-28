@@ -58,6 +58,8 @@ bool grad_catalog_available(int N, int M, int spin) {
            (N == 6 && M == 6 && spin == 0);
 }
 
+/// W[p] = sum_L C^SA_L (n_alpha F_a + n_beta F_b)_{p.from, p.to} for each
+/// LagrangianPair p; C^SA_L assembled from SA-ensemble K-weights and extra slots.
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
                                       const FONSnapshot& fons,
                                       const std::vector<SharedMatrix>& F_arows_a_L,
@@ -93,6 +95,8 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
     return W;
 }
 
+/// dW[p]/dn[gen][g]: FON derivative of the SA-weighted Lagrangian W[p]
+/// w.r.t. geminal g of generation gen; extra microstate weights are constant.
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   int gen, int g,
                                   const FONSnapshot& fons,
@@ -128,8 +132,21 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
+/// dH_{Ki Kj}/dn[gen][g] from compact tables: E-term, FOCK (spin-fold
+/// F_alpha - F_beta), Lagrangian (W and dW), and ERI FON-product derivatives.
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
-                       const coupling::FonFactor* fon_pool,
+                       const FonFactor* fon_pool,
+                       const int* fon_idx,
+                       const FonSlot* slot_pool,
+                       const int* slot_idx,
+                       const coupling::ETermVal* e_val_pool,
+                       const coupling::FockIdxPart* fock_idxpart,
+                       const coupling::FockValPart* fock_valpart,
+                       const int* fock_pack,
+                       const coupling::EriIdxPart* eri_idxpart,
+                       const coupling::EriValPart* eri_valpart,
+                       const int* eri_pack,
+                       const coupling::LagrTerm* lagr_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
@@ -141,48 +158,66 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const std::vector<double>& dW) {
     double v = 0.0;
     for (int t = 0; t < pair.n_e; ++t) {
-        const coupling::ETerm& e = pair.e_terms[t];
-        v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
-                                              gen, g, fons, &f_interp, &df_interp)
-               * E_L[e.L];
+        const int L = pair.e_pack[2 * t];
+        const coupling::ETermVal& e = e_val_pool[pair.e_pack[2 * t + 1]];
+        v += e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+                                              e.fon_off, e.fon_n, gen, g, fons,
+                                              &f_interp, &df_interp)
+               * E_L[L];
     }
     for (int t = 0; t < pair.n_fock; ++t) {
-        const coupling::FockTerm& f = pair.fock_terms[t];
-        const SharedMatrix& F = (f.spin == 0) ? F_arows_a_L[f.L] : F_arows_b_L[f.L];
-        v += f.coeff * grad_fon_product_deriv(fon_pool, f.fon_off, f.fon_n,
-                                              gen, g, fons, &f_interp, &df_interp)
-               * (*F)(f.p, active_mo_indices[f.q]);
+        const coupling::FockTerm f = coupling::gather_fock(fock_idxpart, fock_valpart,
+                                                           fock_pack, pair.fock_idx[t]);
+        // beta = -f.coeff (spin-fold): F contraction is F_alpha - F_beta.
+        const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
+                          - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
+        v += f.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+                                              f.fon_off, f.fon_n, gen, g, fons,
+                                              &f_interp, &df_interp)
+               * fval;
     }
     for (int t = 0; t < pair.n_lagr; ++t) {
-        const coupling::LagrTerm& w = pair.lagr_terms[t];
-        v += w.coeff * grad_fon_product_deriv(fon_pool, w.fon_off, w.fon_n,
-                                              gen, g, fons, &f_interp, &df_interp)
+        const coupling::LagrTerm& w = lagr_row_pool[pair.lagr_idx[t]];
+        v += w.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+                                              w.fon_off, w.fon_n, gen, g, fons,
+                                              &f_interp, &df_interp)
                * lagrangians[w.w];
-        v += w.coeff * coupling::fon_product(fon_pool, w.fon_off, w.fon_n, fons, &f_interp)
+        v += w.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx,
+                                           w.fon_off, w.fon_n, fons, &f_interp)
                * dW[w.w];
     }
     for (int t = 0; t < pair.n_eri; ++t) {
-        const coupling::EriTerm& e = pair.eri_terms[t];
-        v += e.coeff * grad_fon_product_deriv(fon_pool, e.fon_off, e.fon_n,
-                                              gen, g, fons, &f_interp, &df_interp)
-               * active_eri.at(e.p, e.q, e.r, e.s);
+        const coupling::EriTerm g_e = coupling::gather_eri(eri_idxpart, eri_valpart,
+                                                           eri_pack, pair.eri_idx[t]);
+        v += g_e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+                                                g_e.fon_off, g_e.fon_n, gen, g, fons,
+                                                &f_interp, &df_interp)
+               * active_eri.at(g_e.p, g_e.q, g_e.r, g_e.s);
     }
     return v;
 }
 
+/// dS_{Ki Kj}/dn[gen][g] from the s_row_pool FON-product derivatives.
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
-                       const coupling::FonFactor* fon_pool,
+                       const FonFactor* fon_pool,
+                       const int* fon_idx,
+                       const FonSlot* slot_pool,
+                       const int* slot_idx,
+                       const coupling::STerm* s_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons) {
     double v = 0.0;
     for (int t = 0; t < pair.n_s; ++t) {
-        const coupling::STerm& s = pair.s_terms[t];
-        v += s.coeff * grad_fon_product_deriv(fon_pool, s.fon_off, s.fon_n,
-                                              gen, g, fons, &f_interp, &df_interp);
+        const coupling::STerm& s = s_row_pool[pair.s_idx[t]];
+        v += s.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+                                              s.fon_off, s.fon_n, gen, g, fons,
+                                              &f_interp, &df_interp);
     }
     return v;
 }
 
+/// FD parity check on dH/dn, dS/dn, and d(DH)/dn (h = 1e-6, tol = 1e-7 rel)
+/// against the analytic catalog evaluators; throws on any failure.
 void selfcheck_dfon_parity(const Catalog& catalog,
                            const Cassette& si_cassette,
                            const Cassette& sa_cassette,
@@ -215,6 +250,35 @@ void selfcheck_dfon_parity(const Catalog& catalog,
     }
 
     const CatalogData* cdata = catalog.data;
+
+    // Bind the compact interned coupling pools once; H/S value and FON-derivative
+    // evaluators read the SAME tables (one catalog, no grad-private copy).
+    auto EH = [&](const coupling::PairCoupling& pr, const FONSnapshot& f,
+                  const std::vector<double>& W) {
+        return coupling::eval_pair_H(pr, cdata->fon_pool, cdata->fon_idx,
+            cdata->fon_slot_pool, cdata->fon_slot_idx, cdata->e_val_pool,
+            cdata->fock_idxpart, cdata->fock_valpart, cdata->fock_pack,
+            cdata->eri_idxpart, cdata->eri_valpart, cdata->eri_pack,
+            cdata->lagr_row_pool, f, E_L, F_arows_a_L, F_arows_b_L,
+            active_mo_indices, active_eri, W);
+    };
+    auto ES = [&](const coupling::PairCoupling& pr, const FONSnapshot& f) {
+        return coupling::eval_pair_S(pr, cdata->fon_pool, cdata->fon_idx,
+            cdata->fon_slot_pool, cdata->fon_slot_idx, cdata->s_row_pool, f);
+    };
+    auto dEH = [&](const coupling::PairCoupling& pr, int gen, int g,
+                   const std::vector<double>& W, const std::vector<double>& dW) {
+        return eval_pair_dH_dn(pr, cdata->fon_pool, cdata->fon_idx, cdata->fon_slot_pool,
+            cdata->fon_slot_idx, cdata->e_val_pool, cdata->fock_idxpart, cdata->fock_valpart,
+            cdata->fock_pack, cdata->eri_idxpart, cdata->eri_valpart, cdata->eri_pack,
+            cdata->lagr_row_pool, gen, g, fons, E_L, F_arows_a_L, F_arows_b_L,
+            active_mo_indices, active_eri, W, dW);
+    };
+    auto dES = [&](const coupling::PairCoupling& pr, int gen, int g) {
+        return eval_pair_dS_dn(pr, cdata->fon_pool, cdata->fon_idx, cdata->fon_slot_pool,
+            cdata->fon_slot_idx, cdata->s_row_pool, gen, g, fons);
+    };
+
     const int n_configs = cdata->n_configs;
     std::vector<const coupling::PairCoupling*> entries;
     std::vector<std::pair<int, int>> kpairs;
@@ -285,17 +349,10 @@ void selfcheck_dfon_parity(const Catalog& catalog,
 
             for (size_t t = 0; t < entries.size(); ++t) {
                 const coupling::PairCoupling& pe = *entries[t];
-                const double H_p = coupling::eval_pair_H(pe, cdata->fon_pool, fp, E_L, F_arows_a_L,
-                                               F_arows_b_L, active_mo_indices,
-                                               active_eri, Wp);
-                const double H_m = coupling::eval_pair_H(pe, cdata->fon_pool, fm, E_L, F_arows_a_L,
-                                               F_arows_b_L, active_mo_indices,
-                                               active_eri, Wm);
+                const double H_p = EH(pe, fp, Wp);
+                const double H_m = EH(pe, fm, Wm);
                 const double fd = (H_p - H_m) / (2.0 * h);
-                const double ana = eval_pair_dH_dn(pe, cdata->fon_pool, gen, g, fons, E_L,
-                                                   F_arows_a_L, F_arows_b_L,
-                                                   active_mo_indices,
-                                                   active_eri, W0, dW);
+                const double ana = dEH(pe, gen, g, W0, dW);
                 const double d = std::abs(fd - ana) / std::max(1.0, std::abs(ana));
                 if (d > max_dH) max_dH = d;
                 if (d > tol) {
@@ -305,9 +362,8 @@ void selfcheck_dfon_parity(const Catalog& catalog,
                         "rel %.3e\n",
                         pe.K_i, pe.K_j, gen, g, fd, ana, d);
                 }
-                const double S_fd = (coupling::eval_pair_S(pe, cdata->fon_pool, fp) -
-                                     coupling::eval_pair_S(pe, cdata->fon_pool, fm)) / (2.0 * h);
-                const double S_ana = eval_pair_dS_dn(pe, cdata->fon_pool, gen, g, fons);
+                const double S_fd = (ES(pe, fp) - ES(pe, fm)) / (2.0 * h);
+                const double S_ana = dES(pe, gen, g);
                 const double dS = std::abs(S_fd - S_ana) / std::max(1.0, std::abs(S_ana));
                 if (dS > max_dS) max_dS = dS;
                 if (dS > tol) {
@@ -345,21 +401,14 @@ void selfcheck_dfon_parity(const Catalog& catalog,
                         const double dE = diag_H(kpairs[t].first, f) -
                                           diag_H(kpairs[t].second, f);
                         const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                        return D * coupling::eval_pair_H(pe, cdata->fon_pool, f, E_L, F_arows_a_L,
-                                               F_arows_b_L,
-                                               active_mo_indices, active_eri, Wf);
+                        return D * EH(pe, f, Wf);
                     };
                     const double fd = (damped(fp, Wp) - damped(fm, Wm)) / (2.0 * h);
                     const double dE0 = diag_H(kpairs[t].first, fons) -
                                        diag_H(kpairs[t].second, fons);
                     const double D0 = p1 * std::exp(-p2 * dE0 * dE0 * dE0 * dE0);
-                    const double H0 = coupling::eval_pair_H(pe, cdata->fon_pool, fons, E_L,
-                                                  F_arows_a_L, F_arows_b_L,
-                                                  active_mo_indices, active_eri, W0);
-                    const double dH0 = eval_pair_dH_dn(pe, cdata->fon_pool, gen, g, fons,
-                                                       E_L, F_arows_a_L,
-                                                       F_arows_b_L, active_mo_indices,
-                                                       active_eri, W0, dW);
+                    const double H0 = EH(pe, fons, W0);
+                    const double dH0 = dEH(pe, gen, g, W0, dW);
                     const double ddE = diag_dH(kpairs[t].first, gen, g) -
                                        diag_dH(kpairs[t].second, gen, g);
                     const double dD = -4.0 * p2 * dE0 * dE0 * dE0 * D0 * ddE;
@@ -391,6 +440,8 @@ void selfcheck_dfon_parity(const Catalog& catalog,
         entries.size(), n_vars, n_skip, max_dH, max_dS, max_diag, max_damp, max_W);
 }
 
+/// Builds a GradDeck: resolves gradient targets, the followed root, SA/relax
+/// v-range variables, and pair slots from the catalog, cassettes, and SI results.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
