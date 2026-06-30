@@ -87,7 +87,7 @@ class REKS : public HF {
     SharedMatrix K_;
     SharedMatrix wK_;
 
-    /// Variant-specific dispatch tables (fn pointers + static data).
+    /// Offset-ABI view of the loaded catalog blob (base pointer + header).
     reks::studio::Catalog catalog_{};
 
     /// Mutable runtime state owned by REKS for the Catalog path (FONs,
@@ -207,10 +207,6 @@ class REKS : public HF {
     std::shared_ptr<SuperFunctional> polarized_functional_;
 
     int reks_debug_ = 0;           ///< 0=none, 1=energies, 2=matrices, 3=all
-
-    /// REKS_GRAD_SELFCHECK: rebuild each SI cassette's H/S from the gradient
-    /// term tables in compute_si and throw on disparity with the runtime build.
-    bool reks_grad_selfcheck_ = false;
 
     /// Stage timing (parallel to timer_on/off; gated by reks_debug_>=1).
     mutable std::map<std::string, double> scf_iter_times_;

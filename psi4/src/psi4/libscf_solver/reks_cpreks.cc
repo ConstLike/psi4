@@ -300,8 +300,8 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
     for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->data->pairs[p].K_j] = p;
+        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
 
     const int n_micro = si_cassette.n_catalog_microstates();
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
@@ -310,29 +310,42 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
 
     // Bind the compact interned coupling pools once;
     // H/S value and FON-derivative evaluators read the SAME tables.
-    const studio::CatalogData* cd = deck.catalog->data;
+    const uint8_t* base = deck.catalog->base;
+    const auto* fon_pool      = deck.catalog->fon_pool(base);
+    const auto* fon_idx       = deck.catalog->fon_idx(base);
+    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
+    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
+    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
+    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
+    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
+    const auto* fock_pack     = deck.catalog->fock_pack(base);
+    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
+    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
+    const auto* eri_pack      = deck.catalog->eri_pack(base);
+    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
+    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
     auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_H(pr, cd->fon_pool, cd->fon_idx,
-            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
-            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
-            cd->eri_pack, cd->lagr_row_pool, f, E_L, F_arows_a_L, F_arows_b_L,
+        return studio::coupling::eval_pair_H(pr, base, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
+            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
+            eri_pack, lagr_row_pool, f, E_L, F_arows_a_L, F_arows_b_L,
             active_mo_indices, active_eri, lagrangians);
     };
     auto ES = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_S(pr, cd->fon_pool, cd->fon_idx,
-            cd->fon_slot_pool, cd->fon_slot_idx, cd->s_row_pool, f);
+        return studio::coupling::eval_pair_S(pr, base, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, s_row_pool, f);
     };
     auto dEH = [&](const studio::coupling::PairCoupling& pr, int gen, int g,
                    const std::vector<double>& dW) {
-        return studio::grad::eval_pair_dH_dn(pr, cd->fon_pool, cd->fon_idx,
-            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
-            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
-            cd->eri_pack, cd->lagr_row_pool, gen, g, fons, E_L, F_arows_a_L,
+        return studio::grad::eval_pair_dH_dn(pr, base, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
+            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
+            eri_pack, lagr_row_pool, gen, g, fons, E_L, F_arows_a_L,
             F_arows_b_L, active_mo_indices, active_eri, lagrangians, dW);
     };
     auto dES = [&](const studio::coupling::PairCoupling& pr, int gen, int g) {
-        return studio::grad::eval_pair_dS_dn(pr, cd->fon_pool, cd->fon_idx,
-            cd->fon_slot_pool, cd->fon_slot_idx, cd->s_row_pool, gen, g, fons);
+        return studio::grad::eval_pair_dS_dn(pr, base, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, s_row_pool, gen, g, fons);
     };
 
     // Diagonal values once (damping arguments).
@@ -367,7 +380,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 if (lo > hi) std::swap(lo, hi);
                 const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
-                const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+                const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
                 double Hij = EH(pe, fons);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                     const double dE = Hdiag[i] - Hdiag[j];
@@ -414,7 +427,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 if (lo > hi) std::swap(lo, hi);
                 const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
-                const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+                const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
                 double dH = dEH(pe, var.gen, var.g, dW);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                     const double H0 = EH(pe, fons);
@@ -526,9 +539,7 @@ void weighted_fock_AO(const studio::Cassette& cassette,
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Va, wK_a.data());
     scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Vb, wK_b.data());
 
-    // XC: per-L full AO operators (no aggregated cache exists -- V_xc is
-    // nonlinear in the density). Stored arows without the AO store = the
-    // gradient host skipped scf::build_full_vxc_ao.
+    // XC: per-L full AO operators (no aggregated cache; V_xc is nonlinear in the density).
     for (int L : cassette.microstates()) {
         const double va = V_a[L];
         const double vb = V_b[L];
@@ -581,24 +592,37 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     double** Mp = res.M_value->pointer(0);
 
     // Bind the compact interned coupling pools once.
-    const studio::CatalogData* cd = deck.catalog->data;
+    const uint8_t* base = deck.catalog->base;
+    const auto* fon_pool      = deck.catalog->fon_pool(base);
+    const auto* fon_idx       = deck.catalog->fon_idx(base);
+    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
+    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
+    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
+    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
+    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
+    const auto* fock_pack     = deck.catalog->fock_pack(base);
+    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
+    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
+    const auto* eri_pack      = deck.catalog->eri_pack(base);
+    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
+    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
     auto fonp = [&](int off, int nf, const studio::FONSnapshot& f) {
-        return studio::fon_product(cd->fon_pool, cd->fon_slot_pool, cd->fon_idx,
-                                   cd->fon_slot_idx, off, nf, f, &f_interp);
+        return studio::fon_product(fon_pool, fon_slot_pool, fon_idx,
+                                   fon_slot_idx, off, nf, f, &f_interp);
     };
     auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_H(pr, cd->fon_pool, cd->fon_idx,
-            cd->fon_slot_pool, cd->fon_slot_idx, cd->e_val_pool, cd->fock_idxpart,
-            cd->fock_valpart, cd->fock_pack, cd->eri_idxpart, cd->eri_valpart,
-            cd->eri_pack, cd->lagr_row_pool, f, reel.E_L, reel.F_MO_arows_a_L,
+        return studio::coupling::eval_pair_H(pr, base, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
+            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
+            eri_pack, lagr_row_pool, f, reel.E_L, reel.F_MO_arows_a_L,
             reel.F_MO_arows_b_L, active_mo_indices, active_eri, reel.lagrangians);
     };
 
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
     for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->data->pairs[p].K_j] = p;
+        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
     for (int i = 0; i < n; ++i) {
@@ -641,7 +665,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             if (lo > hi) std::swap(lo, hi);
             const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
             if (p < 0) continue;
-            const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+            const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
             const double cc = 2.0 * c[i] * c[j];
 
             double D = 1.0;
@@ -661,10 +685,14 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                     W_L[L] -= chain * C_K[L];
             }
 
+            const int* e_pack   = pe.n_e    ? reinterpret_cast<const int*>(base + pe.e_off)    : nullptr;
+            const int* fock_idx = pe.n_fock ? reinterpret_cast<const int*>(base + pe.fock_off) : nullptr;
+            const int* lagr_idx = pe.n_lagr ? reinterpret_cast<const int*>(base + pe.lagr_off) : nullptr;
+            const int* eri_idx  = pe.n_eri  ? reinterpret_cast<const int*>(base + pe.eri_off)  : nullptr;
             // E terms: occupation-difference channel at the term's microstate.
             for (int t = 0; t < pe.n_e; ++t) {
-                const int L = pe.e_pack[2 * t];
-                const studio::coupling::ETermVal& e = cd->e_val_pool[pe.e_pack[2 * t + 1]];
+                const int L = e_pack[2 * t];
+                const studio::coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
                 W_L[L] += cc * D * e.coeff * fonp(e.fon_off, e.fon_n, fons);
             }
 
@@ -674,7 +702,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             // (alpha = +wt on F_a, beta = -wt on F_b).
             for (int t = 0; t < pe.n_fock; ++t) {
                 const studio::coupling::FockTerm f = studio::coupling::gather_fock(
-                    cd->fock_idxpart, cd->fock_valpart, cd->fock_pack, pe.fock_idx[t]);
+                    fock_idxpart, fock_valpart, fock_pack, fock_idx[t]);
                 const double wt = cc * D * f.coeff * fonp(f.fon_off, f.fon_n, fons);
                 if (wt == 0.0) continue;
                 const int rmo = active_mo_indices[f.p];
@@ -697,7 +725,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
 
             // Lagrangian terms: per-L expansion with weights C^SA_L n^s_from.
             for (int t = 0; t < pe.n_lagr; ++t) {
-                const studio::coupling::LagrTerm& w = cd->lagr_row_pool[pe.lagr_idx[t]];
+                const studio::coupling::LagrTerm& w = lagr_row_pool[lagr_idx[t]];
                 const double wt = cc * D * w.coeff * fonp(w.fon_off, w.fon_n, fons);
                 if (wt == 0.0) continue;
                 const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(w.w);
@@ -728,7 +756,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             // of J(C_x C_y^T)).
             for (int t = 0; t < pe.n_eri; ++t) {
                 const studio::coupling::EriTerm g = studio::coupling::gather_eri(
-                    cd->eri_idxpart, cd->eri_valpart, cd->eri_pack, pe.eri_idx[t]);
+                    eri_idxpart, eri_valpart, eri_pack, eri_idx[t]);
                 const double wt = cc * D * g.coeff * fonp(g.fon_off, g.fon_n, fons);
                 if (wt == 0.0) continue;
                 res.eri_carriers.push_back(EriCarrier{g.p, g.q, g.r, g.s, wt});
@@ -813,218 +841,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     return res;
 }
 
-void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
-                             const studio::Reel& reel,
-                             const SharedMatrix& H_core,
-                             const scf::FockExchangePolicy& pol,
-                             int Ncore,
-                             const std::vector<int>& active_mo_indices) {
-    const int n_active = sa_cassette.n_active_orbitals();
-    const int n_micro = sa_cassette.n_total_microstates();
-    const SharedMatrix& Ca = reel.Ca_fock_transform;
-    const int nso = Ca->rowspi()[0];
-    const int nmo = Ca->colspi()[0];
-    double** Cp = Ca->pointer(0);
 
-    std::vector<double> C_sa(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> C_tmp(
-        static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-        sa_cassette.compute_C_L(sa_cassette.K_indices[k], reel.fon_state, C_tmp);
-        for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-            C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
-    }
-    for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-        C_sa[sa_cassette.n_catalog_microstates() + x] = sa_cassette.extra_weights[x];
-
-    auto F_AO = std::make_shared<Matrix>("F_w", nso, nso);
-    auto Gmat = std::make_shared<Matrix>("G", nso, nmo);
-    std::vector<double> built(static_cast<size_t>(nmo), 0.0);
-    std::vector<double> V_a(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> V_b(static_cast<size_t>(n_micro), 0.0);
-
-    // DFT: the weighted rebuild reads the full AO V_xc store; build it if the
-    // gradient host has not yet (selfcheck may run first).
-    const bool has_xc = [&]() {
-        for (int L : sa_cassette.microstates())
-            if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
-                reel.Vxc_arows_a_L[L])
-                return true;
-        return false;
-    }();
-    if (has_xc) {
-        bool built_ao = true;
-        for (int L : sa_cassette.microstates())
-            if (static_cast<size_t>(L) >= reel.Vxc_AO_a_L.size() ||
-                !reel.Vxc_AO_a_L[L]) { built_ao = false; break; }
-        if (!built_ao)
-            throw std::runtime_error(
-                "REKS cpreks::selfcheck_ensemble_fock: XC content without the "
-                "full AO V_xc store; call scf::build_full_vxc_ao first.");
-    }
-
-    int n_bad = 0;
-    double max_d = 0.0;
-    // Per spin: rebuild sum_L C^SA_L F^s_L through the aggregated cache
-    // pattern (incl. the per-L AO V_xc store) and compare every active row
-    // against the stored per-L rows.
-    for (int s = 0; s < 2; ++s) {
-        std::fill(V_a.begin(), V_a.end(), 0.0);
-        std::fill(V_b.begin(), V_b.end(), 0.0);
-        for (int L : sa_cassette.microstates())
-            (s == 0 ? V_a : V_b)[L] = C_sa[L];
-        weighted_fock_AO(sa_cassette, reel, H_core, pol, Ncore, n_active,
-                         V_a, V_b, F_AO);
-        Gmat->gemm(false, false, 1.0, F_AO, Ca, 0.0);
-        for (int i = 0; i < n_active; ++i) {
-            C_DGEMM('T', 'N', 1, nmo, nso, 1.0, &Cp[0][active_mo_indices[i]], nmo,
-                    Gmat->pointer(0)[0], nmo, 0.0, built.data(), nmo);
-            for (int v = 0; v < nmo; ++v) {
-                double stored = 0.0;
-                for (int L : sa_cassette.microstates()) {
-                    if (C_sa[L] == 0.0) continue;
-                    const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[L]
-                                                      : reel.F_MO_arows_b_L[L];
-                    stored += C_sa[L] * Fr->pointer(0)[i][v];
-                }
-                const double d = std::abs(built[v] - stored);
-                if (d > max_d) max_d = d;
-                if (d > 1e-10) {
-                    ++n_bad;
-                    if (n_bad <= 10) {
-                        outfile->Printf(
-                            "  [GRAD-ENS] spin %d row %d col %d: built %20.12e "
-                            "stored %20.12e d %.3e\n",
-                            s, i, v, built[v], stored, d);
-                    }
-                }
-            }
-        }
-    }
-    if (n_bad > 0) {
-        throw std::runtime_error(
-            "REKS cpreks::selfcheck_ensemble_fock: " + std::to_string(n_bad) +
-            " ensemble-Fock entr(ies) differ between the aggregated JK-cache "
-            "pattern and the stored per-microstate rows (see [GRAD-ENS]).");
-    }
-    outfile->Printf(
-        "  Gradient ensemble-Fock parity: PASS (active rows x %d MO cols x 2 "
-        "spins, max |d| = %.3e)\n", nmo, max_d);
-}
-
-void selfcheck_fon_system(const FonSystem& fsys,
-                          const studio::Cassette& sa_cassette,
-                          const studio::Cassette& union_si_cassette,
-                          const studio::FONSnapshot& fons,
-                          const std::vector<double>& E_L) {
-    const int n_micro = sa_cassette.n_catalog_microstates();
-    std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
-
-    // g_fon[v] = dE_SA/dn_v of the SA ensemble at arbitrary fons.
-    auto g_fon = [&](const FonVar& v, const studio::FONSnapshot& f) {
-        double g = 0.0;
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            const int K = sa_cassette.K_indices[k];
-            sa_cassette.compute_weight_derivs(v.gen, K, v.g, f, dC, d2C);
-            double dE = 0.0;
-            for (int L : sa_cassette.config_microstate_writes(K)) dE += dC[L] * E_L[L];
-            g += sa_cassette.K_weights[k] * dE;
-        }
-        return g;
-    };
-
-    int n_bad = 0, n_skip = 0;
-    double max_d = 0.0, max_cross = 0.0;
-    constexpr double h = 1e-6;
-    constexpr double tol = 1e-6;
-    const int n_sa = fsys.n_sa();
-    for (int a = 0; a < n_sa; ++a) {
-        for (int b = 0; b < n_sa; ++b) {
-            const FonVar& vb = fsys.sa[b];
-            const double p = fons.layers[vb.gen][vb.g].p;
-            if (std::min(p, 2.0 - p) < 5e-3) {
-                ++n_skip;
-                continue;
-            }
-            studio::FONSnapshot fp = fons, fm = fons;
-            fp.layers[vb.gen][vb.g] = {p + h, 2.0 - (p + h)};
-            fm.layers[vb.gen][vb.g] = {p - h, 2.0 - (p - h)};
-            const double fd = (g_fon(fsys.sa[a], fp) - g_fon(fsys.sa[a], fm)) / (2.0 * h);
-            double ana = 0.0;
-            if (fsys.sa[a].gen == vb.gen) {
-                // locate within-generation positions
-                int ia = -1, ib = -1, pos = 0;
-                for (int t = 0; t < n_sa; ++t) {
-                    if (fsys.sa[t].gen != vb.gen) continue;
-                    if (t == a) ia = pos;
-                    if (t == b) ib = pos;
-                    ++pos;
-                }
-                const int dim = pos;
-                if (ia >= 0 && ib >= 0)
-                    ana = fsys.H_nn[vb.gen][static_cast<size_t>(ia) * dim + ib];
-            }
-            const double d = std::abs(fd - ana) / std::max(1.0, std::abs(ana));
-            if (fsys.sa[a].gen != vb.gen) {
-                if (d > max_cross) max_cross = d;
-            } else if (d > max_d) {
-                max_d = d;
-            }
-            if (d > tol) {
-                ++n_bad;
-                outfile->Printf(
-                    "  [GRAD-HNN] H_nn[%d:%d,%d:%d]: fd %20.12e ana %20.12e rel %.3e\n",
-                    fsys.sa[a].gen, fsys.sa[a].g, vb.gen, vb.g, fd, ana, d);
-            }
-        }
-    }
-
-    // J parity: FD of G_r vs the stored (analytic within-gen / FD cross-gen)
-    // Jacobian, restricted to columns whose variable sits far enough from the
-    // FON box edge for the FD truncation to be trustworthy.
-    double max_J = 0.0;
-    int n_J_skip = 0;
-    if (fsys.n_relax() > 0) {
-        const int n_rx = fsys.n_relax();
-        constexpr double hJ = 1e-6;
-        for (int s = 0; s < n_rx; ++s) {
-            const FonVar& vs = fsys.relax[s];
-            const double p = fons.layers[vs.gen][vs.g].p;
-            if (std::min(p, 2.0 - p) < 5e-3) {
-                ++n_J_skip;
-                continue;
-            }
-            studio::FONSnapshot fp = fons, fm = fons;
-            fp.layers[vs.gen][vs.g] = {p + hJ, 2.0 - (p + hJ)};
-            fm.layers[vs.gen][vs.g] = {p - hJ, 2.0 - (p - hJ)};
-            const std::vector<double> Gp = relax_residual(fsys, union_si_cassette, fp, E_L);
-            const std::vector<double> Gm = relax_residual(fsys, union_si_cassette, fm, E_L);
-            for (int r = 0; r < n_rx; ++r) {
-                const double fd = (Gp[r] - Gm[r]) / (2.0 * hJ);
-                const double ana = fsys.J[static_cast<size_t>(r) * n_rx + s];
-                const double d = std::abs(fd - ana) / std::max(1.0, std::abs(ana));
-                if (d > max_J) max_J = d;
-                if (d > 1e-6) {
-                    ++n_bad;
-                    outfile->Printf(
-                        "  [GRAD-HNN] J[%d,%d]: fd %20.12e stored %20.12e rel %.3e\n",
-                        r, s, fd, ana, d);
-                }
-            }
-        }
-    }
-
-    if (n_bad > 0) {
-        throw std::runtime_error(
-            "REKS cpreks::selfcheck_fon_system: " + std::to_string(n_bad) +
-            " FON-block entr(ies) failed (see [GRAD-HNN] lines).");
-    }
-    outfile->Printf(
-        "  Gradient FON-block parity: PASS (H_nn %d var(s), %d boundary skip(s), "
-        "max rel %.3e, cross-gen %.3e; J fd-vs-stored %.3e, %d col skip(s))\n",
-        n_sa, n_skip, max_d, max_cross, max_J, n_J_skip);
-}
 
 namespace {
 
@@ -2285,13 +2102,26 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
-    const studio::CatalogData* cd = deck.catalog->data;
+    const uint8_t* base = deck.catalog->base;
+    const auto* fon_pool      = deck.catalog->fon_pool(base);
+    const auto* fon_idx       = deck.catalog->fon_idx(base);
+    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
+    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
+    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
+    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
+    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
+    const auto* fock_pack     = deck.catalog->fock_pack(base);
+    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
+    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
+    const auto* eri_pack      = deck.catalog->eri_pack(base);
+    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
+    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
 
     std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
                                  deck.catalog->data->n_configs, -1);
     for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->data->pairs[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->data->pairs[p].K_j] = p;
+        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
+                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
 
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
@@ -2311,16 +2141,16 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
             if (lo > hi) std::swap(lo, hi);
             const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
             if (p < 0) continue;
-            const studio::coupling::PairCoupling& pe = deck.catalog->data->pairs[p];
+            const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
             const double cc = 2.0 * c[i] * c[j];
             double D = 1.0;
             if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                 const double dE = Hdiag[i] - Hdiag[j];
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 const double H0 = studio::coupling::eval_pair_H(
-                    pe, cd->fon_pool, cd->fon_idx, cd->fon_slot_pool, cd->fon_slot_idx,
-                    cd->e_val_pool, cd->fock_idxpart, cd->fock_valpart, cd->fock_pack,
-                    cd->eri_idxpart, cd->eri_valpart, cd->eri_pack, cd->lagr_row_pool,
+                    pe, base, fon_pool, fon_idx, fon_slot_pool, fon_slot_idx,
+                    e_val_pool, fock_idxpart, fock_valpart, fock_pack,
+                    eri_idxpart, eri_valpart, eri_pack, lagr_row_pool,
                     fons, E_L, F_arows_a_L, F_arows_b_L, active_mo_indices, active_eri,
                     lagrangians);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
@@ -2331,12 +2161,13 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[j]))
                     W_L[L] -= chain * C_K[L];
             }
+            const int* e_pack = pe.n_e ? reinterpret_cast<const int*>(base + pe.e_off) : nullptr;
             for (int t = 0; t < pe.n_e; ++t) {
-                const int L = pe.e_pack[2 * t];
-                const studio::coupling::ETermVal& e = cd->e_val_pool[pe.e_pack[2 * t + 1]];
+                const int L = e_pack[2 * t];
+                const studio::coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
                 W_L[L] += cc * D * e.coeff *
-                          studio::fon_product(cd->fon_pool, cd->fon_slot_pool, cd->fon_idx,
-                                              cd->fon_slot_idx, e.fon_off, e.fon_n, fons,
+                          studio::fon_product(fon_pool, fon_slot_pool, fon_idx,
+                                              fon_slot_idx, e.fon_off, e.fon_n, fons,
                                               &f_interp);
             }
         }
@@ -2585,118 +2416,6 @@ std::vector<TargetSolution> solve_targets(
     return sols;
 }
 
-void selfcheck_aeff_vs_dense(const AEffEngine& A,
-                             const studio::Cassette& sa_cassette,
-                             const studio::Reel& reel,
-                             const ActiveEriTiles& active_eri,
-                             const std::vector<int>& active_mo_indices,
-                             double x_alpha) {
-    const int n_act = static_cast<int>(active_mo_indices.size());
-    const int n_rot_act = n_act * (n_act - 1) / 2;
-
-    // SA per-L weights incl. extras.
-    std::vector<double> C_sa(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-    {
-        std::vector<double> C_tmp(
-            static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            sa_cassette.compute_C_L(sa_cassette.K_indices[k], reel.fon_state, C_tmp);
-            for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-                C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
-        }
-        for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-            C_sa[sa_cassette.n_catalog_microstates() + x] = sa_cassette.extra_weights[x];
-    }
-    const std::vector<double> dense = REKSGradientEngine::compute_orbital_hessian_exact(
-        reel.F_MO_arows_a_L, reel.F_MO_arows_b_L, C_sa, active_eri, sa_cassette,
-        active_mo_indices, x_alpha);
-
-    // Active-active columns of the matrix-free operator.
-    const RotationSpace& rot = A.rot();
-    const int nmo = reel.Ca_fock_transform->colspi()[0];
-    std::vector<int> act_rot(static_cast<size_t>(n_rot_act), -1);
-    {
-        int idx = 0;
-        for (int i = 0; i < n_act; ++i)
-            for (int j = i + 1; j < n_act; ++j)
-                act_rot[idx++] = rot.at(active_mo_indices[i], active_mo_indices[j], nmo);
-    }
-    std::vector<double> mine(static_cast<size_t>(n_rot_act) * n_rot_act, 0.0);
-    for (int c = 0; c < n_rot_act; ++c) {
-        std::vector<double> Y(static_cast<size_t>(rot.n()), 0.0);
-        Y[act_rot[c]] = 1.0;
-        const std::vector<double> AY = A.apply(Y, /*fon_fold=*/false);
-        for (int rr = 0; rr < n_rot_act; ++rr)
-            mine[static_cast<size_t>(rr) * n_rot_act + c] = AY[act_rot[rr]];
-    }
-
-    // The dense reference is symmetrized by construction; apply() is the
-    // raw Jacobian d g_orb/dtheta, whose antisymmetric part is first order in
-    // the converged gradient residual. Compare the symmetric part; report the
-    // asymmetry separately.
-    double max_asym = 0.0;
-    std::vector<double> mine_sym(mine.size(), 0.0);
-    for (int r1 = 0; r1 < n_rot_act; ++r1) {
-        for (int r2 = 0; r2 < n_rot_act; ++r2) {
-            const double a = mine[static_cast<size_t>(r1) * n_rot_act + r2];
-            const double b = mine[static_cast<size_t>(r2) * n_rot_act + r1];
-            mine_sym[static_cast<size_t>(r1) * n_rot_act + r2] = 0.5 * (a + b);
-            max_asym = std::max(max_asym, std::abs(a - b));
-        }
-    }
-
-    // Absolute convention: apply() IS d2E_SA/dtheta2, the same object as the
-    // dense FD-validated block. The fitted scale must be exactly 1; the fit
-    // is kept only to report a clean factor on failure.
-    double ref = 0.0;
-    size_t ref_i = 0;
-    for (size_t i = 0; i < dense.size(); ++i)
-        if (std::abs(dense[i]) > std::abs(ref)) {
-            ref = dense[i];
-            ref_i = i;
-        }
-    if (std::abs(ref) < 1e-12) {
-        outfile->Printf("  Gradient AY-vs-dense parity: SKIP (dense block ~0)\n");
-        return;
-    }
-    const double alpha = mine_sym[ref_i] / ref;
-    if (std::abs(alpha - 1.0) > 1e-6) {
-        throw std::runtime_error(
-            "REKS cpreks::selfcheck_aeff_vs_dense: apply() scale vs the dense "
-            "Hessian is " + std::to_string(alpha) + ", must be exactly 1 in "
-            "the absolute convention.");
-    }
-    int n_bad = 0;
-    double max_d = 0.0;
-    for (size_t i = 0; i < dense.size(); ++i) {
-        const double d = std::abs(mine_sym[i] - alpha * dense[i]) /
-                         std::max(1.0, std::abs(alpha * dense[i]));
-        if (d > max_d) max_d = d;
-        if (d > 1e-8) {
-            ++n_bad;
-            if (n_bad <= 10) {
-                outfile->Printf(
-                    "  [GRAD-AY] H_oo[%zu]: mine %20.12e dense %20.12e (alpha %.6f) "
-                    "rel %.3e\n", i, mine_sym[i], dense[i], alpha, d);
-            }
-        }
-    }
-    if (n_bad > 0) {
-        throw std::runtime_error(
-            "REKS cpreks::selfcheck_aeff_vs_dense: " + std::to_string(n_bad) +
-            " active-active Hessian entr(ies) differ in structure from the dense "
-            "FD-validated TRAH block (see [GRAD-AY]).");
-    }
-    if (max_asym > 1e-4) {
-        throw std::runtime_error(
-            "REKS cpreks::selfcheck_aeff_vs_dense: operator asymmetry " +
-            std::to_string(max_asym) + " far above the convergence-residual "
-            "scale -- structural defect, not SCF noise.");
-    }
-    outfile->Printf(
-        "  Gradient AY-vs-dense parity: PASS (%d x %d active block, scale %.6f, "
-        "max rel %.3e, asym %.3e)\n", n_rot_act, n_rot_act, alpha, max_d, max_asym);
-}
 
 }  // namespace cpreks
 }  // namespace reks

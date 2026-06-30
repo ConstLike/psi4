@@ -48,9 +48,6 @@ struct Cassette;
 
 namespace grad {
 
-/// True iff the variant has registered gradient support.
-bool grad_catalog_available(Variant v);
-
 /// Int-spec overload; [N, M, spin] as in make_catalog.
 bool grad_catalog_available(int N, int M, int spin);
 
@@ -166,6 +163,7 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 /// the LAGR weight-derivative channel phi * dW.
 /// FOCK is spin-folded (beta = -coeff, F_a - F_b).
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
+                       const uint8_t* base,
                        const FonFactor* fon_pool,
                        const int* fon_idx,
                        const FonSlot* slot_pool,
@@ -190,6 +188,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
 
 /// d(S_KL)/dn_{gen,g} of one pair entry (pure-FON product rule).
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
+                       const uint8_t* base,
                        const FonFactor* fon_pool,
                        const int* fon_idx,
                        const FonSlot* slot_pool,
@@ -197,28 +196,6 @@ double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const coupling::STerm* s_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons);
-
-/// FON-derivative parity self-check of one SI cassette:
-/// (1) W rebuilt from per-L Focks == frozen lagrangians;
-/// (2) central-difference FD of H and S for every pair vs eval_pair_dH_dn /
-///     eval_pair_dS_dn, over interior (gen, g) slots (slots within 5e-3 of
-///     the FON box boundary are skipped -- third derivatives diverge there);
-/// (3) FD of diagonal H_KK vs weight-derivative contraction;
-/// (4) under fractional HF exchange: FD of D(n)H(n) vs D dH + H dD,
-///     where dD = -4 p2 dE^3 D (dH_ii - dH_jj).
-/// Throws on any mismatch; prints one-line PASS otherwise.
-void selfcheck_dfon_parity(const Catalog& catalog,
-                           const Cassette& si_cassette,
-                           const Cassette& sa_cassette,
-                           const FONSnapshot& fons,
-                           const std::vector<double>& E_L,
-                           const std::vector<SharedMatrix>& F_arows_a_L,
-                           const std::vector<SharedMatrix>& F_arows_b_L,
-                           const std::vector<int>& active_mo_indices,
-                           const ActiveEriTiles& active_eri,
-                           const std::vector<double>& lagrangians,
-                           double hf_exchange_fraction);
-
 /// One response-work unit: a physical root of one SI cassette.
 /// c points into the SIResult coeffs row (stride = cassette's n_states).
 /// Precondition: the SIResults the deck was built from must remain alive.

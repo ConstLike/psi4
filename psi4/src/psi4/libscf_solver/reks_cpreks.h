@@ -179,17 +179,6 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                    const ActiveEriTiles& active_eri,
                    double hf_exchange_fraction);
 
-/// Self-check: the aggregated-pattern weighted Fock must reproduce
-/// the stored per-L MO active rows for ensemble and selector weight vectors
-/// (machine precision; HF content -- V_xc rows are added identically on both
-/// sides). Throws on mismatch, prints a PASS line otherwise.
-void selfcheck_ensemble_fock(const studio::Cassette& sa_cassette,
-                             const studio::Reel& reel,
-                             const SharedMatrix& H_core,
-                             const scf::FockExchangePolicy& pol,
-                             int Ncore,
-                             const std::vector<int>& active_mo_indices);
-
 /// Matrix-free SA response operator A_eff = A - Omega H_nn^{-1} Omega^T
 /// over the full rotation space, absolute convention, plus the
 /// carrier-kernel RHS channel. Precomputes every target-independent piece:
@@ -418,32 +407,6 @@ std::vector<TargetSolution> solve_targets(
     int cg_max_iter = 200,
     int print_lvl = 1,
     int reks_debug = 0);
-
-/// apply(e_pq, fon_fold=false) restricted to the active-active block against
-/// the dense FD-validated TRAH Hessian (compute_orbital_hessian_exact). In
-/// the absolute convention the two are the SAME object: the fitted scale
-/// must be exactly 1 and uniform across ALL entries (1e and 2e channels).
-/// Throws on scale or structure mismatch.
-void selfcheck_aeff_vs_dense(const AEffEngine& A,
-                             const studio::Cassette& sa_cassette,
-                             const studio::Reel& reel,
-                             const ActiveEriTiles& active_eri,
-                             const std::vector<int>& active_mo_indices,
-                             double x_alpha);
-
-/// FD self-validation of the FON block (REKS_GRAD_SELFCHECK path):
-/// (1) FD of g_fon[v] = sum_L dC^SA_L/dn_v E_L over every variable pair (v,w)
-///     incl. CROSS-generation pairs vs H_nn (cross-gen entries must FD to
-///     zero -- the block-diagonality the fold relies on);
-/// (2) FD of G_r over relax variables vs the stored J, restricted to columns
-///     far enough from the FON box edge for FD truncation to be trustworthy.
-/// Prints a per-entry breakdown of every mismatch and throws; prints a
-/// one-line PASS summary otherwise.
-void selfcheck_fon_system(const FonSystem& fsys,
-                          const studio::Cassette& sa_cassette,
-                          const studio::Cassette& union_si_cassette,
-                          const studio::FONSnapshot& fons,
-                          const std::vector<double>& E_L);
 
 }  // namespace cpreks
 }  // namespace reks

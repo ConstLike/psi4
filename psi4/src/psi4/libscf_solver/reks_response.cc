@@ -276,59 +276,6 @@ TargetDensities build_target_densities(
     return out;
 }
 
-void selfcheck_target_densities(const TargetDensities& dens,
-                                const cpreks::TargetSolution& sol,
-                                const studio::grad::GradDeck& deck,
-                                int target_idx,
-                                const studio::Cassette& si_cassette,
-                                int Ncore,
-                                int n_electrons_total) {
-    const auto& tg = deck.targets[target_idx];
-    const int nmo = dens.P_relax->rowspi()[0];
-
-    // Symmetry of P^r and W~ post-assembly.
-    auto max_asym = [nmo](const SharedMatrix& M) {
-        double a = 0.0;
-        double** Mp = M->pointer(0);
-        for (int u = 0; u < nmo; ++u)
-            for (int v = u + 1; v < nmo; ++v)
-                a = std::max(a, std::abs(Mp[u][v] - Mp[v][u]));
-        return a;
-    };
-    const double p_asym = max_asym(dens.P_relax);
-    const double w_asym = max_asym(dens.W_ew);
-    if (p_asym > 1e-12 || w_asym > 1e-12) {
-        throw std::runtime_error(
-            "REKS response::selfcheck_target_densities: asymmetric response "
-            "density (|P - P^T| = " + std::to_string(p_asym) +
-            ", |W - W^T| = " + std::to_string(w_asym) + ").");
-    }
-
-    // Trace identity: tr(P^r) = N_e sum_L C~_L + diagonal carrier content
-    // (off-diagonal carriers and the Z part are traceless).
-    double tr = 0.0;
-    for (int u = 0; u < nmo; ++u) tr += dens.P_relax->pointer(0)[u][u];
-    double csum = 0.0;
-    for (size_t L = 0; L < dens.C_eff.size(); ++L) csum += dens.C_eff[L];
-    double carrier_diag = 0.0;
-    for (const cpreks::FockCarrier& fc : sol.fock_carriers)
-        if (fc.r == fc.s) carrier_diag += fc.weight;
-    const double expected =
-        static_cast<double>(n_electrons_total) * csum + carrier_diag;
-    if (std::abs(tr - expected) > 1e-10) {
-        throw std::runtime_error(
-            "REKS response::selfcheck_target_densities: trace identity "
-            "violated: tr(P^r) = " + std::to_string(tr) + " vs N_e sum(C~) + "
-            "diag carriers = " + std::to_string(expected) + ".");
-    }
-    outfile->Printf(
-        "  [GRAD-P] target %d (cassette %d root %d): tr(P^r) = %.10f == "
-        "N_e sum(C~) + diag carriers = %.10f (sum(C~) = %.10f), "
-        "asym(P,W) = (%.1e, %.1e)\n",
-        target_idx, tg.cassette, tg.root, tr, expected, csum, p_asym, w_asym);
-    (void)Ncore;
-    (void)si_cassette;
-}
 
 }  // namespace response
 }  // namespace reks

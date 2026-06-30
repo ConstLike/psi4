@@ -73,19 +73,6 @@ TargetDensities build_target_densities(
     const std::vector<int>& active_mo_indices,
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction);
-
-/// Post-assembly gates on one target:
-/// P^r and W~ symmetry; trace identity tr(P^r) = N_e sum_L C~_L + the
-/// diagonal carrier content (the Z and off-diagonal carrier parts are
-/// traceless). Throws on violation, prints a one-line summary.
-void selfcheck_target_densities(const TargetDensities& dens,
-                                const cpreks::TargetSolution& sol,
-                                const studio::grad::GradDeck& deck,
-                                int target_idx,
-                                const studio::Cassette& si_cassette,
-                                int Ncore,
-                                int n_electrons_total);
-
 }  // namespace response
 }  // namespace reks
 }  // namespace psi

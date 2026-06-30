@@ -92,13 +92,11 @@ class ScopedStage {
 // Default SA pool (host policy) as config names; resolved to K by name so the
 // default survives codegen renumbering.
 std::vector<std::string> default_sa_config_names(const reks::studio::Catalog& s) {
-    using reks::studio::Variant;
-    switch (s.variant) {
-        case Variant::Reks22_Spin0: return {"PPS1", "OSS1"};
-        case Variant::Reks44_Spin0: return {"PPS1", "OSS1", "OSS2"};
-        case Variant::Reks66_Spin0: return {"PPS1", "OSS1", "OSS2", "OSS3"};
-    }
-    throw PSIEXCEPTION("default_sa_config_names: unknown Catalog::variant");
+    // PPS1 + OSS1..OSS(M/2), resolved by NAME so the default survives codegen renumbering.
+    std::vector<std::string> names{"PPS1"};
+    const int n_oss = s.data->n_active_orbitals / 2;
+    for (int i = 1; i <= n_oss; ++i) names.push_back("OSS" + std::to_string(i));
+    return names;
 }
 
 // Returns true iff user assigned a value to either form of an alias pair.
@@ -550,7 +548,7 @@ void REKS::finalize() {
         // Cassette-independent data built once: dipole integrals and the
         // active-orbital pair ERIs (frozen orbitals/active space).
         DipoleIntegralCache dip_cache;
-        if (reks::studio::has_diabatic_rdm(catalog_.variant))
+        if (reks::studio::has_diabatic_rdm(catalog_))
             dip_cache = build_dipole_integral_cache();
 
         reks::ActiveEriTiles pair_eris_for_print;
@@ -576,7 +574,7 @@ void REKS::finalize() {
 
             // Diabatic 1-RDM tensor, built once per cassette.
             std::vector<double> rho_diab;
-            if (reks::studio::has_diabatic_rdm(catalog_.variant))
+            if (reks::studio::has_diabatic_rdm(catalog_))
                 rho_diab = reks::rdm::diabatic(reel_, cassette);
 
             SIProperties props = compute_state_properties(cassette, sir, rho_diab, dip_cache);
@@ -2351,7 +2349,6 @@ void REKS::reks_common_init() {
 
     name_ = "REKS";
 
-    reks_grad_selfcheck_ = options_.get_bool("REKS_GRAD_SELFCHECK");
 
     si_computed_ = false;
 
@@ -3203,13 +3200,6 @@ void REKS::compute_si() {
                 &active_mo_indices_, &active_eri_pool);
             reks::si::build_overlap(
                 reel_, cassette, S_si, n_overlap);
-            if (reks_grad_selfcheck_) {
-                reks::studio::grad::selfcheck_dfon_parity(
-                    catalog_, cassette, sa_cassette_, reel_.fon_state, reel_.E_L,
-                    reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
-                    active_mo_indices_, active_eri_pool, reel_.lagrangians,
-                    functional_->x_alpha());
-            }
             si_results_[k] = reks::si::diagonalize(
                 cassette, std::move(H_si), std::move(S_si), n_out);
         }
@@ -3237,7 +3227,9 @@ void REKS::compute_si() {
         }
         bool any = false;
         for (const auto& roots : grad_orders) any = any || !roots.empty();
-        if (any && !reks::studio::grad::grad_catalog_available(catalog_.variant)) {
+        if (any && !reks::studio::grad::grad_catalog_available(
+                       catalog_.data->n_electrons, catalog_.data->n_active_orbitals,
+                       static_cast<int>(options_["REKS"][2].to_double()))) {
             // No gradient catalog for this variant: no deck built.
             outfile->Printf(
                 "  SI_REKS_GRAD ordered, but no gradient catalog is registered for "
@@ -3251,142 +3243,6 @@ void REKS::compute_si() {
             grad_deck_built_ = true;
             reks::studio::grad::print_deck(grad_deck_);
 
-            // FON response block + per-target Y_m. Under REKS_GRAD_SELFCHECK the
-            // block self-validates (H_nn FD incl. cross-generation zeros, relax
-            // Jacobian h-stability) and every Y/y1 is reported.
-            if (reks_grad_selfcheck_) {
-                std::vector<int> union_K;
-                for (const reks::studio::Cassette& cassette : si_cassettes_)
-                    union_K.insert(union_K.end(),
-                                   cassette.K_indices.begin(), cassette.K_indices.end());
-                std::sort(union_K.begin(), union_K.end());
-                union_K.erase(std::unique(union_K.begin(), union_K.end()),
-                              union_K.end());
-                reks::studio::Cassette union_cassette = reks::studio::make_cassette(
-                    catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
-
-                const auto fsys = reks::cpreks::build_fon_system(
-                    grad_deck_, sa_cassette_, union_cassette, reel_.fon_state,
-                    reel_.E_L);
-                reks::cpreks::selfcheck_fon_system(
-                    fsys, sa_cassette_, union_cassette, reel_.fon_state, reel_.E_L);
-                for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
-                    const auto& tg = grad_deck_.targets[t];
-                    const auto Y = reks::cpreks::assemble_Y(
-                        grad_deck_, static_cast<int>(t), fsys,
-                        si_cassettes_[tg.cassette], sa_cassette_, reel_.fon_state,
-                        reel_.E_L, reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
-                        active_mo_indices_, active_eri_pool, reel_.lagrangians,
-                        functional_->x_alpha());
-                    const auto y1 = reks::cpreks::solve_relax_multipliers(fsys, Y);
-                    double Y_norm = 0.0, y1_norm = 0.0;
-                    for (double y : Y) Y_norm += y * y;
-                    for (double y : y1) y1_norm += y * y;
-                    outfile->Printf(
-                        "  [GRAD-Y] target %zu (cassette %d root %d): |Y| = %.6e "
-                        "(%d sa + %d relax), |y1| = %.6e\n",
-                        t, tg.cassette, tg.root, std::sqrt(Y_norm), fsys.n_sa(),
-                        fsys.n_relax(), std::sqrt(y1_norm));
-                }
-
-                // Ensemble-Fock reconstruction parity, then X_m assembly.
-                // DFT: the rebuilds read the per-L full AO V_xc store.
-                reks::scf::build_full_vxc_ao(
-                    reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
-                    uv_potential_, reel_.Ca_fock_transform, active_mo_indices_);
-                const auto pol =
-                    reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
-                reks::cpreks::selfcheck_ensemble_fock(
-                    sa_cassette_, reel_, H_, pol, Ncore_, active_mo_indices_);
-                if (!functional_->needs_xc()) {
-                    const auto rot = reks::cpreks::make_rotation_space(
-                        reel_.Ca_fock_transform->colspi()[0], Ncore_,
-                        active_mo_indices_);
-                    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
-                        const auto& tg = grad_deck_.targets[t];
-                        const auto xr = reks::cpreks::assemble_X(
-                            grad_deck_, static_cast<int>(t), rot,
-                            si_cassettes_[tg.cassette], sa_cassette_, reel_, H_,
-                            pol, Ncore_, active_mo_indices_, active_eri_pool,
-                            functional_->x_alpha());
-                        double X_norm = 0.0;
-                        for (double x : xr.X) X_norm += x * x;
-                        outfile->Printf(
-                            "  [GRAD-X] target %zu (cassette %d root %d): |X| = "
-                            "%.6e (%d rot), carriers fock=%zu eri=%zu\n",
-                            t, tg.cassette, tg.root, std::sqrt(X_norm), rot.n(),
-                            xr.fock_carriers.size(), xr.eri_carriers.size());
-                    }
-
-                    // Response-operator gates, then per-target CP solves.
-                    reks::cpreks::AEffEngine aeff(
-                        rot, fsys, sa_cassette_, reel_, H_, pol, Ncore_,
-                        active_mo_indices_, *jk_, functional_->x_alpha(),
-                        uv_potential_);
-                    {
-                        // The dense reference needs full active-pair ERI
-                        // coverage; the run pool is scoped to the SI needs.
-                        const int n_act =
-                            static_cast<int>(active_mo_indices_.size());
-                        std::vector<std::pair<int, int>> all_pairs;
-                        for (int i = 0; i < n_act; ++i)
-                            for (int j = i; j < n_act; ++j)
-                                all_pairs.push_back({i, j});
-                        const auto gate_eri = compute_active_mo_eri(
-                            active_mo_indices_, all_pairs);
-                        reks::cpreks::selfcheck_aeff_vs_dense(
-                            aeff, sa_cassette_, reel_, gate_eri,
-                            active_mo_indices_, functional_->x_alpha());
-                    }
-                    {
-                        // Zero RHS must return Z = 0 in 0 iterations.
-                        int it0 = 0;
-                        const auto Z0 = reks::cpreks::solve_cg(
-                            aeff, std::vector<double>(rot.n(), 0.0), 1e-9, 50, it0);
-                        double zn = 0.0;
-                        for (double z : Z0) zn += z * z;
-                        if (it0 != 0 || zn != 0.0) {
-                            throw PSIEXCEPTION(
-                                "REKS gradient: zero-RHS CG gate failed.");
-                        }
-                    }
-                    const auto sols = reks::cpreks::solve_targets(
-                        grad_deck_, rot, fsys, aeff, si_cassettes_,
-                        sa_cassette_, union_cassette, reel_, H_, pol, Ncore_,
-                        active_mo_indices_, active_eri_pool,
-                        functional_->x_alpha(), 1e-9, 200, 1, reks_debug_);
-                    std::vector<SharedMatrix> BZs;
-                    {
-                        std::vector<std::vector<double>> Zs;
-                        for (const auto& sol : sols) Zs.push_back(sol.Z);
-                        BZs = aeff.lagrangian_fock_B_block(Zs);
-                    }
-                    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
-                        const auto& tg = grad_deck_.targets[t];
-                        const auto& sol = sols[t];
-                        double zn = 0.0, yn = 0.0;
-                        for (double z : sol.Z) zn += z * z;
-                        for (double y : sol.y) yn += y * y;
-                        outfile->Printf(
-                            "  [GRAD-Z] target %zu (cassette %d root %d): |RHS| = "
-                            "%.6e, |Z| = %.6e (%d CG iters), |y| = %.6e\n",
-                            t, tg.cassette, tg.root, sol.rhs_norm, std::sqrt(zn),
-                            sol.cg_iters, std::sqrt(yn));
-
-                        // Response densities (C~_L, P^r) for this target.
-                        const auto dens = reks::response::build_target_densities(
-                            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol,
-                            BZs[t], si_cassettes_[tg.cassette], sa_cassette_,
-                            union_cassette, reel_, H_, pol, Ncore_,
-                            active_mo_indices_, active_eri_pool,
-                            functional_->x_alpha());
-                        reks::response::selfcheck_target_densities(
-                            dens, sol, grad_deck_, static_cast<int>(t),
-                            si_cassettes_[tg.cassette], Ncore_,
-                            nalpha_ + nbeta_);
-                    }
-                }
-            }
         }
     }
 
@@ -5953,7 +5809,7 @@ REKS::SIProperties REKS::compute_state_properties(
     }
     // Diabatic-RDM availability is variant-global; absent it there are no
     // cross-state dipoles.
-    if (!reks::studio::has_diabatic_rdm(catalog_.variant)) {
+    if (!reks::studio::has_diabatic_rdm(catalog_)) {
         timer_off("REKS: compute_state_properties");
         return out;
     }
@@ -6126,7 +5982,7 @@ void REKS::register_si_wfn_variables(int K,
     }
 
     // Cross-state diabatic 1-RDM rho^(KL): rows K*n_si+L, cols p*N_act+q.
-    if (reks::studio::has_diabatic_rdm(catalog_.variant)) {
+    if (reks::studio::has_diabatic_rdm(catalog_)) {
         const int N_act = sa_cassette_.n_active_orbitals();
         const size_t N2 = static_cast<size_t>(N_act) * N_act;
         auto rho_mat = std::make_shared<Matrix>(
@@ -6140,7 +5996,7 @@ void REKS::register_si_wfn_variables(int K,
 
     // Adiabatic 1-RDM rho^(IJ): rows I*n_st+J, cols p*N_act+q. Physical states
     // only; source stride is config-space n, destination stride n_st.
-    if (reks::studio::has_diabatic_rdm(catalog_.variant) && !props.rho_adiab.empty()) {
+    if (reks::studio::has_diabatic_rdm(catalog_) && !props.rho_adiab.empty()) {
         const int N_act = sa_cassette_.n_active_orbitals();
         const size_t N2 = static_cast<size_t>(N_act) * N_act;
         auto rho_mat = std::make_shared<Matrix>(
@@ -6197,7 +6053,7 @@ REKS::compute_state_natural(const reks::studio::Cassette& cassette,
         timer_off("REKS: compute_state_natural");
         return {};
     }
-    if (!reks::studio::has_diabatic_rdm(catalog_.variant)) {
+    if (!reks::studio::has_diabatic_rdm(catalog_)) {
         timer_off("REKS: compute_state_natural");
         return {};
     }
