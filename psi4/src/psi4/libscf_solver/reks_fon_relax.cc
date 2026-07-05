@@ -55,9 +55,8 @@ constexpr double OUTER_TOL = 1e-7;
 // < OUTER_TOL, so invisible to convergence.
 constexpr double POSTSCF_UPPER_BOUND = 2.0 - 1e-8;
 
-// One FON generation's accessors into the generation-indexed snapshot / cassette
-// / DiagDeps storage. A single `gen` keys every accessor below. `name` is the
-// generation letter (n, m, u, ...).
+// One FON generation's accessors into the generation-indexed snapshot/cassette/
+// DiagDeps storage, all keyed by `gen`. `name` is the generation letter (n, m, u, ...).
 struct SideOps {
     int  gen;
     char name;
@@ -118,7 +117,7 @@ int find_primary_K(const studio::Cassette&  si_cassette,
 // invariant under their swap) are folded to one shared FON, so the minimisation
 // runs on the swap-symmetric manifold (n_red <= N classes); off -> n_red == N.
 // Multistart from 2^n_red corner-points + start point; keeps the lowest-energy
-// result. Returns max_i |x_new[i] - x_old[i]| as the outer-GS termination delta.
+// result. Returns max_i |x_new[i] - x_old[i]|.
 //
 // Hessian diag d2E/dx_i^2 via compute_weight_derivs, off-diag d2E/dx_i dx_j
 // via compute_mixed_weight_derivs.
@@ -203,7 +202,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         return H;
     };
 
-    // Snapshot old values for delta computation.
+    // Snapshot before write_x mutates fons[gs[i]] during the search below.
     std::vector<double> x_old(N);
     {
         auto& fons = side.fons(snap);
@@ -257,14 +256,13 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         cls[i] = root_to_cls[r];
     }
 
-    // Expand a per-class coordinate vector to the full N FONs (x_i = y_cls[i]).
     auto expand = [&cls, N](const std::vector<double>& y) {
         std::vector<double> x(N);
         for (int i = 0; i < N; ++i) x[i] = y[cls[i]];
         return x;
     };
 
-    // Reduced objective on the class coords (x_i = y_cls[i]); the fold is
+    // Reduced coords: x_i = y_cls[i]. Chain rule folds per class:
     // g_c = sum_{i in c} g_i,  H_cd = sum_{i in c, j in d} H_ij.
     FONObjective obj_red;
     obj_red.ndim = n_red;

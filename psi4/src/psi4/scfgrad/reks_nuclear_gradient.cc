@@ -54,8 +54,8 @@ namespace psi {
 namespace scfgrad {
 
 namespace {
-/// One SA cassette track for the gradient sweeps: global microstate index,
-/// ensemble weight C_L, and the spin-resolved AO densities.
+/// L = global microstate index, weight = ensemble weight C_L, Da/Db = the
+/// spin-resolved AO densities.
 struct MicroTrack {
     int          L;
     double       weight;
@@ -100,8 +100,8 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             "reks_sa_gradient: VV10 contributes to the energy but not to the "
             "analytic gradient; use dertype=0.");
 
-    // Track read: SA work list and per-microstate densities off the cassette;
-    // P_SA = Sum_L C_L (Da_L + Db_L).
+    // P_SA = Sum_L C_L (Da_L + Db_L), summed over cassette microstates with
+    // nonzero ensemble weight.
     const auto& cassette = wfn->sa_cassette();
     std::vector<MicroTrack> micro;
     SharedMatrix P_SA;
@@ -139,7 +139,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         W_SA->set_name("REKS W_SA");
     }
 
-    // Sanity: tr(P_SA S) must equal the electron count (P_SA is the Eq.6 density).
+    // Sanity: tr(P_SA S) must equal the total electron count N_e.
     {
         const double tr = P_SA->vector_dot(wfn->S());
         const double expected = static_cast<double>(wfn->nalpha() + wfn->nbeta());
@@ -176,8 +176,6 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         molecule->nuclear_repulsion_energy_deriv1(wfn->get_dipole_field_strength()).clone());
     gradients["Nuclear"]->set_name("Nuclear Gradient");
 
-    // The wavefunction's MintsHelper: carries the staged DF_BASIS_SCF that
-    // DFJKGrad resolves through build_JKGrad.
     auto mints = wfn->mintshelper();
 
     // Term A: one-electron Hellmann-Feynman, all 1e in P_SA.
@@ -201,8 +199,8 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     gradients["Overlap"]->scale(-1.0);
 
     // Term C, J/K channel: one multi-density two-electron derivative sweep
-    // through the SCF_TYPE-matched JKGrad engine (same dispatch as scf_grad.cc);
-    // the engine folds the ensemble weights C_L into the contraction tensors.
+    // through the SCF_TYPE-matched JKGrad engine; the engine folds the
+    // ensemble weights C_L into the contraction tensors.
     {
         const bool   is_hybrid = functional->is_x_hybrid();
         const bool   is_lrc    = functional->is_x_lrc();
@@ -314,7 +312,6 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         gradients["XC"] = xc;
     }
 
-    // Total.
     SharedMatrix total = SharedMatrix(gradients["Nuclear"]->clone());
     total->zero();
     for (const std::string& t : gradient_terms)
@@ -323,7 +320,6 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     total->set_name("Total Gradient");
     gradients["Total"] = total;
 
-    // Per-channel magnitude table (user level): every contribution at a glance.
     outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
     for (const std::string& t : gradient_terms)
         if (gradients.count(t) && t != "Total")

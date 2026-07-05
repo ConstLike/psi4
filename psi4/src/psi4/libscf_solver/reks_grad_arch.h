@@ -48,16 +48,13 @@ struct Cassette;
 
 namespace grad {
 
-/// Int-spec overload; [N, M, spin] as in make_catalog.
+/// True iff a gradient catalog is available for variant (N, M, spin) -- same
+/// tuple as make_catalog.
 bool grad_catalog_available(int N, int M, int spin);
 
-// Geminal free variable: slot.p, slot.q = 2 - slot.p, so d(.q)/d(.p) = -1.
-// f_interp is the Filatov interpolating function of p*q. The compact factor model
-// (reks_arch.h) keys every factor through the shared FonSlot pool: FonFactor.slot
-// (LINEAR/FINTERP) or the radicand window [rad_off, rad_off+rad_n) (SQRT group)
-// indexes slot_idx -> slot_pool.
-
-// Scalar value of one compact factor.
+// q = 2 - p (geminal free variable), so d(.q)/d(.p) = -1; f_interp is the
+// Filatov interpolating function of p*q. Value of one compact factor,
+// dispatched on FonKind.
 template <typename FonsT>
 inline double fon_factor_value(const FonFactor& f, const FonSlot* sp,
                                const int* slot_idx, const FonsT& fons,
@@ -159,9 +156,10 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices);
 
-/// d(H_KL)/dn_{gen,g}: product-rule over FON prefactors of every channel plus
-/// the LAGR weight-derivative channel phi * dW.
-/// FOCK is spin-folded (beta = -coeff, F_a - F_b).
+/// d(H_{K_i,K_j})/dn_{gen,g}: sum over channels (E, FOCK, LAGR, ERI) of the FON
+/// product-rule derivative times the channel value; LAGR additionally adds
+/// coeff*prod(fons) * dW[w] since the lagrangian W[w] itself depends on n.
+/// FOCK channel contracts against F_alpha - F_beta.
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -186,7 +184,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const std::vector<double>& lagrangians,
                        const std::vector<double>& dW);
 
-/// d(S_KL)/dn_{gen,g} of one pair entry (pure-FON product rule).
+/// d(S_{K_i,K_j})/dn_{gen,g} of one pair entry (pure-FON product rule).
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -196,14 +194,38 @@ double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const coupling::STerm* s_row_pool,
                        int gen, int g,
                        const FONSnapshot& fons);
-/// One response-work unit: a physical root of one SI cassette.
+/// One response-work unit: a physical root of one SI cassette, or (when
+/// c_bra is set) the directed transition column (I -> J) of a coupling pair.
 /// c points into the SIResult coeffs row (stride = cassette's n_states).
 /// Precondition: the SIResults the deck was built from must remain alive.
+///
+/// State target (c_bra == nullptr): the response RHS differentiates the
+/// quadratic form c^T (H - E_m S) c.
+/// Transition column (c_bra != nullptr): c_bra = a_I, c = a_J, E_m = E_J
+/// (the KET energy weights the dS rows), root = J; the RHS differentiates
+/// the bilinear form a_I^T (H - E_J S) a_J at frozen coefficients -- the
+/// coupling numerator N_IJ = a_I^T (nabla H - E_J nabla S) a_J.
 struct GradTarget {
     int cassette;
     int root;
     const double* c;
     double E_m;
+    const double* c_bra = nullptr;
+};
+
+/// One nonadiabatic-coupling work unit: the directed pair (I -> J) of two
+/// distinct physical roots of one SI cassette. c_I/c_J point into the
+/// SIResult coeffs rows (stride = the cassette's n_states); same lifetime
+/// precondition as GradTarget::c. The reverse coupling J -> I is minus this
+/// one and is never stored as its own request.
+struct PairRequest {
+    int cassette;
+    int I;
+    int J;
+    const double* c_I;
+    const double* c_J;
+    double E_I;
+    double E_J;
 };
 
 /// One fon_relax-relaxed FON variable: geminal slot g, stationary against the
@@ -213,8 +235,9 @@ struct RelaxVar {
     int K_primary;
 };
 
-/// One off-diagonal SI element of a cassette that carries orders.
+/// One off-diagonal SI element of a cassette with ordered targets.
 /// entry is nullptr when the catalog has no nonzero tables for this pair.
+/// damped: true iff (K_i, K_j) takes the Eq. B50 empirical off-diagonal damping.
 struct PairSlot {
     int cassette;
     int K_i;
@@ -237,6 +260,10 @@ struct GradDeck {
     std::array<std::vector<RelaxVar>, kMaxGen> relax_vars;
 
     std::vector<PairSlot> pairs;
+
+    /// Nonadiabatic coupling requests; every referenced root also appears in
+    /// targets (synthesized when not explicitly ordered).
+    std::vector<PairRequest> nac_pairs;
 };
 
 /// Build the gradient deck. orders[e] lists the requested roots of cassette e
@@ -246,15 +273,27 @@ struct GradDeck {
 /// raises on quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against
 /// any other physical root), and derives the v-range via SA geminals_active
 /// and fon_relax::relax_groups over the union cassette.
+///
+/// nac_orders lists directed root pairs (I, J) of the NAC cassette -- the
+/// first cassette with a nonempty order list, or cassette 0 when every list
+/// is empty (pair-only request; the followed target is then the lowest
+/// pair-referenced root). nac_all = every (I < J) pair over the explicitly
+/// ordered roots of the NAC cassette. Pair roots must be physical (sentinel
+/// and out-of-range roots raise) and distinct; unordered duplicates collapse
+/// to the first listing. Pair roots missing from targets are synthesized
+/// WITHOUT the degen_tol guard: the pair primitives (numerator, gap) stay
+/// well-defined at a degeneracy, unlike an individual state gradient.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
-                        double degen_tol);
+                        double degen_tol,
+                        const std::vector<std::array<int, 2>>& nac_orders = {},
+                        bool nac_all = false);
 
-/// One-block deck summary print: targets (with energies), followed target,
-/// v-range per generation, pair-slot count.
+/// Deck summary print: targets (energies, followed marker), NAC pairs
+/// (gap = E_J - E_I), v-range per generation, pair-slot counts (bound/damped).
 void print_deck(const GradDeck& deck);
 
 }  // namespace grad

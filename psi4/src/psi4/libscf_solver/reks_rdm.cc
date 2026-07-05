@@ -37,8 +37,15 @@ namespace psi {
 namespace reks {
 namespace rdm {
 
-std::vector<double> diabatic(const studio::Reel&      reel,
-                                 const studio::Cassette&  si_cassette) {
+namespace {
+
+// Shared body of diabatic()/diabatic_signed(). signed_offdiag selects the
+// off-diagonal block: false -> symmetrized gamma^(K_i,K_j)_sym, true -> ordered
+// signed gamma^{K_i,K_j}. Diagonal blocks (occupation density) are identical
+// either way.
+std::vector<double> diabatic_impl(const studio::Reel&     reel,
+                                  const studio::Cassette& si_cassette,
+                                  bool                    signed_offdiag) {
     const int    n_si    = static_cast<int>(si_cassette.K_indices.size());
     const int    N_act   = si_cassette.n_active_orbitals();
     const int    n_mic   = si_cassette.n_catalog_microstates();
@@ -48,7 +55,6 @@ std::vector<double> diabatic(const studio::Reel&      reel,
     std::vector<double> rho(n_pair * N2, 0.0);
     if (n_si < 1) return rho;
 
-    // Off-diagonal blocks (K_i != K_j).
     for (int i = 0; i < n_si; ++i) {
         const int K_i = si_cassette.K_indices[i];
         for (int j = 0; j < n_si; ++j) {
@@ -56,8 +62,12 @@ std::vector<double> diabatic(const studio::Reel&      reel,
             const int K_j = si_cassette.K_indices[j];
             double* block =
                 &rho[(static_cast<size_t>(i) * n_si + j) * N2];
-            si_cassette.compute_RDM_block(K_i, K_j, reel.fon_state,
-                                          block, N_act);
+            if (signed_offdiag)
+                si_cassette.compute_RDM_block_signed(K_i, K_j, reel.fon_state,
+                                                     block, N_act);
+            else
+                si_cassette.compute_RDM_block(K_i, K_j, reel.fon_state,
+                                              block, N_act);
         }
     }
 
@@ -80,6 +90,35 @@ std::vector<double> diabatic(const studio::Reel&      reel,
     }
 
     return rho;
+}
+
+}  // namespace
+
+std::vector<double> diabatic(const studio::Reel&      reel,
+                                 const studio::Cassette&  si_cassette) {
+    return diabatic_impl(reel, si_cassette, /*signed_offdiag=*/false);
+}
+
+std::vector<double> diabatic_signed(const studio::Reel&      reel,
+                                        const studio::Cassette&  si_cassette) {
+    return diabatic_impl(reel, si_cassette, /*signed_offdiag=*/true);
+}
+
+std::vector<double> residual_antisym_block(
+    const std::vector<double>& rho_adiab_signed,
+    int I, int J, int n_si, int N_act) {
+    const size_t  N2  = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
+    const double* blk =
+        &rho_adiab_signed[(static_cast<size_t>(I) * n_si + J) * N2];
+    std::vector<double> M(N2, 0.0);
+    for (int p = 0; p < N_act; ++p) {
+        for (int q = 0; q < N_act; ++q) {
+            M[static_cast<size_t>(p) * N_act + q] =
+                blk[static_cast<size_t>(p) * N_act + q] -
+                blk[static_cast<size_t>(q) * N_act + p];
+        }
+    }
+    return M;
 }
 
 std::vector<double> adiabatic(const std::vector<double>& rho_diab,

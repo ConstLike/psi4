@@ -52,6 +52,8 @@ SharedMatrix scfgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
     return G;
 }
 
+// REKS gradient entry: SI response gradient when a gradient deck was built,
+// else the SA gradient.
 SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
 {
     tstart();
@@ -59,8 +61,7 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
     auto reks_wfn = std::dynamic_pointer_cast<scf::REKS>(ref_wfn);
     if (!reks_wfn)
         throw PSIEXCEPTION("reksgrad: wavefunction is not a REKS reference");
-    // SI orders without a deck (no gradient catalog for the variant): refuse
-    // rather than return the SA gradient for an SI follow.
+    // SI_REKS_GRAD ordered targets but no gradient deck was built: throw.
     if (!reks_wfn->has_si_gradient_deck() && options["SI_REKS_GRAD"].has_changed()) {
         bool ordered = false;
         for (int i = 0; i < options["SI_REKS_GRAD"].size(); ++i)
@@ -70,8 +71,6 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
                 "reksgrad: SI_REKS_GRAD orders targets but the wavefunction carries "
                 "no gradient deck. Use dertype=0 (finite differences).");
     }
-    // SI deck ordered -> per-state response gradient; otherwise the
-    // shipped solve-free SA path (bit-identical without a deck).
     SharedMatrix G = reks_wfn->has_si_gradient_deck()
                          ? reks_si_gradient(reks_wfn, options)
                          : reks_sa_gradient(reks_wfn, options);

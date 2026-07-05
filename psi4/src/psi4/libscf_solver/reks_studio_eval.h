@@ -91,6 +91,7 @@ inline double eval_term(const Term& tm, const FonFactor* fp, const FonSlot* sp,
     return tm.coeff * fon_product(fp, sp, fon_idx, slot_idx, tm.fon_off, tm.fon_n, fons, ctx.f_interp);
 }
 
+// gamma_{p,q} = sum_t coeff_t * prod(fon factors), written symmetric: out[p,q] = out[q,p].
 template <typename FonsT>
 inline void eval_rdm_block(const BlockPools& bp, const BlockRow& r, const FonsT& fons,
                            const EvalCtx& ctx, double* out, int N) {
@@ -102,6 +103,25 @@ inline void eval_rdm_block(const BlockPools& bp, const BlockRow& r, const FonsT&
                              bp.fon_idx, bp.fon_slot_idx, fons, ctx);
         out[cell.p * N + cell.q] = acc;
         out[cell.q * N + cell.p] = acc;
+    }
+}
+
+// Ordered signed transition-RDM block: out[p*N+q] = gamma^{K_i,K_j}_{p,q}. The
+// stored cells carry BOTH (p,q) directions with their signs -- no mirroring.
+// transpose=true writes out[q*N+p] instead, yielding gamma^{K_j,K_i} = (gamma^{K_i,K_j})^T.
+template <typename FonsT>
+inline void eval_rdm_block_signed(const BlockPools& bp, const BlockRow& r, const FonsT& fons,
+                                  const EvalCtx& ctx, double* out, int N, bool transpose) {
+    for (int c = 0; c < r.cell_n; ++c) {
+        const Cell cell = load_cell(bp, r.cell_off + c);
+        double acc = 0.0;
+        for (int t = 0; t < cell.term_n; ++t)
+            acc += eval_term(load_term(bp, cell.term_off + t), bp.fon_pool, bp.fon_slot_pool,
+                             bp.fon_idx, bp.fon_slot_idx, fons, ctx);
+        if (transpose)
+            out[cell.q * N + cell.p] = acc;
+        else
+            out[cell.p * N + cell.q] = acc;
     }
 }
 
@@ -145,6 +165,19 @@ inline const coupling::PairCoupling* find_pair(const coupling::PairCoupling* pai
     return nullptr;
 }
 
+// Binary search over the sorted-(key_i<key_j) shared-determinant pair table.
+inline const SdetPair* find_sdet_pair(const SdetPair* pairs, int n, int ki, int kj) {
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const SdetPair& r = pairs[mid];
+        if (r.key_i < ki || (r.key_i == ki && r.key_j < kj)) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < n && pairs[lo].key_i == ki && pairs[lo].key_j == kj) return &pairs[lo];
+    return nullptr;
+}
+
 // Binary search over a sorted-(ki<=kj) pair set: true iff (ki,kj) is present.
 inline bool has_b50(const B50Pair* pairs, int n, int ki, int kj) {
     int a = ki, b = kj;
@@ -161,13 +194,13 @@ inline bool has_b50(const B50Pair* pairs, int n, int ki, int kj) {
 // Weight-derivative kernel: d/dx and d2/dx2 of C_L; x = p-occupation of geminal (gen,g),
 // q = 2 - x, dp/dx = +1, dq/dx = -1, d2/dx2 = 0 for linear slots.
 // Leibniz product rule over Term factors.
-
 struct DerivCtx {
     double (*f_interp)(double);
     double (*df_interp)(double);
     double (*d2f_interp)(double);
 };
 
+/// Value + derivatives w.r.t. one FON DOF: v, d1 = dv/dx, d2 = d2v/dx2.
 struct FacJet { double v, d1, d2; };
 
 // d/dx of one linear slot w.r.t. the FON DOF of geminal (gt,ggt); d2/dx2 == 0.
@@ -210,6 +243,7 @@ inline FacJet fon_factor_jet(const FonFactor& f, const FonSlot* sp, const int* s
             if (s.gen != gt || s.g != ggt) return { v, 0.0, 0.0 };
             double dx = c.q - c.p;                   // d(p*q)/dx at q = 2 - p
             double df = ctx.df_interp(prod);
+            // d2(p*q)/dx2 = -2 (dp/dx=1, dq/dx=-1); chain rule: d2f/dx2 = f''*dx^2 - 2*f'
             return { v, df * dx, ctx.d2f_interp(prod) * dx * dx - 2.0 * df };
         }
     }
@@ -262,6 +296,29 @@ inline void eval_weight_deriv(const BlockPools& bp, const BlockRow& w, const Fon
     }
 }
 
+// Value and 1st FON derivative of a raw Term-pool window [term_off, term_off+term_n):
+//   value = sum_t coeff_t * prod(fon factors)
+//   deriv = d value / dn_{(gen,g)}   (Leibniz product rule, Horner fold)
+template <typename FonsT>
+inline void eval_term_window_jet(const BlockPools& bp, int term_off, int term_n,
+                                 const FonsT& fons, const DerivCtx& ctx,
+                                 int gen, int g, double& value, double& deriv) {
+    value = 0.0;
+    deriv = 0.0;
+    for (int t = 0; t < term_n; ++t) {
+        const Term tm = load_term(bp, term_off + t);
+        double P = 1.0, dP = 0.0;                // product, d/dx by Horner fold
+        for (int k = 0; k < tm.fon_n; ++k) {
+            FacJet j = fon_factor_jet(bp.fon_pool[bp.fon_idx[tm.fon_off + k]],
+                                      bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g, ctx);
+            dP = dP * j.v + P * j.d1;
+            P  = P  * j.v;
+        }
+        value += tm.coeff * P;
+        deriv += tm.coeff * dP;
+    }
+}
+
 // d2C_L/(dx_i dx_j) over a weight BlockRow; x_i,x_j = FON DOFs of geminals (gen,g_i),(gen,g_j).
 template <typename FonsT>
 inline void eval_weight_mixed_deriv(const BlockPools& bp, const BlockRow& w, const FonsT& fons,
@@ -278,7 +335,7 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, const BlockRow& w, con
                 FacJet ji = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, ctx);
                 double dj = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_j, ctx).d1;
                 double dij = fon_factor_mixed2(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, g_j);
-                d2Pij = d2Pij * ji.v + dPi * dj + dPj * ji.d1 + P * dij;
+                d2Pij = d2Pij * ji.v + dPi * dj + dPj * ji.d1 + P * dij;   // old dPi,dPj,P before update
                 dPi   = dPi   * ji.v + P * ji.d1;
                 dPj   = dPj   * ji.v + P * dj;
                 P     = P     * ji.v;
@@ -292,8 +349,8 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, const BlockRow& w, con
 // Off-diagonal SI coupling evaluators (H_ij, S_ij).
 namespace coupling {
 
-// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. base resolves the pair's
-// per-channel int windows (e/fock/lagr/eri/s) by KIND-1 byte offset.
+/// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. base resolves the pair's
+/// per-channel int windows (e/fock/lagr/eri/s) by KIND-1 byte offset.
 double eval_pair_H(const PairCoupling& pair,
                    const uint8_t* base,
                    const FonFactor* fon_pool,
@@ -316,7 +373,7 @@ double eval_pair_H(const PairCoupling& pair,
                    const reks::ActiveEriTiles& active_eri,
                    const std::vector<double>& lagrangians);
 
-// S_ij = <K_i|K_j> pure-FON SI overlap.
+/// S_ij = <K_i|K_j> pure-FON SI overlap.
 double eval_pair_S(const PairCoupling& pair, const uint8_t* base, const FonFactor* fon_pool,
                    const int* fon_idx, const FonSlot* slot_pool, const int* slot_idx,
                    const STerm* s_row_pool, const FONSnapshot& fons);

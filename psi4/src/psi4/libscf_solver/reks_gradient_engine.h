@@ -365,13 +365,11 @@ class REKSGradientEngine {
         std::vector<double> A1e(n_rot * n_rot, 0.0);
         std::vector<double> A2e(n_rot * n_rot, 0.0);
 
-        // Transcription of the A1e/A2e sums above. Outer: microstate L, weight CL=C_L[L],
-        // occupations alpha[.]/beta[.] = n_{a,b}_L. r1=(i,j) and r2=(p,q) are the coupled
-        // rotation pairs -> entry (r1,r2). Occupation differences become dn{a,b}_ij =
-        // n_iL-n_jL and dn{a,b}_pq = n_pL-n_qL; the A1e Kronecker deltas d_ab become the
-        // (i==q)/(i==p)/(j==q)/(j==p) guards; the A2e d_{sigma sigma'} is the same-spin vs
-        // opposite-spin split (coul-exch vs coul). A1e/A2e accumulate per (r1,r2); the
-        // final loop forms H_oo = -2*sym(A1e) + 4*sym(A2e).
+        // Outer: microstate L, weight CL=C_L[L], occupations alpha[.]/beta[.] = n_{a,b}_L.
+        // r1=(i,j) and r2=(p,q) are the coupled rotation pairs -> entry (r1,r2). Occupation
+        // differences become dn{a,b}_ij = n_iL-n_jL and dn{a,b}_pq = n_pL-n_qL; the A1e
+        // Kronecker deltas d_ab become the (i==q)/(i==p)/(j==q)/(j==p) guards; the A2e
+        // d_{sigma sigma'} is the same-spin vs opposite-spin split (coul-exch vs coul).
         for (int L : sa_cassette.microstates_active) {
             const double CL = C_L[L];
             if (std::abs(CL) < 1e-14) continue;
@@ -416,7 +414,6 @@ class REKSGradientEngine {
                     const int dna_pq = static_cast<int>(alpha[p]) - static_cast<int>(alpha[q]);
                     const int dnb_pq = static_cast<int>(beta[p])  - static_cast<int>(beta[q]);
                     if ((dna_pq != 0) || (dnb_pq != 0)) {
-                        // coul = 1/2[(ij|qp)+(ij|pq)]; exch = 1/2 x_alpha[(ip|qj)+(iq|pj)]
                         const double coul = 0.5 * (eri.at(i, j, q, p) + eri.at(i, j, p, q));
                         const double exch = 0.5 * x_alpha * (eri.at(i, p, q, j) + eri.at(i, q, p, j));
                         double a2 = 0.0;

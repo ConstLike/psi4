@@ -47,6 +47,10 @@ std::vector<T> sorted_unique_from_set(const std::set<T>& s) {
 
 }  // namespace
 
+// Dependency closure of K_indices: diagonal H[K,K] deps for every K, plus
+// (SI role only) off-diagonal H[K_i,K_j] pair deps for every K_i<K_j pair
+// present in the catalog. Also folds in any runtime extra determinants and
+// builds the sparse w_configs weight table.
 Cassette make_cassette(Catalog                 catalog,
                        std::vector<int>          K_indices,
                        std::vector<double>       K_weights,
@@ -156,6 +160,8 @@ void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int g_j,
                                            std::vector<double>& d2C_mixed) const {
     const uint8_t* base = catalog_.base;
     d2C_mixed.assign(catalog_.data->n_microstates, 0.0);
+    // g_i == g_j: leaves the zero-fill above. The diagonal d2C/dg_i^2 is
+    // compute_weight_derivs's job, not this strictly-mixed derivative.
     if (g_i == g_j) return;
     const BlockRow* w = find_block(catalog_.weight_elems(base),
                                    catalog_.data->n_weight_elems, K, -1);
@@ -188,6 +194,7 @@ void Cassette::compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
                                  double* block_out, int N_active) const {
     for (int i = 0; i < N_active * N_active; ++i) block_out[i] = 0.0;
     int a = K_i, b = K_j;
+    // Unsigned block is symmetric under K_i<->K_j: canonicalizing to a<=b is exact.
     if (a > b) std::swap(a, b);
     const uint8_t* base = catalog_.base;
     const BlockRow* r = find_block(catalog_.rdm_elems(base),
@@ -198,9 +205,46 @@ void Cassette::compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
     eval_rdm_block(bp, *r, fons, ctx, block_out, N_active);
 }
 
+void Cassette::compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fons,
+                                        double* block_out, int N_active) const {
+    for (int i = 0; i < N_active * N_active; ++i) block_out[i] = 0.0;
+    int a = K_i, b = K_j;
+    // Rows are stored for a < b as gamma^{a,b}; the reverse direction is the
+    // transpose (real configurations). Diagonal has no row: zero-fill stands.
+    const bool transpose = a > b;
+    if (transpose) std::swap(a, b);
+    const uint8_t* base = catalog_.base;
+    const BlockRow* r = find_block(catalog_.rdm_signed_elems(base),
+                                   catalog_.data->n_rdm_signed_elems, a, b);
+    if (!r) return;
+    const BlockPools bp = catalog_.block_pools(base);
+    EvalCtx ctx{ ::psi::reks::f_interp };
+    eval_rdm_block_signed(bp, *r, fons, ctx, block_out, N_active, transpose);
+}
+
 bool Cassette::has_b50_pair(int K_i, int K_j) const {
     return has_b50(catalog_.b50_pairs(catalog_.base),
                    catalog_.data->n_b50_pairs, K_i, K_j);
+}
+
+int Cassette::n_sdet_pairs() const { return catalog_.data->n_sdet_pairs; }
+const SdetPair* Cassette::sdet_pairs() const { return catalog_.sdet_pairs(catalog_.base); }
+const SdetDet*  Cassette::sdet_dets()  const { return catalog_.sdet_dets(catalog_.base); }
+
+const SdetPair* Cassette::find_sdet_pair(int K_i, int K_j) const {
+    int a = K_i, b = K_j;
+    if (a > b) std::swap(a, b);
+    if (a == b) return nullptr;
+    return studio::find_sdet_pair(catalog_.sdet_pairs(catalog_.base),
+                                  catalog_.data->n_sdet_pairs, a, b);
+}
+
+void Cassette::eval_sdet_coeff_jet(int term_off, int term_n, const FONSnapshot& fons,
+                                   int gen, int g, double& value, double& deriv) const {
+    const BlockPools bp = catalog_.block_pools(catalog_.base);
+    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
+                   ::psi::reks::d2f_interp };
+    eval_term_window_jet(bp, term_off, term_n, fons, dctx, gen, g, value, deriv);
 }
 
 IntSpan Cassette::config_microstate_writes(int K) const {

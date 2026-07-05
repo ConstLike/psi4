@@ -295,8 +295,7 @@ void DFJKGrad::compute_gradient() {
 
     stage_densities();
 
-    // => Set up per-slot gradients (replaced by the metric stage, then
-    //    accumulated into by the 3-index derivative stage) <= //
+    // => Zero per-slot J/K/wK output matrices (name tag marks slot > 0) <= //
     int natom = primary_->molecule()->natom();
     gradients_.clear();
     for (int s = 0; s < n_slots_; s++) {
@@ -396,7 +395,6 @@ void DFJKGrad::compute_gradient() {
     // wK^x += 0.5 * (A|pq)^x (A|w|pq)
     // wK^x += 0.5 * (A|w|pq)^x (A|pq)
 
-    // => Slot-0 alias for the single-output interface <= //
     gradients_ = slot_gradients_[0];
 
     // => Close temp files <= //
@@ -966,9 +964,9 @@ void DFJKGrad::build_AB_x_terms()
     const auto streams = k_streams(dens_, unit_a_, unit_b_);
     const auto xstreams = cross_k_streams(cross_, unit_a_);
 
-    // One metric-derivative sweep over every slot's aux-space densities; the
-    // results REPLACE the slot gradients, the 3-index derivative stage then
-    // accumulates into them. Slots without content keep their zero matrices.
+    // One metric-derivative sweep over every slot's aux-space densities,
+    // keyed "<kind> <slot>"; replaces slot_gradients_[slot][kind] (keeping
+    // its display name). Slots without content keep their zero matrices.
     std::map<std::string, SharedMatrix> densities;
 
     for (int slot = 0; slot < n_slots_; slot++) {
@@ -1460,7 +1458,10 @@ void DFJKGrad::build_Amn_x_terms() {
         }
     }
 
-    // => Temporary Gradient Reduction (accumulates onto the metric stage) <= //
+    // => Temporary Gradient Reduction <= //
+    // j_slots[a]/k_slots[a]/w_slots[a] map the compact index a back to its
+    // slot; adds per-thread partials onto slot_gradients_, which already
+    // holds the metric-derivative term.
 
     for (int t = 0; t < df_ints_num_threads_; t++) {
         for (int a = 0; a < nJ; a++)
@@ -2558,7 +2559,6 @@ void DirectJKGrad::compute_gradient() {
             slot_gradients_[s].at("Exchange,LR")->copy(vals["K"][s]);
     }
 
-    // => Slot-0 alias for the single-output interface <= //
     gradients_ = slot_gradients_[0];
 }
 std::map<std::string, std::vector<SharedMatrix>> DirectJKGrad::compute1(
@@ -2589,9 +2589,8 @@ std::map<std::string, std::vector<SharedMatrix>> DirectJKGrad::compute1(
         wKd[d] = dens_[d].wK;
         sd[d] = dens_[d].slot;
     }
-    // Cross sets: J pairs D1 with D2t; K pairs D1 with the same-spin dense
-    // D2s (4-term, like one spin block of the quadratic path). J-only sets
-    // may lack D2s; their K factor is zero.
+    // Per-cross-set pointers and weights; X2sp is null and wKx 0.0 when the
+    // set carries no K contribution (J-only, no D2s).
     const int nx = static_cast<int>(cross_.size());
     std::vector<double**> X1p(nx), X2tp(nx), X2sp(nx);
     std::vector<double> wJx(nx), wKx(nx);
@@ -2711,6 +2710,8 @@ std::map<std::string, std::vector<SharedMatrix>> DirectJKGrad::compute1(
                     size_t delta;
 
                     // => Coulomb Term <= //
+                    // jsum[slot] = sum_{d in slot} wJ_d Dt_d[pq] Dt_d[rs]
+                    //            + sum_{c in slot} wJ_c (D1_c[pq] D2t_c[rs] + D2t_c[pq] D1_c[rs])
 
                     std::fill(accJ.begin(), accJ.end(), 0.0);
                     delta = 0L;
@@ -2772,6 +2773,11 @@ std::map<std::string, std::vector<SharedMatrix>> DirectJKGrad::compute1(
                     }
 
                     // => Exchange Term <= //
+                    // ksum[slot] = sum_{d in slot} wK_d (Da_d[pr]Da_d[qs] + Da_d[ps]Da_d[qr]
+                    //                                  + Db_d[pr]Db_d[qs] + Db_d[ps]Db_d[qr])
+                    //            + sum_{c in slot} wK_c (D1_c[pr]D2s_c[qs] + D2s_c[pr]D1_c[qs]
+                    //                                  + D1_c[ps]D2s_c[qr] + D2s_c[ps]D1_c[qr]),
+                    //   the cross term skipped when D2s_c is absent (J-only cross set)
 
                     std::fill(accK.begin(), accK.end(), 0.0);
                     delta = 0L;

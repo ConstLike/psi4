@@ -43,6 +43,9 @@ namespace reks {
 
 class ActiveEriTiles;
 
+/// CP-REKS coupled-perturbed response: FON and orbital-rotation Lagrange
+/// multipliers for state and residual-NAC targets (Y/X assembly, batched
+/// A_eff CG, back-substitution).
 namespace cpreks {
 
 /// FON response variable: generation gen, intra-generation slot g.
@@ -91,10 +94,14 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            double stat_tol = 1e-5);
 
 /// Y_m of one target over the full flat v-range (sa then relax):
-/// Y_m[v] = sum_K c_K^2 dH_KK/dn_v
-///        + 2 sum_{K<L} c_K c_L ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ),
+/// Y_m[v] = sum_K w_KK dH_KK/dn_v
+///        + sum_{K<L} w_KL ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ),
 /// with the damping chain D dH + H dD on has_b50 pairs under fractional HF
 /// exchange (mirrors si::build_hamiltonian), bare dH otherwise.
+/// Weights: state target w_KK = c_K^2, w_KL = 2 c_K c_L; transition column
+/// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra --
+/// the frozen-coefficient FON rows of a_I^T (H - E_J S) a_J. The
+/// rank-deficient-S eigenvalue correction applies to state targets only.
 std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                int target_idx,
                                const FonSystem& fsys,
@@ -115,6 +122,20 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
 std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
                                             const std::vector<double>& Y);
 
+/// Residual-NAC FON weight w for the adiabatic state pair (I, J), in the sa-FON
+/// DOF space (theory RN FON piece):
+///   w_k = sum_{L,M} a_LI a_MJ sum_D c_LD (dc_MD/dn_k),
+/// summed over shared-determinant pairs (K_i < K_j) and both orderings (L,M) of
+/// each pair, with a_{L,I} = sir.coeffs[I*n_si + L] (n_si = sir.n_states stride).
+/// Returned length sa.size(), indexed like sa (gen-major, slot-ascending) so it
+/// aligns with AEffEngine::omega_at / FonSystem::H_nn with no separate ordering
+/// map. The sign follows the formula directly.
+std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
+                                        const reks::SIResult& sir,
+                                        const studio::FONSnapshot& fons,
+                                        int I, int J,
+                                        const std::vector<FonVar>& sa);
+
 /// Non-redundant orbital rotation space: core-active, core-virtual,
 /// active-virtual and active-active pairs (p < q, MO indices). Core-core and
 /// virtual-virtual rotations leave every microstate determinant invariant.
@@ -126,18 +147,22 @@ struct RotationSpace {
     int at(int p, int q, int nmo) const { return index[p * nmo + q]; }
 };
 
+/// Builds `pairs`/`index` above for MOs 0..nmo-1: core = [0, Ncore), active =
+/// active_mo_indices, virtual = the remainder.
 RotationSpace make_rotation_space(int nmo, int Ncore,
                                   const std::vector<int>& active_mo_indices);
 
 /// One potential-response carrier of X_m's kernel channel (and nuclear
 /// channel (E)): weight * C_s C_r^T one-sided transition density of
-/// microstate L, spin s. weight folds 2 c_K c_K', the term coefficient, the
-/// FON prefactor, the damping factor, and (lagrangian expansion) C^SA_L n^s.
+/// microstate L, spin s. weight folds the config-pair weight (2 c_K c_K'
+/// for a state target, b_K c_K' + b_K' c_K for a transition column), the
+/// term coefficient, the FON prefactor, the damping factor, and
+/// (lagrangian expansion) C^SA_L n^s.
 struct FockCarrier {
     int L;
     int spin;
-    int r;        ///< active-orbital indices (active order)
-    int s;
+    int r;        ///< active-orbital index (active order)
+    int s;        ///< active-orbital index (active order)
     double weight;
 };
 
@@ -158,14 +183,16 @@ struct EriCarrier {
 /// (diagonal + off-diagonal E + damping chain) and the stored-arows rotation
 /// entries of the Fock/lagrangian channels.
 struct XResult {
-    std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq,
-                                          ///< absolute
+    std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq
+                                          ///< (transition column:
+                                          ///< d(c_bra^T H c)/dtheta_pq), absolute
     SharedMatrix M_value;                 ///< value-channel Lagrangian Fock (MO),
                                           ///< crew rows (1/2) M_Delta^T; X = -2 x antisym.
     std::vector<FockCarrier> fock_carriers;
     std::vector<EriCarrier> eri_carriers;
 };
 
+/// Assembles target_idx's XResult (see above) over the rotation space `rot`.
 XResult assemble_X(const studio::grad::GradDeck& deck,
                    int target_idx,
                    const RotationSpace& rot,
@@ -380,6 +407,16 @@ struct TargetSolution {
     double cg_resid = 0.0;   ///< achieved |A_eff Z + RHS|
 };
 
+/// Residual-NAC response of one adiabatic state pair: the rotation-space
+/// multiplier z_M (A z_M = vec(M) - Omega H_nn^{-1} w) and the fully
+/// back-substituted FON adjoint zeta_n = H_nn^{-1} w - H_nn^{-1} Omega z_M (the
+/// analog of the state y = -H_nn^{-1}(Y' + Omega^T Z)); the -H_nn^{-1} Omega
+/// z_M term is required, not an optional refinement.
+struct PairResidual {
+    std::vector<double> z_M;
+    std::vector<double> zeta_n;
+};
+
 /// Full response solve of EVERY deck target, batched:
 ///   per target: Y_m -> y1 (triangular relax rows) -> X_m (occupation/rotation
 ///   channels); ONE carrier-kernel JK serves all targets; per target: relax
@@ -388,6 +425,12 @@ struct TargetSolution {
 ///   target: back-substitution y = -H_nn^{-1} (Y' + Omega^T Z).
 /// si_cassettes is the host's full cassette list (each target indexes its
 /// own); returns one TargetSolution per deck target, deck order.
+///
+/// pair_M_active / pair_w (parallel, one entry per adiabatic coupling pair)
+/// add carrier-free residual-NAC columns to the same batch: pair_M_active[k]
+/// is the N_act*N_act antisymmetric transition-RDM block, pair_w[k] the
+/// sa-space FON weight. Their solutions are written to *pair_resids (resized to
+/// the pair count). Empty pair lists leave the state solve byte-identical.
 std::vector<TargetSolution> solve_targets(
     const studio::grad::GradDeck& deck,
     const RotationSpace& rot,
@@ -403,6 +446,9 @@ std::vector<TargetSolution> solve_targets(
     const std::vector<int>& active_mo_indices,
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction,
+    const std::vector<std::vector<double>>& pair_M_active = {},
+    const std::vector<std::vector<double>>& pair_w = {},
+    std::vector<PairResidual>* pair_resids = nullptr,
     double cg_tol = 1e-9,
     int cg_max_iter = 200,
     int print_lvl = 1,

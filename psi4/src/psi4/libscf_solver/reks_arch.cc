@@ -68,8 +68,8 @@ std::filesystem::path catalog_blob_path(int N, int M, int spin) {
 
 }  // namespace
 
-// A variant is supported iff its blob file exists. Probes the filesystem only (runs
-// before make_catalog), so it must not map the blob.
+// True iff the blob file exists on disk; a lightweight existence check that never
+// opens or maps the blob (make_catalog does the actual load and validation).
 bool variant_supported(int N, int M, int spin) {
     std::error_code ec;
     return std::filesystem::exists(catalog_blob_path(N, M, spin), ec);
@@ -106,12 +106,14 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 1u;
+constexpr uint32_t kBlobVersion   = 2u;  // requires signed transition-RDM rows + sdet pair table
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout hash from reks_layout.json (build-generated into reks_layout_hash.h).
 constexpr uint64_t kReksLayoutHash = REKS_LAYOUT_HASH;
 constexpr size_t   kPreambleSize   = 24;  // magic+version+endian (u32*3) + hash (u64) + blob_size (u32)
 
+// Checks magic, version, endian tag, layout hash, and blob size against the preamble
+// constants above; throws PSIEXCEPTION on the first mismatch (fail-closed).
 void validate_preamble(const uint8_t* base, size_t size) {
     // Reject a truncated file before any header read goes out of bounds: the
     // preamble + the fixed CatalogData header must both fit.
@@ -174,6 +176,9 @@ void validate_blob_offsets(const uint8_t* base, uint32_t blob_size, const Catalo
     span(h->off_term_coeff,        h->n_term_coeff,       sizeof(TermCoeff),             "term_coeff");
     span(h->off_term_win,          h->n_term_win,         sizeof(TermWin),               "term_win");
     span(h->off_term_pack,         h->n_term_pack,        sizeof(int),                   "term_pack");
+    span(h->off_rdm_signed_elems,  h->n_rdm_signed_elems, sizeof(BlockRow),              "rdm_signed_elems");
+    span(h->off_sdet_pairs,        h->n_sdet_pairs,       sizeof(SdetPair),              "sdet_pairs");
+    span(h->off_sdet_dets,         h->n_sdet_dets,        sizeof(SdetDet),               "sdet_dets");
 
     // Nested KIND-1 int windows inside the PairCoupling / DiagDeps records (read only after
     // their parent pool spans above are validated, so these dereferences are in-bounds).
@@ -257,6 +262,8 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
+// Loads, validates, and returns the process-lifetime cached Catalog for (N, M, spin);
+// only the first request per key touches the filesystem.
 Catalog make_catalog(int N, int M, int spin) {
     // std::map nodes are pointer-stable; buf.data()/&hdr stay valid for process
     // lifetime. Buffer is immutable after init; reads are lock-free.
@@ -280,7 +287,6 @@ Catalog make_catalog(int N, int M, int spin) {
         if (!f.read(reinterpret_cast<char*>(entry.buf.data()), size))
             throw PSIEXCEPTION("REKS catalog blob: read failed: " + path.string());
 
-        // Fail-closed: reject any magic/version/endian/layout-hash/size mismatch.
         validate_preamble(entry.buf.data(), entry.buf.size());
         std::memcpy(&entry.hdr, entry.buf.data() + kPreambleSize, sizeof(CatalogData));
         // The filename is the only binding of bytes to variant; cross-check the active
@@ -291,7 +297,6 @@ Catalog make_catalog(int N, int M, int spin) {
                                ", requested M=" + std::to_string(M) + ")");
         it = registry.emplace(key, std::move(entry)).first;
 
-        // Fail-closed: every offset reachable from the header must stay inside the blob.
         const uint8_t* base = it->second.buf.data();
         const CatalogData* hd = &it->second.hdr;
         validate_blob_offsets(base, static_cast<uint32_t>(it->second.buf.size()), hd);
@@ -422,7 +427,7 @@ double eval_pair_H(const PairCoupling& pair,
     for (int t = 0; t < pair.n_fock; ++t) {
         const FockTerm f = gather_fock(fock_idxpart, fock_valpart, fock_pack,
                                        fock_idx[t]);
-        // beta = -f.coeff; F_arows: row = f.p (active order), col = active_mo_indices[f.q].
+        // F_arows: row = f.p (active order), col = active_mo_indices[f.q].
         const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
                           - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
         v += f.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, f.fon_off, f.fon_n, fons, &f_interp) * fval;
@@ -441,6 +446,7 @@ double eval_pair_H(const PairCoupling& pair,
     return v;
 }
 
+// S_{KL} = sum over the s term class: each term c_t * prod(FONs_t).
 double eval_pair_S(const PairCoupling& pair, const uint8_t* base, const FonFactor* fon_pool,
                    const int* fon_idx, const FonSlot* slot_pool, const int* slot_idx,
                    const STerm* s_row_pool, const FONSnapshot& fons) {

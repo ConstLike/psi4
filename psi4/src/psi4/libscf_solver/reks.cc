@@ -49,6 +49,7 @@
 #include "psi4/physconst.h"
 
 #include <cmath>
+#include <cctype>
 #include <algorithm>
 #include <string>
 #include <array>
@@ -87,6 +88,20 @@ class ScopedStage {
     std::map<std::string, double>* bucket_;
     const char* key_;
     std::chrono::steady_clock::time_point start_;
+};
+
+// RAII guard for the global timer_on/timer_off registry. A throw between on
+// and off would leave the timer running and poison every later run in the
+// same process ("Timer ... is already on"); scope exit always turns it off.
+class ScopedTimer {
+   public:
+    explicit ScopedTimer(const char* key) : key_(key) { timer_on(key_); }
+    ~ScopedTimer() { timer_off(key_); }
+    ScopedTimer(const ScopedTimer&) = delete;
+    ScopedTimer& operator=(const ScopedTimer&) = delete;
+
+   private:
+    std::string key_;
 };
 
 // Default SA pool (host policy) as config names; resolved to K by name so the
@@ -3102,7 +3117,7 @@ void REKS::build_sa_focks() {
 
 void REKS::compute_si() {
     if (si_computed_) return;
-    timer_on("REKS: compute_si");
+    ScopedTimer si_timer("REKS: compute_si");
     // Do NOT refresh reel_.Ca_fock_transform to the live Ca_ here. finalize()
     // re-anchored the SA base densities onto this Fock-snapshot (the state of
     // record: E_L, Focks, lagrangians, FONs all evaluated from it), and the live
@@ -3208,9 +3223,11 @@ void REKS::compute_si() {
     if (!si_results_.empty()) si_result_ = si_results_[0];
     si_computed_ = true;
 
-    // Gradient deck: built only when SI_REKS_GRAD orders targets. Validates
-    // roots/degeneracy and derives the v-range.
-    if (options_["SI_REKS_GRAD"].has_changed() && !si_results_.empty()) {
+    // Gradient deck: built when SI_REKS_GRAD orders targets or SI_REKS_NAC
+    // orders coupling pairs.
+    if ((options_["SI_REKS_GRAD"].has_changed() ||
+         options_["SI_REKS_NAC"].has_changed()) &&
+        !si_results_.empty()) {
         std::vector<std::vector<int>> grad_orders;
         {
             Data& src = options_["SI_REKS_GRAD"];
@@ -3225,12 +3242,54 @@ void REKS::compute_si() {
                 grad_orders.push_back(std::move(roots));
             }
         }
-        bool any = false;
+        // SI_REKS_NAC: [I, J] root-pair entries, or the single entry ALL.
+        std::vector<std::array<int, 2>> nac_orders;
+        bool nac_all = false;
+        {
+            Data& src = options_["SI_REKS_NAC"];
+            const int n = static_cast<int>(src.size());
+            for (int i = 0; i < n; ++i) {
+                const std::string t = src[i].type();
+                if (t == "string" || t == "istring") {
+                    std::string s = src[i].to_string();
+                    std::transform(s.begin(), s.end(), s.begin(),
+                                   [](unsigned char c) { return std::toupper(c); });
+                    if (s != "ALL")
+                        reks::report::input_error(
+                            "SI_REKS_NAC: unknown entry '" + src[i].to_string() +
+                            "'; entries are [I, J] root pairs or the single "
+                            "entry ALL.");
+                    nac_all = true;
+                } else if (t == "array") {
+                    if (src[i].size() != 2)
+                        reks::report::input_error(
+                            "SI_REKS_NAC: entry " + std::to_string(i) + " has " +
+                            std::to_string(src[i].size()) +
+                            " element(s); a root pair is [I, J].");
+                    nac_orders.push_back(
+                        {src[i][0].to_integer(), src[i][1].to_integer()});
+                } else {
+                    reks::report::input_error(
+                        "SI_REKS_NAC: entry " + std::to_string(i) +
+                        " is neither an [I, J] root pair nor ALL.");
+                }
+            }
+            if (nac_all && n > 1)
+                reks::report::input_error("SI_REKS_NAC: ALL must be the only entry.");
+        }
+        const bool any_nac = nac_all || !nac_orders.empty();
+        bool any = any_nac;
         for (const auto& roots : grad_orders) any = any || !roots.empty();
         if (any && !reks::studio::grad::grad_catalog_available(
                        catalog_.data->n_electrons, catalog_.data->n_active_orbitals,
                        static_cast<int>(options_["REKS"][2].to_double()))) {
-            // No gradient catalog for this variant: no deck built.
+            // Couplings have no dertype=0 fallback: refuse rather than
+            // silently drop the request.
+            if (any_nac)
+                reks::report::input_error(
+                    "SI_REKS_NAC: no analytic gradient catalog is registered "
+                    "for this REKS variant; nonadiabatic couplings have no "
+                    "dertype=0 fallback.");
             outfile->Printf(
                 "  SI_REKS_GRAD ordered, but no gradient catalog is registered for "
                 "this REKS variant; no gradient deck built (dertype=0 available).\n");
@@ -3239,14 +3298,13 @@ void REKS::compute_si() {
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
                 catalog_, sa_cassette_, si_cassettes_, si_results_, grad_orders,
-                options_.get_double("REKS_GRAD_DEGEN_TOL"));
+                options_.get_double("REKS_GRAD_DEGEN_TOL"), nac_orders, nac_all);
             grad_deck_built_ = true;
             reks::studio::grad::print_deck(grad_deck_);
 
         }
     }
 
-    timer_off("REKS: compute_si");
     _ss_csi.release();
     if (reks_debug_ >= 1) log_post_scf_summary_("compute_si");
 }
@@ -3316,7 +3374,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
     }
 
-    // SA ensemble weights for the channel-D fold.
+    // C_sa[L] = sum_k K_weights[k] * C_L(K_k)[L] over catalog microstates;
+    // extra microstates take extra_weights[x] directly.
     std::vector<double> C_sa(
         static_cast<size_t>(sa_cassette_.n_total_microstates()), 0.0);
     {
@@ -3334,18 +3393,158 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 sa_cassette_.extra_weights[x];
     }
 
-    // Block response solve: every target's CP system in one batched Krylov
-    // run, then one B(Z) block build for the Pulay weights.
-    const auto sols = reks::cpreks::solve_targets(
-        grad_deck_, rot, fsys, aeff, si_cassettes_, sa_cassette_,
-        union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
-        functional_->x_alpha(), 1e-9, 200, options_.get_int("PRINT"),
-        reks_debug_);
+    // Solve deck: the ordered state targets plus one transition column per
+    // coupling pair (directed I -> J: bra a_I, ket a_J, dS rows weighted by
+    // the ket energy E_J). The pair columns ride the same batched CG;
+    // grad_deck_ itself stays states-only for the sweep and publication
+    // paths, so the state indices [0, n_state_targets) coincide in both.
+    reks::studio::grad::GradDeck solve_deck = grad_deck_;
+    for (const auto& pr : grad_deck_.nac_pairs) {
+        reks::studio::grad::GradTarget tg;
+        tg.cassette = pr.cassette;
+        tg.root = pr.J;
+        tg.c = pr.c_J;
+        tg.E_m = pr.E_J;
+        tg.c_bra = pr.c_I;
+        solve_deck.targets.push_back(tg);
+    }
+    const size_t n_state_targets = grad_deck_.targets.size();
 
+    // Residual-NAC ingredients per coupling pair: the signed adiabatic
+    // transition-RDM antisymmetric block M (orbital channel) and the sa-space
+    // FON weight w (FON channel).
+    std::vector<std::vector<double>> pair_M_active;
+    std::vector<std::vector<double>> pair_w;
+    pair_M_active.reserve(grad_deck_.nac_pairs.size());
+    pair_w.reserve(grad_deck_.nac_pairs.size());
+    {
+        std::vector<std::vector<double>> diab_signed(si_cassettes_.size());
+        std::vector<std::vector<double>> adiab_signed(si_cassettes_.size());
+        std::vector<char> built(si_cassettes_.size(), 0);
+        for (const auto& pr : grad_deck_.nac_pairs) {
+            const int ce = pr.cassette;
+            const auto& cassette = si_cassettes_[ce];
+            const auto& sir = si_results_[ce];
+            if (!built[ce]) {
+                diab_signed[ce] = reks::rdm::diabatic_signed(reel_, cassette);
+                adiab_signed[ce] =
+                    reks::rdm::adiabatic(diab_signed[ce], cassette, sir);
+                built[ce] = 1;
+            }
+            pair_M_active.push_back(reks::rdm::residual_antisym_block(
+                adiab_signed[ce], pr.I, pr.J, sir.n_states,
+                cassette.n_active_orbitals()));
+            pair_w.push_back(reks::cpreks::residual_fon_weight(
+                cassette, sir, reel_.fon_state, pr.I, pr.J, fsys.sa));
+        }
+    }
+    std::vector<reks::cpreks::PairResidual> pair_resids;
+
+    // Every target's CP-REKS response system solved in one batched Krylov run.
+    const auto sols = reks::cpreks::solve_targets(
+        solve_deck, rot, fsys, aeff, si_cassettes_, sa_cassette_,
+        union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
+        functional_->x_alpha(), pair_M_active, pair_w, &pair_resids,
+        1e-9, 200, options_.get_int("PRINT"), reks_debug_);
+
+    // Residual-NAC sweep inputs per coupling pair: FON-response weights,
+    // residual relaxed density (channels A/C), and the antisymmetric
+    // transition density for the half-derivative-overlap channel.
+    si_residual_data_.clear();
+    si_residual_data_.reserve(grad_deck_.nac_pairs.size());
+    if (!grad_deck_.nac_pairs.empty()) {
+        const int N_act = static_cast<int>(active_mo_indices_.size());
+        const int nbf = Ca->rowspi()[0];
+        auto C_active = std::make_shared<Matrix>("C_active", nbf, N_act);
+        for (int mu = 0; mu < nbf; ++mu)
+            for (int a = 0; a < N_act; ++a)
+                C_active->set(mu, a, Ca->get(mu, active_mo_indices_[a]));
+
+        for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
+            const auto& pr = grad_deck_.nac_pairs[pidx];
+            const auto rdens = reks::response::build_residual_densities(
+                rot, fsys, aeff, sa_cassette_, reel_, H_, pol, Ncore_,
+                active_mo_indices_, pair_resids[pidx].z_M,
+                pair_resids[pidx].zeta_n);
+
+            SIResidualData rd;
+            rd.cassette = pr.cassette;
+            rd.I = pr.I;
+            rd.J = pr.J;
+            rd.C_eff = rdens.C_eff;
+            rd.P_zM_ao = linalg::triplet(Ca, rdens.P_zM, Ca, false, false, true);
+            rd.P_zM_ao->set_name("SI NAC residual P_zM AO");
+            rd.W_resid_ao =
+                linalg::triplet(Ca, rdens.W_resid, Ca, false, false, true);
+            rd.W_resid_ao->set_name("SI NAC residual W_resid AO");
+
+            // Upper triangle of M only (p < q). The half-derivative overlap
+            // channel sum_{mu,nu} (C M C^T) <mu|nabla_ket nu> contracts M against
+            // the RAW (asymmetric) ket half-derivative; with the full antisymmetric
+            // M it would evaluate sum_{p<q} M_pq (AO_pq - AO_qp), i.e. each active
+            // pair counted in BOTH orderings. The residual sum_{p<q} M_pq d_pq counts
+            // each pair ONCE -- the same convention the z_M channel uses (vec(M) via
+            // add_rot over p<q). Keeping only p<q here gives sum_{p<q} M_pq AO_pq.
+            auto M_anti = std::make_shared<Matrix>("M_anti", N_act, N_act);
+            for (int p = 0; p < N_act; ++p)
+                for (int q = p + 1; q < N_act; ++q)
+                    M_anti->set(p, q,
+                        pair_M_active[pidx][static_cast<size_t>(p) * N_act + q]);
+            rd.W_anti_ao =
+                linalg::triplet(C_active, M_anti, C_active, false, false, true);
+            rd.W_anti_ao->set_name("SI NAC residual W_anti AO");
+
+            // Two-electron (Coulomb/exchange/XC) response of z_M, folded per
+            // (microstate L, spin) as M_tot[u,v] = C_sa[L] * z_M[u,v] * (N^s_v - N^s_u),
+            // R = Ca M_tot Ca^T. Supplies the two-electron cancellation that
+            // core_h(P_zM) (channel A) is missing on its own.
+            {
+                auto zMt = std::make_shared<Matrix>("zMt", nmo, nmo);
+                double** Zp = zMt->pointer(0);
+                for (int r = 0; r < rot.n(); ++r) {
+                    const auto& pq = rot.pairs[r];
+                    Zp[pq.first][pq.second] = pair_resids[pidx].z_M[r];
+                    Zp[pq.second][pq.first] = -pair_resids[pidx].z_M[r];
+                }
+                std::map<std::pair<int, int>, SharedMatrix> agg;
+                for (int L : sa_cassette_.microstates()) {
+                    if (C_sa[L] == 0.0) continue;
+                    const auto& m = sa_cassette_.microstate(L);
+                    for (int s = 0; s < 2; ++s) {
+                        std::vector<double> N(static_cast<size_t>(nmo), 0.0);
+                        for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
+                        for (int i = 0; i < N_act; ++i)
+                            N[active_mo_indices_[i]] =
+                                (s == 0) ? m.alpha[i] : m.beta[i];
+                        auto& Magg = agg[{L, s}];
+                        if (!Magg) Magg = std::make_shared<Matrix>("M_tot", nmo, nmo);
+                        double** Mp = Magg->pointer(0);
+                        for (int u = 0; u < nmo; ++u)
+                            for (int v = 0; v < nmo; ++v)
+                                Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
+                    }
+                }
+                for (auto& kv : agg) {
+                    SIGradTargetData::RTEntry e;
+                    e.L = kv.first.first;
+                    e.spin = kv.first.second;
+                    e.U_ao = linalg::doublet(Ca, kv.second, false, false);
+                    e.U_ao->set_name("SI NAC residual RT U");
+                    e.V_ao = Ca;
+                    rd.rt_entries.push_back(std::move(e));
+                }
+            }
+
+            si_residual_data_.push_back(std::move(rd));
+        }
+    }
+
+    // B(Z) Fock-derivative block per target, batched for the Pulay weights.
     std::vector<SharedMatrix> BZs;
     {
         std::vector<std::vector<double>> Zs;
-        for (const auto& sol : sols) Zs.push_back(sol.Z);
+        Zs.reserve(n_state_targets);
+        for (size_t t = 0; t < n_state_targets; ++t) Zs.push_back(sols[t].Z);
         BZs = aeff.lagrangian_fock_B_block(Zs);
     }
 
@@ -3389,10 +3588,9 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
             dens.W_ew->print();
         }
 
-        // Channels (D)+(E), folded per (L, spin) at the MO level into
-        //   M_tot = C^SA_L (Ztilde o (N^s_v - N^s_u)) + carrier aggregate,
-        // one bilinear entry R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot,
-        // V = Ca; the nuclear crew contracts the factors natively.
+        // Channels (D)+(E), folded per (L, spin): M_tot = C^SA_L (Ztilde o
+        // (N^s_v - N^s_u)) + carrier aggregate, one bilinear entry
+        // R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot, V = Ca.
         auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
         {
             double** Zp = Zt->pointer(0);

@@ -1797,6 +1797,30 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             this threshold raises -- individual eigenvector gradients are
             ill-defined at a degeneracy. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
+        /*- SI nonadiabatic coupling requests: a list of [I, J] entries, each
+            naming two distinct 0-indexed adiabatic physical roots (sorted by
+            energy, 0 = ground) of the followed SI cassette (the cassette of
+            the first nonempty SI_REKS_GRAD list; cassette 0 when SI_REKS_GRAD
+            is not set), or the single entry ALL = every pair over the roots
+            ordered in SI_REKS_GRAD. Pair roots need not be ordered in
+            SI_REKS_GRAD: the missing state-gradient targets join the deck
+            automatically and, unlike explicitly ordered roots, are exempt
+            from the REKS_GRAD_DEGEN_TOL guard (the pair coupling primitives
+            stay well-defined at a degeneracy). Duplicate pairs collapse to
+            the first listing; the reverse coupling is minus the computed one.
+            Each pair (I, J) of cassette e publishes the 3N-vectors
+            "SSR NAC MODEL I J CASSETTE e", "SSR NAC RESIDUAL I J CASSETTE e",
+            and "SSR NAC FULL I J CASSETTE e", plus the always-published
+            scalars "SSR NAC NUMERATOR I J CASSETTE e" and
+            "SSR NAC GAP I J CASSETTE e"; REKS(2,2) additionally publishes
+            "SSR NAC G I J CASSETTE e" and "SSR NAC H I J CASSETTE e". The
+            gap-divided vectors are guarded by REKS_NAC_GAP_TOL. -*/
+        options.add("SI_REKS_NAC", new ArrayType());
+        /*- Gap guard of the SI nonadiabatic couplings (Hartree): the
+            gap-divided coupling vectors of a pair are published only when
+            |E_J - E_I| exceeds this threshold; the numerator and the gap are
+            published regardless. -*/
+        options.add_double("REKS_NAC_GAP_TOL", 1e-8);
         /*- Publish the SI-gradient response intermediates (multiplier vectors,
             response densities, W parts, weight derivatives, dense A_eff dump)
             as wavefunction arrays for the external rebuild oracles. The dense

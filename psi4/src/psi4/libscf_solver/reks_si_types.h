@@ -46,11 +46,11 @@ struct SIResult {
                                      ///< sentinel null-space roots. For S == I, n_physical == n_states.
     std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_states * n_states] (row = state, col = config)
-    std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states]
-    std::vector<double> overlap;     ///< S matrix, row-major [n_states * n_states]
+    std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states] (row, col = config)
+    std::vector<double> overlap;     ///< S matrix, row-major [n_states * n_states] (row, col = config)
 };
 
-/// Per-state natural occupations + orbitals (active basis), row-major:
+/// Per-state natural occupations + orbitals (active basis), row-major, N = n_active:
 ///   occupations[k*N + alpha]          descending occ
 ///   orbitals   [k*N*N + p*N + alpha]  column alpha = u_alpha
 ///   rdm        [k*N*N + p*N + q]      pre-diag rho^(k)

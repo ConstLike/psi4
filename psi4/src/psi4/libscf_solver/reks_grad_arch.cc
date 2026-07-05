@@ -53,8 +53,6 @@ bool grad_catalog_available(int N, int M, int spin) {
            (N == 6 && M == 6 && spin == 0);
 }
 
-/// W[p] = sum_L C^SA_L (n_alpha F_a + n_beta F_b)_{p.from, p.to} for each
-/// LagrangianPair p; C^SA_L assembled from SA-ensemble K-weights and extra slots.
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
                                       const FONSnapshot& fons,
                                       const std::vector<SharedMatrix>& F_arows_a_L,
@@ -82,6 +80,8 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
         double** Fb = F_arows_b_L[L]->pointer(0);
         for (int p = 0; p < n_pairs; ++p) {
             const LagrangianPair& pr = sa_cassette.lagrangian_pair(p);
+            // F_arows rows are active-orbital-indexed directly (orb_from);
+            // columns are full-MO, so orb_to needs active_mo_indices.
             const int col = active_mo_indices[pr.orb_to];
             W[p] += C_L[L] * (micro.alpha[pr.orb_from] * Fa[pr.orb_from][col]
                             + micro.beta[pr.orb_from]  * Fb[pr.orb_from][col]);
@@ -90,8 +90,6 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
     return W;
 }
 
-/// dW[p]/dn[gen][g]: FON derivative of the SA-weighted Lagrangian W[p]
-/// w.r.t. geminal g of generation gen; extra microstate weights are constant.
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   int gen, int g,
                                   const FONSnapshot& fons,
@@ -127,8 +125,14 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
-/// dH_{Ki Kj}/dn[gen][g] from compact tables: E-term, FOCK (spin-fold
-/// F_alpha - F_beta), Lagrangian (W and dW), and ERI FON-product derivatives.
+// dH_{Ki,Kj}/dn[gen][g] = sum over channels coeff * d(prod fon)/dn * payload
+// (grad_fon_product_deriv: product rule over the term's FON window).
+//   E    : payload = E_L[L]
+//   FOCK : payload = F_alpha[p, active_mo_indices[q]] - F_beta[..] (coeff
+//          folds +alpha/-beta; row p active-local, column via active_mo_indices)
+//   LAGR : payload = lagrangians[w]; W depends on n too, so LAGR also adds
+//          coeff * prod(fon) * dW[w]
+//   ERI  : payload = active_eri(p, q, r, s)
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -168,7 +172,6 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
     for (int t = 0; t < pair.n_fock; ++t) {
         const coupling::FockTerm f = coupling::gather_fock(fock_idxpart, fock_valpart,
                                                            fock_pack, fock_idx[t]);
-        // beta = -f.coeff (spin-fold): F contraction is F_alpha - F_beta.
         const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
                           - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
         v += f.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
@@ -197,7 +200,6 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
     return v;
 }
 
-/// dS_{Ki Kj}/dn[gen][g] from the s_row_pool FON-product derivatives.
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -217,14 +219,17 @@ double eval_pair_dS_dn(const coupling::PairCoupling& pair,
     }
     return v;
 }
-/// Builds a GradDeck: resolves gradient targets, the followed root, SA/relax
-/// v-range variables, and pair slots from the catalog, cassettes, and SI results.
+
+// Deck assembly, in order: targets, NAC pairs, followed target, v-range,
+// pair slots.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
-                        double degen_tol) {
+                        double degen_tol,
+                        const std::vector<std::array<int, 2>>& nac_orders,
+                        bool nac_all) {
     if (si_cassettes.size() != si_results.size()) {
         throw std::runtime_error(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
@@ -279,9 +284,112 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 res.energies[m]});
         }
     }
-    if (deck.targets.empty()) {
+    const bool any_nac = nac_all || !nac_orders.empty();
+    if (deck.targets.empty() && !any_nac) {
         throw std::runtime_error(
             "REKS grad::make_grad_deck: no ordered targets (every order list empty).");
+    }
+
+    // NAC pairs live in cassette e_nac: the first cassette with a nonempty
+    // order list, else cassette 0 (pair-only request).
+    if (any_nac) {
+        if (si_results.empty()) {
+            throw std::runtime_error(
+                "REKS grad::make_grad_deck: NAC pairs ordered but no SIResult.");
+        }
+        int e_nac = 0;
+        for (size_t e = 0; e < orders.size(); ++e) {
+            if (!orders[e].empty()) {
+                e_nac = static_cast<int>(e);
+                break;
+            }
+        }
+        const SIResult& res = si_results[e_nac];
+
+        std::vector<std::array<int, 2>> pair_list = nac_orders;
+        if (nac_all) {
+            // ALL = every (I < J) pair over the explicitly ordered roots of
+            // the NAC cassette.
+            std::vector<int> ordered_roots;
+            for (const GradTarget& t : deck.targets)
+                if (t.cassette == e_nac) ordered_roots.push_back(t.root);
+            if (ordered_roots.size() < 2) {
+                throw std::runtime_error(
+                    "REKS grad::make_grad_deck: SI_REKS_NAC ALL needs at least "
+                    "two ordered roots in SI cassette " + std::to_string(e_nac) +
+                    "; order the roots to couple via SI_REKS_GRAD.");
+            }
+            for (size_t i = 0; i < ordered_roots.size(); ++i)
+                for (size_t j = i + 1; j < ordered_roots.size(); ++j)
+                    pair_list.push_back({ordered_roots[i], ordered_roots[j]});
+        }
+
+        // Validate roots, drop unordered duplicates (first listing keeps its
+        // direction), and store sorted by (min, max) root.
+        std::vector<std::array<int, 2>> accepted;
+        for (const std::array<int, 2>& p : pair_list) {
+            const std::string tag = "REKS grad::make_grad_deck: NAC pair (" +
+                std::to_string(p[0]) + ", " + std::to_string(p[1]) + ")";
+            if (p[0] == p[1]) {
+                throw std::runtime_error(
+                    tag + ": identical roots; a nonadiabatic coupling connects "
+                    "two distinct roots.");
+            }
+            for (int m : p) {
+                if (m < 0 || m >= res.n_states) {
+                    throw std::runtime_error(
+                        tag + ": root " + std::to_string(m) + " is not a root "
+                        "of SI cassette " + std::to_string(e_nac) + " (" +
+                        std::to_string(res.n_states) + " roots).");
+                }
+                if (m >= res.n_physical) {
+                    throw std::runtime_error(
+                        tag + ": root " + std::to_string(m) + " of SI cassette " +
+                        std::to_string(e_nac) + " is a null-space sentinel root "
+                        "(physical range [0, " + std::to_string(res.n_physical) +
+                        ")); sentinel roots carry no physical coupling.");
+                }
+            }
+            bool dup = false;
+            for (const std::array<int, 2>& q : accepted)
+                dup = dup || (q[0] == p[0] && q[1] == p[1]) ||
+                      (q[0] == p[1] && q[1] == p[0]);
+            if (!dup) accepted.push_back(p);
+        }
+        std::sort(accepted.begin(), accepted.end(),
+                  [](const std::array<int, 2>& a, const std::array<int, 2>& b) {
+                      const int alo = std::min(a[0], a[1]);
+                      const int blo = std::min(b[0], b[1]);
+                      if (alo != blo) return alo < blo;
+                      return std::max(a[0], a[1]) < std::max(b[0], b[1]);
+                  });
+
+        // Pair roots missing from targets are synthesized, without the
+        // degen_tol guard: the pair numerator and gap stay well-defined at a
+        // degeneracy, unlike an explicitly ordered individual state gradient.
+        for (const std::array<int, 2>& p : accepted) {
+            for (int m : p) {
+                bool present = false;
+                for (const GradTarget& t : deck.targets)
+                    present = present || (t.cassette == e_nac && t.root == m);
+                if (!present) {
+                    deck.targets.push_back(GradTarget{
+                        e_nac, m,
+                        &res.coeffs[static_cast<size_t>(m) * res.n_states],
+                        res.energies[m]});
+                }
+            }
+            deck.nac_pairs.push_back(PairRequest{
+                e_nac, p[0], p[1],
+                &res.coeffs[static_cast<size_t>(p[0]) * res.n_states],
+                &res.coeffs[static_cast<size_t>(p[1]) * res.n_states],
+                res.energies[p[0]], res.energies[p[1]]});
+        }
+        std::sort(deck.targets.begin(), deck.targets.end(),
+                  [](const GradTarget& a, const GradTarget& b) {
+                      if (a.cassette != b.cassette) return a.cassette < b.cassette;
+                      return a.root < b.root;
+                  });
     }
 
     // Followed target: the FIRST-LISTED root of the first nonempty order list
@@ -295,6 +403,13 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 deck.targets[t].root == m_follow)
                 deck.followed = static_cast<int>(t);
         }
+    }
+    // Pair-only request: follow the lowest pair-referenced root (targets are
+    // sorted, so the first target of the NAC cassette is that root).
+    if (deck.followed < 0 && !deck.nac_pairs.empty()) {
+        for (size_t t = 0; t < deck.targets.size() && deck.followed < 0; ++t)
+            if (deck.targets[t].cassette == deck.nac_pairs.front().cassette)
+                deck.followed = static_cast<int>(t);
     }
     if (deck.followed < 0) {
         throw std::runtime_error(
@@ -325,6 +440,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
         }
     }
 
+    // Pair slots: for every cassette with >=1 ordered target, every
+    // unordered (K_i, K_j) of its K_indices. pair_of[lo*n_configs+hi] looks
+    // up the catalog's PairCoupling entry (lo=min, hi=max K; nullptr if the
+    // catalog carries no nonzero tables for the pair); damped flags the
+    // Eq. B50 empirical off-diagonal damping (has_b50_pair), which must
+    // agree with the entry's has_scaling bit.
     const CatalogData* cdata = catalog.data;
     const uint8_t* base = catalog.base;
     const coupling::PairCoupling* pairs = catalog.pairs(base);
@@ -371,6 +492,12 @@ void print_deck(const GradDeck& deck) {
         const char* mark = (static_cast<int>(t) == deck.followed) ? "  <- followed" : "";
         outfile->Printf("    [GRAD-DECK] target %zu: cassette %d root %d  E = %20.12f%s\n",
                         t, tg.cassette, tg.root, tg.E_m, mark);
+    }
+    for (size_t p = 0; p < deck.nac_pairs.size(); ++p) {
+        const PairRequest& pr = deck.nac_pairs[p];
+        outfile->Printf(
+            "    [GRAD-DECK] NAC pair %zu: cassette %d (%d -> %d)  gap = %.6e\n",
+            p, pr.cassette, pr.I, pr.J, pr.E_J - pr.E_I);
     }
     for (int gen = 0; gen < kMaxGen; ++gen) {
         if (deck.sa_vars[gen].empty() && deck.relax_vars[gen].empty()) continue;

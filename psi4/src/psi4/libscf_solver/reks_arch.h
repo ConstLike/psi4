@@ -56,6 +56,7 @@ struct FONSnapshot {
     std::array<std::vector<GeminalFON>, kMaxGen> layers;
 };
 
+/// Index into the delta_specs pool (DeltaSpec).
 using DeltaKey = int;
 
 /// Serialized diagonal-block dependency record: (byte_offset, count) windows into a
@@ -122,6 +123,8 @@ inline PairDepsView resolve_pair_deps(const uint8_t* base, const PairDeps& d) {
 
 inline constexpr int kMaxActiveOrb = 8;  ///< covers REKS up to (8,8)
 
+/// One active-space determinant: alpha[i]/beta[i] in {0,1} is the occupation
+/// of active orbital i (i < n_active_orbitals; slots up to kMaxActiveOrb unused).
 struct Microstate {
     std::array<int8_t, kMaxActiveOrb> alpha{};
     std::array<int8_t, kMaxActiveOrb> beta{};
@@ -137,6 +140,8 @@ inline int base_density_index(const Microstate& m, int n_active, bool beta) {
     return idx;
 }
 
+/// Geminal g pairs active orbitals orbitals[0]/orbitals[1]; scheme groups
+/// geminals sharing a coupling pattern (scheme 0 = canonical SCF pairs).
 struct GeminalTemplate {
     int                scheme = 0;
     std::array<int, 2> orbitals{};
@@ -214,6 +219,23 @@ struct CellWin { int term_off, term_n; };
 struct BlockRow {
     int key_i, key_j;     // RDM: (K_i,K_j);  weight: key_i=K, key_j=-1
     int cell_off, cell_n; // window into the Cell pool (KIND-2 element indices)
+};
+
+// Shared-determinant pair table: config pairs (K_i < K_j) whose determinant
+// expansions overlap, keyed for the derivative-coupling FON channel
+// sum_D c_{K_i,D} nabla c_{K_j,D}. Covers pairs with no PairCoupling record
+// (same-scheme closed-shell pairs, H = S = 0) and constant-coefficient pairs
+// whose FON derivative vanishes.
+struct SdetPair {
+    int key_i, key_j;     // config pair, K_i < K_j
+    int det_off, det_n;   // window into the SdetDet pool
+};
+
+// One shared determinant D of a pair: Term-pool windows of the determinant's
+// coefficient in each config, c_{K_i,D} (bra) and c_{K_j,D} (ket).
+struct SdetDet {
+    int bra_off, bra_n;   // Term-pool window of c_{K_i,D}
+    int ket_off, ket_n;   // Term-pool window of c_{K_j,D}
 };
 
 // Pools shared by every BlockRow; fon_idx is the DIAG_FON_IDX block row selector
@@ -358,6 +380,12 @@ struct CatalogData {
     int n_term_coeff;    uint32_t off_term_coeff;
     int n_term_win;      uint32_t off_term_win;
     int n_term_pack;     uint32_t off_term_pack;
+
+    // Signed transition-RDM rows (ordered gamma^{K_i,K_j}_{p,q}, both (p,q)
+    // directions stored, no mirroring) + shared-determinant pair table.
+    int n_rdm_signed_elems; uint32_t off_rdm_signed_elems;
+    int n_sdet_pairs;    uint32_t off_sdet_pairs;
+    int n_sdet_dets;     uint32_t off_sdet_dets;
 };
 
 struct Catalog {
@@ -398,8 +426,10 @@ struct Catalog {
     const TermCoeff*       term_coeff(const uint8_t* b)        const { return pool_<TermCoeff>(b, data->off_term_coeff, data->n_term_coeff); }
     const TermWin*         term_win(const uint8_t* b)          const { return pool_<TermWin>(b, data->off_term_win, data->n_term_win); }
     const int*             term_pack(const uint8_t* b)         const { return pool_<int>(b, data->off_term_pack, data->n_term_pack); }
+    const BlockRow*        rdm_signed_elems(const uint8_t* b)  const { return pool_<BlockRow>(b, data->off_rdm_signed_elems, data->n_rdm_signed_elems); }
+    const SdetPair*        sdet_pairs(const uint8_t* b)        const { return pool_<SdetPair>(b, data->off_sdet_pairs, data->n_sdet_pairs); }
+    const SdetDet*         sdet_dets(const uint8_t* b)         const { return pool_<SdetDet>(b, data->off_sdet_dets, data->n_sdet_dets); }
 
-    // Resolves all block-evaluator pools from b into a BlockPools.
     BlockPools block_pools(const uint8_t* b) const {
         return BlockPools{ cell_pq(b), cell_win(b), cell_pack(b), term_coeff(b),
                            term_win(b), term_pack(b), fon_pool(b), fon_slot_pool(b),
@@ -425,6 +455,8 @@ struct Catalog {
     }
 };
 
+/// Loads and caches the (N,M,spin) catalog blob for process lifetime; throws
+/// PSIEXCEPTION if unsupported, malformed, or mismatched with the requested (N,M).
 Catalog make_catalog(int N, int M, int spin);
 
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
@@ -486,13 +518,15 @@ static_assert(sizeof(coupling::ETermVal) == 16 && alignof(coupling::ETermVal) ==
 static_assert(sizeof(coupling::STerm) == 16 && alignof(coupling::STerm) == 8, "STerm");
 static_assert(sizeof(coupling::LagrTerm) == 24 && alignof(coupling::LagrTerm) == 8, "LagrTerm");
 static_assert(sizeof(BlockRow) == 16 && alignof(BlockRow) == 4, "BlockRow");
+static_assert(sizeof(SdetPair) == 16 && alignof(SdetPair) == 4, "SdetPair");
+static_assert(sizeof(SdetDet) == 16 && alignof(SdetDet) == 4, "SdetDet");
 static_assert(sizeof(B50Pair) == 8 && alignof(B50Pair) == 4, "B50Pair");
 static_assert(sizeof(Microstate) == 20 && alignof(Microstate) == 4, "Microstate");
 static_assert(offsetof(Microstate, beta) == 8 && offsetof(Microstate, label_off) == 16, "Microstate offs");
 static_assert(sizeof(DeltaSpec) == 44 && alignof(DeltaSpec) == 4, "DeltaSpec");
 static_assert(offsetof(DeltaSpec, label_off) == 40, "DeltaSpec.label_off");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 268 && alignof(CatalogData) == 4, "CatalogData");
+static_assert(sizeof(CatalogData) == 292 && alignof(CatalogData) == 4, "CatalogData");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kMaxGen == 5, "kMaxGen");
 static_assert(kMaxActiveOrb == 8, "kMaxActiveOrb");

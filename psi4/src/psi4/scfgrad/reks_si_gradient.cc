@@ -56,9 +56,9 @@ namespace scfgrad {
 
 namespace {
 
-// Content equality of two occupied-orbital factors; both are column copies of
-// the same Ca_, so equal occupations give bitwise-equal matrices. A collapsed
-// (pointer-equal) pair takes the engine's restricted disk-halved stream.
+// True iff A and B hold identical content. Both are column copies of the
+// same Ca_, so equal occupations give bitwise-equal matrices without needing
+// pointer identity.
 bool same_orbitals(const SharedMatrix& A, const SharedMatrix& B) {
     if (A->rowspi()[0] != B->rowspi()[0] || A->colspi()[0] != B->colspi()[0]) return false;
     const size_t n = A->rowspi()[0] * (size_t)A->colspi()[0];
@@ -75,7 +75,8 @@ bool same_orbitals(const SharedMatrix& A, const SharedMatrix& B) {
 // U != V bilinear whose reference needs no PSD split). Probe 2 checks the
 // J-only dense-D1 kind against the wK=0 quad expansion with K co-running
 // (the load-bearing one-sweep merge scenario). Runs on the active SCF_TYPE
-// engine; drive it under both PK and DF. Reports [JKGRAD-PARITY] lines.
+// engine, meant to be exercised under both PK and DF. Reports
+// [JKGRAD-PARITY] lines.
 void run_jkgrad_parity_probe(std::shared_ptr<scf::REKS> wfn,
                              std::shared_ptr<MintsHelper> mints, size_t jk_memory) {
     const SharedMatrix Ca_full = wfn->Ca();
@@ -237,6 +238,7 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
 
     const auto targets = wfn->build_si_gradient_data();
     if (targets.empty()) throw PSIEXCEPTION("reks_si_gradient: empty target set");
+    const auto& residuals = wfn->si_residual_data();
 
     const std::string scf_type = options.get_str("SCF_TYPE");
     const bool exact_eri =
@@ -274,11 +276,6 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     SharedMatrix g_nuclear = SharedMatrix(
         molecule->nuclear_repulsion_energy_deriv1(wfn->get_dipole_field_strength())
             .clone());
-    SharedMatrix g_extern;
-    if (wfn->external_pot()) {
-        // The electronic part is per-target (P^r); only this nuclear part is
-        // shared. computePotentialGradients couples both -- call per target.
-    }
     SharedMatrix g_disp;
     if (wfn->has_array_variable("-D Gradient"))
         g_disp = wfn->array_variable("-D Gradient");
@@ -290,14 +287,18 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     // after the sweep) followed by one slot per target carrying its (D)/(E)
     // bilinears (per-(L,spin) factored entries against the source microstate)
     // and (F) J-only cross bilinears.
+    // c_Ls = { L : max over all targets/residuals of |C_eff[L]| >= 1e-14 }.
     std::vector<int> c_Ls;
     {
         size_t n_micro = 0;
         for (const auto& d : targets) n_micro = std::max(n_micro, d.C_eff.size());
+        for (const auto& r : residuals) n_micro = std::max(n_micro, r.C_eff.size());
         for (size_t L = 0; L < n_micro; ++L) {
             double wmax = 0.0;
             for (const auto& d : targets)
                 if (L < d.C_eff.size()) wmax = std::max(wmax, std::abs(d.C_eff[L]));
+            for (const auto& r : residuals)
+                if (L < r.C_eff.size()) wmax = std::max(wmax, std::abs(r.C_eff[L]));
             if (wmax >= 1e-14) c_Ls.push_back(static_cast<int>(L));
         }
     }
@@ -319,7 +320,7 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         SharedMatrix Da = wfn->microstate_density(L, true);
         SharedMatrix Db = wfn->microstate_density(L, false);
         if (same_orbitals(Ca, Cb)) Cb = Ca;
-        if (Cb->colspi()[0] > Ca->colspi()[0]) {
+        if (Cb->colspi()[0] > Ca->colspi()[0]) {  // engine requires nb <= na
             std::swap(Ca, Cb);
             std::swap(Da, Db);
         }
@@ -357,14 +358,30 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         any_set = any_set || slot_used[t];
     }
 
+    // Residual-NAC 2e response slots: the z_M orbital-rotation density's Coulomb/
+    // exchange gradient per pair, cross-contracted against the SA microstate
+    // densities -- the channel-(D) construction of the state target slots, with
+    // z_M in place of the state Z. Supplies the two-electron cancellation of
+    // core_h(P_zM) (channel A of the residual sweep).
+    const int resid_slot0 = nL + static_cast<int>(targets.size());
+    std::vector<bool> resid_slot_used(residuals.size(), false);
+    for (size_t ri = 0; ri < residuals.size(); ++ri) {
+        const int slot = resid_slot0 + static_cast<int>(ri);
+        for (const auto& e : residuals[ri].rt_entries) {
+            SharedMatrix C2 = wfn->microstate_occupied_orbitals(e.L, e.spin == 0);
+            SharedMatrix D2s = wfn->microstate_density(e.L, e.spin == 0);
+            jk->add_cross_density(slot, e.U_ao, e.V_ao, nullptr, C2, D2s, Dt_at(e.L),
+                                  1.0, 1.0);
+            resid_slot_used[ri] = true;
+        }
+        any_set = any_set || resid_slot_used[ri];
+    }
+
     if (any_set) jk->compute_gradient();
 
-    // XC channels on a fresh polarized potential (the SCF potential's grid was
-    // released in finalize). Channel (C): per-microstate XC nuclear gradient
-    // (basis-derivative + grid response) over the shared L-union, C~-folded per
-    // target below. Channels (D)/(E): tr(R^{(L,s)} d'V_xc^s[rho_L]/dl) via the
-    // UV response gradient at the source-microstate density; R enters through
-    // its symmetric part, so the raw U V^T accumulate is exact.
+    // Channel (C) XC gradient per microstate in the c_Ls union (basis-derivative
+    // + grid response), on a fresh polarized potential (the SCF potential's grid
+    // was released in finalize).
     const bool needs_xc = functional->needs_xc();
     std::shared_ptr<UV> uv_xc;
     std::vector<SharedMatrix> gxc_L(nL);
@@ -389,9 +406,8 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         total->add(g_nuclear);
         if (g_disp) total->add(g_disp);
 
-        // Per-channel report copies (norm/atom-vector breakdown only); total is
-        // summed in place exactly as shipped so the followed gradient is
-        // bit-for-bit unchanged by the instrumentation.
+        // Report-only channel copies (norm/atom-vector breakdown); total is
+        // summed independently, so the returned gradient is unaffected by them.
         auto g_coul = std::make_shared<Matrix>("Coulomb", natom, 3);
         auto g_exch = std::make_shared<Matrix>("Exchange", natom, 3);
         auto g_xc_r = std::make_shared<Matrix>("XC", natom, 3);
@@ -411,7 +427,8 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         g_ov->scale(-1.0);
         total->add(g_ov);
 
-        // Channel (C): C~-weighted fold of the shared per-L slot gradients.
+        // Channel (C): total += sum_L C_eff[L] (J_L - g_hf K_L + Vxc_L), the
+        // C~-weighted fold of the shared per-L slot gradients.
         for (int li = 0; li < nL; ++li) {
             const int L = c_Ls[li];
             const double w =
@@ -442,8 +459,10 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             }
         }
 
-        // Channels (D)/(E), XC part: per source microstate, both spins in one
-        // response sweep (the kernel couples alpha-beta).
+        // Channels (D)/(E), XC part: tr(R^{(L,s)} d'V_xc^s[rho_L]/dl); R enters
+        // through its symmetric part, so accumulating raw U V^T (not symmetrized)
+        // is exact. Both spins share one response sweep (the kernel couples
+        // alpha-beta).
         if (needs_xc && !d.rt_entries.empty()) {
             std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
             for (const auto& e : d.rt_entries) {
@@ -516,6 +535,102 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             d.P_relax_ao);
         if (d.followed) followed_total = total;
     }
+
+    // Residual-NAC sweep: per pair, channel (A) core-Hamiltonian on P_zM,
+    // channel (C) C_eff fold of the shared per-L slot gradients, the
+    // antisymmetric half-derivative-overlap channel on W_anti, and (when
+    // W_resid_ao is set) the Pulay -overlap_grad(W_resid) channel. No nuclear
+    // / dispersion terms (a pure response vector) and NOT symmetrized (a
+    // coupling vector need not be totally symmetric).
+    for (size_t ri = 0; ri < residuals.size(); ++ri) {
+        const auto& r = residuals[ri];
+        auto total = std::make_shared<Matrix>("NAC residual", natom, 3);
+
+        auto chA = std::make_shared<Matrix>("NAC chA core_h(P_zM)", natom, 3);
+        chA->add(mints->core_hamiltonian_grad(r.P_zM_ao));
+        if (wfn->external_pot())
+            chA->add(wfn->external_pot()->computePotentialGradients(
+                basisset, r.P_zM_ao));
+        total->add(chA);
+
+        // Channel (B2): two-electron (Coulomb/exchange/XC) response of P_zM -- the
+        // cancellation of core_h(P_zM) (chA). JK Coulomb/exchange from the residual
+        // slot plus the on-grid XC response of the rt_entries.
+        auto chB2 = std::make_shared<Matrix>("NAC chB2 2e(P_zM)", natom, 3);
+        if (resid_slot_used[ri]) {
+            const int slot = resid_slot0 + static_cast<int>(ri);
+            chB2->add(jk->slot_gradients(slot).at("Coulomb"));
+            if (is_hybrid)
+                chB2->axpy(-g_hf, jk->slot_gradients(slot).at("Exchange"));
+        }
+        if (needs_xc && !r.rt_entries.empty()) {
+            std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
+            for (const auto& e : r.rt_entries) {
+                auto& P = P_of_L[e.L];
+                auto& Ps = (e.spin == 0) ? P.first : P.second;
+                auto contrib = linalg::doublet(e.U_ao, e.V_ao, false, true);
+                if (!Ps) Ps = contrib;
+                else Ps->add(contrib);
+            }
+            const int nbf = basisset->nbf();
+            for (auto& [L, P] : P_of_L) {
+                if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
+                if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
+                uv_xc->set_D({wfn->microstate_density(L, true),
+                              wfn->microstate_density(L, false)});
+                chB2->add(uv_xc->compute_response_gradient(P.first, P.second));
+                chB2->add(uv_xc->compute_response_gradient_grid_response(P.first,
+                                                                        P.second));
+            }
+        }
+        total->add(chB2);
+
+        auto chC = std::make_shared<Matrix>("NAC chC C_eff fold", natom, 3);
+        for (int li = 0; li < nL; ++li) {
+            const int L = c_Ls[li];
+            const double w =
+                (static_cast<size_t>(L) < r.C_eff.size() ? r.C_eff[L] : 0.0);
+            if (std::abs(w) < 1e-14) continue;
+            chC->axpy(w, jk->slot_gradients(li).at("Coulomb"));
+            if (is_hybrid)
+                chC->axpy(-g_hf * w, jk->slot_gradients(li).at("Exchange"));
+            if (needs_xc) chC->axpy(w, gxc_L[li]);
+        }
+        total->add(chC);
+
+        // Antisymmetric half-derivative overlap <mu|nabla_A nu>, ket-side
+        // derivative, per center. The per-center sign follows the raw
+        // half-derivative; it is fixed by the geometry-FD gate, not tuned.
+        auto chD = std::make_shared<Matrix>("NAC chD W_anti.dS", natom, 3);
+        double** dp = chD->pointer(0);
+        for (int A = 0; A < natom; ++A) {
+            const auto dS = mints->ao_overlap_half_deriv1("RIGHT", A);
+            for (int k = 0; k < 3; ++k)
+                dp[A][k] += r.W_anti_ao->vector_dot(dS[k]);
+        }
+        total->add(chD);
+
+        // Channel B (Pulay): -overlap_grad(W_resid), the residual analog of the
+        // state gradient's Channel (B) energy-weighted-density term. This is
+        // the symmetric dS/dR contraction of the direct FON nuclear response,
+        // the piece the state gradient never exercises (dE/dn = 0 at the SA min).
+        auto chP = std::make_shared<Matrix>("NAC chP -W_resid.dS", natom, 3);
+        if (r.W_resid_ao) {
+            chP->add(mints->overlap_grad(r.W_resid_ao));
+            chP->scale(-1.0);
+            total->add(chP);
+        }
+
+        total->set_name("SSR NAC residual");
+        outfile->Printf("\n  SSR NAC RESIDUAL  I = %d  J = %d  (cassette %d):\n",
+                        r.I, r.J, r.cassette);
+        total->print_atom_vector();
+        wfn->set_array_variable(
+            "SSR NAC RESIDUAL " + std::to_string(r.I) + " " +
+                std::to_string(r.J) + " CASSETTE " + std::to_string(r.cassette),
+            total);
+    }
+
     if (uv_xc) uv_xc->finalize();
     if (!followed_total)
         throw PSIEXCEPTION("reks_si_gradient: no followed target in the deck.");

@@ -140,13 +140,12 @@ class REKS : public HF {
     bool grad_deck_built_ = false;
 
    public:
-    /// One ordered SI target's state-side gradient inputs: everything the
-    /// nuclear crew contracts with derivative integrals. AO basis throughout.
+    /// One ordered SI target's state-side gradient inputs, AO basis throughout.
     struct SIGradTargetData {
         int cassette = -1;
         int root = -1;
         bool followed = false;         ///< the deck's followed target (the returned gradient)
-        double E_m = 0.0;
+        double E_m = 0.0;              ///< target energy, Hartree
         std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
         SharedMatrix P_relax_ao;       ///< channel (A) relaxed density
         SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights
@@ -169,16 +168,49 @@ class REKS : public HF {
         std::vector<FEntry> f_entries;
     };
 
-    /// True when compute_si built an SI gradient deck (SI_REKS_GRAD orders).
+    /// One SI pair's residual-NAC nuclear-sweep inputs (AO basis): FON-response
+    /// weights C_eff (channel C), residual relaxed density P_zM (channel A), and
+    /// antisymmetric transition-density weight W_anti (half-derivative overlap
+    /// channel).
+    struct SIResidualData {
+        int cassette = -1;
+        int I = -1;
+        int J = -1;
+        std::vector<double> C_eff;
+        SharedMatrix P_zM_ao;
+        SharedMatrix W_anti_ao;
+        /// Energy-weighted (Pulay) density of the residual response, AO. The
+        /// analog of the state W_ew: the residual FON nuclear sweep needs the
+        /// -overlap_grad(W_resid) channel (state Channel B) that the direct FON
+        /// response requires but the state gradient never exercises (dE/dn = 0).
+        SharedMatrix W_resid_ao;
+        /// Two-electron (Coulomb/exchange/XC) response of the z_M orbital-rotation
+        /// density P_zM: the channel-(D) analog of the state relaxed density, folded
+        /// per (microstate L, spin) as R = Ca M_tot Ca^T with M_tot = C^SA_L (z_M o
+        /// (N^s_v - N^s_u)). Mirrors SIGradTargetData::rt_entries with z_M in place of
+        /// the state Z; no carrier (E)/(F) entries (z_M is a pure orbital multiplier).
+        std::vector<SIGradTargetData::RTEntry> rt_entries;
+    };
+
+    /// True once compute_si() has built the SI gradient deck.
     [[nodiscard]] bool has_si_gradient_deck() const { return grad_deck_built_; }
 
     /// Run the CP-REKS response for every ordered target of the gradient deck
     /// and package the nuclear-sweep inputs. Requires compute_si() to have
     /// built the deck (SI_REKS_GRAD). Throws without a deck and for
-    /// MGGA / VV10 / LRC functionals (no analytic SI gradient there).
+    /// MGGA / VV10 / LRC functionals (no analytic SI gradient there). Also fills
+    /// si_residual_data() when the deck carries NAC pairs.
     std::vector<SIGradTargetData> build_si_gradient_data();
 
+    /// Residual-NAC sweep inputs, one per deck NAC pair; filled by the last
+    /// build_si_gradient_data() call. Empty when no NAC pairs were requested.
+    const std::vector<SIResidualData>& si_residual_data() const {
+        return si_residual_data_;
+    }
+
    protected:
+
+    std::vector<SIResidualData> si_residual_data_;
 
     /// Refill C_core_active_buffer_ with [Ca_(:,0..Ncore_), Ca_(:,active_mo_indices_)].
     /// Lazy-allocates if shape mismatch.
