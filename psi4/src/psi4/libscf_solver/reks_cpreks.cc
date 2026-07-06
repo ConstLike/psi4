@@ -2161,6 +2161,10 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                                     double hf_exchange_fraction) {
     const studio::grad::GradTarget& tg = deck.targets[target_idx];
     const double* c = tg.c;
+    // Bra coefficients b of the direct (bra x ket) microstate density:
+    // b = c_bra = a_I for a transition column, or the ket c itself for a
+    // state target (bra == ket, quadratic form).
+    const double* cb = tg.c_bra ? tg.c_bra : c;
     const int n = static_cast<int>(si_cassette.K_indices.size());
     const int n_micro = si_cassette.n_catalog_microstates();
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
@@ -2196,8 +2200,10 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     for (int i = 0; i < n; ++i) {
         const int K_i = si_cassette.K_indices[i];
         si_cassette.compute_C_L(K_i, fons, C_K);
+        // Diagonal direct weight: bilinear bra(x)ket density (cb == c for state
+        // targets, reducing to c[i]^2).
         for (int L : si_cassette.config_microstate_writes(K_i))
-            W_L[L] += c[i] * c[i] * C_K[L];
+            W_L[L] += cb[i] * c[i] * C_K[L];
     }
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
@@ -2206,7 +2212,9 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
             const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
             if (p < 0) continue;
             const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
-            const double cc = 2.0 * c[i] * c[j];
+            // Off-diagonal direct weight: bilinear bra(x)ket density (cb == c for
+            // state targets, reducing to 2 c[i] c[j]).
+            const double cc = cb[i] * c[j] + cb[j] * c[i];
             double D = 1.0;
             if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                 const double dE = Hdiag[i] - Hdiag[j];
@@ -2218,8 +2226,7 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                     fons, E_L, F_arows_a_L, F_arows_b_L, active_mo_indices, active_eri,
                     lagrangians);
                 // D's own dependence on the K_i/K_j diagonal channels:
-                // chain = cc H0 dD/ddE = cc H0 (-4 p2 dE^3 D), folded into
-                // W_L via the K_i/K_j occupation-difference channels.
+                // chain = cc H0 dD/ddE = cc H0 (-4 p2 dE^3 D).
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
                 si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))

@@ -192,6 +192,23 @@ class REKS : public HF {
         std::vector<SIGradTargetData::RTEntry> rt_entries;
     };
 
+    /// One SI pair's model-NAC nuclear-sweep inputs (AO basis): the bilinear
+    /// transition-density channels of the Hellmann-Feynman coupling
+    /// N_IJ = a_I^T (dH - E_J dS) a_J. Same channel structure as SIGradTargetData
+    /// (state gradient) but built from the transition column (bra a_I, ket a_J).
+    struct SIModelData {
+        int cassette = -1;
+        int I = -1;
+        int J = -1;
+        double E_I = 0.0;              ///< bra energy (Hartree)
+        double E_J = 0.0;              ///< ket energy (Hartree); denominator E_J - E_I
+        std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
+        SharedMatrix P_relax_ao;       ///< channel (A) transition relaxed density
+        SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights (E_J baked in)
+        std::vector<SIGradTargetData::RTEntry> rt_entries;  ///< channels (D)+(E)
+        std::vector<SIGradTargetData::FEntry> f_entries;    ///< channel (F)
+    };
+
     /// True once compute_si() has built the SI gradient deck.
     [[nodiscard]] bool has_si_gradient_deck() const { return grad_deck_built_; }
 
@@ -208,9 +225,17 @@ class REKS : public HF {
         return si_residual_data_;
     }
 
+    /// Model-NAC sweep inputs, one per deck NAC pair; filled by the last
+    /// build_si_gradient_data() call. Empty when no NAC pairs were requested.
+    const std::vector<SIModelData>& si_model_data() const {
+        return si_model_data_;
+    }
+
    protected:
 
     std::vector<SIResidualData> si_residual_data_;
+
+    std::vector<SIModelData> si_model_data_;
 
     /// Refill C_core_active_buffer_ with [Ca_(:,0..Ncore_), Ca_(:,active_mo_indices_)].
     /// Lazy-allocates if shape mismatch.

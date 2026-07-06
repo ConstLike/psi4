@@ -239,6 +239,7 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     const auto targets = wfn->build_si_gradient_data();
     if (targets.empty()) throw PSIEXCEPTION("reks_si_gradient: empty target set");
     const auto& residuals = wfn->si_residual_data();
+    const auto& models = wfn->si_model_data();
 
     const std::string scf_type = options.get_str("SCF_TYPE");
     const bool exact_eri =
@@ -287,18 +288,21 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     // after the sweep) followed by one slot per target carrying its (D)/(E)
     // bilinears (per-(L,spin) factored entries against the source microstate)
     // and (F) J-only cross bilinears.
-    // c_Ls = { L : max over all targets/residuals of |C_eff[L]| >= 1e-14 }.
+    // c_Ls = { L : max over all targets/residuals/models of |C_eff[L]| >= 1e-14 }.
     std::vector<int> c_Ls;
     {
         size_t n_micro = 0;
         for (const auto& d : targets) n_micro = std::max(n_micro, d.C_eff.size());
         for (const auto& r : residuals) n_micro = std::max(n_micro, r.C_eff.size());
+        for (const auto& m : models) n_micro = std::max(n_micro, m.C_eff.size());
         for (size_t L = 0; L < n_micro; ++L) {
             double wmax = 0.0;
             for (const auto& d : targets)
                 if (L < d.C_eff.size()) wmax = std::max(wmax, std::abs(d.C_eff[L]));
             for (const auto& r : residuals)
                 if (L < r.C_eff.size()) wmax = std::max(wmax, std::abs(r.C_eff[L]));
+            for (const auto& m : models)
+                if (L < m.C_eff.size()) wmax = std::max(wmax, std::abs(m.C_eff[L]));
             if (wmax >= 1e-14) c_Ls.push_back(static_cast<int>(L));
         }
     }
@@ -375,6 +379,28 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             resid_slot_used[ri] = true;
         }
         any_set = any_set || resid_slot_used[ri];
+    }
+
+    // Model-NAC 2e response slots: the transition column's (D)/(E) bilinears and
+    // (F) J-only cross bilinears -- the channel-(D)/(E)/(F) construction of the
+    // state target slots on the transition density (bra a_I, ket a_J).
+    const int model_slot0 = resid_slot0 + static_cast<int>(residuals.size());
+    std::vector<bool> model_slot_used(models.size(), false);
+    for (size_t mi = 0; mi < models.size(); ++mi) {
+        const int slot = model_slot0 + static_cast<int>(mi);
+        for (const auto& e : models[mi].rt_entries) {
+            SharedMatrix C2 = wfn->microstate_occupied_orbitals(e.L, e.spin == 0);
+            SharedMatrix D2s = wfn->microstate_density(e.L, e.spin == 0);
+            jk->add_cross_density(slot, e.U_ao, e.V_ao, nullptr, C2, D2s, Dt_at(e.L),
+                                  1.0, 1.0);
+            model_slot_used[mi] = true;
+        }
+        for (const auto& f : models[mi].f_entries) {
+            jk->add_cross_density(slot, nullptr, nullptr, f.D1_ao, nullptr, nullptr,
+                                  f.D2_ao, f.weight, 0.0);
+            model_slot_used[mi] = true;
+        }
+        any_set = any_set || model_slot_used[mi];
     }
 
     if (any_set) jk->compute_gradient();
@@ -629,6 +655,92 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             "SSR NAC RESIDUAL " + std::to_string(r.I) + " " +
                 std::to_string(r.J) + " CASSETTE " + std::to_string(r.cassette),
             total);
+    }
+
+    // Model-NAC sweep: per pair, the Hellmann-Feynman numerator N_IJ =
+    // a_I^T (dH - E_J dS) a_J on the transition density, from the electronic
+    // channels (A)-(F). model_IJ = N_IJ / (E_J - E_I): a coupling vector, so
+    // no nuclear / dispersion term and NOT symmetrized. Full coupling
+    // d_IJ = model_IJ + residual_IJ.
+    for (size_t mi = 0; mi < models.size(); ++mi) {
+        const auto& m = models[mi];
+        auto N = std::make_shared<Matrix>("NAC model numerator", natom, 3);
+
+        // Channel (A): core-Hamiltonian on the transition relaxed density.
+        N->add(mints->core_hamiltonian_grad(m.P_relax_ao));
+        if (wfn->external_pot())
+            N->add(wfn->external_pot()->computePotentialGradients(basisset,
+                                                                  m.P_relax_ao));
+
+        // Channel (B): Pulay -overlap_grad(W_ew) (E_J baked into W_ew).
+        auto g_ov = mints->overlap_grad(m.W_ew_ao);
+        g_ov->scale(-1.0);
+        N->add(g_ov);
+
+        // Channel (C): N += sum_L C_eff[L] (J_L - g_hf K_L + Vxc_L), the
+        // C~-weighted fold of the shared per-L slot gradients.
+        for (int li = 0; li < nL; ++li) {
+            const int L = c_Ls[li];
+            const double w =
+                (static_cast<size_t>(L) < m.C_eff.size() ? m.C_eff[L] : 0.0);
+            if (std::abs(w) < 1e-14) continue;
+            N->axpy(w, jk->slot_gradients(li).at("Coulomb"));
+            if (is_hybrid) N->axpy(-g_hf * w, jk->slot_gradients(li).at("Exchange"));
+            if (needs_xc) N->axpy(w, gxc_L[li]);
+        }
+
+        // Channels (D)/(E)/(F): this model column's slot (2e) plus the on-grid
+        // XC response of its rt_entries.
+        if (model_slot_used[mi]) {
+            auto& gt = jk->slot_gradients(model_slot0 + static_cast<int>(mi));
+            N->add(gt.at("Coulomb"));
+            if (is_hybrid) N->axpy(-g_hf, gt.at("Exchange"));
+        }
+        if (needs_xc && !m.rt_entries.empty()) {
+            std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
+            for (const auto& e : m.rt_entries) {
+                auto& P = P_of_L[e.L];
+                auto& Ps = (e.spin == 0) ? P.first : P.second;
+                auto contrib = linalg::doublet(e.U_ao, e.V_ao, false, true);
+                if (!Ps) Ps = contrib;
+                else Ps->add(contrib);
+            }
+            const int nbf = basisset->nbf();
+            for (auto& [L, P] : P_of_L) {
+                if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
+                if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
+                uv_xc->set_D({wfn->microstate_density(L, true),
+                              wfn->microstate_density(L, false)});
+                N->add(uv_xc->compute_response_gradient(P.first, P.second));
+                N->add(uv_xc->compute_response_gradient_grid_response(P.first,
+                                                                      P.second));
+            }
+        }
+
+        auto model = N->clone();
+        model->scale(1.0 / (m.E_J - m.E_I));
+        model->set_name("SSR NAC model");
+
+        outfile->Printf("\n  SSR NAC MODEL  I = %d  J = %d  (cassette %d):\n", m.I,
+                        m.J, m.cassette);
+        model->print_atom_vector();
+        wfn->set_array_variable(
+            "SSR NAC MODEL " + std::to_string(m.I) + " " + std::to_string(m.J) +
+                " CASSETTE " + std::to_string(m.cassette),
+            model);
+
+        // d_full = model_IJ + residual_IJ if published for this pair, else
+        // model_IJ alone.
+        const std::string rkey = "SSR NAC RESIDUAL " + std::to_string(m.I) + " " +
+                                 std::to_string(m.J) + " CASSETTE " +
+                                 std::to_string(m.cassette);
+        auto d_full = model->clone();
+        if (wfn->has_array_variable(rkey)) d_full->add(wfn->array_variable(rkey));
+        d_full->set_name("SSR NAC");
+        wfn->set_array_variable(
+            "SSR NAC " + std::to_string(m.I) + " " + std::to_string(m.J) +
+                " CASSETTE " + std::to_string(m.cassette),
+            d_full);
     }
 
     if (uv_xc) uv_xc->finalize();
