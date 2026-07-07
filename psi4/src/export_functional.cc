@@ -279,7 +279,8 @@ void export_functional(py::module &m) {
         .def("nblocks", &VBase::nblocks, "Total number of blocks.")
         .def("quadrature_values", &VBase::quadrature_values, "Returns the quadrature values.")
         .def("build_collocation_cache", &VBase::build_collocation_cache,
-             "Constructs a collocation cache to prevent recomputation.")
+             "Constructs a collocation cache to prevent recomputation.", py::arg("memory"),
+             py::arg("deriv") = -1)
         .def("clear_collocation_cache", &VBase::clear_collocation_cache, "Clears the collocation cache.")
         .def("set_D", &VBase::set_D, "Sets the internal density.")
         .def("Dao", &VBase::set_D, "Returns internal AO density.")

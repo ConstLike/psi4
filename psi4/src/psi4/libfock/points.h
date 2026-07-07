@@ -103,6 +103,13 @@ class PSI_API BasisFunctions {
     }
 };
 
+/// entries[block_index] = basis_values_-shaped map, computed at derivative
+/// level deriv. Keys above deriv are absent.
+struct BasisCollocationCache {
+    std::unordered_map<size_t, std::map<std::string, SharedMatrix>> entries;
+    int deriv = -1;
+};
+
 class PointFunctions : public BasisFunctions {
    protected:
     // => Indices <= //
@@ -110,11 +117,22 @@ class PointFunctions : public BasisFunctions {
     /// The index of the current referenced block.
     size_t block_index_;
 
-    // Contains a map to the cache the global basis_values
-    std::unordered_map<size_t, std::map<std::string, SharedMatrix>>* cache_map_ = nullptr;
+    /// Optional external collocation cache; nullptr disables caching.
+    BasisCollocationCache* cache_map_ = nullptr;
 
-    // Contains a pointer to the current map to use for basis_values
+    /// Points at basis_values_ (owned) or a cache_map_ entry (shared), set by
+    /// each compute call.
     std::map<std::string, SharedMatrix>* current_basis_map_ = nullptr;
+
+    /// Point current_basis_map_ at the cached entry for block_index when the
+    /// cache holds it at a sufficient derivative level. Returns true on hit.
+    bool use_cached_basis(size_t block_index) {
+        if (!cache_map_ || cache_map_->deriv < deriv_) return false;
+        auto hit = cache_map_->entries.find(block_index);
+        if (hit == cache_map_->entries.end()) return false;
+        current_basis_map_ = &hit->second;
+        return true;
+    }
 
     /// Ansatz (0 - LSDA, 1 - GGA, 2 - Meta-GGA)
     int ansatz_;
@@ -133,9 +151,7 @@ class PointFunctions : public BasisFunctions {
     ~PointFunctions() override;
 
     // => Setters <= //
-    void set_cache_map(std::unordered_map<size_t, std::map<std::string, SharedMatrix>>* cache_map) {
-        cache_map_ = cache_map;
-    }
+    void set_cache_map(BasisCollocationCache* cache_map) { cache_map_ = cache_map; }
 
     // => Computers <= //
     /// Compute needed DFT intermediates, e.g. rho, gamma, at the points in block.
@@ -302,9 +318,6 @@ class UKSFunctions : public PointFunctions {
 
     void set_pointers(SharedMatrix Da_occ_AO) override;
     void set_pointers(SharedMatrix Da_occ_AO, SharedMatrix Db_occ_AO) override;
-    void set_cache_map(std::unordered_map<size_t, std::map<std::string, SharedMatrix>>* cache_map) {
-        cache_map_ = cache_map;
-    }
 
     /// Compute the needed DFT intermediates at the points in the block.
     /// "Which DFT intermediates are needed?" is determined from ansatz_.

@@ -45,9 +45,7 @@ namespace psi {
 
 void PointFunctions::prepare_basis_only(std::shared_ptr<BlockOPoints> block, bool force_compute) {
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }
@@ -72,9 +70,7 @@ void SAPFunctions::allocate() {
 void SAPFunctions::compute_points(std::shared_ptr<BlockOPoints> block, bool force_compute) {
     // => Build basis function values <= //
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }
@@ -165,9 +161,7 @@ void RKSFunctions::compute_points(std::shared_ptr<BlockOPoints> block, bool forc
 
     // => Build basis function values <= //
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }
@@ -310,9 +304,7 @@ void RKSFunctions::set_Cs(SharedMatrix /*Ca_AO*/, SharedMatrix /*Cb_AO*/) {
 void RKSFunctions::compute_orbitals(std::shared_ptr<BlockOPoints> block, bool force_compute) {
     // => Build basis function values <= //
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }
@@ -434,9 +426,7 @@ void UKSFunctions::compute_points(std::shared_ptr<BlockOPoints> block, bool forc
 
     // => Build basis function values <= //
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }
@@ -580,9 +570,7 @@ void UKSFunctions::set_Cs(SharedMatrix Ca_AO, SharedMatrix Cb_AO) {
 void UKSFunctions::compute_orbitals(std::shared_ptr<BlockOPoints> block, bool force_compute) {
     // => Build basis function values <= //
     block_index_ = block->index();
-    if (!force_compute && cache_map_ && (cache_map_->find(block->index()) != cache_map_->end())) {
-        current_basis_map_ = &(*cache_map_)[block->index()];
-    } else {
+    if (force_compute || !use_cached_basis(block->index())) {
         current_basis_map_ = &basis_values_;
         BasisFunctions::compute_functions(block);
     }

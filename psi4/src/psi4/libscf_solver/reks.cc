@@ -3364,6 +3364,20 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                                   Ncore_, active_mo_indices_, *jk_,
                                   functional_->x_alpha(), uv_potential_);
 
+    // Base densities are frozen for the whole solve, so build the collocation
+    // cache and f_xc kernels once, before the CG loop.
+    {
+        const size_t total_doubles = Process::environment.get_memory() / 8;
+        if (uv_potential_ && functional_->needs_xc()) {
+            // The driver clears the SCF phi cache after SCF (scf_iterator.py,
+            // clear_collocation_cache); rebuild it here for the kernel applies.
+            uv_potential_->build_collocation_cache(total_doubles / 8);
+        }
+        // Kernels take up to half the memory limit (all-or-nothing inside);
+        // the rest stays with JK, integrals, and the response workspaces.
+        aeff.build_xc_kernels(total_doubles / 2);
+    }
+
     if (reks_debug_ >= 1) {
         outfile->Printf("       active orbitals: %d   nmo: %d\n", n_active, nmo);
         outfile->Printf("       active-ERI pool pairs: %d\n", eri_pool.n_pairs());

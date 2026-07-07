@@ -29,6 +29,7 @@
 #ifndef LIBFOCK_DFT_H
 #define LIBFOCK_DFT_H
 #include "psi4/libmints/typedefs.h"
+#include "psi4/libfock/points.h"
 #include "psi4/pragma.h"
 #include <vector>
 #include <map>
@@ -39,9 +40,23 @@ namespace psi {
 class BasisSet;
 class Options;
 class DFTGrid;
-class PointFunctions;
 class SuperFunctional;
 class BlockOPoints;
+
+/// One grid block's XC kernel snapshot, deep-copied at evaluation time:
+/// point_values are the density-only quantities (rho, grad rho, gamma),
+/// functional_values are the deriv-2 functional derivatives. Valid only
+/// for the density and grid it was evaluated on.
+struct XCKernelBlock {
+    std::map<std::string, SharedVector> point_values;
+    std::map<std::string, SharedVector> functional_values;
+};
+/// blocks[Q] is grid_->blocks()[Q]'s snapshot; doubles is the total scalar
+/// count stored, summed over all blocks.
+struct XCKernelData {
+    std::vector<XCKernelBlock> blocks;
+    size_t doubles = 0;
+};
 
 // => BASE CLASS <= //
 
@@ -80,9 +95,10 @@ class PSI_API VBase {
     std::shared_ptr<DFTGrid> grid_;
     /// Quadrature values obtained during integration
     std::map<std::string, double> quad_values_;
-    // Caches collocation grids
-    std::unordered_map<size_t, std::map<std::string, SharedMatrix>> cache_map_;
-    int cache_map_deriv_;
+    /// This object's collocation cache; other VBase objects may alias it
+    /// via share_collocation_cache_from (raw pointer: this object must
+    /// outlive them).
+    BasisCollocationCache collocation_cache_;
 
     /// AO2USO matrix (if not C1)
     SharedMatrix AO2USO_;
@@ -120,9 +136,16 @@ class PSI_API VBase {
     size_t nblocks();
     std::map<std::string, double>& quadrature_values() { return quad_values_; }
 
-    // Creates a collocation cache map based on stride
-    void build_collocation_cache(size_t memory);
-    void clear_collocation_cache() { cache_map_.clear(); }
+    /// Builds the collocation cache within a memory budget of doubles; not
+    /// every block is necessarily cached. deriv >= 0 builds at that
+    /// basis-derivative level (point workers are switched for the build
+    /// and restored); deriv == -1 uses the workers' current level. Workers
+    /// consult this object's cache after the call.
+    void build_collocation_cache(size_t memory, int deriv = -1);
+    void clear_collocation_cache() {
+        collocation_cache_.entries.clear();
+        collocation_cache_.deriv = -1;
+    }
 
     void share_collocation_cache_from(VBase& source);
 
@@ -198,6 +221,12 @@ class RV : public VBase {
 
 class UV : public VBase {
    protected:
+    /// kernel == nullptr evaluates rho/gamma/fxc at the set_D density per
+    /// block; kernel != nullptr skips that evaluation and reads the
+    /// deep-copied per-block data instead (phi via prepare_basis_only).
+    void compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<SharedMatrix>& ret,
+                         XCKernelData* kernel);
+
    public:
     UV(std::shared_ptr<SuperFunctional> functional, std::shared_ptr<BasisSet> primary, Options& options);
     ~UV() override;
@@ -231,6 +260,25 @@ class UV : public VBase {
     /// weight derivatives against the bilinear integrand + rigid parent-atom
     /// point translation.
     SharedMatrix compute_response_gradient_grid_response(SharedMatrix Pa, SharedMatrix Pb);
+
+    /// Batched forms: one rho/fxc evaluation per block, applied to every
+    /// (Pa, Pb) pair; per-pair results are identical to the single-pair
+    /// calls.
+    std::vector<SharedMatrix> compute_response_gradient_batch(
+        const std::vector<std::pair<SharedMatrix, SharedMatrix>>& Ps);
+    std::vector<SharedMatrix> compute_response_gradient_grid_response_batch(
+        const std::vector<std::pair<SharedMatrix, SharedMatrix>>& Ps);
+
+    /// Evaluates the XC kernel (point values + deriv-2 functional values)
+    /// at the current set_D density; see XCKernelBlock for field meaning
+    /// and validity.
+    std::shared_ptr<XCKernelData> evaluate_vx_kernel();
+
+    /// compute_Vx from an evaluated XCKernelData: skips the per-block
+    /// compute_points / compute_functional. Bit-identical to compute_Vx at
+    /// the kernel's density.
+    void compute_Vx_cached(XCKernelData& kernel, const std::vector<SharedMatrix>& Dx,
+                           std::vector<SharedMatrix>& ret);
 
     /// Grid-direct microstate XC. For K microstates sharing the MO basis Ca_full
     /// (all nmo columns), computes WITHOUT materializing a per-microstate AO V_xc:

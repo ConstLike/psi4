@@ -35,10 +35,14 @@
 #include "reks_scf.h"
 
 #include <array>
+#include <map>
 #include <utility>
 #include <vector>
 
 namespace psi {
+
+struct XCKernelData;
+
 namespace reks {
 
 class ActiveEriTiles;
@@ -288,6 +292,12 @@ class AEffEngine {
     /// energy differences; never used for convergence decisions).
     std::vector<double> diagonal() const;
 
+    /// Precomputes the f_xc kernel (grid values + functional second
+    /// derivatives) for every distinct (alpha, beta) base-density pair of
+    /// the SA cassette, all-or-nothing against budget_doubles. On overflow it
+    /// stores nothing and prints a note.
+    void build_xc_kernels(size_t budget_doubles);
+
     const RotationSpace& rot() const { return rot_; }
 
    private:
@@ -308,6 +318,10 @@ class AEffEngine {
     double x_alpha_;
     std::shared_ptr<psi::UV> uv_;          ///< f_xc kernel; null = HF content
     bool kernel_xc_ = false;               ///< any worklist L carries XC
+
+    /// Precomputed f_xc kernels keyed by (alpha, beta) base-density index
+    /// pair (distinct microstates may share one); empty when none are cached.
+    std::map<std::pair<int, int>, std::shared_ptr<psi::XCKernelData>> vx_kernels_;
 
     /// Spin base density of any global microstate L (kernel evaluation
     /// point), resolved through the Reel bitmask table; throws when absent.

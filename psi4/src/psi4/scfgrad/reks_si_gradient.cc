@@ -416,12 +416,78 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         if (!pol) throw PSIEXCEPTION("reks_si_gradient: polarized functional not built");
         uv_xc = std::make_shared<UV>(pol, basisset, options);
         uv_xc->initialize();
+        // phi cache at the gradient's derivative level (GGA: 2, else 1),
+        // capped at a quarter of the memory limit.
+        const size_t budget_doubles = Process::environment.get_memory() / 8 / 4;
+        uv_xc->build_collocation_cache(budget_doubles,
+                                       functional->is_gga() ? 2 : 1);
         for (int li = 0; li < nL; ++li) {
             const int L = c_Ls[li];
             uv_xc->set_D({wfn->microstate_density(L, true),
                           wfn->microstate_density(L, false)});
             gxc_L[li] = uv_xc->compute_gradient();
             gxc_L[li]->add(uv_xc->compute_gradient_grid_response());
+        }
+    }
+
+    // XC response, precomputed: the kernel at rho_L is entry-independent, so
+    // response densities across targets/residuals/models sharing a microstate
+    // density pair (Da, Db) run through ONE batched evaluation. Results stay
+    // per-(entry, L) in ascending-L order, so each entry's gradient sums
+    // bit-for-bit.
+    std::vector<std::vector<std::pair<SharedMatrix, SharedMatrix>>>
+        xcresp_t(targets.size()), xcresp_r(residuals.size()), xcresp_m(models.size());
+    if (needs_xc) {
+        struct RespItem {
+            std::vector<std::pair<SharedMatrix, SharedMatrix>>* dest;
+            size_t pos;
+            SharedMatrix Pa, Pb;
+        };
+        struct RespGroup {
+            SharedMatrix Da, Db;
+            std::vector<RespItem> items;
+        };
+        std::map<std::pair<const Matrix*, const Matrix*>, RespGroup> groups;
+        const int nbf = basisset->nbf();
+        auto collect = [&](const auto& entries, auto& dest_store) {
+            for (size_t i = 0; i < entries.size(); ++i) {
+                const auto& e = entries[i];
+                if (e.rt_entries.empty()) continue;
+                std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
+                for (const auto& re : e.rt_entries) {
+                    auto& P = P_of_L[re.L];
+                    auto& Ps = (re.spin == 0) ? P.first : P.second;
+                    auto contrib = linalg::doublet(re.U_ao, re.V_ao, false, true);
+                    if (!Ps) Ps = contrib;
+                    else Ps->add(contrib);
+                }
+                dest_store[i].resize(P_of_L.size());
+                size_t pos = 0;
+                for (auto& [L, P] : P_of_L) {
+                    if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
+                    if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
+                    auto Da = wfn->microstate_density(L, true);
+                    auto Db = wfn->microstate_density(L, false);
+                    auto& grp = groups[{Da.get(), Db.get()}];
+                    grp.Da = Da;
+                    grp.Db = Db;
+                    grp.items.push_back({&dest_store[i], pos, P.first, P.second});
+                    ++pos;
+                }
+            }
+        };
+        collect(targets, xcresp_t);
+        collect(residuals, xcresp_r);
+        collect(models, xcresp_m);
+        for (auto& [key, grp] : groups) {
+            uv_xc->set_D({grp.Da, grp.Db});
+            std::vector<std::pair<SharedMatrix, SharedMatrix>> Ps;
+            Ps.reserve(grp.items.size());
+            for (const auto& it : grp.items) Ps.emplace_back(it.Pa, it.Pb);
+            const auto grs = uv_xc->compute_response_gradient_batch(Ps);
+            const auto grrs = uv_xc->compute_response_gradient_grid_response_batch(Ps);
+            for (size_t k = 0; k < grp.items.size(); ++k)
+                (*grp.items[k].dest)[grp.items[k].pos] = {grs[k], grrs[k]};
         }
     }
 
@@ -490,27 +556,11 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         // is exact. Both spins share one response sweep (the kernel couples
         // alpha-beta).
         if (needs_xc && !d.rt_entries.empty()) {
-            std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
-            for (const auto& e : d.rt_entries) {
-                auto& P = P_of_L[e.L];
-                auto& Ps = (e.spin == 0) ? P.first : P.second;
-                auto contrib = linalg::doublet(e.U_ao, e.V_ao, false, true);
-                if (!Ps) Ps = contrib;
-                else Ps->add(contrib);
-            }
-            const int nbf = basisset->nbf();
-            for (auto& [L, P] : P_of_L) {
-                if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
-                if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
-                uv_xc->set_D({wfn->microstate_density(L, true),
-                              wfn->microstate_density(L, false)});
-                auto gr = uv_xc->compute_response_gradient(P.first, P.second);
-                total->add(gr);
-                g_xc_r->add(gr);
-                auto grr =
-                    uv_xc->compute_response_gradient_grid_response(P.first, P.second);
-                total->add(grr);
-                g_xc_r->add(grr);
+            for (const auto& gg : xcresp_t[t]) {
+                total->add(gg.first);
+                g_xc_r->add(gg.first);
+                total->add(gg.second);
+                g_xc_r->add(gg.second);
             }
         }
 
@@ -590,23 +640,9 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                 chB2->axpy(-g_hf, jk->slot_gradients(slot).at("Exchange"));
         }
         if (needs_xc && !r.rt_entries.empty()) {
-            std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
-            for (const auto& e : r.rt_entries) {
-                auto& P = P_of_L[e.L];
-                auto& Ps = (e.spin == 0) ? P.first : P.second;
-                auto contrib = linalg::doublet(e.U_ao, e.V_ao, false, true);
-                if (!Ps) Ps = contrib;
-                else Ps->add(contrib);
-            }
-            const int nbf = basisset->nbf();
-            for (auto& [L, P] : P_of_L) {
-                if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
-                if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
-                uv_xc->set_D({wfn->microstate_density(L, true),
-                              wfn->microstate_density(L, false)});
-                chB2->add(uv_xc->compute_response_gradient(P.first, P.second));
-                chB2->add(uv_xc->compute_response_gradient_grid_response(P.first,
-                                                                        P.second));
+            for (const auto& gg : xcresp_r[ri]) {
+                chB2->add(gg.first);
+                chB2->add(gg.second);
             }
         }
         total->add(chB2);
@@ -697,23 +733,9 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             if (is_hybrid) N->axpy(-g_hf, gt.at("Exchange"));
         }
         if (needs_xc && !m.rt_entries.empty()) {
-            std::map<int, std::pair<SharedMatrix, SharedMatrix>> P_of_L;
-            for (const auto& e : m.rt_entries) {
-                auto& P = P_of_L[e.L];
-                auto& Ps = (e.spin == 0) ? P.first : P.second;
-                auto contrib = linalg::doublet(e.U_ao, e.V_ao, false, true);
-                if (!Ps) Ps = contrib;
-                else Ps->add(contrib);
-            }
-            const int nbf = basisset->nbf();
-            for (auto& [L, P] : P_of_L) {
-                if (!P.first) P.first = std::make_shared<Matrix>("Pa", nbf, nbf);
-                if (!P.second) P.second = std::make_shared<Matrix>("Pb", nbf, nbf);
-                uv_xc->set_D({wfn->microstate_density(L, true),
-                              wfn->microstate_density(L, false)});
-                N->add(uv_xc->compute_response_gradient(P.first, P.second));
-                N->add(uv_xc->compute_response_gradient_grid_response(P.first,
-                                                                      P.second));
+            for (const auto& gg : xcresp_m[mi]) {
+                N->add(gg.first);
+                N->add(gg.second);
             }
         }
 

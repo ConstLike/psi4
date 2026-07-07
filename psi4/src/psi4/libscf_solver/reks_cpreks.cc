@@ -1067,6 +1067,49 @@ SharedMatrix AEffEngine::base_density(int L, bool beta) const {
     return reel_.base_densities[idx];
 }
 
+void AEffEngine::build_xc_kernels(size_t budget_doubles) {
+    vx_kernels_.clear();
+    if (!uv_ || !kernel_xc_) return;
+
+    // Distinct (alpha, beta) base-density index pairs over the SA cassette.
+    // Microstates with no stored base density are skipped; base_density()
+    // throws if one is ever requested.
+    const auto& bd = reel_.base_densities;
+    std::vector<std::pair<int, int>> pairs;
+    for (int L : sa_cassette_.microstates()) {
+        const auto& m = sa_cassette_.microstate(L);
+        const int ia = studio::base_density_index(m, n_active_, false);
+        const int ib = studio::base_density_index(m, n_active_, true);
+        if (ia < 0 || ib < 0 || static_cast<size_t>(ia) >= bd.size() ||
+            static_cast<size_t>(ib) >= bd.size() || !bd[ia] || !bd[ib])
+            continue;
+        const std::pair<int, int> key{ia, ib};
+        if (std::find(pairs.begin(), pairs.end(), key) == pairs.end()) pairs.push_back(key);
+    }
+    if (pairs.empty()) return;
+
+    for (const auto& key : pairs) {
+        uv_->set_D({bd[key.first], bd[key.second]});
+        auto kernel = uv_->evaluate_vx_kernel();
+        // Kernel size is uniform (grid + functional only): the first one
+        // projects the total. Over budget -> keep none (all-or-nothing).
+        if (kernel->doubles * pairs.size() > budget_doubles) {
+            vx_kernels_.clear();
+            outfile->Printf(
+                "       CP-REKS XC kernel cache disabled: %zu kernels need %.2f GiB "
+                "(budget %.2f GiB); using per-iteration evaluation.\n",
+                pairs.size(), 8.0 * kernel->doubles * pairs.size() / 1073741824.0,
+                8.0 * budget_doubles / 1073741824.0);
+            return;
+        }
+        vx_kernels_[key] = kernel;
+    }
+    size_t total_doubles = 0;
+    for (const auto& kv : vx_kernels_) total_doubles += kv.second->doubles;
+    outfile->Printf("       CP-REKS XC kernel cache: %zu kernels, %.2f GiB.\n",
+                    vx_kernels_.size(), 8.0 * total_doubles / 1073741824.0);
+}
+
 std::vector<std::pair<SharedMatrix, SharedMatrix>> AEffEngine::xc_kernel_batch(
     const std::vector<int>& Ls,
     const std::vector<SharedMatrix>& R_a,
@@ -1079,7 +1122,10 @@ std::vector<std::pair<SharedMatrix, SharedMatrix>> AEffEngine::xc_kernel_batch(
     auto zero = std::make_shared<Matrix>("R_zero", nso_, nso_);
     for (const auto& kv : by_L) {
         const int L = kv.first;
-        uv_->set_D({base_density(L, false), base_density(L, true)});
+        const auto& m = sa_cassette_.microstate(L);
+        const auto hit = vx_kernels_.find(
+            {studio::base_density_index(m, n_active_, false),
+             studio::base_density_index(m, n_active_, true)});
         std::vector<SharedMatrix> Dx, Vx;
         for (size_t k : kv.second) {
             Dx.push_back(R_a[k] ? R_a[k] : zero);
@@ -1087,7 +1133,13 @@ std::vector<std::pair<SharedMatrix, SharedMatrix>> AEffEngine::xc_kernel_batch(
             Vx.push_back(std::make_shared<Matrix>("Vx_a", nso_, nso_));
             Vx.push_back(std::make_shared<Matrix>("Vx_b", nso_, nso_));
         }
-        uv_->compute_Vx(Dx, Vx);
+        // A cached kernel carries its own density; compute_Vx_cached needs no set_D.
+        if (hit != vx_kernels_.end()) {
+            uv_->compute_Vx_cached(*hit->second, Dx, Vx);
+        } else {
+            uv_->set_D({base_density(L, false), base_density(L, true)});
+            uv_->compute_Vx(Dx, Vx);
+        }
         for (size_t i = 0; i < kv.second.size(); ++i)
             out[kv.second[i]] = {Vx[2 * i], Vx[2 * i + 1]};
     }
