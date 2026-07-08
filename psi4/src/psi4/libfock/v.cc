@@ -3864,6 +3864,24 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
         }
     }
 
+    // Dx exactly symmetric (e.g. R + R^T of the REKS CP equations) => phi*Dx =
+    // phi*Dx^T, so Tap/Tbp = phi*(Dx+Dx^T) is one alpha=2 DGEMM in place of the
+    // two-DGEMM N,N + N,T sum below. Test is exact elementwise symmetry; a
+    // near-symmetric Dx takes the generic two-DGEMM path.
+    std::vector<char> Dx_sym(Dx_vec.size(), 0);
+    for (size_t i = 0; i < Dx_vec.size(); i++) {
+        auto Mp = Dx_vec[i]->pointer();
+        const int nn = Dx_vec[i]->rowspi()[0];
+        char sym = (Dx_vec[i]->colspi()[0] == nn);
+        for (int a = 0; a < nn && sym; a++)
+            for (int b = a + 1; b < nn; b++)
+                if (Mp[a][b] != Mp[b][a]) {
+                    sym = 0;
+                    break;
+                }
+        Dx_sym[i] = sym;
+    }
+
     // Per [R]ank quantities
     std::vector<SharedMatrix> R_Vax_local, R_Dax_local;
     std::vector<SharedMatrix> R_Vbx_local, R_Dbx_local;
@@ -3942,21 +3960,24 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
         }
         parallel_timer_off("Properties", rank);
 
-        // ==> Compute functional values for block <==
+        // ==> Compute functional values for block (or reuse the kernel handle) <==
         parallel_timer_on("Functional", rank);
-        auto& pv = kernel ? kernel->blocks[Q].point_values : pworker->point_values();
-        auto& vals = kernel ? kernel->blocks[Q].functional_values
-                            : fworker->compute_functional(pworker->point_values(), npoints);
+        auto& pv = pworker->point_values();
+        auto& vals = kernel ? fworker->values() : fworker->compute_functional(pworker->point_values(), npoints);
         parallel_timer_off("Functional", rank);
 
         // ==> Define pointers to intermediates <==
+        // Cached path: direct slab pointers from the kernel block; the pv/vals
+        // worker maps above hold stale scratch there and are never indexed.
+        const XCKernelBlock* kb = kernel ? &kernel->blocks[Q] : nullptr;
+
         // LSDA
         auto phi = pworker->basis_value("PHI")->pointer();
-        auto rho_a = pv["RHO_A"]->pointer();
-        auto rho_b = pv["RHO_B"]->pointer();
-        auto v2_rho2_aa = vals["V_RHO_A_RHO_A"]->pointer();
-        auto v2_rho2_ab = vals["V_RHO_A_RHO_B"]->pointer();
-        auto v2_rho2_bb = vals["V_RHO_B_RHO_B"]->pointer();
+        auto rho_a = kernel ? kb->rho_a : pv["RHO_A"]->pointer();
+        auto rho_b = kernel ? kb->rho_b : pv["RHO_B"]->pointer();
+        auto v2_rho2_aa = kernel ? kb->v2_rho2_aa : vals["V_RHO_A_RHO_A"]->pointer();
+        auto v2_rho2_ab = kernel ? kb->v2_rho2_ab : vals["V_RHO_A_RHO_B"]->pointer();
+        auto v2_rho2_bb = kernel ? kb->v2_rho2_bb : vals["V_RHO_B_RHO_B"]->pointer();
         auto coll_funcs = pworker->basis_value("PHI")->ncol();
 
         auto rho_ak = R_rho_ak[rank]->pointer();
@@ -3971,9 +3992,9 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
         double *rho_ak_y, *rho_bk_y;
         double *rho_ak_z, *rho_bk_z;
         double *gamma_aak, *gamma_bbk;
-        double *rho_ax, *rho_bx;
-        double *rho_ay, *rho_by;
-        double *rho_az, *rho_bz;
+        const double *rho_ax, *rho_bx;
+        const double *rho_ay, *rho_by;
+        const double *rho_az, *rho_bz;
         double* gamma_abk;
         if (ansatz >= 1) {
             // Phi
@@ -3986,18 +4007,18 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
             rho_ak_y = R_rho_ak_y[rank]->pointer();
             rho_ak_z = R_rho_ak_z[rank]->pointer();
             gamma_aak = R_gamma_ak[rank]->pointer();
-            rho_ax = pv["RHO_AX"]->pointer();
-            rho_ay = pv["RHO_AY"]->pointer();
-            rho_az = pv["RHO_AZ"]->pointer();
+            rho_ax = kernel ? kb->rho_ax : pv["RHO_AX"]->pointer();
+            rho_ay = kernel ? kb->rho_ay : pv["RHO_AY"]->pointer();
+            rho_az = kernel ? kb->rho_az : pv["RHO_AZ"]->pointer();
 
             // Beta
             rho_bk_x = R_rho_bk_x[rank]->pointer();
             rho_bk_y = R_rho_bk_y[rank]->pointer();
             rho_bk_z = R_rho_bk_z[rank]->pointer();
             gamma_bbk = R_gamma_bk[rank]->pointer();
-            rho_bx = pv["RHO_BX"]->pointer();
-            rho_by = pv["RHO_BY"]->pointer();
-            rho_bz = pv["RHO_BZ"]->pointer();
+            rho_bx = kernel ? kb->rho_bx : pv["RHO_BX"]->pointer();
+            rho_by = kernel ? kb->rho_by : pv["RHO_BY"]->pointer();
+            rho_bz = kernel ? kb->rho_bz : pv["RHO_BZ"]->pointer();
 
             gamma_abk = R_gamma_abk[rank]->pointer();
         }
@@ -4024,16 +4045,26 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
             // Ta, Tb := einsum("pm, mnσ -> pnσ", φ, add_trans(Dk, (1, 0, 2)))[σ = α, β]
             // Alpha
             parallel_timer_on("Derivative Properties", rank);
-            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dax_localp[0], max_functions, 0.0,
-                    Tap[0], max_functions);
-            C_DGEMM('N', 'T', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dax_localp[0], max_functions, 1.0,
-                    Tap[0], max_functions);
+            if (Dx_sym[2 * dindex]) {
+                C_DGEMM('N', 'N', npoints, nlocal, nlocal, 2.0, phi[0], coll_funcs, Dax_localp[0], max_functions,
+                        0.0, Tap[0], max_functions);
+            } else {
+                C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dax_localp[0], max_functions,
+                        0.0, Tap[0], max_functions);
+                C_DGEMM('N', 'T', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dax_localp[0], max_functions,
+                        1.0, Tap[0], max_functions);
+            }
 
             // Beta
-            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dbx_localp[0], max_functions, 0.0,
-                    Tbp[0], max_functions);
-            C_DGEMM('N', 'T', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dbx_localp[0], max_functions, 1.0,
-                    Tbp[0], max_functions);
+            if (Dx_sym[2 * dindex + 1]) {
+                C_DGEMM('N', 'N', npoints, nlocal, nlocal, 2.0, phi[0], coll_funcs, Dbx_localp[0], max_functions,
+                        0.0, Tbp[0], max_functions);
+            } else {
+                C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dbx_localp[0], max_functions,
+                        0.0, Tbp[0], max_functions);
+                C_DGEMM('N', 'T', npoints, nlocal, nlocal, 1.0, phi[0], coll_funcs, Dbx_localp[0], max_functions,
+                        1.0, Tbp[0], max_functions);
+            }
 
             // ρk = einsum("mnσ, pm, pn -> pσ", Dk, φ, φ)
             // ρk = 1/2 * add_trans(ρκ, (1, 0, 2))
@@ -4099,27 +4130,27 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
             // ===> GGA contribution <=== //
             if (ansatz >= 1) {
                 // ====> Define pointers for future use <====
-                auto gamma_aa = pv["GAMMA_AA"]->pointer();
-                auto gamma_ab = pv["GAMMA_AB"]->pointer();
-                auto gamma_bb = pv["GAMMA_BB"]->pointer();
+                auto gamma_aa = kernel ? kb->gamma_aa : pv["GAMMA_AA"]->pointer();
+                auto gamma_ab = kernel ? kb->gamma_ab : pv["GAMMA_AB"]->pointer();
+                auto gamma_bb = kernel ? kb->gamma_bb : pv["GAMMA_BB"]->pointer();
 
-                auto v_gamma_aa = vals["V_GAMMA_AA"]->pointer();
-                auto v_gamma_ab = vals["V_GAMMA_AB"]->pointer();
-                auto v_gamma_bb = vals["V_GAMMA_BB"]->pointer();
+                auto v_gamma_aa = kernel ? kb->v_gamma_aa : vals["V_GAMMA_AA"]->pointer();
+                auto v_gamma_ab = kernel ? kb->v_gamma_ab : vals["V_GAMMA_AB"]->pointer();
+                auto v_gamma_bb = kernel ? kb->v_gamma_bb : vals["V_GAMMA_BB"]->pointer();
 
-                auto v2_gamma_aa_gamma_aa = vals["V_GAMMA_AA_GAMMA_AA"]->pointer();
-                auto v2_gamma_aa_gamma_ab = vals["V_GAMMA_AA_GAMMA_AB"]->pointer();
-                auto v2_gamma_aa_gamma_bb = vals["V_GAMMA_AA_GAMMA_BB"]->pointer();
-                auto v2_gamma_ab_gamma_ab = vals["V_GAMMA_AB_GAMMA_AB"]->pointer();
-                auto v2_gamma_ab_gamma_bb = vals["V_GAMMA_AB_GAMMA_BB"]->pointer();
-                auto v2_gamma_bb_gamma_bb = vals["V_GAMMA_BB_GAMMA_BB"]->pointer();
+                auto v2_gamma_aa_gamma_aa = kernel ? kb->v2_gamma_aa_gamma_aa : vals["V_GAMMA_AA_GAMMA_AA"]->pointer();
+                auto v2_gamma_aa_gamma_ab = kernel ? kb->v2_gamma_aa_gamma_ab : vals["V_GAMMA_AA_GAMMA_AB"]->pointer();
+                auto v2_gamma_aa_gamma_bb = kernel ? kb->v2_gamma_aa_gamma_bb : vals["V_GAMMA_AA_GAMMA_BB"]->pointer();
+                auto v2_gamma_ab_gamma_ab = kernel ? kb->v2_gamma_ab_gamma_ab : vals["V_GAMMA_AB_GAMMA_AB"]->pointer();
+                auto v2_gamma_ab_gamma_bb = kernel ? kb->v2_gamma_ab_gamma_bb : vals["V_GAMMA_AB_GAMMA_BB"]->pointer();
+                auto v2_gamma_bb_gamma_bb = kernel ? kb->v2_gamma_bb_gamma_bb : vals["V_GAMMA_BB_GAMMA_BB"]->pointer();
 
-                auto v2_rho_a_gamma_aa = vals["V_RHO_A_GAMMA_AA"]->pointer();
-                auto v2_rho_a_gamma_ab = vals["V_RHO_A_GAMMA_AB"]->pointer();
-                auto v2_rho_a_gamma_bb = vals["V_RHO_A_GAMMA_BB"]->pointer();
-                auto v2_rho_b_gamma_aa = vals["V_RHO_B_GAMMA_AA"]->pointer();
-                auto v2_rho_b_gamma_ab = vals["V_RHO_B_GAMMA_AB"]->pointer();
-                auto v2_rho_b_gamma_bb = vals["V_RHO_B_GAMMA_BB"]->pointer();
+                auto v2_rho_a_gamma_aa = kernel ? kb->v2_rho_a_gamma_aa : vals["V_RHO_A_GAMMA_AA"]->pointer();
+                auto v2_rho_a_gamma_ab = kernel ? kb->v2_rho_a_gamma_ab : vals["V_RHO_A_GAMMA_AB"]->pointer();
+                auto v2_rho_a_gamma_bb = kernel ? kb->v2_rho_a_gamma_bb : vals["V_RHO_A_GAMMA_BB"]->pointer();
+                auto v2_rho_b_gamma_aa = kernel ? kb->v2_rho_b_gamma_aa : vals["V_RHO_B_GAMMA_AA"]->pointer();
+                auto v2_rho_b_gamma_ab = kernel ? kb->v2_rho_b_gamma_ab : vals["V_RHO_B_GAMMA_AB"]->pointer();
+                auto v2_rho_b_gamma_bb = kernel ? kb->v2_rho_b_gamma_bb : vals["V_RHO_B_GAMMA_BB"]->pointer();
 
                 double tmp_val = 0.0, v2_val_aa = 0.0, v2_val_ab = 0.0, v2_val_bb = 0.0;
 
@@ -4336,6 +4367,51 @@ void UV::compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<Shared
     timer_off("UV: Form Vx");
 }
 
+namespace {
+/// XC kernel cache slices, in slab order within a block (also
+/// XCKernelBlock's field-declaration order). pv selects the point-value
+/// worker map over the functional-value map; gga marks slices an LDA-only
+/// functional does not produce. Q_TMP, V, V_RHO_A, V_RHO_B are absent by
+/// design: the Vx contraction never reads them.
+struct XCKernelSlice {
+    const char* key;
+    const double* XCKernelBlock::*field;
+    bool pv;
+    bool gga;
+};
+const XCKernelSlice vx_kernel_slices[] = {
+    {"RHO_A", &XCKernelBlock::rho_a, true, false},
+    {"RHO_B", &XCKernelBlock::rho_b, true, false},
+    {"V_RHO_A_RHO_A", &XCKernelBlock::v2_rho2_aa, false, false},
+    {"V_RHO_A_RHO_B", &XCKernelBlock::v2_rho2_ab, false, false},
+    {"V_RHO_B_RHO_B", &XCKernelBlock::v2_rho2_bb, false, false},
+    {"RHO_AX", &XCKernelBlock::rho_ax, true, true},
+    {"RHO_AY", &XCKernelBlock::rho_ay, true, true},
+    {"RHO_AZ", &XCKernelBlock::rho_az, true, true},
+    {"RHO_BX", &XCKernelBlock::rho_bx, true, true},
+    {"RHO_BY", &XCKernelBlock::rho_by, true, true},
+    {"RHO_BZ", &XCKernelBlock::rho_bz, true, true},
+    {"GAMMA_AA", &XCKernelBlock::gamma_aa, true, true},
+    {"GAMMA_AB", &XCKernelBlock::gamma_ab, true, true},
+    {"GAMMA_BB", &XCKernelBlock::gamma_bb, true, true},
+    {"V_GAMMA_AA", &XCKernelBlock::v_gamma_aa, false, true},
+    {"V_GAMMA_AB", &XCKernelBlock::v_gamma_ab, false, true},
+    {"V_GAMMA_BB", &XCKernelBlock::v_gamma_bb, false, true},
+    {"V_GAMMA_AA_GAMMA_AA", &XCKernelBlock::v2_gamma_aa_gamma_aa, false, true},
+    {"V_GAMMA_AA_GAMMA_AB", &XCKernelBlock::v2_gamma_aa_gamma_ab, false, true},
+    {"V_GAMMA_AA_GAMMA_BB", &XCKernelBlock::v2_gamma_aa_gamma_bb, false, true},
+    {"V_GAMMA_AB_GAMMA_AB", &XCKernelBlock::v2_gamma_ab_gamma_ab, false, true},
+    {"V_GAMMA_AB_GAMMA_BB", &XCKernelBlock::v2_gamma_ab_gamma_bb, false, true},
+    {"V_GAMMA_BB_GAMMA_BB", &XCKernelBlock::v2_gamma_bb_gamma_bb, false, true},
+    {"V_RHO_A_GAMMA_AA", &XCKernelBlock::v2_rho_a_gamma_aa, false, true},
+    {"V_RHO_A_GAMMA_AB", &XCKernelBlock::v2_rho_a_gamma_ab, false, true},
+    {"V_RHO_A_GAMMA_BB", &XCKernelBlock::v2_rho_a_gamma_bb, false, true},
+    {"V_RHO_B_GAMMA_AA", &XCKernelBlock::v2_rho_b_gamma_aa, false, true},
+    {"V_RHO_B_GAMMA_AB", &XCKernelBlock::v2_rho_b_gamma_ab, false, true},
+    {"V_RHO_B_GAMMA_BB", &XCKernelBlock::v2_rho_b_gamma_bb, false, true},
+};
+}  // namespace
+
 std::shared_ptr<XCKernelData> UV::evaluate_vx_kernel() {
     if (D_AO_.size() != 2) {
         throw PSIEXCEPTION("evaluate_vx_kernel: UKS should have two D matrices.");
@@ -4358,11 +4434,29 @@ std::shared_ptr<XCKernelData> UV::evaluate_vx_kernel() {
     }
 
     auto kernel = std::make_shared<XCKernelData>();
-    kernel->blocks.resize(grid_->blocks().size());
+    auto nblocks = grid_->blocks().size();
+    kernel->blocks.resize(nblocks);
+
+    // One contiguous slab holds every cached slice, block-major, each
+    // block's slices in slab/field order; an LDA-only functional stores
+    // only the non-GGA slices.
+    const bool gga = (functional_->ansatz() >= 1);
+    size_t nslices = 0;
+    for (const auto& s : vx_kernel_slices) {
+        if (gga || !s.gga) nslices++;
+    }
+    std::vector<size_t> block_offsets(nblocks);
+    size_t total_doubles = 0;
+    for (size_t Q = 0; Q < nblocks; Q++) {
+        block_offsets[Q] = total_doubles;
+        total_doubles += nslices * static_cast<size_t>(grid_->blocks()[Q]->npoints());
+    }
+    kernel->slab.resize(total_doubles);
+    kernel->doubles = total_doubles;
 
     int rank = 0;
 #pragma omp parallel for private(rank) schedule(guided) num_threads(num_threads_)
-    for (size_t Q = 0; Q < grid_->blocks().size(); Q++) {
+    for (size_t Q = 0; Q < nblocks; Q++) {
 #ifdef _OPENMP
         rank = omp_get_thread_num();
 #endif
@@ -4373,19 +4467,19 @@ std::shared_ptr<XCKernelData> UV::evaluate_vx_kernel() {
 
         pworker->compute_points(block, false);
         auto& vals = fworker->compute_functional(pworker->point_values(), npoints);
+        auto& pv = pworker->point_values();
 
         // The worker maps are per-thread scratch reused on every block:
-        // deep-copy the npoints slices.
+        // deep-copy the npoints slices into this block's slab region and
+        // point the block's fields at them.
         auto& dst = kernel->blocks[Q];
-        for (const auto& kv : pworker->point_values()) {
-            auto v = std::make_shared<Vector>(kv.first, npoints);
-            C_DCOPY(npoints, kv.second->pointer(), 1, v->pointer(), 1);
-            dst.point_values[kv.first] = v;
-        }
-        for (const auto& kv : vals) {
-            auto v = std::make_shared<Vector>(kv.first, npoints);
-            C_DCOPY(npoints, kv.second->pointer(), 1, v->pointer(), 1);
-            dst.functional_values[kv.first] = v;
+        double* slice = kernel->slab.data() + block_offsets[Q];
+        for (const auto& s : vx_kernel_slices) {
+            if (s.gga && !gga) continue;
+            const auto& src = s.pv ? pv.at(s.key) : vals.at(s.key);
+            C_DCOPY(npoints, src->pointer(), 1, slice, 1);
+            dst.*(s.field) = slice;
+            slice += npoints;
         }
     }
 
@@ -4394,11 +4488,6 @@ std::shared_ptr<XCKernelData> UV::evaluate_vx_kernel() {
         functional_workers_[i]->allocate();
     }
 
-    for (size_t Q = 0; Q < kernel->blocks.size(); Q++) {
-        const auto& b = kernel->blocks[Q];
-        kernel->doubles += (b.point_values.size() + b.functional_values.size()) *
-                           static_cast<size_t>(grid_->blocks()[Q]->npoints());
-    }
     timer_off("UV: Vx kernel eval");
     return kernel;
 }

@@ -44,17 +44,54 @@ class SuperFunctional;
 class BlockOPoints;
 
 /// One grid block's XC kernel snapshot, deep-copied at evaluation time:
-/// point_values are the density-only quantities (rho, grad rho, gamma),
-/// functional_values are the deriv-2 functional derivatives. Valid only
-/// for the density and grid it was evaluated on.
+/// named read-only pointers into the owning XCKernelData::slab, each an
+/// npoints-long slice, contiguous in the slab in this declaration order.
+/// For an LDA-only functional the GGA pointers stay nullptr and are never
+/// dereferenced. Valid only for the density and grid the kernel was
+/// evaluated on.
 struct XCKernelBlock {
-    std::map<std::string, SharedVector> point_values;
-    std::map<std::string, SharedVector> functional_values;
+    // Density point values
+    const double* rho_a = nullptr;
+    const double* rho_b = nullptr;
+    // Second functional derivatives, rho-rho
+    const double* v2_rho2_aa = nullptr;
+    const double* v2_rho2_ab = nullptr;
+    const double* v2_rho2_bb = nullptr;
+    // Density gradient and gamma point values (GGA)
+    const double* rho_ax = nullptr;
+    const double* rho_ay = nullptr;
+    const double* rho_az = nullptr;
+    const double* rho_bx = nullptr;
+    const double* rho_by = nullptr;
+    const double* rho_bz = nullptr;
+    const double* gamma_aa = nullptr;
+    const double* gamma_ab = nullptr;
+    const double* gamma_bb = nullptr;
+    // First functional derivatives, gamma (GGA)
+    const double* v_gamma_aa = nullptr;
+    const double* v_gamma_ab = nullptr;
+    const double* v_gamma_bb = nullptr;
+    // Second functional derivatives, gamma-gamma (GGA)
+    const double* v2_gamma_aa_gamma_aa = nullptr;
+    const double* v2_gamma_aa_gamma_ab = nullptr;
+    const double* v2_gamma_aa_gamma_bb = nullptr;
+    const double* v2_gamma_ab_gamma_ab = nullptr;
+    const double* v2_gamma_ab_gamma_bb = nullptr;
+    const double* v2_gamma_bb_gamma_bb = nullptr;
+    // Second functional derivatives, rho-gamma (GGA)
+    const double* v2_rho_a_gamma_aa = nullptr;
+    const double* v2_rho_a_gamma_ab = nullptr;
+    const double* v2_rho_a_gamma_bb = nullptr;
+    const double* v2_rho_b_gamma_aa = nullptr;
+    const double* v2_rho_b_gamma_ab = nullptr;
+    const double* v2_rho_b_gamma_bb = nullptr;
 };
-/// blocks[Q] is grid_->blocks()[Q]'s snapshot; doubles is the total scalar
-/// count stored, summed over all blocks.
+/// blocks[Q] is grid_->blocks()[Q]'s snapshot, pointing into slab: one
+/// contiguous block-major allocation for all blocks' slices.
+/// doubles = slab.size() (cache-budget accounting).
 struct XCKernelData {
     std::vector<XCKernelBlock> blocks;
+    std::vector<double> slab;
     size_t doubles = 0;
 };
 
