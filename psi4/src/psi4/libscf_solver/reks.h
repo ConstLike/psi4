@@ -271,6 +271,7 @@ class REKS : public HF {
     mutable std::map<std::string, double> post_scf_times_;   ///< post-SCF accumulator (compute_si etc.)
     mutable std::chrono::steady_clock::time_point iter_start_time_;
     mutable std::chrono::steady_clock::time_point scf_start_time_;
+    mutable std::chrono::steady_clock::time_point post_scf_start_time_;  ///< post-SCF span anchor
     mutable int last_logged_iter_ = -1;
     mutable int n_iters_logged_ = 0;
     mutable bool scf_summary_printed_ = false;
@@ -450,6 +451,7 @@ class REKS : public HF {
     /// GVB-DIIS (Muller et al., J. Chem. Phys. 100, 1226 (1994)).
     bool use_gvb_diis_ = false;                ///< Use GVB-DIIS convergence accelerator
     bool gvb_diis_active_ = false;             ///< GVB-DIIS active (vs TRAH warmup)
+    bool use_plain_ = false;                   ///< No accelerator: plain F_reks diag + FON Newton
     reks::GVBDIISEngine gvb_diis_;             ///< DIIS engine (F^g storage + extrapolation)
     SharedMatrix F_gen_;                       ///< Cached generalized Fock for reuse within the iter
     double gvb_diis_gorb_norm_ = 0.0;          ///< Full orbital gradient norm for convergence
@@ -474,6 +476,9 @@ class REKS : public HF {
     double orbital_last_gorb_ = -1.0;
     int orbital_stall_count_ = 0;
     bool orbital_pending_switch_to_cfm_ = false;
+    /// Iteration at which the ORBITAL->CFM fall-back fired (-1 = never); labels the
+    /// transition once in the SCF table.
+    int orbital_fallback_iter_ = -1;
     /// Step cap fired in this form_F's ORBITAL branch.
     bool orbital_cap_fired_this_iter_ = false;
     double orbital_stall_tol_ = 1e-7;

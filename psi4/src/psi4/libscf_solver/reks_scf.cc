@@ -189,14 +189,10 @@ void build_jk_cache(
     const SharedMatrix&           C_occ_cache,
     psi::JK&                      jk,
     psi::SuperFunctional&         functional,
-    const SharedMatrix&           Da,
-    SharedMatrix                  Va_out,
-    const std::shared_ptr<psi::RV>&  rv_potential,
     SharedMatrix&                 J_at_c_occ,
     SharedMatrix&                 K_at_c_occ,
     SharedMatrix&                 wK_at_c_occ,
-    SharedMatrix                  G_for_DIIS,
-    double&                       vv10_E_rv) {
+    SharedMatrix                  G_out) {
     timer_on("REKS: build_jk_cache");
     const int nso       = Ca->rowspi()[0];
     const int n_active  = cassette.n_active_orbitals();
@@ -290,7 +286,7 @@ void build_jk_cache(
         reel.wK_act.clear();
     }
 
-    // HF DIIS slot aliases (closed-shell C_occ).
+    // Closed-shell C_occ slot: alias jk's J/K/wK outputs (not cloned).
     const double alpha = functional.x_alpha();
     J_at_c_occ = J_ref[c_occ_slot];
     if (needs_K) K_at_c_occ = jk.K()[c_occ_slot];
@@ -298,29 +294,16 @@ void build_jk_cache(
     if (is_x_lrc) wK_at_c_occ = jk.wK()[c_occ_slot];
     else          wK_at_c_occ.reset();
 
-    // Build closed-shell RHF G for DIIS.
-    G_for_DIIS->zero();
-    G_for_DIIS->axpy(2.0, J_at_c_occ);
+    // Build closed-shell RHF G (HF part; RV XC folded in by the caller when live).
+    G_out->zero();
+    G_out->axpy(2.0, J_at_c_occ);
     if (functional.is_x_hybrid() && !(is_x_lrc && jk.get_wcombine())) {
-        G_for_DIIS->axpy(-alpha, K_at_c_occ);
+        G_out->axpy(-alpha, K_at_c_occ);
     }
     if (is_x_lrc) {
         const double beta = functional.x_beta();
-        if (jk.get_wcombine()) G_for_DIIS->axpy(-1.0, wK_at_c_occ);
-        else                   G_for_DIIS->axpy(-beta, wK_at_c_occ);
-    }
-
-    // Closed-shell RV (DFT) -> Va_out, fold into G_for_DIIS.
-    const bool needs_xc = functional.needs_xc();
-    if (needs_xc && rv_potential) {
-        rv_potential->set_D({Da});
-        rv_potential->compute_V({Va_out});
-        vv10_E_rv = functional.needs_vv10()
-                        ? rv_potential->quadrature_values()["VV10"]
-                        : 0.0;
-        G_for_DIIS->add(Va_out);
-    } else {
-        vv10_E_rv = 0.0;
+        if (jk.get_wcombine()) G_out->axpy(-1.0, wK_at_c_occ);
+        else                   G_out->axpy(-beta, wK_at_c_occ);
     }
     timer_off("REKS: build_jk_cache");
 }
@@ -388,8 +371,16 @@ void build_microstate_xc(
     std::vector<SharedMatrix> ar_a(n_L), ar_b(n_L);
     std::vector<std::vector<double>> di_a(n_L), di_b(n_L);
     std::vector<double> tra(n_L, 0.0), trb(n_L, 0.0), exc(n_L, 0.0);
+    const int Mn = Ca_full->colspi()[0];   // nmo (MO extent, reduced after form_Shalf)
     for (int idx = 0; idx < n_L; ++idx) {
         const int L = microstate_Ls[idx];
+        // Lazy per-L size to nmo at first touch; nmo is set only after form_Shalf.
+        if (!reel.Vxc_arows_a_L[L] || reel.Vxc_arows_a_L[L]->coldim(0) != Mn) {
+            reel.Vxc_arows_a_L[L] = std::make_shared<Matrix>(
+                "Vxc_arows_a L=" + std::to_string(L), n_active, Mn);
+            reel.Vxc_arows_b_L[L] = std::make_shared<Matrix>(
+                "Vxc_arows_b L=" + std::to_string(L), n_active, Mn);
+        }
         const auto& m = cassette.microstate(L);
         for (int i = 0; i < Ncore; ++i) { occ_a[idx][i] = 1.0; occ_b[idx][i] = 1.0; }
         for (int i = 0; i < n_active; ++i) {
@@ -566,6 +557,16 @@ void build_sa_focks_MO(
     std::vector<double> w_a(n_active), w_b(n_active), w_ab(n_active);
 
     for (int L : microstate_Ls) {
+        // Lazy per-L size to nmo (Mn) at first touch; nmo is set only after form_Shalf.
+        if (!reel.F_MO_arows_a_L[L] || reel.F_MO_arows_a_L[L]->coldim(0) != Mn) {
+            reel.F_MO_arows_a_L[L] = std::make_shared<Matrix>(
+                "F_MO_arows_a L=" + std::to_string(L), n_active, Mn);
+            reel.F_MO_arows_b_L[L] = std::make_shared<Matrix>(
+                "F_MO_arows_b L=" + std::to_string(L), n_active, Mn);
+            reel.F_MO_diag_a_L[L].assign(Mn, 0.0);
+            reel.F_MO_diag_b_L[L].assign(Mn, 0.0);
+        }
+
         const auto& m = cassette.microstate(L);
         const int alpha_idx = studio::base_density_index(m, n_active, /*beta=*/false);
         const int beta_idx  = studio::base_density_index(m, n_active, /*beta=*/true);
@@ -611,21 +612,21 @@ void build_sa_focks_MO(
             double** Fa_AO    = reel.F_alpha_AO_buffer->pointer(0);
             double*  Fdiag_a  = reel.F_MO_diag_a_L[L].data();
             double** Farows_a = reel.F_MO_arows_a_L[L]->pointer(0);
-            C_DGEMM('N', 'N', N, N, N, 1.0, Fa_AO[0], N, Cp[0], Mn, 0.0, Tp[0], N);
-            for (int q = 0; q < N; ++q)
+            C_DGEMM('N', 'N', N, Mn, N, 1.0, Fa_AO[0], N, Cp[0], Mn, 0.0, Tp[0], N);
+            for (int q = 0; q < Mn; ++q)
                 Fdiag_a[q] = C_DDOT(N, &Cp[0][q], Mn, &Tp[0][q], N);
-            C_DGEMM('T', 'N', n_active, N, N, 1.0, &Cp[0][Ncore], Mn, Tp[0], N,
-                    0.0, Farows_a[0], N);
+            C_DGEMM('T', 'N', n_active, Mn, N, 1.0, &Cp[0][Ncore], Mn, Tp[0], N,
+                    0.0, Farows_a[0], Mn);
         }
         {
             double** Fb_AO    = reel.F_beta_AO_buffer->pointer(0);
             double*  Fdiag_b  = reel.F_MO_diag_b_L[L].data();
             double** Farows_b = reel.F_MO_arows_b_L[L]->pointer(0);
-            C_DGEMM('N', 'N', N, N, N, 1.0, Fb_AO[0], N, Cp[0], Mn, 0.0, Tp[0], N);
-            for (int q = 0; q < N; ++q)
+            C_DGEMM('N', 'N', N, Mn, N, 1.0, Fb_AO[0], N, Cp[0], Mn, 0.0, Tp[0], N);
+            for (int q = 0; q < Mn; ++q)
                 Fdiag_b[q] = C_DDOT(N, &Cp[0][q], Mn, &Tp[0][q], N);
-            C_DGEMM('T', 'N', n_active, N, N, 1.0, &Cp[0][Ncore], Mn, Tp[0], N,
-                    0.0, Farows_b[0], N);
+            C_DGEMM('T', 'N', n_active, Mn, N, 1.0, &Cp[0][Ncore], Mn, Tp[0], N,
+                    0.0, Farows_b[0], Mn);
         }
 
         // Grid-direct XC: add the per-microstate MO diagonal + active rows of
@@ -635,13 +636,13 @@ void build_sa_focks_MO(
             const double* vdb = reel.Vxc_diag_b_L[L].data();
             double* Fdiag_a = reel.F_MO_diag_a_L[L].data();
             double* Fdiag_b = reel.F_MO_diag_b_L[L].data();
-            for (int q = 0; q < N; ++q) { Fdiag_a[q] += vda[q]; Fdiag_b[q] += vdb[q]; }
+            for (int q = 0; q < Mn; ++q) { Fdiag_a[q] += vda[q]; Fdiag_b[q] += vdb[q]; }
             double** Fara = reel.F_MO_arows_a_L[L]->pointer(0);
             double** Farb = reel.F_MO_arows_b_L[L]->pointer(0);
             double** vara = reel.Vxc_arows_a_L[L]->pointer(0);
             double** varb = reel.Vxc_arows_b_L[L]->pointer(0);
             for (int i = 0; i < n_active; ++i)
-                for (int q = 0; q < N; ++q) { Fara[i][q] += vara[i][q]; Farb[i][q] += varb[i][q]; }
+                for (int q = 0; q < Mn; ++q) { Fara[i][q] += vara[i][q]; Farb[i][q] += varb[i][q]; }
         }
     }
     timer_off("REKS: SA Fock AO->MO transform");
