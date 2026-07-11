@@ -194,15 +194,29 @@ void Cassette::compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
                                  double* block_out, int N_active) const {
     for (int i = 0; i < N_active * N_active; ++i) block_out[i] = 0.0;
     int a = K_i, b = K_j;
-    // Unsigned block is symmetric under K_i<->K_j: canonicalizing to a<=b is exact.
+    // Symmetrized block is invariant under K_i<->K_j: canonicalizing to a<=b is
+    // exact. Diagonal has no signed row: zero-fill stands.
     if (a > b) std::swap(a, b);
     const uint8_t* base = catalog_.base;
-    const BlockRow* r = find_block(catalog_.rdm_elems(base),
-                                   catalog_.data->n_rdm_elems, a, b);
+    const BlockRow* r = find_block(catalog_.rdm_signed_elems(base),
+                                   catalog_.data->n_rdm_signed_elems, a, b);
     if (!r) return;
+    // Zero gate: a pair absent from PairCoupling has H = S = 0, so its RDM
+    // block is exactly zero even though a signed row still exists for it
+    // (that row carries only the antisymmetric derivative-coupling content).
+    if (!find_pair(catalog_.pairs(base), catalog_.data->n_pairs, a, b)) return;
     const BlockPools bp = catalog_.block_pools(base);
     EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_rdm_block(bp, *r, fons, ctx, block_out, N_active);
+    eval_rdm_block_signed(bp, *r, fons, ctx, block_out, N_active, /*transpose=*/false);
+    // gamma_sym = 0.5 * (gamma + gamma^T), in place.
+    for (int p = 0; p < N_active; ++p) {
+        for (int q = p + 1; q < N_active; ++q) {
+            const double v = 0.5 * (block_out[p * N_active + q] +
+                                    block_out[q * N_active + p]);
+            block_out[p * N_active + q] = v;
+            block_out[q * N_active + p] = v;
+        }
+    }
 }
 
 void Cassette::compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fons,

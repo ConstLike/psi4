@@ -125,10 +125,10 @@ inline constexpr int kMaxActiveOrb = 8;  ///< covers REKS up to (8,8)
 
 /// One active-space determinant: alpha[i]/beta[i] in {0,1} is the occupation
 /// of active orbital i (i < n_active_orbitals; slots up to kMaxActiveOrb unused).
+/// Human-readable labels are derived from the occupations, not stored.
 struct Microstate {
     std::array<int8_t, kMaxActiveOrb> alpha{};
     std::array<int8_t, kMaxActiveOrb> beta{};
-    uint32_t label_off = 0;   ///< byte offset RELATIVE to the string-table base
 };
 
 /// Occupation bitmask of a microstate's alpha (beta=false) or beta string:
@@ -152,22 +152,9 @@ struct LagrangianPair {
     int orb_to   = 0;
 };
 
-// Off-diagonal integral forms. Equation/appendix numbers refer to M. Filatov,
-// T. J. Martinez, K. S. Kim, J. Chem. Phys. 147, 064104 (2017).
-enum class DeltaKind : int {
-    K2b_Fock = 0,   ///< Fock-difference form, Eqs. B2 + B38-B49
-    K2b_ERI  = 1,   ///< ERI fallback when no clean (L1, L2) microstate pair exists
-    K2c_ERI  = 2    ///< 4-distinct-orbital ERI
-};
-
+/// Canonical (r <= s) active-orbital index pair naming one interned ERI (r,s).
 struct DeltaSpec {
-    DeltaKind   kind;
-    int         fock_orbs[2];  ///< (p_active, q_active) for K2b_Fock; else {-1, -1}
-    int         L1;            ///< clean Ms=0 microstate (K2b_Fock); else -1
-    int         L2;            ///< clean Ms=+1 microstate (K2b_Fock); else -1
-    int         sign;          ///< +1 if common in alpha of L1; -1 if in beta; 0 for ERI kinds
-    int         eri_idx[4];    ///< (i1, i2, i3, i4) active-orbital indices for ERI kinds; else {-1, -1, -1, -1}
-    uint32_t    label_off;     ///< canonical "<pair1>_<pair2>" string, byte offset RELATIVE to string-table base
+    int eri_idx[2];
 };
 
 /// Sorted (i <= j) config pair taking the Eq. B50 empirical off-diagonal damping.
@@ -276,7 +263,8 @@ namespace coupling {
 // Value part of an E row; L stays inline in E_PACK_INTS (one (L, val_id) pack
 // entry per row, into ETERM_VAL_POOL).
 struct ETermVal{ double coeff; int fon_off; int fon_n; };
-// coeff * prod(fons) * (F^alpha_L - F^beta_L)[p, q]
+// coeff * prod(fons) * (F^alpha_L - F^beta_L)[p, q].
+// Filatov et al., J. Chem. Phys. 147, 064104 (2017), App. B, Eqs. B2, B38-B49.
 struct FockTerm{ int L; int p; int q;
                  double coeff; int fon_off; int fon_n; };
 // coeff * prod(fons) * W[w];  w = lagrangian_pairs index.
@@ -368,7 +356,6 @@ struct CatalogData {
     int n_e_val_pool;    uint32_t off_e_val_pool;
     int n_s_row_pool;    uint32_t off_s_row_pool;
     int n_weight_elems;  uint32_t off_weight_elems;
-    int n_rdm_elems;     uint32_t off_rdm_elems;
     int n_fon_slot_pool; uint32_t off_fon_slot_pool;
     int n_fon_slot_idx;  uint32_t off_fon_slot_idx;
 
@@ -416,7 +403,6 @@ struct Catalog {
     const coupling::ETermVal* e_val_pool(const uint8_t* b)     const { return pool_<coupling::ETermVal>(b, data->off_e_val_pool, data->n_e_val_pool); }
     const coupling::STerm* s_row_pool(const uint8_t* b)        const { return pool_<coupling::STerm>(b, data->off_s_row_pool, data->n_s_row_pool); }
     const BlockRow*        weight_elems(const uint8_t* b)      const { return pool_<BlockRow>(b, data->off_weight_elems, data->n_weight_elems); }
-    const BlockRow*        rdm_elems(const uint8_t* b)         const { return pool_<BlockRow>(b, data->off_rdm_elems, data->n_rdm_elems); }
     const FonSlot*         fon_slot_pool(const uint8_t* b)     const { return pool_<FonSlot>(b, data->off_fon_slot_pool, data->n_fon_slot_pool); }
     const int*             fon_slot_idx(const uint8_t* b)      const { return pool_<int>(b, data->off_fon_slot_idx, data->n_fon_slot_idx); }
     const int*             diag_fon_idx(const uint8_t* b)      const { return pool_<int>(b, data->off_diag_fon_idx, data->n_diag_fon_idx); }
@@ -490,11 +476,11 @@ int config_index_by_name(const Catalog& s, const std::string& name);
 /// vector when n <= 0.
 std::vector<double> uniform_weights(int n);
 
-/// True iff the catalog provides a diabatic RDM (n_rdm_elems > 0).
+/// True iff the catalog provides a diabatic RDM (n_rdm_signed_elems > 0).
 bool has_diabatic_rdm(const Catalog& cat);
 
-/// Active-orbital ERI pairs of the cassette's K2c_ERI deltas, canonical (k<=l)
-/// and sorted lexicographically. Empty when the cassette references no K2c_ERI specs.
+/// Active-orbital ERI (r,s) pairs of the cassette's delta specs, canonical r <= s
+/// and sorted lexicographically. Empty when the cassette references no delta specs.
 std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&   cassette);
 
 /// Owning-vector copy of the catalog's lagrangian_pairs (length n_lagrangian_pairs).
@@ -521,19 +507,15 @@ static_assert(sizeof(BlockRow) == 16 && alignof(BlockRow) == 4, "BlockRow");
 static_assert(sizeof(SdetPair) == 16 && alignof(SdetPair) == 4, "SdetPair");
 static_assert(sizeof(SdetDet) == 16 && alignof(SdetDet) == 4, "SdetDet");
 static_assert(sizeof(B50Pair) == 8 && alignof(B50Pair) == 4, "B50Pair");
-static_assert(sizeof(Microstate) == 20 && alignof(Microstate) == 4, "Microstate");
-static_assert(offsetof(Microstate, beta) == 8 && offsetof(Microstate, label_off) == 16, "Microstate offs");
-static_assert(sizeof(DeltaSpec) == 44 && alignof(DeltaSpec) == 4, "DeltaSpec");
-static_assert(offsetof(DeltaSpec, label_off) == 40, "DeltaSpec.label_off");
+static_assert(sizeof(Microstate) == 16 && alignof(Microstate) == 1, "Microstate");
+static_assert(offsetof(Microstate, beta) == 8, "Microstate offs");
+static_assert(sizeof(DeltaSpec) == 8 && alignof(DeltaSpec) == 4, "DeltaSpec");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 292 && alignof(CatalogData) == 4, "CatalogData");
+static_assert(sizeof(CatalogData) == 284 && alignof(CatalogData) == 4, "CatalogData");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kMaxGen == 5, "kMaxGen");
 static_assert(kMaxActiveOrb == 8, "kMaxActiveOrb");
 static_assert(kFonLinear == 0 && kFonSqrtGroup == 1 && kFonFinterp == 2, "FonKind values");
-static_assert(static_cast<int>(DeltaKind::K2b_Fock) == 0 &&
-              static_cast<int>(DeltaKind::K2b_ERI) == 1 &&
-              static_cast<int>(DeltaKind::K2c_ERI) == 2, "DeltaKind values");
 
 }  // namespace studio
 }  // namespace reks

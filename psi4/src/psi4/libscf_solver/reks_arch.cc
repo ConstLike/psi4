@@ -68,8 +68,8 @@ std::filesystem::path catalog_blob_path(int N, int M, int spin) {
 
 }  // namespace
 
-// True iff the blob file exists on disk; a lightweight existence check that never
-// opens or maps the blob (make_catalog does the actual load and validation).
+// Existence check only; does not open or validate the blob, so a present file
+// may still fail to load.
 bool variant_supported(int N, int M, int spin) {
     std::error_code ec;
     return std::filesystem::exists(catalog_blob_path(N, M, spin), ec);
@@ -106,7 +106,7 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 2u;  // requires signed transition-RDM rows + sdet pair table
+constexpr uint32_t kBlobVersion   = 3u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout hash from reks_layout.json (build-generated into reks_layout_hash.h).
 constexpr uint64_t kReksLayoutHash = REKS_LAYOUT_HASH;
@@ -166,7 +166,6 @@ void validate_blob_offsets(const uint8_t* base, uint32_t blob_size, const Catalo
     span(h->off_e_val_pool,        h->n_e_val_pool,       sizeof(coupling::ETermVal),    "e_val_pool");
     span(h->off_s_row_pool,        h->n_s_row_pool,       sizeof(coupling::STerm),       "s_row_pool");
     span(h->off_weight_elems,      h->n_weight_elems,     sizeof(BlockRow),              "weight_elems");
-    span(h->off_rdm_elems,         h->n_rdm_elems,        sizeof(BlockRow),              "rdm_elems");
     span(h->off_fon_slot_pool,     h->n_fon_slot_pool,    sizeof(FonSlot),               "fon_slot_pool");
     span(h->off_fon_slot_idx,      h->n_fon_slot_idx,     sizeof(int),                   "fon_slot_idx");
     span(h->off_diag_fon_idx,      h->n_diag_fon_idx,     sizeof(int),                   "diag_fon_idx");
@@ -210,10 +209,6 @@ void validate_blob_offsets(const uint8_t* base, uint32_t blob_size, const Catalo
         if (rel >= str_room)
             throw PSIEXCEPTION(std::string("REKS catalog blob: string offset '") + what + "' out of bounds");
     };
-    const auto* ms = reinterpret_cast<const Microstate*>(base + h->off_microstates);
-    for (int i = 0; i < h->n_microstates; ++i) str(ms[i].label_off, "microstate.label");
-    const auto* ds = reinterpret_cast<const DeltaSpec*>(base + h->off_delta_specs);
-    for (int i = 0; i < h->n_delta_specs; ++i) str(ds[i].label_off, "delta.label");
     const auto* names = reinterpret_cast<const uint32_t*>(base + h->off_si_config_names);
     for (int K = 0; K < h->n_configs; ++K) str(names[K], "si_config_name");
     if (h->has_si_config_defs) {
@@ -262,8 +257,8 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
-// Loads, validates, and returns the process-lifetime cached Catalog for (N, M, spin);
-// only the first request per key touches the filesystem.
+// Only the first request per (N, M, spin) touches the filesystem; later
+// requests return the cached entry.
 Catalog make_catalog(int N, int M, int spin) {
     // std::map nodes are pointer-stable; buf.data()/&hdr stay valid for process
     // lifetime. Buffer is immutable after init; reads are lock-free.
@@ -301,7 +296,7 @@ Catalog make_catalog(int N, int M, int spin) {
         const CatalogData* hd = &it->second.hdr;
         validate_blob_offsets(base, static_cast<uint32_t>(it->second.buf.size()), hd);
 
-        // Fail-closed: every 8-aligned (double-bearing) pool start must be aligned.
+        // Fail-closed: double-bearing pool starts must be 8-byte aligned.
         auto check8 = [&](uint32_t off, int count) {
             if (count > 0 && (reinterpret_cast<uintptr_t>(base) + off) % 8 != 0)
                 throw PSIEXCEPTION("REKS catalog blob: pool misaligned");
@@ -364,7 +359,7 @@ int config_index_by_name(const Catalog& s, const std::string& name) {
 }
 
 bool has_diabatic_rdm(const Catalog& cat) {
-    return cat.data && cat.data->n_rdm_elems > 0;
+    return cat.data && cat.data->n_rdm_signed_elems > 0;
 }
 
 std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {
@@ -373,11 +368,7 @@ std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {
     for (DeltaKey d : cassette.deltas_active) {
         if (d < 0 || d >= n_specs) continue;
         const DeltaSpec& s = cassette.delta_spec(d);
-        if (s.kind != DeltaKind::K2c_ERI) continue;
-        int k = s.eri_idx[2];
-        int l = s.eri_idx[3];
-        if (k > l) std::swap(k, l);
-        pairs.emplace(k, l);
+        pairs.emplace(s.eri_idx[0], s.eri_idx[1]);
     }
     return {pairs.begin(), pairs.end()};
 }

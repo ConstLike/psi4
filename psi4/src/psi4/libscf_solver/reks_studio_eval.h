@@ -91,21 +91,6 @@ inline double eval_term(const Term& tm, const FonFactor* fp, const FonSlot* sp,
     return tm.coeff * fon_product(fp, sp, fon_idx, slot_idx, tm.fon_off, tm.fon_n, fons, ctx.f_interp);
 }
 
-// gamma_{p,q} = sum_t coeff_t * prod(fon factors), written symmetric: out[p,q] = out[q,p].
-template <typename FonsT>
-inline void eval_rdm_block(const BlockPools& bp, const BlockRow& r, const FonsT& fons,
-                           const EvalCtx& ctx, double* out, int N) {
-    for (int c = 0; c < r.cell_n; ++c) {
-        const Cell cell = load_cell(bp, r.cell_off + c);
-        double acc = 0.0;
-        for (int t = 0; t < cell.term_n; ++t)
-            acc += eval_term(load_term(bp, cell.term_off + t), bp.fon_pool, bp.fon_slot_pool,
-                             bp.fon_idx, bp.fon_slot_idx, fons, ctx);
-        out[cell.p * N + cell.q] = acc;
-        out[cell.q * N + cell.p] = acc;
-    }
-}
-
 // Ordered signed transition-RDM block: out[p*N+q] = gamma^{K_i,K_j}_{p,q}. The
 // stored cells carry BOTH (p,q) directions with their signs -- no mirroring.
 // transpose=true writes out[q*N+p] instead, yielding gamma^{K_j,K_i} = (gamma^{K_i,K_j})^T.
