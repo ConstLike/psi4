@@ -45,10 +45,20 @@ struct Cassette;
 /// Maximum FON generations (openness orders): n, m, u, v, w; covers REKS up to (10,10).
 inline constexpr int kMaxGen = 5;
 
+/// Orbitals one geminal's 2 electrons may span; caps every catalog geminal width.
+inline constexpr int kMaxGemOrb = 8;
+
 struct GeminalFON {
-    double p = 1.0;   ///< occupation of orbital p of the geminal pair
-    double q = 1.0;   ///< occupation of orbital q of the geminal pair
+    /// n[i] = occupation of the geminal's i-th orbital in GeminalTemplate window order
+    /// (not the global active index); sum_i n[i] = 2, tail beyond width is 0.
+    std::array<double, kMaxGemOrb> n{};
+    /// Width-2 geminals only: the tail is left untouched, so sum_i n[i] = 2 breaks for width > 2.
+    void set_pair(double x) { n[0] = x; n[1] = 2.0 - x; }
 };
+
+/// One FON free variable: occupation comp in [0, width(g)-1) of geminal slot g. The
+/// dependent occupation n_{width-1} = 2 - sum of free vars is not a DOF.
+struct FonDof { int g; int comp; };
 
 struct FONSnapshot {
     /// Generation-indexed FON storage: layers[gen][g] is the FON of geminal slot
@@ -121,7 +131,7 @@ inline PairDepsView resolve_pair_deps(const uint8_t* base, const PairDeps& d) {
     return v;
 }
 
-inline constexpr int kMaxActiveOrb = 8;  ///< covers REKS up to (8,8)
+inline constexpr int kMaxActiveOrb = 16;  ///< active-orbital capacity of a Microstate (v4 wire)
 
 /// One active-space determinant: alpha[i]/beta[i] in {0,1} is the occupation
 /// of active orbital i (i < n_active_orbitals; slots up to kMaxActiveOrb unused).
@@ -140,11 +150,14 @@ inline int base_density_index(const Microstate& m, int n_active, bool beta) {
     return idx;
 }
 
-/// Geminal g pairs active orbitals orbitals[0]/orbitals[1]; scheme groups
-/// geminals sharing a coupling pattern (scheme 0 = canonical SCF pairs).
+/// Geminal g spans orb_n (its width, >= 2) active orbitals listed at
+/// geminal_orbitals[orb_off .. orb_off+orb_n), orb_off an element index and not a byte
+/// offset; scheme groups geminals sharing a coupling pattern (scheme 0 = canonical SCF
+/// pairs).
 struct GeminalTemplate {
-    int                scheme = 0;
-    std::array<int, 2> orbitals{};
+    int scheme  = 0;
+    int orb_off = 0;
+    int orb_n   = 0;
 };
 
 struct LagrangianPair {
@@ -165,22 +178,31 @@ struct B50Pair { int i, j; };
 // is a signed sum of terms, each coeff * product(FON factors) * optional payload.
 
 enum FonKind : int {
-    kFonLinear    = 0,   // * (use_q ? q : p)
-    kFonSqrtGroup = 1,   // * sqrt( prod over radicand window of (use_q ? q : p) )
-    kFonFinterp   = 2    // * f_interp(p * q)
+    kFonLinear    = 0,   // * n[occ_idx]
+    kFonSqrtGroup = 1,   // * sqrt( prod over radicand window of n[occ_idx] )
+    kFonFinterp   = 2,   // * f_interp(prod over the slot window of n[occ_idx])
+    kFonDociC     = 3    // * DOCI-C eigenvector coefficient (DociCRef pool); reserved, rejected at load
 };
 
-struct FonSlot {         // one geminal read: fons.layers[gen][g].p (or .q)
+struct FonSlot {         // one geminal read: fons.layers[gen][g].n[occ_idx]
     int gen;             // FON generation (n=0, m=1, u=2, v=3, w=4)
     int g;               // global geminal slot
-    int use_q;           // read .q instead of .p (LINEAR / SQRT radicand only)
+    int occ_idx;         // occupation index within the geminal, 0 .. width-1
+};
+
+// DOCI-C coefficient reference: C^{(state)}_{comp} of geminal g's 2e-DOCI eigenvector.
+// state >= 1 (excited unit state); comp indexes the geminal's orbital window.
+struct DociCRef {
+    int g;
+    int state;
+    int comp;
 };
 
 struct FonFactor {       // one multiplicative factor of a term
     int kind;            // FonKind
-    int slot;            // kFonLinear / kFonFinterp: index into the FonSlot pool
-    int rad_off;         // kFonSqrtGroup: window [rad_off, rad_off+rad_n) into FonSlot pool
-    int rad_n;           // kFonSqrtGroup: radicand length (>=1); 0 for non-group kinds
+    int slot;            // kFonLinear: fon_slot_idx entry of the one slot read; unused for windowed kinds
+    int rad_off;         // kFonSqrtGroup radicand / kFonFinterp argument product:
+    int rad_n;           //   window [rad_off, rad_off+rad_n) into fon_slot_idx; rad_n 0 for kFonLinear
 };
 
 struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
@@ -373,6 +395,11 @@ struct CatalogData {
     int n_rdm_signed_elems; uint32_t off_rdm_signed_elems;
     int n_sdet_pairs;    uint32_t off_sdet_pairs;
     int n_sdet_dets;     uint32_t off_sdet_dets;
+
+    // geminal_orbitals backs the per-geminal orbital window (GeminalTemplate.orb_off/orb_n).
+    int n_geminal_orbitals; uint32_t off_geminal_orbitals;  // active-orbital indices, [0, n_active_orbitals)
+    int n_doci_c_ref;       uint32_t off_doci_c_ref;        // DociCRef pool (reserved)
+    int n_sa_default_names;  uint32_t off_sa_default_names;  // u32[] relative string offsets
 };
 
 struct Catalog {
@@ -386,6 +413,8 @@ struct Catalog {
 
     const Microstate*      microstates(const uint8_t* b)       const { return pool_<Microstate>(b, data->off_microstates, data->n_microstates); }
     const GeminalTemplate* geminal_templates(const uint8_t* b) const { return pool_<GeminalTemplate>(b, data->off_geminal_templates, data->n_geminals); }
+    const int*             geminal_orbitals(const uint8_t* b)  const { return pool_<int>(b, data->off_geminal_orbitals, data->n_geminal_orbitals); }
+    const DociCRef*        doci_c_ref(const uint8_t* b)        const { return pool_<DociCRef>(b, data->off_doci_c_ref, data->n_doci_c_ref); }
     const LagrangianPair*  lagrangian_pairs(const uint8_t* b)  const { return pool_<LagrangianPair>(b, data->off_lagrangian_pairs, data->n_lagrangian_pairs); }
     const DiagDeps*        diag_deps(const uint8_t* b)         const { return pool_<DiagDeps>(b, data->off_diag_deps, data->n_configs); }
     const DeltaSpec*       delta_specs(const uint8_t* b)       const { return pool_<DeltaSpec>(b, data->off_delta_specs, data->n_delta_specs); }
@@ -439,11 +468,19 @@ struct Catalog {
         const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_si_config_defs);
         return string_at(idx[K]);
     }
+    /// Default SA-config display name i, or nullptr if the catalog has no sa_default_names section.
+    const char* sa_default_name(int i) const {
+        if (!base || i < 0 || i >= data->n_sa_default_names) return nullptr;
+        const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_sa_default_names);
+        return string_at(idx[i]);
+    }
 };
 
-/// Loads and caches the (N,M,spin) catalog blob for process lifetime; throws
+/// Loads and caches the (N,M,spin[,units]) catalog blob for process lifetime; throws
 /// PSIEXCEPTION if unsupported, malformed, or mismatched with the requested (N,M).
-Catalog make_catalog(int N, int M, int spin);
+/// units = per-geminal orbital widths; empty (default) or all-2 selects the all-2-orbital
+/// catalog reks{N}{M}_spin{S}.bin, else reks{N}{M}_u{w0}{w1}..._spin{S}.bin.
+Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {});
 
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
 /// 4->'w'. Throws if gen is outside [0, kMaxGen).
@@ -453,8 +490,8 @@ char generation_letter(int gen);
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
 
-/// True iff make_catalog(N, M, spin) is a registered variant.
-bool variant_supported(int N, int M, int spin);
+/// True iff make_catalog(N, M, spin[, units]) is a registered variant.
+bool variant_supported(int N, int M, int spin, const std::vector<int>& units = {});
 
 /// Registered variants formatted as "[N,M,S], ...".
 std::string supported_variants_str();
@@ -471,6 +508,10 @@ std::string config_names_csv(const Catalog& s);
 
 /// find_config_index, throwing PsiException with the valid-name list on miss.
 int config_index_by_name(const Catalog& s, const std::string& name);
+
+/// Default SA-config display names: the catalog's sa_default_names section when
+/// present, else PPS1 + OSS1..OSS(n_active_orbitals/2).
+std::vector<std::string> default_sa_config_names(const Catalog& s);
 
 /// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
 /// vector when n <= 0.
@@ -507,15 +548,16 @@ static_assert(sizeof(BlockRow) == 16 && alignof(BlockRow) == 4, "BlockRow");
 static_assert(sizeof(SdetPair) == 16 && alignof(SdetPair) == 4, "SdetPair");
 static_assert(sizeof(SdetDet) == 16 && alignof(SdetDet) == 4, "SdetDet");
 static_assert(sizeof(B50Pair) == 8 && alignof(B50Pair) == 4, "B50Pair");
-static_assert(sizeof(Microstate) == 16 && alignof(Microstate) == 1, "Microstate");
-static_assert(offsetof(Microstate, beta) == 8, "Microstate offs");
+static_assert(sizeof(Microstate) == 32 && alignof(Microstate) == 1, "Microstate");
+static_assert(offsetof(Microstate, beta) == 16, "Microstate offs");
 static_assert(sizeof(DeltaSpec) == 8 && alignof(DeltaSpec) == 4, "DeltaSpec");
+static_assert(sizeof(DociCRef) == 12 && alignof(DociCRef) == 4, "DociCRef");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 284 && alignof(CatalogData) == 4, "CatalogData");
+static_assert(sizeof(CatalogData) == 308 && alignof(CatalogData) == 4, "CatalogData");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kMaxGen == 5, "kMaxGen");
-static_assert(kMaxActiveOrb == 8, "kMaxActiveOrb");
-static_assert(kFonLinear == 0 && kFonSqrtGroup == 1 && kFonFinterp == 2, "FonKind values");
+static_assert(kMaxActiveOrb == 16, "kMaxActiveOrb");
+static_assert(kFonLinear == 0 && kFonSqrtGroup == 1 && kFonFinterp == 2 && kFonDociC == 3, "FonKind values");
 
 }  // namespace studio
 }  // namespace reks

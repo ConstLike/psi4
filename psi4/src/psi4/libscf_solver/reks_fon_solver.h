@@ -30,6 +30,7 @@
 #define REKS_FON_SOLVER_H
 
 #include "reks_math.h"
+#include "reks_simplex.h"
 #include "psi4/libqt/qt.h"
 
 #include <functional>
@@ -88,10 +89,21 @@ struct MicroSolverIterInfo {
     std::vector<double> fon;
 };
 
+/// One per-geminal feasible block over a contiguous run of the flat FON vector:
+/// x[offset+i] >= lb[i] for i in [0, width), and sum_i x[offset+i] <= budget.
+struct FonBlockSpec {
+    int offset;
+    int width;
+    double budget;
+    std::vector<double> lb;
+};
+
 struct MicroSolverConfig {
     int max_nr_iter = 50;
     double lower_bound = 0.0;
     double upper_bound = 2.0;
+    /// Per-geminal simplex blocks; empty => per-coordinate box [lower_bound, upper_bound].
+    std::vector<FonBlockSpec> blocks;
     int debug_level = 0;             ///< >=1 fills history
 
     double gradient_tol = 0.0;       ///< ||grad|| (0 = disabled)
@@ -125,16 +137,16 @@ class FONMicroSolver {
 public:
     explicit FONMicroSolver(int ndim) : ndim_(ndim) {}
 
-    // Single-start Newton descent on the box [LB, UB]^ndim. Per iter:
+    // Single-start Newton descent on the feasible set of cfg. Per iter:
     //   g = grad(x),  dx = -H_reg^{-1} g  (eigenvalue-regularized, or raw NR),
-    //   x <- clamp(x + alpha dx)          (alpha from line search, or alpha = 1).
-    // Converge on masked ||g|| < gradient_tol or ||dx|| < convergence_tol.
+    //   x <- project(x + alpha dx)        (alpha from line search, or alpha = 1).
+    // Converge on ||g|| < gradient_tol or ||dx|| < convergence_tol.
     MicroSolverResult solve(const FONObjective& obj,
                             const std::vector<double>& start,
                             const MicroSolverConfig& cfg) {
         MicroSolverResult result;
         result.fon = start;
-        clamp(result.fon, cfg.lower_bound, cfg.upper_bound);
+        project(result.fon, cfg);
 
         double E_current = obj.energy(result.fon);
         result.energy = E_current;
@@ -194,7 +206,7 @@ public:
             } else {
                 std::vector<double> x_prev = result.fon;
                 for (int i = 0; i < ndim_; ++i) result.fon[i] += dx[i];
-                clamp(result.fon, cfg.lower_bound, cfg.upper_bound);
+                project(result.fon, cfg);
                 double sq = 0.0;
                 for (int i = 0; i < ndim_; ++i) {
                     double d = result.fon[i] - x_prev[i];
@@ -396,7 +408,7 @@ private:
                 for (int i = 0; i < ndim_; ++i) {
                     x_trial[i] = x_current[i] + factor * dx[i];
                 }
-                clamp(x_trial, cfg.lower_bound, cfg.upper_bound);
+                project(x_trial, cfg);
 
                 double E_trial = obj.energy(x_trial);
 
@@ -422,6 +434,21 @@ private:
         }
 
         return {x_current, E_current, 0.0, total_ls};
+    }
+
+    static void project(std::vector<double>& x, const MicroSolverConfig& cfg) {
+        if (cfg.blocks.empty()) {
+            clamp(x, cfg.lower_bound, cfg.upper_bound);
+            return;
+        }
+        // Scratch reused across blocks and calls; assign() overwrites it, so no
+        // state carries over.
+        thread_local std::vector<double> sub;
+        for (const FonBlockSpec& b : cfg.blocks) {
+            sub.assign(x.begin() + b.offset, x.begin() + b.offset + b.width);
+            simplex::simplex_project(sub, b.lb, b.budget);
+            for (int i = 0; i < b.width; ++i) x[b.offset + i] = sub[i];
+        }
     }
 
     static void clamp(std::vector<double>& x, double lb, double ub) {

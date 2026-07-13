@@ -44,11 +44,16 @@ void allocate_reel(Reel& reel,
     const int n_act   = catalog.data->n_active_orbitals;
     const int n_base  = 1 << n_act;  // 2^M base densities
 
-    // One geminal-FON layer per FON generation, all geminal slots default to
-    // (1,1) (closed-shell). Generations >= n_generations stay empty.
-    for (int gen = 0; gen < catalog.data->n_generations; ++gen)
-        reel.fon_state.layers[gen].assign(catalog.data->n_geminals,
-                                          GeminalFON{1.0, 1.0});
+    // Generations >= n_generations stay empty.
+    const GeminalTemplate* templates = catalog.geminal_templates(catalog.base);
+    for (int gen = 0; gen < catalog.data->n_generations; ++gen) {
+        auto& layer = reel.fon_state.layers[gen];
+        layer.assign(catalog.data->n_geminals, GeminalFON{});
+        for (int g = 0; g < catalog.data->n_geminals; ++g) {
+            const int w = templates[g].orb_n;
+            for (int j = 0; j < w; ++j) layer[g].n[j] = 2.0 / w;
+        }
+    }
 
     reel.E_L.assign(n_micro_total, 0.0);
     reel.C_L.assign(n_micro_total, 0.0);

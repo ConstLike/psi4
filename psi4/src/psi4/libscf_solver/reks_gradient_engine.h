@@ -34,8 +34,12 @@
 ///
 /// N = n_rot + sum_gen n_fon_gen[gen], where:
 ///   n_rot         = n_act*(n_act-1)/2
-///   n_fon_gen[gen]= sa_cassette.geminals_active_gen(gen).size()  (FONs of generation
-///                   gen in the active cassette; gen in [0, n_generations))
+///   n_fon_gen[gen]= sa_cassette.n_fon_dofs(gen) = sum_g (width_g - 1)  (free FON DOFs
+///                   of generation gen; gen in [0, n_generations))
+///
+/// FON DOF i of generation gen = sa_cassette.fon_dofs_gen(gen)[i] = (g, comp): the
+/// differentiation variable x_i is occupation comp of geminal slot g; the dependent
+/// occupation n_{width(g)-1} = 2 - sum of the free comps is not a DOF.
 ///
 /// Combined vector layout: [kappa_01, ..., kappa_{n-1,n}, gen0 FONs, gen1 FONs, ...]
 ///   fon_offset[gen] = n_rot + sum_{g<gen} n_fon_gen[g] is the start of gen's block.
@@ -79,7 +83,7 @@ namespace reks {
 struct CombinedGradient {
     int n_rot = 0;                              ///< Number of orbital rotation parameters
     int n_generations = 0;                      ///< Number of FON generations (gen in [0, n_generations))
-    std::array<int, studio::kMaxGen> n_fon_gen{};   ///< FON count per generation
+    std::array<int, studio::kMaxGen> n_fon_gen{};   ///< Free FON DOF count per generation
     std::array<int, studio::kMaxGen> fon_offset{};  ///< Joint-vector offset of each generation's block
     int n_fon_total = 0;                        ///< sum_gen n_fon_gen[gen]
     int N = 0;                                  ///< n_rot + n_fon_total
@@ -121,8 +125,8 @@ class REKSGradientEngine {
 
     /// Compute orbital x generation-gen-FON cross-Hessian H_of[gen].
     ///
-    /// H_{(p,q), i} = -2 * sum_L (dC_L / dx_{g_i}) * G_L(p,q)
-    ///   where g_i = sa_cassette.geminals_active_gen(gen)[i] (joint position -> absolute geminal)
+    /// H_{(p,q), i} = -2 * sum_L (dC_L / dx_i) * G_L(p,q)
+    ///   where x_i is FON DOF i of generation gen (see file header)
     ///   and   dC_L = sum_{K in sa_cassette.K_indices} w_K * dC_L^K
     ///   and   G_L(p,q) = n_alpha_Lp * Fa_L[p][q] + n_beta_Lp * Fb_L[p][q]
     ///                  - n_alpha_Lq * Fa_L[q][p] - n_beta_Lq * Fb_L[q][p]
@@ -139,8 +143,8 @@ class REKSGradientEngine {
                                                      const std::vector<int>& active) {
         const int n_act   = static_cast<int>(active.size());
         const int n_rot   = n_act * (n_act - 1) / 2;
-        const auto& gem_active = sa_cassette.geminals_active_gen(gen);
-        const int n_fon   = static_cast<int>(gem_active.size());
+        const auto& dofs = sa_cassette.fon_dofs_gen(gen);
+        const int n_fon   = static_cast<int>(dofs.size());
         const int n_K     = static_cast<int>(sa_cassette.K_indices.size());
         const int n_micro = sa_cassette.n_catalog_microstates();
         const int n_micro_total = sa_cassette.n_total_microstates();
@@ -154,12 +158,12 @@ class REKSGradientEngine {
         if (static_cast<int>(d2C_K.size())  < n_micro) d2C_K.resize(n_micro);
 
         for (int fi = 0; fi < n_fon; ++fi) {
-            const int g = gem_active[fi];
+            const int g = dofs[fi].g, comp = dofs[fi].comp;
             for (int L : sa_cassette.microstates_active) dC_acc[L] = 0.0;
             for (int k = 0; k < n_K; ++k) {
                 const int    K   = sa_cassette.K_indices[k];
                 const double w_K = sa_cassette.K_weights[k];
-                sa_cassette.compute_weight_derivs(gen, K, g, fons, dC_K, d2C_K);
+                sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC_K, d2C_K);
                 for (int L : sa_cassette.diag_deps(K).microstate_writes)
                     dC_acc[L] += w_K * dC_K[L];
             }
@@ -438,16 +442,15 @@ class REKSGradientEngine {
         return H_oo;
     }
 
-    /// g_fon[i] = sum_L (sum_K w_K * dC_L^K / dx_g_i) * E_L[L]
-    ///   where g_i = sa_cassette.geminals_active_gen(gen)[i], x is generation gen's
-    ///   FON, and K runs over sa_cassette.K_indices. The K loop accumulates dC[L]
-    ///   before dotting against E_L.
+    /// g_fon[i] = sum_L (sum_K w_K * dC_L^K / dx_i) * E_L[L]
+    ///   where x_i is FON DOF i of generation gen (see file header) and K runs over
+    ///   sa_cassette.K_indices.
     static std::vector<double> compute_fon_gradient(int gen,
                                                     const studio::Cassette& sa_cassette,
                                                     const studio::FONSnapshot& fons,
                                                     const std::vector<double>& E_L) {
-        const auto& gem_active = sa_cassette.geminals_active_gen(gen);
-        const int n_fon   = static_cast<int>(gem_active.size());
+        const auto& dofs = sa_cassette.fon_dofs_gen(gen);
+        const int n_fon   = static_cast<int>(dofs.size());
         const int n_K     = static_cast<int>(sa_cassette.K_indices.size());
         const int n_micro = static_cast<int>(E_L.size());
 
@@ -458,12 +461,12 @@ class REKSGradientEngine {
 
         std::vector<double> g_fon(n_fon, 0.0);
         for (int fi = 0; fi < n_fon; ++fi) {
-            const int g = gem_active[fi];
+            const int g = dofs[fi].g, comp = dofs[fi].comp;
             for (int L : sa_cassette.microstates_active) dC_acc[L] = 0.0;
             for (int k = 0; k < n_K; ++k) {
                 const int    K   = sa_cassette.K_indices[k];
                 const double w_K = sa_cassette.K_weights[k];
-                sa_cassette.compute_weight_derivs(gen, K, g, fons, dC_K, d2C_K);
+                sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC_K, d2C_K);
                 for (int L : sa_cassette.diag_deps(K).microstate_writes)
                     dC_acc[L] += w_K * dC_K[L];
             }
@@ -476,15 +479,15 @@ class REKSGradientEngine {
     }
 
     /// H_ff[gen] (n_fon x n_fon, row-major) for generation gen.
-    /// H[i,i] = sum_K w_K * sum_L (d2C^K / dx_g_i^2) * E_L[L].
-    /// H[i,j] (i!=j) = sum_K w_K * sum_L (d2C^K / dx_g_i dx_g_j) * E_L[L]
-    ///   via sa_cassette.compute_mixed_weight_derivs(gen, ...).
+    /// H[i,i] = sum_K w_K * sum_L (d2C^K / dx_i^2) * E_L[L].
+    /// H[i,j] (i!=j) = sum_K w_K * sum_L (d2C^K / dx_i dx_j) * E_L[L]
+    ///   where x_i is FON DOF i of generation gen (see file header).
     static std::vector<double> compute_fon_hessian(int gen,
                                                    const studio::Cassette& sa_cassette,
                                                    const studio::FONSnapshot& fons,
                                                    const std::vector<double>& E_L) {
-        const auto& gem_active = sa_cassette.geminals_active_gen(gen);
-        const int n_fon   = static_cast<int>(gem_active.size());
+        const auto& dofs = sa_cassette.fon_dofs_gen(gen);
+        const int n_fon   = static_cast<int>(dofs.size());
         const int n_K     = static_cast<int>(sa_cassette.K_indices.size());
         const int n_micro = static_cast<int>(E_L.size());
 
@@ -496,12 +499,12 @@ class REKSGradientEngine {
 
         std::vector<double> H_ff(n_fon * n_fon, 0.0);
         for (int fi = 0; fi < n_fon; ++fi) {
-            const int g = gem_active[fi];
+            const int g = dofs[fi].g, comp = dofs[fi].comp;
             for (int L : sa_cassette.microstates_active) d2C_acc[L] = 0.0;
             for (int k = 0; k < n_K; ++k) {
                 const int    K   = sa_cassette.K_indices[k];
                 const double w_K = sa_cassette.K_weights[k];
-                sa_cassette.compute_weight_derivs(gen, K, g, fons, dC_K, d2C_K);
+                sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC_K, d2C_K);
                 for (int L : sa_cassette.diag_deps(K).microstate_writes)
                     d2C_acc[L] += w_K * d2C_K[L];
             }
@@ -512,14 +515,14 @@ class REKSGradientEngine {
         }
 
         for (int fi = 0; fi < n_fon; ++fi) {
-            const int g_i = gem_active[fi];
+            const int g_i = dofs[fi].g, c_i = dofs[fi].comp;
             for (int fj = fi + 1; fj < n_fon; ++fj) {
-                const int g_j = gem_active[fj];
+                const int g_j = dofs[fj].g, c_j = dofs[fj].comp;
                 double acc = 0.0;
                 for (int k = 0; k < n_K; ++k) {
                     const int    K   = sa_cassette.K_indices[k];
                     const double w_K = sa_cassette.K_weights[k];
-                    sa_cassette.compute_mixed_weight_derivs(gen, K, g_i, g_j, fons, d2C_mix);
+                    sa_cassette.compute_mixed_weight_derivs(gen, K, g_i, c_i, g_j, c_j, fons, d2C_mix);
                     for (int L : sa_cassette.diag_deps(K).microstate_writes)
                         acc += w_K * d2C_mix[L] * E_L[L];
                 }
@@ -533,8 +536,7 @@ class REKSGradientEngine {
     /// Assemble combined gradient and Hessian for the TRAH solver.
     ///
     /// Layout: first n_rot orbital rotations, then one FON block per generation
-    /// (generation gen starts at result.fon_offset[gen], length result.n_fon_gen[gen]
-    /// = sa_cassette.geminals_active_gen(gen).size()).
+    /// (generation gen starts at result.fon_offset[gen], length result.n_fon_gen[gen]).
     ///
     /// @param F_gen             Generalized Fock matrix
     /// @param reel              Reel (provides FON snapshot)
@@ -564,8 +566,7 @@ class REKSGradientEngine {
         result.n_generations = n_gen;
         int acc_off = n_rot;
         for (int gen = 0; gen < n_gen; ++gen) {
-            result.n_fon_gen[gen] =
-                static_cast<int>(sa_cassette.geminals_active_gen(gen).size());
+            result.n_fon_gen[gen] = sa_cassette.n_fon_dofs(gen);
             result.fon_offset[gen] = acc_off;
             acc_off += result.n_fon_gen[gen];
         }

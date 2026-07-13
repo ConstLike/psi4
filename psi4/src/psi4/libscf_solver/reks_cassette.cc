@@ -108,6 +108,18 @@ Cassette make_cassette(Catalog                 catalog,
         c.geminals_active[gen] = sorted_unique_from_set(gem_sets[gen]);
     c.deltas_active      = sorted_unique_from_set(delta_set);
 
+    const GeminalTemplate* templates = catalog.geminal_templates(base);
+    const int n_gem = catalog.data->n_geminals;
+    c.geminal_widths.assign(n_gem, 0);
+    for (int g = 0; g < n_gem; ++g)
+        c.geminal_widths[g] = templates[g].orb_n;
+    for (int gen = 0; gen < kMaxGen; ++gen) {
+        c.fon_dofs[gen].clear();
+        for (int g : c.geminals_active[gen])
+            for (int comp = 0; comp < c.geminal_widths[g] - 1; ++comp)
+                c.fon_dofs[gen].push_back(FonDof{g, comp});
+    }
+
     // Extra determinants: global L in [n_catalog, n_catalog + n_extra).
     // Appended at tail (every extra L exceeds any catalog L) so microstates_active stays sorted-unique.
     const int n_catalog = catalog.data->n_microstates;
@@ -139,7 +151,7 @@ void Cassette::compute_C_L(int K, const FONSnapshot& fons,
     eval_weight(bp, *w, fons, ctx, C_L);
 }
 
-void Cassette::compute_weight_derivs(int gen, int K, int g,
+void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
                                      const FONSnapshot& fons,
                                      std::vector<double>& dC,
                                      std::vector<double>& d2C) const {
@@ -151,25 +163,24 @@ void Cassette::compute_weight_derivs(int gen, int K, int g,
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp };
-    eval_weight_deriv(bp, *w, fons, dctx, gen, g, dC, d2C);
+                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    eval_weight_deriv(bp, *w, fons, dctx, gen, g, comp, dC, d2C);
 }
 
-void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int g_j,
+void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i,
+                                           int g_j, int c_j,
                                            const FONSnapshot& fons,
                                            std::vector<double>& d2C_mixed) const {
     const uint8_t* base = catalog_.base;
     d2C_mixed.assign(catalog_.data->n_microstates, 0.0);
-    // g_i == g_j: leaves the zero-fill above. The diagonal d2C/dg_i^2 is
-    // compute_weight_derivs's job, not this strictly-mixed derivative.
-    if (g_i == g_j) return;
+    if (g_i == g_j && c_i == c_j) return;
     const BlockRow* w = find_block(catalog_.weight_elems(base),
                                    catalog_.data->n_weight_elems, K, -1);
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp };
-    eval_weight_mixed_deriv(bp, *w, fons, dctx, gen, g_i, g_j, d2C_mixed);
+                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    eval_weight_mixed_deriv(bp, *w, fons, dctx, gen, g_i, c_i, g_j, c_j, d2C_mixed);
 }
 
 double Cassette::compute_S_overlap(int K_i, int K_j,
@@ -254,11 +265,11 @@ const SdetPair* Cassette::find_sdet_pair(int K_i, int K_j) const {
 }
 
 void Cassette::eval_sdet_coeff_jet(int term_off, int term_n, const FONSnapshot& fons,
-                                   int gen, int g, double& value, double& deriv) const {
+                                   int gen, int g, int comp, double& value, double& deriv) const {
     const BlockPools bp = catalog_.block_pools(catalog_.base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp };
-    eval_term_window_jet(bp, term_off, term_n, fons, dctx, gen, g, value, deriv);
+                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    eval_term_window_jet(bp, term_off, term_n, fons, dctx, gen, g, comp, value, deriv);
 }
 
 IntSpan Cassette::config_microstate_writes(int K) const {

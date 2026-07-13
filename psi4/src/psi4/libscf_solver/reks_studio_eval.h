@@ -45,11 +45,11 @@ namespace studio {
 template <typename FonsT>
 inline double fon_slot_value(const FonSlot& s, const FonsT& fons) {
     const auto& cell = fons.layers[s.gen][s.g];
-    return s.use_q ? cell.q : cell.p;
+    return cell.n[s.occ_idx];
 }
 
 // Product of n FON factors at [off, off+n); sqrt-group accumulates its radicand
-// under one sqrt (rad_n==1 gives sqrt(p) exactly).
+// under one sqrt (rad_n==1 gives sqrt(n[occ]) exactly).
 template <typename FonsT>
 inline double fon_product(const FonFactor* fp, const FonSlot* sp,
                           const int* fon_idx, const int* slot_idx,
@@ -69,10 +69,11 @@ inline double fon_product(const FonFactor* fp, const FonSlot* sp,
                 v *= std::sqrt(r);
                 break;
             }
-            default: {                                   // kFonFinterp
-                const FonSlot& s = sp[slot_idx[f.slot]];
-                const auto& c = fons.layers[s.gen][s.g];
-                v *= f_interp(c.p * c.q);
+            case kFonFinterp: {
+                double prod = 1.0;
+                for (int j = 0; j < f.rad_n; ++j)
+                    prod *= fon_slot_value(sp[slot_idx[f.rad_off + j]], fons);
+                v *= f_interp(prod);
                 break;
             }
         }
@@ -176,32 +177,35 @@ inline bool has_b50(const B50Pair* pairs, int n, int ki, int kj) {
     return lo < n && pairs[lo].i == a && pairs[lo].j == b;
 }
 
-// Weight-derivative kernel: d/dx and d2/dx2 of C_L; x = p-occupation of geminal (gen,g),
-// q = 2 - x, dp/dx = +1, dq/dx = -1, d2/dx2 = 0 for linear slots.
-// Leibniz product rule over Term factors.
 struct DerivCtx {
     double (*f_interp)(double);
     double (*df_interp)(double);
     double (*d2f_interp)(double);
+    const int* geminal_width;   ///< geminal_width[g] = orbital count of geminal slot g
 };
 
 /// Value + derivatives w.r.t. one FON DOF: v, d1 = dv/dx, d2 = d2v/dx2.
 struct FacJet { double v, d1, d2; };
 
-// d/dx of one linear slot w.r.t. the FON DOF of geminal (gt,ggt); d2/dx2 == 0.
-inline double fon_slot_lin_deriv(const FonSlot& s, int gt, int ggt) {
-    return (s.gen == gt && s.g == ggt) ? (s.use_q ? -1.0 : 1.0) : 0.0;
+// d n_{s.occ_idx} / d x_comp; x_comp = free occupation comp of geminal (gt, ggt) of the given
+// width, whose last occupation is dependent: n_{width-1} = 2 - sum of the free ones. Zero
+// unless s reads (gt, ggt):  d n_j / d x_comp = [j == comp] - [j == width-1].
+inline double fon_slot_dof_deriv(const FonSlot& s, int gt, int ggt, int comp, int width) {
+    if (s.gen != gt || s.g != ggt) return 0.0;
+    const int occ = s.occ_idx;
+    return (occ == comp ? 1.0 : 0.0) - (occ == width - 1 ? 1.0 : 0.0);
 }
 
-// Value and 1st/2nd derivative of one factor w.r.t. the FON DOF of geminal (gt,ggt).
+// Value and 1st/2nd derivative of one factor w.r.t. the FON DOF (gt, ggt, comp).
 template <typename FonsT>
 inline FacJet fon_factor_jet(const FonFactor& f, const FonSlot* sp, const int* slot_idx,
-                             const FonsT& fons, int gt, int ggt, const DerivCtx& ctx) {
+                             const FonsT& fons, int gt, int ggt, int comp, const DerivCtx& ctx) {
+    const int width = ctx.geminal_width[ggt];
     switch (f.kind) {
         case kFonLinear: {
             const FonSlot& s = sp[slot_idx[f.slot]];
             double v  = fon_slot_value(s, fons);
-            double d1 = fon_slot_lin_deriv(s, gt, ggt);
+            double d1 = fon_slot_dof_deriv(s, gt, ggt, comp, width);
             return { v, d1, 0.0 };
         }
         case kFonSqrtGroup: {                       // grouped sqrt: one sqrt of the group; chain rule on R
@@ -209,7 +213,7 @@ inline FacJet fon_factor_jet(const FonFactor& f, const FonSlot* sp, const int* s
             for (int j = 0; j < f.rad_n; ++j) {
                 const FonSlot& s = sp[slot_idx[f.rad_off + j]];
                 double vs = fon_slot_value(s, fons);
-                double ds = fon_slot_lin_deriv(s, gt, ggt);
+                double ds = fon_slot_dof_deriv(s, gt, ggt, comp, width);
                 d2R = d2R * vs + 2.0 * dR * ds;     // (old dR, old R) before they are updated
                 dR  = dR  * vs + R * ds;
                 R   = R   * vs;
@@ -220,46 +224,58 @@ inline FacJet fon_factor_jet(const FonFactor& f, const FonSlot* sp, const int* s
             double d2 = 0.5 * d2R / sq - 0.25 * dR * dR / (R * sq);
             return { sq, d1, d2 };
         }
-        default: {                                   // kFonFinterp: f_interp(p*q)
-            const FonSlot& s = sp[slot_idx[f.slot]];
-            const auto& c = fons.layers[s.gen][s.g];
-            double prod = c.p * c.q;
-            double v = ctx.f_interp(prod);
-            if (s.gen != gt || s.g != ggt) return { v, 0.0, 0.0 };
-            double dx = c.q - c.p;                   // d(p*q)/dx at q = 2 - p
-            double df = ctx.df_interp(prod);
-            // d2(p*q)/dx2 = -2 (dp/dx=1, dq/dx=-1); chain rule: d2f/dx2 = f''*dx^2 - 2*f'
-            return { v, df * dx, ctx.d2f_interp(prod) * dx * dx - 2.0 * df };
+        case kFonFinterp: {                          // f_interp(P), P = prod over slot window
+            double P = 1.0, dP = 0.0, d2P = 0.0;     // P, dP/dx, d2P/dx2 by Horner fold (sub-factors linear)
+            for (int j = 0; j < f.rad_n; ++j) {
+                const FonSlot& s = sp[slot_idx[f.rad_off + j]];
+                double vs = fon_slot_value(s, fons);
+                double ds = fon_slot_dof_deriv(s, gt, ggt, comp, width);
+                d2P = d2P * vs + 2.0 * dP * ds;      // (old dP, old P) before they are updated
+                dP  = dP  * vs + P * ds;
+                P   = P   * vs;
+            }
+            double v  = ctx.f_interp(P);
+            double df = ctx.df_interp(P);
+            return { v, df * dP, ctx.d2f_interp(P) * dP * dP + df * d2P };
         }
     }
+    return { 0.0, 0.0, 0.0 };                        // unreachable: kFonDociC rejected at load
 }
 
-// Mixed 2nd derivative d2f/(dx_i dx_j) of one FonFactor; nonzero only for
-// kFonSqrtGroup whose radicand spans both geminals (gen,g_i) and (gen,g_j).
+// Mixed 2nd derivative d2f / (dx_i dx_j) of one FonFactor over the FON DOFs (gt, gi, ci)
+// and (gt, gj, cj); R = product over the factor's slot window.
 template <typename FonsT>
 inline double fon_factor_mixed2(const FonFactor& f, const FonSlot* sp, const int* slot_idx,
-                                const FonsT& fons, int gt, int gi, int gj) {
-    if (f.kind != kFonSqrtGroup) return 0.0;
+                                const FonsT& fons, int gt, int gi, int ci, int gj, int cj,
+                                const DerivCtx& ctx) {
+    if (f.kind == kFonLinear) return 0.0;            // linear factor: d2/(dx_i dx_j) == 0
+    const int wi = ctx.geminal_width[gi];
+    const int wj = ctx.geminal_width[gj];
+    // R, dR/dx_i, dR/dx_j, d2R/(dx_i dx_j) by Horner fold (sub-factors linear)
     double R = 1.0, dRi = 0.0, dRj = 0.0, d2Rij = 0.0;
     for (int k = 0; k < f.rad_n; ++k) {
         const FonSlot& s = sp[slot_idx[f.rad_off + k]];
         double vs = fon_slot_value(s, fons);
-        double di = fon_slot_lin_deriv(s, gt, gi);
-        double dj = fon_slot_lin_deriv(s, gt, gj);
+        double di = fon_slot_dof_deriv(s, gt, gi, ci, wi);
+        double dj = fon_slot_dof_deriv(s, gt, gj, cj, wj);
         d2Rij = d2Rij * vs + dRi * dj + dRj * di;    // old dRi,dRj,R before update
         dRi   = dRi   * vs + R * di;
         dRj   = dRj   * vs + R * dj;
         R     = R     * vs;
     }
-    if (R <= 0.0) return 0.0;
-    double sq = std::sqrt(R);
-    return 0.5 * d2Rij / sq - 0.25 * dRi * dRj / (R * sq);
+    if (f.kind == kFonSqrtGroup) {
+        if (R <= 0.0) return 0.0;
+        double sq = std::sqrt(R);
+        return 0.5 * d2Rij / sq - 0.25 * dRi * dRj / (R * sq);
+    }
+    // kFonFinterp (kFonDociC rejected at load)
+    return ctx.d2f_interp(R) * dRi * dRj + ctx.df_interp(R) * d2Rij;
 }
 
-// dC_L/dx and d2C_L/dx2 over a weight BlockRow; x = FON DOF of geminal (gen,g).
+// dC_L/dx and d2C_L/dx2 over a weight BlockRow; x = FON DOF (gen, g, comp).
 template <typename FonsT>
 inline void eval_weight_deriv(const BlockPools& bp, const BlockRow& w, const FonsT& fons,
-                              const DerivCtx& ctx, int gen, int g,
+                              const DerivCtx& ctx, int gen, int g, int comp,
                               std::vector<double>& dC, std::vector<double>& d2C) {
     for (int c = 0; c < w.cell_n; ++c) {
         const Cell cell = load_cell(bp, w.cell_off + c);
@@ -268,7 +284,7 @@ inline void eval_weight_deriv(const BlockPools& bp, const BlockRow& w, const Fon
             const Term tm = load_term(bp, cell.term_off + t);
             double P = 1.0, dP = 0.0, d2P = 0.0;     // product, d/dx, d2/dx2 by Horner fold
             for (int k = 0; k < tm.fon_n; ++k) {
-                FacJet j = fon_factor_jet(bp.fon_pool[bp.fon_idx[tm.fon_off + k]], bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g, ctx);
+                FacJet j = fon_factor_jet(bp.fon_pool[bp.fon_idx[tm.fon_off + k]], bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g, comp, ctx);
                 d2P = d2P * j.v + 2.0 * dP * j.d1 + P * j.d2;
                 dP  = dP  * j.v + P * j.d1;
                 P   = P   * j.v;
@@ -283,11 +299,11 @@ inline void eval_weight_deriv(const BlockPools& bp, const BlockRow& w, const Fon
 
 // Value and 1st FON derivative of a raw Term-pool window [term_off, term_off+term_n):
 //   value = sum_t coeff_t * prod(fon factors)
-//   deriv = d value / dn_{(gen,g)}   (Leibniz product rule, Horner fold)
+//   deriv = d value / dx,  x = FON DOF (gen, g, comp)   (Leibniz product rule, Horner fold)
 template <typename FonsT>
 inline void eval_term_window_jet(const BlockPools& bp, int term_off, int term_n,
                                  const FonsT& fons, const DerivCtx& ctx,
-                                 int gen, int g, double& value, double& deriv) {
+                                 int gen, int g, int comp, double& value, double& deriv) {
     value = 0.0;
     deriv = 0.0;
     for (int t = 0; t < term_n; ++t) {
@@ -295,7 +311,7 @@ inline void eval_term_window_jet(const BlockPools& bp, int term_off, int term_n,
         double P = 1.0, dP = 0.0;                // product, d/dx by Horner fold
         for (int k = 0; k < tm.fon_n; ++k) {
             FacJet j = fon_factor_jet(bp.fon_pool[bp.fon_idx[tm.fon_off + k]],
-                                      bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g, ctx);
+                                      bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g, comp, ctx);
             dP = dP * j.v + P * j.d1;
             P  = P  * j.v;
         }
@@ -304,11 +320,11 @@ inline void eval_term_window_jet(const BlockPools& bp, int term_off, int term_n,
     }
 }
 
-// d2C_L/(dx_i dx_j) over a weight BlockRow; x_i,x_j = FON DOFs of geminals (gen,g_i),(gen,g_j).
+// d2C_L/(dx_i dx_j) over a weight BlockRow; x_i,x_j = FON DOFs (gen,g_i,c_i),(gen,g_j,c_j).
 template <typename FonsT>
 inline void eval_weight_mixed_deriv(const BlockPools& bp, const BlockRow& w, const FonsT& fons,
-                                    const DerivCtx& ctx, int gen, int g_i, int g_j,
-                                    std::vector<double>& d2C_mixed) {
+                                    const DerivCtx& ctx, int gen, int g_i, int c_i,
+                                    int g_j, int c_j, std::vector<double>& d2C_mixed) {
     for (int c = 0; c < w.cell_n; ++c) {
         const Cell cell = load_cell(bp, w.cell_off + c);
         double acc = 0.0;
@@ -317,9 +333,9 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, const BlockRow& w, con
             double P = 1.0, dPi = 0.0, dPj = 0.0, d2Pij = 0.0;
             for (int k = 0; k < tm.fon_n; ++k) {
                 const FonFactor& f = bp.fon_pool[bp.fon_idx[tm.fon_off + k]];
-                FacJet ji = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, ctx);
-                double dj = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_j, ctx).d1;
-                double dij = fon_factor_mixed2(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, g_j);
+                FacJet ji = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, c_i, ctx);
+                double dj = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_j, c_j, ctx).d1;
+                double dij = fon_factor_mixed2(f, bp.fon_slot_pool, bp.fon_slot_idx, fons, gen, g_i, c_i, g_j, c_j, ctx);
                 d2Pij = d2Pij * ji.v + dPi * dj + dPj * ji.d1 + P * dij;   // old dPi,dPj,P before update
                 dPi   = dPi   * ji.v + P * ji.d1;
                 dPj   = dPj   * ji.v + P * dj;

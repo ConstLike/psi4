@@ -52,9 +52,7 @@ namespace grad {
 /// tuple as make_catalog.
 bool grad_catalog_available(int N, int M, int spin);
 
-// q = 2 - p (geminal free variable), so d(.q)/d(.p) = -1; f_interp is the
-// Filatov interpolating function of p*q. Value of one compact factor,
-// dispatched on FonKind.
+// Value of one compact factor, dispatched on FonKind.
 template <typename FonsT>
 inline double fon_factor_value(const FonFactor& f, const FonSlot* sp,
                                const int* slot_idx, const FonsT& fons,
@@ -68,29 +66,30 @@ inline double fon_factor_value(const FonFactor& f, const FonSlot* sp,
                 r *= fon_slot_value(sp[slot_idx[f.rad_off + j]], fons);
             return std::sqrt(r);
         }
-        default: {                                   // kFonFinterp
-            const FonSlot& s = sp[slot_idx[f.slot]];
-            const auto& c = fons.layers[s.gen][s.g];
-            return f_interp(c.p * c.q);
+        case kFonFinterp: {
+            double prod = 1.0;
+            for (int j = 0; j < f.rad_n; ++j)
+                prod *= fon_slot_value(sp[slot_idx[f.rad_off + j]], fons);
+            return f_interp(prod);
         }
     }
+    return 0.0;                                      // unreachable: kFonDociC rejected at load
 }
 
-// d(one compact factor)/d(n_{gen,g}); zero when no slot of the factor reads (gen,g).
-// SQRT group: d/dn sqrt(prod_j v_j) = 0.5/sqrt(prod) * sum_j (dv_j/dn) prod_{k!=j} v_k.
-// General over rad_n (the catalog emits rad_n>=2 groups); rad_n==1 reduces to the
-// per-factor 0.5/sqrt(p) (or -0.5/sqrt(q)) law.
+// d(one compact factor) / d x_{comp} of the FON DOF (gen, g, comp), width =
+// geminal_width[g]; zero when no slot of the factor reads (gen, g).
+// SQRT group: d/dx sqrt(prod_j v_j) = 0.5/sqrt(prod) * sum_j (dv_j/dx) prod_{k!=j} v_k.
+// Finterp: d/dx f(P) = f'(P) dP/dx, P = prod over the slot window.
 template <typename FonsT>
 inline double grad_fon_factor_deriv(const FonFactor& f, const FonSlot* sp,
-                                    const int* slot_idx, int gen, int g,
+                                    const int* slot_idx, int gen, int g, int comp, int width,
                                     const FonsT& fons,
                                     double (*f_interp)(double),
                                     double (*df_interp)(double)) {
     switch (f.kind) {
         case kFonLinear: {
             const FonSlot& s = sp[slot_idx[f.slot]];
-            if (s.gen != gen || s.g != g) return 0.0;
-            return s.use_q ? -1.0 : 1.0;
+            return fon_slot_dof_deriv(s, gen, g, comp, width);
         }
         case kFonSqrtGroup: {
             double r = 1.0;
@@ -99,8 +98,8 @@ inline double grad_fon_factor_deriv(const FonFactor& f, const FonSlot* sp,
             double dr = 0.0;
             for (int j = 0; j < f.rad_n; ++j) {
                 const FonSlot& sj = sp[slot_idx[f.rad_off + j]];
-                if (sj.gen != gen || sj.g != g) continue;
-                const double dvj = sj.use_q ? -1.0 : 1.0;
+                const double dvj = fon_slot_dof_deriv(sj, gen, g, comp, width);
+                if (dvj == 0.0) continue;
                 double rest = 1.0;
                 for (int k = 0; k < f.rad_n; ++k)
                     if (k != j) rest *= fon_slot_value(sp[slot_idx[f.rad_off + k]], fons);
@@ -108,27 +107,34 @@ inline double grad_fon_factor_deriv(const FonFactor& f, const FonSlot* sp,
             }
             return dr == 0.0 ? 0.0 : 0.5 / std::sqrt(r) * dr;
         }
-        default: {                                   // kFonFinterp
-            const FonSlot& s = sp[slot_idx[f.slot]];
-            if (s.gen != gen || s.g != g) return 0.0;
-            const double p = fons.layers[s.gen][s.g].p;
-            const double q = fons.layers[s.gen][s.g].q;
-            return df_interp(p * q) * (q - p);
+        case kFonFinterp: {
+            double P = 1.0, dP = 0.0;                // Horner fold, sub-factors linear
+            for (int j = 0; j < f.rad_n; ++j) {
+                const FonSlot& s = sp[slot_idx[f.rad_off + j]];
+                double vs = fon_slot_value(s, fons);
+                double ds = fon_slot_dof_deriv(s, gen, g, comp, width);
+                dP = dP * vs + P * ds;               // uses old P
+                P  = P  * vs;
+            }
+            return df_interp(P) * dP;
         }
     }
+    return 0.0;                                      // unreachable: kFonDociC rejected at load
 }
 
-// d(prod)/d(n_{gen,g}): product rule over the n-factor window fon_idx[off..off+n-1].
+// d(prod) / d x_{comp} of the FON DOF (gen, g, comp): product rule over the n-factor
+// window fon_idx[off..off+n-1]. width = geminal_width[g].
 template <typename FonsT>
 inline double grad_fon_product_deriv(const FonFactor* fp, const FonSlot* sp,
                                      const int* fon_idx, const int* slot_idx,
-                                     int off, int n, int gen, int g, const FonsT& fons,
+                                     int off, int n, int gen, int g, int comp, int width,
+                                     const FonsT& fons,
                                      double (*f_interp)(double),
                                      double (*df_interp)(double)) {
     double total = 0.0;
     for (int i = 0; i < n; ++i) {
         const FonFactor& fi = fp[fon_idx[off + i]];
-        const double d = grad_fon_factor_deriv(fi, sp, slot_idx, gen, g, fons,
+        const double d = grad_fon_factor_deriv(fi, sp, slot_idx, gen, g, comp, width, fons,
                                                f_interp, df_interp);
         if (d == 0.0) continue;
         double rest = 1.0;
@@ -148,17 +154,19 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
                                       const std::vector<SharedMatrix>& F_arows_b_L,
                                       const std::vector<int>& active_mo_indices);
 
-/// dW[w]/dn_{gen,g} for every lagrangian w. Zero when the SA pool does not read (gen, g).
+/// dW[w]/dx of the FON DOF (gen, g, comp) for every lagrangian w. Zero when the SA
+/// pool does not read (gen, g).
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int gen, int g,
+                                  int gen, int g, int comp,
                                   const FONSnapshot& fons,
                                   const std::vector<SharedMatrix>& F_arows_a_L,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices);
 
-/// d(H_{K_i,K_j})/dn_{gen,g}: sum over channels (E, FOCK, LAGR, ERI) of the FON
-/// product-rule derivative times the channel value; LAGR additionally adds
-/// coeff*prod(fons) * dW[w] since the lagrangian W[w] itself depends on n.
+/// d(H_{K_i,K_j})/dx of the FON DOF (gen, g, comp), width = geminal_width[g]: sum
+/// over channels (E, FOCK, LAGR, ERI) of the FON product-rule derivative times the
+/// channel value; LAGR additionally adds coeff*prod(fons) * dW[w] since the
+/// lagrangian W[w] itself depends on n.
 /// FOCK channel contracts against F_alpha - F_beta.
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
@@ -174,7 +182,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const coupling::EriValPart* eri_valpart,
                        const int* eri_pack,
                        const coupling::LagrTerm* lagr_row_pool,
-                       int gen, int g,
+                       int gen, int g, int comp, int width,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
                        const std::vector<SharedMatrix>& F_arows_a_L,
@@ -184,7 +192,8 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const std::vector<double>& lagrangians,
                        const std::vector<double>& dW);
 
-/// d(S_{K_i,K_j})/dn_{gen,g} of one pair entry (pure-FON product rule).
+/// d(S_{K_i,K_j})/dx of the FON DOF (gen, g, comp), width = geminal_width[g]: one
+/// pair entry, pure-FON product rule.
 double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -192,7 +201,7 @@ double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const FonSlot* slot_pool,
                        const int* slot_idx,
                        const coupling::STerm* s_row_pool,
-                       int gen, int g,
+                       int gen, int g, int comp, int width,
                        const FONSnapshot& fons);
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.
@@ -228,10 +237,11 @@ struct PairRequest {
     double E_J;
 };
 
-/// One fon_relax-relaxed FON variable: geminal slot g, stationary against the
-/// diagonal of its primary config (min-index reader, union-wide).
+/// One fon_relax-relaxed FON free variable (g, comp as in FonDof), stationary
+/// against the diagonal of its primary config (min-index reader, union-wide).
 struct RelaxVar {
     int g;
+    int comp = 0;
     int K_primary;
 };
 
@@ -254,10 +264,10 @@ struct GradDeck {
     std::vector<GradTarget> targets;
     int followed = -1;                 ///< index into targets
 
-    /// v-range, per FON generation: SA-converged variables (SCF stationarity)
+    /// v-range, per FON generation: SA-converged FON DOFs (SCF stationarity)
     /// and fon_relax-relaxed variables (primary-config stationarity).
-    std::array<std::vector<int>, kMaxGen>      sa_vars;
-    std::array<std::vector<RelaxVar>, kMaxGen> relax_vars;
+    std::array<std::vector<studio::FonDof>, kMaxGen> sa_vars;
+    std::array<std::vector<RelaxVar>, kMaxGen>       relax_vars;
 
     std::vector<PairSlot> pairs;
 

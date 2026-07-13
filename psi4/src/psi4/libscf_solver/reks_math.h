@@ -98,6 +98,25 @@ inline double d2f_interp(double x) {
     return f * (term1 * term1 + term2);
 }
 
+/// Stable permutation ordering occ[0..width-1] non-increasing:
+/// occ[perm[0]] >= occ[perm[1]] >= ... >= occ[perm[width-1]], ties keeping their
+/// original index order.
+inline std::vector<int> descending_perm(const double* occ, int width) {
+    std::vector<int> perm(width);
+    for (int i = 0; i < width; ++i) perm[i] = i;
+    std::stable_sort(perm.begin(), perm.end(),
+                     [occ](int a, int b) { return occ[a] > occ[b]; });
+    return perm;
+}
+
+/// Reorder the leading width entries of a in place: a[k] <- a_old[perm[k]]. perm must
+/// be a permutation of {0,...,width-1}.
+inline void apply_perm(double* a, const std::vector<int>& perm, int width) {
+    std::vector<double> tmp(width);
+    for (int k = 0; k < width; ++k) tmp[k] = a[perm[k]];
+    for (int k = 0; k < width; ++k) a[k] = tmp[k];
+}
+
 /// Diagonalize a real symmetric matrix via LAPACK C_DSYEV.
 /// Eigenvalues ascending; eigenvectors[i*n + j] = i-th component of the j-th eigenvector.
 /// Input A is not modified. Throws on LAPACK failure.

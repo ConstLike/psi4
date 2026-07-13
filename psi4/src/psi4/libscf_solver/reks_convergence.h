@@ -58,8 +58,9 @@ class OrbitalGuard {
     };
 
     /// Apply staircase shift to F_MO active/virt diag in place; record the per-position shifts applied.
+    /// units[u][j] = position of geminal u's orbital j in active_indices, not an MO index.
     inline double pre_diag(double** F_MO, int N, int Ncore, const std::vector<int>& active_indices,
-                           const std::vector<std::pair<int, int>>& pairs, int iteration,
+                           const std::vector<std::vector<int>>& units, int iteration,
                            double user_shift = 0.0) {
         double shift = compute_adaptive_shift(iteration, user_shift);
 
@@ -72,20 +73,31 @@ class OrbitalGuard {
         last_all_shifts_.assign(N, 0.0);
         for (int k = 0; k < n_active; ++k) last_all_shifts_[active_indices[k]] = (k + 1) * shift;
 
-        // GVB-pair inversion fix: if F_p > F_q within a pair, swap their shifts so the
-        // more-bonding orbital still gets the smaller penalty after diag-sort.
+        // Re-deal each unit's own staircase shifts by diagonal-F rank: the member with
+        // the r-th smallest F_MO[p][p] takes the r-th smallest shift, so a lower-F
+        // orbital never carries a larger penalty into the diag-sort.
         last_inverted_pairs_.clear();
-        for (const auto& pr : pairs) {
-            int p = pr.first;
-            int q = pr.second;
-            int mo_p = active_indices[p];
-            int mo_q = active_indices[q];
-            double F_p = F_MO[mo_p][mo_p];
-            double F_q = F_MO[mo_q][mo_q];
-            if (F_p > F_q) {
-                std::swap(last_all_shifts_[mo_p], last_all_shifts_[mo_q]);
-                last_inverted_pairs_.push_back({p, q, F_p, F_q});
+        for (const auto& unit : units) {
+            const int m = static_cast<int>(unit.size());
+            if (m < 2) continue;
+            std::vector<int> mo(m);
+            std::vector<double> Fv(m), cur_shift(m);
+            for (int j = 0; j < m; ++j) {
+                mo[j] = active_indices[unit[j]];
+                Fv[j] = F_MO[mo[j]][mo[j]];
+                cur_shift[j] = last_all_shifts_[mo[j]];
             }
+            std::vector<int> order(m);
+            for (int j = 0; j < m; ++j) order[j] = j;
+            std::stable_sort(order.begin(), order.end(),
+                             [&](int a, int b) { return Fv[a] < Fv[b]; });
+            std::vector<double> sorted_shift = cur_shift;
+            std::sort(sorted_shift.begin(), sorted_shift.end());
+            for (int r = 0; r < m; ++r) last_all_shifts_[mo[order[r]]] = sorted_shift[r];
+            for (int a = 0; a < m; ++a)
+                for (int b = a + 1; b < m; ++b)
+                    if (Fv[a] > Fv[b])
+                        last_inverted_pairs_.push_back({unit[a], unit[b], Fv[a], Fv[b]});
         }
 
         // Virtual block: flat shift one step above the highest active slot.

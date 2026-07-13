@@ -50,6 +50,13 @@ struct Cassette {
     /// slots this pool varies in generation gen (gen=0 n, 1 m, 2 u, ...). Only
     /// [0, n_generations()) are populated.
     std::array<std::vector<int>, kMaxGen>  geminals_active;
+    /// Free-variable FON DOFs per generation: for each active geminal slot g, in
+    /// geminals_active[gen] order, the comps [0, width(g)-1) ascending. Length =
+    /// sum_g (width(g)-1).
+    std::array<std::vector<FonDof>, kMaxGen>  fon_dofs;
+    /// Orbital count (width) of each global geminal slot; generation-independent,
+    /// length n_geminals().
+    std::vector<int>           geminal_widths;
     /// Delta-spec indices (into delta_spec(), range [0, n_delta_specs()))
     /// this pool's off-diagonal pairs reference; empty for the SA ensemble.
     std::vector<DeltaKey>      deltas_active;
@@ -67,14 +74,14 @@ struct Cassette {
     /// L in [0, n_catalog_microstates()); zero-filled if K has no weight row.
     void compute_C_L(int K, const FONSnapshot& fons,
                      std::vector<double>& C_L) const;
-    /// dC_L/dx_g and d2C_L/dx_g^2 within generation gen (x = that generation's
-    /// FON).
-    void compute_weight_derivs(int gen, int K, int g, const FONSnapshot& fons,
+    /// dC_L/dx and d2C_L/dx^2 for the FON DOF (gen, g, comp): x = n_comp of geminal
+    /// g, taken along the constraint n_{width-1} = 2 - sum_{c < width-1} n_c.
+    void compute_weight_derivs(int gen, int K, int g, int comp, const FONSnapshot& fons,
                                std::vector<double>& dC,
                                std::vector<double>& d2C) const;
-    /// d2C_L/dx_{g_i}dx_{g_j} within generation gen (x = that generation's
-    /// FON); zero-filled when g_i == g_j.
-    void compute_mixed_weight_derivs(int gen, int K, int g_i, int g_j,
+    /// d2C_L/(dx_i dx_j) for the two FON DOFs (gen, g_i, c_i), (gen, g_j, c_j);
+    /// zero-filled when they are the same DOF (g_i == g_j and c_i == c_j).
+    void compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i, int g_j, int c_j,
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
 
@@ -100,11 +107,11 @@ struct Cassette {
     const SdetPair* find_sdet_pair(int K_i, int K_j) const;
 
     /// Value and FON derivative of one shared-determinant coefficient window:
-    ///   value = c_{K,D}(fons),  deriv = dc_{K,D}/dn_{(gen,g)}
+    ///   value = c_{K,D}(fons),  deriv = dc_{K,D}/dx,  x the FON DOF (gen, g, comp)
     /// over the raw Term-pool window [term_off, term_off+term_n) of an
     /// SdetDet (bra or ket).
     void eval_sdet_coeff_jet(int term_off, int term_n, const FONSnapshot& fons,
-                             int gen, int g, double& value, double& deriv) const;
+                             int gen, int g, int comp, double& value, double& deriv) const;
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
     /// (global L) and, via diag_deps, also the per-generation geminal-read slots.
@@ -162,14 +169,24 @@ struct Cassette {
     const std::vector<int>& geminals_active_gen(int gen) const {
         return geminals_active[gen];
     }
-    /// n_active_geminals = sum_gen |geminals_active[gen]|: total active FON
-    /// degrees of freedom.
+    /// n_active_geminals = sum_gen |geminals_active[gen]|: slot count, equal to the
+    /// FON DOF count only where every width(g) == 2.
     int n_active_geminals() const {
         int total = 0;
         for (int gen = 0; gen < n_generations(); ++gen)
             total += static_cast<int>(geminals_active[gen].size());
         return total;
     }
+    const std::vector<FonDof>& fon_dofs_gen(int gen) const { return fon_dofs[gen]; }
+    int n_fon_dofs(int gen) const { return static_cast<int>(fon_dofs[gen].size()); }
+    int geminal_width(int g) const { return geminal_widths[g]; }
+    const int* geminal_widths_ptr() const { return geminal_widths.data(); }
+    /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
+    IntSpan geminal_orbital_span(int g) const {
+        const GeminalTemplate& t = catalog_.geminal_templates(catalog_.base)[g];
+        return IntSpan{ catalog_.geminal_orbitals(catalog_.base) + t.orb_off, t.orb_n };
+    }
+    int geminal_orbital(int g, int j) const { return geminal_orbital_span(g)[j]; }
 
     /// Off-diagonal delta-integral specs; n_delta_specs() == 0 for variants with
     /// no off-diagonal delta integrals.

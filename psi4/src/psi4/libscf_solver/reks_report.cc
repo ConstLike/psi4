@@ -198,8 +198,9 @@ void print_pairing_schemes(const studio::Cassette& sa) {
         for (int g = 0; g < ng; ++g) {
             if (tpl[g].scheme != s) continue;
             if (!first) pairs += " & ";
-            pairs += "(" + orbital_label(tpl[g].orbitals[0]) + "," +
-                     orbital_label(tpl[g].orbitals[1]) + ")";
+            // Width > 2 geminals: orbitals j >= 2 do not appear in the pair label.
+            pairs += "(" + orbital_label(sa.geminal_orbital(g, 0)) + "," +
+                     orbital_label(sa.geminal_orbital(g, 1)) + ")";
             first = false;
         }
         outfile->Printf("      scheme %d : %s\n", s, pairs.c_str());

@@ -1,12 +1,12 @@
 {
   "_doc": "REKS Studio catalog ABI for Psi4 (reksMM_spinS.bin); hashed into REKS_LAYOUT_HASH, loader fails closed on mismatch.",
-  "format_version": 3,
-  "consts": { "kMaxGen": 5, "kMaxActiveOrb": 8 },
+  "format_version": 4,
+  "consts": { "kMaxGen": 5, "kMaxActiveOrb": 16 },
   "enums": {
-    "FonKind":   { "kFonLinear": 0, "kFonSqrtGroup": 1, "kFonFinterp": 2 }
+    "FonKind":   { "kFonLinear": 0, "kFonSqrtGroup": 1, "kFonFinterp": 2, "kFonDociC": 3 }
   },
   "header": {
-    "size": 284, "align": 4,
+    "size": 308, "align": 4,
     "fields": [
       "n_microstates","n_configs","n_geminals","n_generations","n_lagrangian_pairs",
       "n_active_orbitals","n_electrons","scheme","n_orbitals_per_geminal",
@@ -24,17 +24,20 @@
       "n_cell_pack","off_cell_pack","n_term_coeff","off_term_coeff","n_term_win","off_term_win",
       "n_term_pack","off_term_pack",
       "n_rdm_signed_elems","off_rdm_signed_elems","n_sdet_pairs","off_sdet_pairs",
-      "n_sdet_dets","off_sdet_dets"
+      "n_sdet_dets","off_sdet_dets",
+      "n_geminal_orbitals","off_geminal_orbitals","n_doci_c_ref","off_doci_c_ref",
+      "n_sa_default_names","off_sa_default_names"
     ]
   },
   "structs": {
     "FonFactor":       { "pack": "<4i",     "size": 16, "align": 4, "fields": ["kind","slot","rad_off","rad_n"] },
-    "FonSlot":         { "pack": "<3i",     "size": 12, "align": 4, "fields": ["gen","g","use_q"] },
+    "FonSlot":         { "pack": "<3i",     "size": 12, "align": 4, "fields": ["gen","g","occ_idx"] },
+    "DociCRef":        { "pack": "<3i",     "size": 12, "align": 4, "fields": ["g","state","comp"] },
     "TermCoeff":       { "pack": "<d",      "size": 8,  "align": 8, "fields": ["coeff"] },
     "TermWin":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["fon_off","fon_n"] },
     "CellPq":          { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["p","q"] },
     "CellWin":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["term_off","term_n"] },
-    "GeminalTemplate": { "pack": "<3i",     "size": 12, "align": 4, "fields": ["scheme","orb0","orb1"] },
+    "GeminalTemplate": { "pack": "<3i",     "size": 12, "align": 4, "fields": ["scheme","orb_off","orb_n"] },
     "LagrangianPair":  { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["orb_from","orb_to"] },
     "FockIdxPart":     { "pack": "<3i",     "size": 12, "align": 4, "fields": ["L","p","q"] },
     "FockValPart":     { "pack": "<d2i",    "size": 16, "align": 8, "fields": ["coeff","fon_off","fon_n"] },
@@ -47,7 +50,7 @@
     "SdetPair":        { "pack": "<4i",     "size": 16, "align": 4, "fields": ["key_i","key_j","det_off","det_n"] },
     "SdetDet":         { "pack": "<4i",     "size": 16, "align": 4, "fields": ["bra_off","bra_n","ket_off","ket_n"] },
     "B50Pair":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["i","j"] },
-    "Microstate":      { "pack": "<8b8b",   "size": 16, "align": 1, "fields": ["alpha[8]","beta[8]"] },
+    "Microstate":      { "pack": "<16b16b", "size": 32, "align": 1, "fields": ["alpha[16]","beta[16]"] },
     "DeltaSpec":       { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["eri_idx[2]"] }
   }
 }

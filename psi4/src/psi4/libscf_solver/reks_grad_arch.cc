@@ -48,9 +48,12 @@ namespace studio {
 namespace grad {
 
 bool grad_catalog_available(int N, int M, int spin) {
-    return (N == 2 && M == 2 && spin == 0) ||
-           (N == 4 && M == 4 && spin == 0) ||
-           (N == 6 && M == 6 && spin == 0);
+    // Available = the catalog carries CP-REKS Lagrangian pools; an energy-only
+    // catalog has none. The variant_supported guard keeps a missing variant at
+    // false; an existing-but-corrupt blob throws from make_catalog.
+    if (!variant_supported(N, M, spin)) return false;
+    const Catalog cat = make_catalog(N, M, spin);
+    return cat.data->n_lagrangian_pairs > 0 && cat.data->n_lagr_pool > 0;
 }
 
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
@@ -91,20 +94,21 @@ std::vector<double> lagrangian_values(const Cassette& sa_cassette,
 }
 
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int gen, int g,
+                                  int gen, int g, int comp,
                                   const FONSnapshot& fons,
                                   const std::vector<SharedMatrix>& F_arows_a_L,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices) {
     const int n_pairs = sa_cassette.n_lagrangian_pairs();
     std::vector<double> dW(static_cast<size_t>(n_pairs), 0.0);
-    // d C^SA_L / dn = sum_K w_K dC^K_L/dn; extra determinants are constant.
+    // d C^SA_L / dx = sum_K w_K dC^K_L/dx over the FON DOF (gen, g, comp); extra
+    // determinants are constant.
     std::vector<double> dC_L(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
     std::vector<double> dC(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
     std::vector<double> d2C(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
     for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
         const int K = sa_cassette.K_indices[k];
-        sa_cassette.compute_weight_derivs(gen, K, g, fons, dC, d2C);
+        sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
         const double w_K = sa_cassette.K_weights[k];
         for (int L : sa_cassette.config_microstate_writes(K))
             dC_L[L] += w_K * dC[L];
@@ -125,14 +129,6 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
-// dH_{Ki,Kj}/dn[gen][g] = sum over channels coeff * d(prod fon)/dn * payload
-// (grad_fon_product_deriv: product rule over the term's FON window).
-//   E    : payload = E_L[L]
-//   FOCK : payload = F_alpha[p, active_mo_indices[q]] - F_beta[..] (coeff
-//          folds +alpha/-beta; row p active-local, column via active_mo_indices)
-//   LAGR : payload = lagrangians[w]; W depends on n too, so LAGR also adds
-//          coeff * prod(fon) * dW[w]
-//   ERI  : payload = active_eri(p, q, r, s)
 double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const uint8_t* base,
                        const FonFactor* fon_pool,
@@ -147,7 +143,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
                        const coupling::EriValPart* eri_valpart,
                        const int* eri_pack,
                        const coupling::LagrTerm* lagr_row_pool,
-                       int gen, int g,
+                       int gen, int g, int comp, int width,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
                        const std::vector<SharedMatrix>& F_arows_a_L,
@@ -165,7 +161,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
         const int L = e_pack[2 * t];
         const coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
         v += e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
-                                              e.fon_off, e.fon_n, gen, g, fons,
+                                              e.fon_off, e.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * E_L[L];
     }
@@ -175,14 +171,14 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
         const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
                           - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
         v += f.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
-                                              f.fon_off, f.fon_n, gen, g, fons,
+                                              f.fon_off, f.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * fval;
     }
     for (int t = 0; t < pair.n_lagr; ++t) {
         const coupling::LagrTerm& w = lagr_row_pool[lagr_idx[t]];
         v += w.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
-                                              w.fon_off, w.fon_n, gen, g, fons,
+                                              w.fon_off, w.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * lagrangians[w.w];
         v += w.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx,
@@ -193,7 +189,7 @@ double eval_pair_dH_dn(const coupling::PairCoupling& pair,
         const coupling::EriTerm g_e = coupling::gather_eri(eri_idxpart, eri_valpart,
                                                            eri_pack, eri_idx[t]);
         v += g_e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
-                                                g_e.fon_off, g_e.fon_n, gen, g, fons,
+                                                g_e.fon_off, g_e.fon_n, gen, g, comp, width, fons,
                                                 &f_interp, &df_interp)
                * active_eri.at(g_e.p, g_e.q, g_e.r, g_e.s);
     }
@@ -207,14 +203,14 @@ double eval_pair_dS_dn(const coupling::PairCoupling& pair,
                        const FonSlot* slot_pool,
                        const int* slot_idx,
                        const coupling::STerm* s_row_pool,
-                       int gen, int g,
+                       int gen, int g, int comp, int width,
                        const FONSnapshot& fons) {
     double v = 0.0;
     const int* s_idx = pair.n_s ? reinterpret_cast<const int*>(base + pair.s_off) : nullptr;
     for (int t = 0; t < pair.n_s; ++t) {
         const coupling::STerm& s = s_row_pool[s_idx[t]];
         v += s.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
-                                              s.fon_off, s.fon_n, gen, g, fons,
+                                              s.fon_off, s.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp);
     }
     return v;
@@ -416,11 +412,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
             "REKS grad::make_grad_deck: could not resolve the followed target.");
     }
 
-    // v-range. SA variables: the SCF pool's active slots (dE_SA/dn = 0 holds for
+    // v-range. SA variables: the SCF pool's free FON DOFs (dE_SA/dx = 0 holds for
     // exactly these). Relax variables: union over ALL SI cassettes, not only
-    // ordered ones -- stationarity is global.
+    // ordered ones -- stationarity is global. Per geminal the dependent occupation
+    // n_{width-1} = 2 - sum of the free comps carries no variable of its own.
     for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
-        deck.sa_vars[gen] = sa_cassette.geminals_active[gen];
+        deck.sa_vars[gen] = sa_cassette.fon_dofs_gen(gen);
     {
         std::vector<int> union_K;
         for (const Cassette& cassette : si_cassettes)
@@ -434,9 +431,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
         for (int gen = 0; gen < union_cassette.n_generations(); ++gen) {
             for (const auto& kv : groups[gen])
                 for (int g : kv.second)
-                    deck.relax_vars[gen].push_back(RelaxVar{g, kv.first});
+                    for (int comp = 0; comp < union_cassette.geminal_width(g) - 1; ++comp)
+                        deck.relax_vars[gen].push_back(RelaxVar{g, comp, kv.first});
             std::sort(deck.relax_vars[gen].begin(), deck.relax_vars[gen].end(),
-                      [](const RelaxVar& a, const RelaxVar& b) { return a.g < b.g; });
+                      [](const RelaxVar& a, const RelaxVar& b) {
+                          return a.g != b.g ? a.g < b.g : a.comp < b.comp;
+                      });
         }
     }
 
@@ -502,9 +502,9 @@ void print_deck(const GradDeck& deck) {
     for (int gen = 0; gen < kMaxGen; ++gen) {
         if (deck.sa_vars[gen].empty() && deck.relax_vars[gen].empty()) continue;
         std::string sa_str, relax_str;
-        for (int g : deck.sa_vars[gen]) {
+        for (const studio::FonDof& dof : deck.sa_vars[gen]) {
             if (!sa_str.empty()) sa_str += ",";
-            sa_str += std::to_string(g);
+            sa_str += std::to_string(dof.g) + ":" + std::to_string(dof.comp);
         }
         for (const RelaxVar& rv : deck.relax_vars[gen]) {
             if (!relax_str.empty()) relax_str += ",";

@@ -52,17 +52,19 @@ class ActiveEriTiles;
 /// A_eff CG, back-substitution).
 namespace cpreks {
 
-/// FON response variable: generation gen, intra-generation slot g.
+/// FON response variable: generation gen, geminal slot g, free occupation comp
+/// in [0, width(g)-1) (n_{width-1} is the slot's dependent occupation).
 struct FonVar {
     int gen;
     int g;
+    int comp = 0;
 };
 
 /// The FON block of the CP-REKS response: the run's variable lists with the
 /// SA-side Hessian H_nn (per-generation dense, cross-generation zero) and the
 /// fon_relax Jacobian J (nonsymmetric, primary-config rows, relax x relax).
-/// Flat y-ordering: all SA variables (gen-major, slot-ascending) then all
-/// relax variables (same order as deck.relax_vars).
+/// Flat y-ordering: all SA variables (gen-major, then slot- and
+/// comp-ascending) then all relax variables (same order as deck.relax_vars).
 struct FonSystem {
     std::vector<FonVar> sa;
     std::vector<FonVar> relax;
@@ -131,9 +133,9 @@ std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
 ///   w_k = sum_{L,M} a_LI a_MJ sum_D c_LD (dc_MD/dn_k),
 /// summed over shared-determinant pairs (K_i < K_j) and both orderings (L,M) of
 /// each pair, with a_{L,I} = sir.coeffs[I*n_si + L] (n_si = sir.n_states stride).
-/// Returned length sa.size(), indexed like sa (gen-major, slot-ascending) so it
-/// aligns with AEffEngine::omega_at / FonSystem::H_nn with no separate ordering
-/// map. The sign follows the formula directly.
+/// Returned length sa.size(), indexed like sa (gen-major, then slot- and
+/// comp-ascending) so it aligns with AEffEngine::omega_at / FonSystem::H_nn
+/// with no separate ordering map. The sign follows the formula directly.
 std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
                                         const reks::SIResult& sir,
                                         const studio::FONSnapshot& fons,

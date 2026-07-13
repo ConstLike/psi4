@@ -103,8 +103,8 @@ TargetDensities build_target_densities(
     TargetDensities out;
 
     // C_eff[L] = element_weights[L] (value channel)
-    //   + sum_v y[v] sum_k K_weights[k] dC^SA_L/dn_v (SA fold, var = fsys.sa[v])
-    //   + sum_r y1[r] dC^{Kp(r)}_L/dn_r (relax fold, Kp = fsys.relax_primary[r])
+    //   + sum_v y[v] sum_k K_weights[k] dC^SA_L/dn_v   (SA fold)
+    //   + sum_r y1[r] dC^{Kp(r)}_L/dn_r                (relax fold)
     out.C_eff = cpreks::element_weights(
         deck, target_idx, si_cassette, fons, reel.E_L, reel.F_MO_arows_a_L,
         reel.F_MO_arows_b_L, active_mo_indices, active_eri, reel.lagrangians,
@@ -117,7 +117,7 @@ TargetDensities build_target_densities(
             const cpreks::FonVar& var = fsys.sa[v];
             for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                 const int K = sa_cassette.K_indices[k];
-                sa_cassette.compute_weight_derivs(var.gen, K, var.g, fons, dC, d2C);
+                sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
                 for (int L : sa_cassette.config_microstate_writes(K))
                     out.C_eff[L] += sol.y[v] * sa_cassette.K_weights[k] * dC[L];
             }
@@ -126,7 +126,7 @@ TargetDensities build_target_densities(
             if (sol.y1[r] == 0.0) continue;
             const cpreks::FonVar& var = fsys.relax[r];
             const int Kp = fsys.relax_primary[r];
-            union_si_cassette.compute_weight_derivs(var.gen, Kp, var.g, fons,
+            union_si_cassette.compute_weight_derivs(var.gen, Kp, var.g, var.comp, fons,
                                                     dC, d2C);
             for (int L : union_si_cassette.config_microstate_writes(Kp))
                 out.C_eff[L] += sol.y1[r] * dC[L];
@@ -188,8 +188,6 @@ TargetDensities build_target_densities(
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
         M_tot->add(sol.M_value);
         M_tot->add(sol.M_kernel);
-        // B(Z) = theta-directional derivative of the crew rows along Z,
-        // already crew-normalized.
         M_tot->add(BZ);
         {
             std::vector<double> W_y(
@@ -203,7 +201,7 @@ TargetDensities build_target_densities(
                 const cpreks::FonVar& var = fsys.sa[v];
                 for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                     const int K = sa_cassette.K_indices[k];
-                    sa_cassette.compute_weight_derivs(var.gen, K, var.g,
+                    sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp,
                                                       fons, dC, d2C);
                     for (int L : sa_cassette.config_microstate_writes(K)) {
                         W_y[L] += sol.y[v] * sa_cassette.K_weights[k] * dC[L];
@@ -251,7 +249,6 @@ TargetDensities build_target_densities(
         const auto dBZ = aeff.lagrangian_fock_W_delta(sol.Z);
         M_tot->add(dBZ);
 
-        // Pulay weights: crew W = 0.5 (M + M^T) == absolute.
         out.W_ew = std::make_shared<Matrix>("W_ew", nmo, nmo);
         double** Wp = out.W_ew->pointer(0);
         double** Mp2 = M_tot->pointer(0);
@@ -309,10 +306,8 @@ ResidualDensities build_residual_densities(
     out.C_eff.assign(
         static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
 
-    // FON-response weights C_eff[L] = sum_v zeta_n[v] dC^SA_L/dn_v, with the
-    // fully back-substituted FON adjoint zeta_n = H_nn^{-1} w - H_nn^{-1} Omega z_M
-    // (the analog of the state y-fold). Feeds both the occupation density
-    // (channel A) and the occupation Fock rows of W_resid (channel B).
+    // FON-response weights, folded over each var's configs:
+    //   C_eff[L] = sum_v zeta_n[v] sum_k K_weights[k] dC^SA_L/dn_v
     {
         std::vector<double> dC(
             static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
@@ -322,7 +317,7 @@ ResidualDensities build_residual_densities(
             const cpreks::FonVar& var = fsys.sa[v];
             for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                 const int K = sa_cassette.K_indices[k];
-                sa_cassette.compute_weight_derivs(var.gen, K, var.g, fons, dC, d2C);
+                sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
                 for (int L : sa_cassette.config_microstate_writes(K))
                     out.C_eff[L] += zeta_n[v] * sa_cassette.K_weights[k] * dC[L];
             }

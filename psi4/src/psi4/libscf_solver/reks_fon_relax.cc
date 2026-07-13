@@ -31,6 +31,7 @@
 #include "reks_fon_solver.h"
 
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +55,11 @@ constexpr double OUTER_TOL = 1e-7;
 // evaluating dC/d2C at the singularity. The 1e-8 pin below exact-2.0 is
 // < OUTER_TOL, so invisible to convergence.
 constexpr double POSTSCF_UPPER_BOUND = 2.0 - 1e-8;
+
+// Floor on each free FON component of a simplex block. With POSTSCF_UPPER_BOUND as the
+// block budget on their sum, every occupation -- the dependent one included -- stays in
+// [SIMPLEX_FLOOR, POSTSCF_UPPER_BOUND], hence off the C_K singularity at 2.0.
+constexpr double SIMPLEX_FLOOR = 1e-8;
 
 // One FON generation's accessors into the generation-indexed snapshot/cassette/
 // DiagDeps storage, all keyed by `gen`. `name` is the generation letter (n, m, u, ...).
@@ -111,9 +117,144 @@ int find_primary_K(const studio::Cassette&  si_cassette,
     return primary;
 }
 
+// Width>2 SI FON relaxation for one primary-K group (K, gs) on generation side.gen.
+// Minimises E_K(x) = sum_L C_L^{K}(x) * E_L[L] over the per-geminal 2-electron simplex;
+// L runs over K's microstate writes (C_L^{K} = 0 elsewhere). Coordinates are the free
+// comps: x[d] = n[c] of geminal gs[i] for c < w-1, w = geminal_width(gs[i]), with the
+// dependent n[w-1] = 2 - sum_{c<w-1} n[c] recomputed on every write. Simplex-vertex
+// multistart (each geminal's w corners, cartesian product, + the current point) with the
+// projected Newton solver enforcing the simplex. Returns max_d |x_new - x_old|.
+double run_nd_group_wide(const studio::Cassette&      si_cassette,
+                         int                        K,
+                         const std::vector<int>&    gs,
+                         const SideOps&             side,
+                         const std::vector<double>& E_L,
+                         const Config1DNR&          preset,
+                         studio::FONSnapshot&         snap,
+                         int                        debug_level) {
+    const int N   = static_cast<int>(gs.size());
+    const int gen = side.gen;
+    const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
+    const int n_micro = static_cast<int>(E_L.size());
+
+    // Flatten (geminal-in-gs i, comp c) -> DOF d; gem_off[i] is geminal i's first DOF.
+    std::vector<int> dof_gi, dof_ci, gem_off(N);
+    int M = 0;
+    for (int i = 0; i < N; ++i) {
+        gem_off[i] = M;
+        const int w = si_cassette.geminal_width(gs[i]);
+        for (int c = 0; c < w - 1; ++c) { dof_gi.push_back(i); dof_ci.push_back(c); ++M; }
+    }
+
+    std::vector<double> C_K(n_micro), dC(n_micro), d2C(n_micro), d2C_mixed(n_micro);
+
+    auto write_x = [&](const std::vector<double>& x) {
+        auto& fons = side.fons(snap);
+        for (int d = 0; d < M; ++d) fons[gs[dof_gi[d]]].n[dof_ci[d]] = x[d];
+        for (int i = 0; i < N; ++i) {
+            auto& f = fons[gs[i]];
+            const int w = si_cassette.geminal_width(gs[i]);
+            double s = 0.0;
+            for (int c = 0; c < w - 1; ++c) s += f.n[c];
+            f.n[w - 1] = 2.0 - s;
+        }
+    };
+
+    FONObjective obj;
+    obj.ndim = M;
+    obj.energy = [&](const std::vector<double>& x) {
+        write_x(x);
+        si_cassette.compute_C_L(K, snap, C_K);
+        double E = 0.0;
+        for (int L : Ls) E += C_K[L] * E_L[L];
+        return E;
+    };
+    obj.gradient = [&](const std::vector<double>& x) {
+        write_x(x);
+        std::vector<double> g(M, 0.0);
+        for (int d = 0; d < M; ++d) {
+            si_cassette.compute_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d], snap, dC, d2C);
+            double dE = 0.0;
+            for (int L : Ls) dE += dC[L] * E_L[L];
+            g[d] = dE;
+        }
+        return g;
+    };
+    obj.hessian = [&](const std::vector<double>& x) {
+        write_x(x);
+        std::vector<double> H(static_cast<size_t>(M) * M, 0.0);
+        for (int d = 0; d < M; ++d) {
+            si_cassette.compute_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d], snap, dC, d2C);
+            double d2E = 0.0;
+            for (int L : Ls) d2E += d2C[L] * E_L[L];
+            H[static_cast<size_t>(d) * M + d] = d2E;
+        }
+        for (int d = 0; d < M; ++d)
+            for (int e = d + 1; e < M; ++e) {
+                si_cassette.compute_mixed_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d],
+                                                        gs[dof_gi[e]], dof_ci[e], snap, d2C_mixed);
+                double h = 0.0;
+                for (int L : Ls) h += d2C_mixed[L] * E_L[L];
+                H[static_cast<size_t>(d) * M + e] = h;
+                H[static_cast<size_t>(e) * M + d] = h;
+            }
+        return H;
+    };
+
+    std::vector<double> x_old(M);
+    {
+        auto& fons = side.fons(snap);
+        for (int d = 0; d < M; ++d) x_old[d] = fons[gs[dof_gi[d]]].n[dof_ci[d]];
+    }
+
+    // Masking off + step-based convergence: the preset's per-coordinate masking box is not
+    // the simplex floor and would pin a minimum on its n=1 face as converged.
+    auto mcfg = make_microsolver_config(preset, /*use_line_search=*/(M >= 2), debug_level);
+    mcfg.boundary_masking = false;
+    mcfg.convergence_tol  = 1e-12;
+    mcfg.min_eigenvalue   = 1e-8;
+    for (int i = 0; i < N; ++i) {
+        const int wfree = si_cassette.geminal_width(gs[i]) - 1;
+        mcfg.blocks.push_back({gem_off[i], wfree, POSTSCF_UPPER_BOUND,
+                               std::vector<double>(wfree, SIMPLEX_FLOOR)});
+    }
+
+    // veps insets each vertex off the exact n=2 corner, the C_K singularity
+    // POSTSCF_UPPER_BOUND guards, so no seed starts on it.
+    constexpr double veps = 0.01;
+    std::vector<std::vector<double>> seeds{ std::vector<double>{} };
+    for (int i = 0; i < N; ++i) {
+        const int w = si_cassette.geminal_width(gs[i]);
+        const auto verts = simplex::simplex_vertices(w, veps);
+        std::vector<std::vector<double>> expanded;
+        expanded.reserve(seeds.size() * verts.size());
+        for (const auto& prefix : seeds)
+            for (const auto& vert : verts) {
+                std::vector<double> s = prefix;
+                for (int c = 0; c < w - 1; ++c) s.push_back(vert[c]);
+                expanded.push_back(std::move(s));
+            }
+        seeds = std::move(expanded);
+    }
+    seeds.push_back(x_old);
+
+    double best_E = std::numeric_limits<double>::infinity();
+    std::vector<double> best_x = x_old;
+    for (const auto& seed : seeds) {
+        FONMicroSolver solver(M);
+        auto res = solver.solve(obj, seed, mcfg);
+        if (res.energy < best_E) { best_E = res.energy; best_x = res.fon; }
+    }
+
+    write_x(best_x);
+    double max_delta = 0.0;
+    for (int d = 0; d < M; ++d) max_delta = std::max(max_delta, std::abs(best_x[d] - x_old[d]));
+    return max_delta;
+}
+
 // N-dimensional NR for one primary-K group (K, gs) on generation side.gen.
 // Minimises E_K(x) = sum_L C_L^{K}(x) * E_L[L] over x in [LB, UB]^N where
-// x[i] = side_fons[gs[i]].p. When symmetrize is set, symmetry-partner coords (E_K
+// x[i] = side_fons[gs[i]].n[0]. When symmetrize is set, symmetry-partner coords (E_K
 // invariant under their swap) are folded to one shared FON, so the minimisation
 // runs on the swap-symmetric manifold (n_red <= N classes); off -> n_red == N.
 // Multistart from 2^n_red corner-points + start point; keeps the lowest-energy
@@ -131,6 +272,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     bool                       symmetrize,
                     int                        debug_level) {
     const int N       = static_cast<int>(gs.size());
+    for (int i = 0; i < N; ++i)
+        if (si_cassette.geminal_width(gs[i]) > 2)
+            return run_nd_group_wide(si_cassette, K, gs, side, E_L, preset, snap, debug_level);
     const int n_micro = static_cast<int>(E_L.size());
     // compute_C_L / weight_derivs touch only diag_deps[K].microstate_writes;
     // elsewhere outputs are 0. Sum only over that set.
@@ -140,12 +284,12 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                                              const studio::FONSnapshot& f,
                                              std::vector<double>& dC_,
                                              std::vector<double>& d2C_) {
-        si_cassette.compute_weight_derivs(gen, Kc, g, f, dC_, d2C_);
+        si_cassette.compute_weight_derivs(gen, Kc, g, 0, f, dC_, d2C_);
     };
     auto mixed_derivs = [&si_cassette, gen](int Kc, int gi, int gj,
                                             const studio::FONSnapshot& f,
                                             std::vector<double>& d2Cm) {
-        si_cassette.compute_mixed_weight_derivs(gen, Kc, gi, gj, f, d2Cm);
+        si_cassette.compute_mixed_weight_derivs(gen, Kc, gi, 0, gj, 0, f, d2Cm);
     };
 
     // Scratch (n_micro) for compute_C_L / weight_derivs / mixed_derivs.
@@ -153,9 +297,16 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     std::vector<double> dC(n_micro), d2C(n_micro);
     std::vector<double> d2C_mixed(n_micro);
 
-    auto write_x = [&side, &gs, &snap, N](const std::vector<double>& x) {
+    auto write_x = [&si_cassette, &side, &gs, &snap, N](const std::vector<double>& x) {
         auto& fons = side.fons(snap);
-        for (int i = 0; i < N; ++i) fons[gs[i]] = { x[i], 2.0 - x[i] };
+        for (int i = 0; i < N; ++i) {
+            auto& f = fons[gs[i]];
+            f.n[0] = x[i];
+            const int w = si_cassette.geminal_width(gs[i]);
+            double s = 0.0;
+            for (int c = 0; c < w - 1; ++c) s += f.n[c];
+            f.n[w - 1] = 2.0 - s;
+        }
     };
 
     FONObjective obj;
@@ -206,7 +357,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     std::vector<double> x_old(N);
     {
         auto& fons = side.fons(snap);
-        for (int i = 0; i < N; ++i) x_old[i] = fons[gs[i]].p;
+        for (int i = 0; i < N; ++i) x_old[i] = fons[gs[i]].n[0];
     }
 
     const double lb = preset.lower_bound;

@@ -30,6 +30,7 @@
 
 #include "reks_gradient_engine.h"
 #include "reks_math.h"
+#include "reks_simplex.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libqt/qt.h"
 
@@ -84,7 +85,7 @@ build_geminal_objective(int gen,
                         std::shared_ptr<studio::FONSnapshot> snap,
                         const std::vector<double>& E_L) {
     FONObjective obj;
-    obj.ndim = static_cast<int>(sa_cassette.geminals_active_gen(gen).size());
+    obj.ndim = sa_cassette.n_fon_dofs(gen);
 
     // Energy-evaluator scratch, shared_ptr so the lambdas copy-capture the
     // storage and it outlives this builder's return. Gradient/hessian use the
@@ -93,10 +94,19 @@ build_geminal_objective(int gen,
     auto C_K_buf = std::make_shared<std::vector<double>>(n_micro);
     auto C_L_buf = std::make_shared<std::vector<double>>(n_micro);
 
+    // x holds only the free occupations; the last occupation of each active
+    // geminal is dependent: n_{w-1} = 2 - sum_{c < w-1} n_c.
     auto write = [snap, &sa_cassette, gen](const std::vector<double>& x) {
-        const auto& act = sa_cassette.geminals_active_gen(gen);
-        for (size_t i = 0; i < act.size(); ++i)
-            snap->layers[gen][act[i]] = { x[i], 2.0 - x[i] };
+        const auto& dofs = sa_cassette.fon_dofs_gen(gen);
+        auto& layer = snap->layers[gen];
+        for (size_t i = 0; i < dofs.size(); ++i)
+            layer[dofs[i].g].n[dofs[i].comp] = x[i];
+        for (int g : sa_cassette.geminals_active_gen(gen)) {
+            const int w = sa_cassette.geminal_width(g);
+            double s = 0.0;
+            for (int c = 0; c < w - 1; ++c) s += layer[g].n[c];
+            layer[g].n[w - 1] = 2.0 - s;
+        }
     };
 
     obj.energy = [snap, &sa_cassette, &E_L, write, C_K_buf, C_L_buf]
@@ -123,13 +133,15 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
     // GVB-PP CI Hamiltonian H (N x N): CS microstate energies on the diagonal,
     // OS energy differences as off-diagonal couplings between CS states that
     // differ in one geminal. FON is read from the ground-state eigenvector.
-    // U = active n-geminals (FON DOF), N = 2^U CS configurations.
+    // U = active n-geminals, N = prod_gi width_gi CS configurations (one orbital of
+    // each geminal doubly occupied). Returns the free occupations n_0..n_{w-2} of
+    // every geminal, sum_gi (width_gi - 1) entries; the dependent n_{w-1} = 2 - sum
+    // is not stored.
     const int U = static_cast<int>(sa_cassette.geminals_active[0].size());
     const int M = sa_cassette.n_active_orbitals();
 
     if (U == 0) return std::vector<double>(0, 1.0);
 
-    const auto* n_geminals  = sa_cassette.geminal_templates();
     // Runtime extra determinants (index >= n_catalog) carry no FON; the loops
     // below run over the catalog GVB-PP structure only.
     const int n_catalog = sa_cassette.n_catalog_microstates();
@@ -151,43 +163,56 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
         for (int i = 0; i < M; ++i) { na += ms.alpha[i]; nb += ms.beta[i]; }
         return 0.5 * (na - nb);
     };
-    // Absolute orbital index j (0 or 1) of active n-geminal gi (pool position).
+    // Absolute orbital index j (in [0, width)) of active n-geminal gi (pool position).
     auto gem_orb = [&](int gi, int j) {
-        return n_geminals[sa_cassette.geminals_active[0][gi]].orbitals[j];
+        return sa_cassette.geminal_orbital(sa_cassette.geminals_active[0][gi], j);
+    };
+    auto geminal_width = [&](int gi) {
+        return sa_cassette.geminal_width(sa_cassette.geminals_active[0][gi]);
+    };
+    auto equal_occupancy = [&]() {
+        std::vector<double> f;
+        f.reserve(sa_cassette.n_fon_dofs(0));
+        for (int gi = 0; gi < U; ++gi) {
+            const int w = geminal_width(gi);
+            for (int k = 0; k < w - 1; ++k) f.push_back(2.0 / w);
+        }
+        return f;
     };
 
-    const int N = 1 << U;
+    int N = 1;
+    for (int gi = 0; gi < U; ++gi) N *= geminal_width(gi);
 
-    // GVB-CS microstates: each geminal has exactly one orbital doubly occupied.
-    // cs_bits[i][gi] = which orbital (0/1) of geminal gi is doubly occupied in CS i.
+    // cs_cfg[i][gi] = which orbital (in [0, width)) of geminal gi is doubly occupied in CS i.
     std::vector<int> cs_indices;
-    std::vector<std::vector<int>> cs_bits;
+    std::vector<std::vector<int>> cs_cfg;
     cs_indices.reserve(N);
-    cs_bits.reserve(N);
+    cs_cfg.reserve(N);
     for (int L : sa_cassette.microstates_active) {
         if (L >= n_catalog) continue;  // skip runtime extra determinants
         bool gvb_cs = true;
-        std::vector<int> bits(U);
+        std::vector<int> cfg(U);
         for (int gi = 0; gi < U; ++gi) {
             int n_doubly = 0;
-            bits[gi] = 0;
-            for (int j = 0; j < 2; ++j) {
+            cfg[gi] = 0;
+            const int w = geminal_width(gi);
+            for (int j = 0; j < w; ++j) {
                 int o = gem_orb(gi, j);
-                if (occ(L, o) == 2) { bits[gi] = j; n_doubly++; }
+                if (occ(L, o) == 2) { cfg[gi] = j; n_doubly++; }
                 else if (occ(L, o) != 0) { gvb_cs = false; break; }
             }
             if (!gvb_cs || n_doubly != 1) { gvb_cs = false; break; }
         }
         if (!gvb_cs) continue;
         cs_indices.push_back(L);
-        cs_bits.push_back(std::move(bits));
+        cs_cfg.push_back(std::move(cfg));
     }
 
     if (static_cast<int>(cs_indices.size()) != N) {
         if (debug_level >= 1)
             outfile->Printf("  [CI-INIT] iter=%d Expected %d CS microstates (U=%d), found %zu; returning FON=1.0\n",
                             iteration, N, U, cs_indices.size());
-        return std::vector<double>(U, 1.0);
+        return equal_occupancy();
     }
 
     // Per-pair coupling = E[Sz=0] - E[Sz=1] over OS microstates that single-occupy
@@ -198,25 +223,26 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
         int o_j1 = gem_orb(gi, j1), o_j2 = gem_orb(gi, j2);
         if (ms.alpha[o_j1] != 1) return false;
         if (ms.alpha[o_j2] + ms.beta[o_j2] != 1) return false;
-        for (int m = 0; m < 2; ++m) {
+        for (int m = 0; m < geminal_width(gi); ++m) {
             if (m == j1 || m == j2) continue;
             if (occ(L, gem_orb(gi, m)) != 0) return false;
         }
         for (int gj = 0; gj < U; ++gj) {
             if (gj == gi) continue;
             if (occ(L, gem_orb(gj, 0)) != 2) return false;
-            for (int m = 1; m < 2; ++m)
+            for (int m = 1; m < geminal_width(gj); ++m)
                 if (occ(L, gem_orb(gj, m)) != 0) return false;
         }
         return true;
     };
 
-    // coupling_mat[gi][j1*2 + j2] symmetric, 2x2 per geminal.
+    // coupling_mat[gi][j1*width + j2] symmetric, width x width per geminal.
     std::vector<std::vector<double>> coupling_mat(U);
     for (int gi = 0; gi < U; ++gi) {
-        coupling_mat[gi].assign(2 * 2, 0.0);
-        for (int j1 = 0; j1 < 2; ++j1) {
-            for (int j2 = j1 + 1; j2 < 2; ++j2) {
+        const int w = geminal_width(gi);
+        coupling_mat[gi].assign(w * w, 0.0);
+        for (int j1 = 0; j1 < w; ++j1) {
+            for (int j2 = j1 + 1; j2 < w; ++j2) {
                 int Sz0_L = -1, Sz1_L = -1;
                 for (int L : sa_cassette.microstates_active) {
                     if (L >= n_catalog) continue;  // skip runtime extra determinants
@@ -228,8 +254,8 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
                 }
                 if (Sz0_L >= 0 && Sz1_L >= 0) {
                     double c = E_L[Sz0_L] - E_L[Sz1_L];
-                    coupling_mat[gi][j1 * 2 + j2] = c;
-                    coupling_mat[gi][j2 * 2 + j1] = c;
+                    coupling_mat[gi][j1 * w + j2] = c;
+                    coupling_mat[gi][j2 * w + j1] = c;
                 } else if (debug_level >= 1) {
                     outfile->Printf("  [CI-INIT] iter=%d Missing coupling for geminal[%d] pair (%d,%d)\n",
                                     iteration, gi, j1, j2);
@@ -243,10 +269,11 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
     std::vector<bool> fix_unit(U, false);
     bool all_weak = true;
     for (int gi = 0; gi < U; ++gi) {
+        const int w = geminal_width(gi);
         double max_coupling = 0.0;
-        for (int j1 = 0; j1 < 2; ++j1)
-            for (int j2 = j1 + 1; j2 < 2; ++j2)
-                max_coupling = std::max(max_coupling, std::fabs(coupling_mat[gi][j1 * 2 + j2]));
+        for (int j1 = 0; j1 < w; ++j1)
+            for (int j2 = j1 + 1; j2 < w; ++j2)
+                max_coupling = std::max(max_coupling, std::fabs(coupling_mat[gi][j1 * w + j2]));
         fix_unit[gi] = (max_coupling <= coupling_threshold);
         if (!fix_unit[gi]) all_weak = false;
     }
@@ -254,7 +281,7 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
         if (debug_level >= 1)
             outfile->Printf("  [CI-INIT] iter=%d All couplings below threshold; defaulting to FON=1.0 (diradical)\n",
                             iteration);
-        return std::vector<double>(U, 1.0);
+        return equal_occupancy();
     }
 
     // N x N CI Hamiltonian (column-major). Off-diagonal coupling is set only when
@@ -265,10 +292,11 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
         for (int j = i + 1; j < N; j++) {
             int diff_unit = -1, n_diff = 0;
             for (int gi = 0; gi < U; gi++) {
-                if (cs_bits[i][gi] != cs_bits[j][gi]) { diff_unit = gi; n_diff++; }
+                if (cs_cfg[i][gi] != cs_cfg[j][gi]) { diff_unit = gi; n_diff++; }
             }
             if (n_diff == 1) {
-                double c = coupling_mat[diff_unit][cs_bits[i][diff_unit] * 2 + cs_bits[j][diff_unit]];
+                const int wd = geminal_width(diff_unit);
+                double c = coupling_mat[diff_unit][cs_cfg[i][diff_unit] * wd + cs_cfg[j][diff_unit]];
                 H[j + N * i] = c;
                 H[i + N * j] = c;
             }
@@ -282,29 +310,38 @@ std::vector<double> fon_init_from_ci(const studio::Cassette&      sa_cassette,
     if (info != 0) {
         if (debug_level >= 1)
             outfile->Printf("  [CI-INIT] iter=%d dsyev failed (info=%d), returning FON=1.0\n", iteration, info);
-        return std::vector<double>(U, 1.0);
+        return equal_occupancy();
     }
 
-    // Per-geminal FON = 2 * sum_{i: cs_bits[i][gi]==0} c_i^2 from the ground-state
-    // eigenvector (column 0 of H after C_DSYEV).
-    std::vector<double> fon(U, 0.0);
+    // Per-geminal occupation n_k = 2 * sum_{i: cs_cfg[i][gi]==k} c_i^2 over the
+    // ground-state eigenvector c (column 0 of H after C_DSYEV).
+    std::vector<double> fon;
+    fon.reserve(sa_cassette.n_fon_dofs(0));
     for (int gi = 0; gi < U; gi++) {
-        double sum_sq = 0.0;
-        for (int i = 0; i < N; i++)
-            if (cs_bits[i][gi] == 0) sum_sq += H[i] * H[i];
-        fon[gi] = 2.0 * sum_sq;
-    }
-
-    // Weak-coupling override + interior clamping.
-    for (int gi = 0; gi < U; gi++) {
-        if (fix_unit[gi]) fon[gi] = 2.0 - constants::FON_BOUNDARY_EPS;
-        fon[gi] = std::clamp(fon[gi], constants::FON_BOUNDARY_EPS,
-                            2.0 - constants::FON_BOUNDARY_EPS);
+        const int wg = geminal_width(gi);
+        std::vector<double> occ_g(wg, 0.0);
+        for (int k = 0; k < wg; ++k) {
+            double sum_sq = 0.0;
+            for (int i = 0; i < N; i++)
+                if (cs_cfg[i][gi] == k) sum_sq += H[i] * H[i];
+            occ_g[k] = 2.0 * sum_sq;
+        }
+        // Weak-coupling override: localize the pair on orbital 0.
+        if (fix_unit[gi]) {
+            occ_g[0] = 2.0 - (wg - 1) * constants::FON_BOUNDARY_EPS;
+            for (int k = 1; k < wg; ++k) occ_g[k] = constants::FON_BOUNDARY_EPS;
+        }
+        // eps = FON_BOUNDARY_EPS: the budget 2 - eps keeps the dependent occupation
+        // n_{w-1} = 2 - sum >= eps.
+        std::vector<double> free_g(occ_g.begin(), occ_g.begin() + (wg - 1));
+        std::vector<double> lb(wg - 1, constants::FON_BOUNDARY_EPS);
+        simplex::simplex_project(free_g, lb, 2.0 - constants::FON_BOUNDARY_EPS);
+        for (double v : free_g) fon.push_back(v);
     }
 
     if (debug_level >= 1) {
         outfile->Printf("  [CI-INIT] iter=%d result: FON =", iteration);
-        for (int gi = 0; gi < U; gi++) outfile->Printf(" %.10f", fon[gi]);
+        for (double v : fon) outfile->Printf(" %.10f", v);
         outfile->Printf("\n");
     }
 

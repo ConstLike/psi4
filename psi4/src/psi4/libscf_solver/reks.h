@@ -350,6 +350,11 @@ class REKS : public HF {
     /// option. Size must equal sa_cassette_.geminals_active[1].size() if provided.
     std::vector<double> reks_initial_m_fons_;
 
+    /// Per-geminal orbital widths from the REKS_GEMINAL_WIDTHS array option. Empty =
+    /// all geminals 2-orbital (standard REKS). When set, for REKS(N,M): one width per
+    /// 2-electron geminal (length N/2), widths summing to M.
+    std::vector<int> reks_geminal_widths_;
+
     /// Experimental m-FON lower bound. < 0 = disabled.
     /// When >= 0, constrains every effective m-geminal FON to
     /// [reks_m_fon_lower_, 2.0].
@@ -425,22 +430,31 @@ class REKS : public HF {
     /// TRAH combined FON+orbital step.
     void combined_step();
 
-    /// Per-generation FON working vector (joint-position-indexed within generation
-    /// gen): maps gen's active geminal pool to/from reel_.fon_state. Position i <->
-    /// absolute geminal sa_cassette_.geminals_active[gen][i].
+    /// Free FON occupations of generation gen's active geminals, in
+    /// sa_cassette_.fon_dofs_gen(gen) order: position i <-> DOF (geminal d.g, comp
+    /// d.comp). Each geminal exposes comps [0, width-1); n[width-1] = 2 - sum(free)
+    /// is dependent, not a DOF.
     std::vector<double> fon_vector(int gen) const {
-        const auto& act = sa_cassette_.geminals_active[gen];
+        const auto& dofs = sa_cassette_.fon_dofs_gen(gen);
+        const auto& layer = reel_.fon_state.layers[gen];
         std::vector<double> v;
-        v.reserve(act.size());
-        for (int g : act) v.push_back(reel_.fon_state.layers[gen][g].p);
+        v.reserve(dofs.size());
+        for (const auto& d : dofs) v.push_back(layer[d.g].n[d.comp]);
         return v;
     }
     void set_fon_vector(int gen, const std::vector<double>& fons) {
-        const auto& act = sa_cassette_.geminals_active[gen];
-        if (fons.size() != act.size())
-            throw PSIEXCEPTION("set_fon_vector: size does not match active geminal pool");
-        for (size_t i = 0; i < act.size(); ++i)
-            reel_.fon_state.layers[gen][act[i]] = {fons[i], 2.0 - fons[i]};
+        const auto& dofs = sa_cassette_.fon_dofs_gen(gen);
+        if (fons.size() != dofs.size())
+            throw PSIEXCEPTION("set_fon_vector: size does not match FON DOF count");
+        auto& layer = reel_.fon_state.layers[gen];
+        for (size_t i = 0; i < dofs.size(); ++i)
+            layer[dofs[i].g].n[dofs[i].comp] = fons[i];
+        for (int g : sa_cassette_.geminals_active_gen(gen)) {
+            const int w = sa_cassette_.geminal_width(g);
+            double sum = 0.0;
+            for (int c = 0; c < w - 1; ++c) sum += layer[g].n[c];
+            layer[g].n[w - 1] = 2.0 - sum;
+        }
     }
     /// Named wrappers for the two lowest generations: n = gen 0, m = gen 1.
     std::vector<double> n_fon_vector() const { return fon_vector(0); }
@@ -492,6 +506,12 @@ class REKS : public HF {
 
     /// Single NR step for FON with trust region + boundary guard (GVB-DIIS mode).
     void gvb_fon_step();
+
+    /// Relabel geminal g0's orbitals by perm: permutes the Ca columns of its orbital
+    /// span and the n[] of every generation's geminal on that same span, leaving the
+    /// energy invariant. perm indexes geminal_orbital_span(g0) positions, not MO
+    /// indices: new slot k takes old slot perm[k].
+    void relabel_wide_geminal(int g0, const std::vector<int>& perm);
 
     /// Track E_SA across iterations: update last_computed_dE_, flag sign-flip oscillations.
     void print_sa_diagnostics();
@@ -714,7 +734,7 @@ class REKS : public HF {
         const auto& layer = reel_.fon_state.layers[0];
         if (g < 0 || g >= static_cast<int>(layer.size())) return 0.0;
         const auto& fon = layer[g];
-        return reks::f_interp(fon.p * fon.q);
+        return reks::f_interp(fon.n[0] * fon.n[1]);
     }
 
     /// Get SI Hamiltonian matrix (pre-diagonalization)
@@ -725,19 +745,19 @@ class REKS : public HF {
     [[nodiscard]] SharedMatrix SI_coefficients() const;
     [[nodiscard]] SharedMatrix SI_overlap() const;
 
-    /// Bonding-orbital FON of geminal g in generation gen (0=n, 1=m, 2=u, ...).
-    [[nodiscard]] double get_fon_p(int g, int gen = 0) const {
+    /// FON of orbital k of geminal g in generation gen (0=n, 1=m, 2=u, ...); 0 if out of range.
+    [[nodiscard]] double get_fon(int g, int k, int gen = 0) const {
         if (gen < 0 || gen >= reks::studio::kMaxGen) return 0.0;
+        if (k < 0 || k >= reks::studio::kMaxGemOrb) return 0.0;
         const auto& layer = reel_.fon_state.layers[gen];
-        return (g >= 0 && g < static_cast<int>(layer.size())) ? layer[g].p : 0.0;
+        return (g >= 0 && g < static_cast<int>(layer.size())) ? layer[g].n[k] : 0.0;
     }
 
-    /// Antibonding-orbital FON of geminal g in generation gen (0=n, 1=m, 2=u, ...).
-    [[nodiscard]] double get_fon_q(int g, int gen = 0) const {
-        if (gen < 0 || gen >= reks::studio::kMaxGen) return 0.0;
-        const auto& layer = reel_.fon_state.layers[gen];
-        return (g >= 0 && g < static_cast<int>(layer.size())) ? layer[g].q : 0.0;
-    }
+    /// p = bonding orbital.
+    [[nodiscard]] double get_fon_p(int g, int gen = 0) const { return get_fon(g, 0, gen); }
+
+    /// q = antibonding orbital.
+    [[nodiscard]] double get_fon_q(int g, int gen = 0) const { return get_fon(g, 1, gen); }
 
     /// Per-spin MO occupations (alpha=beta) with n-FON written onto active n-geminal orbitals.
     [[nodiscard]] SharedVector fon_occupation() const;

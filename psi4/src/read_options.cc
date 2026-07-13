@@ -1728,6 +1728,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             constructor default (1.0 for every m-geminal).
             Example for REKS(4,4): set reks_initial_m_fon [0.9, 0.9] -*/
         options.add("REKS_INITIAL_M_FON", new ArrayType());
+        /*- Per-geminal orbital counts (widths) for generalized 2-electron
+            geminals. Each geminal holds 2 electrons over its width orbitals;
+            width 2 is standard REKS. Empty (default) means all geminals are
+            2-orbital. When set, length must equal N/2 (one width per geminal)
+            and the widths must sum to M (active orbitals). Selects the catalog
+            reks{N}{M}_u{w0}{w1}..._spin{S}.bin. -*/
+        options.add("REKS_GEMINAL_WIDTHS", new ArrayType());
         /*- Experimental lower bound for m-FON in SA-REKS SCF. When >= 0,
             constrains every effective m-geminal FON to [REKS_M_FON, 2.0].
             "Effective" = geminals where the generation-1 (m) weight derivs are

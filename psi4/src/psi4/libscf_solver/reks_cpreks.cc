@@ -33,6 +33,7 @@
 #include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -50,12 +51,12 @@ namespace cpreks {
 
 namespace {
 
-// dH_KK/dn_{gen,g} of one config's diagonal: weight-derivative contraction
-// over its microstate writes.
-double diag_dH(const studio::Cassette& cassette, int K, int gen, int g,
+// dH_KK/dx of one config's diagonal along the FON DOF x = (gen, g, comp):
+// weight-derivative contraction over its microstate writes.
+double diag_dH(const studio::Cassette& cassette, int K, int gen, int g, int comp,
                const studio::FONSnapshot& fons, const std::vector<double>& E_L,
                std::vector<double>& dC, std::vector<double>& d2C) {
-    cassette.compute_weight_derivs(gen, K, g, fons, dC, d2C);
+    cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
     double dE = 0.0;
     for (int L : cassette.config_microstate_writes(K)) dE += dC[L] * E_L[L];
     return dE;
@@ -82,7 +83,7 @@ std::vector<double> relax_residual(const FonSystem& fsys,
     std::vector<double> G(fsys.relax.size(), 0.0);
     for (size_t r = 0; r < fsys.relax.size(); ++r) {
         G[r] = diag_dH(union_si_cassette, fsys.relax_primary[r],
-                       fsys.relax[r].gen, fsys.relax[r].g, fons, E_L, dC, d2C);
+                       fsys.relax[r].gen, fsys.relax[r].g, fsys.relax[r].comp, fons, E_L, dC, d2C);
     }
     return G;
 }
@@ -111,17 +112,18 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         std::vector<double> d2C(static_cast<size_t>(n_micro_sa), 0.0);
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
             int n_free = 0;
-            for (int g : deck.sa_vars[gen]) {
+            for (const studio::FonDof& dof : deck.sa_vars[gen]) {
+                const int g = dof.g, comp = dof.comp;
                 double g_sa = 0.0;
                 for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                     const int K = sa_cassette.K_indices[k];
                     g_sa += sa_cassette.K_weights[k] *
-                            diag_dH(sa_cassette, K, gen, g, fons, E_L, dC, d2C);
+                            diag_dH(sa_cassette, K, gen, g, comp, fons, E_L, dC, d2C);
                 }
-                const double p = fons.layers[gen][g].p;
+                const double p = fons.layers[gen][g].n[comp];
                 const bool at_cap = std::min(p, 2.0 - p) <= kCapEps;
                 if (std::abs(g_sa) <= stat_tol) {
-                    fsys.sa.push_back(FonVar{gen, g});
+                    fsys.sa.push_back(FonVar{gen, g, comp});
                     ++n_free;
                 } else if (at_cap) {
                     outfile->Printf(
@@ -145,7 +147,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         FonSystem cand;
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
             for (const studio::grad::RelaxVar& rv : deck.relax_vars[gen]) {
-                cand.relax.push_back(FonVar{gen, rv.g});
+                cand.relax.push_back(FonVar{gen, rv.g, rv.comp});
                 cand.relax_primary.push_back(rv.K_primary);
             }
         }
@@ -153,7 +155,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             relax_residual(cand, union_si_cassette, fons, E_L);
         for (size_t r = 0; r < cand.relax.size(); ++r) {
             const FonVar& v = cand.relax[r];
-            const double p = fons.layers[v.gen][v.g].p;
+            const double p = fons.layers[v.gen][v.g].n[v.comp];
             const bool at_cap = std::min(p, 2.0 - p) <= kCapEps;
             if (std::abs(G[r]) <= stat_tol) {
                 fsys.relax.push_back(v);
@@ -183,9 +185,9 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C_mixed(static_cast<size_t>(n_micro), 0.0);
     for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-        std::vector<int> vars;
+        std::vector<FonVar> vars;
         for (const FonVar& v : fsys.sa)
-            if (v.gen == gen) vars.push_back(v.g);
+            if (v.gen == gen) vars.push_back(v);
         const int n = static_cast<int>(vars.size());
         if (n == 0) continue;
         fsys.H_nn[gen].assign(static_cast<size_t>(n) * n, 0.0);
@@ -196,11 +198,12 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                     const int K = sa_cassette.K_indices[k];
                     const double w_K = sa_cassette.K_weights[k];
                     if (a == b) {
-                        sa_cassette.compute_weight_derivs(gen, K, vars[a], fons, dC, d2C);
+                        sa_cassette.compute_weight_derivs(gen, K, vars[a].g, vars[a].comp, fons, dC, d2C);
                         for (int L : sa_cassette.config_microstate_writes(K))
                             H_ab += w_K * d2C[L] * E_L[L];
                     } else {
-                        sa_cassette.compute_mixed_weight_derivs(gen, K, vars[a], vars[b],
+                        sa_cassette.compute_mixed_weight_derivs(gen, K, vars[a].g, vars[a].comp,
+                                                                vars[b].g, vars[b].comp,
                                                                 fons, d2C_mixed);
                         for (int L : sa_cassette.config_microstate_writes(K))
                             H_ab += w_K * d2C_mixed[L] * E_L[L];
@@ -232,26 +235,36 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 const FonVar& vs = fsys.relax[s];
                 double Jrs = 0.0;
                 if (vs.gen == vr.gen) {
-                    if (vs.g == vr.g) {
-                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, fons,
+                    if (vs.g == vr.g && vs.comp == vr.comp) {
+                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons,
                                                                 dC_u, d2C_u);
                         for (int L : union_si_cassette.config_microstate_writes(Kp))
                             Jrs += d2C_u[L] * E_L[L];
                     } else {
                         union_si_cassette.compute_mixed_weight_derivs(
-                            vr.gen, Kp, vr.g, vs.g, fons, d2Cm_u);
+                            vr.gen, Kp, vr.g, vr.comp, vs.g, vs.comp, fons, d2Cm_u);
                         for (int L : union_si_cassette.config_microstate_writes(Kp))
                             Jrs += d2Cm_u[L] * E_L[L];
                     }
                 } else {
+                    // Step along the DOF direction the analytic branch differentiates:
+                    // dn_j/dx = [j == comp] - [j == w-1], w = geminal width.
                     constexpr double h = 1e-7;
+                    const int w = union_si_cassette.geminal_width(vs.g);
+                    const double p = fons.layers[vs.gen][vs.g].n[vs.comp];
+                    auto perturb = [&](studio::FONSnapshot& f, double dh) {
+                        auto& cell = f.layers[vs.gen][vs.g];
+                        cell.n[vs.comp] = p + dh;
+                        double s = 0.0;
+                        for (int c = 0; c < w - 1; ++c) s += cell.n[c];
+                        cell.n[w - 1] = 2.0 - s;
+                    };
                     studio::FONSnapshot fp = fons, fm = fons;
-                    const double p = fons.layers[vs.gen][vs.g].p;
-                    fp.layers[vs.gen][vs.g] = {p + h, 2.0 - (p + h)};
-                    fm.layers[vs.gen][vs.g] = {p - h, 2.0 - (p - h)};
-                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, fp,
+                    perturb(fp, +h);
+                    perturb(fm, -h);
+                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp, fp,
                                               E_L, dC_u, d2C_u);
-                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, fm,
+                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp, fm,
                                               E_L, dC_u, d2C_u);
                     Jrs = (Gp - Gm) / (2.0 * h);
                 }
@@ -339,17 +352,17 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
         return studio::coupling::eval_pair_S(pr, base, fon_pool, fon_idx,
             fon_slot_pool, fon_slot_idx, s_row_pool, f);
     };
-    auto dEH = [&](const studio::coupling::PairCoupling& pr, int gen, int g,
+    auto dEH = [&](const studio::coupling::PairCoupling& pr, int gen, int g, int comp, int width,
                    const std::vector<double>& dW) {
         return studio::grad::eval_pair_dH_dn(pr, base, fon_pool, fon_idx,
             fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
             fock_valpart, fock_pack, eri_idxpart, eri_valpart,
-            eri_pack, lagr_row_pool, gen, g, fons, E_L, F_arows_a_L,
+            eri_pack, lagr_row_pool, gen, g, comp, width, fons, E_L, F_arows_a_L,
             F_arows_b_L, active_mo_indices, active_eri, lagrangians, dW);
     };
-    auto dES = [&](const studio::coupling::PairCoupling& pr, int gen, int g) {
+    auto dES = [&](const studio::coupling::PairCoupling& pr, int gen, int g, int comp, int width) {
         return studio::grad::eval_pair_dS_dn(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, s_row_pool, gen, g, fons);
+            fon_slot_pool, fon_slot_idx, s_row_pool, gen, g, comp, width, fons);
     };
 
     // Diagonal values once (damping arguments).
@@ -418,11 +431,12 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     for (int v = 0; v < n_var; ++v) {
         const FonVar& var = (v < fsys.n_sa()) ? fsys.sa[v]
                                               : fsys.relax[v - fsys.n_sa()];
+        const int width = sa_cassette.geminal_width(var.g);
         const std::vector<double> dW = studio::grad::lagrangian_dW(
-            sa_cassette, var.gen, var.g, fons, F_arows_a_L, F_arows_b_L,
+            sa_cassette, var.gen, var.g, var.comp, fons, F_arows_a_L, F_arows_b_L,
             active_mo_indices);
         for (int i = 0; i < n; ++i)
-            dHdiag[i] = diag_dH(si_cassette, si_cassette.K_indices[i], var.gen, var.g,
+            dHdiag[i] = diag_dH(si_cassette, si_cassette.K_indices[i], var.gen, var.g, var.comp,
                                 fons, E_L, dC, d2C);
 
         double Yv = 0.0;
@@ -435,7 +449,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                 const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
                 if (p < 0) continue;
                 const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
-                double dH = dEH(pe, var.gen, var.g, dW);
+                double dH = dEH(pe, var.gen, var.g, var.comp, width, dW);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                     const double H0 = EH(pe, fons);
                     const double dE = Hdiag[i] - Hdiag[j];
@@ -444,7 +458,7 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                       (dHdiag[i] - dHdiag[j]);
                     dH = D * dH + H0 * dD;
                 }
-                const double dS = dES(pe, var.gen, var.g);
+                const double dS = dES(pe, var.gen, var.g, var.comp, width);
                 Yv += (cb[i] * c[j] + cb[j] * c[i]) * (dH - tg.E_m * dS);
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
                 // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S) and
@@ -507,17 +521,18 @@ std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
         const double aKi_J = sir.coeffs[static_cast<size_t>(J) * n_si + li];
 
         for (size_t k = 0; k < sa.size(); ++k) {
-            const int gen = sa[k].gen;
-            const int g   = sa[k].g;
+            const int gen  = sa[k].gen;
+            const int g    = sa[k].g;
+            const int comp = sa[k].comp;
             double acc = 0.0;
             for (int d = 0; d < pr.det_n; ++d) {
                 const studio::SdetDet& sd = dets[pr.det_off + d];
                 double c_bra = 0.0, dc_bra = 0.0;  // c_{K_i,D}, dc_{K_i,D}/dn_k
                 double c_ket = 0.0, dc_ket = 0.0;  // c_{K_j,D}, dc_{K_j,D}/dn_k
                 si_cassette.eval_sdet_coeff_jet(sd.bra_off, sd.bra_n, fons,
-                                                gen, g, c_bra, dc_bra);
+                                                gen, g, comp, c_bra, dc_bra);
                 si_cassette.eval_sdet_coeff_jet(sd.ket_off, sd.ket_n, fons,
-                                                gen, g, c_ket, dc_ket);
+                                                gen, g, comp, c_ket, dc_ket);
                 // (L=K_i, M=K_j): a_{K_i,I} a_{K_j,J} c_{K_i,D} dc_{K_j,D}/dn_k
                 acc += aKi_I * aKj_J * c_bra * dc_ket;
                 // (L=K_j, M=K_i): a_{K_j,I} a_{K_i,J} c_{K_j,D} dc_{K_i,D}/dn_k
@@ -1014,7 +1029,7 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
         for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
             const int K = sa_cassette.K_indices[k];
-            sa_cassette.compute_weight_derivs(var.gen, K, var.g, reel.fon_state,
+            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, reel.fon_state,
                                               dC, d2C);
             for (int L : sa_cassette.config_microstate_writes(K))
                 dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
@@ -2426,7 +2441,7 @@ std::vector<TargetSolution> solve_targets(
             if (sol.y1[r] == 0.0) continue;
             const FonVar& vr = fsys.relax[r];
             const int Kp = fsys.relax_primary[r];
-            union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, fons, dC, d2C);
+            union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons, dC, d2C);
             // dG_r/dtheta: A^w rows with W_L = dC^{Kp}_L.
             SharedMatrix Gt;
             std::vector<SharedMatrix> Gi(static_cast<size_t>(n_active));
@@ -2473,26 +2488,36 @@ std::vector<TargetSolution> solve_targets(
                 const FonVar& vs = fsys.sa[v];
                 double dGdn = 0.0;
                 if (vs.gen == vr.gen) {
-                    if (vs.g == vr.g) {
-                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g,
+                    if (vs.g == vr.g && vs.comp == vr.comp) {
+                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp,
                                                                 fons, dC, d2C);
                         for (int L : union_si_cassette.config_microstate_writes(Kp))
                             dGdn += d2C[L] * reel.E_L[L];
                     } else {
                         union_si_cassette.compute_mixed_weight_derivs(
-                            vr.gen, Kp, vr.g, vs.g, fons, d2Cm);
+                            vr.gen, Kp, vr.g, vr.comp, vs.g, vs.comp, fons, d2Cm);
                         for (int L : union_si_cassette.config_microstate_writes(Kp))
                             dGdn += d2Cm[L] * reel.E_L[L];
                     }
                 } else {
+                    // Step along the DOF direction the analytic branch differentiates:
+                    // dn_j/dx = [j == comp] - [j == w-1], w = geminal width.
                     constexpr double h = 1e-7;
+                    const int w = union_si_cassette.geminal_width(vs.g);
+                    const double p = fons.layers[vs.gen][vs.g].n[vs.comp];
+                    auto perturb = [&](studio::FONSnapshot& f, double dh) {
+                        auto& cell = f.layers[vs.gen][vs.g];
+                        cell.n[vs.comp] = p + dh;
+                        double s = 0.0;
+                        for (int c = 0; c < w - 1; ++c) s += cell.n[c];
+                        cell.n[w - 1] = 2.0 - s;
+                    };
                     studio::FONSnapshot fp = fons, fm = fons;
-                    const double p = fons.layers[vs.gen][vs.g].p;
-                    fp.layers[vs.gen][vs.g] = {p + h, 2.0 - (p + h)};
-                    fm.layers[vs.gen][vs.g] = {p - h, 2.0 - (p - h)};
-                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g,
+                    perturb(fp, +h);
+                    perturb(fm, -h);
+                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp,
                                               fp, reel.E_L, dC, d2C);
-                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g,
+                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp,
                                               fm, reel.E_L, dC, d2C);
                     dGdn = (Gp - Gm) / (2.0 * h);
                 }
