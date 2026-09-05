@@ -40,32 +40,25 @@ namespace psi {
 namespace reks {
 namespace si {
 
-/// Build the n x n SI Hamiltonian over si_cassette.K_indices via the cassette's
-/// capability formulas. Diagonal H[i,i] = sum_L C_L(K_i) * E_L[L];
-/// off-diagonal: coupling tables from the cassette's pair rows and fon_pool() evaluated via
-/// reel.fock_aa (the active block of the per-microstate Fock spin difference) and
-/// active_eri; zero when no pair entry.
-/// `packs` carries the fock/eri selector rows this cassette reaches, in its sector's
-/// numbering (decode_selector_packs over selector_demand of the same cassette).
-/// B50 scaling fires when hf_exchange_fraction is below 1. H is resized to n*n;
-/// n_out returns si_cassette.K_indices.size().
-void build_hamiltonian(const studio::Reel&                 reel,
+/// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
+/// coupling window is decoded once and feeds both channels.
+///   H[i,i] = sum_L C_L(K_i) * E_L[L]
+///   H[i,j] = coupling tables over fon_pool(), reel.fock_aa and active_eri; 0 uncoupled
+///   S[i,i] = 1; S[i,j] = pure-FON s channel; 0 when the pair carries none
+/// `packs`: this cassette's fock/eri selector rows, sector numbering
+/// (decode_selector_packs over selector_demand of the same cassette).
+/// B50 scaling fires when hf_exchange_fraction < 1. H sized n*n, S to its overlap
+/// blocks, n_out = K_indices.size().
+void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
                             const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
                             const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
+                            BlockedMatrix&                    S,
                             int&                              n_out,
                             const ActiveEriTiles*             active_eri = nullptr);
-
-/// Build the SI overlap over si_cassette.K_indices from the pure-FON s channel of each
-/// coupled pair; S[i,i] = 1 by normalization. Only pairs carrying that channel are
-/// nonzero. n_out returns si_cassette.K_indices.size().
-void build_overlap(const studio::Reel&      reel,
-                        const studio::Cassette&  si_cassette,
-                        BlockedMatrix&         S,
-                        int&                   n_out);
 
 /// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
 /// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to

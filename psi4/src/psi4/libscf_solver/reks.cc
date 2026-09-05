@@ -4556,35 +4556,43 @@ void REKS::compute_si() {
             nuclearrep_, needs_xc, reel_.E_L);
     }
 
-    // Per-sector SI FON: each sector's SI cassettes union into one cassette,
-    // relaxed once so every real cassette in the sector shares the same FON.
-    // Order-invariant (primary-K is the sector's global min, find_primary_K,
-    // independent of pool partitioning). Sectors decouple exactly at frozen
-    // orbitals, so per-sector relaxation is the exact block decomposition;
-    // it reads only allocated E_L scalars.
+    // Per-sector SI FON: one relaxation over the union of the sector's SI cassettes.
+    // One FON per sector, invariant under the pool partition. Sectors decouple at
+    // frozen orbitals -- exact block decomposition. Reads only allocated E_L scalars.
     {
         timer_on("REKS: fon_relax");
         ScopedStage _ss_fr(reports(4) ? &post_scf_times_ : nullptr, "fon_relax");
         const int n_run_sectors = static_cast<int>(reel_.fon_state.size());
         for (int s = 0; s < n_run_sectors; ++s) {
-            std::vector<int> union_K;
+            std::vector<const reks::studio::Cassette*> in_sector;
             for (const reks::studio::Cassette& cassette : si_cassettes_)
-                if (cassette.sector() == s)
-                    union_K.insert(union_K.end(),
-                                   cassette.K_indices.begin(), cassette.K_indices.end());
-            if (union_K.empty()) continue;
-            std::sort(union_K.begin(), union_K.end());
-            union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
+                if (cassette.sector() == s) in_sector.push_back(&cassette);
+            if (in_sector.empty()) continue;
 
-            reks::studio::Cassette union_cassette = reks::studio::make_cassette(
-                catalog_sector_view(s), std::move(union_K), {},
-                reks::studio::CassetteRole::SI);
-            union_cassette.run_sector = s;
+            // One cassette is its own union: same K set, same dependency sets.
+            // K order is unobservable -- find_primary_K takes the minimum.
+            // Several need the union built: its cross-cassette pairs reach
+            // geminals no member does.
+            reks::studio::Cassette merged;
+            const reks::studio::Cassette* pool = in_sector.front();
+            if (in_sector.size() > 1) {
+                std::vector<int> union_K;
+                for (const reks::studio::Cassette* c : in_sector)
+                    union_K.insert(union_K.end(),
+                                   c->K_indices.begin(), c->K_indices.end());
+                std::sort(union_K.begin(), union_K.end());
+                union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
+                merged = reks::studio::make_cassette(
+                    catalog_sector_view(s), std::move(union_K), {},
+                    reks::studio::CassetteRole::SI);
+                merged.run_sector = s;
+                pool = &merged;
+            }
 
             // Seed from the sector's SA-converged FON, relax the sector's SI-only
             // geminals, write back into its snapshot; SA geminals keep their value.
             auto post = reks::fon_relax::optimize(
-                union_cassette, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
+                *pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
             reel_.fon_state[s].layers = std::move(post.layers);
         }
         timer_off("REKS: fon_relax");
@@ -4616,13 +4624,13 @@ void REKS::compute_si() {
 
         std::vector<double> H_si;
         reks::BlockedMatrix S_si;
-        int n_out = 0, n_overlap = 0;
+        int n_out = 0;
         {
             timer_on("REKS: compute_SI_energies");
             ScopedStage _ss_cse(reports(4) ? &post_scf_times_ : nullptr, "compute_SI_energies");
             {
                 // selector_packs is sized to this cassette, decoded here and released
-                // with this scope; serial, timed apart from the parallel build_hamiltonian
+                // with this scope; serial, timed apart from the parallel H/S build
                 // pass below.
                 ScopedStage _ss_sd(reports(4) ? &post_scf_times_ : nullptr,
                                    "si_selector_demand");
@@ -4640,21 +4648,13 @@ void REKS::compute_si() {
                 timer_off("REKS: si_selector_packs");
                 _ss_sp.release();
                 ScopedStage _ss_bh(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_build_hamiltonian");
-                timer_on("REKS: si_build_hamiltonian");
-                reks::si::build_hamiltonian(
+                                   "si_build_hamiltonian_overlap");
+                timer_on("REKS: si_build_hamiltonian_overlap");
+                reks::si::build_hamiltonian_overlap(
                     reel_, cassette, selector_packs, reel_.E_L,
-                    reel_.lagrangians, functional_->x_alpha(), H_si, n_out,
+                    reel_.lagrangians, functional_->x_alpha(), H_si, S_si, n_out,
                     &active_eri_pool_);
-                timer_off("REKS: si_build_hamiltonian");
-            }
-            {
-                ScopedStage _ss_bo(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_build_overlap");
-                timer_on("REKS: si_build_overlap");
-                reks::si::build_overlap(
-                    reel_, cassette, S_si, n_overlap);
-                timer_off("REKS: si_build_overlap");
+                timer_off("REKS: si_build_hamiltonian_overlap");
             }
             {
                 ScopedStage _ss_dg(reports(4) ? &post_scf_times_ : nullptr,
@@ -8425,7 +8425,7 @@ const char* const kScfStageOrder[] = {
 
 const char* const kPostScfStageOrder[] = {
     "compute_si",        "fon_relax",         "compute_SI_energies",
-    "si_selector_demand", "si_selector_packs", "si_build_hamiltonian", "si_build_overlap",
+    "si_selector_demand", "si_selector_packs", "si_build_hamiltonian_overlap",
     "si_diagonalize",
     "state_properties",  "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
