@@ -68,28 +68,37 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     const studio::RdmRow* rdm_rows = si_cassette.rdm_elems();
     const int*            row_ptr  = si_cassette.rdm_row_ptr();
 
+    // An entry lands in the row of both its ends, so a thread walking row i writes
+    // into row j as well; the counters are per thread and reduced after the region.
     std::vector<size_t> blk_ptr(static_cast<size_t>(n_si) + 1, 0);
-    size_t cell_bound = 0;
     if (rdm_rows != nullptr && row_ptr != nullptr) {
-        for (int i = 0; i < n_si; ++i) {
-            const int K = si_cassette.K_indices[i];
-            for (int r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
-                if (rdm_rows[r].key_j == K) continue;
-                const int j = si_cassette.local_index(rdm_rows[r].key_j);
-                if (j < 0) continue;
-                ++blk_ptr[static_cast<size_t>(i) + 1];
-                ++blk_ptr[static_cast<size_t>(j) + 1];
-                cell_bound += static_cast<size_t>(rdm_rows[r].cell_n);
+#pragma omp parallel
+        {
+            std::vector<size_t> local(static_cast<size_t>(n_si), 0);
+#pragma omp for schedule(dynamic, 32) nowait
+            for (int i = 0; i < n_si; ++i) {
+                const int K = si_cassette.K_indices[i];
+                for (int r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
+                    if (rdm_rows[r].key_j == K) continue;
+                    const int j = si_cassette.local_index(rdm_rows[r].key_j);
+                    if (j < 0) continue;
+                    ++local[i];
+                    ++local[j];
+                }
             }
+#pragma omp critical
+            for (int i = 0; i < n_si; ++i) blk_ptr[i + 1] += local[i];
         }
     }
     for (int i = 0; i < n_si; ++i) blk_ptr[i + 1] += blk_ptr[i];
 
     // Entry packs local partner j (high bits) with rdm_elems row r (low bits); an
-    // ascending sort per row slice orders the partners and carries r along.
+    // ascending sort per row slice orders the partners and carries r along. Keys are
+    // unique within a row, so the sorted slice does not depend on the fill order.
     std::vector<uint64_t> blk(blk_ptr[n_si]);
     if (rdm_rows != nullptr && row_ptr != nullptr) {
         std::vector<size_t> cur(blk_ptr.begin(), blk_ptr.end() - 1);
+#pragma omp parallel for schedule(dynamic, 32)
         for (int i = 0; i < n_si; ++i) {
             const int K = si_cassette.K_indices[i];
             for (int r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
@@ -97,67 +106,92 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                 const int j = si_cassette.local_index(rdm_rows[r].key_j);
                 if (j < 0) continue;
                 const uint64_t row = static_cast<uint64_t>(r);
-                blk[cur[i]++] = (static_cast<uint64_t>(j) << 32) | row;
-                blk[cur[j]++] = (static_cast<uint64_t>(i) << 32) | row;
+                size_t at_i, at_j;
+#pragma omp atomic capture
+                at_i = cur[i]++;
+                blk[at_i] = (static_cast<uint64_t>(j) << 32) | row;
+#pragma omp atomic capture
+                at_j = cur[j]++;
+                blk[at_j] = (static_cast<uint64_t>(i) << 32) | row;
             }
         }
     }
+#pragma omp parallel for schedule(dynamic, 32)
     for (int i = 0; i < n_si; ++i)
         std::sort(blk.begin() + blk_ptr[i], blk.begin() + blk_ptr[i + 1]);
 
-    // Upper bound on emitted entries: 2 positions per cell (compute_RDM_cells'
-    // p != q mirrors) times 2 directions per off-diagonal block (4*cell_bound),
-    // plus N_act diagonal entries per local row.
-    const size_t bound = 4 * cell_bound + static_cast<size_t>(n_si) * N_act;
+    // Exact emitted size of every row: N_act diagonal entries plus what each block
+    // contributes, read from the (p, q) pack without evaluating a term. The prefix
+    // turns the counts into the row pointer, so the fill below writes each row into
+    // its own slice at its own offset.
     out.row_ptr.assign(static_cast<size_t>(n_si) + 1, 0);
-    out.col_L.reserve(bound);
-    out.col_pq.reserve(bound);
-    out.val.reserve(bound);
-
-    std::vector<double> C_K(static_cast<size_t>(n_mic));
-    std::vector<studio::RdmCell> cells;
-
-    // The diagonal block of row i: occupations of the active orbitals in config K,
-    // over the microstates config_microstate_writes(K) names.
-    auto emit_diagonal = [&](int i) {
-        const int K = si_cassette.K_indices[i];
-        si_cassette.compute_C_L(K, fons, C_K, fon_cache.data());
-        for (int p = 0; p < N_act; ++p) {
-            double n_p = 0.0;
-            for (int M : si_cassette.config_microstate_writes(K)) {
-                const auto& m = si_cassette.microstate(M);
-                n_p += C_K[M] * static_cast<double>(m.alpha[p] + m.beta[p]);
-            }
-            out.col_L.push_back(i);
-            out.col_pq.push_back(p * N_act + p);
-            out.val.push_back(n_p);
-        }
-    };
-
+#pragma omp parallel for schedule(dynamic, 32)
     for (int i = 0; i < n_si; ++i) {
-        bool diagonal_done = false;
+        size_t cnt = static_cast<size_t>(N_act);
         for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
-            const int L = static_cast<int>(blk[z] >> 32);
-            const int r = static_cast<int>(blk[z] & 0xffffffffu);
-            if (!diagonal_done && L > i) {
-                emit_diagonal(i);
-                diagonal_done = true;
-            }
-            const studio::RdmRow& br = rdm_rows[r];
-            if (cells.size() < static_cast<size_t>(2 * br.cell_n))
-                cells.resize(static_cast<size_t>(2 * br.cell_n));
-            const int n_cells = si_cassette.compute_RDM_cells(br.cell_off, br.cell_n, fons,
-                                                             N_act, cells.data(),
-                                                             fon_cache.data());
-            std::sort(cells.begin(), cells.begin() + n_cells);
-            for (int c = 0; c < n_cells; ++c) {
-                out.col_L.push_back(L);
-                out.col_pq.push_back(cells[c].pq);
-                out.val.push_back(cells[c].val);
-            }
+            const studio::RdmRow& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
+            cnt += static_cast<size_t>(si_cassette.count_RDM_cells(br.cell_off, br.cell_n));
         }
-        if (!diagonal_done) emit_diagonal(i);
-        out.row_ptr[i + 1] = out.val.size();
+        out.row_ptr[i + 1] = cnt;
+    }
+    for (int i = 0; i < n_si; ++i) out.row_ptr[i + 1] += out.row_ptr[i];
+
+    const size_t nnz = out.row_ptr[n_si];
+    out.col_L.resize(nnz);
+    out.col_pq.resize(nnz);
+    out.val.resize(nnz);
+
+    // Rows are independent once their offsets are fixed; the scratch is per thread.
+#pragma omp parallel
+    {
+        std::vector<double> C_K(static_cast<size_t>(n_mic));
+        std::vector<studio::RdmCell> cells;
+
+        // The diagonal block of row i: occupations of the active orbitals in config K,
+        // over the microstates config_microstate_writes(K) names.
+        auto emit_diagonal = [&](int i, size_t& at) {
+            const int K = si_cassette.K_indices[i];
+            si_cassette.compute_C_L(K, fons, C_K, fon_cache.data());
+            for (int p = 0; p < N_act; ++p) {
+                double n_p = 0.0;
+                for (int M : si_cassette.config_microstate_writes(K)) {
+                    const auto& m = si_cassette.microstate(M);
+                    n_p += C_K[M] * static_cast<double>(m.alpha[p] + m.beta[p]);
+                }
+                out.col_L[at]  = i;
+                out.col_pq[at] = p * N_act + p;
+                out.val[at]    = n_p;
+                ++at;
+            }
+        };
+
+#pragma omp for schedule(dynamic, 32)
+        for (int i = 0; i < n_si; ++i) {
+            size_t at = out.row_ptr[i];
+            bool diagonal_done = false;
+            for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
+                const int L = static_cast<int>(blk[z] >> 32);
+                const int r = static_cast<int>(blk[z] & 0xffffffffu);
+                if (!diagonal_done && L > i) {
+                    emit_diagonal(i, at);
+                    diagonal_done = true;
+                }
+                const studio::RdmRow& br = rdm_rows[r];
+                if (cells.size() < static_cast<size_t>(2 * br.cell_n))
+                    cells.resize(static_cast<size_t>(2 * br.cell_n));
+                const int n_cells = si_cassette.compute_RDM_cells(br.cell_off, br.cell_n, fons,
+                                                                 N_act, cells.data(),
+                                                                 fon_cache.data());
+                std::sort(cells.begin(), cells.begin() + n_cells);
+                for (int c = 0; c < n_cells; ++c) {
+                    out.col_L[at]  = L;
+                    out.col_pq[at] = cells[c].pq;
+                    out.val[at]    = cells[c].val;
+                    ++at;
+                }
+            }
+            if (!diagonal_done) emit_diagonal(i, at);
+        }
     }
 
     return out;
@@ -210,19 +244,29 @@ std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
             std::to_string(n_si) + ", " + std::to_string(N_act) + ")");
     }
 
-    // State I writes only the [I*N2, (I+1)*N2) stripe of every T row: the loop
-    // over I below is race-free.
-    std::vector<double> T(static_cast<size_t>(n_si) * out_row, 0.0);
+    // rho_diab[K,L] == rho_diab[L,K] and both mirrors are emitted, so the sum over K
+    // at fixed L is exactly row L of the CSR, in ascending-K order. Row L owns the
+    // whole T row it writes, so the loop over L is race-free.
+    // cT[K][I] = coeffs[I][K]; transposing lays each configuration's n_rep
+    // coefficients contiguously for the inner loop below.
+    std::vector<double> cT(static_cast<size_t>(n_si) * static_cast<size_t>(n_rep));
 #pragma omp parallel for schedule(static)
-    for (int I = 0; I < n_rep; ++I) {
-        const double* ci = coeffs + static_cast<size_t>(I) * n_si;
-        const size_t base = static_cast<size_t>(I) * N2;
-        for (int K = 0; K < n_si; ++K) {
-            const double a = ci[K];
-            if (a == 0.0) continue;
-            for (size_t z = rho_diab.row_ptr[K]; z < rho_diab.row_ptr[K + 1]; ++z)
-                T[static_cast<size_t>(rho_diab.col_L[z]) * out_row + base +
-                  rho_diab.col_pq[z]] += a * rho_diab.val[z];
+    for (int K = 0; K < n_si; ++K)
+        for (int I = 0; I < n_rep; ++I)
+            cT[static_cast<size_t>(K) * n_rep + I] =
+                coeffs[static_cast<size_t>(I) * n_si + K];
+
+    std::vector<double> T(static_cast<size_t>(n_si) * out_row, 0.0);
+#pragma omp parallel for schedule(dynamic, 32)
+    for (int L = 0; L < n_si; ++L) {
+        double* const t_row = T.data() + static_cast<size_t>(L) * out_row;
+        for (size_t z = rho_diab.row_ptr[L]; z < rho_diab.row_ptr[L + 1]; ++z) {
+            const double        v  = rho_diab.val[z];
+            const int           pq = rho_diab.col_pq[z];
+            const double* const ck =
+                cT.data() + static_cast<size_t>(rho_diab.col_L[z]) * n_rep;
+            for (int I = 0; I < n_rep; ++I)
+                t_row[static_cast<size_t>(I) * N2 + pq] += ck[I] * v;
         }
     }
 

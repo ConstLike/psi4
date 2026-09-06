@@ -148,6 +148,17 @@ inline int eval_rdm_cells(const BlockPools& bp, int cell_off, int cell_n,
     return n;
 }
 
+// Cell count eval_rdm_cells emits for the same window: 1 per cell, plus a
+// mirror when p != q -- decided by (p, q) alone, so no term is evaluated.
+inline int count_rdm_cells(const BlockPools& bp, int cell_off, int cell_n) {
+    int n = 0;
+    for (int c = 0; c < cell_n; ++c) {
+        const Cell cell = load_cell(bp, cell_off + c);
+        n += (cell.p != cell.q) ? 2 : 1;
+    }
+    return n;
+}
+
 template <typename FonsT>
 inline void eval_weight(const BlockPools& bp, int cell_off, int cell_n, const FonsT& fons,
                         const EvalCtx& ctx, std::vector<double>& C_L) {

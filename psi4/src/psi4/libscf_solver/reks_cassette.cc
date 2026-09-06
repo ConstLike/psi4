@@ -277,6 +277,10 @@ int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fon
     return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, out);
 }
 
+int Cassette::count_RDM_cells(int cell_off, int cell_n) const {
+    return count_rdm_cells(catalog_.block_pools(catalog_.base), cell_off, cell_n);
+}
+
 IntSpan Cassette::config_microstate_writes(int K) const {
     return catalog_.diag_deps_view(catalog_.base, K).microstate_writes;
 }

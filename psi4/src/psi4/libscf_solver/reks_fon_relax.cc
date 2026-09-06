@@ -140,70 +140,6 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         si_cassette.compute_mixed_weight_derivs(gen, Kc, gi, gj, f, d2Cm);
     };
 
-    // Scratch (n_micro) for compute_C_L / mixed_derivs.
-    std::vector<double> C_K(n_micro);
-    std::vector<double> d2C_mixed(n_micro);
-
-    auto write_x = [&side, &gs, &snap, N](const std::vector<double>& x) {
-        auto& fons = side.fons(snap);
-        for (int i = 0; i < N; ++i) fons[gs[i]] = { x[i], 2.0 - x[i] };
-    };
-
-    // dC[i]/d2C[i]: first/second derivative of C_K[L] wrt geminal gs[i].
-    std::vector<std::vector<double>> dC(N, std::vector<double>(n_micro));
-    std::vector<std::vector<double>> d2C(N, std::vector<double>(n_micro));
-    std::vector<double> x_swept;
-    // Recomputes dC/d2C only if x != x_swept; assumes write_x(x) already ran.
-    auto sweep = [&](const std::vector<double>& x) {
-        if (x_swept == x) return;
-        for (int i = 0; i < N; ++i) weight_derivs(K, gs[i], snap, dC[i], d2C[i]);
-        x_swept = x;
-    };
-
-    FONObjective obj;
-    obj.ndim = N;
-    obj.energy = [&si_cassette, K, &E_L, &snap, &Ls, write_x, &C_K]
-                 (const std::vector<double>& x) {
-        write_x(x);
-        si_cassette.compute_C_L(K, snap, C_K);
-        double E = 0.0;
-        for (int L : Ls) E += C_K[L] * E_L[L];
-        return E;
-    };
-    obj.gradient = [&, N]
-                   (const std::vector<double>& x) {
-        write_x(x);
-        sweep(x);
-        std::vector<double> grad(N, 0.0);
-        for (int i = 0; i < N; ++i) {
-            double dE = 0.0;
-            for (int L : Ls) dE += dC[i][L] * E_L[L];
-            grad[i] = dE;
-        }
-        return grad;
-    };
-    obj.hessian = [&, K, mixed_derivs, N]
-                  (const std::vector<double>& x) {
-        write_x(x);
-        sweep(x);
-        std::vector<double> H(N * N, 0.0);
-        for (int i = 0; i < N; ++i) {
-            double d2E = 0.0;
-            for (int L : Ls) d2E += d2C[i][L] * E_L[L];
-            H[i * N + i] = d2E;
-        }
-        for (int i = 0; i < N; ++i) {
-            for (int j = i + 1; j < N; ++j) {
-                mixed_derivs(K, gs[i], gs[j], snap, d2C_mixed);
-                double d2E_ij = 0.0;
-                for (int L : Ls) d2E_ij += d2C_mixed[L] * E_L[L];
-                H[i * N + j] = d2E_ij;
-                H[j * N + i] = d2E_ij;
-            }
-        }
-        return H;
-    };
-
     std::vector<double> x_old(N);
     {
         auto& fons = side.fons(snap);
@@ -248,19 +184,101 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         return s;
     };
 
+    // Every objective call opens with write_x, so a seed reads nothing a previous seed
+    // left behind: the seeds are independent. Each thread therefore carries its own
+    // snapshot and derivative scratch, and the results are reduced in seed order below.
+    const int n_seeds = static_cast<int>(seeds.size());
+    std::vector<MicroSolverResult> results(static_cast<size_t>(n_seeds));
+#pragma omp parallel
+    {
+        studio::FONSnapshot snap_t = snap;
+        // Scratch (n_micro) for compute_C_L / mixed_derivs.
+        std::vector<double> C_K(n_micro);
+        std::vector<double> d2C_mixed(n_micro);
+        // dC[i]/d2C[i]: first/second derivative of C_K[L] wrt geminal gs[i].
+        std::vector<std::vector<double>> dC(N, std::vector<double>(n_micro));
+        std::vector<std::vector<double>> d2C(N, std::vector<double>(n_micro));
+        std::vector<double> x_swept;
+
+        auto write_x = [&side, &gs, &snap_t, N](const std::vector<double>& x) {
+            auto& fons = side.fons(snap_t);
+            for (int i = 0; i < N; ++i) fons[gs[i]] = { x[i], 2.0 - x[i] };
+        };
+        // Recomputes dC/d2C only if x != x_swept; assumes write_x(x) already ran.
+        auto sweep = [&](const std::vector<double>& x) {
+            if (x_swept == x) return;
+            for (int i = 0; i < N; ++i) weight_derivs(K, gs[i], snap_t, dC[i], d2C[i]);
+            x_swept = x;
+        };
+
+        FONObjective obj;
+        obj.ndim = N;
+        obj.energy = [&si_cassette, K, &E_L, &snap_t, &Ls, write_x, &C_K]
+                     (const std::vector<double>& x) {
+            write_x(x);
+            si_cassette.compute_C_L(K, snap_t, C_K);
+            double E = 0.0;
+            for (int L : Ls) E += C_K[L] * E_L[L];
+            return E;
+        };
+        obj.gradient = [&, N]
+                       (const std::vector<double>& x) {
+            write_x(x);
+            sweep(x);
+            std::vector<double> grad(N, 0.0);
+            for (int i = 0; i < N; ++i) {
+                double dE = 0.0;
+                for (int L : Ls) dE += dC[i][L] * E_L[L];
+                grad[i] = dE;
+            }
+            return grad;
+        };
+        obj.hessian = [&, K, mixed_derivs, N]
+                      (const std::vector<double>& x) {
+            write_x(x);
+            sweep(x);
+            std::vector<double> H(N * N, 0.0);
+            for (int i = 0; i < N; ++i) {
+                double d2E = 0.0;
+                for (int L : Ls) d2E += d2C[i][L] * E_L[L];
+                H[i * N + i] = d2E;
+            }
+            for (int i = 0; i < N; ++i) {
+                for (int j = i + 1; j < N; ++j) {
+                    mixed_derivs(K, gs[i], gs[j], snap_t, d2C_mixed);
+                    double d2E_ij = 0.0;
+                    for (int L : Ls) d2E_ij += d2C_mixed[L] * E_L[L];
+                    H[i * N + j] = d2E_ij;
+                    H[j * N + i] = d2E_ij;
+                }
+            }
+            return H;
+        };
+
+        // Seed cost varies by an order of magnitude with how far the corner sits from
+        // the minimum, so the seeds are handed out one at a time.
+#pragma omp for schedule(dynamic, 1)
+        for (int s = 0; s < n_seeds; ++s) {
+            FONMicroSolver solver(N);
+            results[s] = solver.solve(obj, seeds[s], mcfg);
+        }
+    }
+
+    // Strict <, ascending seed order: on a tie the lowest-index seed wins.
     double best_E = std::numeric_limits<double>::infinity();
     std::vector<double> best_x = x_old;
-    for (const auto& seed : seeds) {
-        FONMicroSolver solver(N);
-        auto result = solver.solve(obj, seed, mcfg);
-        if (result.energy < best_E) {
-            best_E = result.energy;
-            best_x = result.fon;
+    for (int s = 0; s < n_seeds; ++s) {
+        if (results[s].energy < best_E) {
+            best_E = results[s].energy;
+            best_x = results[s].fon;
         }
-        if (report::reports(4)) {
-            const std::string seed_str = fmt_vec(seed);
-            const std::string g_str = fmt_g_list();
-            for (const auto& it : result.history) {
+    }
+
+    if (report::reports(4)) {
+        const std::string g_str = fmt_g_list();
+        for (int s = 0; s < n_seeds; ++s) {
+            const std::string seed_str = fmt_vec(seeds[s]);
+            for (const auto& it : results[s].history) {
                 outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
                                 "iter=%d fon=[%s] energy=%.10f grad_norm=%.2e step_norm=%.2e\n",
                                 side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
@@ -270,13 +288,14 @@ double run_nd_group(const studio::Cassette&      si_cassette,
             outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
                             "FINAL iter=%d fon=[%s] energy=%.10f conv=%d\n",
                             side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
-                            result.nr_iterations, fmt_vec(result.fon).c_str(),
-                            result.energy, result.converged ? 1 : 0);
+                            results[s].nr_iterations, fmt_vec(results[s].fon).c_str(),
+                            results[s].energy, results[s].converged ? 1 : 0);
         }
     }
+
     {
-        std::vector<double> tmp = best_x;
-        write_x(tmp);
+        auto& fons = side.fons(snap);
+        for (int i = 0; i < N; ++i) fons[gs[i]] = { best_x[i], 2.0 - best_x[i] };
     }
     double max_delta = 0.0;
     for (int i = 0; i < N; ++i) {
