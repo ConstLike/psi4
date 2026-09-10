@@ -43,38 +43,34 @@ class ActiveEriTiles;
 
 namespace si {
 
-/// Build the n x n SI Hamiltonian over si_cassette.K_indices.
-/// Diagonal: H[i,i] = sum_L C_L(K_i) * E_L[L].
-/// Off-diagonal: coupling tables from si_cassette.pairs()/fon_pool() via
-/// F_arows_*_L, active_mo_indices, and active_eri; zero when no pair entry.
-/// B50 damping applied when hf_exchange_fraction < 1.
-/// H is resized to n*n; n_out = si_cassette.K_indices.size().
-void build_hamiltonian(const studio::Reel&                 reel,
+/// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
+/// coupling window is decoded once and feeds both channels.
+///   H[i,i] = sum_L C_L(K_i) * E_L[L]
+///   H[i,j] = coupling tables over fon_pool(), reel.fock_aa and active_eri; 0 uncoupled
+///   S[i,i] = 1; S[i,j] = pure-FON s channel; 0 when the pair carries none
+/// `packs`: this cassette's fock/eri selector rows, sector numbering
+/// (decode_selector_packs over selector_demand of the same cassette).
+/// B50 scaling fires when hf_exchange_fraction < 1. H sized n*n, S to its overlap
+/// blocks, n_out = K_indices.size().
+void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
+                            const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
                             const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
+                            BlockedMatrix&                    S,
                             int&                              n_out,
-                            const std::vector<SharedMatrix>*  F_arows_a_L = nullptr,
-                            const std::vector<SharedMatrix>*  F_arows_b_L = nullptr,
-                            const std::vector<int>*           active_mo_indices = nullptr,
                             const ActiveEriTiles*             active_eri = nullptr);
 
-/// Build the n x n SI overlap over si_cassette.K_indices via per-pair
-/// compute_S_overlap. S is resized to n*n; n_out returns
-/// si_cassette.K_indices.size().
-void build_overlap(const studio::Reel&      reel,
-                        const studio::Cassette&  si_cassette,
-                        std::vector<double>&   S,
-                        int&                   n_out);
-
-/// Solve the n x n SI eigenproblem H c = E S c. Uses standard LAPACK
-/// diagonalization when S == I (max off-diagonal < 1e-12), Lowdin
-/// rank-revealing generalized diagonalization otherwise.
+/// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
+/// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to
+/// rank-revealing Lowdin generalized diagonalization otherwise.
+///
+/// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap.
 reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                                           std::vector<double>    H,
-                                          std::vector<double>    S,
+                                          BlockedMatrix          S,
                                           int                    n);
 
 }  // namespace si

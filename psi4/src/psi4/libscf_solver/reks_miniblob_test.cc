@@ -27,7 +27,7 @@
  */
 
 /// @file reks_miniblob_test.cc
-/// @brief Standalone unit-test driver over synthetic v4 catalog mini-blobs. Blobs are
+/// @brief Standalone unit-test driver over synthetic catalog mini-blobs. Blobs are
 /// authored by reks_miniblob_author.py; each mode points PSIDATADIR at an isolated
 /// sandbox so the installed catalog is untouched.
 ///
@@ -35,7 +35,9 @@
 ///   reks_miniblob_test w2b  <data_root>   mixed-width (4,5)=2+3: window decode, DOF
 ///                                         table, per-(g,comp) derivs, mixed derivs
 ///   reks_miniblob_test w2c  <data_root>   gradient-mirror asserts on blobs (a)+(b)
-///   reks_miniblob_test w2d  <data_root>   sa_default_names consumer + legacy fallback
+///   reks_miniblob_test w2d  <data_root>   wire-section consumer: per-sector default SA
+///                                         pool, CSR pair table, signed RDM, sdet table,
+///                                         and the host fallback on a blob without them
 ///   reks_miniblob_test caps <data_root>   corrupt-blob probes: each must throw (or load
 ///                                         cleanly on the LOADS token)
 ///   reks_miniblob_test relabel <root>     descending-occupation FON-crossing relabel
@@ -172,19 +174,20 @@ double fd_mixed(const Cassette& cass, std::vector<std::vector<double>> x,
 }
 
 // dC_0/dx_(g,comp) through the grad-side kernels, the mirror of the eval-side jet path.
-// A weight row (key K=0, cell p=L) stores C_L = sum_terms coeff * prod_k fac_k, so
+// The weight table holds one row per config in config order, so row 0 is config K=0; its
+// cells (p=L) store C_L = sum_terms coeff * prod_k fac_k, so
 //   dC_L/dx = sum_terms coeff * d(prod_k fac_k)/dx      (grad_fon_product_deriv)
 // Precondition: these blobs carry the single cell L=0, so the sum over cells is dC_0.
 double grad_mirror_dC0(const Catalog& cat, const Cassette& cass, const FONSnapshot& fons,
                        int g, int comp) {
-    const BlockRow* row = find_block(cat.weight_elems(cat.base),
-                                     cat.data->n_weight_elems, 0, -1);
-    if (!row) return 0.0;
+    const WeightRow* rows = cat.weight_elems(cat.base);
+    if (rows == nullptr) return 0.0;
+    const WeightRow& row = rows[0];
     const BlockPools bp = cat.block_pools(cat.base);
     const int width = cass.geminal_width(g);
     double d = 0.0;
-    for (int c = 0; c < row->cell_n; ++c) {
-        const Cell cell = load_cell(bp, row->cell_off + c);
+    for (int c = 0; c < row.cell_n; ++c) {
+        const Cell cell = load_cell(bp, row.cell_off + c);
         for (int t = 0; t < cell.term_n; ++t) {
             const Term tm = load_term(bp, cell.term_off + t);
             d += tm.coeff * grad::grad_fon_product_deriv(
@@ -200,14 +203,15 @@ double grad_mirror_dC0(const Catalog& cat, const Cassette& cass, const FONSnapsh
 // for every factor of the weight row and every DOF. Returns the max |grad - jet|.
 double mirror_factor_max_dev(const Catalog& cat, const Cassette& cass,
                              const FONSnapshot& fons) {
-    const BlockRow* row = find_block(cat.weight_elems(cat.base),
-                                     cat.data->n_weight_elems, 0, -1);
+    const WeightRow* rows = cat.weight_elems(cat.base);
+    if (rows == nullptr) return 0.0;
+    const WeightRow& row = rows[0];
     const BlockPools bp = cat.block_pools(cat.base);
     DerivCtx ctx{&::psi::reks::f_interp, &::psi::reks::df_interp, &::psi::reks::d2f_interp,
                  cass.geminal_widths_ptr()};
     double max_dev = 0.0;
-    for (int c = 0; c < row->cell_n; ++c) {
-        const Cell cell = load_cell(bp, row->cell_off + c);
+    for (int c = 0; c < row.cell_n; ++c) {
+        const Cell cell = load_cell(bp, row.cell_off + c);
         for (int t = 0; t < cell.term_n; ++t) {
             const Term tm = load_term(bp, cell.term_off + t);
             for (int k = 0; k < tm.fon_n; ++k) {
@@ -334,7 +338,9 @@ int run_w2b(const std::string& root) {
     const double p1 = 2.0 - kP0;
     const double q2 = 2.0 - kQ0 - kQ1;
     const double P = kP0 * p1;
-    const double Q = kQ0 * kQ1 * q2;
+    // f_interp names a sub-pair, so its argument is the product of the width-3
+    // geminal's first two occupations; both of them are free DOFs.
+    const double Q = kQ0 * kQ1;
     const double f = ::psi::reks::f_interp(Q);
     const double df = ::psi::reks::df_interp(Q);
     const double d2f = ::psi::reks::d2f_interp(Q);
@@ -344,11 +350,12 @@ int run_w2b(const std::string& root) {
     gate.tight("C_0 == analytic", C[0], kA1 * kP0 * q2 + kA2 * std::sqrt(P) + kA3 * f);
 
     // per-(g,comp) first + second derivatives vs closed forms. The dependent last
-    // occupation (dp1/dp0 = dq2/dq_c = -1) puts d2P/dp0^2 = -2, d2Q/dq_c^2 = -2*q_(1-c):
+    // occupation (dp1/dp0 = -1) puts d2P/dp0^2 = -2; Q multiplies two free DOFs, so
+    // it is linear in each and d2Q/dq_c^2 = 0:
     //   d2(sqrt P) = d2P/(2*sqrt(P)) - dP^2/(4*P^(3/2))
     //   d2 f(Q)    = f''(Q)*(dQ/dq_c)^2 + f'(Q)*d2Q/dq_c^2
-    const double dQ0 = kQ1 * q2 - kQ0 * kQ1;
-    const double dQ1 = kQ0 * q2 - kQ0 * kQ1;
+    const double dQ0 = kQ1;
+    const double dQ1 = kQ0;
     const double ref_d[3] = {
         kA1 * q2 + kA2 * 0.5 / std::sqrt(P) * (p1 - kP0),  // (g0, c0)
         -kA1 * kP0 + kA3 * df * dQ0,                       // (g1, c0)
@@ -357,8 +364,8 @@ int run_w2b(const std::string& root) {
     const double dP = p1 - kP0, d2P = -2.0;
     const double ref_d2[3] = {
         kA2 * (0.5 * d2P / std::sqrt(P) - 0.25 * dP * dP / (P * std::sqrt(P))),
-        kA3 * (d2f * dQ0 * dQ0 + df * (-2.0 * kQ1)),
-        kA3 * (d2f * dQ1 * dQ1 + df * (-2.0 * kQ0)),
+        kA3 * d2f * dQ0 * dQ0,
+        kA3 * d2f * dQ1 * dQ1,
     };
     for (int i = 0; i < 3; ++i) {
         const int g = dofs[i].g, comp = dofs[i].comp;
@@ -382,7 +389,7 @@ int run_w2b(const std::string& root) {
     gate.tight("d2C/(g0,c0)(g1,c0) == -a1", d2m[0], -kA1);
     gate.fd("d2C/(g0,c0)(g1,c0) == FDmix", d2m[0],
             fd_mixed(cass, x, widths, 0, 0, 1, 0, 1e-4), 1e-5);
-    const double d2Qij = q2 - kQ1 - kQ0;  // d2Q/dq0 dq1
+    const double d2Qij = 1.0;  // d2Q/dq0 dq1, Q = q0 * q1
     cass.compute_mixed_weight_derivs(0, 0, 1, 0, 1, 1, fons, d2m);
     gate.tight("d2C/(g1,c0)(g1,c1) == analytic", d2m[0],
                kA3 * (d2f * dQ0 * dQ1 + df * d2Qij));
@@ -432,18 +439,21 @@ int run_w2c(const std::string& root) {
     return gate.finish("w2c");
 }
 
-// w2d: sa_default_names consumer (wire section) + legacy fallback.
+// w2d: the wire sections a weight-only blob carries none of -- the bound sector's default
+// SA pool, the CSR pair table with its shape palette and varint value windows, the ordered
+// transition RDM and the shared-determinant table -- plus the host fallback on a blob that
+// carries no SA pool.
 int run_w2d(const std::string& root) {
     Gate gate;
 
-    // Blob with a non-empty section: names come from the wire, in section order, and
-    // resolve by NAME against a deliberately scrambled si_config_names table.
+    // Blob with a non-empty pool: names come off the wire in pool order and resolve by
+    // NAME against a deliberately scrambled si_config_names table.
     Process::environment.set_datadir(root + "/w2d");
     Catalog cat = make_catalog(2, 3, 0, {3});
-    gate.truth("n_sa_default_names == 4", cat.data->n_sa_default_names == 4);
+    gate.truth("sector n_sa_default == 4", cat.sector_n_sa_default() == 4);
     const std::vector<std::string> names = default_sa_config_names(cat);
     const std::vector<std::string> want{"PPS1", "OSSA1", "OSSB1", "OSSC1"};
-    gate.truth("section names == {PPS1,OSSA1,OSSB1,OSSC1}", names == want);
+    gate.truth("sa_default names == {PPS1,OSSA1,OSSB1,OSSC1}", names == want);
     const int want_K[4] = {1, 0, 2, 3};  // si_config_names order: OSSA1 PPS1 OSSB1 OSSC1
     for (size_t i = 0; i < names.size() && i < 4; ++i) {
         const int K = config_index_by_name(cat, names[i]);
@@ -452,14 +462,83 @@ int run_w2d(const std::string& root) {
                       want_K[i]);
         gate.truth(what, K == want_K[i]);
     }
+    // The pool stores GLOBAL config indices, not a private name table: entry i must be the
+    // index its name resolves to, which is what makes si_config_name the only name source.
+    const int* sa = cat.sector_sa_default(cat.base, cat.active_sector);
+    gate.truth("sa_default pool holds global indices {1,0,2,3}",
+               sa != nullptr && sa[0] == want_K[0] && sa[1] == want_K[1] &&
+                   sa[2] == want_K[2] && sa[3] == want_K[3]);
 
-    // Empty section: the legacy host formula must still run (PPS1 + OSS1..OSS(M/2)).
+    // CSR pair table: the row pointer runs over K_i, and the pair joins to the palette
+    // row carrying its damping flag and its five channel counts.
+    gate.truth("n_pair_rows == n_configs + 1",
+               cat.data->n_pair_rows == cat.data->n_configs + 1);
+    const int* row_ptr = cat.pair_row_ptr();
+    gate.truth("pair CSR: row 0 holds the one pair, later rows are empty",
+               row_ptr != nullptr && row_ptr[0] == 0 && row_ptr[1] == 1 &&
+                   row_ptr[4] == 1);
+    const coupling::PairRef pr = cat.pair_ref(0);
+    gate.truth("pair 0 partner K_j == 1", pr.K_j == 1);
+    gate.truth("pair 0 shape: no damping, one energy row, no other channel",
+               pr.sh->has_scaling == 0 && pr.sh->n_e == 1 && pr.sh->n_fock == 0 &&
+                   pr.sh->n_lagr == 0 && pr.sh->n_eri == 0 && pr.sh->n_s == 0);
+
+    // Varint value windows: the energy channel decodes to its (L, e_val_pool row) pair,
+    // and the dependency windows behind it are empty, so the pair reaches no selector row.
+    std::vector<int> scratch;
+    const coupling::PairValues pv = cat.pair_values(0, scratch);
+    gate.truth("pair 0 e_pack == (L=0, val_id=0)",
+               pv.e_pack.size() == 2 && pv.e_pack[0] == 0 && pv.e_pack[1] == 0);
+    long long fock_rows = 0, eri_rows = 0;
+    const PairDepsView pd = cat.pair_deps(0, scratch, fock_rows, eri_rows);
+    gate.truth("pair 0 has empty dependency windows and no selector reach",
+               pd.fock_footprint.empty() && pd.geminal_reads[0].empty() &&
+                   pd.delta_reads.empty() && fock_rows == 0 && eri_rows == 0);
+
+    // Ordered (signed) transition RDM: CSR over K_i, the record carrying only K_j and its
+    // cell window because the row it lies in names K_i.
+    gate.truth("catalog carries a diabatic RDM", has_diabatic_rdm(cat));
+    const int* rdm_ptr = cat.rdm_signed_row_ptr(cat.base);
+    const RdmRow* rdm = cat.rdm_signed_elems(cat.base);
+    gate.truth("rdm CSR: row 0 holds the one row, later rows are empty",
+               rdm_ptr != nullptr && rdm_ptr[0] == 0 && rdm_ptr[1] == 1 &&
+                   rdm_ptr[4] == 1);
+    gate.truth("RdmRow == {key_j 1, cell_off 0, cell_n 1}",
+               rdm != nullptr && rdm[0].key_j == 1 && rdm[0].cell_off == 0 &&
+                   rdm[0].cell_n == 1);
+
+    // Shared determinants of the derivative-coupling channel, held by determinant: the
+    // row lists the holders, a holder names its config and term window, the window spans
+    // the sdet term pool and the term the sdet FON pool.
+    const int* sdet_ptr = cat.sdet_row_ptr(cat.base);
+    const SdetHolder* sdh = cat.sdet_holders(cat.base);
+    const int* sdw = cat.sdet_term_win(cat.base);
+    const SdetTerm* sdt = cat.sdet_terms(cat.base);
+    const FonFactor* sdf = cat.sdet_fon(cat.base);
+    gate.truth("sdet CSR: the one determinant spans both holders",
+               sdet_ptr != nullptr && cat.data->n_sdet_rows == 1 &&
+                   sdet_ptr[0] == 0 && sdet_ptr[1] == 2);
+    gate.truth("holders are configs 0 and 1 sharing term window 0",
+               sdh != nullptr && sdh[0].config == 0 && sdh[0].term_win == 0 &&
+                   sdh[1].config == 1 && sdh[1].term_win == 0);
+    gate.truth("term window 0 == [0,1) of the sdet term pool",
+               sdw != nullptr && sdw[0] == 0 && sdw[1] == 1);
+    gate.truth("SdetTerm == {coeff 0, fon [0,1)} over a linear FON factor",
+               sdt != nullptr && sdt[0].coeff == 0 && sdt[0].fon_off == 0 &&
+                   sdt[0].fon_n == 1 && sdf != nullptr && sdf[0].kind == kFonLinear &&
+                   sdf[0].slot == 0);
+
+    // Weight-only blob: no SA pool, so the host formula must still run
+    // (PPS1 + OSS1..OSS(M/2)), and the optional sections stay absent.
     Process::environment.set_datadir(root + "/w2a");
     Catalog legacy = make_catalog(2, 3, 0, {3});
-    gate.truth("legacy blob has no section", legacy.data->n_sa_default_names == 0);
+    gate.truth("weight-only blob has no SA pool", legacy.sector_n_sa_default() == 0);
     const std::vector<std::string> lnames = default_sa_config_names(legacy);
-    gate.truth("legacy fallback == {PPS1,OSS1}",
+    gate.truth("host fallback == {PPS1,OSS1}",
                lnames == std::vector<std::string>{"PPS1", "OSS1"});
+    gate.truth("weight-only blob has an empty pair CSR and no diabatic RDM",
+               legacy.data->n_pairs == 0 && legacy.pair_row_ptr() != nullptr &&
+                   legacy.pair_row_ptr()[0] == 0 && !has_diabatic_rdm(legacy));
     return gate.finish("w2d");
 }
 
@@ -520,8 +599,8 @@ int run_caps(const std::string& root) {
         }
     }
     char what[64];
-    std::snprintf(what, sizeof(what), "manifest had %d cases (>= 17)", n_cases);
-    gate.truth(what, n_cases >= 17);
+    std::snprintf(what, sizeof(what), "manifest had %d cases (>= 18)", n_cases);
+    gate.truth(what, n_cases >= 18);
     return gate.finish("caps");
 }
 

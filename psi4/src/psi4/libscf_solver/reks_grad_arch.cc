@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -47,12 +48,14 @@ namespace reks {
 namespace studio {
 namespace grad {
 
-bool grad_catalog_available(int N, int M, int spin) {
+bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units) {
     // Available = the catalog carries CP-REKS Lagrangian pools; an energy-only
     // catalog has none. The variant_supported guard keeps a missing variant at
-    // false; an existing-but-corrupt blob throws from make_catalog.
-    if (!variant_supported(N, M, spin)) return false;
-    const Catalog cat = make_catalog(N, M, spin);
+    // false; an existing-but-corrupt blob throws from make_catalog. The widths
+    // pick the blob file; the spin manifold is a sector inside it, so only
+    // make_catalog selects on the latter.
+    if (!variant_supported(N, M, units)) return false;
+    const Catalog cat = make_catalog(N, M, spin, units);
     return cat.data->n_lagrangian_pairs > 0 && cat.data->n_lagr_pool > 0;
 }
 
@@ -129,86 +132,86 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
     return dW;
 }
 
-double eval_pair_dH_dn(const coupling::PairCoupling& pair,
-                       const uint8_t* base,
+double eval_pair_dH_dn(const coupling::PairValues& win,
                        const FonFactor* fon_pool,
                        const int* fon_idx,
                        const FonSlot* slot_pool,
                        const int* slot_idx,
-                       const coupling::ETermVal* e_val_pool,
+                       const Coeff* coeff_pool,
+                       const coupling::ValRow* e_val_pool,
                        const coupling::FockIdxPart* fock_idxpart,
-                       const coupling::FockValPart* fock_valpart,
+                       const coupling::ValRow* fock_valpart,
                        const int* fock_pack,
                        const coupling::EriIdxPart* eri_idxpart,
-                       const coupling::EriValPart* eri_valpart,
+                       const coupling::ValRow* eri_valpart,
                        const int* eri_pack,
                        const coupling::LagrTerm* lagr_row_pool,
                        int gen, int g, int comp, int width,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
-                       const std::vector<SharedMatrix>& F_arows_a_L,
-                       const std::vector<SharedMatrix>& F_arows_b_L,
-                       const std::vector<int>& active_mo_indices,
+                       const std::vector<int>& fock_aa_row,
+                       const std::vector<double>& fock_aa,
+                       int n_active,
                        const ActiveEriTiles& active_eri,
                        const std::vector<double>& lagrangians,
                        const std::vector<double>& dW) {
     double v = 0.0;
-    const int* e_pack   = pair.n_e    ? reinterpret_cast<const int*>(base + pair.e_off)    : nullptr;
-    const int* fock_idx = pair.n_fock ? reinterpret_cast<const int*>(base + pair.fock_off) : nullptr;
-    const int* lagr_idx = pair.n_lagr ? reinterpret_cast<const int*>(base + pair.lagr_off) : nullptr;
-    const int* eri_idx  = pair.n_eri  ? reinterpret_cast<const int*>(base + pair.eri_off)  : nullptr;
-    for (int t = 0; t < pair.n_e; ++t) {
-        const int L = e_pack[2 * t];
-        const coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
+    const int n_e = win.e_pack.n / 2;        // e_pack holds (L, val_id) per element
+    for (int t = 0; t < n_e; ++t) {
+        const int L = win.e_pack[2 * t];
+        const ValTerm e = load_val(coeff_pool, e_val_pool[win.e_pack[2 * t + 1]].word);
         v += e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
                                               e.fon_off, e.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * E_L[L];
     }
-    for (int t = 0; t < pair.n_fock; ++t) {
-        const coupling::FockTerm f = coupling::gather_fock(fock_idxpart, fock_valpart,
-                                                           fock_pack, fock_idx[t]);
-        const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
-                          - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
+    for (int t = 0; t < win.fock_idx.n; ++t) {
+        const int row = win.fock_idx[t];
+        const coupling::FockIdxPart& ip = fock_idxpart[fock_pack[2 * row]];
+        const ValTerm f = load_val(coeff_pool, fock_valpart[fock_pack[2 * row + 1]].word);
+        // Active block of F_MO_a - F_MO_b: row = ip.p, column = ip.q, both in active order.
+        const double fval = fock_aa[static_cast<size_t>(fock_aa_row[ip.L]) * n_active * n_active
+                                    + static_cast<size_t>(ip.p) * n_active + ip.q];
         v += f.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
                                               f.fon_off, f.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * fval;
     }
-    for (int t = 0; t < pair.n_lagr; ++t) {
-        const coupling::LagrTerm& w = lagr_row_pool[lagr_idx[t]];
+    for (int t = 0; t < win.lagr_idx.n; ++t) {
+        const coupling::LagrTerm& row = lagr_row_pool[win.lagr_idx[t]];
+        const ValTerm w = load_val(coeff_pool, row.word);
         v += w.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
                                               w.fon_off, w.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
-               * lagrangians[w.w];
+               * lagrangians[row.w];
         v += w.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx,
                                            w.fon_off, w.fon_n, fons, &f_interp)
-               * dW[w.w];
+               * dW[row.w];
     }
-    for (int t = 0; t < pair.n_eri; ++t) {
-        const coupling::EriTerm g_e = coupling::gather_eri(eri_idxpart, eri_valpart,
-                                                           eri_pack, eri_idx[t]);
+    for (int t = 0; t < win.eri_idx.n; ++t) {
+        const int row = win.eri_idx[t];
+        const coupling::EriIdxPart& ip = eri_idxpart[eri_pack[2 * row]];
+        const ValTerm g_e = load_val(coeff_pool, eri_valpart[eri_pack[2 * row + 1]].word);
         v += g_e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
                                                 g_e.fon_off, g_e.fon_n, gen, g, comp, width, fons,
                                                 &f_interp, &df_interp)
-               * active_eri.at(g_e.p, g_e.q, g_e.r, g_e.s);
+               * active_eri.at(ip.p, ip.q, ip.r, ip.s);
     }
     return v;
 }
 
-double eval_pair_dS_dn(const coupling::PairCoupling& pair,
-                       const uint8_t* base,
+double eval_pair_dS_dn(const IntSpan& s_idx,
                        const FonFactor* fon_pool,
                        const int* fon_idx,
                        const FonSlot* slot_pool,
                        const int* slot_idx,
-                       const coupling::STerm* s_row_pool,
+                       const Coeff* coeff_pool,
+                       const coupling::ValRow* s_row_pool,
                        int gen, int g, int comp, int width,
                        const FONSnapshot& fons) {
     double v = 0.0;
-    const int* s_idx = pair.n_s ? reinterpret_cast<const int*>(base + pair.s_off) : nullptr;
-    for (int t = 0; t < pair.n_s; ++t) {
-        const coupling::STerm& s = s_row_pool[s_idx[t]];
+    for (int t = 0; t < s_idx.n; ++t) {
+        const ValTerm s = load_val(coeff_pool, s_row_pool[s_idx[t]].word);
         v += s.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
                                               s.fon_off, s.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp);
@@ -427,7 +430,15 @@ GradDeck make_grad_deck(const Catalog& catalog,
         union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
         Cassette union_cassette =
             make_cassette(catalog, std::move(union_K), {}, CassetteRole::SI);
-        const auto groups = fon_relax::relax_groups(union_cassette, sa_cassette);
+        // Frozen set = the whole SCF pool, matching deck.sa_vars above: dE_SA/dx = 0
+        // holds for every geminal the SA energy varies, in whichever run sector, so
+        // each of those is already an SA variable and must not become a relax
+        // variable too. Freezing a single sector's set would do exactly that to a
+        // geminal that is SA-active only in another sector.
+        fon_relax::FrozenGeminals frozen;
+        for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
+            frozen[gen] = sa_cassette.geminals_active_gen(gen);
+        const auto groups = fon_relax::relax_groups(union_cassette, frozen);
         for (int gen = 0; gen < union_cassette.n_generations(); ++gen) {
             for (const auto& kv : groups[gen])
                 for (int g : kv.second)
@@ -441,20 +452,18 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     // Pair slots: for every cassette with >=1 ordered target, every
-    // unordered (K_i, K_j) of its K_indices. pair_of[lo*n_configs+hi] looks
-    // up the catalog's PairCoupling entry (lo=min, hi=max K; nullptr if the
-    // catalog carries no nonzero tables for the pair); damped flags the
-    // Eq. B50 empirical off-diagonal damping (has_b50_pair), which must
-    // agree with the entry's has_scaling bit.
+    // unordered (K_i, K_j) of its K_indices. pair_of[lo*n_configs+hi] holds the
+    // catalog's CSR pair index (lo=min, hi=max K; -1 if the catalog carries no
+    // coupling record for the pair); damped is the pair shape's has_scaling
+    // column, the Eq. B50 empirical off-diagonal damping flag.
     const CatalogData* cdata = catalog.data;
-    const uint8_t* base = catalog.base;
-    const coupling::PairCoupling* pairs = catalog.pairs(base);
+    const int* row_ptr = catalog.pair_row_ptr();
+    const int* key_j   = catalog.pair_key_j();
     const int n_configs = cdata->n_configs;
     std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
-    for (int p = 0; p < cdata->n_pairs; ++p) {
-        const coupling::PairCoupling& pe = pairs[p];
-        pair_of[static_cast<size_t>(pe.K_i) * n_configs + pe.K_j] = p;
-    }
+    for (int K = 0; K + 1 < cdata->n_pair_rows; ++K)
+        for (int p = row_ptr[K]; p < row_ptr[K + 1]; ++p)
+            pair_of[static_cast<size_t>(K) * n_configs + key_j[p]] = p;
     std::vector<char> ordered(si_cassettes.size(), 0);
     for (const GradTarget& t : deck.targets) ordered[t.cassette] = 1;
     for (size_t e = 0; e < si_cassettes.size(); ++e) {
@@ -468,15 +477,9 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 const int lo = (K_i < K_j) ? K_i : K_j;
                 const int hi = (K_i < K_j) ? K_j : K_i;
                 const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
-                const bool damped = cassette.has_b50_pair(K_i, K_j);
-                const coupling::PairCoupling* entry = (p >= 0) ? &pairs[p] : nullptr;
-                if (entry && (entry->has_scaling != 0) != damped) {
-                    throw std::runtime_error(
-                        "REKS grad::make_grad_deck: has_scaling flag of pair (" +
-                        std::to_string(lo) + "," + std::to_string(hi) +
-                        ") disagrees with the energy catalog's has_b50_pair.");
-                }
-                deck.pairs.push_back(PairSlot{static_cast<int>(e), lo, hi, entry, damped});
+                const bool damped =
+                    (p >= 0) && catalog.pair_ref(p).sh->has_scaling != 0;
+                deck.pairs.push_back(PairSlot{static_cast<int>(e), lo, hi, p, damped});
             }
         }
     }
@@ -515,7 +518,7 @@ void print_deck(const GradDeck& deck) {
     }
     int bound = 0, damped = 0;
     for (const PairSlot& ps : deck.pairs) {
-        if (ps.entry) ++bound;
+        if (ps.pair >= 0) ++bound;
         if (ps.damped) ++damped;
     }
     outfile->Printf("    [GRAD-DECK] pairs: %zu total, %d with tables, %d damped\n",

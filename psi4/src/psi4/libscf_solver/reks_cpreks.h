@@ -108,6 +108,10 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra --
 /// the frozen-coefficient FON rows of a_I^T (H - E_J S) a_J. The
 /// rank-deficient-S eigenvalue correction applies to state targets only.
+/// fock_aa_row/fock_aa are reel.fock_aa_row/reel.fock_aa: the active block of each
+/// microstate's MO Fock spin difference, which is what the SI coupling channels read.
+/// F_arows_a_L/F_arows_b_L stay for the SA Lagrangian derivative, which needs the
+/// full-MO columns instead.
 std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                int target_idx,
                                const FonSystem& fsys,
@@ -118,6 +122,8 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                const std::vector<SharedMatrix>& F_arows_a_L,
                                const std::vector<SharedMatrix>& F_arows_b_L,
                                const std::vector<int>& active_mo_indices,
+                               const std::vector<int>& fock_aa_row,
+                               const std::vector<double>& fock_aa,
                                const ActiveEriTiles& active_eri,
                                const std::vector<double>& lagrangians,
                                double hf_exchange_fraction);
@@ -396,14 +402,15 @@ SharedMatrix occupation_fock_rows(const studio::Cassette& cassette,
 /// diagonal weights + 2 c_K c_K' damped E-term weights + the damping-chain
 /// diagonal fold. The d'E_L/dl coefficients of the element values -- the
 /// C~_L base before the y/y1 response folds.
+/// fock_aa_row/fock_aa are reel.fock_aa_row/reel.fock_aa: the active block of each
+/// microstate's MO Fock spin difference, the form the SI coupling channels read.
 std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                                     int target_idx,
                                     const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
                                     const std::vector<double>& E_L,
-                                    const std::vector<SharedMatrix>& F_arows_a_L,
-                                    const std::vector<SharedMatrix>& F_arows_b_L,
-                                    const std::vector<int>& active_mo_indices,
+                                    const std::vector<int>& fock_aa_row,
+                                    const std::vector<double>& fock_aa,
                                     const ActiveEriTiles& active_eri,
                                     const std::vector<double>& lagrangians,
                                     double hf_exchange_fraction);

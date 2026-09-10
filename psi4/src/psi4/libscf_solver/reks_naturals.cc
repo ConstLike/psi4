@@ -28,11 +28,13 @@
 
 #include "reks_naturals.h"
 
-#include "reks_rdm.h"
 #include "reks_math.h"
 
+#include "psi4/libpsi4util/exception.h"
+
+#include <algorithm>
 #include <cstddef>
-#include <cstring>
+#include <string>
 #include <vector>
 
 namespace psi {
@@ -40,16 +42,23 @@ namespace reks {
 namespace naturals {
 
 reks::StateNaturalOrbitals
-compute(const std::vector<double>& rho_IJ,
+compute(const std::vector<double>& rho_adiab,
         const studio::Cassette&  si_cassette,
         const reks::SIResult& sir) {
     reks::StateNaturalOrbitals out;
     if (sir.n_states < 1) return out;
 
-    const int n_cfg = sir.n_states;     // config-space dimension (coeffs / rho_IJ stride)
-    const int n_st  = sir.n_physical;   // physical states only; null-space suffix dropped
+    const int n_st = sir.n_report();   // reported states; rho_adiab block-row stride
     const int N    = si_cassette.n_active_orbitals();
     const int N2   = N * N;
+    if (n_st < 1 || N2 == 0) return out;
+
+    const size_t need = static_cast<size_t>(n_st) * n_st * N2;
+    if (rho_adiab.size() != need) {
+        throw PSIEXCEPTION(
+            "naturals::compute: rho_adiab must be sized n_report^2 * n_active^2 (expected " +
+            std::to_string(need) + ", got " + std::to_string(rho_adiab.size()) + ")");
+    }
 
     out.n_states = n_st;
     out.n_active = N;
@@ -57,25 +66,15 @@ compute(const std::vector<double>& rho_IJ,
     out.orbitals  .assign(static_cast<size_t>(n_st) * N2, 0.0);
     out.rdm       .assign(static_cast<size_t>(n_st) * N2, 0.0);
 
-    // Skip (I,J) with zero coefficient weight.
+    // rho^(k) = rho_adiab[k,k], per the block layout in rdm::adiabatic.
     for (int k = 0; k < n_st; ++k) {
-        const double* c =
-            &sir.coeffs[static_cast<size_t>(k) * n_cfg];
-        double* rho_k = &out.rdm[static_cast<size_t>(k) * N2];
-        for (int I = 0; I < n_cfg; ++I) {
-            for (int J = 0; J < n_cfg; ++J) {
-                const double w = c[I] * c[J];
-                if (w == 0.0) continue;
-                const double* blk =
-                    &rho_IJ[(static_cast<size_t>(I) * n_cfg + J) * N2];
-                for (int pq = 0; pq < N2; ++pq) {
-                    rho_k[pq] += w * blk[pq];
-                }
-            }
-        }
+        const double* src = &rho_adiab[(static_cast<size_t>(k) * n_st + k) * N2];
+        std::copy(src, src + N2, &out.rdm[static_cast<size_t>(k) * N2]);
     }
 
-    // Eigenvalues ascending; reverse so occupations are descending.
+    // Natural-orbital eigenproblem rho^(k) v_alpha = n_alpha v_alpha: n_alpha is the
+    // natural occupation, v_alpha the natural orbital (active MO basis).
+    // lapack_diagonalize returns n_alpha ascending; reversed here for descending occupations.
     std::vector<double> evals;
     std::vector<double> evecs;
     for (int k = 0; k < n_st; ++k) {

@@ -155,6 +155,7 @@ foreach(test_name aediis-1
                   reks-h4_g4_3sa_9si
                   reks-h4_g4_4sa_18si
                   reks-h4_g4_4sa_9si
+                  reks-hf_h2_1sa_1si_2s2_trah
                   reks-hf_h2_2sa_3si_csam_df
                   reks-hf_h2_2sa_3si_csam_pk
                   reks-hf_h2_2sa_3si_density_dfdirj_link
@@ -163,6 +164,8 @@ foreach(test_name aediis-1
                   reks-hf_h2_2sa_3si_gvbdiis_orb
                   reks-hf_h2_2sa_3si_sigrad1
                   reks-hf_h2_2sa_3si_trah
+                  reks-hf_h4_1sa_1si_2s4_trah
+                  reks-hf_h4_2sa_11si_2s2_trah
                   reks-hf_h4_3sa_18si_csam_df
                   reks-hf_h4_3sa_18si_csam_pk
                   reks-hf_h4_3sa_18si_density_dfdirj_link
@@ -200,9 +203,19 @@ foreach(test_name aediis-1
                   reks-hf_h4_3sa_si6rev_gvbdiis_orb
                   reks-hf_h4_3sa_si8_gvbdiis_orb
                   reks-hf_h4_3sa_si8rev_gvbdiis_orb
+                  reks-hf_h6_1sa_1si_2s6_trah
+                  reks-hf_h6_3sa_153si_2s2_trah
                   reks-hf_h6_4sa_27si_gvbdiis_cfm
-                  reks-hf_h6_4sa_27si_gvbdiis_orb
                   reks-hf_h6_4sa_27si_trah
+                  reks-sec22_02_si
+                  reks-sec22_extrasonly
+                  reks-sec44_02
+                  reks-sec44_02_si
+                  reks-sec44_02_sionly
+                  reks-sec44_defaultpool_2s2
+                  reks-sec44_gdd
+                  reks-sec44_perm
+                  reks-sec66_02
                   # === ZVALIDE END ===
                   reks-h2_g0_2sa_3si_blyp
                   reks-h2_g0_2sa_3si_m06l
@@ -219,7 +232,16 @@ foreach(test_name aediis-1
                   reks-c2h4-44-grad-df-r3200
                   reks-c2h4-44-sigrad-r2320
                   reks-hf_h4_44_nac
+                  reks-inputval
                   reks-lindep-nmo
+                  reks-diis-gate-units
+                  reks-read-geom
+                  reks-read-basis
+                  reks-read-geom-basis
+                  reks-hf_h6_4sa_27si_gvbdiis_orb
+                  reks-n2-gvbdiis-orb
+                  reks-lrc-wpbe
+                  reks-pbe-gvbdiis
                   )
     add_subdirectory(${test_name})
 endforeach()

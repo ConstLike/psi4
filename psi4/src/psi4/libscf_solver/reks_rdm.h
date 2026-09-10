@@ -29,7 +29,6 @@
 #pragma once
 
 #include "reks_si_types.h"
-#include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_reel.h"
 
@@ -39,21 +38,39 @@ namespace psi {
 namespace reks {
 namespace rdm {
 
-/// Diabatic 1-RDM tensor in the active orbital basis. Layout
-///   rho[((i*n_si + j)*n_active + p)*n_active + q]
-/// where (i, j) index into si_cassette.K_indices. Diagonal blocks are
+/// Diabatic 1-RDM in the active orbital basis, CSR over the configuration rows of
+/// si_cassette.K_indices. Row K lists the cells the catalog declares for that row,
+/// ascending in (L, pq) with pq = p*n_active + q. Blocks the catalog does not
+/// declare are identically zero and carry no entry; a declared cell is kept even
+/// when its value vanishes at the current FONs.
+/// Diagonal blocks hold p == q only:
 ///   rho^(KK)_{pp} = sum_M C_M^(K)(fons) * (alpha[p] + beta[p]),
-/// with p != q entries inside K = L identically zero in REKS.
-std::vector<double> diabatic(const studio::Reel&      reel,
-                                 const studio::Cassette&  si_cassette);
+/// p != q inside K = L being identically zero in REKS.
+struct DiabaticRdm {
+    int                 n_si     = 0;
+    int                 n_active = 0;
+    std::vector<size_t> row_ptr;   ///< [n_si + 1]
+    std::vector<int>    col_L;     ///< [nnz] partner configuration, local index
+    std::vector<int>    col_pq;    ///< [nnz] p*n_active + q
+    std::vector<double> val;       ///< [nnz]
 
-/// Signed/ordered variant of diabatic(): same layout and diagonal blocks, but
+    size_t nnz() const { return val.size(); }
+    bool   empty() const { return n_si < 1; }
+};
+
+/// Build the diabatic 1-RDM of si_cassette at the Reel's current FONs.
+DiabaticRdm diabatic(const studio::Reel&      reel,
+                     const studio::Cassette&  si_cassette);
+
+/// Signed/ordered variant of diabatic(): same CSR layout and diagonal blocks, but
 /// off-diagonal blocks are the ordered transition RDM gamma^{K_i,K_j}_{p,q}
 /// (compute_RDM_block_signed, no symmetrization). Its antisymmetric part is the
 /// orbital derivative-coupling density; its symmetric part equals the diabatic()
-/// block.
-std::vector<double> diabatic_signed(const studio::Reel&      reel,
-                                        const studio::Cassette&  si_cassette);
+/// block. Every ordered off-diagonal block is emitted whole rather than only the
+/// cells the symmetric table declares: a pair whose symmetric part vanishes can
+/// still carry an antisymmetric part, which is the content this build exists for.
+DiabaticRdm diabatic_signed(const studio::Reel&      reel,
+                            const studio::Cassette&  si_cassette);
 
 /// Antisymmetric active block of the signed adiabatic transition RDM for state
 /// pair (I, J): M[p*N_act + q] = gamma^IJ[p][q] - gamma^IJ[q][p], sliced from
@@ -64,16 +81,17 @@ std::vector<double> residual_antisym_block(
     int I, int J, int n_si, int N_act);
 
 /// Adiabatic cross-state 1-RDM tensor in the active orbital basis. Layout
-///   rho_adiab[((I*n_si + J)*n_active + p)*n_active + q]
+///   rho_adiab[((I*n_rep + J)*n_active + p)*n_active + q]
 ///   rho_adiab[I,J,p,q] = sum_{K,L} c_I^K c_J^L rho_diab[K,L,p,q]
-/// where sir.coeffs is row-major c_I^K = coeffs[I*n_si + K] and n_si =
-/// sir.n_states is the block stride. Only the physical prefix I,J in
-/// [0, sir.n_physical) is contracted; null-space suffix blocks stay zero.
-/// Physical diagonal blocks I == J are the per-state active-block 1-RDM rho^(I).
+/// where sir.coeffs is row-major c_I^K = coeffs[I*sir.n_states + K]. I,J run over
+/// the reported states [0, sir.n_report()); n_rep = sir.n_report() is the block
+/// stride. The null-space suffix and the states above the report cap carry no
+/// transform and are not stored. K,L run over the full configuration space.
+/// Diagonal blocks I == J are the per-state active-block 1-RDM rho^(I).
 /// Returns empty vector when sir.n_states < 1.
-std::vector<double> adiabatic(const std::vector<double>& rho_diab,
-                                  const studio::Cassette&  si_cassette,
-                                  const reks::SIResult& sir);
+std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
+                              const studio::Cassette&  si_cassette,
+                              const reks::SIResult& sir);
 
 }  // namespace rdm
 }  // namespace reks

@@ -53,18 +53,16 @@
 /// at their bounds, adjust effective gradient for coupling, re-solve reduced TRS.
 ///
 /// References:
-///   Nocedal, Wright, Numerical Optimization, 2nd ed., Springer (2006), Ch. 4 (trust region)
-///   More & Sorensen, SIAM J. Sci. Stat. Comput. 4, 553 (1983) (level shift for TRS)
-///   Helmich-Paris, J. Chem. Phys. 154, 164104 (2021)
-///   Helmich-Paris, J. Chem. Phys. 156, 204104 (2022)
+///   Nocedal, J.; Wright, S. J. Numerical Optimization, 2nd ed.; Springer: New York, 2006;
+///     Ch. 4 (trust region)
+///   More, J. J.; Sorensen, D. C. SIAM J. Sci. Stat. Comput. 1983, 4, 553 (level shift for TRS)
+///   Helmich-Paris, B. J. Chem. Phys. 2021, 154, 164104
+///   Helmich-Paris, B. J. Chem. Phys. 2022, 156, 204104
 
-#include <array>
 #include <vector>
 #include <cmath>
 #include <algorithm>
-#include <numeric>
 
-#include "reks_arch.h"   // studio::kMaxGen
 #include "reks_math.h"
 
 namespace psi {
@@ -72,17 +70,16 @@ namespace reks {
 
 /// Result of a single TRAH step computation.
 ///
-/// Predicted decrease is decomposed into per-subspace independent pieces that
-/// sum to predicted_decrease: one orbital term, one FON term per generation, and
-/// one orbital x FON cross term per generation. The cross-generation FON x FON
-/// blocks are identically zero (block-diagonal Hessian, separability theorem),
-/// so there are no cross-generation terms.
+/// predicted_decrease = pred_orb + sum_b pred_fon[b] + sum_b pred_cross[b].
+/// Block-diagonal Hessian (FON blocks decouple) gives zero FON x FON cross
+/// terms. pred_fon/pred_cross indexed by FON block b, parallel to
+/// CombinedGradient::fon_blocks.
 struct TRAHResult {
     std::vector<double> step;       ///< Step vector (size N)
     double predicted_decrease;      ///< Predicted energy decrease (positive = good)
-    double pred_orb = 0.0;          ///< Decomp: orbital subspace contribution
-    std::array<double, studio::kMaxGen> pred_fon{};    ///< Decomp: FON subspace per generation
-    std::array<double, studio::kMaxGen> pred_cross{};  ///< Decomp: orbital x FON cross per generation
+    double pred_orb = 0.0;          ///< Orbital subspace contribution
+    std::vector<double> pred_fon;     ///< FON subspace contribution, per FON block
+    std::vector<double> pred_cross;   ///< Orbital x FON cross contribution, per FON block
     double mu;                      ///< AH eigenvalue (level shift)
     int n_active_bounds;            ///< Number of variables fixed at bounds
     bool step_on_boundary;          ///< Step reached trust region boundary
@@ -94,8 +91,8 @@ struct TRAHState {
     double prev_energy = 0.0;      ///< E_SA from previous macro-iteration
     double prev_predicted = 0.0;   ///< Predicted decrease from previous step
     double prev_pred_orb = 0.0;        ///< Previous pred: orbital contribution
-    std::array<double, studio::kMaxGen> prev_pred_fon{};    ///< Previous pred: FON per generation
-    std::array<double, studio::kMaxGen> prev_pred_cross{};  ///< Previous pred: orbital x FON cross per generation
+    std::vector<double> prev_pred_fon;     ///< Previous pred: FON per FON block
+    std::vector<double> prev_pred_cross;   ///< Previous pred: orbital x FON cross per FON block
     bool initialized = false;      ///< Has prev_energy been set?
     double prev_rho = 1.0;         ///< rho from previous step (actual/predicted)
     bool prev_step_on_boundary = false;  ///< Whether previous step hit TR boundary
@@ -175,7 +172,6 @@ class TrustRegionSolver {
                 }
             }
 
-            // Reduced Hessian (free x free block)
             std::vector<double> H_red(M * M);
             for (int a = 0; a < M; ++a) {
                 for (int b = 0; b < M; ++b) {
@@ -183,7 +179,7 @@ class TrustRegionSolver {
                 }
             }
 
-            // Effective trust radius: subtract budget used by fixed steps
+            // h_eff = sqrt(trust_radius^2 - fixed_norm_sq): L2 step budget left for the free block
             double fixed_norm_sq = 0.0;
             for (int i = 0; i < N; ++i) {
                 if (fixed[i]) fixed_norm_sq += result.step[i] * result.step[i];
@@ -255,26 +251,19 @@ class TrustRegionSolver {
     /// Compute predicted energy decrease for a given step.
     /// pred = -(g^T s + 0.5 s^T H s).  Positive if step decreases energy.
     static double predicted_decrease(const double* g, const double* H, const double* step, int N) {
-        double gs = 0.0;
-        double sHs = 0.0;
-        for (int i = 0; i < N; ++i) {
-            gs += g[i] * step[i];
-            for (int j = 0; j < N; ++j) {
-                sHs += step[i] * H[i * N + j] * step[j];
-            }
-        }
+        if (N == 0) return 0.0;
+        // C_DGEMV, not C_DSYMV: H is only symmetric up to rounding and the full
+        // product averages the two triangles, which DSYMV would discard.
+        std::vector<double> Hs(N, 0.0);
+        C_DGEMV('N', N, N, 1.0, const_cast<double*>(H), N, const_cast<double*>(step), 1, 0.0,
+                Hs.data(), 1);
+        const double gs  = C_DDOT(N, const_cast<double*>(g), 1, const_cast<double*>(step), 1);
+        const double sHs = C_DDOT(N, const_cast<double*>(step), 1, Hs.data(), 1);
         return -(gs + 0.5 * sHs);
     }
 
    private:
-    /// Solve unconstrained trust-region subproblem via level-shift on H eigendecomposition.
-    ///
-    /// The step s(mu) = -(H - mu*I)^{-1} g satisfies:
-    ///   - g^T s < 0 (descent) for any mu < lambda_min(H)
-    ///   - ||s(mu)|| monotonically increases as mu -> lambda_min from below
-    ///
-    /// If H is PD and Newton step fits in trust region: returns Newton (mu=0).
-    /// Otherwise: bisects on mu to find ||s(mu)|| = trust_radius.
+    /// Level-shift solve of the unconstrained TRS (file-level algorithm above).
     ///
     /// @param g     Gradient (size N)
     /// @param H     Hessian (NxN row-major)
@@ -296,17 +285,14 @@ class TrustRegionSolver {
         // lambda: eigenvalues sorted ascending
         // V[k*N+i] = k-th component of i-th eigenvector
 
-        // Gradient in eigenvector basis: gt = V^T * g
+        // gt = V^T g, gradient rotated into eigenvector basis; transa='T' since
+        // eigenvectors are columns of row-major V.
         std::vector<double> gt(N, 0.0);
-        for (int i = 0; i < N; ++i) {
-            for (int k = 0; k < N; ++k) {
-                gt[i] += V[k * N + i] * g[k];
-            }
-        }
+        C_DGEMV('T', N, N, 1.0, V.data(), N, const_cast<double*>(g), 1, 0.0, gt.data(), 1);
 
         double lambda_min = lambda[0];
 
-        // Try Newton (mu=0) if H is PD
+        // Newton step (mu=0) if H is PD and fits: ||s||^2 = sum_i gt[i]^2/lambda[i]^2 <= h^2
         if (lambda_min > 1e-10) {
             double newton_norm_sq = 0.0;
             for (int i = 0; i < N; ++i) {
@@ -376,13 +362,11 @@ class TrustRegionSolver {
     ///   s = -sum_i (gt[i] / (lambda[i] - mu)) * V[:,i]
     static void build_step_from_eigdecomp(const std::vector<double>& gt, const std::vector<double>& lambda,
                                           const std::vector<double>& V, int N, double mu, double* step) {
-        std::fill(step, step + N, 0.0);
-        for (int i = 0; i < N; ++i) {
-            double coeff = -gt[i] / (lambda[i] - mu);
-            for (int k = 0; k < N; ++k) {
-                step[k] += coeff * V[k * N + i];
-            }
-        }
+        std::vector<double> coeff(N);
+        for (int i = 0; i < N; ++i) coeff[i] = -gt[i] / (lambda[i] - mu);
+        // s = V coeff; transa='N' since eigenvector i is column i of row-major V.
+        // beta = 0 overwrites every entry of step.
+        C_DGEMV('N', N, N, 1.0, const_cast<double*>(V.data()), N, coeff.data(), 1, 0.0, step, 1);
     }
 };
 

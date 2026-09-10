@@ -61,7 +61,7 @@ psi4.set_options(
         "damping_percentage": 0.0,
         "soscf": False,
         "soscf_start_convergence": 1e-2,
-        "reks": [2, 2, 0],
+        "reks": [2, 2],
         "sa_reks_configs": ["PPS1", "OSS1"],
         "sa_reks_weights": [0.5, 0.5],
         "si_reks_configs": [[0, 1, 2]],
@@ -71,7 +71,6 @@ psi4.set_options(
         "reks_use_trah": True,
         "reks_gvb_diis": False,
         "reks_diis_formulation": "ORBITAL",
-        "reks_debug": 0,
         "fail_on_maxiter": True,
     }
 )

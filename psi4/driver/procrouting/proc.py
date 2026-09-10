@@ -55,7 +55,7 @@ from ..p4util.exceptions import (
     ValidationError,
     docs_table_link,
 )
-from ..p4util.python_helpers import _parse_mo_swaps, _apply_mo_swaps
+from ..p4util.python_helpers import _parse_mo_swaps, _apply_mo_swaps, _window_to_swaps
 
 #from psi4.driver.molutil import *
 from ..qcdb.basislist import corresponding_basis
@@ -1427,25 +1427,22 @@ def build_functional_and_disp(name, restricted, save_pairwise_disp=False, **kwar
 def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     """Block-wise Werner-Knowles projection preserving REKS orbital pair structure.
 
-    The standard single-call basis_projection (Werner, Mol. Phys. 102, 2311)
-    applies a global Lowdin T^{-1/2} across ALL MOs at once. For REKS that
-    mixes active MOs from different GVB pairs and destroys the pair structure
+    The standard single-call basis_projection (Polly, R. et al. Mol. Phys. 2004,
+    102, 2311) applies a global Lowdin T^{-1/2} across ALL MOs at once. For REKS
+    that mixes active MOs from different GVB pairs and destroys the pair structure
     the FON solver depends on.
 
-    The three-phase block projection used here keeps the [core | active |
-    virtual] partition (and the per-pair structure inside active) intact:
+    The block projection used here keeps the [core | active | virtual] partition
+    (and the per-pair structure inside active) intact:
 
-      Phase 1 -- per-block Werner projection: each of {core, active, virtual}
-                 is projected independently, so the Lowdin within each block
-                 cannot mix orbitals across blocks.
-      Phase 2 -- hierarchical Gram-Schmidt + within-block Lowdin in
-                 Werner-Knowles 1985 Sec. II.B order (active against core,
-                 then virtual against [core, active]) -- restores
-                 cross-block orthogonality exactly.
-      Phase 3 -- per-pair Procrustes inside active: builds a per-pair Werner
-                 reference and rotates the current active onto it via the
-                 closest unitary; recovers GVB pair character that the
-                 Phase-1 active-block Lowdin would have mixed.
+      1. Per-block Werner projection: each of {core, active, virtual} projects on
+         its own, so the Lowdin within a block cannot mix orbitals across blocks.
+      2. Hierarchical Gram-Schmidt + within-block Lowdin in Werner-Knowles 1985
+         Sec. II.B order (active against core, then virtual against [core,
+         active]) -- restores cross-block orthogonality exactly.
+      3. Per-pair Procrustes inside active: builds a per-pair Werner reference and
+         rotates the current active onto it via the closest unitary, recovering the
+         GVB pair character that orthonormalizing the active block as a whole mixes.
 
     GVB pair layout (G=2): pair_k = (active_MO_k, active_MO_{M-1-k})
       REKS(2,2): pair 0 = (0, 1)
@@ -1472,16 +1469,15 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     Ca_np = np.asarray(Ca_in)
     active_cols = list(range(Ncore, Ncore + n_act))
 
-    if core.get_option("SCF", "REKS_DEBUG") >= 1:
+    if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
         core.print_out(
             f"  REKS block projection: Ncore={Ncore} n_active={n_act} n_pairs={n_pairs} "
             f"n_virtual={n_virt}\n")
 
-    # ---- Phase 1: per-block Werner projection (core / active / virtual) ----
-    # Each block is projected independently through Wavefunction.basis_projection
-    # (Werner, Mol. Phys. 102, 2311), so the global Lowdin T^{-1/2} cannot mix
-    # orbitals across blocks. Internal orthonormality is exact within each block;
-    # cross-block orthogonality is restored in Phase 2.
+    # Per-block Werner projection (core / active / virtual) through
+    # Wavefunction.basis_projection (Polly, R. et al. Mol. Phys. 2004, 102, 2311).
+    # Each block projects on its own, so the Lowdin T^{-1/2} inside it cannot mix
+    # orbitals across blocks: only in-block orthonormality holds after this loop.
     blocks = []
     if Ncore > 0:
         blocks.append(list(range(0, Ncore)))
@@ -1497,20 +1493,15 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
         pblock = scf_wfn.basis_projection(block_mat, dim_col, old_basis, new_basis)
         C_proj[:, cols] = np.asarray(pblock)
 
-    # ---- Phase 2: hierarchical Gram-Schmidt + within-block Lowdin ----
-    # Werner-Knowles 1985, J. Chem. Phys. 82, 5053, Sec. II.B: successive
-    # symmetric orthogonalization within ordered subspaces with priority
-    # core > active > virtual. The order is mandatory: active must be
-    # reortho'd against core BEFORE virtual is reortho'd against [core,
-    # active]. After Phase 1 only the in-block orthonormality holds, so
-    # using [core, active_phase1] as the virtual anchor before correcting
-    # active against core leaves an O(||cross-overlap||^2) residue in
-    # C^T S C off-diagonal. Doing active first makes [core, active_new]
-    # jointly orthonormal, so the subsequent virtual subtract is exact.
+    # Hierarchical Gram-Schmidt + within-block Lowdin (Werner, H.-J.; Knowles, P. J.
+    # J. Chem. Phys. 1985, 82, 5053, Sec. II.B): successive symmetric orthogonalization
+    # within ordered subspaces, core > active > virtual. The order is mandatory --
+    # correcting active against core first makes [core, active] jointly orthonormal,
+    # which is what makes the virtual subtraction below exact.
     mints = core.MintsHelper(new_basis)
     S_new = np.asarray(mints.ao_overlap())
 
-    # 2a. Active <- project out core, then in-block Lowdin.
+    # Active <- project out core, then in-block Lowdin.
     if Ncore > 0:
         core_cols = list(range(0, Ncore))
         C_core = C_proj[:, core_cols]
@@ -1523,7 +1514,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
         T_mhalf = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
         C_proj[:, active_cols] = C_blk @ T_mhalf
 
-    # 2b. Virtual <- project out (core + active_new), then in-block Lowdin.
+    # Virtual <- project out (core + active), then in-block Lowdin.
     if n_virt > 0:
         occ_act_cols = list(range(0, Ncore + n_act))
         virt_cols = list(range(Ncore + n_act, nmo))
@@ -1537,14 +1528,12 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
         T_mhalf = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
         C_proj[:, virt_cols] = C_blk @ T_mhalf
 
-    # ---- Phase 3: Procrustes within active block ----
-    # Phase 1's global active-block Lowdin (n_act x n_act) mixes orbitals from
-    # different GVB pairs. Build a per-pair reference by Werner-projecting
-    # each pair's 2 columns separately (so the 2x2 Lowdin per pair preserves
-    # pair character), then rotate the current active block onto that reference
-    # via the closest unitary R = V U^T from M = U Sigma V^T, M = C_act^T S C_ref.
-    # The rotation is unitary in the active subspace, so Phase 2's orthogonality
-    # to core and virtual is preserved exactly.
+    # Procrustes within the active block. Orthonormalizing the active block as a
+    # whole (n_act x n_act) mixes orbitals across GVB pairs, so the reference is
+    # built by Werner-projecting each pair's 2 columns separately, its per-pair 2x2
+    # Lowdin preserving pair character. R = V U^T from M = C_act^T S C_ref =
+    # U Sigma V^T is the closest unitary; unitary within the active subspace, it
+    # leaves orthogonality to core and virtual intact.
     C_ref_act = np.zeros((nso_new, n_act))
     for p in range(n_pairs):
         i_bond = Ncore + p
@@ -1562,13 +1551,48 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     R_procrustes = Vt_svd.T @ U_svd.T
     C_proj[:, active_cols] = C_g_act @ R_procrustes
 
-    if core.get_option("SCF", "REKS_DEBUG") >= 1:
+    if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
         max_offdiag = np.max(np.abs(R_procrustes - np.diag(np.diag(R_procrustes))))
         core.print_out(
             f"  REKS Procrustes: max|R_offdiag| = {max_offdiag:.6e} "
             f"sigma = [{' '.join(f'{s:.8f}' for s in sigma)}]\n")
 
     return core.Matrix.from_array(C_proj)
+
+
+def _geometry_follow_projection(Ca_in, target_wfn, n_low=None):
+    """Diabatic transport: fixed MO coefficients, block Lowdin vs new S.
+
+        C_low  -> C_low (C_low^T S_new C_low)^{-1/2}
+        C_virt -> orthonormal complement of C_low in S_new
+
+    Lowdin is confined to [0, n_low) so near-linearly-dependent diffuse
+    virtuals (large AO coefficients) cannot mix into the low orbitals.
+
+    Args:
+      Ca_in:      MO coefficients (nso x nmo), current basis
+      target_wfn: wavefunction supplying S() as AO metric
+      n_low:      size of the occupied+active block; None applies Lowdin globally
+    """
+    S_new = np.asarray(target_wfn.S())
+    C = np.asarray(Ca_in)
+    nmo = C.shape[1]
+    if n_low is None or n_low <= 0 or n_low >= nmo:
+        n_low = nmo
+
+    def _sym_lowdin(block):
+        T = block.T @ S_new @ block
+        w, V = np.linalg.eigh(T)
+        w = np.maximum(w, 1e-10)
+        return block @ (V @ np.diag(1.0 / np.sqrt(w)) @ V.T)
+
+    C_low = _sym_lowdin(C[:, :n_low])
+    if n_low >= nmo:
+        return core.Matrix.from_array(C_low)
+    C_virt = C[:, n_low:]
+    C_virt = C_virt - C_low @ (C_low.T @ S_new @ C_virt)
+    C_virt = _sym_lowdin(C_virt)
+    return core.Matrix.from_array(np.hstack([C_low, C_virt]))
 
 
 def scf_wavefunction_factory(name, ref_wfn, reference, **kwargs):
@@ -1941,6 +1965,16 @@ def scf_helper(name, post_scf=True, **kwargs):
     # The wfn from_file routine adds the npy suffix if needed, but we add it here so that
     # we can use os.path.isfile to query whether the file exists before attempting to read
     read_filename = scf_wfn.get_scratch_filename(180) + '.npy'
+    # The active window addresses REKS runs; anything else reports and ignores it.
+    if core.get_option('SCF', 'GUESS_ACTIVE_WINDOW'):
+        if not isinstance(scf_wfn, core.REKS):
+            core.print_out("  GUESS_ACTIVE_WINDOW ignored: it fills a REKS active space and "
+                           f"this run is {core.get_option('SCF', 'REFERENCE')}.\n")
+        elif core.get_option('SCF', 'GUESS') != 'READ':
+            raise ValidationError(
+                "GUESS_ACTIVE_WINDOW reorders the orbitals taken from the READ guess and needs "
+                f"GUESS READ; this REKS run guesses with {core.get_option('SCF', 'GUESS')}, "
+                "which builds its orbitals inside the SCF and leaves nothing to reorder.")
     if ((core.get_option('SCF', 'GUESS') == 'READ') and os.path.isfile(read_filename)):
         old_wfn = core.Wavefunction.from_file(read_filename)
 
@@ -1954,7 +1988,20 @@ def scf_helper(name, post_scf=True, **kwargs):
         Cb_in = old_wfn.Cb_subset("SO", subset_label)
 
         swaps_spec = core.get_option('SCF', 'GUESS_MO_SWAPS').strip()
-        if swaps_spec:
+        window = core.get_option('SCF', 'GUESS_ACTIVE_WINDOW') if reks_guess else []
+        if window and swaps_spec:
+            raise ValidationError(
+                "GUESS_ACTIVE_WINDOW and GUESS_MO_SWAPS are both set; the READ guess takes "
+                "one reordering. Keep the window and drop the swaps, or the reverse.")
+        if window:
+            dest = scf_wfn.get_active_mo_indices()
+            swaps = _window_to_swaps(window, dest, old_wfn.nalpha(), Ca_in.coldim()[0])
+            _apply_mo_swaps(Ca_in, swaps)
+            if Cb_in is not Ca_in:
+                _apply_mo_swaps(Cb_in, swaps)
+            core.print_out(f"  GUESS READ: active window {list(window)} -> MO columns {dest} "
+                           f"(swaps {swaps})\n")
+        elif swaps_spec:
             swaps = _parse_mo_swaps(swaps_spec, old_wfn.nalpha())
             _apply_mo_swaps(Ca_in, swaps)
             if Cb_in is not Ca_in:
@@ -1972,10 +2019,46 @@ def scf_helper(name, post_scf=True, **kwargs):
         same_geometry = (old_geom.shape == new_geom.shape
                          and np.allclose(old_geom, new_geom, atol=1e-12, rtol=0.0))
 
+        # Dispatch on (same basis?, same geometry?) x REKS: copy, transport, project, or both.
         if same_basis_name and same_geometry:
             core.print_out(f"  Reading orbitals from file {read_filename}, no projection.\n\n")
-            scf_wfn.guess_Ca(Ca_in)
-            scf_wfn.guess_Cb(Cb_in)
+            pCa, pCb = Ca_in, Cb_in
+
+        elif reks_guess and old_is_reks and same_basis_name and not same_geometry:
+            core.print_out(
+                f"  Reading orbitals from file {read_filename}, following orbitals to the new\n"
+                "  geometry (diabatic transport: fixed MO coefficients + block Lowdin).\n\n")
+            core.timer_on("REKS: guess geometry follow")
+            n_low = scf_wfn.get_Ncore() + scf_wfn.n_active_orbitals()
+            pCa = _geometry_follow_projection(Ca_in, scf_wfn, n_low)
+            core.timer_off("REKS: guess geometry follow")
+            pCb = pCa
+
+        elif reks_guess and old_is_reks and same_geometry:
+            # Pair-preserving Werner projection.
+            core.print_out(
+                f"  Reading orbitals from file {read_filename}, projecting to new basis.\n")
+            core.print_out("  Computing basis projection from %s to %s\n\n" % (
+                old_wfn.basisset().name(), scf_wfn.basisset().name()))
+            core.timer_on("REKS: guess basis projection")
+            pCa = _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn)
+            core.timer_off("REKS: guess basis projection")
+            pCb = pCa
+
+        elif reks_guess and old_is_reks:
+            # Project at old geometry, then transport.
+            core.print_out(
+                f"  Reading orbitals from file {read_filename}, projecting to new basis then\n"
+                "  following to new geometry.\n\n")
+            core.timer_on("REKS: guess basis+geometry projection")
+            old_geom_new_basis = core.Wavefunction.build(
+                old_wfn.molecule(), core.get_global_option('BASIS'))
+            pCa_old_geom = _reks_block_basis_projection(Ca_in, old_wfn, old_geom_new_basis)
+            n_low = scf_wfn.get_Ncore() + scf_wfn.n_active_orbitals()
+            pCa = _geometry_follow_projection(pCa_old_geom, scf_wfn, n_low)
+            core.timer_off("REKS: guess basis+geometry projection")
+            pCb = pCa
+
         else:
             if not same_basis_name:
                 core.print_out(
@@ -1986,26 +2069,20 @@ def scf_helper(name, post_scf=True, **kwargs):
                 core.print_out(
                     f"  Reading orbitals from file {read_filename}, projecting to new geometry.\n")
                 core.print_out(
-                    "  Same basis name but atoms moved; cross-geometry basis_projection required to\n"
-                    "  preserve orthonormality in the new AO metric (Werner, Mol. Phys. 102, 2311).\n\n")
-
-            if reks_guess and old_is_reks:
-                core.timer_on("REKS: guess basis projection")
-                pCa = _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn)
-                core.timer_off("REKS: guess basis projection")
-                pCb = pCa
+                    "  Same basis name but atoms moved; cross-geometry basis_projection\n"
+                    "  (Polly et al., Mol. Phys. 102, 2311 (2004)).\n\n")
+            # REKS: full MO set; else OCC subset.
+            if reks_guess:
+                noccpi_a = old_wfn.nmopi()
+                noccpi_b = old_wfn.nmopi()
             else:
-                # REKS subset is "ALL" -> project all columns; else only OCC.
-                if reks_guess:
-                    noccpi_a = old_wfn.nmopi()
-                    noccpi_b = old_wfn.nmopi()
-                else:
-                    noccpi_a = old_wfn.nalphapi()
-                    noccpi_b = old_wfn.nbetapi()
-                pCa = scf_wfn.basis_projection(Ca_in, noccpi_a, old_wfn.basisset(), scf_wfn.basisset())
-                pCb = scf_wfn.basis_projection(Cb_in, noccpi_b, old_wfn.basisset(), scf_wfn.basisset())
-            scf_wfn.guess_Ca(pCa)
-            scf_wfn.guess_Cb(pCb)
+                noccpi_a = old_wfn.nalphapi()
+                noccpi_b = old_wfn.nbetapi()
+            pCa = scf_wfn.basis_projection(Ca_in, noccpi_a, old_wfn.basisset(), scf_wfn.basisset())
+            pCb = scf_wfn.basis_projection(Cb_in, noccpi_b, old_wfn.basisset(), scf_wfn.basisset())
+
+        scf_wfn.guess_Ca(pCa)
+        scf_wfn.guess_Cb(pCb)
 
         # Seed Fa_/Fb_ for same-reference reads.
         old_ref_for_fock = old_wfn.name().replace("KS", "").replace("HF", "")
@@ -2036,27 +2113,55 @@ def scf_helper(name, post_scf=True, **kwargs):
                     new_n_e = int(round(new_reks_spec[0]))
                     new_n_o = int(round(new_reks_spec[1]))
                     if (old_n_e, old_n_o) == (new_n_e, new_n_o):
-                        scf_wfn.guess_fon(old_fon_mat)
-                        if core.get_option("SCF", "REKS_DEBUG") >= 1:
-                            fon_flat = old_fon_mat.to_array().flatten().tolist()
-                            core.print_out(
-                                f"  REKS READ: transporting FON {fon_flat} from saved wavefunction\n")
-                        # Higher FON generations (m, u, v, w): each restored if
-                        # present. Absent for older .npy or pools that activate no
-                        # geminals in that generation.
-                        for gen, name in ((1, "REKS M_FON"), (2, "REKS U_FON"),
-                                          (3, "REKS V_FON"), (4, "REKS W_FON")):
+                        # FON transport is sector-major. Files written by the old
+                        # code carry no "REKS N SECTORS" scalar and restore as one
+                        # implicit sector 0 (unqualified names); sector s > 0 uses
+                        # "REKS SECTOR s <tail>" names (matches sector_psivar_name).
+                        try:
+                            n_sectors = int(round(old_wfn.scalar_variable("REKS N SECTORS")))
+                        except Exception:
+                            n_sectors = 1
+                        if n_sectors < 1:
+                            n_sectors = 1
+
+                        def _sec_psivar(s, reks_name):
+                            # reks_name starts with "REKS "; sector 0 keeps it, s > 0
+                            # inserts "SECTOR s " after the "REKS " prefix.
+                            if s == 0:
+                                return reks_name
+                            tail = reks_name[5:] if reks_name.startswith("REKS ") else reks_name
+                            return f"REKS SECTOR {s} {tail}"
+
+                        for s in range(n_sectors):
+                            # Sector 0 keeps the byte-stable single-sector debug labels.
+                            sec_tag = "" if s == 0 else f"sector {s} "
                             try:
-                                upper_mat = old_wfn.array_variable(name)
+                                sec_fon = old_wfn.array_variable(_sec_psivar(s, "REKS FON"))
                             except Exception:
-                                upper_mat = None
-                            if upper_mat is not None:
-                                scf_wfn.guess_fon_upper(gen, upper_mat)
-                                if core.get_option("SCF", "REKS_DEBUG") >= 1:
-                                    upper_flat = upper_mat.to_array().flatten().tolist()
+                                sec_fon = None
+                            if sec_fon is not None:
+                                scf_wfn.guess_fon(sec_fon, s)
+                                if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
+                                    fon_flat = sec_fon.to_array().flatten().tolist()
                                     core.print_out(
-                                        f"  REKS READ: transporting {name} {upper_flat} "
+                                        f"  REKS READ: transporting {sec_tag}FON {fon_flat} "
                                         f"from saved wavefunction\n")
+                            # Higher FON generations (m, u, v, w): each restored if
+                            # present. Absent for older .npy or pools that activate no
+                            # geminals in that generation.
+                            for gen, name in ((1, "REKS M_FON"), (2, "REKS U_FON"),
+                                              (3, "REKS V_FON"), (4, "REKS W_FON")):
+                                try:
+                                    upper_mat = old_wfn.array_variable(_sec_psivar(s, name))
+                                except Exception:
+                                    upper_mat = None
+                                if upper_mat is not None:
+                                    scf_wfn.guess_fon_upper(gen, upper_mat, s)
+                                    if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
+                                        upper_flat = upper_mat.to_array().flatten().tolist()
+                                        core.print_out(
+                                            f"  REKS READ: transporting {sec_tag}{name} {upper_flat} "
+                                            f"from saved wavefunction\n")
                     else:
                         core.print_out(
                             f"  REKS READ: active space mismatch "

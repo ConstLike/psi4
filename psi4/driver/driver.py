@@ -103,14 +103,20 @@ def _stage_restart_npy(molecule, restart_file, caller):
 
 
 def _clear_guess_mo_swaps(caller):
-    """Clear SCF GUESS_MO_SWAPS. Left set, the one-time guess-prep swap re-permutes the
-    already-ordered orbitals at every read and flip-flops the active space across findif
-    points -> corrupt derivative. Reorder in a separate prep point instead.
+    """Clear the SCF READ-guess MO reorderings, GUESS_MO_SWAPS and GUESS_ACTIVE_WINDOW.
+
+    Both are one-time permutations applied on GUESS=READ; left set, they
+    re-permute already-ordered orbitals and flip-flop the active space at
+    every findif point.
     """
     if core.get_global_option('GUESS_MO_SWAPS').strip():
         core.print_out(f"  {caller}: clearing SCF GUESS_MO_SWAPS "
                        "(orbitals are reused already-ordered each point).\n")
         core.set_local_option('SCF', 'GUESS_MO_SWAPS', '')
+    if core.get_global_option('GUESS_ACTIVE_WINDOW'):
+        core.print_out(f"  {caller}: clearing SCF GUESS_ACTIVE_WINDOW "
+                       "(orbitals are reused already-ordered each point).\n")
+        core.set_local_option('SCF', 'GUESS_ACTIVE_WINDOW', [])
 
 
 def energy(name, **kwargs):
@@ -539,7 +545,8 @@ def energy(name, **kwargs):
                 core.print_out(" Found user provided orbital data. Setting orbital guess to READ")
                 fname = os.path.split(os.path.abspath(core.get_writer_file_prefix(molecule.name())))[1]
                 psi_scratch = core.IOManager.shared_object().get_default_path()
-                file_num = item.split('.')[-2] if "180" in item else "180"
+                # .npy orbital restart is always the SCF MO dump (psi4 file 180).
+                file_num = "180"
                 targetfile = os.path.join(psi_scratch, fname + "." + file_num + ".npy")
                 if not item.endswith(".npy"):
                     item = item + ".npy"
@@ -692,10 +699,24 @@ def gradient(name, **kwargs):
                             if core.has_option_changed('SCF', 'SI_REKS_GRAD') else [])
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_spec = core.get_option('SCF', 'REKS')
-            _reks_catalog = (len(_reks_spec) == 3
+            # Per-geminal widths name the blob file, so a width variant has to be
+            # probed as itself; unset means every geminal is two-orbital.
+            _reks_units = ([int(round(_w)) for _w
+                            in core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')]
+                           if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS')
+                           else [])
+            # 'reks' is [N, M]; the spin manifold is named by SA_REKS_2SPIN (or its
+            # alias), and its absence means the run binds to the lowest one, 2S = 0.
+            _reks_2spin = []
+            for _reks_spin_opt in ('SA_REKS_2SPIN', 'REKS_SA_2SPIN'):
+                if core.has_option_changed('SCF', _reks_spin_opt):
+                    _reks_2spin = core.get_option('SCF', _reks_spin_opt)
+                    break
+            _reks_spin = int(round(_reks_2spin[0])) if len(_reks_2spin) else 0
+            _reks_catalog = (len(_reks_spec) == 2
                              and core.reks_si_grad_catalog_available(
                                  int(round(_reks_spec[0])), int(round(_reks_spec[1])),
-                                 int(round(_reks_spec[2]))))
+                                 _reks_spin, _reks_units))
             _reks_is_hf = lowername in ('hf', 'scf')
             # SI pool: unset option (and its alias) means the DEFAULT pool
             # (one cassette of all configs); explicitly-set empty means SA-only.
@@ -1354,6 +1375,7 @@ def optimize(name, **kwargs):
         ['SCF', 'GUESS_PERSIST'],  # handle on behalf of cbs()
         ['SCF', 'GUESS'],
         ['SCF', 'GUESS_MO_SWAPS'],
+        ['SCF', 'GUESS_ACTIVE_WINDOW'],
         ['WRITER_FILE_LABEL'])
 
     n = kwargs.get('opt_iter', 1)

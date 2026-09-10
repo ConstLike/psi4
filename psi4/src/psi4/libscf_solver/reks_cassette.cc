@@ -31,6 +31,8 @@
 #include "reks_studio_eval.h"
 #include "reks_math.h"
 
+#include <algorithm>
+#include <numeric>
 #include <set>
 #include <utility>
 
@@ -43,6 +45,61 @@ namespace {
 template <class T>
 std::vector<T> sorted_unique_from_set(const std::set<T>& s) {
     return std::vector<T>(s.begin(), s.end());
+}
+
+// Ids stamped in a dense byte map, read out ascending; ids are bounded by the
+// catalog (geminals by n_geminals, deltas by n_delta_specs).
+std::vector<int> sorted_unique_from_stamps(const std::vector<uint8_t>& stamps) {
+    std::vector<int> out;
+    for (size_t i = 0; i < stamps.size(); ++i)
+        if (stamps[i]) out.push_back(static_cast<int>(i));
+    return out;
+}
+
+void merge_stamps(std::vector<uint8_t>& dst, const std::vector<uint8_t>& src) {
+    for (size_t i = 0; i < dst.size(); ++i) dst[i] |= src[i];
+}
+
+// Weight row of config K. The table holds one row per config in config order, so the
+// row number is the config; null when the catalog carries no weights.
+const WeightRow* weight_row(const Catalog& cat, const uint8_t* base, int K) {
+    const WeightRow* rows = cat.weight_elems(base);
+    if (rows == nullptr || K < 0 || K >= cat.data->n_weight_elems) return nullptr;
+    return &rows[K];
+}
+
+// Index of the ordered config pair (K_i < K_j) in the CSR pair columns, -1 when the
+// catalog holds no coupling record for it. K_j ascends inside a row, so the row bisects.
+long long find_pair_index(const Catalog& cat, int K_i, int K_j) {
+    const int* row_ptr = cat.pair_row_ptr();
+    const int* key_j   = cat.pair_key_j();
+    if (row_ptr == nullptr || key_j == nullptr) return -1;
+    if (K_i < 0 || K_i + 1 >= cat.data->n_pair_rows) return -1;
+    const long long end = row_ptr[K_i + 1];
+    long long lo = row_ptr[K_i], hi = end;
+    while (lo < hi) {
+        const long long mid = lo + (hi - lo) / 2;
+        if (key_j[mid] < K_j) lo = mid + 1;
+        else hi = mid;
+    }
+    return (lo < end && key_j[lo] == K_j) ? lo : -1;
+}
+
+// Ordered (signed) transition-RDM row of the pair (K_i < K_j), null when absent. The
+// table is CSR over key_i with key_j ascending inside a row.
+const RdmRow* rdm_row(const Catalog& cat, const uint8_t* base, int K_i, int K_j) {
+    const int*    row_ptr = cat.rdm_signed_row_ptr(base);
+    const RdmRow* rows    = cat.rdm_signed_elems(base);
+    if (row_ptr == nullptr || rows == nullptr) return nullptr;
+    if (K_i < 0 || K_i + 1 >= cat.data->n_rdm_signed_rows) return nullptr;
+    const int end = row_ptr[K_i + 1];
+    int lo = row_ptr[K_i], hi = end;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (rows[mid].key_j < K_j) lo = mid + 1;
+        else hi = mid;
+    }
+    return (lo < end && rows[lo].key_j == K_j) ? &rows[lo] : nullptr;
 }
 
 }  // namespace
@@ -66,62 +123,105 @@ Cassette make_cassette(Catalog                 catalog,
 
     const uint8_t* base = catalog.base;
 
-    std::set<int>      ms_set;
-    std::array<std::set<int>, kMaxGen> gem_sets;
-    std::set<DeltaKey> delta_set;
+    if (!c.K_indices.empty()) {
+        const auto mm = std::minmax_element(c.K_indices.begin(), c.K_indices.end());
+        c.K_lo_ = *mm.first;
+        c.local_of_.assign(static_cast<size_t>(*mm.second - c.K_lo_ + 1), -1);
+        for (int i = 0; i < static_cast<int>(c.K_indices.size()); ++i)
+            c.local_of_[c.K_indices[i] - c.K_lo_] = i;
+    }
+
+    // ms_seen[L] stamps microstate L active; ids are dense in [0, n_microstates). Geminals
+    // and deltas stamp the same way over their own catalog-declared universes.
+    const size_t n_ms_stamps    = static_cast<size_t>(catalog.data->n_microstates);
+    const size_t n_gem_stamps   = static_cast<size_t>(catalog.data->n_geminals);
+    const size_t n_delta_stamps = static_cast<size_t>(catalog.data->n_delta_specs);
+    std::vector<uint8_t> ms_seen(n_ms_stamps, 0);
+    std::array<std::vector<uint8_t>, kMaxGen> gem_seen;
+    for (auto& stamps : gem_seen) stamps.assign(n_gem_stamps, 0);
+    std::vector<uint8_t> delta_seen(n_delta_stamps, 0);
 
     // Diagonal contributions: every K in K_indices participates as H[K,K].
     for (int K : c.K_indices) {
         const DiagDepsView d = catalog.diag_deps_view(base, K);
-        ms_set.insert(d.microstate_writes.begin(), d.microstate_writes.end());
+        for (int L : d.microstate_writes) ms_seen[L] = 1;
         for (int gen = 0; gen < kMaxGen; ++gen)
-            gem_sets[gen].insert(d.geminal_reads[gen].begin(),
-                                 d.geminal_reads[gen].end());
+            for (int g : d.geminal_reads[gen]) gem_seen[gen][g] = 1;
     }
 
     // SI role: pair entries H[K_i,K_j] dereference fock_footprint microstates and pair deltas.
+    // Pairs are stored once, in the CSR row of the lower key; one pass over K_indices'
+    // rows reaches every pair with both ends in the cassette.
     if (role == CassetteRole::SI) {
-        const coupling::PairCoupling* pairs = catalog.pairs(base);
+        const int* key_j   = catalog.pair_key_j();
+        const int* row_ptr = catalog.pair_row_ptr();
         const int n = static_cast<int>(c.K_indices.size());
-        for (int i = 0; i < n; ++i) {
-            for (int j = i + 1; j < n; ++j) {
-                // find_pair takes canonical (a<b); K_indices[i],[j] order is arbitrary.
-                int a = c.K_indices[i], b = c.K_indices[j];
-                if (a > b) std::swap(a, b);
-                const coupling::PairCoupling* p = find_pair(
-                    pairs, catalog.data->n_pairs, a, b);
-                if (!p) continue;
-                const PairDepsView pd = resolve_pair_deps(base, p->deps);
-                ms_set   .insert(pd.fock_footprint.begin(),
-                                 pd.fock_footprint.end());
+
+        // A row's pairs are independent and every pair is reached once, so rows split
+        // across threads; each thread stamps its own maps and folds them in at the end.
+        // Row lengths vary by more than an order of magnitude, hence dynamic scheduling.
+#pragma omp parallel
+        {
+            std::vector<uint8_t> ms_local(n_ms_stamps, 0);
+            std::array<std::vector<uint8_t>, kMaxGen> gem_local;
+            for (auto& stamps : gem_local) stamps.assign(n_gem_stamps, 0);
+            std::vector<uint8_t> delta_local(n_delta_stamps, 0);
+            // Dependency windows are varint-coded in the blob; one buffer serves every pair.
+            std::vector<int> deps_scratch;
+            // Selector reach of this thread's pairs, folded out of the same walk.
+            long long fock_local = 0, eri_local = 0;
+
+#pragma omp for schedule(dynamic, 8)
+            for (int i = 0; i < n; ++i) {
+                const int K_i = c.K_indices[i];
+                for (long long q = row_ptr[K_i]; q < row_ptr[K_i + 1]; ++q) {
+                    if (c.local_index(key_j[q]) < 0) continue;
+                    const PairDepsView pd =
+                        catalog.pair_deps(q, deps_scratch, fock_local, eri_local);
+                    for (int L : pd.fock_footprint) ms_local[L] = 1;
+                    for (int gen = 0; gen < kMaxGen; ++gen)
+                        for (int g : pd.geminal_reads[gen]) gem_local[gen][g] = 1;
+                    for (int d : pd.delta_reads) delta_local[d] = 1;
+                }
+            }
+
+#pragma omp critical
+            {
+                merge_stamps(ms_seen, ms_local);
                 for (int gen = 0; gen < kMaxGen; ++gen)
-                    gem_sets[gen].insert(pd.geminal_reads[gen].begin(),
-                                         pd.geminal_reads[gen].end());
-                delta_set.insert(pd.delta_reads.begin(),
-                                 pd.delta_reads.end());
+                    merge_stamps(gem_seen[gen], gem_local[gen]);
+                merge_stamps(delta_seen, delta_local);
+                c.selector_demand_.fock_rows =
+                    std::max(c.selector_demand_.fock_rows, fock_local);
+                c.selector_demand_.eri_rows =
+                    std::max(c.selector_demand_.eri_rows, eri_local);
             }
         }
     }
 
-    c.microstates_active = sorted_unique_from_set(ms_set);
+    c.microstates_active.clear();
+    for (size_t L = 0; L < ms_seen.size(); ++L)
+        if (ms_seen[L]) c.microstates_active.push_back(static_cast<int>(L));
     for (int gen = 0; gen < kMaxGen; ++gen)
-        c.geminals_active[gen] = sorted_unique_from_set(gem_sets[gen]);
-    c.deltas_active      = sorted_unique_from_set(delta_set);
+        c.geminals_active_pool_[gen] = sorted_unique_from_stamps(gem_seen[gen]);
+    c.deltas_active      = sorted_unique_from_stamps(delta_seen);
 
     const GeminalTemplate* templates = catalog.geminal_templates(base);
-    const int n_gem = catalog.data->n_geminals;
+    const int n_gem = static_cast<int>(catalog.data->n_geminals);
     c.geminal_widths.assign(n_gem, 0);
     for (int g = 0; g < n_gem; ++g)
         c.geminal_widths[g] = templates[g].orb_n;
+    // FON DOFs pair with geminals_active_pool_, the whole-pool aggregate: a geminal that is
+    // SA-active in another run sector still has to appear here exactly once.
     for (int gen = 0; gen < kMaxGen; ++gen) {
         c.fon_dofs[gen].clear();
-        for (int g : c.geminals_active[gen])
+        for (int g : c.geminals_active_pool_[gen])
             for (int comp = 0; comp < c.geminal_widths[g] - 1; ++comp)
                 c.fon_dofs[gen].push_back(FonDof{g, comp});
     }
 
-    // Extra determinants: global L in [n_catalog, n_catalog + n_extra).
-    // Appended at tail (every extra L exceeds any catalog L) so microstates_active stays sorted-unique.
+    // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
+    // microstates_active sorted-unique without re-sorting.
     const int n_catalog = catalog.data->n_microstates;
     const int n_extra   = static_cast<int>(c.extra_microstates.size());
     for (int e = 0; e < n_extra; ++e)
@@ -136,19 +236,56 @@ Cassette make_cassette(Catalog                 catalog,
             c.w_configs[c.K_indices[i]] = c.K_weights[i];
     }
 
+    // Default single sector: sector 0 owns every config, in K_indices order.
+    c.sector_config_pos.assign(1, std::vector<int>(c.K_indices.size()));
+    std::iota(c.sector_config_pos[0].begin(), c.sector_config_pos[0].end(), 0);
+
+    // Single-sector per-sector view = the whole-pool aggregate.
+    c.sector_gem_active_.assign(1, c.geminals_active_pool_);
+
     return c;
 }
 
-void Cassette::compute_C_L(int K, const FONSnapshot& fons,
-                           std::vector<double>& C_L) const {
+SelectorDemand selector_demand(const Cassette& cassette) {
+    return cassette.selector_demand_;
+}
+
+void Cassette::install_sector_partition(std::vector<std::vector<int>> positions,
+                                        const std::vector<int>&      n_gen_per_sector) {
+    const int n_sec = static_cast<int>(positions.size());
+    sector_config_pos = std::move(positions);
+
     const uint8_t* base = catalog_.base;
-    C_L.assign(catalog_.data->n_microstates, 0.0);
-    const BlockRow* w = find_block(catalog_.weight_elems(base),
-                                   catalog_.data->n_weight_elems, K, -1);
+    sector_gem_active_.assign(n_sec, std::array<std::vector<int>, kMaxGen>{});
+    for (int s = 0; s < n_sec; ++s) {
+        std::array<std::set<int>, kMaxGen> gem_sets;
+        for (int pos : sector_config_pos[s]) {
+            const int K = K_indices[pos];
+            const DiagDepsView d = catalog_.diag_deps_view(base, K);
+            for (int gen = 0; gen < kMaxGen; ++gen)
+                gem_sets[gen].insert(d.geminal_reads[gen].begin(),
+                                     d.geminal_reads[gen].end());
+        }
+        for (int gen = 0; gen < kMaxGen; ++gen)
+            sector_gem_active_[s][gen] = sorted_unique_from_set(gem_sets[gen]);
+    }
+
+    n_generations_agg_ = 0;
+    for (int ng : n_gen_per_sector) n_generations_agg_ = std::max(n_generations_agg_, ng);
+}
+
+void Cassette::compute_C_L(int K, const FONSnapshot& fons,
+                           std::vector<double>& C_L,
+                           const double* fon_cache) const {
+    const uint8_t* base = catalog_.base;
+    if (static_cast<int>(C_L.size()) < catalog_.data->n_microstates)
+        C_L.resize(catalog_.data->n_microstates);
+    for (int L : config_microstate_writes(K)) C_L[L] = 0.0;
+    const WeightRow* w = weight_row(catalog_, base, K);
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_weight(bp, *w, fons, ctx, C_L);
+    EvalCtx ctx{ ::psi::reks::f_interp, fon_cache };
+    eval_weight(bp, w->cell_off, w->cell_n, fons, ctx, C_L);
 }
 
 void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
@@ -156,15 +293,17 @@ void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
                                      std::vector<double>& dC,
                                      std::vector<double>& d2C) const {
     const uint8_t* base = catalog_.base;
-    dC.assign(catalog_.data->n_microstates, 0.0);
-    d2C.assign(catalog_.data->n_microstates, 0.0);
-    const BlockRow* w = find_block(catalog_.weight_elems(base),
-                                   catalog_.data->n_weight_elems, K, -1);
+    if (static_cast<int>(dC.size()) < catalog_.data->n_microstates)
+        dC.resize(catalog_.data->n_microstates);
+    if (static_cast<int>(d2C.size()) < catalog_.data->n_microstates)
+        d2C.resize(catalog_.data->n_microstates);
+    for (int L : config_microstate_writes(K)) { dC[L] = 0.0; d2C[L] = 0.0; }
+    const WeightRow* w = weight_row(catalog_, base, K);
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_weight_deriv(bp, *w, fons, dctx, gen, g, comp, dC, d2C);
+    eval_weight_deriv(bp, w->cell_off, w->cell_n, fons, dctx, gen, g, comp, dC, d2C);
 }
 
 void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i,
@@ -172,33 +311,49 @@ void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i,
                                            const FONSnapshot& fons,
                                            std::vector<double>& d2C_mixed) const {
     const uint8_t* base = catalog_.base;
-    d2C_mixed.assign(catalog_.data->n_microstates, 0.0);
+    if (static_cast<int>(d2C_mixed.size()) < catalog_.data->n_microstates)
+        d2C_mixed.resize(catalog_.data->n_microstates);
+    for (int L : config_microstate_writes(K)) d2C_mixed[L] = 0.0;
+    // Same DOF twice is not a mixed derivative; distinct comps of one geminal are.
     if (g_i == g_j && c_i == c_j) return;
-    const BlockRow* w = find_block(catalog_.weight_elems(base),
-                                   catalog_.data->n_weight_elems, K, -1);
+    const WeightRow* w = weight_row(catalog_, base, K);
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_weight_mixed_deriv(bp, *w, fons, dctx, gen, g_i, c_i, g_j, c_j, d2C_mixed);
+    eval_weight_mixed_deriv(bp, w->cell_off, w->cell_n, fons, dctx,
+                            gen, g_i, c_i, g_j, c_j, d2C_mixed);
 }
 
-double Cassette::compute_S_overlap(int K_i, int K_j,
-                                   const FONSnapshot& fons) const {
-    // S_KK = 1 by normalization; find_pair(a,a) is null so diagonal is explicit.
-    // Swap to a < b: pairs indexed ascending, S symmetric.
+int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons,
+                                int N_active, RdmCell* out, const double* fon_cache) const {
+    const BlockPools bp = catalog_.block_pools(catalog_.base);
+    EvalCtx ctx{ ::psi::reks::f_interp, fon_cache };
+    return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, out);
+}
+
+int Cassette::count_RDM_cells(int cell_off, int cell_n) const {
+    return count_rdm_cells(catalog_.block_pools(catalog_.base), cell_off, cell_n);
+}
+
+double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const {
+    // S_KK = 1 by normalization; the diagonal carries no pair record, so it is explicit.
+    // Off the diagonal S is symmetric and a pair is stored once, under the lower key.
     int a = K_i, b = K_j;
     if (a > b) std::swap(a, b);
     if (a == b) return 1.0;
-    const uint8_t* base = catalog_.base;
-    const coupling::PairCoupling* p = find_pair(catalog_.pairs(base),
-                                                catalog_.data->n_pairs, a, b);
-    return p ? coupling::eval_pair_S(*p, base, catalog_.fon_pool(base),
-                                     catalog_.fon_idx(base),
-                                     catalog_.fon_slot_pool(base),
-                                     catalog_.fon_slot_idx(base),
-                                     catalog_.s_row_pool(base), fons)
-             : 0.0;
+    const long long p = find_pair_index(catalog_, a, b);
+    if (p < 0) return 0.0;
+    const coupling::PairRef pr = catalog_.pair_ref(p);
+    if (pr.sh->n_s == 0) return 0.0;
+    std::vector<int> scratch;
+    const coupling::PairValues win = catalog_.pair_values(p, scratch);
+    return coupling::eval_pair_S(win.s_idx, catalog_.fon_pool(catalog_.base),
+                                 catalog_.fon_idx(catalog_.base),
+                                 catalog_.fon_slot_pool(catalog_.base),
+                                 catalog_.fon_slot_idx(catalog_.base),
+                                 catalog_.coeff_pool(catalog_.base),
+                                 catalog_.s_row_pool(catalog_.base), fons, nullptr);
 }
 
 void Cassette::compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
@@ -209,16 +364,16 @@ void Cassette::compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
     // exact. Diagonal has no signed row: zero-fill stands.
     if (a > b) std::swap(a, b);
     const uint8_t* base = catalog_.base;
-    const BlockRow* r = find_block(catalog_.rdm_signed_elems(base),
-                                   catalog_.data->n_rdm_signed_elems, a, b);
+    const RdmRow* r = rdm_row(catalog_, base, a, b);
     if (!r) return;
-    // Zero gate: a pair absent from PairCoupling has H = S = 0, so its RDM
-    // block is exactly zero even though a signed row still exists for it
-    // (that row carries only the antisymmetric derivative-coupling content).
-    if (!find_pair(catalog_.pairs(base), catalog_.data->n_pairs, a, b)) return;
+    // Zero gate: a pair with no coupling record has H = S = 0, so its symmetric RDM
+    // block is exactly zero even though a signed row still exists for it (that row
+    // carries only the antisymmetric derivative-coupling content).
+    if (find_pair_index(catalog_, a, b) < 0) return;
     const BlockPools bp = catalog_.block_pools(base);
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_rdm_block_signed(bp, *r, fons, ctx, block_out, N_active, /*transpose=*/false);
+    EvalCtx ctx{ ::psi::reks::f_interp, nullptr };
+    eval_rdm_block_signed(bp, r->cell_off, r->cell_n, fons, ctx, block_out, N_active,
+                          /*transpose=*/false);
     // gamma_sym = 0.5 * (gamma + gamma^T), in place.
     for (int p = 0; p < N_active; ++p) {
         for (int q = p + 1; q < N_active; ++q) {
@@ -239,37 +394,35 @@ void Cassette::compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fon
     const bool transpose = a > b;
     if (transpose) std::swap(a, b);
     const uint8_t* base = catalog_.base;
-    const BlockRow* r = find_block(catalog_.rdm_signed_elems(base),
-                                   catalog_.data->n_rdm_signed_elems, a, b);
+    const RdmRow* r = rdm_row(catalog_, base, a, b);
     if (!r) return;
     const BlockPools bp = catalog_.block_pools(base);
-    EvalCtx ctx{ ::psi::reks::f_interp };
-    eval_rdm_block_signed(bp, *r, fons, ctx, block_out, N_active, transpose);
+    EvalCtx ctx{ ::psi::reks::f_interp, nullptr };
+    eval_rdm_block_signed(bp, r->cell_off, r->cell_n, fons, ctx, block_out, N_active, transpose);
 }
 
 bool Cassette::has_b50_pair(int K_i, int K_j) const {
-    return has_b50(catalog_.b50_pairs(catalog_.base),
-                   catalog_.data->n_b50_pairs, K_i, K_j);
-}
-
-int Cassette::n_sdet_pairs() const { return catalog_.data->n_sdet_pairs; }
-const SdetPair* Cassette::sdet_pairs() const { return catalog_.sdet_pairs(catalog_.base); }
-const SdetDet*  Cassette::sdet_dets()  const { return catalog_.sdet_dets(catalog_.base); }
-
-const SdetPair* Cassette::find_sdet_pair(int K_i, int K_j) const {
     int a = K_i, b = K_j;
     if (a > b) std::swap(a, b);
-    if (a == b) return nullptr;
-    return studio::find_sdet_pair(catalog_.sdet_pairs(catalog_.base),
-                                  catalog_.data->n_sdet_pairs, a, b);
+    const long long p = find_pair_index(catalog_, a, b);
+    return p >= 0 && catalog_.pair_ref(p).sh->has_scaling != 0;
 }
 
-void Cassette::eval_sdet_coeff_jet(int term_off, int term_n, const FONSnapshot& fons,
+int Cassette::n_sdet_dets() const { return static_cast<int>(catalog_.data->n_sdet_rows); }
+const int*        Cassette::sdet_row_ptr() const { return catalog_.sdet_row_ptr(catalog_.base); }
+const SdetHolder* Cassette::sdet_holders() const { return catalog_.sdet_holders(catalog_.base); }
+
+void Cassette::eval_sdet_coeff_jet(int term_win, const FONSnapshot& fons,
                                    int gen, int g, int comp, double& value, double& deriv) const {
-    const BlockPools bp = catalog_.block_pools(catalog_.base);
+    const uint8_t* base = catalog_.base;
+    const int* win = catalog_.sdet_term_win(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_term_window_jet(bp, term_off, term_n, fons, dctx, gen, g, comp, value, deriv);
+    eval_sdet_window_jet(catalog_.sdet_terms(base), catalog_.sdet_fon(base),
+                         catalog_.coeff_pool(base), catalog_.fon_slot_pool(base),
+                         catalog_.fon_slot_idx(base), win[term_win],
+                         win[term_win + 1] - win[term_win], fons, dctx,
+                         gen, g, comp, value, deriv);
 }
 
 IntSpan Cassette::config_microstate_writes(int K) const {
@@ -282,7 +435,7 @@ DiagDepsView Cassette::diag_deps(int K) const {
 
 const Microstate& Cassette::microstate(int L) const {
     const int n_catalog = catalog_.data->n_microstates;
-    return L < n_catalog ? catalog_.microstates(catalog_.base)[L]
+    return L < n_catalog ? catalog_.microstates()[L]
                          : extra_microstates[L - n_catalog];
 }
 
@@ -301,16 +454,19 @@ const GeminalTemplate* Cassette::geminal_templates() const {
 int Cassette::n_catalog_microstates() const { return catalog_.data->n_microstates; }
 int Cassette::n_active_orbitals()     const { return catalog_.data->n_active_orbitals; }
 int Cassette::n_geminals()            const { return catalog_.data->n_geminals; }
-int Cassette::n_generations()         const { return catalog_.data->n_generations; }
+int Cassette::n_generations()         const {
+    if (n_generations_agg_ >= 0) return n_generations_agg_;
+    return catalog_.active_sector >= 0 ? catalog_.sector_n_generations()
+                                       : catalog_.data->n_generations;
+}
 int Cassette::n_lagrangian_pairs()    const { return catalog_.data->n_lagrangian_pairs; }
 int Cassette::n_configs()             const { return catalog_.data->n_configs; }
 int Cassette::n_electrons()           const { return catalog_.data->n_electrons; }
 int Cassette::scheme()                const { return catalog_.data->scheme; }
 int Cassette::n_orbitals_per_geminal() const { return catalog_.data->n_orbitals_per_geminal; }
 
-int Cassette::n_pairs() const { return catalog_.data->n_pairs; }
-const coupling::PairCoupling* Cassette::pairs() const { return catalog_.pairs(catalog_.base); }
 const FonFactor* Cassette::fon_pool() const { return catalog_.fon_pool(catalog_.base); }
+int Cassette::n_fon_pool() const { return catalog_.data->n_fon_pool; }
 
 int Cassette::n_delta_specs() const { return catalog_.data->n_delta_specs; }
 const DeltaSpec& Cassette::delta_spec(int i) const {
@@ -334,7 +490,7 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
     const int n_active = sa_cassette.n_active_orbitals();
 
     CallSheet plan;
-    plan.sa_active = sa_cassette.microstates_active;  // already sorted-unique
+    plan.sa_active = sa_cassette.microstates_active;
 
     // Each cassette already folds its K2b_Fock delta F_MO carriers into
     // microstates_active, so the plain union covers every dereferenced microstate.

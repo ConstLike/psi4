@@ -36,7 +36,7 @@ set {
   reks_gvb_diis true
   reks_diis_formulation CFM
   guess SAD
-  reks [4, 4, 0]
+  reks [4, 4]
   reks_sa_weights [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
   reks_m_fon 1.99999999
   si_reks_configs [[0, 3]]

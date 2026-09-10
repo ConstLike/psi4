@@ -29,6 +29,7 @@
 #ifndef REKS_FON_SOLVER_H
 #define REKS_FON_SOLVER_H
 
+#include "reks_report_level.h"
 #include "reks_math.h"
 #include "reks_simplex.h"
 #include "psi4/libqt/qt.h"
@@ -36,6 +37,7 @@
 #include <functional>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <vector>
 #include <numeric>
 
@@ -55,6 +57,7 @@ struct FONObjective {
 struct Config1DNR {
     double lower_bound = 0.0;
     double grad_tol = 1e-10;
+    double energy_tol_factor = 0.0;
     double hess_threshold = 1e-10;
     bool reject_positive_hess = false;
     bool boundary_masking = false;
@@ -69,6 +72,7 @@ struct Config1DNR {
         Config1DNR c;
         c.lower_bound = 1.0;
         c.grad_tol = 1e-10;
+        c.energy_tol_factor = 10.0;
         c.hess_threshold = 1e-12;
         c.reject_positive_hess = false;
         c.boundary_masking = true;
@@ -104,10 +108,11 @@ struct MicroSolverConfig {
     double upper_bound = 2.0;
     /// Per-geminal simplex blocks; empty => per-coordinate box [lower_bound, upper_bound].
     std::vector<FonBlockSpec> blocks;
-    int debug_level = 0;             ///< >=1 fills history
+    bool collect_history = false;    ///< fills MicroSolverResult::history
 
     double gradient_tol = 0.0;       ///< ||grad|| (0 = disabled)
     double convergence_tol = 1e-12;  ///< ||dx|| (0 = disabled)
+    double energy_tol_factor = 0.0;  ///< predicted |dE| < factor*eps*max(1,|E|) (0 = disabled)
 
     double hess_threshold = 1e-10;
     bool reject_positive_hess = false;
@@ -127,8 +132,7 @@ struct MicroSolverResult {
     double energy = 0.0;
     bool converged = false;
     int nr_iterations = 0;
-    int total_ls_iterations = 0;
-    std::vector<MicroSolverIterInfo> history;  ///< populated if debug_level >= 1
+    std::vector<MicroSolverIterInfo> history;  ///< populated if cfg.collect_history
 };
 
 /// N-dim Newton-Raphson + golden-ratio line search FON solver: drives the
@@ -140,7 +144,9 @@ public:
     // Single-start Newton descent on the feasible set of cfg. Per iter:
     //   g = grad(x),  dx = -H_reg^{-1} g  (eigenvalue-regularized, or raw NR),
     //   x <- project(x + alpha dx)        (alpha from line search, or alpha = 1).
-    // Converge on ||g|| < gradient_tol or ||dx|| < convergence_tol.
+    // Converges on masked ||g|| < gradient_tol, ||dx|| < convergence_tol, or
+    // predicted |dE| < energy_tol_factor*eps*max(1,|E|); an exact zero step
+    // exits non-converged.
     MicroSolverResult solve(const FONObjective& obj,
                             const std::vector<double>& start,
                             const MicroSolverConfig& cfg) {
@@ -150,7 +156,6 @@ public:
 
         double E_current = obj.energy(result.fon);
         result.energy = E_current;
-        int total_ls = 0;
 
         for (int iter = 0; iter < cfg.max_nr_iter; ++iter) {
             auto grad = obj.gradient(result.fon);
@@ -174,7 +179,6 @@ public:
                 result.energy = E_current;
                 result.converged = true;
                 result.nr_iterations = iter;
-                result.total_ls_iterations = total_ls;
                 return result;
             }
 
@@ -196,10 +200,30 @@ public:
                 }
             }
 
+            // dE_lin = sum_i grad[i] * (clamp(x_i+dx_i, LB, UB) - x_i): first-order
+            // energy change of the box-clamped trial step.
+            if (cfg.energy_tol_factor > 0.0) {
+                double dE_lin = 0.0;
+                for (int i = 0; i < ndim_; ++i) {
+                    const double xi = std::max(cfg.lower_bound,
+                                               std::min(cfg.upper_bound,
+                                                        result.fon[i] + dx[i]));
+                    dE_lin += grad[i] * (xi - result.fon[i]);
+                }
+                const double dE_tol = cfg.energy_tol_factor *
+                                      std::numeric_limits<double>::epsilon() *
+                                      std::max(1.0, std::abs(E_current));
+                if (std::abs(dE_lin) < dE_tol) {
+                    result.energy = E_current;
+                    result.converged = true;
+                    result.nr_iterations = iter;
+                    return result;
+                }
+            }
+
             double actual_step_norm;
             if (cfg.use_line_search) {
                 auto ls = line_search(obj, result.fon, dx, E_current, cfg);
-                total_ls += ls.ls_iterations;
                 result.fon = ls.fon;
                 E_current = ls.energy;
                 actual_step_norm = ls.actual_step_norm;
@@ -216,7 +240,7 @@ public:
                 E_current = obj.energy(result.fon);
             }
 
-            if (cfg.debug_level >= 1) {
+            if (cfg.collect_history) {
                 MicroSolverIterInfo info;
                 info.iter = iter;
                 info.energy = E_current;
@@ -226,14 +250,18 @@ public:
                 result.history.push_back(info);
             }
 
-            // Zero-norm step is a stalled line search at a non-stationary point, not
-            // convergence; the actual_step_norm > 0.0 guard excludes it.
             if (cfg.convergence_tol > 0.0 && actual_step_norm > 0.0 &&
                 actual_step_norm <= cfg.convergence_tol) {
                 result.energy = E_current;
                 result.converged = true;
                 result.nr_iterations = iter + 1;
-                result.total_ls_iterations = total_ls;
+                return result;
+            }
+
+            if (actual_step_norm == 0.0) {
+                result.energy = E_current;
+                result.converged = false;
+                result.nr_iterations = iter + 1;
                 return result;
             }
         }
@@ -241,7 +269,6 @@ public:
         result.energy = E_current;
         result.converged = false;
         result.nr_iterations = cfg.max_nr_iter;
-        result.total_ls_iterations = total_ls;
         return result;
     }
 
@@ -255,7 +282,6 @@ private:
         std::vector<double> fon;
         double energy;
         double actual_step_norm;
-        int ls_iterations;
     };
 
     /// Regularized Newton dx = -H_reg^{-1} g via DSYEV; eigenvalues clamped to
@@ -279,6 +305,7 @@ private:
         std::vector<double> work(lwork);
         int info = C_DSYEV('V', 'L', ndim_, V.data(), ndim_, w.data(), work.data(), lwork);
 
+        // DSYEV failure: fixed-length steepest descent.
         if (info != 0) {
             double gnorm = vec_norm(grad);
             if (gnorm < 1e-14) return std::vector<double>(ndim_, 0.0);
@@ -393,7 +420,6 @@ private:
                          const MicroSolverConfig& cfg) const {
 
         double dx_norm = vec_norm(dx);
-        int total_ls = 0;
 
         int n_passes = cfg.two_pass_ls ? 2 : 1;
 
@@ -402,8 +428,6 @@ private:
             double factor = sign;
 
             for (int ls = 0; ls < cfg.max_ls_iter; ++ls) {
-                ++total_ls;
-
                 std::vector<double> x_trial(ndim_);
                 for (int i = 0; i < ndim_; ++i) {
                     x_trial[i] = x_current[i] + factor * dx[i];
@@ -418,7 +442,7 @@ private:
                         double d = x_trial[i] - x_current[i];
                         actual_norm += d * d;
                     }
-                    return {x_trial, E_trial, std::sqrt(actual_norm), total_ls};
+                    return {x_trial, E_trial, std::sqrt(actual_norm)};
                 }
 
                 double ls_bailout = (cfg.convergence_tol > 0.0) ? cfg.convergence_tol : 1e-14;
@@ -433,7 +457,7 @@ private:
             }
         }
 
-        return {x_current, E_current, 0.0, total_ls};
+        return {x_current, E_current, 0.0};
     }
 
     static void project(std::vector<double>& x, const MicroSolverConfig& cfg) {

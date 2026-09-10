@@ -48,7 +48,7 @@ namespace scf {
 
 /// Aggregate per-K weights into the per-microstate C_L vector (sized
 /// n_total_microstates: catalog L's from compute_C_L, extra determinants at
-/// their fixed ensemble weight). Pre: reel.fon_state must be current.
+/// their fixed ensemble weight). Pre: reel.fon_state is current.
 void compute_weights(const studio::Reel&       reel,
                      const studio::Cassette&   sa_cassette,
                      std::vector<double>&    C_L);
@@ -59,7 +59,6 @@ double compute_E_SA(const studio::Cassette&      sa_cassette,
                     const std::vector<double>& E_L,
                     const std::vector<double>& C_L);
 
-/// Per-microstate energy decomposition.
 struct MicrostateEnergy {
     double total;          ///< E_1e + E_2e + E_nuc (+ xc_correction)
     double E_1e;           ///< tr(Da H) + tr(Db H)
@@ -68,50 +67,54 @@ struct MicrostateEnergy {
 };
 
 /// Energy of microstate L from the cached Fock scalars (reel.E_Fa_L/E_Fb_L) and
-/// base densities (reel.base_densities[alpha_idx/beta_idx]). xc_correction is
-/// applied iff apply_xc; pass needs_xc && uv_potential present.
+/// one-electron traces (reel.base_density_e1[alpha_idx/beta_idx]).
 MicrostateEnergy microstate_energy(const studio::Reel& reel, int L,
-                                   int alpha_idx, int beta_idx,
-                                   const SharedMatrix& H, double E_nuc,
+                                   int alpha_idx, int beta_idx, double E_nuc,
                                    bool apply_xc);
 
-/// Build the base density matrices indexed by occupation bitmask:
-///   D_base[0]   = sum_{c<Ncore} c_c c_c^T  (core-only density; always built)
-///   D_base[p]   = D_base[0] + sum_{i: p>>i & 1} c_act_i c_act_i^T
-/// Only the bitmasks in `referenced_bitmasks` (the patterns the active pool's
-/// microstates actually dereference) are built; the rest are left untouched and
-/// are never read. Pattern 0 is always built since it seeds every other pattern.
-/// Reads only Ca and the active-MO mapping; FON state is not consumed.
+/// Refresh the core density and the one-electron trace of every referenced
+/// occupation pattern:
+///   reel.D_core            = sum_{c<Ncore} c_c c_c^T
+///   D_p                    = D_core + sum_{i: p>>i & 1} c_act_i c_act_i^T
+///   reel.base_density_e1[p] = tr(D_p . H) = tr(D_core . H) + sum_{i in p} c_i^T H c_i
+/// Only D_core is materialized; every other pattern is carried by its scalar trace.
 ///
 /// Pre:
-///   reel.base_densities sized to 2^n_active_orbitals (allocate_reel).
-///   referenced_bitmasks: the union of alpha/beta occupation bitmasks over the
-///     run-wide active microstate set (CallSheet::referenced_bitmask).
+///   reel.D_core allocated and reel.base_density_e1 sized to 2^n_active_orbitals.
+///   referenced_bitmasks: alpha/beta occupation bitmasks to populate (caller-selected).
 ///   active_mo: MO indices of the active orbitals (size = n_active).
-///   Ca: SO-basis MO coefficients (only first Ncore + n_active columns read).
+///   Ca: SO-basis MO coefficients (only the core columns and active_mo read).
+///   H: one-electron Hamiltonian.
 /// Post:
-///   reel.base_densities[p] populated for p in referenced_bitmasks (and 0).
+///   reel.D_core rebuilt from Ca; reel.base_density_e1[p] populated for p in
+///   referenced_bitmasks (and 0).
 void build_base_densities(const studio::Cassette&   cassette,
                           const std::vector<int>& referenced_bitmasks,
                           studio::Reel&             reel,
                           int                     Ncore,
                           const std::vector<int>& active_mo,
-                          const SharedMatrix&     Ca);
+                          const SharedMatrix&     Ca,
+                          const SharedMatrix&     H);
 
-/// JK build + per-orbital cache + closed-shell HF G assembly.
-/// Pushes [C_core?, c_act_0..N-1, C_occ] through jk, clones outputs into
-/// reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act, aliases the closed-shell
-/// HF slot (J_at_c_occ / K_at_c_occ / wK_at_c_occ), and writes
+/// JK build + per-orbital cache + closed-shell HF G assembly (HF part only;
+/// XC not included in G_out):
 ///   G_out = 2 J_at_c_occ - alpha K_at_c_occ - beta wK_at_c_occ
-/// (HF part only; the caller folds in the closed-shell RV XC).
+/// Clones JK output into reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act;
+/// aliases (not clones) the closed-shell HF slot J_at_c_occ/K_at_c_occ/wK_at_c_occ.
+///
+/// `pair_k_demand` requests reel.K_act irrespective of the functional: a build
+/// without exact exchange then pays one extra J-off pass over the n_active columns.
 ///
 /// Pre:
-///   reel.base_densities populated by scf::build_base_densities.
 ///   C_occ_cache: SO-basis occupied orbital block.
 /// Post:
 ///   reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act populated.
-///   J_at_c_occ/K_at_c_occ/wK_at_c_occ aliased to jk's C_occ slot.
-///   G_out assembled.
+///   reel.K_act holds plain exchange K(c_i c_i^T) or is empty; a wcombine JK folds K
+///     into wK and leaves it empty.
+///   reel.K_core populated only when the Fock itself applies exact exchange.
+///   J_at_c_occ/K_at_c_occ/wK_at_c_occ and G_out populated only when
+///     functional.needs_xc() && functional.is_gga() && functional.x_alpha() < 0.01;
+///     left untouched otherwise.
 void build_jk_cache(
     const studio::Cassette&         cassette,
     studio::Reel&                   reel,
@@ -124,36 +127,35 @@ void build_jk_cache(
     SharedMatrix&                 J_at_c_occ,
     SharedMatrix&                 K_at_c_occ,
     SharedMatrix&                 wK_at_c_occ,
-    SharedMatrix                  G_out);
+    SharedMatrix                  G_out,
+    bool                          pair_k_demand);
 
-/// Per-L grid-direct microstate XC. Sweeps the grid ONCE (shared chi) over
-/// microstate_Ls and emits, per L, the MO quantities WITHOUT forming a per-L AO
-/// V_xc: reel.Vxc_arows_a/b_L (active rows of
-/// C^T V_xc^L C), reel.Vxc_diag_a/b_L (MO diagonal, need_diag only), reel.E_xc_L,
-/// and reel.tr_D_Vxc_a/b_L = tr(rho^L_s V_xc^L_s). Accumulates the single
-/// C_L-weighted AO back-projection Sum_L C_L V_xc^L into reel.V_acc_xc_a/b.
-/// need_diag=true fills the full nmo diagonal;
-/// need_diag=false fills only the active diagonal.
+/// Per-L grid-direct microstate XC, without forming a per-L AO V_xc:
+///   reel.Vxc_arows_a/b_L = active rows of C^T V_xc^L C
+///   reel.Vxc_diag_a/b_L  = MO diagonal (need_diag only)
+///   reel.tr_D_Vxc_a/b_L  = tr(rho^L_s V_xc^L_s)
+///   reel.E_xc_L          = grid quadrature XC energy
+/// Accumulates the C_L-weighted AO back-projection Sum_L C_L V_xc^L into
+/// reel.V_acc_xc_a/b.
 ///
 /// Allocations of reel.Vxc_arows_*_L/Vxc_diag_*_L/E_xc_L/tr_D_Vxc_*_L stay sized to
-/// n_total_microstates (stable slot indexing); only the cassette-listed slots
-/// are filled per call.
+/// n_total_microstates; only the cassette-listed slots are filled per call.
 ///
 /// Pre:
-///   reel.base_densities populated by scf::build_base_densities.
 ///   Ca_full: Fock-basis MOs (reel.Ca_fock_transform); active_mo contiguous (Ncore+i).
-/// `microstate_Ls` is the explicit work set (global catalog L), a subset of
-/// `cassette`'s own pool; occupation is read via cassette.microstate(L), so the
-/// owning cassette drives the build.
+///   microstate_Ls: work set in the run-wide (global) L numbering (catalog
+///     records, then extras tail).
 /// Post:
-///   reel.Vxc_arows_a/b_L[L] / Vxc_diag_a/b_L[L] / E_xc_L[L] / tr_D_Vxc_a/b_L[L]
-///     populated for L in microstate_Ls when needs_xc; reel.V_acc_xc_a/b accumulated.
+///   no-op (nothing written) when !needs_xc, uv_potential null, or microstate_Ls empty.
 ///   uv_potential->quadrature_values() RHO_A/RHO_B refreshed with the C_L-weighted
 ///     density integral (grid-electron diagnostic).
-///   no-op (early return, nothing written) when !needs_xc, uv_potential null, or empty L set.
+/// `mo_lo` / `mo_width` select the MO column window the active rows carry; the SA pool
+/// takes the full row (0, nmo), every other pool the active block (Ncore, n_active).
+/// `want_v_acc` writes reel.V_acc_xc_{a,b}; without it the grid sweep drops the whole
+/// C_L-weighted AO back-projection.
 void build_microstate_xc(
     studio::Reel&                   reel,
-    const studio::Cassette&         cassette,
+    const studio::Cassette&         sa_cassette,
     const std::vector<int>&         microstate_Ls,
     int                           Ncore,
     psi::SuperFunctional&         functional,
@@ -161,7 +163,10 @@ void build_microstate_xc(
     const SharedMatrix&           Ca_full,
     const std::vector<int>&       active_mo,
     const std::vector<double>&    C_L,
-    bool                          need_diag);
+    bool                          need_diag,
+    int                           mo_lo,
+    int                           mo_width,
+    bool                          want_v_acc);
 
 /// Gradient-tract lazy store: per-L FULL AO V_xc^L into reel.Vxc_AO_a/b_L for
 /// every microstate of the SA work set and all SI cassettes (extras included).
@@ -179,8 +184,7 @@ void build_full_vxc_ao(
     const SharedMatrix&                Ca_full,
     const std::vector<int>&            active_mo);
 
-/// Which exchange terms enter the Fock and at what scale, read from the
-/// functional + JK.
+/// Which exchange terms enter the Fock, and at what scale.
 struct FockExchangePolicy {
     bool   apply_K  = false;   ///< is_x_hybrid && !reel.K_act.empty() && !wcombine
     double k_scale  = 0.0;     ///< functional.x_alpha()
@@ -208,51 +212,69 @@ void add_exchange_pattern(SharedMatrix out, const studio::Reel& reel,
 /// For each L in microstate_Ls:
 ///   - assembles F_AO = H + J_pattern + (hybrid)*K_pattern + (lrc)*wK_pattern
 ///     (V_xc is NOT in the AO Fock; it enters the MO Fock as the grid-direct
-///     diagonal + active rows from build_microstate_xc)
+///     diagonal + active rows)
 ///   - caches reel.E_Fa/Fb_L[L] = D_a/b . F_AO (+ tr(D.V_xc) when needs_xc)
-///   - extracts the MO Fock (full diagonal + active rows) into
+///   - extracts the MO Fock (diagonal + active rows) into
 ///     reel.F_MO_diag_*_L[L] / reel.F_MO_arows_*_L[L].
 /// Only the diagonal and active rows of F_MO are formed; the off-diagonal
 /// (uniform-weight) bulk is never materialized here.
-/// `microstate_Ls` is the explicit work set (global catalog L); `cassette`
-/// supplies catalog capabilities only.
+/// `microstate_Ls`: work set in the run-wide (global) L numbering.
+/// `need_full_diag` selects the diagonal extent: true builds it over all nmo,
+/// false over the active window [Ncore, Ncore + n_active) only. The energy trace
+/// is exact either way. Pass the same value as build_microstate_xc's `need_diag`.
 ///
 /// Pre:
 ///   reel.Ca_fock_transform = clone of the Fock-basis Ca (set by caller).
 ///   reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act populated by
 ///     scf::build_jk_cache.
-///   reel.base_densities populated by scf::build_base_densities.
 ///   reel.Vxc_arows_a/b_L / Vxc_diag_a/b_L populated for those L's by
 ///     build_microstate_xc when functional.needs_xc().
+///   D_core = C_core C_core^T over the FIRST Ncore columns of
+///     reel.Ca_fock_transform. Read only when !need_full_diag && Ncore > 0; may
+///     be null otherwise.
+/// `mo_lo` / `mo_width` select the MO column window every per-L row carries, and must
+/// match the window build_microstate_xc was given for the same L's. The window has to
+/// cover the active block, so mo_lo <= Ncore and mo_lo + mo_width >= Ncore + n_active.
 /// Post:
 ///   reel.E_Fa_L[L] / reel.E_Fb_L[L] populated for the L's.
-///   reel.F_MO_diag_*_L[L] / reel.F_MO_arows_*_L[L] populated for the L's.
+///   reel.F_MO_arows_*_L[L] populated for the L's, n_active x mo_width.
+///   reel.F_MO_diag_*_L[L] sized mo_width for the L's, valid over the extent
+///     `need_full_diag` selects and zero outside it.
+///   reel.fock_aa_row[L] / reel.fock_aa carry the active block of F_MO_a - F_MO_b.
+///   reel.temp_buffer clobbered when need_full_diag.
 void build_sa_focks_MO(
     studio::Reel&                        reel,
-    const studio::Cassette&              cassette,
+    const studio::Cassette&              sa_cassette,
     const std::vector<int>&              microstate_Ls,
     int                                Ncore,
     psi::SuperFunctional&              functional,
     psi::JK&                           jk,
-    const SharedMatrix&                H);
+    const SharedMatrix&                H,
+    const SharedMatrix&                D_core,
+    bool                               need_full_diag,
+    int                                mo_lo,
+    int                                mo_width);
 
-/// Post-SCF: fill the per-L Fock cache (reel.F_MO_*, reel.E_Fa/Fb_L,
-/// reel.Vxc_arows/diag_*_L, reel.E_xc_L, reel.tr_D_Vxc_*_L) for the SI microstates the SCF
-/// loop did not build (SCF built only the sa_cassette L set). Iterates
-/// `si_cassettes`: for each, the
-/// microstates not in the SCF live set (Cassette::active on sa_cassette) and not
-/// yet built this pass are passed as the work set to build_microstate_xc +
-/// build_sa_focks_MO, driven by that si_cassette's own pool (no out-of-pool
-/// occupation reads). The JK cache from the last SCF iter is reused (no
-/// build_jk_cache call) since Ca / Da are unchanged.
+/// Post-SCF: fills the per-L Fock cache for si_cassettes' microstates not in
+/// the SA cassette's active set, occupation read via sa_cassette. Reuses the
+/// JK cache from the last SCF iteration (Ca/Da unchanged); no build_jk_cache
+/// call. Built over the active MO window with no MO diagonal; the active
+/// block is stored in reel.fock_aa and the per-L rows released before return.
 ///
 /// Pre:
-///   reel.Ca_fock_transform = SCF-snapshot Ca (set per SCF iter by the caller);
-///     reused for AO->MO so SI L's share the sa_cassette L's MO basis.
-///   reel JK cache (J_core/J_act/...) valid from the last SCF iter.
+///   reel.Ca_fock_transform: SCF-snapshot Ca (set per SCF iter by caller);
+///     shared MO basis for SA and SI L's.
+///   reel JK cache (J_core/J_act/...) valid from the last SCF iteration.
 /// Post:
-///   reel Fock-cache slots filled for each si_cassette's microstates that are not
-///   in sa_cassette (the SI L's referenced by an si_cassette but not built during SCF).
+///   reel.fock_aa_row[L] / reel.fock_aa carry the active-block Fock difference
+///   for each si_cassette microstate not in the SA cassette's active set;
+///   reel.E_Fa/Fb_L, reel.E_xc_L, reel.tr_D_Vxc_*_L filled for them.
+///   reel.F_MO_*/Vxc_* rows of those L's released again.
+///   reel.temp_buffer clobbered.
+/// keep_full_mo_rows: build these microstates' MO Fock rows over the whole MO range
+/// and leave them in the Reel. The energy tract needs only the active block, which
+/// reel.fock_aa keeps, so it releases the rows; the analytic SI gradient's rotation
+/// channel reads F_MO_arows_*[L](p, v) for every MO v and needs them retained.
 void fill_missing_si_focks(
     studio::Reel&                          reel,
     const studio::Cassette&                sa_cassette,
@@ -263,30 +285,29 @@ void fill_missing_si_focks(
     const SharedMatrix&                Ca_full,
     const std::vector<int>&            active_mo,
     psi::JK&                           jk,
-    const SharedMatrix&                H);
+    const SharedMatrix&                H,
+    bool                               keep_full_mo_rows);
 
 /// Populate E_L[Ls] for catalog L's listed in cassette.microstates_active
-/// but NOT in sa_cassette.microstates_active. Reads cached per-L Fock scalars
-/// (reel.E_Fa_L / E_Fb_L) and XC scalars (reel.tr_D_Vxc_a/b_L, reel.E_xc_L).
-/// No JK or XC compute calls.
+/// but NOT in the SA cassette's active set, from cached per-L Fock and XC
+/// scalars. No JK or XC compute calls.
 ///
 /// Pre:
 ///   reel.E_Fa_L / .E_Fb_L / .tr_D_Vxc_a/b_L sized n_total_microstates and
 ///   populated for SI L's by scf::build_sa_focks_MO + build_microstate_xc.
 ///   reel.E_xc_L sized n_total_microstates when needs_xc.
-///   reel.base_densities indexed by occupation bitmask (size 2^M).
+///   reel.base_density_e1 indexed by occupation bitmask (size 2^n_active_orbitals),
+///   populated by scf::build_base_densities.
 /// Post:
-///   E_L[Ls] written for Ls in cassette \ sa_cassette.
+///   E_L[Ls] written for Ls in cassette \ SA cassette's active set.
 void build_si_microstate_focks(const studio::Reel&                  reel,
                                const studio::Cassette&              cassette,
                                const studio::Cassette&              sa_cassette,
-                               const SharedMatrix&                H,
                                double                             nuclear_repulsion,
                                bool                               needs_xc,
                                std::vector<double>&               E_L);
 
-/// Build coupling Fock F_reks_MO (zeroed, then upper-triangle accumulated,
-/// then symmetrized) and accumulate Lagrangian multipliers in
+/// Build coupling Fock F_reks_MO and accumulate Lagrangian multipliers in
 /// reel.lagrangians. Driven over the SCF pool sa_cassette.microstates().
 ///
 /// Pre:
@@ -296,7 +317,7 @@ void build_si_microstate_focks(const studio::Reel&                  reel,
 ///   C_L[L] populated by scf::compute_weights; size = n_total_microstates.
 /// Post:
 ///   F_reks_MO is symmetric, MO-basis coupling Fock.
-///   reel.lagrangians resized to catalog.data->n_lagrangian_pairs and filled.
+///   reel.lagrangians resized to sa_cassette.n_lagrangian_pairs() and filled.
 void assemble_F_reks_MO(studio::Reel&                        reel,
                         const studio::Cassette&              sa_cassette,
                         const std::vector<double>&         C_L,

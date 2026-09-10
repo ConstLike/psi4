@@ -72,6 +72,46 @@ double diag_H(const studio::Cassette& cassette, int K,
     return E;
 }
 
+
+// Catalog view bound to the blob sector this cassette's configs live in. The
+// coupling value pools and the fock/eri selector columns are numbered from that
+// sector's first row, so a pool read through any other view lands on foreign rows.
+studio::Catalog cassette_view(const studio::Catalog& cat,
+                              const studio::Cassette& cassette) {
+    if (cassette.K_indices.empty()) {
+        throw std::runtime_error(
+            "REKS cpreks::cassette_view: the cassette carries no configs, so no "
+            "catalog sector can be resolved for its coupling pools.");
+    }
+    studio::Catalog view = cat;
+    view.active_sector = cat.sector_of_config(cassette.K_indices.front());
+    return view;
+}
+
+// AO density of one occupation pattern: D = C_occ C_occ^T over the core columns
+// plus the active columns the bitmask sets, taken from the Fock-snapshot orbitals
+// Ca -- the basis every per-microstate Fock and energy was evaluated in.
+SharedMatrix occupation_density(const SharedMatrix& Ca, int nso, int Ncore,
+                                const std::vector<int>& active_mo, int bitmask) {
+    std::vector<int> cols;
+    cols.reserve(static_cast<size_t>(Ncore) + active_mo.size());
+    for (int c = 0; c < Ncore; ++c) cols.push_back(c);
+    for (size_t i = 0; i < active_mo.size(); ++i)
+        if (bitmask & (1 << i)) cols.push_back(active_mo[i]);
+
+    auto D = std::make_shared<Matrix>("D_base", nso, nso);
+    if (cols.empty()) return D;
+    const int n_occ = static_cast<int>(cols.size());
+    Matrix C_occ("C_occ", nso, n_occ);
+    double** Cp = Ca->pointer(0);
+    double** Op = C_occ.pointer(0);
+    for (int mu = 0; mu < nso; ++mu)
+        for (int j = 0; j < n_occ; ++j) Op[mu][j] = Cp[mu][cols[j]];
+    C_DGEMM('N', 'T', nso, nso, n_occ, 1.0, Op[0], n_occ, Op[0], n_occ, 0.0,
+            D->pointer(0)[0], nso);
+    return D;
+}
+
 // The relax stationarity residual vector G_r = dH_{K_prim(r)}/dn_r at fons.
 std::vector<double> relax_residual(const FonSystem& fsys,
                                    const studio::Cassette& union_si_cassette,
@@ -286,6 +326,8 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                const std::vector<SharedMatrix>& F_arows_a_L,
                                const std::vector<SharedMatrix>& F_arows_b_L,
                                const std::vector<int>& active_mo_indices,
+                               const std::vector<int>& fock_aa_row,
+                               const std::vector<double>& fock_aa,
                                const ActiveEriTiles& active_eri,
                                const std::vector<double>& lagrangians,
                                double hf_exchange_fraction) {
@@ -314,11 +356,17 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
         }
     }
 
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
-                                 deck.catalog->data->n_configs, -1);
-    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
+    // CSR pair index of every ordered config pair the catalog couples.
+    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
+    const int n_configs = static_cast<int>(cat.data->n_configs);
+    std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
+    {
+        const int* row_ptr = cat.pair_row_ptr();
+        const int* key_j   = cat.pair_key_j();
+        for (int K = 0; K + 1 < cat.data->n_pair_rows; ++K)
+            for (int p = row_ptr[K]; p < row_ptr[K + 1]; ++p)
+                pair_of[static_cast<size_t>(K) * n_configs + key_j[p]] = p;
+    }
 
     const int n_micro = si_cassette.n_catalog_microstates();
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
@@ -326,43 +374,47 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
 
     // Bind the interned coupling pool pointers once; the H/S value and
-    // FON-derivative evaluators below read the same tables.
-    const uint8_t* base = deck.catalog->base;
-    const auto* fon_pool      = deck.catalog->fon_pool(base);
-    const auto* fon_idx       = deck.catalog->fon_idx(base);
-    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
-    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
-    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
-    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
-    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
-    const auto* fock_pack     = deck.catalog->fock_pack(base);
-    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
-    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
-    const auto* eri_pack      = deck.catalog->eri_pack(base);
-    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
-    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
-    auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_H(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
-            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
-            eri_pack, lagr_row_pool, f, E_L, F_arows_a_L, F_arows_b_L,
-            active_mo_indices, active_eri, lagrangians);
+    // FON-derivative evaluators below read the same tables. The fock/eri selector
+    // columns are varint-coded and decoded to this cassette's reach.
+    const uint8_t* base = cat.base;
+    const auto* fon_pool      = cat.fon_pool(base);
+    const auto* fon_idx       = cat.fon_idx(base);
+    const auto* fon_slot_pool = cat.fon_slot_pool(base);
+    const auto* fon_slot_idx  = cat.fon_slot_idx(base);
+    const auto* coeff_pool    = cat.coeff_pool(base);
+    const auto* e_val_pool    = cat.e_val_pool(base);
+    const auto* fock_idxpart  = cat.fock_idxpart(base);
+    const auto* fock_valpart  = cat.fock_valpart(base);
+    const auto* eri_idxpart   = cat.eri_idxpart(base);
+    const auto* eri_valpart   = cat.eri_valpart(base);
+    const auto* lagr_row_pool = cat.lagr_row_pool(base);
+    const auto* s_row_pool    = cat.s_row_pool(base);
+    const studio::SelectorPacks packs = studio::decode_selector_packs(
+        cat, studio::selector_demand(si_cassette));
+    const int n_active = si_cassette.n_active_orbitals();
+    std::vector<int> win_scratch;
+    auto EH = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_H(win, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, coeff_pool, e_val_pool, fock_idxpart,
+            fock_valpart, packs.fock.data(), eri_idxpart, eri_valpart,
+            packs.eri.data(), lagr_row_pool, f, E_L, fock_aa_row, fock_aa,
+            n_active, active_eri, lagrangians);
     };
-    auto ES = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_S(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, s_row_pool, f);
+    auto ES = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_S(win.s_idx, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, coeff_pool, s_row_pool, f);
     };
-    auto dEH = [&](const studio::coupling::PairCoupling& pr, int gen, int g, int comp, int width,
+    auto dEH = [&](const studio::coupling::PairValues& win, int gen, int g, int comp, int width,
                    const std::vector<double>& dW) {
-        return studio::grad::eval_pair_dH_dn(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
-            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
-            eri_pack, lagr_row_pool, gen, g, comp, width, fons, E_L, F_arows_a_L,
-            F_arows_b_L, active_mo_indices, active_eri, lagrangians, dW);
+        return studio::grad::eval_pair_dH_dn(win, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, coeff_pool, e_val_pool, fock_idxpart,
+            fock_valpart, packs.fock.data(), eri_idxpart, eri_valpart,
+            packs.eri.data(), lagr_row_pool, gen, g, comp, width, fons, E_L,
+            fock_aa_row, fock_aa, n_active, active_eri, lagrangians, dW);
     };
-    auto dES = [&](const studio::coupling::PairCoupling& pr, int gen, int g, int comp, int width) {
-        return studio::grad::eval_pair_dS_dn(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, s_row_pool, gen, g, comp, width, fons);
+    auto dES = [&](const studio::coupling::PairValues& win, int gen, int g, int comp, int width) {
+        return studio::grad::eval_pair_dS_dn(win.s_idx, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, coeff_pool, s_row_pool, gen, g, comp, width, fons);
     };
 
     // Diagonal values once (damping arguments).
@@ -398,15 +450,16 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
             for (int j = i + 1; j < n; ++j) {
                 int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
                 if (lo > hi) std::swap(lo, hi);
-                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
                 if (p < 0) continue;
-                const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
-                double Hij = EH(pe, fons);
+                const studio::coupling::PairValues win =
+                    si_cassette.pair_values(p, win_scratch);
+                double Hij = EH(win, fons);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
                     const double dE = Hdiag[i] - Hdiag[j];
                     Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
                 }
-                const double Sij = ES(pe, fons);
+                const double Sij = ES(win, fons);
                 S_mat[i * n + j] = S_mat[j * n + i] = Sij;
                 Hc[i] += Hij * c[j];
                 Hc[j] += Hij * c[i];
@@ -446,19 +499,20 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
             for (int j = i + 1; j < n; ++j) {
                 int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
                 if (lo > hi) std::swap(lo, hi);
-                const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
+                const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
                 if (p < 0) continue;
-                const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
-                double dH = dEH(pe, var.gen, var.g, var.comp, width, dW);
+                const studio::coupling::PairValues win =
+                    si_cassette.pair_values(p, win_scratch);
+                double dH = dEH(win, var.gen, var.g, var.comp, width, dW);
                 if (damping_live && si_cassette.has_b50_pair(lo, hi)) {
-                    const double H0 = EH(pe, fons);
+                    const double H0 = EH(win, fons);
                     const double dE = Hdiag[i] - Hdiag[j];
                     const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                     const double dD = -4.0 * p2 * dE * dE * dE * D *
                                       (dHdiag[i] - dHdiag[j]);
                     dH = D * dH + H0 * dD;
                 }
-                const double dS = dES(pe, var.gen, var.g, var.comp, width);
+                const double dS = dES(win, var.gen, var.g, var.comp, width);
                 Yv += (cb[i] * c[j] + cb[j] * c[i]) * (dH - tg.E_m * dS);
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
                 // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S) and
@@ -499,46 +553,54 @@ std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
     std::vector<double> w(sa.size(), 0.0);
 
     // Global catalog config index -> local SI position (coeffs column); -1 for
-    // configs outside this SI pool. sdet_pairs are keyed by GLOBAL config index,
-    // so a pair with either config absent from the pool carries zero amplitude
-    // and is skipped. Identity map when K_indices == [0, n_configs).
+    // configs outside this SI pool. The shared-determinant rows are keyed by GLOBAL
+    // config index, so a pair with either config absent from the pool carries zero
+    // amplitude and is skipped. Identity map when K_indices == [0, n_configs).
     std::vector<int> global_to_local(static_cast<size_t>(si_cassette.n_configs()), -1);
     for (int loc = 0; loc < n_si; ++loc)
         global_to_local[si_cassette.K_indices[loc]] = loc;
 
-    const int               n_pairs = si_cassette.n_sdet_pairs();
-    const studio::SdetPair*  pairs   = si_cassette.sdet_pairs();
-    const studio::SdetDet*   dets    = si_cassette.sdet_dets();
+    const int*                n_dets  = si_cassette.sdet_row_ptr();
+    const studio::SdetHolder* holders = si_cassette.sdet_holders();
+    if (n_dets == nullptr || holders == nullptr) return w;
 
-    for (int pi = 0; pi < n_pairs; ++pi) {
-        const studio::SdetPair& pr  = pairs[pi];
-        const int               li  = global_to_local[pr.key_i];
-        const int               lj  = global_to_local[pr.key_j];
-        if (li < 0 || lj < 0) continue;
-        const double aKi_I = sir.coeffs[static_cast<size_t>(I) * n_si + li];
-        const double aKj_J = sir.coeffs[static_cast<size_t>(J) * n_si + lj];
-        const double aKj_I = sir.coeffs[static_cast<size_t>(I) * n_si + lj];
-        const double aKi_J = sir.coeffs[static_cast<size_t>(J) * n_si + li];
+    // The table is held by determinant: the configs sharing determinant D are the holders
+    // of D's row, so the channel's config pairs are that row's holder pairs. A holder
+    // whose config is outside the SI pool carries zero amplitude and is skipped.
+    std::vector<int> local;   // in-pool holders of the current determinant
+    for (int d = 0; d < si_cassette.n_sdet_dets(); ++d) {
+        local.clear();
+        for (int hIdx = n_dets[d]; hIdx < n_dets[d + 1]; ++hIdx)
+            if (global_to_local[holders[hIdx].config] >= 0) local.push_back(hIdx);
+        if (local.size() < 2) continue;   // one holder shares this determinant with nobody
 
-        for (size_t k = 0; k < sa.size(); ++k) {
-            const int gen  = sa[k].gen;
-            const int g    = sa[k].g;
-            const int comp = sa[k].comp;
-            double acc = 0.0;
-            for (int d = 0; d < pr.det_n; ++d) {
-                const studio::SdetDet& sd = dets[pr.det_off + d];
-                double c_bra = 0.0, dc_bra = 0.0;  // c_{K_i,D}, dc_{K_i,D}/dn_k
-                double c_ket = 0.0, dc_ket = 0.0;  // c_{K_j,D}, dc_{K_j,D}/dn_k
-                si_cassette.eval_sdet_coeff_jet(sd.bra_off, sd.bra_n, fons,
-                                                gen, g, comp, c_bra, dc_bra);
-                si_cassette.eval_sdet_coeff_jet(sd.ket_off, sd.ket_n, fons,
-                                                gen, g, comp, c_ket, dc_ket);
-                // (L=K_i, M=K_j): a_{K_i,I} a_{K_j,J} c_{K_i,D} dc_{K_j,D}/dn_k
-                acc += aKi_I * aKj_J * c_bra * dc_ket;
-                // (L=K_j, M=K_i): a_{K_j,I} a_{K_i,J} c_{K_j,D} dc_{K_i,D}/dn_k
-                acc += aKj_I * aKi_J * c_ket * dc_bra;
+        for (size_t a = 0; a < local.size(); ++a) {
+            for (size_t b = a + 1; b < local.size(); ++b) {
+                const studio::SdetHolder& ha = holders[local[a]];
+                const studio::SdetHolder& hb = holders[local[b]];
+                const int li = global_to_local[ha.config];
+                const int lj = global_to_local[hb.config];
+                const double aKi_I = sir.coeffs[static_cast<size_t>(I) * n_si + li];
+                const double aKj_J = sir.coeffs[static_cast<size_t>(J) * n_si + lj];
+                const double aKj_I = sir.coeffs[static_cast<size_t>(I) * n_si + lj];
+                const double aKi_J = sir.coeffs[static_cast<size_t>(J) * n_si + li];
+
+                for (size_t k = 0; k < sa.size(); ++k) {
+                    const int gen  = sa[k].gen;
+                    const int g    = sa[k].g;
+                    const int comp = sa[k].comp;
+                    double c_bra = 0.0, dc_bra = 0.0;  // c_{K_i,D}, dc_{K_i,D}/dn_k
+                    double c_ket = 0.0, dc_ket = 0.0;  // c_{K_j,D}, dc_{K_j,D}/dn_k
+                    si_cassette.eval_sdet_coeff_jet(ha.term_win, fons,
+                                                    gen, g, comp, c_bra, dc_bra);
+                    si_cassette.eval_sdet_coeff_jet(hb.term_win, fons,
+                                                    gen, g, comp, c_ket, dc_ket);
+                    // (L=K_i, M=K_j): a_{K_i,I} a_{K_j,J} c_{K_i,D} dc_{K_j,D}/dn_k
+                    // (L=K_j, M=K_i): a_{K_j,I} a_{K_i,J} c_{K_j,D} dc_{K_i,D}/dn_k
+                    w[k] += aKi_I * aKj_J * c_bra * dc_ket +
+                            aKj_I * aKi_J * c_ket * dc_bra;
+                }
             }
-            w[k] += acc;
         }
     }
     return w;
@@ -660,7 +722,8 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
 
-    const auto& fons = reel.fon_state;
+    // FON state is per run sector; the SA side reads its own cassette's sector.
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_micro = si_cassette.n_catalog_microstates();
 
     XResult res;
@@ -670,38 +733,45 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
     double** Mp = res.M_value->pointer(0);
 
-    // Bind the interned coupling pool pointers once.
-    const uint8_t* base = deck.catalog->base;
-    const auto* fon_pool      = deck.catalog->fon_pool(base);
-    const auto* fon_idx       = deck.catalog->fon_idx(base);
-    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
-    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
-    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
-    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
-    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
-    const auto* fock_pack     = deck.catalog->fock_pack(base);
-    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
-    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
-    const auto* eri_pack      = deck.catalog->eri_pack(base);
-    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
-    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
-    auto fonp = [&](int off, int nf, const studio::FONSnapshot& f) {
+    // Bind the interned coupling pool pointers once; the fock/eri selector columns
+    // are varint-coded and decoded to this cassette's reach.
+    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
+    const uint8_t* base = cat.base;
+    const auto* fon_pool      = cat.fon_pool(base);
+    const auto* fon_idx       = cat.fon_idx(base);
+    const auto* fon_slot_pool = cat.fon_slot_pool(base);
+    const auto* fon_slot_idx  = cat.fon_slot_idx(base);
+    const auto* coeff_pool    = cat.coeff_pool(base);
+    const auto* e_val_pool    = cat.e_val_pool(base);
+    const auto* fock_idxpart  = cat.fock_idxpart(base);
+    const auto* fock_valpart  = cat.fock_valpart(base);
+    const auto* eri_idxpart   = cat.eri_idxpart(base);
+    const auto* eri_valpart   = cat.eri_valpart(base);
+    const auto* lagr_row_pool = cat.lagr_row_pool(base);
+    const studio::SelectorPacks packs = studio::decode_selector_packs(
+        cat, studio::selector_demand(si_cassette));
+    std::vector<int> win_scratch;
+    auto fonp = [&](int64_t off, int nf, const studio::FONSnapshot& f) {
         return studio::fon_product(fon_pool, fon_slot_pool, fon_idx,
                                    fon_slot_idx, off, nf, f, &f_interp);
     };
-    auto EH = [&](const studio::coupling::PairCoupling& pr, const studio::FONSnapshot& f) {
-        return studio::coupling::eval_pair_H(pr, base, fon_pool, fon_idx,
-            fon_slot_pool, fon_slot_idx, e_val_pool, fock_idxpart,
-            fock_valpart, fock_pack, eri_idxpart, eri_valpart,
-            eri_pack, lagr_row_pool, f, reel.E_L, reel.F_MO_arows_a_L,
-            reel.F_MO_arows_b_L, active_mo_indices, active_eri, reel.lagrangians);
+    auto EH = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+        return studio::coupling::eval_pair_H(win, fon_pool, fon_idx,
+            fon_slot_pool, fon_slot_idx, coeff_pool, e_val_pool, fock_idxpart,
+            fock_valpart, packs.fock.data(), eri_idxpart, eri_valpart,
+            packs.eri.data(), lagr_row_pool, f, reel.E_L, reel.fock_aa_row,
+            reel.fock_aa, n_active, active_eri, reel.lagrangians);
     };
 
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
-                                 deck.catalog->data->n_configs, -1);
-    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
+    const int n_configs = static_cast<int>(cat.data->n_configs);
+    std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
+    {
+        const int* row_ptr = cat.pair_row_ptr();
+        const int* key_j   = cat.pair_key_j();
+        for (int K = 0; K + 1 < cat.data->n_pair_rows; ++K)
+            for (int p = row_ptr[K]; p < row_ptr[K + 1]; ++p)
+                pair_of[static_cast<size_t>(K) * n_configs + key_j[p]] = p;
+    }
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
     for (int i = 0; i < n; ++i) {
@@ -742,9 +812,10 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
         for (int j = i + 1; j < n; ++j) {
             int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
             if (lo > hi) std::swap(lo, hi);
-            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
+            const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
             if (p < 0) continue;
-            const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
+            const studio::coupling::PairValues win =
+                si_cassette.pair_values(p, win_scratch);
             const double cc = cb[i] * c[j] + cb[j] * c[i];
 
             double D = 1.0;
@@ -754,7 +825,7 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
                 // diagonal occupation-difference channels of K_i and K_j.
-                const double H0 = EH(pe, fons);
+                const double H0 = EH(win, fons);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
                 si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
@@ -764,14 +835,12 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                     W_L[L] -= chain * C_K[L];
             }
 
-            const int* e_pack   = pe.n_e    ? reinterpret_cast<const int*>(base + pe.e_off)    : nullptr;
-            const int* fock_idx = pe.n_fock ? reinterpret_cast<const int*>(base + pe.fock_off) : nullptr;
-            const int* lagr_idx = pe.n_lagr ? reinterpret_cast<const int*>(base + pe.lagr_off) : nullptr;
-            const int* eri_idx  = pe.n_eri  ? reinterpret_cast<const int*>(base + pe.eri_off)  : nullptr;
             // E terms: occupation-difference channel at the term's microstate.
-            for (int t = 0; t < pe.n_e; ++t) {
-                const int L = e_pack[2 * t];
-                const studio::coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
+            const int n_e = win.e_pack.n / 2;   // e_pack holds (L, val_id) per element
+            for (int t = 0; t < n_e; ++t) {
+                const int L = win.e_pack[2 * t];
+                const studio::grad::ValTerm e = studio::grad::load_val(
+                    coeff_pool, e_val_pool[win.e_pack[2 * t + 1]].word);
                 W_L[L] += cc * D * e.coeff * fonp(e.fon_off, e.fon_n, fons);
             }
 
@@ -779,35 +848,40 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             // kernel carrier each. Spin-fold: the energy term is
             // coeff*fon*(F_a - F_b); emit BOTH spin channels with folded sign
             // (alpha = +wt on F_a, beta = -wt on F_b).
-            for (int t = 0; t < pe.n_fock; ++t) {
-                const studio::coupling::FockTerm f = studio::coupling::gather_fock(
-                    fock_idxpart, fock_valpart, fock_pack, fock_idx[t]);
+            for (int t = 0; t < win.fock_idx.n; ++t) {
+                const int row = win.fock_idx[t];
+                const studio::coupling::FockIdxPart& ip =
+                    fock_idxpart[packs.fock[2 * row]];
+                const studio::grad::ValTerm f = studio::grad::load_val(
+                    coeff_pool, fock_valpart[packs.fock[2 * row + 1]].word);
                 const double wt = cc * D * f.coeff * fonp(f.fon_off, f.fon_n, fons);
                 if (wt == 0.0) continue;
-                const int rmo = active_mo_indices[f.p];
-                const int smo = active_mo_indices[f.q];
+                const int rmo = active_mo_indices[ip.p];
+                const int smo = active_mo_indices[ip.q];
                 for (int s = 0; s < 2; ++s) {
                     const double wts = (s == 0) ? wt : -wt;
-                    const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[f.L]
-                                                      : reel.F_MO_arows_b_L[f.L];
+                    const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[ip.L]
+                                                      : reel.F_MO_arows_b_L[ip.L];
                     double** Fp = Fr->pointer(0);
                     // Index channel: M_Delta[p, r] += wts F[p, s],
                     // M_Delta[p, s] += wts F[r, p]. Stored as crew rows
                     // (1/2) M_Delta^T, hence row-side writes at 0.5.
                     for (int v = 0; v < nmo; ++v) {
-                        Mp[rmo][v] += 0.5 * wts * Fp[f.q][v];
-                        Mp[smo][v] += 0.5 * wts * Fp[f.p][v];
+                        Mp[rmo][v] += 0.5 * wts * Fp[ip.q][v];
+                        Mp[smo][v] += 0.5 * wts * Fp[ip.p][v];
                     }
-                    res.fock_carriers.push_back(FockCarrier{f.L, s, f.p, f.q, wts});
+                    res.fock_carriers.push_back(FockCarrier{ip.L, s, ip.p, ip.q, wts});
                 }
             }
 
             // Lagrangian terms: per-L expansion with weights C^SA_L n^s_from.
-            for (int t = 0; t < pe.n_lagr; ++t) {
-                const studio::coupling::LagrTerm& w = lagr_row_pool[lagr_idx[t]];
+            for (int t = 0; t < win.lagr_idx.n; ++t) {
+                const studio::coupling::LagrTerm& row = lagr_row_pool[win.lagr_idx[t]];
+                const studio::grad::ValTerm w =
+                    studio::grad::load_val(coeff_pool, row.word);
                 const double wt = cc * D * w.coeff * fonp(w.fon_off, w.fon_n, fons);
                 if (wt == 0.0) continue;
-                const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(w.w);
+                const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(row.w);
                 const int rmo = active_mo_indices[pr.orb_from];
                 const int smo = active_mo_indices[pr.orb_to];
                 for (int L : sa_cassette.microstates()) {
@@ -833,12 +907,15 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
 
             // K2c ERI terms: Coulomb carriers (rotation entries are MO elements
             // of J(C_x C_y^T)).
-            for (int t = 0; t < pe.n_eri; ++t) {
-                const studio::coupling::EriTerm g = studio::coupling::gather_eri(
-                    eri_idxpart, eri_valpart, eri_pack, eri_idx[t]);
+            for (int t = 0; t < win.eri_idx.n; ++t) {
+                const int row = win.eri_idx[t];
+                const studio::coupling::EriIdxPart& ip =
+                    eri_idxpart[packs.eri[2 * row]];
+                const studio::grad::ValTerm g = studio::grad::load_val(
+                    coeff_pool, eri_valpart[packs.eri[2 * row + 1]].word);
                 const double wt = cc * D * g.coeff * fonp(g.fon_off, g.fon_n, fons);
                 if (wt == 0.0) continue;
-                res.eri_carriers.push_back(EriCarrier{g.p, g.q, g.r, g.s, wt});
+                res.eri_carriers.push_back(EriCarrier{ip.p, ip.q, ip.r, ip.s, wt});
             }
         }
     }
@@ -984,7 +1061,8 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         std::vector<double> C_tmp(
             static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
         for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            sa_cassette.compute_C_L(sa_cassette.K_indices[k], reel.fon_state, C_tmp);
+            sa_cassette.compute_C_L(sa_cassette.K_indices[k],
+                                    reel.fon_state[sa_cassette.sector()], C_tmp);
             for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
                 C_sa_[L] += sa_cassette.K_weights[k] * C_tmp[L];
         }
@@ -1029,7 +1107,8 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
         for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
             const int K = sa_cassette.K_indices[k];
-            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, reel.fon_state,
+            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp,
+                                              reel.fon_state[sa_cassette.sector()],
                                               dC, d2C);
             for (int L : sa_cassette.config_microstate_writes(K))
                 dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
@@ -1073,38 +1152,30 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
 
 SharedMatrix AEffEngine::base_density(int L, bool beta) const {
     const auto& m = sa_cassette_.microstate(L);
-    const int idx = studio::base_density_index(m, n_active_, beta);
-    if (idx < 0 || static_cast<size_t>(idx) >= reel_.base_densities.size() ||
-        !reel_.base_densities[idx])
-        throw std::runtime_error(
-            "REKS cpreks::AEffEngine::base_density: no base density for "
-            "microstate " + std::to_string(L) + " (kernel evaluation point).");
-    return reel_.base_densities[idx];
+    return occupation_density(reel_.Ca_fock_transform, nso_, Ncore_, active_mo_,
+                              studio::base_density_index(m, n_active_, beta));
 }
 
 void AEffEngine::build_xc_kernels(size_t budget_doubles) {
     vx_kernels_.clear();
     if (!uv_ || !kernel_xc_) return;
 
-    // Distinct (alpha, beta) base-density index pairs over the SA cassette.
-    // Microstates with no stored base density are skipped; base_density()
-    // throws if one is ever requested.
-    const auto& bd = reel_.base_densities;
+    // Distinct (alpha, beta) occupation-bitmask pairs over the SA cassette;
+    // distinct microstates may share one kernel evaluation point.
     std::vector<std::pair<int, int>> pairs;
     for (int L : sa_cassette_.microstates()) {
         const auto& m = sa_cassette_.microstate(L);
-        const int ia = studio::base_density_index(m, n_active_, false);
-        const int ib = studio::base_density_index(m, n_active_, true);
-        if (ia < 0 || ib < 0 || static_cast<size_t>(ia) >= bd.size() ||
-            static_cast<size_t>(ib) >= bd.size() || !bd[ia] || !bd[ib])
-            continue;
-        const std::pair<int, int> key{ia, ib};
+        const std::pair<int, int> key{studio::base_density_index(m, n_active_, false),
+                                      studio::base_density_index(m, n_active_, true)};
         if (std::find(pairs.begin(), pairs.end(), key) == pairs.end()) pairs.push_back(key);
     }
     if (pairs.empty()) return;
 
     for (const auto& key : pairs) {
-        uv_->set_D({bd[key.first], bd[key.second]});
+        uv_->set_D({occupation_density(reel_.Ca_fock_transform, nso_, Ncore_,
+                                       active_mo_, key.first),
+                    occupation_density(reel_.Ca_fock_transform, nso_, Ncore_,
+                                       active_mo_, key.second)});
         auto kernel = uv_->evaluate_vx_kernel();
         // Kernel size is uniform (grid + functional only): the first one
         // projects the total. Over budget -> keep none (all-or-nothing).
@@ -2220,9 +2291,8 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                                     const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
                                     const std::vector<double>& E_L,
-                                    const std::vector<SharedMatrix>& F_arows_a_L,
-                                    const std::vector<SharedMatrix>& F_arows_b_L,
-                                    const std::vector<int>& active_mo_indices,
+                                    const std::vector<int>& fock_aa_row,
+                                    const std::vector<double>& fock_aa,
                                     const ActiveEriTiles& active_eri,
                                     const std::vector<double>& lagrangians,
                                     double hf_exchange_fraction) {
@@ -2237,26 +2307,33 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
-    const uint8_t* base = deck.catalog->base;
-    const auto* fon_pool      = deck.catalog->fon_pool(base);
-    const auto* fon_idx       = deck.catalog->fon_idx(base);
-    const auto* fon_slot_pool = deck.catalog->fon_slot_pool(base);
-    const auto* fon_slot_idx  = deck.catalog->fon_slot_idx(base);
-    const auto* e_val_pool    = deck.catalog->e_val_pool(base);
-    const auto* fock_idxpart  = deck.catalog->fock_idxpart(base);
-    const auto* fock_valpart  = deck.catalog->fock_valpart(base);
-    const auto* fock_pack     = deck.catalog->fock_pack(base);
-    const auto* eri_idxpart   = deck.catalog->eri_idxpart(base);
-    const auto* eri_valpart   = deck.catalog->eri_valpart(base);
-    const auto* eri_pack      = deck.catalog->eri_pack(base);
-    const auto* lagr_row_pool = deck.catalog->lagr_row_pool(base);
-    const auto* s_row_pool    = deck.catalog->s_row_pool(base);
+    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
+    const uint8_t* base = cat.base;
+    const auto* fon_pool      = cat.fon_pool(base);
+    const auto* fon_idx       = cat.fon_idx(base);
+    const auto* fon_slot_pool = cat.fon_slot_pool(base);
+    const auto* fon_slot_idx  = cat.fon_slot_idx(base);
+    const auto* coeff_pool    = cat.coeff_pool(base);
+    const auto* e_val_pool    = cat.e_val_pool(base);
+    const auto* fock_idxpart  = cat.fock_idxpart(base);
+    const auto* fock_valpart  = cat.fock_valpart(base);
+    const auto* eri_idxpart   = cat.eri_idxpart(base);
+    const auto* eri_valpart   = cat.eri_valpart(base);
+    const auto* lagr_row_pool = cat.lagr_row_pool(base);
+    const studio::SelectorPacks packs = studio::decode_selector_packs(
+        cat, studio::selector_demand(si_cassette));
+    const int n_active = si_cassette.n_active_orbitals();
+    std::vector<int> win_scratch;
 
-    std::vector<int> pair_of(static_cast<size_t>(deck.catalog->data->n_configs) *
-                                 deck.catalog->data->n_configs, -1);
-    for (int p = 0; p < deck.catalog->data->n_pairs; ++p)
-        pair_of[static_cast<size_t>(deck.catalog->pairs(deck.catalog->base)[p].K_i) * deck.catalog->data->n_configs +
-                deck.catalog->pairs(deck.catalog->base)[p].K_j] = p;
+    const int n_configs = static_cast<int>(cat.data->n_configs);
+    std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
+    {
+        const int* row_ptr = cat.pair_row_ptr();
+        const int* key_j   = cat.pair_key_j();
+        for (int K = 0; K + 1 < cat.data->n_pair_rows; ++K)
+            for (int p = row_ptr[K]; p < row_ptr[K + 1]; ++p)
+                pair_of[static_cast<size_t>(K) * n_configs + key_j[p]] = p;
+    }
 
     std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
@@ -2276,9 +2353,10 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
         for (int j = i + 1; j < n; ++j) {
             int lo = si_cassette.K_indices[i], hi = si_cassette.K_indices[j];
             if (lo > hi) std::swap(lo, hi);
-            const int p = pair_of[static_cast<size_t>(lo) * deck.catalog->data->n_configs + hi];
+            const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
             if (p < 0) continue;
-            const studio::coupling::PairCoupling& pe = deck.catalog->pairs(deck.catalog->base)[p];
+            const studio::coupling::PairValues win =
+                si_cassette.pair_values(p, win_scratch);
             // Off-diagonal direct weight: bilinear bra(x)ket density (cb == c for
             // state targets, reducing to 2 c[i] c[j]).
             const double cc = cb[i] * c[j] + cb[j] * c[i];
@@ -2287,11 +2365,11 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                 const double dE = Hdiag[i] - Hdiag[j];
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 const double H0 = studio::coupling::eval_pair_H(
-                    pe, base, fon_pool, fon_idx, fon_slot_pool, fon_slot_idx,
-                    e_val_pool, fock_idxpart, fock_valpart, fock_pack,
-                    eri_idxpart, eri_valpart, eri_pack, lagr_row_pool,
-                    fons, E_L, F_arows_a_L, F_arows_b_L, active_mo_indices, active_eri,
-                    lagrangians);
+                    win, fon_pool, fon_idx, fon_slot_pool, fon_slot_idx,
+                    coeff_pool, e_val_pool, fock_idxpart, fock_valpart,
+                    packs.fock.data(), eri_idxpart, eri_valpart, packs.eri.data(),
+                    lagr_row_pool, fons, E_L, fock_aa_row, fock_aa, n_active,
+                    active_eri, lagrangians);
                 // D's own dependence on the K_i/K_j diagonal channels:
                 // chain = cc H0 dD/ddE = cc H0 (-4 p2 dE^3 D).
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
@@ -2302,10 +2380,11 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                 for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[j]))
                     W_L[L] -= chain * C_K[L];
             }
-            const int* e_pack = pe.n_e ? reinterpret_cast<const int*>(base + pe.e_off) : nullptr;
-            for (int t = 0; t < pe.n_e; ++t) {
-                const int L = e_pack[2 * t];
-                const studio::coupling::ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
+            const int n_e = win.e_pack.n / 2;   // e_pack holds (L, val_id) per element
+            for (int t = 0; t < n_e; ++t) {
+                const int L = win.e_pack[2 * t];
+                const studio::grad::ValTerm e = studio::grad::load_val(
+                    coeff_pool, e_val_pool[win.e_pack[2 * t + 1]].word);
                 W_L[L] += cc * D * e.coeff *
                           studio::fon_product(fon_pool, fon_slot_pool, fon_idx,
                                               fon_slot_idx, e.fon_off, e.fon_n, fons,
@@ -2367,7 +2446,8 @@ std::vector<TargetSolution> solve_targets(
     int cg_max_iter,
     int print_lvl,
     int reks_debug) {
-    const auto& fons = reel.fon_state;
+    // FON state is per run sector; the SA side reads its own cassette's sector.
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
     const int nT = static_cast<int>(deck.targets.size());
@@ -2383,8 +2463,8 @@ std::vector<TargetSolution> solve_targets(
             si_cassettes[deck.targets[t].cassette];
         Ys[t] = assemble_Y(deck, t, fsys, si_cassette, sa_cassette, fons,
                            reel.E_L, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
-                           active_mo_indices, active_eri, reel.lagrangians,
-                           hf_exchange_fraction);
+                           active_mo_indices, reel.fock_aa_row, reel.fock_aa,
+                           active_eri, reel.lagrangians, hf_exchange_fraction);
         sols[t].y1 = solve_relax_multipliers(fsys, Ys[t]);
         xrs[t] = assemble_X(deck, t, rot, si_cassette, sa_cassette, reel,
                             H_core, pol, Ncore, active_mo_indices, active_eri,

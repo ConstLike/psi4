@@ -219,7 +219,9 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF>, Options&);
 namespace reks {
 namespace studio {
 namespace grad {
-bool grad_catalog_available(int N, int M, int spin);
+// units carries the per-geminal orbital widths, which name the blob file: a width
+// variant is probed as itself and not as the all-2-orbital catalog.
+bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units);
 }
 }  // namespace studio
 }  // namespace reks
@@ -1396,9 +1398,10 @@ PYBIND11_MODULE(core, core) {
     core.def("scfgrad", py_psi_scfgrad, "ref_wfn"_a, "Run scfgrad, which is a specialized DF-SCF gradient program.");
     core.def("reksgrad", py_psi_reksgrad, "ref_wfn"_a, "Run the analytic SA-REKS nuclear gradient.");
     core.def("reks_si_grad_catalog_available", &reks::studio::grad::grad_catalog_available,
-             "N"_a, "M"_a, "spin"_a,
-             "True when the REKS variant [N, M, spin] has an emitted gradient "
-             "catalog, i.e. the analytic SI-SA-REKS gradient is available for it.");
+             "N"_a, "M"_a, "spin"_a, "units"_a = std::vector<int>{},
+             "True when the REKS variant [N, M, spin] with per-geminal widths units "
+             "has an emitted gradient catalog, i.e. the analytic SI-SA-REKS gradient "
+             "is available for it. Empty units means every geminal is two-orbital.");
     core.def("scfhess", py_psi_scfhess, "ref_wfn"_a, "Run scfhess, which is a specialized DF-SCF hessian program.");
     core.def("dct", py_psi_dct, "ref_wfn"_a, "Runs the density cumulant (functional) theory code.");
     core.def("dfmp2", py_psi_dfmp2, "ref_wfn"_a, "Runs the DF-MP2 code.");

@@ -30,25 +30,36 @@
 #include "reks_layout_hash.h"  // generated: constexpr uint64_t REKS_LAYOUT_HASH
 
 #include "reks_cassette.h"
+#include "reks_report_level.h"
 #include "reks_studio_eval.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
 
+#include "psi4/psi4-dec.h"
 #include "psi4/libmints/matrix.h"
+#include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libpsi4util/process.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -56,14 +67,37 @@ namespace psi {
 namespace reks {
 namespace studio {
 
+namespace coupling {
+
+// Reassemble a Fock row from its two sub-pools, selected by the (idxpart_id,
+// valpart_id) pack entry, with the coefficient resolved through the palette.
+inline FockTerm gather_fock(const FockIdxPart* idxpart, const ValRow* valpart,
+                            const int* pack, const Coeff* coeffs, int t) {
+    const FockIdxPart& ip = idxpart[pack[2 * t]];
+    const ValRow&      vp = valpart[pack[2 * t + 1]];
+    return FockTerm{ip.L, ip.p, ip.q, coeffs[word_coeff_id(vp.word)].coeff,
+                    word_fon_off(vp.word), word_fon_n(vp.word)};
+}
+
+inline EriTerm gather_eri(const EriIdxPart* idxpart, const ValRow* valpart,
+                          const int* pack, const Coeff* coeffs, int t) {
+    const EriIdxPart& ip = idxpart[pack[2 * t]];
+    const ValRow&     vp = valpart[pack[2 * t + 1]];
+    return EriTerm{ip.p, ip.q, ip.r, ip.s, coeffs[word_coeff_id(vp.word)].coeff,
+                   word_fon_off(vp.word), word_fon_n(vp.word)};
+}
+
+}  // namespace coupling
+
 namespace {
 
 std::filesystem::path catalog_dir() {
     return std::filesystem::path(Process::environment.get_datadir()) / "reks_catalog";
 }
+// One blob per (N, M[, widths]); its spin manifolds live inside as sectors.
 // Widths are single decimal digits (kMaxGemOrb <= 8), so the _u segment concatenates
 // them without a delimiter.
-std::string catalog_stem(int N, int M, int spin, const std::vector<int>& units) {
+std::string catalog_stem(int N, int M, const std::vector<int>& units) {
     std::string stem = "reks" + std::to_string(N) + std::to_string(M);
     bool has_wide = false;
     for (int w : units)
@@ -72,23 +106,22 @@ std::string catalog_stem(int N, int M, int spin, const std::vector<int>& units) 
         stem += "_u";
         for (int w : units) stem += std::to_string(w);
     }
-    stem += "_spin" + std::to_string(spin);
     return stem;
 }
-std::filesystem::path catalog_blob_path(int N, int M, int spin, const std::vector<int>& units = {}) {
-    return catalog_dir() / (catalog_stem(N, M, spin, units) + ".bin");
+std::filesystem::path catalog_blob_path(int N, int M, const std::vector<int>& units = {}) {
+    return catalog_dir() / (catalog_stem(N, M, units) + ".bin");
 }
 
 }  // namespace
 
-// Existence check only; does not open or validate the blob, so a present file
+// Existence check only; must not map or validate the blob, so a present file
 // may still fail to load.
-bool variant_supported(int N, int M, int spin, const std::vector<int>& units) {
+bool variant_supported(int N, int M, const std::vector<int>& units) {
     std::error_code ec;
-    return std::filesystem::exists(catalog_blob_path(N, M, spin, units), ec);
+    return std::filesystem::exists(catalog_blob_path(N, M, units), ec);
 }
 
-// List installed variants by scanning reks_catalog/ for reks{N}{M}[_u{widths}]_spin{S}.bin.
+// List installed variants by scanning reks_catalog/ for reks{N}{M}[_u{widths}].bin.
 // N == M, so the {N}{M} head splits in half.
 std::string supported_variants_str() {
     std::error_code ec;
@@ -96,21 +129,21 @@ std::string supported_variants_str() {
     for (const auto& entry : std::filesystem::directory_iterator(catalog_dir(), ec)) {
         const std::string name = entry.path().filename().string();
         if (name.rfind("reks", 0) != 0) continue;
-        const auto spin_pos = name.find("_spin");
         const auto bin_pos = name.rfind(".bin");
-        if (spin_pos == std::string::npos || bin_pos == std::string::npos || bin_pos <= spin_pos)
-            continue;
-        std::string head = name.substr(4, spin_pos - 4);   // {N}{M} or {N}{M}_u{widths}
-        const std::string s = name.substr(spin_pos + 5, bin_pos - (spin_pos + 5));
+        if (bin_pos == std::string::npos || bin_pos <= 4) continue;
+        if (bin_pos + 4 != name.size()) continue;  // a sidecar beside the blob is not a blob
+        std::string head = name.substr(4, bin_pos - 4);   // {N}{M} or {N}{M}_u{widths}
         std::string units;
         const auto u_pos = head.find("_u");
         if (u_pos != std::string::npos) {
             units = head.substr(u_pos + 2);
-            head = head.substr(0, u_pos);
+            head  = head.substr(0, u_pos);
         }
         if (head.size() < 2 || head.size() % 2 != 0) continue;
+        if (head.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (!units.empty() && units.find_first_not_of("0123456789") != std::string::npos) continue;
         std::string label = "[" + head.substr(0, head.size() / 2) + "," +
-                            head.substr(head.size() / 2) + "," + s + "]";
+                            head.substr(head.size() / 2) + "]";
         if (!units.empty()) label += "(u=" + units + ")";
         found.push_back(label);
     }
@@ -127,14 +160,16 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersionV4 = 4u;
+constexpr uint32_t kBlobVersion   = 12u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
-// Layout hash of the v4 ABI, build-generated from reks_layout.json into reks_layout_hash.h.
+// Layout hash of the wire ABI, build-generated from reks_layout.json into reks_layout_hash.h.
 constexpr uint64_t kReksLayoutHash = REKS_LAYOUT_HASH;
-// Pins the v4 wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_HASH == 0x68d2ca65a8d3b712ULL,
-              "reks_layout.json drifted from the frozen v4 wire ABI (REKS_LAYOUT_HASH pin)");
-constexpr size_t   kPreambleSize   = 24;  // magic+version+endian (u32*3) + hash (u64) + blob_size (u32)
+// Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
+static_assert(REKS_LAYOUT_HASH == 0xa0719f511b02b5d6ULL,
+              "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_HASH pin)");
+// magic+version+endian+reserved (u32*4) + hash (u64) + blob_size (u64). The reserved
+// word puts both 8-byte values on their own alignment and leaves the header 8-aligned.
+constexpr size_t   kPreambleSize   = 32;
 
 // Validates the blob preamble against the constants above; throws PSIEXCEPTION on the first
 // mismatch (fail-closed).
@@ -142,101 +177,111 @@ void validate_preamble(const uint8_t* base, size_t size) {
     // The preamble floor must hold before any field read (version @ base+4) can be in bounds.
     if (size < kPreambleSize)
         throw PSIEXCEPTION("REKS catalog blob: file too small (truncated preamble)");
-    uint32_t magic, version, endian, blob_size;
-    uint64_t hash;
+    uint32_t magic, version, endian;
+    uint64_t hash, blob_size;
     std::memcpy(&magic,     base + 0,  4);
     std::memcpy(&version,   base + 4,  4);
     std::memcpy(&endian,    base + 8,  4);
-    std::memcpy(&hash,      base + 12, 8);
-    std::memcpy(&blob_size, base + 20, 4);
-    if (magic != kBlobMagic)  throw PSIEXCEPTION("REKS catalog blob: bad magic");
-    if (endian != kEndianTag) throw PSIEXCEPTION("REKS catalog blob: endian mismatch");
-    if (version != kBlobVersionV4)
-        throw PSIEXCEPTION("REKS catalog blob: format version mismatch");
-    if (hash != kReksLayoutHash)
-        throw PSIEXCEPTION("REKS catalog blob: layout hash mismatch");
+    std::memcpy(&hash,      base + 16, 8);
+    std::memcpy(&blob_size, base + 24, 8);
+    if (magic != kBlobMagic)       throw PSIEXCEPTION("REKS catalog blob: bad magic");
+    if (endian != kEndianTag)      throw PSIEXCEPTION("REKS catalog blob: endian mismatch");
+    if (version != kBlobVersion)   throw PSIEXCEPTION("REKS catalog blob: format version mismatch");
+    if (hash != kReksLayoutHash)   throw PSIEXCEPTION("REKS catalog blob: layout hash mismatch");
     // Version and hash precede this floor: sizeof(CatalogData) is ABI-specific, so a foreign-ABI
     // blob must be reported as a version/hash mismatch rather than as a truncation.
     if (size < kPreambleSize + sizeof(CatalogData))
         throw PSIEXCEPTION("REKS catalog blob: file too small (truncated header)");
-    if (blob_size != size) throw PSIEXCEPTION("REKS catalog blob: size mismatch");
+    if (blob_size != size)         throw PSIEXCEPTION("REKS catalog blob: size mismatch");
 }
 
-// Bounds-check every offset reachable from the header (pool spans, nested PairCoupling /
-// DiagDeps int windows, and relative string offsets) so a corrupt-but-right-size blob fails
-// closed at load instead of dereferencing out of bounds in the hot loops. Runs once.
-void validate_blob_offsets(const uint8_t* base, uint32_t blob_size, const CatalogData* h) {
+// Byte stride of the three record pools, sized from the header's own dimensions:
+// one occupation byte per active orbital per spin string, one window slot per FON
+// generation, one geminal count per FON generation. Mirrors reks_layout.json
+// Microstate/DiagDeps/PairShape.
+size_t microstate_stride(const CatalogData* h) { return 2u * h->n_active_orbitals; }
+size_t diag_deps_stride(const CatalogData* h)  { return 16u + 16u * h->n_generations; }
+size_t pair_shape_stride(const CatalogData* h) { return 32u + 4u * h->n_generations; }
+
+// Bounds-check the header: one span test per flat pool, the sector table's own
+// sa_default pools, and every relative string offset, so a corrupt-but-right-size blob
+// fails closed at load instead of dereferencing out of bounds in the hot loops. The
+// varint pair windows and the packed selector columns are not walked: the ids they
+// carry are range-checked where they are decoded (decode_selector_packs). Runs once
+// per blob.
+void validate_blob_offsets(const uint8_t* base, uint64_t blob_size, const CatalogData* h) {
     const uint64_t data_start = kPreambleSize + sizeof(CatalogData);
-    auto span = [&](uint32_t off, long long count, size_t elem, const char* what) {
+    auto span = [&](uint64_t off, long long count, size_t elem, const char* what) {
         if (count <= 0) return;  // absent pool: off==0, accessor returns nullptr
-        const uint64_t end = static_cast<uint64_t>(off) + static_cast<uint64_t>(count) * elem;
-        if (off < data_start || end > blob_size)
+        const uint64_t end = off + static_cast<uint64_t>(count) * elem;
+        if (off < data_start || end > blob_size || end < off)
             throw PSIEXCEPTION(std::string("REKS catalog blob: pool '") + what + "' out of bounds");
     };
-    span(h->off_microstates,       h->n_microstates,      sizeof(Microstate),            "microstates");
+    span(h->off_microstates,       h->n_microstates,      microstate_stride(h),          "microstates");
     span(h->off_geminal_templates, h->n_geminals,         sizeof(GeminalTemplate),       "geminal_templates");
+    span(h->off_geminal_orbitals,  h->n_geminal_orbitals, sizeof(int),                   "geminal_orbitals");
     span(h->off_lagrangian_pairs,  h->n_lagrangian_pairs, sizeof(LagrangianPair),        "lagrangian_pairs");
-    span(h->off_diag_deps,         h->n_configs,          sizeof(DiagDeps),              "diag_deps");
+    span(h->off_diag_deps,         h->n_configs,          diag_deps_stride(h),           "diag_deps");
     span(h->off_si_config_names,   h->n_configs,          sizeof(uint32_t),              "si_config_names");
     span(h->off_si_config_defs,    h->has_si_config_defs ? h->n_configs : 0,
                                                           sizeof(uint32_t),              "si_config_defs");
     span(h->off_delta_specs,       h->n_delta_specs,      sizeof(DeltaSpec),             "delta_specs");
-    span(h->off_b50_pairs,         h->n_b50_pairs,        sizeof(B50Pair),               "b50_pairs");
-    span(h->off_pairs,             h->n_pairs,            sizeof(coupling::PairCoupling), "pairs");
+    // Pair section: four column arrays over the pairs, the CSR row pointer, the shape
+    // palette at its header-derived stride, and the varint window region as raw bytes.
+    span(h->off_pair_row_ptr,      h->n_pair_rows,        sizeof(int),                   "pair_row_ptr");
+    span(h->off_pair_key_j,        h->n_pairs,            sizeof(int),                   "pair_key_j");
+    span(h->off_pair_shape,        h->n_pairs,            sizeof(uint32_t),              "pair_shape");
+    span(h->off_pair_win_off,      h->n_pairs,            sizeof(uint64_t),              "pair_win_off");
+    span(h->off_pair_shapes,       h->n_pair_shapes,      pair_shape_stride(h),          "pair_shapes");
+    span(h->off_pair_win_data,     h->pair_win_bytes,     1,                             "pair_win_data");
     span(h->off_fon_pool,          h->n_fon_pool,         sizeof(FonFactor),             "fon_pool");
     span(h->off_fon_idx,           h->n_fon_idx,          sizeof(int),                   "fon_idx");
     span(h->off_fock_idxpart,      h->n_fock_idxpart,     sizeof(coupling::FockIdxPart), "fock_idxpart");
-    span(h->off_fock_valpart,      h->n_fock_valpart,     sizeof(coupling::FockValPart), "fock_valpart");
-    span(h->off_fock_pack,         h->n_fock_pack,        sizeof(int),                   "fock_pack");
+    span(h->off_fock_valpart,      h->n_fock_valpart,     sizeof(coupling::ValRow),      "fock_valpart");
+    span(h->off_fock_pack,         h->fock_pack_bytes,    1,                             "fock_pack");
     span(h->off_eri_idxpart,       h->n_eri_idxpart,      sizeof(coupling::EriIdxPart),  "eri_idxpart");
-    span(h->off_eri_valpart,       h->n_eri_valpart,      sizeof(coupling::EriValPart),  "eri_valpart");
-    span(h->off_eri_pack,          h->n_eri_pack,         sizeof(int),                   "eri_pack");
+    span(h->off_eri_valpart,       h->n_eri_valpart,      sizeof(coupling::ValRow),      "eri_valpart");
+    span(h->off_eri_pack,          h->eri_pack_bytes,     1,                             "eri_pack");
     span(h->off_lagr_row_pool,     h->n_lagr_pool,        sizeof(coupling::LagrTerm),    "lagr_row_pool");
-    span(h->off_e_val_pool,        h->n_e_val_pool,       sizeof(coupling::ETermVal),    "e_val_pool");
-    span(h->off_s_row_pool,        h->n_s_row_pool,       sizeof(coupling::STerm),       "s_row_pool");
-    span(h->off_weight_elems,      h->n_weight_elems,     sizeof(BlockRow),              "weight_elems");
+    span(h->off_e_val_pool,        h->n_e_val_pool,       sizeof(coupling::ValRow),      "e_val_pool");
+    span(h->off_s_row_pool,        h->n_s_row_pool,       sizeof(coupling::ValRow),      "s_row_pool");
+    span(h->off_weight_elems,      h->n_weight_elems,     sizeof(WeightRow),             "weight_elems");
+    span(h->off_rdm_signed_row_ptr, h->n_rdm_signed_rows, sizeof(int),                   "rdm_signed_row_ptr");
+    span(h->off_rdm_signed_elems,  h->n_rdm_signed_elems, sizeof(RdmRow),                "rdm_signed_elems");
+    span(h->off_sdet_row_ptr,  h->n_sdet_rows ? h->n_sdet_rows + 1 : 0, sizeof(int),     "sdet_row_ptr");
+    span(h->off_sdet_holders,      h->n_sdet_holders,     sizeof(SdetHolder),            "sdet_holders");
+    span(h->off_sdet_term_win, h->n_sdet_term_win ? h->n_sdet_term_win + 1 : 0,
+                                                          sizeof(int),                   "sdet_term_win");
+    span(h->off_sdet_terms,        h->n_sdet_terms,       sizeof(SdetTerm),              "sdet_terms");
+    span(h->off_sdet_fon,          h->n_sdet_fon,         sizeof(FonFactor),             "sdet_fon");
     span(h->off_fon_slot_pool,     h->n_fon_slot_pool,    sizeof(FonSlot),               "fon_slot_pool");
     span(h->off_fon_slot_idx,      h->n_fon_slot_idx,     sizeof(int),                   "fon_slot_idx");
     span(h->off_diag_fon_idx,      h->n_diag_fon_idx,     sizeof(int),                   "diag_fon_idx");
     span(h->off_cell_pq,           h->n_cell_pq,          sizeof(CellPq),                "cell_pq");
-    span(h->off_cell_win,          h->n_cell_win,         sizeof(CellWin),               "cell_win");
     span(h->off_cell_pack,         h->n_cell_pack,        sizeof(int),                   "cell_pack");
-    span(h->off_term_coeff,        h->n_term_coeff,       sizeof(TermCoeff),             "term_coeff");
-    span(h->off_term_win,          h->n_term_win,         sizeof(TermWin),               "term_win");
+    span(h->off_coeff_pool,        h->n_coeff_pool,       sizeof(Coeff),                 "coeff_pool");
     span(h->off_term_pack,         h->n_term_pack,        sizeof(int),                   "term_pack");
-    span(h->off_rdm_signed_elems,  h->n_rdm_signed_elems, sizeof(BlockRow),              "rdm_signed_elems");
-    span(h->off_sdet_pairs,        h->n_sdet_pairs,       sizeof(SdetPair),              "sdet_pairs");
-    span(h->off_sdet_dets,         h->n_sdet_dets,        sizeof(SdetDet),               "sdet_dets");
-    span(h->off_geminal_orbitals,  h->n_geminal_orbitals, sizeof(int),                   "geminal_orbitals");
-    span(h->off_doci_c_ref,        h->n_doci_c_ref,       sizeof(DociCRef),              "doci_c_ref");
-    span(h->off_sa_default_names,  h->n_sa_default_names, sizeof(uint32_t),              "sa_default_names");
+    // CSR boundary arrays: n_*_win counts windows, so window w reads entry w+1.
+    span(h->off_cell_win, h->n_cell_win ? h->n_cell_win + 1 : 0, sizeof(int),            "cell_win");
+    span(h->off_term_win, h->n_term_win ? h->n_term_win + 1 : 0, sizeof(int),            "term_win");
+    span(h->off_sectors,           h->n_sectors,          sizeof(SectorEntry),           "sectors");
 
-    // Nested KIND-1 int windows inside the PairCoupling / DiagDeps records (read only after
-    // their parent pool spans above are validated, so these dereferences are in-bounds).
-    const auto* pairs = reinterpret_cast<const coupling::PairCoupling*>(base + h->off_pairs);
-    for (int p = 0; p < h->n_pairs; ++p) {
-        const coupling::PairCoupling& pc = pairs[p];
-        span(pc.e_off,    2LL * pc.n_e, sizeof(int), "pair.e_pack");
-        span(pc.fock_off, pc.n_fock,    sizeof(int), "pair.fock_idx");
-        span(pc.lagr_off, pc.n_lagr,    sizeof(int), "pair.lagr_idx");
-        span(pc.eri_off,  pc.n_eri,     sizeof(int), "pair.eri_idx");
-        span(pc.s_off,    pc.n_s,       sizeof(int), "pair.s_idx");
-        span(pc.deps.fock_off,  pc.deps.fock_n,  sizeof(int), "pair.deps.fock");
-        for (int g = 0; g < kMaxGen; ++g)
-            span(pc.deps.gem[g].off, pc.deps.gem[g].n, sizeof(int), "pair.deps.gem");
-        span(pc.deps.delta_off, pc.deps.delta_n, sizeof(int), "pair.deps.delta");
-    }
-    const auto* dd = reinterpret_cast<const DiagDeps*>(base + h->off_diag_deps);
-    for (int K = 0; K < h->n_configs; ++K) {
-        span(dd[K].mw_off, dd[K].mw_n, sizeof(int), "diag.mw");
-        for (int g = 0; g < kMaxGen; ++g)
-            span(dd[K].gem[g].off, dd[K].gem[g].n, sizeof(int), "diag.gem");
+    // The sector table is in bounds now, so its own pools can be reached through it. A
+    // sa_default entry is a GLOBAL config index and is read back as a name, so it is
+    // range-checked here rather than at every display site.
+    const auto* se = reinterpret_cast<const SectorEntry*>(base + h->off_sectors);
+    for (long long b = 0; b < h->n_sectors; ++b) {
+        span(se[b].off_sa_default, se[b].n_sa_default, sizeof(int), "sector sa_default");
+        const auto* sa = reinterpret_cast<const int*>(base + se[b].off_sa_default);
+        for (int i = 0; i < se[b].n_sa_default; ++i)
+            if (sa[i] < 0 || sa[i] >= h->n_configs)
+                throw PSIEXCEPTION("REKS catalog blob: sa_default config index out of range");
     }
 
     // String table base, then every relative string offset must land inside the table region.
     if (h->string_table_off < data_start || h->string_table_off >= blob_size)
         throw PSIEXCEPTION("REKS catalog blob: string_table out of bounds");
-    const uint64_t str_room = static_cast<uint64_t>(blob_size) - h->string_table_off;
+    const uint64_t str_room = blob_size - h->string_table_off;
     auto str = [&](uint32_t rel, const char* what) {
         if (rel >= str_room)
             throw PSIEXCEPTION(std::string("REKS catalog blob: string offset '") + what + "' out of bounds");
@@ -249,24 +294,338 @@ void validate_blob_offsets(const uint8_t* base, uint32_t blob_size, const Catalo
     }
 }
 
-struct CatalogRegistryEntry {
-    std::vector<uint8_t> buf;
-    CatalogData          hdr;
+// Byte cap of one varint element: five seven-bit groups cover int32 after zigzag.
+// One LEB128 zigzag varint: seven value bits per byte, low group first, bit 7 set on
+// every byte but the last. Unzigzags via v = (acc>>1) ^ -(acc&1); `off` advances past
+// the element.
+long long varint_read(const uint8_t* data, uint64_t& off) {
+    uint64_t acc = 0;
+    int shift = 0;
+    for (;;) {
+        const uint8_t byte = data[off++];
+        acc |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
+        if (byte < 0x80u) break;
+        shift += 7;
+    }
+    return static_cast<long long>((acc >> 1) ^ (~(acc & 1ull) + 1ull));
+}
+
+// `n` values of one varint window appended to `out`; `delta` decodes first
+// differences, the mode every ascending window is written in.
+void varint_window(const uint8_t* data, uint64_t& off, long long n, bool delta,
+                   std::vector<int>& out) {
+    int prev = 0;
+    for (long long k = 0; k < n; ++k) {
+        int v = static_cast<int>(varint_read(data, off));
+        if (delta) { v += prev; prev = v; }
+        out.push_back(v);
+    }
+}
+
+// Advances `off` past `n` varint elements, parsed but not delta-folded or stored.
+void varint_skip(const uint8_t* data, uint64_t& off, long long n) {
+    for (long long k = 0; k < n; ++k) varint_read(data, off);
+}
+
+
+// Read-only mmap of a catalog blob file; every accessor resolves offsets off
+// the base pointer.
+class MappedBlob {
+    const uint8_t* p_ = nullptr;
+    size_t         n_ = 0;
+
+  public:
+    MappedBlob() = default;
+    MappedBlob(const MappedBlob&) = delete;
+    MappedBlob& operator=(const MappedBlob&) = delete;
+    MappedBlob(MappedBlob&& o) noexcept : p_(o.p_), n_(o.n_) { o.p_ = nullptr; o.n_ = 0; }
+    MappedBlob& operator=(MappedBlob&& o) noexcept {
+        if (this != &o) {
+            reset();
+            p_ = o.p_; n_ = o.n_;
+            o.p_ = nullptr; o.n_ = 0;
+        }
+        return *this;
+    }
+    ~MappedBlob() { reset(); }
+
+    void reset() {
+        if (p_ != nullptr) ::munmap(const_cast<uint8_t*>(p_), n_);
+        p_ = nullptr;
+        n_ = 0;
+    }
+
+    void map(const std::string& path) {
+        reset();
+        const int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0)
+            throw PSIEXCEPTION("REKS catalog blob not found: " + path +
+                               " (expected an installed reks_catalog/*.bin in the Psi4 data dir)");
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+            ::close(fd);
+            throw PSIEXCEPTION("REKS catalog blob: cannot size " + path);
+        }
+        void* addr = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);  // the mapping keeps its own reference
+        if (addr == MAP_FAILED)
+            throw PSIEXCEPTION("REKS catalog blob: mmap failed: " + path);
+        p_ = static_cast<const uint8_t*>(addr);
+        n_ = static_cast<size_t>(st.st_size);
+    }
+
+    const uint8_t* data() const { return p_; }
+    size_t         size() const { return n_; }
 };
+
+struct CatalogRegistryEntry {
+    MappedBlob           buf;
+    CatalogData          hdr;
+    // Widened copies of the three pools the blob stores at its own (variable) stride.
+    std::vector<Microstate>             microstates;
+    std::vector<DiagDeps>               diag_deps;
+    std::vector<coupling::PairShape>    pair_shapes;
+};
+
+// One spin string of a microstate record into its fixed-width occupation array; the
+// tail up to kMaxActiveOrb stays zero.
+void copy_occupations(std::array<int8_t, kMaxActiveOrb>& dst, const uint8_t* src, int n) {
+    if (n < 0 || n > kMaxActiveOrb)
+        throw PSIEXCEPTION("REKS catalog blob: microstate string of " + std::to_string(n) +
+                           " orbitals exceeds kMaxActiveOrb=" + std::to_string(kMaxActiveOrb) +
+                           ", this build's bound");
+    for (int k = 0; k < n; ++k) dst[k] = static_cast<int8_t>(src[k]);
+}
+
+// Elements the five value channels occupy: e_pack is plain-coded at two ints per
+// element, the other four are one each.
+long long pair_value_elements(const coupling::PairShape& sh) {
+    return 2ll * sh.n_e + sh.n_fock + sh.n_lagr + sh.n_eri + sh.n_s;
+}
+
+// Widen the three variable-stride pools into the fixed-layout records the runtime
+// indexes. The blob carries n_active_orbitals occupations per spin string and one
+// window slot per FON generation it declares; the tail up to kMaxActiveOrb / kMaxGen
+// stays zero, which reads as an empty window everywhere it is looped over.
+void decode_records(CatalogRegistryEntry& e) {
+    const uint8_t*     base = e.buf.data();
+    const CatalogData* h    = &e.hdr;
+    const int n_orb = static_cast<int>(h->n_active_orbitals);
+    const int n_gen = static_cast<int>(h->n_generations);
+    const size_t ms_stride = microstate_stride(h);
+    const size_t dd_stride = diag_deps_stride(h);
+
+    e.microstates.assign(h->n_microstates, Microstate{});
+    for (long long i = 0; i < h->n_microstates; ++i) {
+        const uint8_t* r = base + h->off_microstates + i * ms_stride;
+        Microstate& m = e.microstates[i];
+        copy_occupations(m.alpha, r, n_orb);
+        copy_occupations(m.beta, r + n_orb, n_orb);
+    }
+
+    e.diag_deps.assign(h->n_configs, DiagDeps{});
+    for (long long K = 0; K < h->n_configs; ++K) {
+        const uint8_t* r = base + h->off_diag_deps + K * dd_stride;
+        DiagDeps& d = e.diag_deps[K];
+        std::memcpy(&d.mw_off, r, 2 * sizeof(uint64_t));
+        for (int g = 0; g < n_gen; ++g)
+            std::memcpy(&d.gem[g], r + 16 + 16 * g, 2 * sizeof(uint64_t));
+    }
+
+    // Shape palette: (has_scaling, six window counts, one geminal count per
+    // generation, the delta count).
+    const size_t shape_stride = pair_shape_stride(h);
+    const auto* shapes = h->n_pair_shapes > 0
+                             ? reinterpret_cast<const int*>(base + h->off_pair_shapes)
+                             : nullptr;
+    e.pair_shapes.assign(static_cast<size_t>(h->n_pair_shapes), coupling::PairShape{});
+    for (long long s = 0; s < h->n_pair_shapes; ++s) {
+        const int* row = reinterpret_cast<const int*>(
+            reinterpret_cast<const uint8_t*>(shapes) + s * shape_stride);
+        // Widen the blob's n_gen geminal counts to kMaxGen; the tail reads as empty.
+        coupling::PairShape& ps = e.pair_shapes[s];
+        ps.has_scaling = row[0];
+        ps.n_e    = row[1];
+        ps.n_fock = row[2];
+        ps.n_lagr = row[3];
+        ps.n_eri  = row[4];
+        ps.n_s    = row[5];
+        ps.deps.fock_n = static_cast<uint32_t>(row[6]);
+        for (int g = 0; g < n_gen; ++g)
+            ps.deps.gem_n[g] = static_cast<uint32_t>(row[7 + g]);
+        ps.deps.delta_n = static_cast<uint32_t>(row[7 + n_gen]);
+    }
+
+}
+
+
+// Unbound Catalog over a registry entry; empty decoded pools null out, the same
+// sentinel the blob-resolved pools use.
+Catalog bind_catalog(const CatalogRegistryEntry& e) {
+    Catalog cat;
+    cat.base         = e.buf.data();
+    cat.data         = &e.hdr;
+    cat.microstates_ = e.microstates.empty() ? nullptr : e.microstates.data();
+    cat.diag_deps_   = e.diag_deps.empty()   ? nullptr : e.diag_deps.data();
+    cat.pair_shapes_ = e.pair_shapes.empty() ? nullptr : e.pair_shapes.data();
+    return cat;
+}
+
+
+
+
+
+
+// One byte chunk of a pack region, pulled forward onto the first element starting
+// inside it. `count` elements begin in [begin, next chunk's begin) and `first` is where
+// they land on the region's element axis. The region's bytes alone fix all three.
+struct PackChunk {
+    uint64_t  begin = 0;
+    long long count = 0;
+    long long first = 0;
+};
+
+// What one band adds to a chunk: `sum[c]` folds the deltas of the chunk's elements in
+// column c, `org[c]` is the column's running value where the chunk opens.
+struct PackBandState {
+    long long sum[2]  = {0, 0};
+    long long org[2]  = {0, 0};
+    bool      decoded = false;
+};
+
+// A varint closes on a byte with bit 7 clear, so element boundaries are recoverable
+// from any byte offset: an element starts at off0 and after every such byte. That makes
+// the census possible, and with it the column-1 origin without decoding column 0.
+//
+// Chunk table of one pack region, built on first use and kept for the process. The
+// region's bytes fix the table, so every band decoded from that region reuses it: the
+// sweep reads the whole region, which the bands do not. The sweep also carries the
+// region's whole-extent checks, and a region that fails one is never tabled.
+const std::vector<PackChunk>& pack_census(const uint8_t* base, uint64_t off0,
+                                          long long nbytes) {
+    // Nodes are pointer-stable and never erased, so a table stays valid once returned.
+    static std::mutex mtx;
+    static std::map<std::pair<const uint8_t*, uint64_t>, std::vector<PackChunk>> tables;
+
+    std::lock_guard<std::mutex> lock(mtx);
+    const auto key = std::make_pair(base, off0);
+    const auto known = tables.find(key);
+    if (known != tables.end()) return known->second;
+
+    const uint64_t end = off0 + static_cast<uint64_t>(nbytes);
+    if (nbytes <= 0) return tables.emplace(key, std::vector<PackChunk>{}).first->second;
+
+    // Chunks sized for load balance across the pool, not for cache: the sweep below reads
+    // every byte, the decode after it touches only the chunks the bands reach.
+    constexpr long long kChunkBytes = 1 << 18;
+    const int n_chunks = static_cast<int>(
+        std::min<long long>(std::max<long long>(1, nbytes / kChunkBytes), 8192));
+    std::vector<PackChunk> ch(n_chunks);
+    ch[0].begin = off0;
+    for (int k = 1; k < n_chunks; ++k) {
+        const uint64_t at = off0 + static_cast<uint64_t>((nbytes * k) / n_chunks);
+        uint64_t j = at - 1;
+        while (j < end && base[j] >= 0x80u) ++j;
+        ch[k].begin = std::max(ch[k - 1].begin, (j < end) ? j + 1 : end);
+    }
+
+    // Terminator bytes count the elements a chunk holds.
+#pragma omp parallel for schedule(static)
+    for (int k = 0; k < n_chunks; ++k) {
+        const uint64_t hi = (k + 1 < n_chunks) ? ch[k + 1].begin : end;
+        long long cnt = 0;
+        for (uint64_t j = ch[k].begin; j < hi; ++j)
+            if (base[j] < 0x80u) ++cnt;
+        ch[k].count = cnt;
+    }
+    long long total = 0;
+    for (int k = 0; k < n_chunks; ++k) {
+        ch[k].first = total;
+        total += ch[k].count;
+    }
+    return tables.emplace(key, std::move(ch)).first->second;
+}
+
+// Rows [lo, lo + n) of one selector column, decoded into `out` as interleaved
+// (idxpart id, valpart id) pairs. The region holds the full idxpart column then the
+// full valpart column, each a delta chain from row 0. Rows [lo, lo+n) are the sector's
+// own, so each wanted band is a PREFIX of its column and the chain reaching it is
+// self-contained: rows past lo+n carry nothing the sector reads.
+void decode_pack_rows(const uint8_t* base, long long rows, uint64_t off0, long long nbytes,
+                      long long lo, long long n, std::vector<int>& out, const char* what) {
+    out.clear();
+    if (rows <= 0) return;
+
+    const std::vector<PackChunk>& ch = pack_census(base, off0, nbytes);
+    if (n == 0) return;
+    out.assign(2 * static_cast<size_t>(n), 0);
+
+    const int n_chunks = static_cast<int>(ch.size());
+    std::vector<PackBandState> st(n_chunks);
+    const long long col_lo[2]  = {0, rows};
+    const long long want_hi[2] = {lo + n, rows + lo + n};
+
+    // Only the chunks the two bands reach are decoded; values come out relative to the
+    // chunk, which the fold below lifts onto the column.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int k = 0; k < n_chunks; ++k) {
+        const long long g0 = ch[k].first;
+        const long long g1 = g0 + ch[k].count;
+        if (g1 == g0) continue;
+        if (!(g0 < want_hi[0] || (g1 > col_lo[1] && g0 < want_hi[1]))) continue;
+        st[k].decoded = true;
+        uint64_t off = ch[k].begin;
+        long long run[2] = {0, 0};
+        for (long long g = g0; g < g1; ++g) {
+            const int c = (g < rows) ? 0 : 1;
+            const long long t = g - col_lo[c];
+            run[c] += varint_read(base, off);
+            if (t < lo || t >= lo + n) continue;
+            out[2 * (t - lo) + c] = static_cast<int>(run[c]);
+        }
+        st[k].sum[0] = run[0];
+        st[k].sum[1] = run[1];
+    }
+
+    // Chunks past a band are never decoded and fold in as zero, and no decoded chunk
+    // follows them in that column, so each column's running value stays exact.
+    long long acc[2] = {0, 0};
+    for (int k = 0; k < n_chunks; ++k) {
+        st[k].org[0] = acc[0];
+        st[k].org[1] = acc[1];
+        acc[0] += st[k].sum[0];
+        acc[1] += st[k].sum[1];
+    }
+
+    // The chunk-relative value each row carries is lifted onto its column.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int k = 0; k < n_chunks; ++k) {
+        if (!st[k].decoded) continue;
+        const long long g0 = ch[k].first;
+        const long long g1 = g0 + ch[k].count;
+        for (int c = 0; c < 2; ++c) {
+            // t is this chunk's rows in column c, clipped to the decoded band [lo, lo+n).
+            const long long t_lo = std::max(std::max(g0 - col_lo[c], 0LL), lo);
+            const long long t_hi = std::min(std::min(g1 - col_lo[c], rows), lo + n);
+            for (long long t = t_lo; t < t_hi; ++t)
+                out[2 * (t - lo) + c] = static_cast<int>(out[2 * (t - lo) + c] + st[k].org[c]);
+        }
+    }
+}
 
 }  // namespace
 
-// Structural validation of a native v4 catalog against the runtime capacities (kMaxGen,
-// kMaxActiveOrb, kMaxGemOrb) and the index invariants of the geminal / FON / DociCRef pools.
+// Semantic validation of the catalog against the runtime capacities (kMaxGen,
+// kMaxActiveOrb, kMaxGemOrb) and the index invariants of the geminal and FON pools.
 // Fails closed on the first violation, so a corrupt blob throws here instead of reading out of
 // bounds in the hot loops.
-static void validate_v4_catalog(const Catalog& s, int M) {
+static void validate_catalog_semantics(const Catalog& s, int M) {
     const uint8_t* base = s.base;
     const CatalogData* h = s.data;
     if (h->n_generations > kMaxGen)
-        throw PSIEXCEPTION("REKS v4 catalog: n_generations exceeds kMaxGen");
+        throw PSIEXCEPTION("REKS catalog: n_generations exceeds kMaxGen");
     if (h->n_active_orbitals > kMaxActiveOrb)
-        throw PSIEXCEPTION("REKS v4 catalog: n_active_orbitals (" +
+        throw PSIEXCEPTION("REKS catalog: n_active_orbitals (" +
                            std::to_string(h->n_active_orbitals) + ") exceeds kMaxActiveOrb (" +
                            std::to_string(kMaxActiveOrb) + ")");
     const GeminalTemplate* tpl = s.geminal_templates(base);
@@ -281,31 +640,31 @@ static void validate_v4_catalog(const Catalog& s, int M) {
         // Every scheme needs >= 1 slot, so a valid scheme index never reaches n_geminals; the cap
         // also keeps scheme_sum below from resizing to a corrupt-header-controlled length.
         if (sc < 0 || sc >= h->n_geminals)
-            throw PSIEXCEPTION("REKS v4 catalog: geminal scheme index out of range");
-        if (w < 2) throw PSIEXCEPTION("REKS v4 catalog: geminal width < 2");
+            throw PSIEXCEPTION("REKS catalog: geminal scheme index out of range");
+        if (w < 2) throw PSIEXCEPTION("REKS catalog: geminal width < 2");
         if (w > kMaxGemOrb)
-            throw PSIEXCEPTION("REKS v4 catalog: geminal width (" + std::to_string(w) +
+            throw PSIEXCEPTION("REKS catalog: geminal width (" + std::to_string(w) +
                                ") exceeds kMaxGemOrb (" + std::to_string(kMaxGemOrb) + ")");
         if (off < 0 || off + w > h->n_geminal_orbitals)
-            throw PSIEXCEPTION("REKS v4 catalog: geminal orbital window out of bounds");
+            throw PSIEXCEPTION("REKS catalog: geminal orbital window out of bounds");
         for (int j = 0; j < w; ++j)
             if (orbs[off + j] < 0 || orbs[off + j] >= M)
-                throw PSIEXCEPTION("REKS v4 catalog: geminal orbital index out of [0,M)");
+                throw PSIEXCEPTION("REKS catalog: geminal orbital index out of [0,M)");
         if (sc >= static_cast<int>(scheme_sum.size())) scheme_sum.resize(sc + 1, 0);
         scheme_sum[sc] += w;
         if (w > max_w) max_w = w;
     }
     for (size_t sc = 0; sc < scheme_sum.size(); ++sc) {
         if (scheme_sum[sc] == 0)
-            throw PSIEXCEPTION("REKS v4 catalog: pairing scheme " + std::to_string(sc) +
+            throw PSIEXCEPTION("REKS catalog: pairing scheme " + std::to_string(sc) +
                                " has no geminal slots");
         if (scheme_sum[sc] != M)
-            throw PSIEXCEPTION("REKS v4 catalog: sum of geminal widths of scheme " +
+            throw PSIEXCEPTION("REKS catalog: sum of geminal widths of scheme " +
                                std::to_string(sc) + " (" + std::to_string(scheme_sum[sc]) +
                                ") != M (" + std::to_string(M) + ")");
     }
     if (h->n_orbitals_per_geminal != max_w)
-        throw PSIEXCEPTION("REKS v4 catalog: n_orbitals_per_geminal != max geminal width");
+        throw PSIEXCEPTION("REKS catalog: n_orbitals_per_geminal != max geminal width");
     // Slot pools are checked first: the factor checks below dereference sp[si[...]].
     const FonFactor* fp = s.fon_pool(base);
     const FonSlot*   sp = s.fon_slot_pool(base);
@@ -315,54 +674,43 @@ static void validate_v4_catalog(const Catalog& s, int M) {
     for (int i = 0; i < n_slot; ++i) {
         const FonSlot& sl = sp[i];
         if (sl.gen < 0 || sl.gen >= kMaxGen)
-            throw PSIEXCEPTION("REKS v4 catalog: FonSlot generation out of [0,kMaxGen)");
+            throw PSIEXCEPTION("REKS catalog: FonSlot generation out of [0,kMaxGen)");
         if (sl.g < 0 || sl.g >= h->n_geminals)
-            throw PSIEXCEPTION("REKS v4 catalog: FonSlot geminal index out of range");
+            throw PSIEXCEPTION("REKS catalog: FonSlot geminal index out of range");
         if (sl.occ_idx < 0 || sl.occ_idx >= tpl[sl.g].orb_n)
-            throw PSIEXCEPTION("REKS v4 catalog: FonSlot occ_idx out of geminal width");
+            throw PSIEXCEPTION("REKS catalog: FonSlot occ_idx out of geminal width");
     }
     for (int i = 0; i < n_sidx; ++i)
         if (si[i] < 0 || si[i] >= n_slot)
-            throw PSIEXCEPTION("REKS v4 catalog: fon_slot_idx entry out of slot-pool range");
+            throw PSIEXCEPTION("REKS catalog: fon_slot_idx entry out of slot-pool range");
     auto check_window = [&](const FonFactor& f, const char* kind) {
         if (f.rad_off < 0 ||
             static_cast<int64_t>(f.rad_off) + static_cast<int64_t>(f.rad_n) > n_sidx)
-            throw PSIEXCEPTION(std::string("REKS v4 catalog: ") + kind +
+            throw PSIEXCEPTION(std::string("REKS catalog: ") + kind +
                                " slot window out of fon_slot_idx range");
     };
     for (int i = 0; i < h->n_fon_pool; ++i) {
         const FonFactor& f = fp[i];
-        if (f.kind == kFonDociC)
-            throw PSIEXCEPTION("REKS v4 catalog: kFonDociC factor has no runtime evaluator");
         if (f.kind == kFonLinear) {
             if (f.slot < 0 || f.slot >= n_sidx)
-                throw PSIEXCEPTION("REKS v4 catalog: kFonLinear slot out of fon_slot_idx range");
+                throw PSIEXCEPTION("REKS catalog: kFonLinear slot out of fon_slot_idx range");
         } else if (f.kind == kFonSqrtGroup) {
-            if (f.rad_n < 1) throw PSIEXCEPTION("REKS v4 catalog: kFonSqrtGroup radicand empty");
+            if (f.rad_n < 1) throw PSIEXCEPTION("REKS catalog: kFonSqrtGroup radicand empty");
             check_window(f, "kFonSqrtGroup");
         } else if (f.kind == kFonFinterp) {
-            // A window of >= 2 slots sharing one (gen,g) keeps f_interp's argument
-            // x = prod_j n[occ_idx_j] inside its [0,1] domain: sum_i n_i = 2 over a single
-            // geminal gives x <= (2/rad_n)^rad_n <= 1 for rad_n >= 2.
-            if (f.rad_n < 2) throw PSIEXCEPTION("REKS v4 catalog: kFonFinterp window < 2 slots");
-            check_window(f, "kFonFinterp");
-            const FonSlot& s0 = sp[si[f.rad_off]];
-            for (int j = 0; j < f.rad_n; ++j) {
-                const FonSlot& sl = sp[si[f.rad_off + j]];
-                if (sl.gen != s0.gen || sl.g != s0.g)
-                    throw PSIEXCEPTION("REKS v4 catalog: kFonFinterp window spans multiple geminals");
-            }
+            // The record names its sub-pair by the first orbital and the partner is the
+            // next occupation of the same geminal, so that partner has to exist. Both
+            // occupations of one geminal keep f_interp's argument x = n_p n_q inside its
+            // [0,1] domain: n_p + n_q <= 2 gives x <= 1.
+            if (f.slot < 0 || f.slot >= n_sidx)
+                throw PSIEXCEPTION("REKS catalog: kFonFinterp slot out of fon_slot_idx range");
+            const FonSlot& s0 = sp[si[f.slot]];
+            if (s0.occ_idx + 1 >= tpl[s0.g].orb_n)
+                throw PSIEXCEPTION("REKS catalog: kFonFinterp sub-pair has no partner "
+                                   "orbital inside its geminal");
         } else {
-            throw PSIEXCEPTION("REKS v4 catalog: unknown FON factor kind " + std::to_string(f.kind));
+            throw PSIEXCEPTION("REKS catalog: unknown FON factor kind " + std::to_string(f.kind));
         }
-    }
-    // DociCRef fields index geminal g's 2e-DOCI: a w x w problem for w = orb_n(g) (one doubly
-    // occupied orbital per determinant), so comp in [0,w) and state in [1,w).
-    const DociCRef* dc = s.doci_c_ref(base);
-    for (int i = 0; i < h->n_doci_c_ref; ++i) {
-        const int w = (dc[i].g >= 0 && dc[i].g < h->n_geminals) ? tpl[dc[i].g].orb_n : -1;
-        if (w < 0 || dc[i].state < 1 || dc[i].state >= w || dc[i].comp < 0 || dc[i].comp >= w)
-            throw PSIEXCEPTION("REKS v4 catalog: DociCRef field out of bounds");
     }
 }
 
@@ -385,8 +733,97 @@ static void assert_fon_layer_separability(const Catalog& s) {
     }
 }
 
+SelectorPacks decode_selector_packs(const Catalog& cat, const SelectorDemand& demand) {
+    const uint8_t*     base = cat.base;
+    const CatalogData* h    = cat.data;
+    const SectorEntry* se = reinterpret_cast<const SectorEntry*>(base + h->off_sectors);
+    const int b = cat.active_sector;
+
+    // fock_pack and eri_pack are independent byte regions, decoded one after the
+    // other so each decode_pack_rows call spreads across the whole thread pool.
+    SelectorPacks p;
+    decode_pack_rows(base, h->n_fock_pack_rows, h->off_fock_pack, h->fock_pack_bytes,
+                     static_cast<long long>(se[b].base_fock_pack), demand.fock_rows,
+                     p.fock, "fock_pack");
+    decode_pack_rows(base, h->n_eri_pack_rows, h->off_eri_pack, h->eri_pack_bytes,
+                     static_cast<long long>(se[b].base_eri_pack), demand.eri_rows,
+                     p.eri, "eri_pack");
+    return p;
+}
+
+void scan_pair_values(const uint8_t* base, uint64_t& off,
+                      const coupling::PairShape& sh,
+                      long long& fock_rows, long long& eri_rows) {
+    // Channel order is reks_layout.json pair_windows: e_pack (plain, two ints per
+    // element), then the four delta-coded runs. Only fock_idx and eri_idx are folded;
+    // the rest advance `off` and are dropped.
+    varint_skip(base, off, 2ll * sh.n_e);
+    long long run = 0;
+    for (int t = 0; t < sh.n_fock; ++t) {
+        run += varint_read(base, off);
+        fock_rows = std::max(fock_rows, run + 1);
+    }
+    varint_skip(base, off, sh.n_lagr);
+    run = 0;
+    for (int t = 0; t < sh.n_eri; ++t) {
+        run += varint_read(base, off);
+        eri_rows = std::max(eri_rows, run + 1);
+    }
+    varint_skip(base, off, sh.n_s);
+}
+
+coupling::PairValues decode_pair_values(const uint8_t* base, uint64_t& off,
+                                        const coupling::PairShape& sh,
+                                        std::vector<int>& scratch) {
+    scratch.clear();
+    scratch.reserve(static_cast<size_t>(pair_value_elements(sh)));
+    // Channel order is the one reks_layout.json pair_windows fixes; e_pack is
+    // plain-coded and holds two ints per element, every other window is a delta-coded
+    // ascending run.
+    varint_window(base, off, 2 * sh.n_e, false, scratch);
+    varint_window(base, off, sh.n_fock, true, scratch);
+    varint_window(base, off, sh.n_lagr, true, scratch);
+    varint_window(base, off, sh.n_eri, true, scratch);
+    varint_window(base, off, sh.n_s, true, scratch);
+
+    size_t at = 0;
+    auto take = [&](int n) {
+        const IntSpan sp{ n ? scratch.data() + at : nullptr, n };
+        at += static_cast<size_t>(n);
+        return sp;
+    };
+    coupling::PairValues v;
+    v.e_pack   = take(2 * sh.n_e);
+    v.fock_idx = take(sh.n_fock);
+    v.lagr_idx = take(sh.n_lagr);
+    v.eri_idx  = take(sh.n_eri);
+    v.s_idx    = take(sh.n_s);
+    return v;
+}
+
+PairDepsView decode_pair_deps(const uint8_t* base, uint64_t& off,
+                              const coupling::PairShape& sh, std::vector<int>& scratch) {
+    scratch.clear();
+    varint_window(base, off, sh.deps.fock_n, true, scratch);
+    for (int g = 0; g < kMaxGen; ++g)
+        varint_window(base, off, sh.deps.gem_n[g], true, scratch);
+    varint_window(base, off, sh.deps.delta_n, true, scratch);
+
+    size_t at = 0;
+    auto take = [&](uint32_t n) {
+        const IntSpan sp{ n ? scratch.data() + at : nullptr, static_cast<int>(n) };
+        at += n;
+        return sp;
+    };
+    PairDepsView v;
+    v.fock_footprint = take(sh.deps.fock_n);
+    for (int g = 0; g < kMaxGen; ++g) v.geminal_reads[g] = take(sh.deps.gem_n[g]);
+    v.delta_reads = take(sh.deps.delta_n);
+    return v;
+}
+
 char generation_letter(int gen) {
-    static const char letters[kMaxGen] = {'n', 'm', 'u', 'v', 'w'};
+    static const char letters[kMaxGen] = {'n', 'm', 'u', 'v', 'w', 'x', 'y', 'z'};
     if (gen < 0 || gen >= kMaxGen)
         throw PSIEXCEPTION("generation_letter: gen " + std::to_string(gen) +
                            " out of range [0," + std::to_string(kMaxGen) + ")");
@@ -399,81 +836,123 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
-// Only the first request per composed blob path touches the filesystem; later
-// requests return the cached entry.
-Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units) {
+std::string fon_channel_name(int gen, int run_sector, int scheme) {
+    std::string s(1, generation_letter(gen));
+    if (scheme >= 0) s += std::to_string(scheme);
+    // run_sector 0 adds no suffix: single-sector display stays byte-stable.
+    if (run_sector > 0) s += "t" + std::to_string(run_sector);
+    return s;
+}
+
+// Blob sector index whose spin2 == spin, or throw with the available manifolds.
+static int resolve_sector(const Catalog& cat, const std::filesystem::path& path, int spin) {
+    const SectorEntry* se = cat.sectors(cat.base);
+    std::string avail;
+    for (int b = 0; b < cat.data->n_sectors; ++b) {
+        if (se[b].spin2 == spin) return b;
+        if (b) avail += ", ";
+        avail += std::to_string(se[b].spin2);
+    }
+    throw PSIEXCEPTION("REKS catalog blob " + path.string() + " has no 2S=" +
+                       std::to_string(spin) + " spin manifold (available 2S: " + avail + ").");
+}
+
+// Loads (or returns the cached) merged blob of the (N, M[, units]) variant as an unbound
+// Catalog (active_sector == -1); a sector must be bound before use. Only the first request
+// per blob path touches the filesystem; later requests return the cached entry.
+static Catalog load_catalog_blob(int N, int M, const std::vector<int>& units) {
     // std::map nodes are pointer-stable; buf.data()/&hdr stay valid for process
-    // lifetime. Buffer is immutable after init; reads are lock-free.
+    // lifetime. Buffer is immutable after init; reads are lock-free. One merged blob
+    // per (N, M[, units]) carries every spin sector, so the path is the whole key.
     static std::mutex mtx;
     static std::map<std::string, CatalogRegistryEntry> registry;
 
     std::lock_guard<std::mutex> lock(mtx);
-    const std::filesystem::path path = catalog_blob_path(N, M, spin, units);
+    const std::filesystem::path path = catalog_blob_path(N, M, units);
     const std::string key = path.string();
     auto it = registry.find(key);
     if (it == registry.end()) {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f)
-            throw PSIEXCEPTION("REKS catalog blob not found: " + path.string() +
-                               " (expected an installed reks_catalog/*.bin in the Psi4 data dir)");
-        const std::streamsize size = f.tellg();
-        f.seekg(0, std::ios::beg);
-        CatalogRegistryEntry entry{};
-        // Default allocator alignment (>=8 bytes) is sufficient for all double-bearing pools.
-        entry.buf.resize(static_cast<size_t>(size));
-        if (!f.read(reinterpret_cast<char*>(entry.buf.data()), size))
-            throw PSIEXCEPTION("REKS catalog blob: read failed: " + path.string());
+        CatalogRegistryEntry entry;
+        // mmap's base is page-aligned, so a pool offset that is itself 8-aligned
+        // reaches an 8-aligned address.
+        entry.buf.map(path.string());
 
         validate_preamble(entry.buf.data(), entry.buf.size());
         std::memcpy(&entry.hdr, entry.buf.data() + kPreambleSize, sizeof(CatalogData));
-        // The filename is the only binding of bytes to variant; cross-check the active
-        // space so a mislabeled blob fails closed instead of loading wrong dimensions.
+        // The filename is the only binding of bytes to (N,M); cross-check the
+        // active-space identity against the header.
+        if (entry.hdr.n_electrons != N)
+            throw PSIEXCEPTION("REKS catalog blob: electron-count mismatch for " + path.string() +
+                               " (header n_electrons=" + std::to_string(entry.hdr.n_electrons) +
+                               ", requested N=" + std::to_string(N) + ")");
         if (entry.hdr.n_active_orbitals != M)
             throw PSIEXCEPTION("REKS catalog blob: active-space mismatch for " + path.string() +
                                " (header n_active_orbitals=" + std::to_string(entry.hdr.n_active_orbitals) +
                                ", requested M=" + std::to_string(M) + ")");
         const uint8_t* base = entry.buf.data();
-        validate_blob_offsets(base, static_cast<uint32_t>(entry.buf.size()), &entry.hdr);
+        validate_blob_offsets(base, entry.buf.size(), &entry.hdr);
 
-        // Fail-closed: double-bearing pool starts must be 8-byte aligned. (The buffer keeps its
-        // heap allocation across the move-insert below, so the addresses checked here are final.)
-        auto check8 = [&](uint32_t off, int count) {
-            if (count > 0 && (reinterpret_cast<uintptr_t>(base) + off) % 8 != 0)
-                throw PSIEXCEPTION("REKS catalog blob: pool misaligned");
+        // Fail-closed: every pool the runtime reads as an 8-byte type must start 8-aligned.
+        // The mapping's base is page-aligned, so the pool's own offset decides.
+        auto check8 = [&](uint64_t off, long long count, const char* what) {
+            if (count > 0 && off % 8 != 0)
+                throw PSIEXCEPTION(std::string("REKS catalog blob: pool '") + what + "' misaligned");
         };
-        check8(entry.hdr.off_term_coeff,   entry.hdr.n_term_coeff);
-        check8(entry.hdr.off_lagr_row_pool, entry.hdr.n_lagr_pool);
-        check8(entry.hdr.off_fock_valpart, entry.hdr.n_fock_valpart);
-        check8(entry.hdr.off_eri_valpart,  entry.hdr.n_eri_valpart);
-        check8(entry.hdr.off_e_val_pool,   entry.hdr.n_e_val_pool);
-        check8(entry.hdr.off_s_row_pool,   entry.hdr.n_s_row_pool);
+        check8(entry.hdr.off_coeff_pool,   entry.hdr.n_coeff_pool,   "coeff_pool");
+        check8(entry.hdr.off_fock_valpart, entry.hdr.n_fock_valpart, "fock_valpart");
+        check8(entry.hdr.off_eri_valpart,  entry.hdr.n_eri_valpart,  "eri_valpart");
+        check8(entry.hdr.off_e_val_pool,   entry.hdr.n_e_val_pool,   "e_val_pool");
+        check8(entry.hdr.off_s_row_pool,   entry.hdr.n_s_row_pool,   "s_row_pool");
+        check8(entry.hdr.off_pair_win_off, entry.hdr.n_pairs,        "pair_win_off");
+        check8(entry.hdr.off_sectors,      entry.hdr.n_sectors,      "sectors");
 
-        Catalog v4cat;
-        v4cat.base = entry.buf.data();
-        v4cat.data = &entry.hdr;
-        validate_v4_catalog(v4cat, M);
+        Catalog probe;
+        probe.base = base;
+        probe.data = &entry.hdr;
+        validate_catalog_semantics(probe, M);
+        decode_records(entry);
 
         // Insert only the fully validated entry: a throw above must not cache a bad catalog.
         it = registry.emplace(key, std::move(entry)).first;
     }
 
-    Catalog cat;
-    cat.base = it->second.buf.data();
-    cat.data = &it->second.hdr;
+    Catalog cat = bind_catalog(it->second);
     assert_fon_layer_separability(cat);
     return cat;
 }
 
+Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units) {
+    Catalog cat = load_catalog_blob(N, M, units);
+    cat.active_sector = resolve_sector(cat, catalog_blob_path(N, M, units), spin);
+    return cat;
+}
+
+Catalog make_catalog(int N, int M) {
+    Catalog cat = load_catalog_blob(N, M, {});
+    cat.active_sector = 0;
+    return cat;
+}
+
 std::vector<std::vector<int>> default_si_indices(const Catalog& s) {
-    std::vector<int> all_Ks;
-    all_Ks.reserve(s.data->n_configs);
-    for (int K = 0; K < s.data->n_configs; ++K) all_Ks.push_back(K);
-    return { std::move(all_Ks) };
+    const int start = s.sector_config_start();
+    const int count = s.sector_config_count();
+    std::vector<int> Ks;
+    Ks.reserve(count);
+    for (int i = 0; i < count; ++i) Ks.push_back(start + i);
+    return { std::move(Ks) };
 }
 
 std::vector<double> uniform_weights(int n) {
     if (n <= 0) return {};
     return std::vector<double>(static_cast<size_t>(n), 1.0 / static_cast<double>(n));
+}
+
+// Global config range to search for names: the bound sector's block, or the whole
+// catalog when unbound (active_sector < 0). Returns [begin, end).
+static std::pair<int, int> name_scan_range(const Catalog& s) {
+    if (s.active_sector < 0) return {0, s.data->n_configs};
+    const int start = s.sector_config_start();
+    return {start, start + s.sector_config_count()};
 }
 
 int find_config_index(const Catalog& s, const std::string& name) {
@@ -485,8 +964,8 @@ int find_config_index(const Catalog& s, const std::string& name) {
         return t;
     };
     const std::string upper = to_upper(name);
-    const int n = s.data->n_configs;
-    for (int K = 0; K < n; ++K) {
+    const auto [begin, end] = name_scan_range(s);
+    for (int K = begin; K < end; ++K) {
         const char* nm = s.si_config_name(K);
         if (nm && upper == to_upper(nm)) return K;
     }
@@ -494,11 +973,291 @@ int find_config_index(const Catalog& s, const std::string& name) {
 }
 
 std::string config_names_csv(const Catalog& s) {
+    const auto [begin, end] = name_scan_range(s);
     std::string out;
-    for (int K = 0; K < s.data->n_configs; ++K) {
-        if (K) out += ", ";
+    for (int K = begin; K < end; ++K) {
+        if (K > begin) out += ", ";
         const char* nm = s.si_config_name(K);
         out += nm ? nm : "";
+    }
+    return out;
+}
+
+std::string config_type_of(const std::string& name) {
+    size_t end = name.size();
+    while (end > 0 && std::isdigit(static_cast<unsigned char>(name[end - 1]))) --end;
+    if (end > 0 && end < name.size() && name[end - 1] == '_') --end;
+    return name.substr(0, end);
+}
+
+std::string config_types_csv(const Catalog& s) {
+    const auto [begin, end] = name_scan_range(s);
+    std::vector<std::string> seen;
+    for (int K = begin; K < end; ++K) {
+        const char* nm = s.si_config_name(K);
+        if (!nm) continue;
+        std::string ty = config_type_of(nm);
+        if (std::find(seen.begin(), seen.end(), ty) == seen.end()) seen.push_back(ty);
+    }
+    std::string out;
+    for (size_t i = 0; i < seen.size(); ++i) {
+        if (i) out += ", ";
+        out += seen[i];
+    }
+    return out;
+}
+
+// Geminal-multiplicity markers of the catalog generator's two-orbital naming
+// convention: the marker counts the geminals of its kind, "PPS" names the
+// perfectly-paired remainder, a run of "T" the sector's triplet background and
+// "SPS" the spin-projection tag.
+struct MarkerCount {
+    const char* marker;
+    int         count;
+};
+static constexpr MarkerCount kOssMarkers[] = {
+    {"OSS", 1}, {"DOSS", 2}, {"TOSS", 3}, {"QOSS", 4}, {"QUOSS", 5},
+    {"SOSS", 6}, {"SPOSS", 7}, {"OOSS", 8}, {"NOSS", 9}};
+static constexpr MarkerCount kDesMarkers[] = {
+    {"DES", 1}, {"DDES", 2}, {"TDES", 3}, {"QDES", 4}, {"QUDES", 5},
+    {"SDES", 6}, {"SPDES", 7}, {"ODES", 8}, {"NDES", 9}};
+
+// Geminal counts a config type name carries: Psi_1 (open-shell singlet) and
+// Psi_2 (doubly excited closed singlet) multiplicities, plus the SPS tag. A
+// spin-projected config is built from one parent expansion and carries no Psi_2
+// count, so sps forces n_psi2 to zero.
+struct ConfigSignature {
+    int  n_psi1 = 0;
+    int  n_psi2 = 0;
+    bool sps    = false;
+};
+
+// Signature of a config type name; false when a part of the name matches no
+// marker of the two-orbital convention.
+static bool config_signature_of(const std::string& type_name, ConfigSignature& sig) {
+    sig = ConfigSignature{};
+    std::string up = type_name;
+    std::transform(up.begin(), up.end(), up.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    for (size_t pos = 0; pos <= up.size();) {
+        const size_t sep  = up.find('_', pos);
+        const size_t stop = (sep == std::string::npos) ? up.size() : sep;
+        const std::string part = up.substr(pos, stop - pos);
+        pos = stop + 1;
+        if (part.empty()) return false;
+        if (part == "SPS") {
+            sig.sps = true;
+            continue;
+        }
+        if (part == "PPS") continue;
+        if (part.find_first_not_of('T') == std::string::npos) continue;
+        bool matched = false;
+        for (const MarkerCount& m : kOssMarkers)
+            if (part == m.marker) {
+                sig.n_psi1 = m.count;
+                matched    = true;
+                break;
+            }
+        if (matched) continue;
+        for (const MarkerCount& m : kDesMarkers)
+            if (part == m.marker) {
+                sig.n_psi2 = m.count;
+                matched    = true;
+                break;
+            }
+        if (!matched) return false;
+    }
+    if (sig.sps) sig.n_psi2 = 0;
+    return true;
+}
+
+// Pairing schemes of the catalog, numbered 0 .. n-1 over the geminal slots.
+static int catalog_n_schemes(const Catalog& s) {
+    const GeminalTemplate* gems = s.geminal_templates(s.base);
+    if (gems == nullptr) return 0;
+    int hi = -1;
+    for (int64_t g = 0; g < s.data->n_geminals; ++g) hi = std::max(hi, gems[g].scheme);
+    return hi + 1;
+}
+
+// Pairing scheme of a config: the scheme of any geminal slot it reads, the slots
+// of one config sharing a scheme. Spin-projected configs read no slot and belong
+// to no single scheme -- they span all of them -- and get -1; a one-scheme catalog
+// leaves nothing to resolve, so everything there is scheme 0.
+static int config_scheme_of(const Catalog& s, int K) {
+    const GeminalTemplate* gems = s.geminal_templates(s.base);
+    if (gems == nullptr) return 0;
+    const DiagDepsView dv = s.diag_deps_view(s.base, K);
+    for (int gen = 0; gen < kMaxGen; ++gen)
+        for (int slot : dv.geminal_reads[gen])
+            if (slot >= 0 && slot < s.data->n_geminals) return gems[slot].scheme;
+    return catalog_n_schemes(s) == 1 ? 0 : -1;
+}
+
+// Name of the scanned block: "the catalog" when unbound, else the active
+// sector's 2S manifold.
+static std::string scan_range_label(const Catalog& s) {
+    if (s.active_sector < 0) return "the catalog";
+    return "the 2S=" + std::to_string(s.sector_entry(s.active_sector).spin2) + " manifold";
+}
+
+// Which configs of the listed schemes a scheme token keeps. The spin-projected
+// family belongs to no single scheme and is the manifold's base: both modes take
+// it whole and neither repeats it, which also keeps a one-scheme selection the
+// same size whichever scheme it names.
+enum class SchemeMode {
+    Whole,  ///< single-scheme: the configs of the schemes, plus the base
+    Mixed   ///< mixed-scheme: their single excitations, plus every open-shell singlet of the manifold
+};
+
+// The scheme tokens, spelled with '-' between the words.
+struct SchemeToken {
+    const char* base;
+    SchemeMode  mode;
+};
+static constexpr SchemeToken kSchemeTokens[] = {{"MIXED-SCHEME", SchemeMode::Mixed},
+                                                {"SINGLE-SCHEME", SchemeMode::Whole}};
+
+// Scheme-token selection over the scanned block, taking the union over the
+// listed schemes:
+//   single-scheme:N = the configs of scheme N, plus the spin-projected base
+//   mixed-scheme:N  = the single-excitation configs of scheme N, every
+//                     open-shell-singlet config and the base
+static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
+                                            const std::vector<int>& schemes,
+                                            const std::string& token) {
+    if (s.data->n_orbitals_per_geminal != 2)
+        throw PSIEXCEPTION("REKS config token '" + token + "' needs two-orbital geminals; "
+                           "this catalog carries " +
+                           std::to_string(s.data->n_orbitals_per_geminal) +
+                           " orbitals per geminal and names its configs by sub-pair.");
+    const int n_schemes = catalog_n_schemes(s);
+    for (int scheme : schemes)
+        if (scheme < 0 || scheme >= n_schemes)
+            throw PSIEXCEPTION("REKS config token '" + token + "': scheme " +
+                               std::to_string(scheme) + " is outside [0, " +
+                               std::to_string(n_schemes) + ") of this catalog.");
+    const auto [begin, end] = name_scan_range(s);
+    std::vector<int> out;
+    for (int K = begin; K < end; ++K) {
+        const char* nm = s.si_config_name(K);
+        if (nm == nullptr) continue;
+        const std::string type = config_type_of(nm);
+        ConfigSignature sig;
+        if (!config_signature_of(type, sig))
+            throw PSIEXCEPTION("REKS config token '" + token + "': config type '" + type +
+                               "' carries no geminal-multiplicity marker.");
+        const int scheme = config_scheme_of(s, K);
+        if (scheme < 0 && !sig.sps)
+            throw PSIEXCEPTION("REKS config token '" + token + "': config '" +
+                               std::string(nm) +
+                               "' reads no geminal and is not spin-projected, so its "
+                               "pairing scheme cannot be resolved.");
+        const bool in_scheme = std::find(schemes.begin(), schemes.end(), scheme) != schemes.end();
+        const bool single_ex = sig.n_psi1 + sig.n_psi2 <= 1;
+        const bool open_sing = sig.n_psi1 >= 1 && sig.n_psi2 == 0;
+        const bool keep = (mode == SchemeMode::Mixed)
+                              ? ((in_scheme && single_ex) || open_sing || sig.sps)
+                              : (in_scheme || sig.sps);
+        if (keep) out.push_back(K);
+    }
+    if (out.empty())
+        throw PSIEXCEPTION("REKS config token '" + token + "' selects no configuration of " +
+                           scan_range_label(s) +
+                           ". An empty list declares a manifold without configs.");
+    return out;
+}
+
+// Case-insensitive match of a whole name against a pattern whose '*' stands for
+// any run of characters and '?' for one.
+static bool glob_match(const char* pat, const char* str) {
+    const char* star = nullptr;
+    const char* mark = nullptr;
+    auto upper = [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); };
+    while (*str != '\0') {
+        if (*pat == '?' || (*pat != '\0' && upper(*pat) == upper(*str))) {
+            ++pat;
+            ++str;
+        } else if (*pat == '*') {
+            star = pat++;
+            mark = str;
+        } else if (star != nullptr) {
+            pat = star + 1;
+            str = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (*pat == '*') ++pat;
+    return *pat == '\0';
+}
+
+std::vector<int> expand_config_token(const Catalog& s, const std::string& token) {
+    std::string up = token;
+    std::transform(up.begin(), up.end(), up.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+
+    // The spin-projected base, and name patterns.
+    const bool is_pattern =
+        up.find('*') != std::string::npos || up.find('?') != std::string::npos;
+    if (up == "SPS" || is_pattern) {
+        const auto [pbegin, pend] = name_scan_range(s);
+        std::vector<int> hits;
+        for (int K = pbegin; K < pend; ++K) {
+            const char* nm = s.si_config_name(K);
+            if (nm == nullptr) continue;
+            if (is_pattern) {
+                if (glob_match(up.c_str(), nm)) hits.push_back(K);
+                continue;
+            }
+            ConfigSignature sig;
+            if (config_signature_of(config_type_of(nm), sig) && sig.sps) hits.push_back(K);
+        }
+        if (hits.empty())
+            throw PSIEXCEPTION("REKS config token '" + token + "' matches no configuration of " +
+                               scan_range_label(s) + ".");
+        return hits;
+    }
+
+    // A scheme token is its base followed by the scheme indices, each behind
+    // ':', '-', '_' or ',' -- all four equivalent. Config type names carry '_',
+    // so the separators are folded on a copy. No index means scheme 0.
+    std::string norm = up;
+    for (char& c : norm)
+        if (c == '_' || c == ':' || c == ',') c = '-';
+    for (const SchemeToken& st : kSchemeTokens) {
+        const std::string base(st.base);
+        if (norm.rfind(base, 0) != 0) continue;
+        std::vector<int> schemes;
+        for (size_t pos = base.size(); pos < norm.size();) {
+            const size_t stop   = norm.find('-', pos + 1);
+            const size_t argend = (stop == std::string::npos) ? norm.size() : stop;
+            const std::string arg = norm.substr(pos + 1, argend - pos - 1);
+            if (norm[pos] != '-' || arg.empty() || arg.size() > 9 ||
+                arg.find_first_not_of("0123456789") != std::string::npos)
+                throw PSIEXCEPTION("REKS config token '" + token + "': '" + base +
+                                   "' takes scheme indices (non-negative integers) behind "
+                                   "':', '-', '_' or ',', and nothing else.");
+            const int scheme = std::stoi(arg);
+            if (std::find(schemes.begin(), schemes.end(), scheme) != schemes.end())
+                throw PSIEXCEPTION("REKS config token '" + token + "': scheme " +
+                                   std::to_string(scheme) + " is listed twice.");
+            schemes.push_back(scheme);
+            pos = argend;
+        }
+        if (schemes.empty()) schemes.push_back(0);
+        return expand_scheme_token(s, st.mode, schemes, token);
+    }
+    const auto [begin, end] = name_scan_range(s);
+    std::vector<int> out;
+    if (up == "FULL") {
+        out.reserve(end - begin);
+        for (int K = begin; K < end; ++K) out.push_back(K);
+        return out;
+    }
+    for (int K = begin; K < end; ++K) {
+        const char* nm = s.si_config_name(K);
+        if (nm && config_type_of(nm) == up) out.push_back(K);
     }
     return out;
 }
@@ -512,10 +1271,13 @@ int config_index_by_name(const Catalog& s, const std::string& name) {
 }
 
 std::vector<std::string> default_sa_config_names(const Catalog& s) {
-    if (s.data->n_sa_default_names > 0) {
+    // The bound sector's default pool holds GLOBAL config indices; sa_default_name maps
+    // each through si_config_name.
+    const int n_default = s.active_sector >= 0 ? s.sector_n_sa_default() : 0;
+    if (n_default > 0) {
         std::vector<std::string> names;
-        names.reserve(s.data->n_sa_default_names);
-        for (int i = 0; i < s.data->n_sa_default_names; ++i) names.emplace_back(s.sa_default_name(i));
+        names.reserve(n_default);
+        for (int i = 0; i < n_default; ++i) names.emplace_back(s.sa_default_name(i));
         return names;
     }
     std::vector<std::string> names{"PPS1"};
@@ -534,7 +1296,12 @@ std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {
     for (DeltaKey d : cassette.deltas_active) {
         if (d < 0 || d >= n_specs) continue;
         const DeltaSpec& s = cassette.delta_spec(d);
-        pairs.emplace(s.eri_idx[0], s.eri_idx[1]);
+        // A Fock-difference delta names no integral; the ERI kinds name the Mulliken
+        // (i j | r s), whose tile key is the trailing pair, canonicalized to r <= s.
+        if (s.kind == kDeltaK2bFock) continue;
+        const int r = std::min(s.eri_idx[2], s.eri_idx[3]);
+        const int t = std::max(s.eri_idx[2], s.eri_idx[3]);
+        pairs.emplace(r, t);
     }
     return {pairs.begin(), pairs.end()};
 }
@@ -548,70 +1315,70 @@ namespace coupling {
 
 // H_{KL} for one SI coupling pair: sum over e/fock/lagr/eri term classes,
 //   each term c_t * prod(FONs_t) * X_t, X_t in {E_L, F_pq, lagrangian, (pq|rs)}.
-double eval_pair_H(const PairCoupling& pair,
-                   const uint8_t* base,
+double eval_pair_H(const PairValues& win,
                    const FonFactor* fon_pool,
                    const int* fon_idx,
                    const FonSlot* slot_pool,
                    const int* slot_idx,
-                   const ETermVal* e_val_pool,
+                   const Coeff* coeff_pool,
+                   const ValRow* e_val_pool,
                    const FockIdxPart* fock_idxpart,
-                   const FockValPart* fock_valpart,
+                   const ValRow* fock_valpart,
                    const int* fock_pack,
                    const EriIdxPart* eri_idxpart,
-                   const EriValPart* eri_valpart,
+                   const ValRow* eri_valpart,
                    const int* eri_pack,
                    const LagrTerm* lagr_row_pool,
                    const FONSnapshot& fons,
                    const std::vector<double>& E_L,
-                   const std::vector<SharedMatrix>& F_arows_a_L,
-                   const std::vector<SharedMatrix>& F_arows_b_L,
-                   const std::vector<int>& active_mo_indices,
+                   const std::vector<int>& fock_aa_row,
+                   const std::vector<double>& fock_aa,
+                   int n_active,
                    const reks::ActiveEriTiles& active_eri,
-                   const std::vector<double>& lagrangians) {
-    // Resolve the pair's per-channel int windows once (KIND-1 absolute byte offsets).
-    const int* e_pack   = pair.n_e    ? reinterpret_cast<const int*>(base + pair.e_off)    : nullptr;
-    const int* fock_idx = pair.n_fock ? reinterpret_cast<const int*>(base + pair.fock_off) : nullptr;
-    const int* lagr_idx = pair.n_lagr ? reinterpret_cast<const int*>(base + pair.lagr_off) : nullptr;
-    const int* eri_idx  = pair.n_eri  ? reinterpret_cast<const int*>(base + pair.eri_off)  : nullptr;
+                   const std::vector<double>& lagrangians,
+                   const double* fon_cache) {
     double v = 0.0;
-    for (int t = 0; t < pair.n_e; ++t) {
-        const int L = e_pack[2 * t];
-        const ETermVal& e = e_val_pool[e_pack[2 * t + 1]];
-        v += e.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, e.fon_off, e.fon_n, fons, &f_interp)
+    const int n_e = win.e_pack.n / 2;   // e_pack holds (L, val_id) per element
+    for (int t = 0; t < n_e; ++t) {
+        const int L = win.e_pack[2 * t];
+        const ValRow& e = e_val_pool[win.e_pack[2 * t + 1]];
+        v += coeff_pool[word_coeff_id(e.word)].coeff
+               * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, word_fon_off(e.word), word_fon_n(e.word), fons, &f_interp, fon_cache)
                * E_L[L];
     }
-    for (int t = 0; t < pair.n_fock; ++t) {
-        const FockTerm f = gather_fock(fock_idxpart, fock_valpart, fock_pack,
-                                       fock_idx[t]);
-        // F_arows: row = f.p (active order), col = active_mo_indices[f.q].
-        const double fval = (*F_arows_a_L[f.L])(f.p, active_mo_indices[f.q])
-                          - (*F_arows_b_L[f.L])(f.p, active_mo_indices[f.q]);
-        v += f.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, f.fon_off, f.fon_n, fons, &f_interp) * fval;
+    for (int t = 0; t < win.fock_idx.n; ++t) {
+        const FockTerm f = gather_fock(fock_idxpart, fock_valpart, fock_pack, coeff_pool,
+                                       win.fock_idx[t]);
+        // Active block of F_MO_a - F_MO_b: row = f.p, column = f.q, both in active order.
+        const double fval = fock_aa[static_cast<size_t>(fock_aa_row[f.L]) * n_active * n_active
+                                    + static_cast<size_t>(f.p) * n_active + f.q];
+        v += f.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, f.fon_off, f.fon_n, fons, &f_interp, fon_cache) * fval;
     }
-    for (int t = 0; t < pair.n_lagr; ++t) {
-        const LagrTerm& w = lagr_row_pool[lagr_idx[t]];
-        v += w.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, w.fon_off, w.fon_n, fons, &f_interp)
+    for (int t = 0; t < win.lagr_idx.n; ++t) {
+        const LagrTerm& w = lagr_row_pool[win.lagr_idx[t]];
+        v += coeff_pool[word_coeff_id(w.word)].coeff
+               * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, word_fon_off(w.word), word_fon_n(w.word), fons, &f_interp, fon_cache)
                * lagrangians[w.w];
     }
-    for (int t = 0; t < pair.n_eri; ++t) {
-        const EriTerm g = gather_eri(eri_idxpart, eri_valpart, eri_pack,
-                                     eri_idx[t]);
-        v += g.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, g.fon_off, g.fon_n, fons, &f_interp)
+    for (int t = 0; t < win.eri_idx.n; ++t) {
+        const EriTerm g = gather_eri(eri_idxpart, eri_valpart, eri_pack, coeff_pool,
+                                     win.eri_idx[t]);
+        v += g.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, g.fon_off, g.fon_n, fons, &f_interp, fon_cache)
                * active_eri.at(g.p, g.q, g.r, g.s);
     }
     return v;
 }
 
-// S_{KL} = sum over the s term class: each term c_t * prod(FONs_t).
-double eval_pair_S(const PairCoupling& pair, const uint8_t* base, const FonFactor* fon_pool,
+// S_{KL} for one SI overlap pair: sum over pure-FON terms, each term c_t * prod(FONs_t).
+double eval_pair_S(const IntSpan& s_idx, const FonFactor* fon_pool,
                    const int* fon_idx, const FonSlot* slot_pool, const int* slot_idx,
-                   const STerm* s_row_pool, const FONSnapshot& fons) {
-    const int* s_idx = pair.n_s ? reinterpret_cast<const int*>(base + pair.s_off) : nullptr;
+                   const Coeff* coeff_pool, const ValRow* s_row_pool,
+                   const FONSnapshot& fons, const double* fon_cache) {
     double v = 0.0;
-    for (int t = 0; t < pair.n_s; ++t) {
-        const STerm& s = s_row_pool[s_idx[t]];
-        v += s.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, s.fon_off, s.fon_n, fons, &f_interp);
+    for (int t = 0; t < s_idx.n; ++t) {
+        const ValRow& s = s_row_pool[s_idx[t]];
+        v += coeff_pool[word_coeff_id(s.word)].coeff
+               * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx, word_fon_off(s.word), word_fon_n(s.word), fons, &f_interp, fon_cache);
     }
     return v;
 }

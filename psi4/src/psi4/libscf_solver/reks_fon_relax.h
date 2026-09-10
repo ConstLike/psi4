@@ -30,7 +30,9 @@
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_report_level.h"
 
+#include <array>
 #include <map>
 #include <vector>
 
@@ -44,30 +46,36 @@ struct Result {
     std::array<std::vector<studio::GeminalFON>, studio::kMaxGen> layers;
 };
 
-/// Relax variable attribution of one SI cassette over the SA baseline:
+/// Geminal slots held fixed while an SI cassette relaxes, one list per FON
+/// generation. The caller names them, because the two callers freeze different
+/// sets: an SI relaxation moves one run sector's FON state and freezes that
+/// sector's SA-converged geminals, while the gradient deck's relax variables must
+/// be the exact complement of its SA variables, which span the whole SCF pool.
+/// Passing the wrong one double-counts a geminal that is SA-active in another
+/// sector: it lands in both variable sets.
+using FrozenGeminals = std::array<std::vector<int>, studio::kMaxGen>;
+
+/// Relax variable attribution of one SI cassette against a frozen set:
 /// groups[gen] maps a primary config K (min-index reader of the geminal,
-/// invariant under pool reordering) to the generation-gen geminal slots
-/// relaxed against its diagonal (SI.active \ SA.active). Single source of
-/// the relax-variable set.
+/// invariant under pool reordering) to the generation-gen geminal slots relaxed
+/// against its diagonal (SI.active \ frozen[gen]). Single source of the
+/// relax-variable set.
 std::array<std::map<int, std::vector<int>>, studio::kMaxGen>
 relax_groups(const studio::Cassette& si_cassette,
-             const studio::Cassette& sa_cassette);
+             const FrozenGeminals&   frozen);
 
-/// State-specific FON relaxation for one si_cassette.
-/// Relaxes every geminal this SI cassette adds on top of the SCF pool
-/// (SI.active \ SA.active). Geminals in sa_cassette's active set keep their
-/// SA-converged FON (re-relaxing destroys the SA minimum). fons_initial is not
-/// mutated.
+/// State-specific FON relaxation for one si_cassette (all its configs in run
+/// sector sa_sector). Relaxes every geminal this SI cassette adds on top of the
+/// SCF pool for that sector (SI.active \ SA.geminals_active[sa_sector]) to a
+/// box-constrained local energy minimum; geminals in that sector's SA active
+/// set keep their SA-converged FON (re-relaxing destroys the SA minimum).
+/// sa_sector: run sector ordinal whose SA active set is frozen.
 /// E_L: per-microstate energy vector, global-L indexed.
-/// symmetrize: when true, fold symmetry-partner geminal FONs (E_K swap-invariant)
-/// onto one shared value; when false, each geminal FON is minimised per config.
-/// debug_level: 0 = silent; >=1 prints the NR relaxation trace.
 Result optimize(const studio::Cassette&      si_cassette,
                            const studio::Cassette&      sa_cassette,
+                           int                        sa_sector,
                            const studio::FONSnapshot&   fons_initial,
-                           const std::vector<double>& E_L,
-                           bool                       symmetrize,
-                           int                        debug_level = 0);
+                           const std::vector<double>& E_L);
 
 }  // namespace fon_relax
 }  // namespace reks

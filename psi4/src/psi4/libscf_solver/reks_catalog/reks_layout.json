@@ -1,56 +1,365 @@
 {
-  "_doc": "REKS Studio catalog ABI for Psi4 (reksMM_spinS.bin); hashed into REKS_LAYOUT_HASH, loader fails closed on mismatch.",
-  "format_version": 4,
-  "consts": { "kMaxGen": 5, "kMaxActiveOrb": 16 },
+  "_doc": "REKS Studio merged multi-sector catalog ABI for Psi4 (reksMM.bin); hashed into REKS_LAYOUT_HASH, loader fails closed on mismatch. One blob holds every spin sector of one (N,M): a global microstate table, sector-blocked configurations, and a SectorEntry per sector giving its spin, config span and pool origins; ids are sector-local. Absolute offsets are 64-bit, pool indices int32. Coefficients live once in coeff_pool; a value row is one packed int64 of (coefficient id, FON window length, window start) to the widths in value_meta. Term and cell windows tile their pool, so each is one CSR boundary array. A weight row is keyed by its row number with key_j = -1; a 1-RDM row's key_i is a CSR pointer over the configs, and a pair may carry a 1-RDM row without a pair record. A geminal is a window into geminal_orbitals, of any width; n_orbitals_per_geminal is the widest of the run. The transition 1-RDM is signed and directed: a cell is (p, q) holding gamma^{jk}_{pq} with its sign, gamma^{kj} is the transpose, and the symmetric matrix is 0.5*(G + G^T). The shared-determinant table is held BY determinant: sdet_row_ptr is a CSR pointer over the microstates, and a holder under microstate L says config K expands over it with the coefficients in term window term_win. The pair form of the same thing -- the determinants two configs share -- is what a consumer builds from it, summing sum_D c_{jD} nabla c_{kD} for the derivative coupling's FON channel; storing it that way instead would spell a determinant m configs hold m(m-1)/2 times over.",
+  "format_version": 12,
   "enums": {
-    "FonKind":   { "kFonLinear": 0, "kFonSqrtGroup": 1, "kFonFinterp": 2, "kFonDociC": 3 }
+    "FonKind": {
+      "kFonLinear": 0,
+      "kFonSqrtGroup": 1,
+      "kFonFinterp": 2
+    },
+    "DeltaKind": {
+      "K2b_Fock": 0,
+      "K2b_ERI": 1,
+      "K2c_ERI": 2
+    }
+  },
+  "_pair_windows_doc": "Each pair owns one contiguous block in pair_win_data starting at pair_win_off[p]; the windows follow in `order` with the element counts the pair's PairShape gives, so the block is read by decoding it and no per-window offset is stored. e_pack holds two ints per element.",
+  "_pack_columns_doc": "fock_pack and eri_pack are selector rows (idxpart id, valpart id) indexed by the row id fock_idx/eri_idx carry. Each is stored as two delta+zigzag varint columns, the whole idxpart column then the whole valpart column, n_*_pack_rows values each, spanning *_pack_bytes from off_*_pack.",
+  "pack_columns": {
+    "order": [
+      "idxpart_id",
+      "valpart_id"
+    ],
+    "codec": "leb128_zigzag",
+    "plain_coded": [],
+    "delta_coded": [
+      "idxpart_id",
+      "valpart_id"
+    ]
+  },
+  "pair_windows": {
+    "order": [
+      "e_pack",
+      "fock_idx",
+      "lagr_idx",
+      "eri_idx",
+      "s_idx",
+      "fon_prod",
+      "gem[n_generations]",
+      "delta"
+    ],
+    "e_pack_ints_per_element": 2,
+    "codec": "leb128_zigzag",
+    "plain_coded": [
+      "e_pack"
+    ],
+    "delta_coded": [
+      "fock_idx",
+      "lagr_idx",
+      "eri_idx",
+      "s_idx",
+      "fon_prod",
+      "gem",
+      "delta"
+    ]
+  },
+  "_value_meta_doc": "The five coupling value pools and the diagonal term pool name their coefficient by its id in coeff_pool instead of carrying the double. A row is one int64 word: bits [0, coeff_bits) the id, the next fon_n_bits the length of the row's FON window, the next fon_off_bits its start, the sign bit clear. Every ceiling already bounds the generator's own key -- the id at coeff_bits is the width the emission's value-pool key packs it in, a window holds at most 2*(2*8+1) = 34 factors, and the start addresses 5.5e11 factor rows -- so the record narrows nothing.",
+  "value_meta": {
+    "coeff_bits": 18,
+    "fon_n_bits": 6,
+    "fon_off_bits": 39
   },
   "header": {
-    "size": 308, "align": 4,
+    "size": 728,
+    "align": 8,
     "fields": [
-      "n_microstates","n_configs","n_geminals","n_generations","n_lagrangian_pairs",
-      "n_active_orbitals","n_electrons","scheme","n_orbitals_per_geminal",
-      "string_table_off","has_si_config_defs",
-      "off_microstates","off_geminal_templates","off_lagrangian_pairs","off_diag_deps",
-      "off_si_config_names","off_si_config_defs",
-      "n_delta_specs","off_delta_specs","n_b50_pairs","off_b50_pairs","n_pairs","off_pairs",
-      "n_fon_pool","off_fon_pool","n_fon_idx","off_fon_idx",
-      "n_fock_idxpart","off_fock_idxpart","n_fock_valpart","off_fock_valpart","n_fock_pack","off_fock_pack",
-      "n_eri_idxpart","off_eri_idxpart","n_eri_valpart","off_eri_valpart","n_eri_pack","off_eri_pack",
-      "n_lagr_pool","off_lagr_row_pool","n_e_val_pool","off_e_val_pool","n_s_row_pool","off_s_row_pool",
-      "n_weight_elems","off_weight_elems",
-      "n_fon_slot_pool","off_fon_slot_pool","n_fon_slot_idx","off_fon_slot_idx",
-      "n_diag_fon_idx","off_diag_fon_idx","n_cell_pq","off_cell_pq","n_cell_win","off_cell_win",
-      "n_cell_pack","off_cell_pack","n_term_coeff","off_term_coeff","n_term_win","off_term_win",
-      "n_term_pack","off_term_pack",
-      "n_rdm_signed_elems","off_rdm_signed_elems","n_sdet_pairs","off_sdet_pairs",
-      "n_sdet_dets","off_sdet_dets",
-      "n_geminal_orbitals","off_geminal_orbitals","n_doci_c_ref","off_doci_c_ref",
-      "n_sa_default_names","off_sa_default_names"
+      "n_microstates",
+      "n_configs",
+      "n_geminals",
+      "n_generations",
+      "n_lagrangian_pairs",
+      "n_active_orbitals",
+      "n_electrons",
+      "scheme",
+      "n_orbitals_per_geminal",
+      "n_geminal_orbitals",
+      "string_table_off",
+      "has_si_config_defs",
+      "off_microstates",
+      "off_geminal_templates",
+      "off_geminal_orbitals",
+      "off_lagrangian_pairs",
+      "off_diag_deps",
+      "off_si_config_names",
+      "off_si_config_defs",
+      "n_delta_specs",
+      "off_delta_specs",
+      "n_pairs",
+      "n_pair_rows",
+      "off_pair_row_ptr",
+      "off_pair_key_j",
+      "off_pair_shape",
+      "off_pair_win_off",
+      "n_pair_shapes",
+      "off_pair_shapes",
+      "off_pair_win_data",
+      "pair_win_bytes",
+      "n_fon_pool",
+      "off_fon_pool",
+      "n_fon_idx",
+      "off_fon_idx",
+      "n_fock_idxpart",
+      "off_fock_idxpart",
+      "n_fock_valpart",
+      "off_fock_valpart",
+      "n_fock_pack_rows",
+      "off_fock_pack",
+      "fock_pack_bytes",
+      "n_eri_idxpart",
+      "off_eri_idxpart",
+      "n_eri_valpart",
+      "off_eri_valpart",
+      "n_eri_pack_rows",
+      "off_eri_pack",
+      "eri_pack_bytes",
+      "n_lagr_pool",
+      "off_lagr_row_pool",
+      "n_e_val_pool",
+      "off_e_val_pool",
+      "n_s_row_pool",
+      "off_s_row_pool",
+      "n_weight_elems",
+      "off_weight_elems",
+      "n_rdm_signed_elems",
+      "n_rdm_signed_rows",
+      "off_rdm_signed_row_ptr",
+      "off_rdm_signed_elems",
+      "n_sdet_rows",
+      "off_sdet_row_ptr",
+      "n_sdet_holders",
+      "off_sdet_holders",
+      "n_sdet_term_win",
+      "off_sdet_term_win",
+      "n_sdet_terms",
+      "off_sdet_terms",
+      "n_sdet_fon",
+      "off_sdet_fon",
+      "n_fon_slot_pool",
+      "off_fon_slot_pool",
+      "n_fon_slot_idx",
+      "off_fon_slot_idx",
+      "n_diag_fon_idx",
+      "off_diag_fon_idx",
+      "n_cell_pq",
+      "off_cell_pq",
+      "n_cell_win",
+      "off_cell_win",
+      "n_cell_pack",
+      "off_cell_pack",
+      "n_coeff_pool",
+      "off_coeff_pool",
+      "n_term_win",
+      "off_term_win",
+      "n_term_pack",
+      "off_term_pack",
+      "n_sectors",
+      "off_sectors"
     ]
   },
   "structs": {
-    "FonFactor":       { "pack": "<4i",     "size": 16, "align": 4, "fields": ["kind","slot","rad_off","rad_n"] },
-    "FonSlot":         { "pack": "<3i",     "size": 12, "align": 4, "fields": ["gen","g","occ_idx"] },
-    "DociCRef":        { "pack": "<3i",     "size": 12, "align": 4, "fields": ["g","state","comp"] },
-    "TermCoeff":       { "pack": "<d",      "size": 8,  "align": 8, "fields": ["coeff"] },
-    "TermWin":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["fon_off","fon_n"] },
-    "CellPq":          { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["p","q"] },
-    "CellWin":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["term_off","term_n"] },
-    "GeminalTemplate": { "pack": "<3i",     "size": 12, "align": 4, "fields": ["scheme","orb_off","orb_n"] },
-    "LagrangianPair":  { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["orb_from","orb_to"] },
-    "FockIdxPart":     { "pack": "<3i",     "size": 12, "align": 4, "fields": ["L","p","q"] },
-    "FockValPart":     { "pack": "<d2i",    "size": 16, "align": 8, "fields": ["coeff","fon_off","fon_n"] },
-    "EriIdxPart":      { "pack": "<4i",     "size": 16, "align": 4, "fields": ["p","q","r","s"] },
-    "EriValPart":      { "pack": "<d2i",    "size": 16, "align": 8, "fields": ["coeff","fon_off","fon_n"] },
-    "ETermVal":        { "pack": "<d2i",    "size": 16, "align": 8, "fields": ["coeff","fon_off","fon_n"] },
-    "STerm":           { "pack": "<d2i",    "size": 16, "align": 8, "fields": ["coeff","fon_off","fon_n"] },
-    "LagrTerm":        { "pack": "<i4xd2i", "size": 24, "align": 8, "fields": ["w","coeff","fon_off","fon_n"] },
-    "BlockRow":        { "pack": "<4i",     "size": 16, "align": 4, "fields": ["key_i","key_j","cell_off","cell_n"] },
-    "SdetPair":        { "pack": "<4i",     "size": 16, "align": 4, "fields": ["key_i","key_j","det_off","det_n"] },
-    "SdetDet":         { "pack": "<4i",     "size": 16, "align": 4, "fields": ["bra_off","bra_n","ket_off","ket_n"] },
-    "B50Pair":         { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["i","j"] },
-    "Microstate":      { "pack": "<16b16b", "size": 32, "align": 1, "fields": ["alpha[16]","beta[16]"] },
-    "DeltaSpec":       { "pack": "<2i",     "size": 8,  "align": 4, "fields": ["eri_idx[2]"] }
+    "FonFactor": {
+      "pack": "<4i",
+      "size": 16,
+      "align": 4,
+      "fields": [
+        "kind",
+        "slot",
+        "rad_off",
+        "rad_n"
+      ]
+    },
+    "FonSlot": {
+      "pack": "<3i",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "gen",
+        "g",
+        "occ_idx"
+      ]
+    },
+    "Coeff": {
+      "pack": "<d",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        "coeff"
+      ]
+    },
+    "CellPq": {
+      "pack": "<2i",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        "p",
+        "q"
+      ]
+    },
+    "ValRow": {
+      "pack": "<q",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        "word"
+      ]
+    },
+    "LagrTerm": {
+      "pack": "<iq",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "w",
+        "word"
+      ]
+    },
+    "GeminalTemplate": {
+      "pack": "<3i",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "scheme",
+        "orb_off",
+        "orb_n"
+      ]
+    },
+    "LagrangianPair": {
+      "pack": "<2i",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        "orb_from",
+        "orb_to"
+      ]
+    },
+    "FockIdxPart": {
+      "pack": "<3i",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "L",
+        "p",
+        "q"
+      ]
+    },
+    "EriIdxPart": {
+      "pack": "<4i",
+      "size": 16,
+      "align": 4,
+      "fields": [
+        "p",
+        "q",
+        "r",
+        "s"
+      ]
+    },
+    "WeightRow": {
+      "pack": "<2i",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        "cell_off",
+        "cell_n"
+      ]
+    },
+    "SdetHolder": {
+      "pack": "<2i",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        "config",
+        "term_win"
+      ]
+    },
+    "SdetTerm": {
+      "pack": "<3i",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "coeff",
+        "fon_off",
+        "fon_n"
+      ]
+    },
+    "RdmSignedRow": {
+      "pack": "<3i",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "key_j",
+        "cell_off",
+        "cell_n"
+      ]
+    },
+    "Microstate": {
+      "pack": "<{n_active_orbitals}b{n_active_orbitals}b",
+      "size": "2*n_active_orbitals",
+      "align": 1,
+      "fields": [
+        "alpha[n_active_orbitals]",
+        "beta[n_active_orbitals]"
+      ]
+    },
+    "DiagDeps": {
+      "pack": "<{2 + 2*n_generations}Q",
+      "size": "16 + 16*n_generations",
+      "align": 8,
+      "fields": [
+        "mw_off",
+        "mw_n",
+        "(gem_off,gem_n)[n_generations]"
+      ]
+    },
+    "PairShape": {
+      "pack": "<{8 + n_generations}i",
+      "size": "32 + 4*n_generations",
+      "align": 4,
+      "fields": [
+        "has_scaling",
+        "n_e",
+        "n_fock",
+        "n_lagr",
+        "n_eri",
+        "n_s",
+        "n_fon_prod",
+        "gem_n[n_generations]",
+        "n_delta"
+      ]
+    },
+    "DeltaSpec": {
+      "pack": "<10i",
+      "size": 40,
+      "align": 4,
+      "fields": [
+        "kind",
+        "fock_orbs[2]",
+        "L1",
+        "L2",
+        "sign",
+        "eri_idx[4]"
+      ]
+    },
+    "SectorEntry": {
+      "pack": "<5i4x11Q",
+      "size": 112,
+      "align": 8,
+      "fields": [
+        "spin2",
+        "config_start",
+        "config_count",
+        "n_generations",
+        "n_sa_default",
+        "off_sa_default",
+        "base_e_val",
+        "base_fock_idxpart",
+        "base_fock_valpart",
+        "base_fock_pack",
+        "base_eri_idxpart",
+        "base_eri_valpart",
+        "base_eri_pack",
+        "base_lagr_row",
+        "base_s_row",
+        "base_fon_idx"
+      ]
+    }
   }
 }

@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include "reks_layout_hash.h"  // generated: REKS_COEFF_BITS, REKS_FON_N_BITS, REKS_FON_OFF_BITS
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -42,8 +44,10 @@ namespace studio {
 
 struct Cassette;
 
-/// Maximum FON generations (openness orders): n, m, u, v, w; covers REKS up to (10,10).
-inline constexpr int kMaxGen = 5;
+/// Runtime bound on FON generations (openness orders): n, m, u, v, w, x, y, z; covers
+/// REKS up to (16,16). Not an ABI constant: the blob sizes its records by its own
+/// n_generations, and the loader rejects a catalog that exceeds this bound.
+inline constexpr int kMaxGen = 8;
 
 /// Orbitals one geminal's 2 electrons may span; caps every catalog geminal width.
 inline constexpr int kMaxGemOrb = 8;
@@ -66,14 +70,25 @@ struct FONSnapshot {
     std::array<std::vector<GeminalFON>, kMaxGen> layers;
 };
 
-/// Index into the delta_specs pool (DeltaSpec).
+/// One contiguous FON block of the joint optimizer vector, ordered lexicographically
+/// by (s, gen).
+struct FonBlock {
+    int s;        ///< run sector ordinal
+    int gen;      ///< FON generation
+    int offset;   ///< block's start index in the joint vector
+    int count;    ///< number of FON DOF in this block (0 if none active)
+};
+
+/// Index into the delta_specs pool (see DeltaSpec).
 using DeltaKey = int;
 
-/// Serialized diagonal-block dependency record: (byte_offset, count) windows into a
-/// shared int pool. Resolved to a DiagDepsView via the blob base (see below).
+/// Decoded diagonal-block dependency record: (byte_offset, count) windows into a
+/// shared int pool. The blob carries one gem slot per generation it declares; the
+/// loader widens it to kMaxGen, leaving the unused tail empty. Resolved to a
+/// DiagDepsView via the blob base (see below).
 struct DiagDeps {
-    uint32_t mw_off, mw_n;                        ///< microstate_writes window
-    struct { uint32_t off, n; } gem[kMaxGen];     ///< [gen] -> geminal_reads window
+    uint64_t mw_off, mw_n;                        ///< microstate_writes window
+    struct { uint64_t off, n; } gem[kMaxGen];     ///< [gen] -> geminal_reads window
 };
 
 /// Non-owning view of a run of ints.
@@ -87,12 +102,12 @@ struct IntSpan {
     constexpr int        operator[](int i) const noexcept { return data[i]; }
 };
 
-/// Serialized off-diagonal dependency record: (byte_offset, count) windows into a
-/// shared int pool. Resolved to a PairDepsView via the blob base.
+/// Off-diagonal dependency record: lengths of a pair's three dependency
+/// windows, read from the pair's PairShape row. Widened to kMaxGen like DiagDeps.
 struct PairDeps {
-    uint32_t fock_off, fock_n;                    ///< fock_footprint window
-    struct { uint32_t off, n; } gem[kMaxGen];     ///< [gen] -> geminal_reads window
-    uint32_t delta_off, delta_n;                  ///< delta_reads window
+    uint32_t fock_n;              ///< fock_footprint window length
+    uint32_t gem_n[kMaxGen];      ///< [gen] -> geminal_reads window length
+    uint32_t delta_n;             ///< delta_reads window length
 };
 
 /// Base-resolved view of a DiagDeps record; IntSpans point into the mapped blob.
@@ -101,7 +116,8 @@ struct DiagDepsView {
     IntSpan geminal_reads[kMaxGen];
 };
 
-/// Base-resolved view of a PairDeps record; IntSpans point into the mapped blob.
+/// Decoded view of a PairDeps record; IntSpans point into the scratch buffer
+/// decode_pair_deps was given, valid until its next call on that buffer.
 struct PairDepsView {
     IntSpan fock_footprint;            ///< microstate indices L whose F_MO[L] is read
     IntSpan geminal_reads[kMaxGen];    ///< [gen] -> slots read; index == FON generation
@@ -109,7 +125,7 @@ struct PairDepsView {
 };
 
 inline DiagDepsView resolve_diag_deps(const uint8_t* base, const DiagDeps& d) {
-    auto span = [base](uint32_t off, uint32_t n) {
+    auto span = [base](uint64_t off, uint64_t n) {
         return IntSpan{ n ? reinterpret_cast<const int*>(base + off) : nullptr,
                         static_cast<int>(n) };
     };
@@ -119,23 +135,15 @@ inline DiagDepsView resolve_diag_deps(const uint8_t* base, const DiagDeps& d) {
     return v;
 }
 
-inline PairDepsView resolve_pair_deps(const uint8_t* base, const PairDeps& d) {
-    auto span = [base](uint32_t off, uint32_t n) {
-        return IntSpan{ n ? reinterpret_cast<const int*>(base + off) : nullptr,
-                        static_cast<int>(n) };
-    };
-    PairDepsView v;
-    v.fock_footprint = span(d.fock_off, d.fock_n);
-    for (int g = 0; g < kMaxGen; ++g) v.geminal_reads[g] = span(d.gem[g].off, d.gem[g].n);
-    v.delta_reads = span(d.delta_off, d.delta_n);
-    return v;
-}
+/// Runtime bound on active orbitals; covers REKS up to (12,12). Not an ABI constant:
+/// the blob stores n_active_orbitals occupations per string, and the loader rejects
+/// a catalog that exceeds this bound.
+inline constexpr int kMaxActiveOrb = 12;
 
-inline constexpr int kMaxActiveOrb = 16;  ///< active-orbital capacity of a Microstate (v4 wire)
-
-/// One active-space determinant: alpha[i]/beta[i] in {0,1} is the occupation
-/// of active orbital i (i < n_active_orbitals; slots up to kMaxActiveOrb unused).
-/// Human-readable labels are derived from the occupations, not stored.
+/// One decoded Slater microstate over the active space: alpha[i]/beta[i] in {0,1}
+/// is the occupation of active orbital i (i < n_active); the tail up to
+/// kMaxActiveOrb is zero. Human-readable labels are derived from the occupations,
+/// not stored.
 struct Microstate {
     std::array<int8_t, kMaxActiveOrb> alpha{};
     std::array<int8_t, kMaxActiveOrb> beta{};
@@ -165,14 +173,51 @@ struct LagrangianPair {
     int orb_to   = 0;
 };
 
-/// Canonical (r <= s) active-orbital index pair naming one interned ERI (r,s).
-struct DeltaSpec {
-    int eri_idx[2];
+/// Routing of one off-diagonal exchange coupling, in the forms of Filatov, M. et al.
+/// J. Chem. Phys. 2017, 147, 064104, Appendix B.
+enum DeltaKind : int {
+    kDeltaK2bFock = 0,   // Fock difference over microstates L1, L2 at orbitals fock_orbs
+    kDeltaK2bERI  = 1,   // K2b with no clean microstate pair: a bare ERI
+    kDeltaK2cERI  = 2    // four distinct orbitals: always an ERI
 };
 
-/// Sorted (i <= j) config pair taking the Eq. B50 empirical off-diagonal damping.
-/// POD (std::pair is not trivially-copyable, so cannot be serialized verbatim).
-struct B50Pair { int i, j; };
+/// One delta of the exchange-coupling routing table. kDeltaK2bFock names a Fock
+/// difference and carries no integral (eri_idx all -1); the ERI kinds name the
+/// Mulliken integral (eri_idx[0] eri_idx[1] | eri_idx[2] eri_idx[3]), whose tile key
+/// is the trailing pair.
+struct DeltaSpec {
+    int kind;
+    int fock_orbs[2];
+    int L1, L2;
+    int sign;
+    int eri_idx[4];
+};
+
+/// One spin manifold of the merged (N,M) catalog. Configs of sector b occupy the
+/// global block [config_start, config_start + config_count). sa_default holds GLOBAL
+/// config indices. Sectors are ordered ascending spin2; sector 0 is the lowest 2S.
+///
+/// Pools that grow with the config pairs are numbered per sector, from zero at
+/// each sector's own first row; add the matching base_* for an absolute index.
+/// Origins ascend with the sector index, and sector 0 starts every pool at 0.
+struct SectorEntry {
+    int      spin2;          ///< total spin as 2S for this manifold
+    int      config_start;   ///< global config index of the first config in this sector
+    int      config_count;   ///< number of configs in this sector
+    int      n_generations;  ///< FON generations of this sector's configs
+    int      n_sa_default;
+    uint64_t off_sa_default;      ///< default SA pool (GLOBAL config indices)
+    uint64_t base_e_val;          ///< row origin in e_val_pool
+    uint64_t base_fock_idxpart;
+    uint64_t base_fock_valpart;
+    uint64_t base_fock_pack;      ///< ROW origin in fock_pack (2 ints per row)
+    uint64_t base_eri_idxpart;
+    uint64_t base_eri_valpart;
+    uint64_t base_eri_pack;       ///< ROW origin in eri_pack (2 ints per row)
+    uint64_t base_lagr_row;
+    uint64_t base_s_row;
+    uint64_t base_fon_idx;        ///< origin of the FON windows the value rows carry
+};
 
 // Value-formula IR: each element (H off-diagonal, 1-RDM cell, overlap, config weight)
 // is a signed sum of terms, each coeff * product(FON factors) * optional payload.
@@ -180,30 +225,35 @@ struct B50Pair { int i, j; };
 enum FonKind : int {
     kFonLinear    = 0,   // * n[occ_idx]
     kFonSqrtGroup = 1,   // * sqrt( prod over radicand window of n[occ_idx] )
-    kFonFinterp   = 2,   // * f_interp(prod over the slot window of n[occ_idx])
-    kFonDociC     = 3    // * DOCI-C eigenvector coefficient (DociCRef pool); reserved, rejected at load
+    kFonFinterp   = 2    // * f_interp(n[occ_idx] * n[occ_idx+1]) of the named sub-pair
 };
 
 struct FonSlot {         // one geminal read: fons.layers[gen][g].n[occ_idx]
-    int gen;             // FON generation (n=0, m=1, u=2, v=3, w=4)
+    int gen;             // FON generation (n=0, m=1, u=2, v=3, w=4, x=5, y=6, z=7)
     int g;               // global geminal slot
     int occ_idx;         // occupation index within the geminal, 0 .. width-1
 };
 
-// DOCI-C coefficient reference: C^{(state)}_{comp} of geminal g's 2e-DOCI eigenvector.
-// state >= 1 (excited unit state); comp indexes the geminal's orbital window.
-struct DociCRef {
-    int g;
-    int state;
-    int comp;
-};
-
 struct FonFactor {       // one multiplicative factor of a term
     int kind;            // FonKind
-    int slot;            // kFonLinear: fon_slot_idx entry of the one slot read; unused for windowed kinds
-    int rad_off;         // kFonSqrtGroup radicand / kFonFinterp argument product:
-    int rad_n;           //   window [rad_off, rad_off+rad_n) into fon_slot_idx; rad_n 0 for kFonLinear
+    int slot;            // kFonLinear and kFonFinterp: fon_slot_idx entry of the slot read
+                         //   (kFonFinterp: the FIRST orbital of its sub-pair)
+    int rad_off;         // kFonSqrtGroup radicand window [rad_off, rad_off+rad_n) into
+    int rad_n;           //   fon_slot_idx; both are 0 for the slot-naming kinds
 };
+
+/// Occupations whose product is a factor's argument. A sqrt group names its radicand
+/// window outright. An f_interp record names its sub-pair by the FIRST orbital: the
+/// catalog writer refuses any pair the next orbital does not complete, so the partner is
+/// the next occupation of the same geminal and carries no slot-pool entry of its own.
+inline int factor_arg_n(const FonFactor& f) { return f.kind == kFonFinterp ? 2 : f.rad_n; }
+
+inline FonSlot factor_arg_slot(const FonFactor& f, const FonSlot* sp, const int* slot_idx,
+                               int j) {
+    if (f.kind != kFonFinterp) return sp[slot_idx[f.rad_off + j]];
+    const FonSlot& s = sp[slot_idx[f.slot]];
+    return FonSlot{ s.gen, s.g, s.occ_idx + j };
+}
 
 struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
     double coeff;
@@ -211,50 +261,57 @@ struct Term {            // coeff * prod(fon[fon_off .. fon_off+fon_n])
     int    fon_n;
 };
 
-// TERM_POOL column-store: Term splits into coeff (TermCoeff) and window (TermWin),
-// each a distinct-value sub-pool; the row is a (coeff_id, win_id) pack entry.
-struct TermCoeff { double coeff; };
-struct TermWin   { int fon_off, fon_n; };
+// One entry of the catalog's coefficient palette.
+struct Coeff { double coeff; };
 
 // Block / vector output: RDM (cells over (p,q)) AND weights (cells over (config, L)).
 struct Cell   { int p, q; int term_off, term_n; };   // RDM: out[p*N+q]; weight: p=L, q=-1
 
-// CELL_POOL column-store: a distinct Cell splits into its leading (p, q) index part and
-// the (term_off, term_n) window, each interned into its own distinct-value sub-pool;
-// the row is a (pq_id, win_id) pack entry.
+// Interned (p, q) part of a Cell.
 struct CellPq  { int p, q; };
-struct CellWin { int term_off, term_n; };
 
-struct BlockRow {
-    int key_i, key_j;     // RDM: (K_i,K_j);  weight: key_i=K, key_j=-1
-    int cell_off, cell_n; // window into the Cell pool (KIND-2 element indices)
+// One row per config, in config order (row index == config K).
+struct WeightRow { int cell_off, cell_n; };
+
+// A 1-RDM row keyed (K_i, K_j); K_i is the CSR row (see Catalog::rdm_row_ptr).
+struct RdmRow { int key_j; int cell_off, cell_n; };
+
+// One evaluated RDM cell at flat position pq = p*N + q; operator< sorts a
+// block into ascending (p, q) order.
+struct RdmCell {
+    int    pq;
+    double val;
+    bool operator<(const RdmCell& o) const { return pq < o.pq; }
 };
 
-// Shared-determinant pair table: config pairs (K_i < K_j) whose determinant
-// expansions overlap, keyed for the derivative-coupling FON channel
-// sum_D c_{K_i,D} nabla c_{K_j,D}. Covers pairs with no PairCoupling record
-// (same-scheme closed-shell pairs, H = S = 0) and constant-coefficient pairs
-// whose FON derivative vanishes.
-struct SdetPair {
-    int key_i, key_j;     // config pair, K_i < K_j
-    int det_off, det_n;   // window into the SdetDet pool
+// One config that expands over shared determinant D, with the sdet_term_win window
+// holding its coefficient c_{config,D}. The determinants are the CSR rows
+// (see Catalog::sdet_row_ptr), so the config pairs of the derivative-coupling channel
+// sum_D c_{K_i,D} nabla c_{K_j,D} are the holder pairs of one row. That pair set is
+// neither a subset nor a superset of the 1-RDM's: a pair the Hamiltonian vanishes on
+// still shares determinants, and a coupling pair need share none.
+struct SdetHolder {
+    int config;
+    int term_win;         // window id into sdet_term_win
 };
 
-// One shared determinant D of a pair: Term-pool windows of the determinant's
-// coefficient in each config, c_{K_i,D} (bra) and c_{K_j,D} (ket).
-struct SdetDet {
-    int bra_off, bra_n;   // Term-pool window of c_{K_i,D}
-    int ket_off, ket_n;   // Term-pool window of c_{K_j,D}
+// One term of a shared-determinant coefficient: coeff_pool[coeff] times the FON monomial
+// over [fon_off, fon_off + fon_n) of sdet_fon, which holds FonFactor rows outright (on the
+// global slot pool) rather than indices into fon_pool.
+struct SdetTerm {
+    int coeff;
+    int fon_off, fon_n;
 };
 
-// Pools shared by every BlockRow; fon_idx is the DIAG_FON_IDX block row selector
-// (distinct from the coupling FON_IDX).
+// Pools shared by every block row; fon_idx is the DIAG_FON_IDX block row selector
+// (distinct from the coupling FON_IDX). cell_win and term_win are CSR boundary
+// arrays: window w spans [win[w], win[w+1]).
 struct BlockPools {
     const CellPq*    cell_pq;
-    const CellWin*   cell_win;
+    const int*       cell_win;
     const int*       cell_pack;
-    const TermCoeff* term_coeff;
-    const TermWin*   term_win;
+    const Coeff*     coeff_pool;
+    const int*       term_win;
     const int*       term_pack;
     const FonFactor* fon_pool;
     const FonSlot*   fon_slot_pool;
@@ -262,196 +319,377 @@ struct BlockPools {
     const int*       fon_slot_idx;
 };
 
-// Reassemble Cell c from the CELL_POOL sub-pools: (p, q) from cell_pq, the
-// (term_off, term_n) window from cell_win, selected by the (pq_id, win_id) pack entry.
+// Reassemble Cell c from the CELL_POOL sub-pools: (p, q) from cell_pq and the
+// Term window from cell_win, selected by the (pq_id, win_id) pack entry.
 inline Cell load_cell(const BlockPools& bp, int c) {
-    const CellPq&  pq = bp.cell_pq[bp.cell_pack[2 * c]];
-    const CellWin& wn = bp.cell_win[bp.cell_pack[2 * c + 1]];
-    return Cell{pq.p, pq.q, wn.term_off, wn.term_n};
+    const CellPq& pq = bp.cell_pq[bp.cell_pack[2 * c]];
+    const int     w  = bp.cell_pack[2 * c + 1];
+    return Cell{pq.p, pq.q, bp.cell_win[w], bp.cell_win[w + 1] - bp.cell_win[w]};
 }
 
-// Reassemble Term t from the TERM_POOL sub-pools: coeff from term_coeff, the
-// (fon_off, fon_n) window from term_win, selected by the (coeff_id, win_id) pack entry.
+// Reassemble Term t: the coefficient from the palette and the FON window from
+// term_win, selected by the (coeff_id, win_id) pack entry.
 inline Term load_term(const BlockPools& bp, int t) {
-    const TermCoeff& cf = bp.term_coeff[bp.term_pack[2 * t]];
-    const TermWin&   wn = bp.term_win[bp.term_pack[2 * t + 1]];
-    return Term{cf.coeff, wn.fon_off, wn.fon_n};
+    const int w = bp.term_pack[2 * t + 1];
+    return Term{bp.coeff_pool[bp.term_pack[2 * t]].coeff,
+                bp.term_win[w], bp.term_win[w + 1] - bp.term_win[w]};
 }
 
 // Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 5-channel decomposition
 // (energy, Fock, Lagrangian, ERI, overlap-FON).
 namespace coupling {
 
-// Value part of an E row; L stays inline in E_PACK_INTS (one (L, val_id) pack
-// entry per row, into ETERM_VAL_POOL).
-struct ETermVal{ double coeff; int fon_off; int fon_n; };
+// The value part every coupling channel shares: `word` packs the row's coefficient
+// index in the palette, the length of its FON window and the window's start.
+struct ValRow { int64_t word; };
+
+// The packed word's field layout, from reks_layout.json's value_meta via the
+// generated reks_layout_hash.h: the low REKS_COEFF_BITS are the row's index into
+// the coefficient palette, the next REKS_FON_N_BITS the length of its FON window,
+// the next REKS_FON_OFF_BITS the window's start in fon_idx, and the sign bit stays
+// clear. Every reader of a value row decodes it here; a second copy of these shifts
+// anywhere else would drift silently against the generator.
+static_assert(REKS_COEFF_BITS + REKS_FON_N_BITS + REKS_FON_OFF_BITS <= 63,
+              "a value record's word leaves the sign bit clear");
+inline constexpr int64_t kCoeffMask = (int64_t{1} << REKS_COEFF_BITS) - 1;
+inline constexpr int64_t kFonNMask  = (int64_t{1} << REKS_FON_N_BITS) - 1;
+
+inline int word_coeff_id(int64_t word) { return static_cast<int>(word & kCoeffMask); }
+inline int word_fon_n(int64_t word) {
+    return static_cast<int>((word >> REKS_COEFF_BITS) & kFonNMask);
+}
+inline int64_t word_fon_off(int64_t word) {
+    return word >> (REKS_COEFF_BITS + REKS_FON_N_BITS);
+}
+
+// One decoded value row: its palette coefficient and its FON window.
+struct ValTerm { double coeff; int64_t fon_off; int fon_n; };
+
+inline ValTerm load_val(const Coeff* coeffs, int64_t word) {
+    return ValTerm{coeffs[word_coeff_id(word)].coeff, word_fon_off(word), word_fon_n(word)};
+}
+
 // coeff * prod(fons) * (F^alpha_L - F^beta_L)[p, q].
-// Filatov et al., J. Chem. Phys. 147, 064104 (2017), App. B, Eqs. B2, B38-B49.
+// Filatov, M. et al. J. Chem. Phys. 2017, 147, 064104, Appendix B, Eqs. B2, B38-B49.
 struct FockTerm{ int L; int p; int q;
-                 double coeff; int fon_off; int fon_n; };
-// coeff * prod(fons) * W[w];  w = lagrangian_pairs index.
-struct LagrTerm{ int w; double coeff; int fon_off; int fon_n; };
+                 double coeff; int64_t fon_off; int fon_n; };
+// coeff * prod(fons) * W[w];  w = lagrangian_pairs index. The pair index puts the
+// packed word at offset 4, so the record carries it unaligned in 12 bytes.
+#pragma pack(push, 4)
+struct LagrTerm{ int w; int64_t word; };
+#pragma pack(pop)
 // coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI.
 struct EriTerm { int p; int q; int r; int s;
-                 double coeff; int fon_off; int fon_n; };
-// coeff * prod(fons)   (pure-FON overlap term)
-struct STerm   { double coeff; int fon_off; int fon_n; };
+                 double coeff; int64_t fon_off; int fon_n; };
 
-// FockTerm split: (L,p,q) -> FockIdxPart, (coeff,fon_off,fon_n) -> FockValPart; each distinct-value interned; row = (idxpart_id, valpart_id).
+// Index part of a FockTerm's (L, p, q); joined to its ValRow via a
+// (idxpart_id, valpart_id) pack entry.
 struct FockIdxPart { int L; int p; int q; };
-struct FockValPart { double coeff; int fon_off; int fon_n; };
 
-inline FockTerm gather_fock(const FockIdxPart* idxpart, const FockValPart* valpart,
-                            const int* pack, int t) {
-    const FockIdxPart& ip = idxpart[pack[2 * t]];
-    const FockValPart& vp = valpart[pack[2 * t + 1]];
-    return FockTerm{ip.L, ip.p, ip.q, vp.coeff, vp.fon_off, vp.fon_n};
-}
-
-// ERI row column-store: a distinct EriTerm row splits into an index part
-// (p, q, r, s) and a value part (coeff, fon_off, fon_n), each interned into its
-// own distinct-value sub-pool; the row is a (idxpart_id, valpart_id) pack entry.
+// Index part of an EriTerm's (p, q, r, s); joined to its ValRow via a
+// (idxpart_id, valpart_id) pack entry.
 struct EriIdxPart { int p; int q; int r; int s; };
-struct EriValPart { double coeff; int fon_off; int fon_n; };
 
-inline EriTerm gather_eri(const EriIdxPart* idxpart, const EriValPart* valpart,
-                          const int* pack, int t) {
-    const EriIdxPart& ip = idxpart[pack[2 * t]];
-    const EriValPart& vp = valpart[pack[2 * t + 1]];
-    return EriTerm{ip.p, ip.q, ip.r, ip.s, vp.coeff, vp.fon_off, vp.fon_n};
-}
-
-// e_pack / fock_idx / lagr_idx / eri_idx / s_idx are int* windows.  e_pack holds
-// n_e (L, val_id) pairs into ETERM_VAL_POOL; fock_idx / eri_idx select a row t
-// gathered from the FOCK / ERI sub-pools (idxpart/valpart via the pack); lagr_idx /
-// s_idx index CatalogData.lagr_row_pool / s_row_pool.
-struct PairCoupling {
-    int K_i, K_j;             // config pair, energy-catalog K-order, K_i < K_j
+/// Count tuple a pair's windows follow; pairs with identical counts share one
+/// row via pair_shape_id.
+struct PairShape {
     int has_scaling;          // element carries an empirical damping header
-    uint32_t e_off;    int n_e;     // n_e (L, val_id) pairs; 2*n_e ints in the window
-    uint32_t fock_off; int n_fock;
-    uint32_t lagr_off; int n_lagr;
-    uint32_t eri_off;  int n_eri;
-    uint32_t s_off;    int n_s;
-    PairDeps deps;            // SI active-set footprint: fock/geminal/delta reads (serialized)
+    int n_e;                  // n_e (L, val_id) pairs; 2*n_e ints in the window
+    int n_fock, n_lagr, n_eri, n_s;
+    PairDeps deps;            // SI active-set footprint: fock/geminal/delta reads
+};
+
+/// A pair joined to its palette row. K_i is not stored: a pair is always reached
+/// through pair_row_ptr, whose row names it.
+struct PairRef {
+    int              K_j;     ///< partner config, energy-catalog K-order, K_i < K_j
+    const PairShape* sh;      ///< palette row carrying the counts and the damping flag
+};
+
+/// The five value channels of one pair, decoded out of its varint block.
+struct PairValues {
+    IntSpan e_pack;           ///< 2*n_e ints: (L, val_id) pairs into e_val_pool
+    IntSpan fock_idx;         ///< selector rows into the fock pack
+    IntSpan lagr_idx;         ///< rows of lagr_row_pool
+    IntSpan eri_idx;          ///< selector rows into the eri pack
+    IntSpan s_idx;            ///< rows of s_row_pool
 };
 
 }  // namespace coupling
 
-// Offset-ABI catalog header (POD, trivially-copyable). Pool MEMBERS are u32 ABSOLUTE
-// byte offsets from the blob base (KIND-1); resolve via the Catalog accessors below.
-// Counts reuse the scalar dimensions where one exists; pools without one carry their
-// own n_* field.
+/// Advance `off` past a pair's five value channels to its dependency windows,
+/// raising `fock_rows`/`eri_rows` to the rows this pair reaches in each selector
+/// column. The delta runs are signed and not monotone, so the reach is the running
+/// maximum over a window, not its last value; no channel is materialised.
+void scan_pair_values(const uint8_t* base, uint64_t& off,
+                      const coupling::PairShape& sh,
+                      long long& fock_rows, long long& eri_rows);
+
+/// Decode one pair's five value channels straight from the blob, `off` starting at its
+/// block and ending at its dependency windows. No resident pool carries them.
+/// `scratch` is reused across calls; the returned spans point into it and stay
+/// valid until the next call on the same scratch.
+coupling::PairValues decode_pair_values(const uint8_t* base, uint64_t& off,
+                                        const coupling::PairShape& sh,
+                                        std::vector<int>& scratch);
+
+/// Decode one pair's three dependency windows, `off` starting at them (past the value
+/// channels) and ending at the block end. Same scratch contract as decode_pair_values.
+PairDepsView decode_pair_deps(const uint8_t* base, uint64_t& off,
+                              const coupling::PairShape& sh, std::vector<int>& scratch);
+
+// Offset-ABI catalog header (POD, trivially-copyable): counts are int64, and
+// byte offsets are ABSOLUTE from the blob base (KIND-1) with their byte length
+// beside them as uint64. Resolve offsets via the Catalog accessors below.
+// Counts reuse the scalar dimensions where one exists; pools without one carry
+// their own n_* field.
 struct CatalogData {
-    int n_microstates;
-    int n_configs;
-    int n_geminals;              ///< slot g names a (scheme, pair), generation-independent
-    int n_generations;           ///< number of FON generations = active pairs M/2
-    int n_lagrangian_pairs;
-    int n_active_orbitals;
-    int n_electrons;             ///< active electrons; N==M variants have n_electrons == n_active_orbitals
-    int scheme;                  ///< variant scheme selector (0 = default; multi-scheme variants use higher values)
-    int n_orbitals_per_geminal;
+    int64_t n_microstates;
+    int64_t n_configs;
+    int64_t n_geminals;              ///< slot g names a (scheme, pair), generation-independent
+    int64_t n_generations;           ///< FON generations, max over sectors (per-sector count in SectorEntry)
+    int64_t n_lagrangian_pairs;
+    int64_t n_active_orbitals;
+    int64_t n_electrons;             ///< active electrons; N==M variants have n_electrons == n_active_orbitals
+    int64_t scheme;                  ///< variant scheme selector (0 = default; multi-scheme variants use higher values)
+    int64_t n_orbitals_per_geminal;  ///< widest geminal of the run; widths may differ
+    // geminal_orbitals backs the per-geminal orbital window (GeminalTemplate.orb_off/orb_n):
+    // active-orbital indices in [0, n_active_orbitals), one contiguous run per geminal.
+    int64_t n_geminal_orbitals;
 
-    uint32_t string_table_off;   ///< byte offset of the string table (KIND-1); labels relative to it
-    int      has_si_config_defs; ///< 1 if si_config_defs present, else 0
+    uint64_t string_table_off;   ///< byte offset of the string table (KIND-1); labels relative to it
+    uint64_t has_si_config_defs; ///< 1 if si_config_defs present, else 0
 
-    uint32_t off_microstates;        // count n_microstates
-    uint32_t off_geminal_templates;  // count n_geminals
-    uint32_t off_lagrangian_pairs;   // count n_lagrangian_pairs
-    uint32_t off_diag_deps;          // count n_configs (DiagDeps records)
-    uint32_t off_si_config_names;    // count n_configs (u32[] of relative string offsets)
-    uint32_t off_si_config_defs;     // count n_configs (u32[]); valid iff has_si_config_defs
+    uint64_t off_microstates;        // count n_microstates
+    uint64_t off_geminal_templates;  // count n_geminals
+    uint64_t off_geminal_orbitals;   // count n_geminal_orbitals
+    uint64_t off_lagrangian_pairs;   // count n_lagrangian_pairs
+    uint64_t off_diag_deps;          // count n_configs (DiagDeps records)
+    uint64_t off_si_config_names;    // count n_configs (u32[] of relative string offsets)
+    uint64_t off_si_config_defs;     // count n_configs (u32[]); valid iff has_si_config_defs
 
-    int n_delta_specs;   uint32_t off_delta_specs;
-    int n_b50_pairs;     uint32_t off_b50_pairs;
-    int n_pairs;         uint32_t off_pairs;
-    int n_fon_pool;      uint32_t off_fon_pool;     // FON_VALUE_POOL (coupling + block fon_idx select)
-    int n_fon_idx;       uint32_t off_fon_idx;      // FON_IDX coupling row selector
-    int n_fock_idxpart;  uint32_t off_fock_idxpart;
-    int n_fock_valpart;  uint32_t off_fock_valpart;
-    int n_fock_pack;     uint32_t off_fock_pack;
-    int n_eri_idxpart;   uint32_t off_eri_idxpart;
-    int n_eri_valpart;   uint32_t off_eri_valpart;
-    int n_eri_pack;      uint32_t off_eri_pack;
-    int n_lagr_pool;     uint32_t off_lagr_row_pool;
-    int n_e_val_pool;    uint32_t off_e_val_pool;
-    int n_s_row_pool;    uint32_t off_s_row_pool;
-    int n_weight_elems;  uint32_t off_weight_elems;
-    int n_fon_slot_pool; uint32_t off_fon_slot_pool;
-    int n_fon_slot_idx;  uint32_t off_fon_slot_idx;
+    int64_t n_delta_specs;   uint64_t off_delta_specs;
 
-    // Block-evaluator pools (DIAG path); counts derived by transitive reachability from BlockRows.
-    int n_diag_fon_idx;  uint32_t off_diag_fon_idx;  // DIAG_FON_IDX block row selector
-    int n_cell_pq;       uint32_t off_cell_pq;
-    int n_cell_win;      uint32_t off_cell_win;
-    int n_cell_pack;     uint32_t off_cell_pack;
-    int n_term_coeff;    uint32_t off_term_coeff;
-    int n_term_win;      uint32_t off_term_win;
-    int n_term_pack;     uint32_t off_term_pack;
+    // Pair section: column arrays over the n_pairs emitted config pairs, a palette
+    // of their count tuples (PairShape), and one varint block per pair in
+    // pair_win_data holding all of that pair's windows back to back.
+    // n_pair_rows == n_configs + 1.
+    int64_t n_pairs;
+    int64_t n_pair_rows;     uint64_t off_pair_row_ptr;   // int32[n_pair_rows], CSR over K_i
+    uint64_t off_pair_key_j;                              // int32[n_pairs]
+    uint64_t off_pair_shape;                              // uint32[n_pairs], index into pair_shapes
+    uint64_t off_pair_win_off;                            // uint64[n_pairs], absolute byte offsets
+    int64_t n_pair_shapes;   uint64_t off_pair_shapes;    // (8 + n_generations) int32 per shape
+    uint64_t off_pair_win_data;  uint64_t pair_win_bytes;
 
-    // Signed transition-RDM rows (ordered gamma^{K_i,K_j}_{p,q}, both (p,q)
-    // directions stored, no mirroring) + shared-determinant pair table.
-    int n_rdm_signed_elems; uint32_t off_rdm_signed_elems;
-    int n_sdet_pairs;    uint32_t off_sdet_pairs;
-    int n_sdet_dets;     uint32_t off_sdet_dets;
+    int64_t n_fon_pool;      uint64_t off_fon_pool;     // FON_VALUE_POOL (coupling + block fon_idx select)
+    int64_t n_fon_idx;       uint64_t off_fon_idx;      // FON_IDX coupling row selector
+    int64_t n_fock_idxpart;  uint64_t off_fock_idxpart;
+    int64_t n_fock_valpart;  uint64_t off_fock_valpart;
+    // Selector rows (idxpart id, valpart id), stored as two delta+zigzag varint
+    // columns of n_*_pack_rows values spanning *_pack_bytes from off_*_pack.
+    int64_t n_fock_pack_rows; uint64_t off_fock_pack;  int64_t fock_pack_bytes;
+    int64_t n_eri_idxpart;   uint64_t off_eri_idxpart;
+    int64_t n_eri_valpart;   uint64_t off_eri_valpart;
+    int64_t n_eri_pack_rows; uint64_t off_eri_pack;    int64_t eri_pack_bytes;
+    int64_t n_lagr_pool;     uint64_t off_lagr_row_pool;
+    int64_t n_e_val_pool;    uint64_t off_e_val_pool;
+    int64_t n_s_row_pool;    uint64_t off_s_row_pool;
+    int64_t n_weight_elems;  uint64_t off_weight_elems;   // one WeightRow per config, in config order
 
-    // geminal_orbitals backs the per-geminal orbital window (GeminalTemplate.orb_off/orb_n).
-    int n_geminal_orbitals; uint32_t off_geminal_orbitals;  // active-orbital indices, [0, n_active_orbitals)
-    int n_doci_c_ref;       uint32_t off_doci_c_ref;        // DociCRef pool (reserved)
-    int n_sa_default_names;  uint32_t off_sa_default_names;  // u32[] relative string offsets
+    // Transition 1-RDM, stored ONLY in its ordered (signed) form: a row carries
+    // gamma^{K_i,K_j}_{p,q} for both (p, q) directions with their own signs, and the
+    // symmetric block is derived from it as 0.5*(G + G^T). A pair with no coupling row
+    // in the pair section has H = S = 0 and a zero symmetric block, yet can still carry
+    // antisymmetric content, which is why the ordered form is the one kept.
+    int64_t n_rdm_signed_elems;
+    int64_t n_rdm_signed_rows;   uint64_t off_rdm_signed_row_ptr;  // int32[rows], CSR over K_i
+    uint64_t off_rdm_signed_elems;
+
+    // Shared-determinant tables, the derivative-coupling channel sum_D c_iD grad c_jD,
+    // held BY DETERMINANT: sdet_row_ptr[d]..[d+1] are the holders of determinant d, a
+    // holder is (config, term_win), sdet_term_win[w]..[w+1] are that holder's terms in
+    // sdet_terms, and a term's FON monomial spans sdet_fon. A config pair of the channel
+    // is any two holders of one row.
+    // n_sdet_rows counts DETERMINANTS and n_sdet_term_win counts WINDOWS; each boundary
+    // array holds one more entry than its count, as the block-evaluator pools do.
+    int64_t n_sdet_rows;      uint64_t off_sdet_row_ptr;
+    int64_t n_sdet_holders;   uint64_t off_sdet_holders;
+    int64_t n_sdet_term_win;  uint64_t off_sdet_term_win;
+    int64_t n_sdet_terms;     uint64_t off_sdet_terms;
+    int64_t n_sdet_fon;       uint64_t off_sdet_fon;       // FonFactor rows on the global slot pool
+
+    int64_t n_fon_slot_pool; uint64_t off_fon_slot_pool;
+    int64_t n_fon_slot_idx;  uint64_t off_fon_slot_idx;
+
+    // Block-evaluator (DIAG) pools. n_cell_win and n_term_win count WINDOWS;
+    // each boundary array holds one more entry than that.
+    int64_t n_diag_fon_idx;  uint64_t off_diag_fon_idx;  // DIAG_FON_IDX block row selector
+    int64_t n_cell_pq;       uint64_t off_cell_pq;
+    int64_t n_cell_win;      uint64_t off_cell_win;
+    int64_t n_cell_pack;     uint64_t off_cell_pack;
+    int64_t n_coeff_pool;    uint64_t off_coeff_pool;    // coefficient palette, whole-catalog
+    int64_t n_term_win;      uint64_t off_term_win;
+    int64_t n_term_pack;     uint64_t off_term_pack;
+
+    int64_t n_sectors;       uint64_t off_sectors;  // SectorEntry table; one per spin manifold
 };
 
 struct Catalog {
     const uint8_t*     base = nullptr;   ///< mapped blob root (KIND-1 offset resolution)
     const CatalogData* data = nullptr;   ///< catalog header; owned copy, not a blob alias
+    int                active_sector = -1;  ///< run's selected blob sector; -1 = unbound (whole catalog)
+
+    // The three pools the blob sizes by its own dimensions, widened at load into
+    // fixed-layout arrays owned alongside the blob buffer (process lifetime).
+    // Everything else stays in the mapping and is read where it is used.
+    const Microstate*             microstates_ = nullptr;
+    const DiagDeps*               diag_deps_   = nullptr;
+    const coupling::PairShape*    pair_shapes_ = nullptr;
 
     template <class T>
-    const T* pool_(const uint8_t* b, uint32_t off, int count) const {
-        return count > 0 ? reinterpret_cast<const T*>(b + off) : nullptr;  // null sentinel
+    const T* pool_(const uint8_t* b, uint64_t off, int64_t count) const {
+        return count > 0 ? reinterpret_cast<const T*>(b + off) : nullptr;
     }
 
-    const Microstate*      microstates(const uint8_t* b)       const { return pool_<Microstate>(b, data->off_microstates, data->n_microstates); }
+    /// Sector table entry of the bound sector; the ten base_* origins live here.
+    const SectorEntry& bound_sector(const uint8_t* b) const { return sectors(b)[active_sector]; }
+
+    /// Pool base advanced to the bound sector's first row: a zero-based id from
+    /// that sector indexes the result directly. `stride` is the elements one
+    /// row occupies (2 for the interleaved selector packs).
+    template <class T>
+    const T* sector_pool_(const T* pool, uint64_t base_row, int64_t stride = 1) const {
+        return pool != nullptr ? pool + base_row * stride : nullptr;
+    }
+
+    const Microstate*             microstates() const { return microstates_; }
+
+    /// Partner key of every pair, in CSR order; the row it lies in names K_i.
+    const int* pair_key_j() const {
+        if (base == nullptr || data == nullptr || data->n_pairs <= 0) return nullptr;
+        return reinterpret_cast<const int*>(base + data->off_pair_key_j);
+    }
+    /// Palette id of every pair, in CSR order.
+    const uint32_t* pair_shape_id() const {
+        if (base == nullptr || data == nullptr || data->n_pairs <= 0) return nullptr;
+        return reinterpret_cast<const uint32_t*>(base + data->off_pair_shape);
+    }
+    /// Absolute byte offset of each pair's varint block in pair_win_data.
+    const uint64_t* pair_win_off() const {
+        if (base == nullptr || data == nullptr || data->n_pairs <= 0) return nullptr;
+        return reinterpret_cast<const uint64_t*>(base + data->off_pair_win_off);
+    }
+
+    /// Join pair p to its palette row.
+    coupling::PairRef pair_ref(long long p) const {
+        return coupling::PairRef{ pair_key_j()[p], pair_shapes_ + pair_shape_id()[p] };
+    }
+
+    /// Value channels of pair p, decoded on demand (see decode_pair_values).
+    coupling::PairValues pair_values(long long p, std::vector<int>& scratch) const {
+        uint64_t off = pair_win_off()[p];
+        return decode_pair_values(base, off, pair_shapes_[pair_shape_id()[p]], scratch);
+    }
+
+    /// Dependency windows of pair p, decoded on demand (see decode_pair_deps).
+    /// Walking past the pair's value channels (see scan_pair_values) also
+    /// raises `fock_rows`/`eri_rows` to this pair's selector reach.
+    PairDepsView pair_deps(long long p, std::vector<int>& scratch,
+                           long long& fock_rows, long long& eri_rows) const {
+        const coupling::PairShape& sh = pair_shapes_[pair_shape_id()[p]];
+        uint64_t off = pair_win_off()[p];
+        scan_pair_values(base, off, sh, fock_rows, eri_rows);
+        return decode_pair_deps(base, off, sh, scratch);
+    }
+
+    /// CSR row pointer over K_i into the pair columns: pair p of row K lies in
+    /// [pair_row_ptr()[K], pair_row_ptr()[K+1]), with K_j ascending inside a row.
+    /// Null when the blob carries no row pointer.
+    const int* pair_row_ptr() const {
+        if (base == nullptr || data == nullptr || data->n_pair_rows <= 0) return nullptr;
+        return reinterpret_cast<const int*>(base + data->off_pair_row_ptr);
+    }
+
     const GeminalTemplate* geminal_templates(const uint8_t* b) const { return pool_<GeminalTemplate>(b, data->off_geminal_templates, data->n_geminals); }
     const int*             geminal_orbitals(const uint8_t* b)  const { return pool_<int>(b, data->off_geminal_orbitals, data->n_geminal_orbitals); }
-    const DociCRef*        doci_c_ref(const uint8_t* b)        const { return pool_<DociCRef>(b, data->off_doci_c_ref, data->n_doci_c_ref); }
     const LagrangianPair*  lagrangian_pairs(const uint8_t* b)  const { return pool_<LagrangianPair>(b, data->off_lagrangian_pairs, data->n_lagrangian_pairs); }
-    const DiagDeps*        diag_deps(const uint8_t* b)         const { return pool_<DiagDeps>(b, data->off_diag_deps, data->n_configs); }
     const DeltaSpec*       delta_specs(const uint8_t* b)       const { return pool_<DeltaSpec>(b, data->off_delta_specs, data->n_delta_specs); }
-    const B50Pair*         b50_pairs(const uint8_t* b)         const { return pool_<B50Pair>(b, data->off_b50_pairs, data->n_b50_pairs); }
-    const coupling::PairCoupling* pairs(const uint8_t* b)      const { return pool_<coupling::PairCoupling>(b, data->off_pairs, data->n_pairs); }
     const FonFactor*       fon_pool(const uint8_t* b)          const { return pool_<FonFactor>(b, data->off_fon_pool, data->n_fon_pool); }
-    const int*             fon_idx(const uint8_t* b)           const { return pool_<int>(b, data->off_fon_idx, data->n_fon_idx); }
-    const coupling::FockIdxPart* fock_idxpart(const uint8_t* b) const { return pool_<coupling::FockIdxPart>(b, data->off_fock_idxpart, data->n_fock_idxpart); }
-    const coupling::FockValPart* fock_valpart(const uint8_t* b) const { return pool_<coupling::FockValPart>(b, data->off_fock_valpart, data->n_fock_valpart); }
-    const int*             fock_pack(const uint8_t* b)         const { return pool_<int>(b, data->off_fock_pack, data->n_fock_pack); }
-    const coupling::EriIdxPart* eri_idxpart(const uint8_t* b)  const { return pool_<coupling::EriIdxPart>(b, data->off_eri_idxpart, data->n_eri_idxpart); }
-    const coupling::EriValPart* eri_valpart(const uint8_t* b)  const { return pool_<coupling::EriValPart>(b, data->off_eri_valpart, data->n_eri_valpart); }
-    const int*             eri_pack(const uint8_t* b)          const { return pool_<int>(b, data->off_eri_pack, data->n_eri_pack); }
-    const coupling::LagrTerm* lagr_row_pool(const uint8_t* b)  const { return pool_<coupling::LagrTerm>(b, data->off_lagr_row_pool, data->n_lagr_pool); }
-    const coupling::ETermVal* e_val_pool(const uint8_t* b)     const { return pool_<coupling::ETermVal>(b, data->off_e_val_pool, data->n_e_val_pool); }
-    const coupling::STerm* s_row_pool(const uint8_t* b)        const { return pool_<coupling::STerm>(b, data->off_s_row_pool, data->n_s_row_pool); }
-    const BlockRow*        weight_elems(const uint8_t* b)      const { return pool_<BlockRow>(b, data->off_weight_elems, data->n_weight_elems); }
+
+    // Pools numbered per sector: the pair windows' channel ids, the selector
+    // rows' two column ids, and the value rows' FON window offsets all count
+    // from zero at the emitting sector; each accessor below rebases to the
+    // bound sector's first row.
+    const int*             fon_idx(const uint8_t* b)           const { return sector_pool_(pool_<int>(b, data->off_fon_idx, data->n_fon_idx), bound_sector(b).base_fon_idx); }
+    const coupling::FockIdxPart* fock_idxpart(const uint8_t* b) const { return sector_pool_(pool_<coupling::FockIdxPart>(b, data->off_fock_idxpart, data->n_fock_idxpart), bound_sector(b).base_fock_idxpart); }
+    const coupling::ValRow* fock_valpart(const uint8_t* b)     const { return sector_pool_(pool_<coupling::ValRow>(b, data->off_fock_valpart, data->n_fock_valpart), bound_sector(b).base_fock_valpart); }
+    const coupling::EriIdxPart* eri_idxpart(const uint8_t* b)  const { return sector_pool_(pool_<coupling::EriIdxPart>(b, data->off_eri_idxpart, data->n_eri_idxpart), bound_sector(b).base_eri_idxpart); }
+    const coupling::ValRow* eri_valpart(const uint8_t* b)      const { return sector_pool_(pool_<coupling::ValRow>(b, data->off_eri_valpart, data->n_eri_valpart), bound_sector(b).base_eri_valpart); }
+    const coupling::LagrTerm* lagr_row_pool(const uint8_t* b)  const { return sector_pool_(pool_<coupling::LagrTerm>(b, data->off_lagr_row_pool, data->n_lagr_pool), bound_sector(b).base_lagr_row); }
+    const coupling::ValRow* e_val_pool(const uint8_t* b)       const { return sector_pool_(pool_<coupling::ValRow>(b, data->off_e_val_pool, data->n_e_val_pool), bound_sector(b).base_e_val); }
+    const coupling::ValRow* s_row_pool(const uint8_t* b)       const { return sector_pool_(pool_<coupling::ValRow>(b, data->off_s_row_pool, data->n_s_row_pool), bound_sector(b).base_s_row); }
+
+    /// Coefficient palette, numbered over the whole catalog (no sector origin).
+    const Coeff*           coeff_pool(const uint8_t* b)        const { return pool_<Coeff>(b, data->off_coeff_pool, data->n_coeff_pool); }
+
+    const WeightRow*       weight_elems(const uint8_t* b)      const { return pool_<WeightRow>(b, data->off_weight_elems, data->n_weight_elems); }
+
+    /// Ordered (signed) transition-RDM rows and their CSR row pointer over K_i:
+    /// the rows of config K are [rdm_signed_row_ptr()[K], rdm_signed_row_ptr()[K+1]),
+    /// with K_j ascending inside a row. The symmetric block is derived from these.
+    const RdmRow*          rdm_signed_elems(const uint8_t* b)   const { return pool_<RdmRow>(b, data->off_rdm_signed_elems, data->n_rdm_signed_elems); }
+    const int*             rdm_signed_row_ptr(const uint8_t* b) const { return pool_<int>(b, data->off_rdm_signed_row_ptr, data->n_rdm_signed_rows); }
+
+    /// Shared determinants, held by determinant: row d of sdet_row_ptr lists the holders
+    /// of determinant d, a holder's term_win indexes sdet_term_win, and that window's
+    /// terms in sdet_terms carry FON monomials over sdet_fon.
+    const int*             sdet_row_ptr(const uint8_t* b)      const { return pool_<int>(b, data->off_sdet_row_ptr, data->n_sdet_rows); }
+    const SdetHolder*      sdet_holders(const uint8_t* b)      const { return pool_<SdetHolder>(b, data->off_sdet_holders, data->n_sdet_holders); }
+    const int*             sdet_term_win(const uint8_t* b)     const { return pool_<int>(b, data->off_sdet_term_win, data->n_sdet_term_win); }
+    /// Term window w of a holder: [sdet_term_win()[w], sdet_term_win()[w+1]) in sdet_terms.
+    /// Reading entry w+1 is why the boundary array is one longer than the window count.
+    const SdetTerm*        sdet_terms(const uint8_t* b)        const { return pool_<SdetTerm>(b, data->off_sdet_terms, data->n_sdet_terms); }
+    const FonFactor*       sdet_fon(const uint8_t* b)          const { return pool_<FonFactor>(b, data->off_sdet_fon, data->n_sdet_fon); }
     const FonSlot*         fon_slot_pool(const uint8_t* b)     const { return pool_<FonSlot>(b, data->off_fon_slot_pool, data->n_fon_slot_pool); }
     const int*             fon_slot_idx(const uint8_t* b)      const { return pool_<int>(b, data->off_fon_slot_idx, data->n_fon_slot_idx); }
     const int*             diag_fon_idx(const uint8_t* b)      const { return pool_<int>(b, data->off_diag_fon_idx, data->n_diag_fon_idx); }
     const CellPq*          cell_pq(const uint8_t* b)           const { return pool_<CellPq>(b, data->off_cell_pq, data->n_cell_pq); }
-    const CellWin*         cell_win(const uint8_t* b)          const { return pool_<CellWin>(b, data->off_cell_win, data->n_cell_win); }
+    const int*             cell_win(const uint8_t* b)          const { return pool_<int>(b, data->off_cell_win, data->n_cell_win); }
     const int*             cell_pack(const uint8_t* b)         const { return pool_<int>(b, data->off_cell_pack, data->n_cell_pack); }
-    const TermCoeff*       term_coeff(const uint8_t* b)        const { return pool_<TermCoeff>(b, data->off_term_coeff, data->n_term_coeff); }
-    const TermWin*         term_win(const uint8_t* b)          const { return pool_<TermWin>(b, data->off_term_win, data->n_term_win); }
+    const int*             term_win(const uint8_t* b)          const { return pool_<int>(b, data->off_term_win, data->n_term_win); }
     const int*             term_pack(const uint8_t* b)         const { return pool_<int>(b, data->off_term_pack, data->n_term_pack); }
-    const BlockRow*        rdm_signed_elems(const uint8_t* b)  const { return pool_<BlockRow>(b, data->off_rdm_signed_elems, data->n_rdm_signed_elems); }
-    const SdetPair*        sdet_pairs(const uint8_t* b)        const { return pool_<SdetPair>(b, data->off_sdet_pairs, data->n_sdet_pairs); }
-    const SdetDet*         sdet_dets(const uint8_t* b)         const { return pool_<SdetDet>(b, data->off_sdet_dets, data->n_sdet_dets); }
+    const SectorEntry*     sectors(const uint8_t* b)           const { return pool_<SectorEntry>(b, data->off_sectors, data->n_sectors); }
+
+    int n_sectors_available() const { return static_cast<int>(data->n_sectors); }
+    // b is a blob sector index in [0, n_sectors_available()).
+    const SectorEntry& sector_entry(int b) const { return sectors(base)[b]; }
+    /// GLOBAL config index K -> its blob sector index; -1 if K is out of range.
+    int sector_of_config(int K) const {
+        const SectorEntry* se = sectors(base);
+        for (int b = 0; b < n_sectors_available(); ++b)
+            if (K >= se[b].config_start && K < se[b].config_start + se[b].config_count) return b;
+        return -1;
+    }
+    /// Default SA pool of blob sector sec (GLOBAL config indices).
+    const int* sector_sa_default(const uint8_t* b, int sec) const {
+        const SectorEntry& se = sectors(b)[sec];
+        return se.n_sa_default > 0 ? reinterpret_cast<const int*>(b + se.off_sa_default) : nullptr;
+    }
+
+    // Bound-sector convenience: read the run's selected sector (active_sector).
+    int sector_config_start()  const { return sector_entry(active_sector).config_start; }
+    int sector_config_count()  const { return sector_entry(active_sector).config_count; }
+    int sector_n_generations() const { return sector_entry(active_sector).n_generations; }
+    int sector_n_sa_default()  const { return sector_entry(active_sector).n_sa_default; }
 
     BlockPools block_pools(const uint8_t* b) const {
-        return BlockPools{ cell_pq(b), cell_win(b), cell_pack(b), term_coeff(b),
+        return BlockPools{ cell_pq(b), cell_win(b), cell_pack(b), coeff_pool(b),
                            term_win(b), term_pack(b), fon_pool(b), fon_slot_pool(b),
                            diag_fon_idx(b), fon_slot_idx(b) };
     }
     DiagDepsView diag_deps_view(const uint8_t* b, int K) const {
-        return resolve_diag_deps(b, diag_deps(b)[K]);
+        return resolve_diag_deps(b, diag_deps_[K]);
     }
 
     // String accessors (RELATIVE scheme): rel is a byte offset RELATIVE to string_table_off.
@@ -468,35 +706,71 @@ struct Catalog {
         const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_si_config_defs);
         return string_at(idx[K]);
     }
-    /// Default SA-config display name i, or nullptr if the catalog has no sa_default_names section.
+    /// Display name of the bound sector's i-th default SA config, or nullptr when i is
+    /// out of range. The sector's default pool holds GLOBAL config indices, so the name
+    /// is that config's own si_config_name; no separate name section is stored.
     const char* sa_default_name(int i) const {
-        if (!base || i < 0 || i >= data->n_sa_default_names) return nullptr;
-        const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_sa_default_names);
-        return string_at(idx[i]);
+        if (!base || active_sector < 0) return nullptr;
+        const SectorEntry& se = sector_entry(active_sector);
+        if (i < 0 || i >= se.n_sa_default) return nullptr;
+        return si_config_name(sector_sa_default(base, active_sector)[i]);
     }
 };
 
-/// Loads and caches the (N,M,spin[,units]) catalog blob for process lifetime; throws
-/// PSIEXCEPTION if unsupported, malformed, or mismatched with the requested (N,M).
-/// units = per-geminal orbital widths; empty (default) or all-2 selects the all-2-orbital
-/// catalog reks{N}{M}_spin{S}.bin, else reks{N}{M}_u{w0}{w1}..._spin{S}.bin.
+/// How far into the fock/eri selector columns, from the bound sector's first
+/// row, a caller's pairs need decoded.
+struct SelectorDemand {
+    long long fock_rows = 0;
+    long long eri_rows  = 0;
+};
+
+/// Decoded fock/eri selector rows -- (idxpart id, valpart id) per row -- up to
+/// the requested demand. Row 0 is the bound sector's first row, matching the
+/// pair windows' numbering.
+struct SelectorPacks {
+    std::vector<int> fock;   ///< 2 ints per row
+    std::vector<int> eri;
+};
+
+/// Decode each selector column of cat's bound sector as far as `demand`
+/// reaches, with every stored id range-checked against that sector's
+/// sub-pools; only the demanded rows are returned.
+SelectorPacks decode_selector_packs(const Catalog& cat, const SelectorDemand& demand);
+
+/// Loads (or returns the cached) merged catalog and binds it to the spin manifold
+/// 2S = spin. units = per-geminal orbital widths; empty (default) or all-2 selects
+/// reks{N}{M}.bin, else the width variant reks{N}{M}_u{w0}{w1}....bin. Throws if the
+/// blob is absent, fails validation, or has no matching sector.
 Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {});
 
+/// Loads (or returns the cached) merged reks{N}{M}.bin catalog bound to blob
+/// sector 0, the lowest available 2S by sector-table order. Throws if the blob
+/// is absent or fails validation.
+Catalog make_catalog(int N, int M);
+
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
-/// 4->'w'. Throws if gen is outside [0, kMaxGen).
+/// 4->'w', 5->'x', 6->'y', 7->'z'. Throws if gen is outside [0, kMaxGen).
 char generation_letter(int gen);
+
+/// Display name of a FON channel: generation_letter(gen), then the scheme
+/// digit if scheme >= 0, then "t<run_sector>" if run_sector > 0.
+/// E.g. gen=1 -> "m"; gen=1,run_sector=1 -> "mt1";
+/// gen=2,run_sector=2,scheme=1 -> "u1t2".
+std::string fon_channel_name(int gen, int run_sector, int scheme = -1);
 
 /// Wavefunction array-variable base name for a FON generation: gen 0 -> "REKS FON",
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
 
-/// True iff make_catalog(N, M, spin[, units]) is a registered variant.
-bool variant_supported(int N, int M, int spin, const std::vector<int>& units = {});
+/// True iff the merged catalog for (N, M[, units]) is installed (filename probe;
+/// the spin manifold lives inside the blob and is resolved in make_catalog).
+bool variant_supported(int N, int M, const std::vector<int>& units = {});
 
-/// Registered variants formatted as "[N,M,S], ...".
+/// Installed active spaces formatted as "[N,M], ...".
 std::string supported_variants_str();
 
-/// Default SI si_cassettes: single si_cassette containing all K indices in [0, n_configs).
+/// Default SI si_cassettes: single si_cassette holding the bound sector's config block,
+/// [config_start, config_start + config_count) in GLOBAL config indices.
 std::vector<std::vector<int>> default_si_indices(const Catalog& s);
 
 /// si_config_names display name -> global config index K (case-insensitive),
@@ -506,11 +780,34 @@ int find_config_index(const Catalog& s, const std::string& name);
 /// si_config_names joined as "NAME1, NAME2, ..." in catalog order.
 std::string config_names_csv(const Catalog& s);
 
+/// Config type of a display name: the name minus its trailing running index
+/// (_?[0-9]+). "PPS1"->"PPS", "DOSS_SPS_0"->"DOSS_SPS".
+std::string config_type_of(const std::string& name);
+
+/// Distinct config types of the bound sector's block, joined "TYPE1, TYPE2, ..."
+/// in first-occurrence catalog order.
+std::string config_types_csv(const Catalog& s);
+
+/// Bulk config-selection token -> the bound sector's matching GLOBAL config
+/// indices, in catalog order. Tokens (case-insensitive): "full" selects the
+/// whole sector block; "sps" the spin-projected base; a pattern holding '*' or
+/// '?' the names it matches; a config-type name selects every config of that type;
+/// "single-scheme[:N]" selects the configs of pairing scheme N; "mixed-scheme[:N]"
+/// selects the SSR state set on scheme N (its single-excitation configs plus every
+/// open-shell-singlet config). The spin-projected configs belong to no single
+/// scheme and are the manifold's base: every scheme token carries them whole and
+/// none repeats them. A scheme token
+/// takes one index or several ("mixed-scheme-1-2-3" = their union), each behind
+/// ':', '-', '_' or ',', and defaults to scheme 0; it throws when an index is
+/// malformed, repeated, out of range, or the selection is empty. Empty when the
+/// token is neither "full" nor a type present in the sector.
+std::vector<int> expand_config_token(const Catalog& s, const std::string& token);
+
 /// find_config_index, throwing PsiException with the valid-name list on miss.
 int config_index_by_name(const Catalog& s, const std::string& name);
 
-/// Default SA-config display names: the catalog's sa_default_names section when
-/// present, else PPS1 + OSS1..OSS(n_active_orbitals/2).
+/// Default SA-config display names: the names of the bound sector's default SA pool
+/// when it carries one, else PPS1 + OSS1..OSS(n_active_orbitals/2).
 std::vector<std::string> default_sa_config_names(const Catalog& s);
 
 /// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
@@ -527,37 +824,32 @@ std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&   cassette);
 /// Owning-vector copy of the catalog's lagrangian_pairs (length n_lagrangian_pairs).
 std::vector<LagrangianPair> lagrangian_pairs_view(const Catalog& cat);
 
-// Compile-time ABI lock: serialized struct geometry + semantic constants must equal the
+// Compile-time ABI lock: fixed-stride struct geometry + semantic constants must equal the
 // reks_layout.json single source (drives the runtime layout_hash; a drift breaks the build).
+// Microstate, DiagDeps and PairShape are absent: the blob sizes them by its own dimensions
+// and the loader decodes them, so their C++ geometry is not ABI.
 static_assert(sizeof(FonFactor) == 16 && alignof(FonFactor) == 4, "FonFactor");
 static_assert(sizeof(FonSlot) == 12 && alignof(FonSlot) == 4, "FonSlot");
-static_assert(sizeof(TermCoeff) == 8 && alignof(TermCoeff) == 8, "TermCoeff");
-static_assert(sizeof(TermWin) == 8 && alignof(TermWin) == 4, "TermWin");
+static_assert(sizeof(Coeff) == 8 && alignof(Coeff) == 8, "Coeff");
 static_assert(sizeof(CellPq) == 8 && alignof(CellPq) == 4, "CellPq");
-static_assert(sizeof(CellWin) == 8 && alignof(CellWin) == 4, "CellWin");
 static_assert(sizeof(GeminalTemplate) == 12 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
 static_assert(sizeof(LagrangianPair) == 8 && alignof(LagrangianPair) == 4, "LagrangianPair");
 static_assert(sizeof(coupling::FockIdxPart) == 12 && alignof(coupling::FockIdxPart) == 4, "FockIdxPart");
-static_assert(sizeof(coupling::FockValPart) == 16 && alignof(coupling::FockValPart) == 8, "FockValPart");
 static_assert(sizeof(coupling::EriIdxPart) == 16 && alignof(coupling::EriIdxPart) == 4, "EriIdxPart");
-static_assert(sizeof(coupling::EriValPart) == 16 && alignof(coupling::EriValPart) == 8, "EriValPart");
-static_assert(sizeof(coupling::ETermVal) == 16 && alignof(coupling::ETermVal) == 8, "ETermVal");
-static_assert(sizeof(coupling::STerm) == 16 && alignof(coupling::STerm) == 8, "STerm");
-static_assert(sizeof(coupling::LagrTerm) == 24 && alignof(coupling::LagrTerm) == 8, "LagrTerm");
-static_assert(sizeof(BlockRow) == 16 && alignof(BlockRow) == 4, "BlockRow");
-static_assert(sizeof(SdetPair) == 16 && alignof(SdetPair) == 4, "SdetPair");
-static_assert(sizeof(SdetDet) == 16 && alignof(SdetDet) == 4, "SdetDet");
-static_assert(sizeof(B50Pair) == 8 && alignof(B50Pair) == 4, "B50Pair");
-static_assert(sizeof(Microstate) == 32 && alignof(Microstate) == 1, "Microstate");
-static_assert(offsetof(Microstate, beta) == 16, "Microstate offs");
-static_assert(sizeof(DeltaSpec) == 8 && alignof(DeltaSpec) == 4, "DeltaSpec");
-static_assert(sizeof(DociCRef) == 12 && alignof(DociCRef) == 4, "DociCRef");
+static_assert(sizeof(coupling::ValRow) == 8 && alignof(coupling::ValRow) == 8, "ValRow");
+static_assert(sizeof(coupling::LagrTerm) == 12 && alignof(coupling::LagrTerm) == 4, "LagrTerm");
+static_assert(sizeof(WeightRow) == 8 && alignof(WeightRow) == 4, "WeightRow");
+static_assert(sizeof(RdmRow) == 12 && alignof(RdmRow) == 4, "RdmRow");
+static_assert(sizeof(SdetHolder) == 8 && alignof(SdetHolder) == 4, "SdetHolder");
+static_assert(sizeof(SdetTerm) == 12 && alignof(SdetTerm) == 4, "SdetTerm");
+static_assert(sizeof(DeltaSpec) == 40 && alignof(DeltaSpec) == 4, "DeltaSpec");
+static_assert(kDeltaK2bFock == 0 && kDeltaK2bERI == 1 && kDeltaK2cERI == 2, "DeltaKind values");
+static_assert(sizeof(SectorEntry) == 112 && alignof(SectorEntry) == 8, "SectorEntry");
+static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 308 && alignof(CatalogData) == 4, "CatalogData");
+static_assert(sizeof(CatalogData) == 728 && alignof(CatalogData) == 8, "CatalogData");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
-static_assert(kMaxGen == 5, "kMaxGen");
-static_assert(kMaxActiveOrb == 16, "kMaxActiveOrb");
-static_assert(kFonLinear == 0 && kFonSqrtGroup == 1 && kFonFinterp == 2 && kFonDociC == 3, "FonKind values");
+static_assert(kFonLinear == 0 && kFonSqrtGroup == 1 && kFonFinterp == 2, "FonKind values");
 
 }  // namespace studio
 }  // namespace reks

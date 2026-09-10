@@ -95,7 +95,8 @@ TargetDensities build_target_densities(
     const std::vector<int>& active_mo_indices,
     const ActiveEriTiles& active_eri,
     double hf_exchange_fraction) {
-    const auto& fons = reel.fon_state;
+    // FON state is per run sector; the SA side reads its own cassette's sector.
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const int n_active = sa_cassette.n_active_orbitals();
     const int n_micro = si_cassette.n_catalog_microstates();
@@ -106,9 +107,8 @@ TargetDensities build_target_densities(
     //   + sum_v y[v] sum_k K_weights[k] dC^SA_L/dn_v   (SA fold)
     //   + sum_r y1[r] dC^{Kp(r)}_L/dn_r                (relax fold)
     out.C_eff = cpreks::element_weights(
-        deck, target_idx, si_cassette, fons, reel.E_L, reel.F_MO_arows_a_L,
-        reel.F_MO_arows_b_L, active_mo_indices, active_eri, reel.lagrangians,
-        hf_exchange_fraction);
+        deck, target_idx, si_cassette, fons, reel.E_L, reel.fock_aa_row, reel.fock_aa,
+        active_eri, reel.lagrangians, hf_exchange_fraction);
     {
         std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
         std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
@@ -298,7 +298,8 @@ ResidualDensities build_residual_densities(
     const std::vector<int>& active_mo_indices,
     const std::vector<double>& z_M,
     const std::vector<double>& zeta_n) {
-    const auto& fons = reel.fon_state;
+    // FON state is per run sector; the SA side reads its own cassette's sector.
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const int n_active = sa_cassette.n_active_orbitals();
 

@@ -18,7 +18,6 @@ list(APPEND sources
   reks_reel.cc
   reks_fon_relax.cc
   reks_si_types.cc
-  reks_symmetry.cc
   rhf.cc
   rohf.cc
   sad.cc
@@ -34,8 +33,11 @@ install(DIRECTORY reks_catalog/
         FILES_MATCHING PATTERN "*.bin")
 
 # Single-source REKS catalog-blob layout hash: gen_layout_hash.py derives
-# REKS_LAYOUT_HASH from reks_layout.json; reks_arch.cc includes the generated header
-# and the ssr2 generator stamps the same value into each .bin (fail-closed at load).
+# REKS_LAYOUT_HASH from reks_layout.json; reks_arch.h includes the generated header for
+# the value-record bit widths and reks_arch.cc pins the hash, while the ssr2 generator
+# stamps the same value into each .bin (fail-closed at load). Because the include sits in
+# a header, the generated directory travels with the target: scfgrad reaches reks_arch.h
+# through reks.h and needs it too.
 set(_reks_layout_hash_h ${CMAKE_CURRENT_BINARY_DIR}/reks_layout_hash.h)
 add_custom_command(
   OUTPUT ${_reks_layout_hash_h}
@@ -49,10 +51,11 @@ add_custom_target(reks_layout_hash DEPENDS ${_reks_layout_hash_h})
 
 psi4_add_module(lib scf_solver sources)
 add_dependencies(scf_solver reks_layout_hash)
-target_include_directories(scf_solver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(scf_solver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+                                      PUBLIC  ${CMAKE_CURRENT_BINARY_DIR})
 
-# reks_miniblob: standalone unit-test driver over synthetic v4 catalog mini-blobs
-# (T-W2 family + the v3/v4 dual-load compare harness). The blobs are authored at
+# reks_miniblob: standalone unit-test driver over synthetic catalog mini-blobs
+# (T-W2 family + the loader's fail-closed cap cases). The blobs are authored at
 # build time by reks_miniblob_author.py into reks_miniblob_data/.
 add_executable(reks_miniblob_test reks_miniblob_test.cc)
 target_include_directories(reks_miniblob_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
@@ -65,7 +68,7 @@ add_custom_command(
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/reks_miniblob_author.py
           ${CMAKE_CURRENT_SOURCE_DIR}/gen_layout_hash.py
           ${CMAKE_CURRENT_SOURCE_DIR}/reks_catalog/reks_layout.json
-  COMMENT "Authoring reks_miniblob synthetic v4 mini-blobs"
+  COMMENT "Authoring reks_miniblob synthetic mini-blobs"
   VERBATIM)
 add_custom_target(reks_miniblob_data ALL DEPENDS ${_reks_miniblob_data}/caps/cases.txt)
 add_dependencies(reks_miniblob_test reks_miniblob_data)

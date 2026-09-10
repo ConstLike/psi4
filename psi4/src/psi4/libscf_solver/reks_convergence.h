@@ -109,7 +109,7 @@ class OrbitalGuard {
         return shift;
     }
 
-    /// Phase fix + MOM reorder: for slot i, pick column j with max |U[i][j]| = max overlap (new MO j with old slot i).
+    /// Phase-fixes U column signs, then MOM-reorders slots to max overlap in place; returns mixing diagnostics.
     inline MixingResult post_diag(double** U, double* eps, int N, int Ncore, const std::vector<int>& active_indices) {
         // Phase fix: make each diagonal positive so signs are stable across iters.
         for (int j = 0; j < N; ++j) {
@@ -121,6 +121,7 @@ class OrbitalGuard {
         }
 
         // MOM: for each slot i (core+active), assign column j with max |U[i][j]| (max overlap).
+        // Gilbert, A. T. B.; Besley, N. A.; Gill, P. M. W. J. Phys. Chem. A 2008, 112, 13164.
         MixingResult result;
         int last_reorder = active_indices.empty() ? Ncore - 1 : active_indices.back();
         for (int i = 0; i <= last_reorder; ++i) {
@@ -150,9 +151,8 @@ class OrbitalGuard {
             }
         }
 
-        // Mixing diagnostic: largest off-diag for any active row.
+        // max_active_mixing = max_{a in active_indices} max_{j != a} |U[a][j]|
         if (active_indices.empty()) return result;
-        int first_virt = active_indices.back() + 1;
         for (int a : active_indices) {
             double max_mix = 0.0;
             int max_j = -1;
