@@ -67,9 +67,9 @@ struct Cassette {
     /// Orbital count (width) of each global geminal slot; generation-independent,
     /// length n_geminals().
     std::vector<int>           geminal_widths;
-    /// Delta-spec indices (into delta_spec(), range [0, n_delta_specs()))
-    /// this pool's off-diagonal pairs reference; empty for the SA ensemble.
-    std::vector<DeltaKey>      deltas_active;
+    /// Tile-palette rows (into tile()) this pool's off-diagonal pairs read;
+    /// empty for the SA ensemble.
+    std::vector<int>           tiles_active;
 
     std::vector<std::int8_t>   active_L;               ///< global-L -> is-active in this pool; size n_total_microstates
     std::vector<double>        w_configs;             ///< SCF weight of config K, size n_configs; taken from K_weights for an SA pool, zero for an SI pool
@@ -129,36 +129,32 @@ struct Cassette {
 
     /// SI per-pair formulas. Valid for any (K_i, K_j).
     double compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const;
-    void   compute_RDM_block(int K_i, int K_j, const FONSnapshot& fons,
-                             double* block_out, int N_active) const;
     /// Ordered SIGNED transition-RDM block gamma^{K_i,K_j}_{p,q} (no
     /// symmetrization; gamma^{K_j,K_i} is its transpose). Off-diagonal pairs
     /// only: K_i == K_j zero-fills (the diagonal density is the weight path).
     void   compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fons,
                                     double* block_out, int N_active) const;
-    /// True if (K_i, K_j) carries the Eq. B50 empirical off-diagonal damping.
-    bool   has_b50_pair(int K_i, int K_j) const;
 
     /// Shared determinants, held by determinant: row d spans
-    /// [sdet_row_ptr()[d], sdet_row_ptr()[d+1]) of sdet_holders, and a holder names the
-    /// config expanding over d together with the term window carrying its coefficient
-    /// c_{config,D}. The config pairs of the derivative-coupling channel are the holder
-    /// pairs of one row.
-    int                n_sdet_dets()   const;   ///< determinants, one CSR row each
-    const int*         sdet_row_ptr()  const;
-    const SdetHolder*  sdet_holders()  const;
+    /// [shared_det_row_ptr()[d], shared_det_row_ptr()[d+1]) of shared_det_holder, and a
+    /// holder names the config expanding over d together with the term carrying its
+    /// coefficient c_{config,D}. The config pairs of the derivative-coupling channel are
+    /// the holder pairs of one row.
+    int                    n_shared_det_rows()  const;   ///< determinants, one CSR row each
+    const int*             shared_det_row_ptr() const;
+    const SharedDetHolder* shared_det_holder()  const;
 
     /// Value and FON derivative of one holder's coefficient:
     ///   value = c_{config,D}(fons),  deriv = dc_{config,D}/dx,  x the FON DOF
-    /// (gen, g, comp), over the sdet-term window the holder names.
-    void eval_sdet_coeff_jet(int term_win, const FONSnapshot& fons,
-                             int gen, int g, int comp, double& value, double& deriv) const;
+    /// (gen, g, comp), over the shared-det term the holder names.
+    void eval_shared_det_coeff_jet(int term, const FONSnapshot& fons,
+                                   int gen, int g, int comp, double& value, double& deriv) const;
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
-    /// (global L) and, via diag_deps, also the per-generation geminal-read slots.
+    /// (global L) and, via config_dep, also the per-generation geminal-read slots.
     /// Both views point into the mapped blob (process lifetime).
-    IntSpan      config_microstate_writes(int K) const;
-    DiagDepsView diag_deps(int K) const;
+    IntSpan       config_microstate_writes(int K) const;
+    ConfigDepView config_dep(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
     const LagrangianPair&   lagrangian_pair(int p) const;
@@ -176,11 +172,11 @@ struct Cassette {
     int n_lagrangian_pairs()    const;
     int n_configs()             const;
     int n_electrons()           const;
-    int scheme()                const;
+    /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
 
     /// Off-diagonal SI-Hamiltonian coupling tables: pair coupling records and the
-    /// FON-factor pools they reference. Mapped blob root for KIND-1 offset resolution.
+    /// FON-factor pools they reference. Mapped blob root for offset resolution.
     const uint8_t* base() const { return catalog_.base; }
 
     /// Partner key of every pair, in CSR order; pair p of row K lies in
@@ -194,36 +190,35 @@ struct Cassette {
     coupling::PairValues pair_values(long long p, std::vector<int>& scratch) const {
         return catalog_.pair_values(p, scratch);
     }
-    /// fon_idx()[k] and fon_slot_idx()[k] are row ids into fon_pool()/fon_slot_pool().
-    /// fon_pool, fon_slot_pool and fon_slot_idx number rows over the whole catalog;
-    /// fon_idx() alone rebases to the catalog's bound sector.
-    const FonFactor*              fon_pool() const;
-    int                           n_fon_pool() const;
-    const int*                    fon_idx() const { return catalog_.fon_idx(catalog_.base); }
-    const FonSlot* fon_slot_pool() const { return catalog_.fon_slot_pool(catalog_.base); }
-    const int*     fon_slot_idx()  const { return catalog_.fon_slot_idx(catalog_.base); }
+    /// factor_ref()[k] and fon_value_ref()[k] are row ids into factor()/fon_value().
+    /// factor, fon_value and fon_value_ref number rows over the whole catalog;
+    /// factor_ref() alone rebases to the catalog's bound sector.
+    const OccupationFactor*       factor() const;
+    int                           n_factor() const;
+    const int*                    factor_ref() const { return catalog_.factor_ref(catalog_.base); }
+    const FonValue* fon_value()     const { return catalog_.fon_value(catalog_.base); }
+    const int*      fon_value_ref() const { return catalog_.fon_value_ref(catalog_.base); }
 
-    /// Global per-family DISTINCT-row pools, nullptr when the variant has no terms
-    /// of that family. FOCK and ERI are column-decomposed into idx/val sub-pools
-    /// plus a per-row pack.
-    const coupling::FockIdxPart* fock_idxpart() const { return catalog_.fock_idxpart(catalog_.base); }
-    const coupling::ValRow*      fock_valpart() const { return catalog_.fock_valpart(catalog_.base); }
-    const coupling::EriIdxPart*  eri_idxpart()  const { return catalog_.eri_idxpart(catalog_.base); }
-    const coupling::ValRow*      eri_valpart()  const { return catalog_.eri_valpart(catalog_.base); }
-    const coupling::LagrTerm* lagr_row_pool() const { return catalog_.lagr_row_pool(catalog_.base); }
-    const coupling::ValRow*      e_val_pool()   const { return catalog_.e_val_pool(catalog_.base); }
-    const coupling::ValRow*      s_row_pool()   const { return catalog_.s_row_pool(catalog_.base); }
-    /// Coefficient palette, numbered over the whole catalog (not per-family).
-    const Coeff*                 coeff_pool()   const { return catalog_.coeff_pool(catalog_.base); }
+    /// Per-channel DISTINCT-row pools, nullptr when the variant has no terms of that
+    /// channel. The three- and four-orbital channels are column-decomposed into index
+    /// and value pools joined by a per-row selector.
+    const coupling::ThreeOrbIndex* threeorb_index() const { return catalog_.threeorb_index(catalog_.base); }
+    const coupling::ValueRow*      threeorb_value() const { return catalog_.threeorb_value(catalog_.base); }
+    const coupling::FourOrbIndex*  fourorb_index()  const { return catalog_.fourorb_index(catalog_.base); }
+    const coupling::ValueRow*      fourorb_value()  const { return catalog_.fourorb_value(catalog_.base); }
+    const coupling::OneOrbRow*     oneorb_row()     const { return catalog_.oneorb_row(catalog_.base); }
+    const coupling::ValueRow*      msenergy_value() const { return catalog_.msenergy_value(catalog_.base); }
+    const coupling::ValueRow*      overlap_value()  const { return catalog_.overlap_value(catalog_.base); }
+    /// Coefficient palette, numbered over the whole catalog (not per-channel).
+    const Coeff*                   coeff_palette()  const { return catalog_.coeff_palette(catalog_.base); }
 
     /// Ordered (signed) transition-RDM block index, CSR over key_i: row K spans
-    /// [rdm_row_ptr()[K], rdm_row_ptr()[K+1]) with key_j ascending inside it.
+    /// [gamma_row_ptr()[K], gamma_row_ptr()[K+1]) with key_j ascending inside it.
     /// Blocks absent from it are identically zero, in both the ordered and the
     /// symmetric reading.
-    const RdmRow* rdm_elems()   const { return catalog_.rdm_signed_elems(catalog_.base); }
-    const int*    rdm_row_ptr() const { return catalog_.rdm_signed_row_ptr(catalog_.base); }
-    int           n_rdm_elems() const { return static_cast<int>(catalog_.data->n_rdm_signed_elems); }
-    /// Evaluate one rdm_elems row's cells into positions p*N_active + q and the
+    const GammaBlock* gamma_block()   const { return catalog_.gamma_block(catalog_.base); }
+    const int*        gamma_row_ptr() const { return catalog_.gamma_row_ptr(catalog_.base); }
+    /// Evaluate one gamma block's cells into positions p*N_active + q and the
     /// p != q mirrors; `out` must hold 2 * cell_n. Returns how many were written.
     /// A null fon_cache evaluates each FON factor directly.
     int compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons, int N_active,
@@ -268,18 +263,14 @@ struct Cassette {
     void install_sector_partition(std::vector<std::vector<int>> positions,
                                   const std::vector<int>&      n_gen_per_sector);
 
-    /// Off-diagonal delta-integral specs; n_delta_specs() == 0 for variants with
-    /// no off-diagonal delta integrals.
-    int               n_delta_specs()      const;
-    const DeltaSpec&  delta_spec(int i)    const;
+    /// Row i of the active MO-ERI tile palette, the (r, s) a tiles_active entry names.
+    const Tile&       tile(int i)          const;
 
-    /// SI config display name for config K; nullptr if the variant has no names
-    /// or K is out of range.
-    const char*       si_config_name(int K) const;
+    /// Display label of config K; nullptr if K is out of range.
+    const char*       config_label(int K) const;
 
-    /// SI config wavefunction def string for config K; nullptr if the variant
-    /// has no def strings or K is out of range.
-    const char*       si_config_def(int K) const;
+    /// Wavefunction definition string of config K; nullptr if K is out of range.
+    const char*       config_definition(int K) const;
 
     /// Config index for a display name (case-insensitive); throws if absent.
     int               config_index_by_name(const std::string& name) const;
@@ -311,21 +302,14 @@ struct Cassette {
 
    private:
     Catalog catalog_{};
-    /// Function of the blob and K_indices alone; fixed for the cassette's lifetime.
-    SelectorDemand selector_demand_{};
 
     friend Cassette make_cassette(Catalog, std::vector<int>, std::vector<double>,
                                   CassetteRole, std::vector<Microstate>,
                                   std::vector<double>);
-    friend SelectorDemand selector_demand(const Cassette&);
 };
 
-/// How far this cassette's pairs reach into each selector column, in rows counted from
-/// its sector's first row. Settled when the cassette was built.
-SelectorDemand selector_demand(const Cassette& cassette);
-
 /// Builds a Cassette over K_indices from catalog: derives microstates_active,
-/// geminals_active_pool_ and deltas_active as the dependency union of every K in
+/// geminals_active_pool_ and tiles_active as the dependency union of every K in
 /// K_indices. SA role unions each config's diagonal H[K,K] dependencies; SI role
 /// adds every pairwise off-diagonal H[K_i,K_j] dependency. K_weights is parallel
 /// to K_indices and empty for an SI pool; extra_microstates/extra_weights append

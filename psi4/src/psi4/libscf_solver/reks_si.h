@@ -46,10 +46,10 @@ namespace si {
 /// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
 /// coupling window is decoded once and feeds both channels.
 ///   H[i,i] = sum_L C_L(K_i) * E_L[L]
-///   H[i,j] = coupling tables over fon_pool(), reel.fock_aa and active_eri; 0 uncoupled
-///   S[i,i] = 1; S[i,j] = pure-FON s channel; 0 when the pair carries none
-/// `packs`: this cassette's fock/eri selector rows, sector numbering
-/// (decode_selector_packs over selector_demand of the same cassette).
+///   H[i,j] = coupling tables over factor(), reel.fock_aa and active_eri; 0 uncoupled
+///   S[i,i] = 1; S[i,j] = pure-FON overlap channel; 0 when the pair carries none
+/// `packs`: the bound sector's three- and four-orbital selector rows, sector numbering
+/// (decode_selector_packs over the cassette's catalog sector).
 /// B50 scaling fires when hf_exchange_fraction < 1. H sized n*n, S to its overlap
 /// blocks, n_out = K_indices.size().
 void build_hamiltonian_overlap(const studio::Reel&             reel,

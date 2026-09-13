@@ -753,8 +753,6 @@ void REKS::finalize() {
                             static_cast<double>(sa_cassette_.n_electrons()));
         set_scalar_variable("REKS N ACTIVE ORBITALS",
                             static_cast<double>(sa_cassette_.n_active_orbitals()));
-        set_scalar_variable("REKS SCHEME",
-                            static_cast<double>(sa_cassette_.scheme()));
         set_scalar_variable("REKS G",
                             static_cast<double>(sa_cassette_.n_orbitals_per_geminal()));
         // W_PPS only exists for catalogs that carry a PPS1 config (S=0 sectors).
@@ -4014,7 +4012,7 @@ void REKS::reks_common_init() {
 
     build_fon_blocks();
 
-    // Per-config geminal weight dependencies (DiagDeps) and the unioned active
+    // Per-config geminal weight dependencies (ConfigDep) and the unioned active
     // geminal set per FON generation.
     if (reports(4)) {
         auto print_geminal_set = [&](const std::vector<int>& gset) {
@@ -4029,8 +4027,8 @@ void REKS::reks_common_init() {
         outfile->Printf("  [POOL] SA pool: %zu configs -> FON dependency union\n",
                         sa_cassette_.K_indices.size());
         for (int K : sa_cassette_.K_indices) {
-            const auto& d = sa_cassette_.diag_deps(K);
-            const char* nm = sa_cassette_.si_config_name(K);
+            const auto& d = sa_cassette_.config_dep(K);
+            const char* nm = sa_cassette_.config_label(K);
             outfile->Printf("  [POOL]   K=%-2d %-12s reads", K, nm ? nm : "?");
             for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
                 const auto& reads = d.geminal_reads[gen];
@@ -4604,22 +4602,15 @@ void REKS::compute_si() {
             timer_on("REKS: compute_SI_energies");
             ScopedStage _ss_cse(reports(4) ? &post_scf_times_ : nullptr, "compute_SI_energies");
             {
-                // selector_packs is sized to this cassette, decoded here and released
-                // with this scope; serial, timed apart from the parallel H/S build
-                // pass below.
-                ScopedStage _ss_sd(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_selector_demand");
-                timer_on("REKS: si_selector_demand");
-                const reks::studio::SelectorDemand demand =
-                    reks::studio::selector_demand(cassette);
-                timer_off("REKS: si_selector_demand");
-                _ss_sd.release();
+                // selector_packs holds the cassette's sector band of the selector
+                // columns, decoded here and released with this scope; serial, timed
+                // apart from the parallel H/S build pass below.
                 ScopedStage _ss_sp(reports(4) ? &post_scf_times_ : nullptr,
                                    "si_selector_packs");
                 timer_on("REKS: si_selector_packs");
                 const reks::studio::SelectorPacks selector_packs =
                     reks::studio::decode_selector_packs(
-                        catalog_sector_view(cassette.sector()), demand);
+                        catalog_sector_view(cassette.sector()));
                 timer_off("REKS: si_selector_packs");
                 _ss_sp.release();
                 ScopedStage _ss_bh(reports(4) ? &post_scf_times_ : nullptr,
@@ -4722,7 +4713,6 @@ void REKS::compute_si() {
                 options_.get_double("REKS_GRAD_DEGEN_TOL"), nac_orders, nac_all);
             grad_deck_built_ = true;
             reks::studio::grad::print_deck(grad_deck_);
-
         }
     }
 
@@ -9199,7 +9189,7 @@ const char* const kScfStageOrder[] = {
 
 const char* const kPostScfStageOrder[] = {
     "compute_si",        "fon_relax",         "compute_SI_energies",
-    "si_selector_demand", "si_selector_packs", "si_build_hamiltonian_overlap",
+    "si_selector_packs", "si_build_hamiltonian_overlap",
     "si_diagonalize",
     "state_properties",  "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",

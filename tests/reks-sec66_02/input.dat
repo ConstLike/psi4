@@ -178,7 +178,6 @@ def _collect_meta(wfn):
     for k, label in (
         ("REKS N ACTIVE ELECTRONS", "n_act_e"),
         ("REKS N ACTIVE ORBITALS",  "n_act_o"),
-        ("REKS SCHEME",             "scheme"),
         ("REKS G",                  "g"),
         ("REKS W_PPS",              "w_pps"),
         ("REKS N SECTORS",          "n_sec"),

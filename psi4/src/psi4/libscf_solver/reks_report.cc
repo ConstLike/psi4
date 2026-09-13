@@ -143,7 +143,7 @@ std::string microstate_label(const studio::Cassette& sa_cassette, int L) {
 }
 
 std::string si_config_name(const studio::Cassette& cassette, int K) {
-    const char* name = cassette.si_config_name(K);
+    const char* name = cassette.config_label(K);
     if (name != nullptr) return name;
     return "cfg" + std::to_string(K);
 }
@@ -178,7 +178,7 @@ std::string spin_tag(int spin2) {
 namespace {
 
 std::string config_def(const studio::Cassette& c, int K) {
-    const char* d = c.si_config_def(K);
+    const char* d = c.config_definition(K);
     return (d != nullptr) ? std::string(d) : std::string();
 }
 
@@ -205,8 +205,8 @@ void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
     const int M = sa.n_active_orbitals();
     outfile->Printf("    REKS Studio Setup\n");
     outfile->Printf("    -----------------\n");
-    outfile->Printf("      Variant            REKS(%d,%d)  scheme %d  spin %d  (%s)\n",
-                    N, M, sa.scheme(), spin, spin_name(spin).c_str());
+    outfile->Printf("      Variant            REKS(%d,%d)  spin %d  (%s)\n",
+                    N, M, spin, spin_name(spin).c_str());
     outfile->Printf("      Active space       %d electrons in %d orbitals,  core %d\n",
                     N, M, n_core);
     // 1-based MO index + irrep ("A": REKS forces C1).

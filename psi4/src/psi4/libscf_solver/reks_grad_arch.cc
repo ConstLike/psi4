@@ -56,7 +56,7 @@ bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& unit
     // make_catalog selects on the latter.
     if (!variant_supported(N, M, units)) return false;
     const Catalog cat = make_catalog(N, M, spin, units);
-    return cat.data->n_lagrangian_pairs > 0 && cat.data->n_lagr_pool > 0;
+    return cat.data->n_lagrangian_pairs > 0 && cat.data->n_oneorb_row > 0;
 }
 
 std::vector<double> lagrangian_values(const Cassette& sa_cassette,
@@ -133,19 +133,19 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 }
 
 double eval_pair_dH_dn(const coupling::PairValues& win,
-                       const FonFactor* fon_pool,
-                       const int* fon_idx,
-                       const FonSlot* slot_pool,
-                       const int* slot_idx,
-                       const Coeff* coeff_pool,
-                       const coupling::ValRow* e_val_pool,
-                       const coupling::FockIdxPart* fock_idxpart,
-                       const coupling::ValRow* fock_valpart,
-                       const int* fock_pack,
-                       const coupling::EriIdxPart* eri_idxpart,
-                       const coupling::ValRow* eri_valpart,
-                       const int* eri_pack,
-                       const coupling::LagrTerm* lagr_row_pool,
+                       const OccupationFactor* factor,
+                       const int* factor_ref,
+                       const FonValue* fon_value,
+                       const int* fon_value_ref,
+                       const Coeff* coeff_palette,
+                       const coupling::ValueRow* msenergy_value,
+                       const coupling::ThreeOrbIndex* threeorb_index,
+                       const coupling::ValueRow* threeorb_value,
+                       const int* threeorb_selector,
+                       const coupling::FourOrbIndex* fourorb_index,
+                       const coupling::ValueRow* fourorb_value,
+                       const int* fourorb_selector,
+                       const coupling::OneOrbRow* oneorb_row,
                        int gen, int g, int comp, int width,
                        const FONSnapshot& fons,
                        const std::vector<double>& E_L,
@@ -156,43 +156,43 @@ double eval_pair_dH_dn(const coupling::PairValues& win,
                        const std::vector<double>& lagrangians,
                        const std::vector<double>& dW) {
     double v = 0.0;
-    const int n_e = win.e_pack.n / 2;        // e_pack holds (L, val_id) per element
+    const int n_e = win.msenergy_ref.n / 2;        // (L, value id) per element
     for (int t = 0; t < n_e; ++t) {
-        const int L = win.e_pack[2 * t];
-        const ValTerm e = load_val(coeff_pool, e_val_pool[win.e_pack[2 * t + 1]].word);
-        v += e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+        const int L = win.msenergy_ref[2 * t];
+        const ValTerm e = load_val(coeff_palette, msenergy_value[win.msenergy_ref[2 * t + 1]].word);
+        v += e.coeff * grad_fon_product_deriv(factor, fon_value, factor_ref, fon_value_ref,
                                               e.fon_off, e.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * E_L[L];
     }
-    for (int t = 0; t < win.fock_idx.n; ++t) {
-        const int row = win.fock_idx[t];
-        const coupling::FockIdxPart& ip = fock_idxpart[fock_pack[2 * row]];
-        const ValTerm f = load_val(coeff_pool, fock_valpart[fock_pack[2 * row + 1]].word);
+    for (int t = 0; t < win.threeorb_ref.n; ++t) {
+        const int row = win.threeorb_ref[t];
+        const coupling::ThreeOrbIndex& ip = threeorb_index[threeorb_selector[2 * row]];
+        const ValTerm f = load_val(coeff_palette, threeorb_value[threeorb_selector[2 * row + 1]].word);
         // Active block of F_MO_a - F_MO_b: row = ip.p, column = ip.q, both in active order.
-        const double fval = fock_aa[static_cast<size_t>(fock_aa_row[ip.L]) * n_active * n_active
+        const double fval = fock_aa[static_cast<size_t>(fock_aa_row[ip.microstate]) * n_active * n_active
                                     + static_cast<size_t>(ip.p) * n_active + ip.q];
-        v += f.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+        v += f.coeff * grad_fon_product_deriv(factor, fon_value, factor_ref, fon_value_ref,
                                               f.fon_off, f.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
                * fval;
     }
-    for (int t = 0; t < win.lagr_idx.n; ++t) {
-        const coupling::LagrTerm& row = lagr_row_pool[win.lagr_idx[t]];
-        const ValTerm w = load_val(coeff_pool, row.word);
-        v += w.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+    for (int t = 0; t < win.oneorb_ref.n; ++t) {
+        const coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[t]];
+        const ValTerm w = load_val(coeff_palette, row.word);
+        v += w.coeff * grad_fon_product_deriv(factor, fon_value, factor_ref, fon_value_ref,
                                               w.fon_off, w.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp)
-               * lagrangians[row.w];
-        v += w.coeff * studio::fon_product(fon_pool, slot_pool, fon_idx, slot_idx,
+               * lagrangians[row.pair];
+        v += w.coeff * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref,
                                            w.fon_off, w.fon_n, fons, &f_interp)
-               * dW[row.w];
+               * dW[row.pair];
     }
-    for (int t = 0; t < win.eri_idx.n; ++t) {
-        const int row = win.eri_idx[t];
-        const coupling::EriIdxPart& ip = eri_idxpart[eri_pack[2 * row]];
-        const ValTerm g_e = load_val(coeff_pool, eri_valpart[eri_pack[2 * row + 1]].word);
-        v += g_e.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+    for (int t = 0; t < win.fourorb_ref.n; ++t) {
+        const int row = win.fourorb_ref[t];
+        const coupling::FourOrbIndex& ip = fourorb_index[fourorb_selector[2 * row]];
+        const ValTerm g_e = load_val(coeff_palette, fourorb_value[fourorb_selector[2 * row + 1]].word);
+        v += g_e.coeff * grad_fon_product_deriv(factor, fon_value, factor_ref, fon_value_ref,
                                                 g_e.fon_off, g_e.fon_n, gen, g, comp, width, fons,
                                                 &f_interp, &df_interp)
                * active_eri.at(ip.p, ip.q, ip.r, ip.s);
@@ -200,27 +200,26 @@ double eval_pair_dH_dn(const coupling::PairValues& win,
     return v;
 }
 
-double eval_pair_dS_dn(const IntSpan& s_idx,
-                       const FonFactor* fon_pool,
-                       const int* fon_idx,
-                       const FonSlot* slot_pool,
-                       const int* slot_idx,
-                       const Coeff* coeff_pool,
-                       const coupling::ValRow* s_row_pool,
+double eval_pair_dS_dn(const IntSpan& overlap_ref,
+                       const OccupationFactor* factor,
+                       const int* factor_ref,
+                       const FonValue* fon_value,
+                       const int* fon_value_ref,
+                       const Coeff* coeff_palette,
+                       const coupling::ValueRow* overlap_value,
                        int gen, int g, int comp, int width,
                        const FONSnapshot& fons) {
     double v = 0.0;
-    for (int t = 0; t < s_idx.n; ++t) {
-        const ValTerm s = load_val(coeff_pool, s_row_pool[s_idx[t]].word);
-        v += s.coeff * grad_fon_product_deriv(fon_pool, slot_pool, fon_idx, slot_idx,
+    for (int t = 0; t < overlap_ref.n; ++t) {
+        const ValTerm s = load_val(coeff_palette, overlap_value[overlap_ref[t]].word);
+        v += s.coeff * grad_fon_product_deriv(factor, fon_value, factor_ref, fon_value_ref,
                                               s.fon_off, s.fon_n, gen, g, comp, width, fons,
                                               &f_interp, &df_interp);
     }
     return v;
 }
 
-// Deck assembly, in order: targets, NAC pairs, followed target, v-range,
-// pair slots.
+// Deck assembly, in order: targets, NAC pairs, followed target, v-range.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
@@ -451,45 +450,11 @@ GradDeck make_grad_deck(const Catalog& catalog,
         }
     }
 
-    // Pair slots: for every cassette with >=1 ordered target, every
-    // unordered (K_i, K_j) of its K_indices. pair_of[lo*n_configs+hi] holds the
-    // catalog's CSR pair index (lo=min, hi=max K; -1 if the catalog carries no
-    // coupling record for the pair); damped is the pair shape's has_scaling
-    // column, the Eq. B50 empirical off-diagonal damping flag.
-    const CatalogData* cdata = catalog.data;
-    const int* row_ptr = catalog.pair_row_ptr();
-    const int* key_j   = catalog.pair_key_j();
-    const int n_configs = cdata->n_configs;
-    std::vector<int> pair_of(static_cast<size_t>(n_configs) * n_configs, -1);
-    for (int K = 0; K + 1 < cdata->n_pair_rows; ++K)
-        for (int p = row_ptr[K]; p < row_ptr[K + 1]; ++p)
-            pair_of[static_cast<size_t>(K) * n_configs + key_j[p]] = p;
-    std::vector<char> ordered(si_cassettes.size(), 0);
-    for (const GradTarget& t : deck.targets) ordered[t.cassette] = 1;
-    for (size_t e = 0; e < si_cassettes.size(); ++e) {
-        if (!ordered[e]) continue;
-        const Cassette& cassette = si_cassettes[e];
-        const int n = static_cast<int>(cassette.K_indices.size());
-        for (int i = 0; i < n; ++i) {
-            for (int j = i + 1; j < n; ++j) {
-                const int K_i = cassette.K_indices[i];
-                const int K_j = cassette.K_indices[j];
-                const int lo = (K_i < K_j) ? K_i : K_j;
-                const int hi = (K_i < K_j) ? K_j : K_i;
-                const int p = pair_of[static_cast<size_t>(lo) * n_configs + hi];
-                const bool damped =
-                    (p >= 0) && catalog.pair_ref(p).sh->has_scaling != 0;
-                deck.pairs.push_back(PairSlot{static_cast<int>(e), lo, hi, p, damped});
-            }
-        }
-    }
-
     return deck;
 }
 
 void print_deck(const GradDeck& deck) {
-    outfile->Printf("\n  SI gradient deck: %zu target(s), %zu pair slot(s)\n",
-                    deck.targets.size(), deck.pairs.size());
+    outfile->Printf("\n  SI gradient deck: %zu target(s)\n", deck.targets.size());
     for (size_t t = 0; t < deck.targets.size(); ++t) {
         const GradTarget& tg = deck.targets[t];
         const char* mark = (static_cast<int>(t) == deck.followed) ? "  <- followed" : "";
@@ -516,13 +481,6 @@ void print_deck(const GradDeck& deck) {
         outfile->Printf("    [GRAD-DECK] v-range gen=%d sa=[%s] relax=[%s]\n",
                         gen, sa_str.c_str(), relax_str.c_str());
     }
-    int bound = 0, damped = 0;
-    for (const PairSlot& ps : deck.pairs) {
-        if (ps.pair >= 0) ++bound;
-        if (ps.damped) ++damped;
-    }
-    outfile->Printf("    [GRAD-DECK] pairs: %zu total, %d with tables, %d damped\n",
-                    deck.pairs.size(), bound, damped);
 }
 
 }  // namespace grad

@@ -53,7 +53,7 @@ using report::reports;
 namespace {
 
 /// Connected components of the SI configs under the pair-overlap graph (edges are pairs
-/// with nonzero n_s). Numbered by the first index they claim.
+/// with a nonempty overlap channel). Numbered by the first index they claim.
 std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
     std::vector<int> parent(n);
@@ -70,7 +70,7 @@ std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette
             const int K_i = si_cassette.K_indices[i];
             for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
                 const int j = si_cassette.local_index(key_j[p]);
-                if (j < 0 || si_cassette.pair_ref(p).sh->n_s == 0) continue;
+                if (j < 0 || si_cassette.pair_ref(p).sh->n_overlap_ref == 0) continue;
                 const int ri = find(i), rj = find(j);
                 if (ri != rj) parent[ri] = rj;
             }
@@ -120,8 +120,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
     std::vector<double> fon_cache;
-    studio::build_fon_cache(si_cassette.fon_pool(), si_cassette.n_fon_pool(),
-                            si_cassette.fon_slot_pool(), si_cassette.fon_slot_idx(),
+    studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
+                            si_cassette.fon_value(), si_cassette.fon_value_ref(),
                             fons, &f_interp, fon_cache);
 
     double* const H_data = H.data();
@@ -137,7 +137,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     }
 
     // Off-diagonals: uncoupled (i,j) keep 0.0 from assign(); B50 damping uses the
-    // diagonal filled above and the pair's has_scaling flag.
+    // diagonal filled above and the pair's damped flag.
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
     constexpr double b50_p1 = 0.619;
     constexpr double b50_p2 = 3.27;
@@ -163,20 +163,20 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
             const studio::coupling::PairValues win =
                 si_cassette.pair_values(p, win_scratch);
             double H_ij = studio::coupling::eval_pair_H(
-                win, si_cassette.fon_pool(),
-                si_cassette.fon_idx(),
-                si_cassette.fon_slot_pool(), si_cassette.fon_slot_idx(),
-                si_cassette.coeff_pool(), si_cassette.e_val_pool(),
-                si_cassette.fock_idxpart(), si_cassette.fock_valpart(),
-                packs.fock.data(),
-                si_cassette.eri_idxpart(), si_cassette.eri_valpart(),
-                packs.eri.data(),
-                si_cassette.lagr_row_pool(), fons, E_L,
+                win, si_cassette.factor(),
+                si_cassette.factor_ref(),
+                si_cassette.fon_value(), si_cassette.fon_value_ref(),
+                si_cassette.coeff_palette(), si_cassette.msenergy_value(),
+                si_cassette.threeorb_index(), si_cassette.threeorb_value(),
+                packs.threeorb.data(),
+                si_cassette.fourorb_index(), si_cassette.fourorb_value(),
+                packs.fourorb.data(),
+                si_cassette.oneorb_row(), fons, E_L,
                 reel.fock_aa_row, reel.fock_aa, si_cassette.n_active_orbitals(),
                 *active_eri, lagrangians, fon_cache.data());
 
             // H_ii, H_jj: written by the earlier loop, already final here.
-            if (b50_active && pr.sh->has_scaling) {
+            if (b50_active && pr.sh->damped) {
                 const double dE = H_row_i[i] - H_data[static_cast<size_t>(j) * stride + j];
                 const double dE4 = dE * dE * dE * dE;
                 H_ij *= b50_p1 * std::exp(-b50_p2 * dE4);
@@ -185,14 +185,14 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
             H_row_i[j] = H_ij;
             H_data[static_cast<size_t>(j) * stride + i] = H_ij;
 
-            // n_s == 0: the sum is the tile's preset 0.0. Otherwise i and j share
-            // this block (overlap_blocks), so pos_of[j] indexes within the tile.
-            if (pr.sh->n_s == 0) continue;
+            // No overlap channel: the sum is the tile's preset 0.0. Otherwise i and j
+            // share this block (overlap_blocks), so pos_of[j] indexes within the tile.
+            if (pr.sh->n_overlap_ref == 0) continue;
             const double S_ij = studio::coupling::eval_pair_S(
-                win.s_idx, si_cassette.fon_pool(),
-                si_cassette.fon_idx(), si_cassette.fon_slot_pool(),
-                si_cassette.fon_slot_idx(), si_cassette.coeff_pool(),
-                si_cassette.s_row_pool(), fons, fon_cache.data());
+                win.overlap_ref, si_cassette.factor(),
+                si_cassette.factor_ref(), si_cassette.fon_value(),
+                si_cassette.fon_value_ref(), si_cassette.coeff_palette(),
+                si_cassette.overlap_value(), fons, fon_cache.data());
             tile[static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j]] = S_ij;
             tile[static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i]] = S_ij;
         }
@@ -360,7 +360,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
             for (const auto& [w, j] : contribs) {
                 const int K = (j >= 0 && j < static_cast<int>(si_cassette.K_indices.size()))
                                   ? si_cassette.K_indices[j] : j;
-                const char* name = si_cassette.si_config_name(K);
+                const char* name = si_cassette.config_label(K);
                 std::string fallback;
                 if (!name) {
                     fallback = "cfg" + std::to_string(K);

@@ -102,8 +102,8 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// Y_m of one target over the full flat v-range (sa then relax):
 /// Y_m[v] = sum_K w_KK dH_KK/dn_v
 ///        + sum_{K<L} w_KL ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ),
-/// with the damping chain D dH + H dD on has_b50 pairs under fractional HF
-/// exchange (mirrors si::build_hamiltonian), bare dH otherwise.
+/// with the damping chain D dH + H dD on damped pairs (PairShape::damped) under
+/// fractional HF exchange (mirrors si::build_hamiltonian), bare dH otherwise.
 /// Weights: state target w_KK = c_K^2, w_KL = 2 c_K c_L; transition column
 /// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra --
 /// the frozen-coefficient FON rows of a_I^T (H - E_J S) a_J. The

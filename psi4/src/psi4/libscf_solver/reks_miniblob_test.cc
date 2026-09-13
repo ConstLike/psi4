@@ -36,8 +36,9 @@
 ///                                         table, per-(g,comp) derivs, mixed derivs
 ///   reks_miniblob_test w2c  <data_root>   gradient-mirror asserts on blobs (a)+(b)
 ///   reks_miniblob_test w2d  <data_root>   wire-section consumer: per-sector default SA
-///                                         pool, CSR pair table, signed RDM, sdet table,
-///                                         and the host fallback on a blob without them
+///                                         pool, CSR pair table, gamma blocks, shared-det
+///                                         table, config meta, and the host fallback on a
+///                                         blob without them
 ///   reks_miniblob_test caps <data_root>   corrupt-blob probes: each must throw (or load
 ///                                         cleanly on the LOADS token)
 ///   reks_miniblob_test relabel <root>     descending-occupation FON-crossing relabel
@@ -180,9 +181,9 @@ double fd_mixed(const Cassette& cass, std::vector<std::vector<double>> x,
 // Precondition: these blobs carry the single cell L=0, so the sum over cells is dC_0.
 double grad_mirror_dC0(const Catalog& cat, const Cassette& cass, const FONSnapshot& fons,
                        int g, int comp) {
-    const WeightRow* rows = cat.weight_elems(cat.base);
+    const WeightCell* rows = cat.weight_cell(cat.base);
     if (rows == nullptr) return 0.0;
-    const WeightRow& row = rows[0];
+    const WeightCell& row = rows[0];
     const BlockPools bp = cat.block_pools(cat.base);
     const int width = cass.geminal_width(g);
     double d = 0.0;
@@ -191,7 +192,7 @@ double grad_mirror_dC0(const Catalog& cat, const Cassette& cass, const FONSnapsh
         for (int t = 0; t < cell.term_n; ++t) {
             const Term tm = load_term(bp, cell.term_off + t);
             d += tm.coeff * grad::grad_fon_product_deriv(
-                                bp.fon_pool, bp.fon_slot_pool, bp.fon_idx, bp.fon_slot_idx,
+                                bp.factor, bp.fon_value, bp.diag_factor_ref, bp.fon_value_ref,
                                 tm.fon_off, tm.fon_n, /*gen=*/0, g, comp, width, fons,
                                 &::psi::reks::f_interp, &::psi::reks::df_interp);
         }
@@ -203,9 +204,9 @@ double grad_mirror_dC0(const Catalog& cat, const Cassette& cass, const FONSnapsh
 // for every factor of the weight row and every DOF. Returns the max |grad - jet|.
 double mirror_factor_max_dev(const Catalog& cat, const Cassette& cass,
                              const FONSnapshot& fons) {
-    const WeightRow* rows = cat.weight_elems(cat.base);
+    const WeightCell* rows = cat.weight_cell(cat.base);
     if (rows == nullptr) return 0.0;
-    const WeightRow& row = rows[0];
+    const WeightCell& row = rows[0];
     const BlockPools bp = cat.block_pools(cat.base);
     DerivCtx ctx{&::psi::reks::f_interp, &::psi::reks::df_interp, &::psi::reks::d2f_interp,
                  cass.geminal_widths_ptr()};
@@ -215,16 +216,16 @@ double mirror_factor_max_dev(const Catalog& cat, const Cassette& cass,
         for (int t = 0; t < cell.term_n; ++t) {
             const Term tm = load_term(bp, cell.term_off + t);
             for (int k = 0; k < tm.fon_n; ++k) {
-                const FonFactor& f = bp.fon_pool[bp.fon_idx[tm.fon_off + k]];
-                const double v_grad = grad::fon_factor_value(f, bp.fon_slot_pool,
-                                                             bp.fon_slot_idx, fons,
+                const OccupationFactor& f = bp.factor[bp.diag_factor_ref[tm.fon_off + k]];
+                const double v_grad = grad::fon_factor_value(f, bp.fon_value,
+                                                             bp.fon_value_ref, fons,
                                                              &::psi::reks::f_interp);
                 for (const FonDof& dof : cass.fon_dofs_gen(0)) {
                     const int width = cass.geminal_width(dof.g);
                     const double d_grad = grad::grad_fon_factor_deriv(
-                        f, bp.fon_slot_pool, bp.fon_slot_idx, 0, dof.g, dof.comp, width,
+                        f, bp.fon_value, bp.fon_value_ref, 0, dof.g, dof.comp, width,
                         fons, &::psi::reks::f_interp, &::psi::reks::df_interp);
-                    const FacJet j = fon_factor_jet(f, bp.fon_slot_pool, bp.fon_slot_idx,
+                    const FacJet j = fon_factor_jet(f, bp.fon_value, bp.fon_value_ref,
                                                     fons, 0, dof.g, dof.comp, ctx);
                     max_dev = std::max(max_dev, std::fabs(v_grad - j.v));
                     max_dev = std::max(max_dev, std::fabs(d_grad - j.d1));
@@ -271,7 +272,7 @@ int run_w2a(const std::string& root) {
     cass.compute_C_L(0, fons, C);
     gate.tight("C_0 == c1*n2 + c2*f(n0*n1)", C[0], kC1 * n2 + kC2 * ::psi::reks::f_interp(P));
 
-    // (2) DERIV: fon_slot_dof_deriv(width=3) + product-rule window, both free vars.
+    // (2) DERIV: fon_value_dof_deriv(width=3) + product-rule window, both free vars.
     // Closed forms with dn2/dx_c = -1 and P bilinear (dP/dx_0 = n1, dP/dx_1 = n0,
     // d2P/dx_c^2 = 0):
     //   dC_0/dx_c    = -c1 + c2*f'(P)*dP/dx_c
@@ -440,21 +441,21 @@ int run_w2c(const std::string& root) {
 }
 
 // w2d: the wire sections a weight-only blob carries none of -- the bound sector's default
-// SA pool, the CSR pair table with its shape palette and varint value windows, the ordered
-// transition RDM and the shared-determinant table -- plus the host fallback on a blob that
-// carries no SA pool.
+// SA pool, the CSR pair table with its shape palette and varint windows, the ordered
+// transition RDM, the shared-determinant table and the config-meta selection -- plus the
+// host fallback on a blob that carries no SA pool.
 int run_w2d(const std::string& root) {
     Gate gate;
 
     // Blob with a non-empty pool: names come off the wire in pool order and resolve by
-    // NAME against a deliberately scrambled si_config_names table.
+    // NAME against a deliberately scrambled config_label table.
     Process::environment.set_datadir(root + "/w2d");
     Catalog cat = make_catalog(2, 3, 0, {3});
     gate.truth("sector n_sa_default == 4", cat.sector_n_sa_default() == 4);
     const std::vector<std::string> names = default_sa_config_names(cat);
     const std::vector<std::string> want{"PPS1", "OSSA1", "OSSB1", "OSSC1"};
     gate.truth("sa_default names == {PPS1,OSSA1,OSSB1,OSSC1}", names == want);
-    const int want_K[4] = {1, 0, 2, 3};  // si_config_names order: OSSA1 PPS1 OSSB1 OSSC1
+    const int want_K[4] = {1, 0, 2, 3};  // config_label order: OSSA1 PPS1 OSSB1 OSSC1
     for (size_t i = 0; i < names.size() && i < 4; ++i) {
         const int K = config_index_by_name(cat, names[i]);
         char what[96];
@@ -463,7 +464,7 @@ int run_w2d(const std::string& root) {
         gate.truth(what, K == want_K[i]);
     }
     // The pool stores GLOBAL config indices, not a private name table: entry i must be the
-    // index its name resolves to, which is what makes si_config_name the only name source.
+    // index its name resolves to, which is what makes config_label the only name source.
     const int* sa = cat.sector_sa_default(cat.base, cat.active_sector);
     gate.truth("sa_default pool holds global indices {1,0,2,3}",
                sa != nullptr && sa[0] == want_K[0] && sa[1] == want_K[1] &&
@@ -471,8 +472,6 @@ int run_w2d(const std::string& root) {
 
     // CSR pair table: the row pointer runs over K_i, and the pair joins to the palette
     // row carrying its damping flag and its five channel counts.
-    gate.truth("n_pair_rows == n_configs + 1",
-               cat.data->n_pair_rows == cat.data->n_configs + 1);
     const int* row_ptr = cat.pair_row_ptr();
     gate.truth("pair CSR: row 0 holds the one pair, later rows are empty",
                row_ptr != nullptr && row_ptr[0] == 0 && row_ptr[1] == 1 &&
@@ -480,53 +479,60 @@ int run_w2d(const std::string& root) {
     const coupling::PairRef pr = cat.pair_ref(0);
     gate.truth("pair 0 partner K_j == 1", pr.K_j == 1);
     gate.truth("pair 0 shape: no damping, one energy row, no other channel",
-               pr.sh->has_scaling == 0 && pr.sh->n_e == 1 && pr.sh->n_fock == 0 &&
-                   pr.sh->n_lagr == 0 && pr.sh->n_eri == 0 && pr.sh->n_s == 0);
+               pr.sh->damped == 0 && pr.sh->n_msenergy_ref == 1 &&
+                   pr.sh->n_threeorb_ref == 0 && pr.sh->n_oneorb_ref == 0 &&
+                   pr.sh->n_fourorb_ref == 0 && pr.sh->n_overlap_ref == 0);
 
-    // Varint value windows: the energy channel decodes to its (L, e_val_pool row) pair,
-    // and the dependency windows behind it are empty, so the pair reaches no selector row.
+    // Varint windows: the energy channel decodes to its (L, msenergy_value row) pair
+    // behind the block's length prefix, and the dependency windows ahead of it are empty.
     std::vector<int> scratch;
     const coupling::PairValues pv = cat.pair_values(0, scratch);
-    gate.truth("pair 0 e_pack == (L=0, val_id=0)",
-               pv.e_pack.size() == 2 && pv.e_pack[0] == 0 && pv.e_pack[1] == 0);
-    long long fock_rows = 0, eri_rows = 0;
-    const PairDepsView pd = cat.pair_deps(0, scratch, fock_rows, eri_rows);
-    gate.truth("pair 0 has empty dependency windows and no selector reach",
-               pd.fock_footprint.empty() && pd.geminal_reads[0].empty() &&
-                   pd.delta_reads.empty() && fock_rows == 0 && eri_rows == 0);
+    gate.truth("pair 0 msenergy_ref == (L=0, value id=0)",
+               pv.msenergy_ref.size() == 2 && pv.msenergy_ref[0] == 0 &&
+                   pv.msenergy_ref[1] == 0);
+    const PairDepsView pd = cat.pair_deps(0, scratch);
+    gate.truth("pair 0 has empty dependency windows",
+               pd.microstate_dep.empty() && pd.geminal_dep[0].empty() &&
+                   pd.tile_dep.empty());
 
-    // Ordered (signed) transition RDM: CSR over K_i, the record carrying only K_j and its
+    // Ordered (signed) transition RDM: CSR over K_i, the block carrying only K_j and its
     // cell window because the row it lies in names K_i.
     gate.truth("catalog carries a diabatic RDM", has_diabatic_rdm(cat));
-    const int* rdm_ptr = cat.rdm_signed_row_ptr(cat.base);
-    const RdmRow* rdm = cat.rdm_signed_elems(cat.base);
-    gate.truth("rdm CSR: row 0 holds the one row, later rows are empty",
-               rdm_ptr != nullptr && rdm_ptr[0] == 0 && rdm_ptr[1] == 1 &&
-                   rdm_ptr[4] == 1);
-    gate.truth("RdmRow == {key_j 1, cell_off 0, cell_n 1}",
-               rdm != nullptr && rdm[0].key_j == 1 && rdm[0].cell_off == 0 &&
-                   rdm[0].cell_n == 1);
+    const int* gamma_ptr = cat.gamma_row_ptr(cat.base);
+    const GammaBlock* gamma = cat.gamma_block(cat.base);
+    gate.truth("gamma CSR: row 0 holds the one block, later rows are empty",
+               gamma_ptr != nullptr && gamma_ptr[0] == 0 && gamma_ptr[1] == 1 &&
+                   gamma_ptr[4] == 1);
+    gate.truth("GammaBlock == {key_j 1, cell_off 0, cell_n 1}",
+               gamma != nullptr && gamma[0].key_j == 1 && gamma[0].cell_off == 0 &&
+                   gamma[0].cell_n == 1);
 
     // Shared determinants of the derivative-coupling channel, held by determinant: the
-    // row lists the holders, a holder names its config and term window, the window spans
-    // the sdet term pool and the term the sdet FON pool.
-    const int* sdet_ptr = cat.sdet_row_ptr(cat.base);
-    const SdetHolder* sdh = cat.sdet_holders(cat.base);
-    const int* sdw = cat.sdet_term_win(cat.base);
-    const SdetTerm* sdt = cat.sdet_terms(cat.base);
-    const FonFactor* sdf = cat.sdet_fon(cat.base);
-    gate.truth("sdet CSR: the one determinant spans both holders",
-               sdet_ptr != nullptr && cat.data->n_sdet_rows == 1 &&
-                   sdet_ptr[0] == 0 && sdet_ptr[1] == 2);
-    gate.truth("holders are configs 0 and 1 sharing term window 0",
-               sdh != nullptr && sdh[0].config == 0 && sdh[0].term_win == 0 &&
-                   sdh[1].config == 1 && sdh[1].term_win == 0);
-    gate.truth("term window 0 == [0,1) of the sdet term pool",
-               sdw != nullptr && sdw[0] == 0 && sdw[1] == 1);
-    gate.truth("SdetTerm == {coeff 0, fon [0,1)} over a linear FON factor",
+    // row lists the holders, a holder names its config and its term, and the term names
+    // its coefficient and its window of the shared-det factor pool.
+    const int* sd_ptr = cat.shared_det_row_ptr(cat.base);
+    const SharedDetHolder* sdh = cat.shared_det_holder(cat.base);
+    const SharedDetTerm* sdt = cat.shared_det_term(cat.base);
+    const OccupationFactor* sdf = cat.shared_det_factor(cat.base);
+    gate.truth("shared-det CSR: the one determinant spans both holders",
+               sd_ptr != nullptr && cat.data->n_shared_det_rows == 1 &&
+                   sd_ptr[0] == 0 && sd_ptr[1] == 2);
+    gate.truth("holders are configs 0 and 1 sharing term 0",
+               sdh != nullptr && sdh[0].config == 0 && sdh[0].term == 0 &&
+                   sdh[1].config == 1 && sdh[1].term == 0);
+    gate.truth("SharedDetTerm == {coeff 0, fon [0,1)} over a linear FON factor",
                sdt != nullptr && sdt[0].coeff == 0 && sdt[0].fon_off == 0 &&
-                   sdt[0].fon_n == 1 && sdf != nullptr && sdf[0].kind == kFonLinear &&
-                   sdf[0].slot == 0);
+                   sdt[0].fon_n == 1 && sdf != nullptr && sdf[0].kind == kFactorLinear &&
+                   sdf[0].value_ref == 0);
+
+    // Config structure travels as numbers: every synthetic config is its own type at
+    // scheme 0, so the type token and the scheme token both select by ConfigMeta.
+    gate.truth("n_config_types == 4", cat.data->n_config_types == 4);
+    gate.truth("config type name of K=1 == PPS", std::string(cat.config_type_name(
+                   cat.config_meta(cat.base)[1].type_id)) == "PPS");
+    gate.truth("token 'PPS' selects K=1", expand_config_token(cat, "PPS") == std::vector<int>{1});
+    gate.truth("token 'single-scheme' selects every config",
+               expand_config_token(cat, "single-scheme") == std::vector<int>{0, 1, 2, 3});
 
     // Weight-only blob: no SA pool, so the host formula must still run
     // (PPS1 + OSS1..OSS(M/2)), and the optional sections stay absent.

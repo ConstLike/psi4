@@ -74,7 +74,7 @@ double geminal_target_energy(int s,
         const int    K   = sa_cassette.K_indices[pos];
         const double w_K = sa_cassette.K_weights[pos];
         sa_cassette.compute_C_L(K, fons, C_K_buf);
-        for (int L : sa_cassette.diag_deps(K).microstate_writes)
+        for (int L : sa_cassette.config_dep(K).microstate_writes)
             C_L_buf[L] += w_K * C_K_buf[L];
     }
     const int n_catalog = sa_cassette.n_catalog_microstates();
@@ -179,11 +179,11 @@ std::vector<double> fon_init_from_ci(int s,
     const int n_catalog = sa_cassette.n_catalog_microstates();
 
     // in_sector[L] = 1 iff L is in sector s's catalog microstate set: union of
-    // diag_deps(K).microstate_writes over sector s's configs.
+    // config_dep(K).microstate_writes over sector s's configs.
     std::vector<char> in_sector(sa_cassette.n_total_microstates(), 0);
     for (int pos : sa_cassette.sector_config_positions(s)) {
         const int K = sa_cassette.K_indices[pos];
-        for (int L : sa_cassette.diag_deps(K).microstate_writes) in_sector[L] = 1;
+        for (int L : sa_cassette.config_dep(K).microstate_writes) in_sector[L] = 1;
     }
 
     // POD-microstate helpers over active orbitals [0, M).

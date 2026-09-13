@@ -32,10 +32,10 @@ install(DIRECTORY reks_catalog/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/psi4/reks_catalog
         FILES_MATCHING PATTERN "*.bin")
 
-# Single-source REKS catalog-blob layout hash: gen_layout_hash.py derives
-# REKS_LAYOUT_HASH from reks_layout.json; reks_arch.h includes the generated header for
-# the value-record bit widths and reks_arch.cc pins the hash, while the ssr2 generator
-# stamps the same value into each .bin (fail-closed at load). Because the include sits in
+# Single-source REKS catalog-blob layout fingerprint: gen_layout_hash.py derives
+# REKS_LAYOUT_FINGERPRINT from reks_layout.json; reks_arch.h includes the generated header
+# for the value-record bit widths and reks_arch.cc pins the fingerprint, while the ssr2
+# generator stamps the same value into each .bin (fail-closed at load). Because the include sits in
 # a header, the generated directory travels with the target: scfgrad reaches reks_arch.h
 # through reks.h and needs it too.
 set(_reks_layout_hash_h ${CMAKE_CURRENT_BINARY_DIR}/reks_layout_hash.h)

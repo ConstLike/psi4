@@ -58,7 +58,7 @@ constexpr double POSTSCF_UPPER_BOUND = 2.0 - 1e-8;
 // [SIMPLEX_FLOOR, POSTSCF_UPPER_BOUND], hence off the C_K singularity at 2.0.
 constexpr double SIMPLEX_FLOOR = 1e-8;
 
-// Accessors into the generation-indexed snapshot/cassette/DiagDeps storage,
+// Accessors into the generation-indexed snapshot/cassette/ConfigDep storage,
 // keyed by `gen`. `name` is this side's FON channel display name.
 struct SideOps {
     int  gen;
@@ -70,7 +70,7 @@ struct SideOps {
     const std::vector<int>& active(const studio::Cassette& c) const {
         return c.geminals_active_gen(gen);
     }
-    studio::IntSpan reads(const studio::DiagDepsView& d) const {
+    studio::IntSpan reads(const studio::ConfigDepView& d) const {
         return d.geminal_reads[gen];
     }
 };
@@ -105,7 +105,7 @@ int find_primary_K(const studio::Cassette&  si_cassette,
                    int                    g) {
     int primary = -1;
     for (int K : si_cassette.K_indices) {
-        const auto& reads = side.reads(si_cassette.diag_deps(K));
+        const auto& reads = side.reads(si_cassette.config_dep(K));
         if (std::find(reads.begin(), reads.end(), g) != reads.end()) {
             if (primary < 0 || K < primary) primary = K;
         }
@@ -268,7 +268,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         if (si_cassette.geminal_width(gs[i]) > 2)
             return run_nd_group_wide(si_cassette, K, gs, side, E_L, preset, snap);
     const int n_micro = static_cast<int>(E_L.size());
-    // compute_C_L / weight_derivs touch only diag_deps[K].microstate_writes;
+    // compute_C_L / weight_derivs touch only config_dep(K).microstate_writes;
     // elsewhere outputs are 0. Sum only over that set.
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
     const int gen = side.gen;

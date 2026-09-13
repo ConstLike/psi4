@@ -199,7 +199,7 @@ class REKSGradientEngine {
                 const int    K   = sa_cassette.K_indices[pos];
                 const double w_K = sa_cassette.K_weights[pos];
                 sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC_K, d2C_K);
-                for (int L : sa_cassette.diag_deps(K).microstate_writes) {
+                for (int L : sa_cassette.config_dep(K).microstate_writes) {
                     dC[L]  += w_K * dC_K[L];
                     d2C[L] += w_K * d2C_K[L];
                 }
@@ -490,7 +490,7 @@ class REKSGradientEngine {
                     const int    K   = sa_cassette.K_indices[pos];
                     const double w_K = sa_cassette.K_weights[pos];
                     sa_cassette.compute_mixed_weight_derivs(gen, K, g_i, c_i, g_j, c_j, fons, d2C_mix);
-                    for (int L : sa_cassette.diag_deps(K).microstate_writes)
+                    for (int L : sa_cassette.config_dep(K).microstate_writes)
                         acc += w_K * d2C_mix[L] * E_L[L];
                 }
                 H_ff[fi * n_fon + fj] = acc;

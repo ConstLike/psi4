@@ -1,66 +1,62 @@
 {
-  "_doc": "REKS Studio merged multi-sector catalog ABI for Psi4 (reksMM.bin); hashed into REKS_LAYOUT_HASH, loader fails closed on mismatch. One blob holds every spin sector of one (N,M): a global microstate table, sector-blocked configurations, and a SectorEntry per sector giving its spin, config span and pool origins; ids are sector-local. Absolute offsets are 64-bit, pool indices int32. Coefficients live once in coeff_pool; a value row is one packed int64 of (coefficient id, FON window length, window start) to the widths in value_meta. Term and cell windows tile their pool, so each is one CSR boundary array. A weight row is keyed by its row number with key_j = -1; a 1-RDM row's key_i is a CSR pointer over the configs, and a pair may carry a 1-RDM row without a pair record. A geminal is a window into geminal_orbitals, of any width; n_orbitals_per_geminal is the widest of the run. The transition 1-RDM is signed and directed: a cell is (p, q) holding gamma^{jk}_{pq} with its sign, gamma^{kj} is the transpose, and the symmetric matrix is 0.5*(G + G^T). The shared-determinant table is held BY determinant: sdet_row_ptr is a CSR pointer over the microstates, and a holder under microstate L says config K expands over it with the coefficients in term window term_win. The pair form of the same thing -- the determinants two configs share -- is what a consumer builds from it, summing sum_D c_{jD} nabla c_{kD} for the derivative coupling's FON channel; storing it that way instead would spell a determinant m configs hold m(m-1)/2 times over.",
-  "format_version": 12,
+  "_doc": "REKS Studio merged multi-sector catalog ABI for Psi4 (reksMM.bin); hashed into REKS_LAYOUT_FINGERPRINT, loader fails closed on mismatch. One blob holds every spin sector of one (N,M): a global microstate table, sector-blocked configurations, and a SectorEntry per sector giving its spin, config span and pool origins; ids into the sector-local pools are counted from those origins. Absolute offsets are 64-bit, pool indices int32; an empty pool has offset 0. The header carries the offset of every pool and a count only where nothing else gives it: a pool's extent is what its references reach -- the last selector id, the last window end, the last CSR boundary -- so a count that equals a neighbour or a reachable end is not stored. Coefficients live once in coeff_palette; a value row is one packed int64 of (coefficient id, factor window length, window start) to the widths in value_meta. Term and cell windows tile their pool, so each is one CSR boundary array. A weight cell is keyed by its row number, one per configuration; a gamma block's key_i is a CSR pointer over the configurations, and a pair may carry a gamma block without a pair record. A geminal is a window into geminal_orbitals, of any width. The transition 1-RDM is signed and directed: a cell is (p, q) holding gamma^{jk}_{pq} with its sign, gamma^{kj} is the transpose, and the symmetric matrix is 0.5*(G + G^T). The shared-determinant table is held BY determinant: shared_det_row_ptr is a CSR pointer over the microstates, and a holder under microstate L says config K expands over it with the coefficient in shared_det_term[term] -- one term, because a determinant fixes the orbital occupancies and those fix the FON monomial. The pair form of the same thing -- the determinants two configs share -- is what a consumer builds from it, summing sum_D c_{jD} nabla c_{kD} for the derivative coupling's FON channel; storing it that way instead would spell a determinant m configs hold m(m-1)/2 times over. A configuration's structure travels as numbers in config_meta -- its type, pairing scheme and Psi_1/Psi_2 counts -- so selecting on it never reads the label back apart; the labels themselves stay because they are what a user types and what a report prints. There is no Psi_T count because it would be a third copy of one number: a configuration's triplet-coupled units are the sector's spin, so it equals SectorEntry.spin2 / 2 for every configuration of the sector. tile_palette is the run's active MO-ERI tiles, the whole of what a pair's four-orbital couplings ask of the integrals.",
+  "format_version": 14,
   "enums": {
-    "FonKind": {
-      "kFonLinear": 0,
-      "kFonSqrtGroup": 1,
-      "kFonFinterp": 2
-    },
-    "DeltaKind": {
-      "K2b_Fock": 0,
-      "K2b_ERI": 1,
-      "K2c_ERI": 2
+    "FactorKind": {
+      "kFactorLinear": 0,
+      "kFactorRadical": 1,
+      "kFactorInterp": 2
     }
   },
-  "_pair_windows_doc": "Each pair owns one contiguous block in pair_win_data starting at pair_win_off[p]; the windows follow in `order` with the element counts the pair's PairShape gives, so the block is read by decoding it and no per-window offset is stored. e_pack holds two ints per element.",
-  "_pack_columns_doc": "fock_pack and eri_pack are selector rows (idxpart id, valpart id) indexed by the row id fock_idx/eri_idx carry. Each is stored as two delta+zigzag varint columns, the whole idxpart column then the whole valpart column, n_*_pack_rows values each, spanning *_pack_bytes from off_*_pack.",
+  "_pair_windows_doc": "Each pair owns one contiguous block of the pair stream starting at pair_stream_off[p]; the blocks lie back to back in pair order, so the stream runs from pair_stream_off[0] to the end of the last block and the header names no extent for it. The block opens with one plain LEB128 (no zigzag) giving the byte length of the dependency windows that follow it; `dependency_windows` says how many of `order` those are, and the value windows follow them. Windows come in `order` with the element counts the pair's PairShape gives -- past damped, PairShape holds one count per window in that same order, the geminal reads taking one field per generation -- so the block is read by decoding it and no per-window offset is stored. A reader wanting only the values skips the dependencies by the prefix instead of decoding them; a reader wanting only the dependencies stops after them. microstate_dep, geminal_dep and tile_dep hold global ids (microstates, geminals, tile_palette rows); the five ref windows hold ids local to the sector owning key_i, counted from that sector's SectorEntry origins. n_msenergy_ref counts ELEMENTS, not ints: an element is (microstate, value id), two ints, so the window holds msenergy_ref_ints_per_element * n_msenergy_ref ints.",
+  "_pack_columns_doc": "threeorb_selector and fourorb_selector are selector rows (index id, value id) indexed by the row id threeorb_ref/fourorb_ref carry. Each is stored as two delta+zigzag varint columns, the whole index column then the whole value column, n_*_selector values each, spanning *_selector_bytes from off_*_selector. The delta chain runs continuously down the whole column, across sectors; the decoded ids are sector-local, counted from the origins of the sector owning the row, and a row's sector is where its index falls among the sectors' base_*_selector.",
   "pack_columns": {
     "order": [
-      "idxpart_id",
-      "valpart_id"
+      "index_id",
+      "value_id"
     ],
     "codec": "leb128_zigzag",
     "plain_coded": [],
     "delta_coded": [
-      "idxpart_id",
-      "valpart_id"
+      "index_id",
+      "value_id"
     ]
   },
   "pair_windows": {
     "order": [
-      "e_pack",
-      "fock_idx",
-      "lagr_idx",
-      "eri_idx",
-      "s_idx",
-      "fon_prod",
-      "gem[n_generations]",
-      "delta"
+      "microstate_dep",
+      "geminal_dep[n_generations]",
+      "tile_dep",
+      "msenergy_ref",
+      "threeorb_ref",
+      "oneorb_ref",
+      "fourorb_ref",
+      "overlap_ref"
     ],
-    "e_pack_ints_per_element": 2,
+    "dependency_windows": 3,
+    "msenergy_ref_ints_per_element": 2,
     "codec": "leb128_zigzag",
     "plain_coded": [
-      "e_pack"
+      "msenergy_ref"
     ],
     "delta_coded": [
-      "fock_idx",
-      "lagr_idx",
-      "eri_idx",
-      "s_idx",
-      "fon_prod",
-      "gem",
-      "delta"
+      "microstate_dep",
+      "geminal_dep",
+      "tile_dep",
+      "threeorb_ref",
+      "oneorb_ref",
+      "fourorb_ref",
+      "overlap_ref"
     ]
   },
-  "_value_meta_doc": "The five coupling value pools and the diagonal term pool name their coefficient by its id in coeff_pool instead of carrying the double. A row is one int64 word: bits [0, coeff_bits) the id, the next fon_n_bits the length of the row's FON window, the next fon_off_bits its start, the sign bit clear. Every ceiling already bounds the generator's own key -- the id at coeff_bits is the width the emission's value-pool key packs it in, a window holds at most 2*(2*8+1) = 34 factors, and the start addresses 5.5e11 factor rows -- so the record narrows nothing.",
+  "_value_meta_doc": "The five coupling value pools and the diagonal term pool name their coefficient by its id in coeff_palette instead of carrying the double. A row is one int64 word: bits [0, coeff_bits) the id, the next fon_n_bits the length of the row's factor window in factor_ref, the next fon_off_bits its start, the sign bit clear. Every ceiling already bounds the generator's own key -- the id at coeff_bits is the width the emission's value-pool key packs it in, a window holds at most 2*(2*8+1) = 34 factors, and the start addresses 5.5e11 factor rows -- so the record narrows nothing.",
   "value_meta": {
     "coeff_bits": 18,
     "fon_n_bits": 6,
     "fon_off_bits": 39
   },
   "header": {
-    "size": 728,
+    "size": 512,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -70,112 +66,87 @@
       "n_lagrangian_pairs",
       "n_active_orbitals",
       "n_electrons",
-      "scheme",
-      "n_orbitals_per_geminal",
-      "n_geminal_orbitals",
-      "string_table_off",
-      "has_si_config_defs",
+      "label_table_off",
       "off_microstates",
       "off_geminal_templates",
       "off_geminal_orbitals",
       "off_lagrangian_pairs",
-      "off_diag_deps",
-      "off_si_config_names",
-      "off_si_config_defs",
-      "n_delta_specs",
-      "off_delta_specs",
+      "off_config_dep",
+      "off_config_label",
+      "off_config_definition",
+      "off_config_meta",
+      "n_config_types",
+      "off_config_types",
+      "n_tile_palette",
+      "off_tile_palette",
       "n_pairs",
-      "n_pair_rows",
       "off_pair_row_ptr",
       "off_pair_key_j",
+      "off_pair_shape_ref",
+      "off_pair_stream_off",
+      "n_pair_shape",
       "off_pair_shape",
-      "off_pair_win_off",
-      "n_pair_shapes",
-      "off_pair_shapes",
-      "off_pair_win_data",
-      "pair_win_bytes",
-      "n_fon_pool",
-      "off_fon_pool",
-      "n_fon_idx",
-      "off_fon_idx",
-      "n_fock_idxpart",
-      "off_fock_idxpart",
-      "n_fock_valpart",
-      "off_fock_valpart",
-      "n_fock_pack_rows",
-      "off_fock_pack",
-      "fock_pack_bytes",
-      "n_eri_idxpart",
-      "off_eri_idxpart",
-      "n_eri_valpart",
-      "off_eri_valpart",
-      "n_eri_pack_rows",
-      "off_eri_pack",
-      "eri_pack_bytes",
-      "n_lagr_pool",
-      "off_lagr_row_pool",
-      "n_e_val_pool",
-      "off_e_val_pool",
-      "n_s_row_pool",
-      "off_s_row_pool",
-      "n_weight_elems",
-      "off_weight_elems",
-      "n_rdm_signed_elems",
-      "n_rdm_signed_rows",
-      "off_rdm_signed_row_ptr",
-      "off_rdm_signed_elems",
-      "n_sdet_rows",
-      "off_sdet_row_ptr",
-      "n_sdet_holders",
-      "off_sdet_holders",
-      "n_sdet_term_win",
-      "off_sdet_term_win",
-      "n_sdet_terms",
-      "off_sdet_terms",
-      "n_sdet_fon",
-      "off_sdet_fon",
-      "n_fon_slot_pool",
-      "off_fon_slot_pool",
-      "n_fon_slot_idx",
-      "off_fon_slot_idx",
-      "n_diag_fon_idx",
-      "off_diag_fon_idx",
-      "n_cell_pq",
-      "off_cell_pq",
-      "n_cell_win",
-      "off_cell_win",
-      "n_cell_pack",
-      "off_cell_pack",
-      "n_coeff_pool",
-      "off_coeff_pool",
-      "n_term_win",
-      "off_term_win",
-      "n_term_pack",
-      "off_term_pack",
+      "n_factor",
+      "off_factor",
+      "off_factor_ref",
+      "off_threeorb_index",
+      "off_threeorb_value",
+      "n_threeorb_selector",
+      "off_threeorb_selector",
+      "threeorb_selector_bytes",
+      "off_fourorb_index",
+      "off_fourorb_value",
+      "n_fourorb_selector",
+      "off_fourorb_selector",
+      "fourorb_selector_bytes",
+      "n_oneorb_row",
+      "off_oneorb_row",
+      "off_msenergy_value",
+      "off_overlap_value",
+      "off_weight_cell",
+      "n_gamma_block",
+      "off_gamma_row_ptr",
+      "off_gamma_block",
+      "n_shared_det_rows",
+      "off_shared_det_row_ptr",
+      "off_shared_det_holder",
+      "off_shared_det_term",
+      "off_shared_det_factor",
+      "off_fon_value",
+      "off_fon_value_ref",
+      "off_diag_factor_ref",
+      "off_cell_index",
+      "off_cell_window",
+      "off_cell_ref",
+      "off_coeff_palette",
+      "off_term_window",
+      "off_term_ref",
       "n_sectors",
       "off_sectors"
     ]
   },
   "structs": {
-    "FonFactor": {
+    "OccupationFactor": {
+      "_doc": "One multiplicative factor of a FON monomial, of three kinds. kFactorLinear is one occupation: it names one row of fon_value_ref in `value_ref`, with window_off = window_n = 0. kFactorRadical and kFactorInterp name a window (window_off, window_n) of fon_value_ref, with value_ref = 0: the radicand's own run for the square root, and for the interpolating f exactly the two orbitals of the sub-pair it reads -- window_n is always 2 there, and reading the partner off the named orbital instead would be wrong on any geminal wider than a pair.",
       "pack": "<4i",
       "size": 16,
       "align": 4,
       "fields": [
         "kind",
-        "slot",
-        "rad_off",
-        "rad_n"
+        "value_ref",
+        "window_off",
+        "window_n"
       ]
     },
-    "FonSlot": {
+    "FonValue": {
+      "_doc": "One FON value: the occupation of orbital `orbital` (its position inside the geminal) of geminal `geminal` in FON generation `generation`.",
       "pack": "<3i",
       "size": 12,
       "align": 4,
       "fields": [
-        "gen",
-        "g",
-        "occ_idx"
+        "generation",
+        "geminal",
+        "orbital"
       ]
     },
     "Coeff": {
@@ -186,7 +157,7 @@
         "coeff"
       ]
     },
-    "CellPq": {
+    "CellIndex": {
       "pack": "<2i",
       "size": 8,
       "align": 4,
@@ -195,7 +166,7 @@
         "q"
       ]
     },
-    "ValRow": {
+    "ValueRow": {
       "pack": "<q",
       "size": 8,
       "align": 8,
@@ -203,12 +174,13 @@
         "word"
       ]
     },
-    "LagrTerm": {
+    "OneOrbRow": {
+      "_doc": "One one-orbital eps_pq row: the Lagrangian pair it belongs to and its value word, index and value in one record.",
       "pack": "<iq",
       "size": 12,
       "align": 4,
       "fields": [
-        "w",
+        "pair",
         "word"
       ]
     },
@@ -231,17 +203,17 @@
         "orb_to"
       ]
     },
-    "FockIdxPart": {
+    "ThreeOrbIndex": {
       "pack": "<3i",
       "size": 12,
       "align": 4,
       "fields": [
-        "L",
+        "microstate",
         "p",
         "q"
       ]
     },
-    "EriIdxPart": {
+    "FourOrbIndex": {
       "pack": "<4i",
       "size": 16,
       "align": 4,
@@ -252,7 +224,7 @@
         "s"
       ]
     },
-    "WeightRow": {
+    "WeightCell": {
       "pack": "<2i",
       "size": 8,
       "align": 4,
@@ -261,16 +233,16 @@
         "cell_n"
       ]
     },
-    "SdetHolder": {
+    "SharedDetHolder": {
       "pack": "<2i",
       "size": 8,
       "align": 4,
       "fields": [
         "config",
-        "term_win"
+        "term"
       ]
     },
-    "SdetTerm": {
+    "SharedDetTerm": {
       "pack": "<3i",
       "size": 12,
       "align": 4,
@@ -280,7 +252,7 @@
         "fon_n"
       ]
     },
-    "RdmSignedRow": {
+    "GammaBlock": {
       "pack": "<3i",
       "size": 12,
       "align": 4,
@@ -299,46 +271,57 @@
         "beta[n_active_orbitals]"
       ]
     },
-    "DiagDeps": {
+    "ConfigDep": {
+      "_doc": "A configuration's dependency closure: the window of microstates its weight cells write and, per generation, the geminals they read. Each window is an absolute offset into an int32 run written ahead of the records, plus its length.",
       "pack": "<{2 + 2*n_generations}Q",
       "size": "16 + 16*n_generations",
       "align": 8,
       "fields": [
-        "mw_off",
-        "mw_n",
-        "(gem_off,gem_n)[n_generations]"
+        "microstate_off",
+        "microstate_n",
+        "(geminal_off,geminal_n)[n_generations]"
       ]
     },
     "PairShape": {
       "pack": "<{8 + n_generations}i",
       "size": "32 + 4*n_generations",
       "align": 4,
+      "_doc": "damped flags a pair coupled through the four-orbital channel alone, whose contribution the consumer damps. Past it, one count per pair window, in `pair_windows.order` and named `n_` plus that window -- the geminal reads spending one field per generation. Reading the two declarations against each other is what turns a window's name into an index into this record. Every count is in elements: n_msenergy_ref counts (microstate, value id) elements of two ints each, every other window one int per element.",
       "fields": [
-        "has_scaling",
-        "n_e",
-        "n_fock",
-        "n_lagr",
-        "n_eri",
-        "n_s",
-        "n_fon_prod",
-        "gem_n[n_generations]",
-        "n_delta"
+        "damped",
+        "n_microstate_dep",
+        "n_geminal_dep[n_generations]",
+        "n_tile_dep",
+        "n_msenergy_ref",
+        "n_threeorb_ref",
+        "n_oneorb_ref",
+        "n_fourorb_ref",
+        "n_overlap_ref"
       ]
     },
-    "DeltaSpec": {
-      "pack": "<10i",
-      "size": 40,
+    "Tile": {
+      "pack": "<2i",
+      "size": 8,
       "align": 4,
       "fields": [
-        "kind",
-        "fock_orbs[2]",
-        "L1",
-        "L2",
-        "sign",
-        "eri_idx[4]"
+        "r",
+        "s"
+      ]
+    },
+    "ConfigMeta": {
+      "_doc": "type_id indexes config_types. scheme is the pairing scheme the configuration's geminal product follows; scheme == -1 marks the spin-projected configurations, built by Gram-Schmidt from a parent and belonging to no pairing scheme, and that is what the user-facing token `sps` selects -- there is no separate flag. n_psi1 and n_psi2 count the open-shell singlet and doubly excited units of the product.",
+      "pack": "<ih2b",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        "type_id",
+        "scheme",
+        "n_psi1",
+        "n_psi2"
       ]
     },
     "SectorEntry": {
+      "_doc": "spin2 is 2S; config_start/config_count the sector's block of configurations; n_sa_default/off_sa_default its default SA ensemble as an int32 array. The base_* fields are where this sector's ids into each sector-local pool are counted from, in that pool's own rows; sectors ascend, so a sector's rows are the slice between its origin and the next sector's.",
       "pack": "<5i4x11Q",
       "size": 112,
       "align": 8,
@@ -349,16 +332,16 @@
         "n_generations",
         "n_sa_default",
         "off_sa_default",
-        "base_e_val",
-        "base_fock_idxpart",
-        "base_fock_valpart",
-        "base_fock_pack",
-        "base_eri_idxpart",
-        "base_eri_valpart",
-        "base_eri_pack",
-        "base_lagr_row",
-        "base_s_row",
-        "base_fon_idx"
+        "base_msenergy_value",
+        "base_threeorb_index",
+        "base_threeorb_value",
+        "base_threeorb_selector",
+        "base_fourorb_index",
+        "base_fourorb_value",
+        "base_fourorb_selector",
+        "base_oneorb_row",
+        "base_overlap_value",
+        "base_factor_ref"
       ]
     }
   }

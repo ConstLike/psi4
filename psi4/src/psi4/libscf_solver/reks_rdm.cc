@@ -58,15 +58,15 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
 
     // FON factors depend only on the snapshot, not on the block; cache once.
     std::vector<double> fon_cache;
-    studio::build_fon_cache(si_cassette.fon_pool(), si_cassette.n_fon_pool(),
-                            si_cassette.fon_slot_pool(), si_cassette.fon_slot_idx(),
+    studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
+                            si_cassette.fon_value(), si_cassette.fon_value_ref(),
                             fons, &f_interp, fon_cache);
 
     // blk_ptr becomes the CSR row-pointer of a local-row adjacency: for each local
-    // row i (K_indices[i]), count the rdm_elems rows whose partner key_j also maps
+    // row i (K_indices[i]), count the gamma blocks whose partner key_j also maps
     // to a local index, once per direction (i->j and j->i).
-    const studio::RdmRow* rdm_rows = si_cassette.rdm_elems();
-    const int*            row_ptr  = si_cassette.rdm_row_ptr();
+    const studio::GammaBlock* rdm_rows = si_cassette.gamma_block();
+    const int*                row_ptr  = si_cassette.gamma_row_ptr();
 
     // An entry lands in the row of both its ends, so a thread walking row i writes
     // into row j as well; the counters are per thread and reduced after the region.
@@ -92,7 +92,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     }
     for (int i = 0; i < n_si; ++i) blk_ptr[i + 1] += blk_ptr[i];
 
-    // Entry packs local partner j (high bits) with rdm_elems row r (low bits); an
+    // Entry packs local partner j (high bits) with gamma block r (low bits); an
     // ascending sort per row slice orders the partners and carries r along. Keys are
     // unique within a row, so the sorted slice does not depend on the fill order.
     std::vector<uint64_t> blk(blk_ptr[n_si]);
@@ -129,7 +129,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     for (int i = 0; i < n_si; ++i) {
         size_t cnt = static_cast<size_t>(N_act);
         for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
-            const studio::RdmRow& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
+            const studio::GammaBlock& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
             cnt += static_cast<size_t>(si_cassette.count_RDM_cells(br.cell_off, br.cell_n));
         }
         out.row_ptr[i + 1] = cnt;
@@ -176,7 +176,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                     emit_diagonal(i, at);
                     diagonal_done = true;
                 }
-                const studio::RdmRow& br = rdm_rows[r];
+                const studio::GammaBlock& br = rdm_rows[r];
                 if (cells.size() < static_cast<size_t>(2 * br.cell_n))
                     cells.resize(static_cast<size_t>(2 * br.cell_n));
                 const int n_cells = si_cassette.compute_RDM_cells(br.cell_off, br.cell_n, fons,
