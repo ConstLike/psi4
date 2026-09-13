@@ -310,6 +310,8 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     if (dbg >= 1)
         outfile->Printf("    [SI-GRAD] channel-(C) union microstates: %d\n", nL);
 
+    reks::StageBucket* const stages = wfn->stage_bucket();
+    reks::ScopedStage _ss_slots(stages, "grad_jk_slots");
     auto jk = JKGrad::build_JKGrad(1, mints);
     jk->set_memory(jk_memory);
     jk->set_do_J(true);
@@ -403,12 +405,18 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         any_set = any_set || model_slot_used[mi];
     }
 
-    if (any_set) jk->compute_gradient();
+    _ss_slots.release();
+
+    {
+        reks::ScopedStage _ss_jkg(stages, "grad_jk_gradient");
+        if (any_set) jk->compute_gradient();
+    }
 
     // Channel (C) XC gradient per microstate in the c_Ls union (basis-derivative
     // + grid response), on a fresh polarized potential (the SCF potential's grid
     // was released in finalize).
     const bool needs_xc = functional->needs_xc();
+    reks::ScopedStage _ss_xcg(needs_xc ? stages : nullptr, "grad_xc_gradient");
     std::shared_ptr<UV> uv_xc;
     std::vector<SharedMatrix> gxc_L(nL);
     if (needs_xc) {
@@ -490,8 +498,10 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                 (*grp.items[k].dest)[grp.items[k].pos] = {grs[k], grrs[k]};
         }
     }
+    _ss_xcg.release();
 
     SharedMatrix followed_total;
+    reks::ScopedStage _ss_asm(stages, "grad_assemble");
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
         auto total = std::make_shared<Matrix>("Total", natom, 3);
@@ -611,7 +621,10 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             d.P_relax_ao);
         if (d.followed) followed_total = total;
     }
+    _ss_asm.release();
 
+    reks::ScopedStage _ss_nac(
+        residuals.empty() && models.empty() ? nullptr : stages, "grad_nac");
     // Residual-NAC sweep: per pair, channel (A) core-Hamiltonian on P_zM,
     // channel (C) C_eff fold of the shared per-L slot gradients, the
     // antisymmetric half-derivative-overlap channel on W_anti, and (when
@@ -765,9 +778,12 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
             d_full);
     }
 
+    _ss_nac.release();
+
     if (uv_xc) uv_xc->finalize();
     if (!followed_total)
         throw PSIEXCEPTION("reks_si_gradient: no followed target in the deck.");
+    if (stages) wfn->log_post_scf_summary("si_gradient");
 
     return followed_total;
 }

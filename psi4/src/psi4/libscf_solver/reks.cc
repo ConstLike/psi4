@@ -75,33 +75,9 @@ namespace psi {
 namespace scf {
 
 using reks::report::reports;
+using reks::ScopedStage;
 
 namespace {
-
-// RAII wall-time accumulator into a named bucket. nullptr bucket -> no-op.
-class ScopedStage {
-   public:
-    ScopedStage(std::map<std::string, double>* bucket, const char* key)
-        : bucket_(bucket), key_(key) {
-        if (bucket_) start_ = std::chrono::steady_clock::now();
-    }
-    ~ScopedStage() { release(); }
-    void release() {
-        if (bucket_) {
-            (*bucket_)[key_] += std::chrono::duration<double>(
-                                    std::chrono::steady_clock::now() - start_)
-                                    .count();
-            bucket_ = nullptr;
-        }
-    }
-    ScopedStage(const ScopedStage&) = delete;
-    ScopedStage& operator=(const ScopedStage&) = delete;
-
-   private:
-    std::map<std::string, double>* bucket_;
-    const char* key_;
-    std::chrono::steady_clock::time_point start_;
-};
 
 // RAII guard for the global timer_on/timer_off registry. A throw between on
 // and off would leave the timer running and poison every later run in the
@@ -659,6 +635,8 @@ void REKS::form_V() {
 }
 
 void REKS::finalize() {
+    begin_post_scf_();
+
     // Re-anchor the base densities on the Fock-snapshot orbitals. The SCF loop
     // applies the solver's orbital step (form_C) and rebuilds densities
     // (form_D) AFTER the Fock build that passed convergence, so at exit
@@ -4485,13 +4463,7 @@ void REKS::compute_si() {
     // two-form identity microstate_density(L) == microstate_occupied_orbitals(L) C^T.
     // Every post-SCF consumer below (SI-only densities, fill_missing_si_focks, the
     // gradient deck) must read the SAME snapshot the multipliers were built from.
-    // SCF is finished here; flush the SCF [TIME] summary once.
-    if (reports(4) && !scf_summary_printed_) {
-        log_scf_summary_();
-        scf_summary_printed_ = true;
-        post_scf_times_.clear();
-        post_scf_start_time_ = std::chrono::steady_clock::now();
-    }
+    begin_post_scf_();
     ScopedStage _ss_csi(reports(4) ? &post_scf_times_ : nullptr, "compute_si");
 
     si_results_.assign(si_cassettes_.size(), reks::SIResult{});
@@ -4717,7 +4689,7 @@ void REKS::compute_si() {
     }
 
     _ss_csi.release();
-    if (reports(4)) log_post_scf_summary_("compute_si");
+    if (reports(4)) log_post_scf_summary("compute_si");
 }
 
 std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
@@ -4741,6 +4713,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 "dertype=0.");
     }
     const bool grad_oracle = options_.get_bool("REKS_GRAD_ORACLE");
+    ScopedStage _ss_grd(stage_bucket(), "grad_response_data");
 
     outfile->Printf("\n");
     outfile->Printf("   ==> REKS SI Gradient: Response Data <==\n");
@@ -4761,6 +4734,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     reks::studio::Cassette union_cassette = reks::studio::make_cassette(
         catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
 
+    ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
     const auto fsys = reks::cpreks::build_fon_system(
         grad_deck_, sa_cassette_, union_cassette, sa_fons(), reel_.E_L);
     reks::scf::build_full_vxc_ao(
@@ -4775,10 +4749,13 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, H_, pol,
                                   Ncore_, active_mo_indices_, *jk_,
                                   functional_->x_alpha(), uv_potential_);
+    _ss_gfs.release();
 
     // Base densities are frozen for the whole solve, so build the collocation
     // cache and f_xc kernels once, before the CG loop.
     {
+        ScopedStage _ss_gxk(functional_->needs_xc() ? stage_bucket() : nullptr,
+                            "grad_xc_kernels");
         const size_t total_doubles = Process::environment.get_memory() / 8;
         if (uv_potential_ && functional_->needs_xc()) {
             // The driver clears the SCF phi cache after SCF (scf_iterator.py,
@@ -4842,7 +4819,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     std::vector<std::vector<double>> pair_w;
     pair_M_active.reserve(grad_deck_.nac_pairs.size());
     pair_w.reserve(grad_deck_.nac_pairs.size());
-    {
+    if (!grad_deck_.nac_pairs.empty()) {
+        ScopedStage _ss_grf(stage_bucket(), "grad_residual_fon");
         std::vector<reks::rdm::DiabaticRdm> diab_signed(si_cassettes_.size());
         std::vector<std::vector<double>>    adiab_signed(si_cassettes_.size());
         std::vector<char> built(si_cassettes_.size(), 0);
@@ -4868,11 +4846,13 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     std::vector<reks::cpreks::PairResidual> pair_resids;
 
     // Every target's CP-REKS response system solved in one batched Krylov run.
+    ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
     const auto sols = reks::cpreks::solve_targets(
         solve_deck, rot, fsys, aeff, si_cassettes_, sa_cassette_,
         union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
         functional_->x_alpha(), pair_M_active, pair_w, &pair_resids,
         1e-9, 200, options_.get_int("PRINT"), reports(4) ? 1 : 0);
+    _ss_gst.release();
 
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
     // residual relaxed density (channels A/C), and the antisymmetric
@@ -4880,6 +4860,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     si_residual_data_.clear();
     si_residual_data_.reserve(grad_deck_.nac_pairs.size());
     if (!grad_deck_.nac_pairs.empty()) {
+        ScopedStage _ss_grn(stage_bucket(), "grad_residual_nac");
         const int N_act = static_cast<int>(active_mo_indices_.size());
         const int nbf = Ca->rowspi()[0];
         auto C_active = std::make_shared<Matrix>("C_active", nbf, N_act);
@@ -4971,6 +4952,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     // column.
     std::vector<SharedMatrix> BZs;
     {
+        ScopedStage _ss_gfb(stage_bucket(), "grad_fock_B_block");
         std::vector<std::vector<double>> Zs;
         Zs.reserve(solve_deck.targets.size());
         for (size_t t = 0; t < solve_deck.targets.size(); ++t)
@@ -4979,6 +4961,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     }
 
     std::vector<SIGradTargetData> out;
+    ScopedStage _ss_gax(stage_bucket(), "grad_assemble_X");
     for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
         const auto& tg = grad_deck_.targets[t];
         const auto& sol = sols[t];
@@ -5218,6 +5201,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         }
         out.push_back(std::move(d));
     }
+    _ss_gax.release();
 
     // MODEL-NAC per coupling pair: the bilinear transition-density channels of
     // the Hellmann-Feynman coupling N_IJ = a_I^T (dH - E_J dS) a_J. sol/dens
@@ -5225,6 +5209,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     // (bra a_I, ket a_J, E_J baked in).
     si_model_data_.clear();
     si_model_data_.reserve(grad_deck_.nac_pairs.size());
+    ScopedStage _ss_gmn(grad_deck_.nac_pairs.empty() ? nullptr : stage_bucket(),
+                        "grad_model_nac");
     for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
         const auto& pr = grad_deck_.nac_pairs[pidx];
         const size_t ti = n_state_targets + pidx;
@@ -5339,7 +5325,7 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
 reks::ActiveEriTiles REKS::compute_active_mo_eri(
     const std::vector<int>& active_mo_indices,
     const std::vector<std::pair<int,int>>& rank1_pairs,
-    std::map<std::string, double>* stage_bucket) {
+    reks::StageBucket* stage_bucket) {
     const int N = static_cast<int>(active_mo_indices.size());
     if (N == 0 || rank1_pairs.empty()) {
         return reks::ActiveEriTiles(N, {});
@@ -6149,7 +6135,7 @@ void REKS::form_D() {
         double iter_total = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - iter_start_time_).count();
         log_iter_timings_(iteration_, iter_total);
-        for (const auto& kv : scf_iter_times_) scf_total_times_[kv.first] += kv.second;
+        for (const auto& kv : scf_iter_times_) scf_total_times_[kv.first].add(kv.second);
         ++n_iters_logged_;
         last_logged_iter_ = iteration_;
     }
@@ -7882,7 +7868,7 @@ REKS::SIProperties REKS::compute_state_properties(
 
     timer_off("REKS: compute_state_properties");
     _ss_csp.release();
-    if (reports(4)) log_post_scf_summary_("state_properties");
+    if (reports(4)) log_post_scf_summary("state_properties");
     return out;
 }
 
@@ -8177,7 +8163,7 @@ REKS::compute_state_natural(const reks::studio::Cassette& cassette,
     auto result = reks::naturals::compute(rho_adiab, cassette, sir);
     timer_off("REKS: compute_state_natural");
     _ss_csn.release();
-    if (reports(4)) log_post_scf_summary_("state_natural");
+    if (reports(4)) log_post_scf_summary("state_natural");
     return result;
 }
 
@@ -9193,31 +9179,53 @@ const char* const kPostScfStageOrder[] = {
     "si_diagonalize",
     "state_properties",  "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
+    "grad_response_data", "grad_fon_system",   "grad_xc_kernels",
+    "grad_residual_fon",  "grad_solve_targets", "grad_residual_nac",
+    "grad_fock_B_block",  "grad_assemble_X",    "grad_model_nac",
+    "grad_jk_slots",      "grad_jk_gradient",   "grad_xc_gradient",
+    "grad_assemble",      "grad_nac",
 };
 
 const char* const kJkSubstages[] = {
-    "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri",
+    "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri", "grad_jk_gradient",
 };
 const char* const kXcSubstages[] = {
     "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_compute_si",
+    "grad_xc_kernels", "grad_xc_gradient",
 };
 
-double sum_keys(const std::map<std::string, double>& bucket,
+double sum_keys(const reks::StageBucket& bucket,
                 const char* const* keys, std::size_t n) {
     double s = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         auto it = bucket.find(keys[i]);
-        if (it != bucket.end()) s += it->second;
+        if (it != bucket.end()) s += it->second.wall;
     }
     return s;
 }
 
-void print_breakdown(const std::map<std::string, double>& bucket,
+void print_breakdown(const reks::StageBucket& bucket,
                      const char* const* keys, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
         auto it = bucket.find(keys[i]);
-        if (it == bucket.end() || it->second <= 0.0) continue;
-        outfile->Printf("  %s=%.3fms", keys[i], it->second * 1000.0);
+        if (it == bucket.end() || it->second.wall <= 0.0) continue;
+        outfile->Printf("  %s=%.3fms", keys[i], it->second.wall * 1000.0);
+    }
+}
+
+double mib(std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
+
+// '*' marks a stage that raised the process high-water mark.
+void print_memory_breakdown(const reks::StageBucket& bucket,
+                            const char* const* keys, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+        auto it = bucket.find(keys[i]);
+        if (it == bucket.end() || it->second.calls == 0) continue;
+        const reks::StageStat& st = it->second;
+        const double d = mib(st.rss_out) - mib(st.rss_in);
+        outfile->Printf("[MEM]   %-30s in=%9.1fMiB  out=%9.1fMiB  d=%+8.1fMiB  peak=%9.1fMiB%s  calls=%d\n",
+                        keys[i], mib(st.rss_in), mib(st.rss_out), d, mib(st.rss_peak),
+                        st.set_peak ? "*" : " ", st.calls);
     }
 }
 
@@ -9238,28 +9246,44 @@ void REKS::log_scf_summary_() const {
     outfile->Printf("[TIME] SCF SUMMARY  iters=%d  total=%.3fs", n_iters_logged_, scf_total);
     for (auto key : kScfStageOrder) {
         auto it = scf_total_times_.find(key);
-        if (it == scf_total_times_.end() || it->second <= 0.0) continue;
-        outfile->Printf("  %s=%.3fs", key, it->second);
+        if (it == scf_total_times_.end() || it->second.wall <= 0.0) continue;
+        outfile->Printf("  %s=%.3fs", key, it->second.wall);
     }
     outfile->Printf("\n");
     log_jk_xc_summary_("SCF SUMMARY", scf_total_times_, scf_total);
+    outfile->Printf("[MEM] SCF SUMMARY  rss=%.1fMiB  peak=%.1fMiB\n",
+                    mib(reks::rss_now()), mib(reks::rss_peak()));
 }
 
-void REKS::log_post_scf_summary_(const char* phase_label) const {
+void REKS::begin_post_scf_() const {
+    if (!reports(4) || scf_summary_printed_) return;
+    log_scf_summary_();
+    scf_summary_printed_ = true;
+    post_scf_times_.clear();
+    post_scf_start_time_ = std::chrono::steady_clock::now();
+}
+
+reks::StageBucket* REKS::stage_bucket() const {
+    return reports(4) ? &post_scf_times_ : nullptr;
+}
+
+void REKS::log_post_scf_summary(const char* phase_label) const {
     // total = wall span since post-SCF start; stages below are nested and do not sum to it.
     double total = std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - post_scf_start_time_)
                        .count();
+    const std::size_t n_keys = sizeof(kPostScfStageOrder) / sizeof(kPostScfStageOrder[0]);
     outfile->Printf("[TIME] POST-SCF (%s done)  total=%.3fms", phase_label, total * 1000.0);
-    print_breakdown(post_scf_times_,
-                    kPostScfStageOrder,
-                    sizeof(kPostScfStageOrder) / sizeof(kPostScfStageOrder[0]));
+    print_breakdown(post_scf_times_, kPostScfStageOrder, n_keys);
     outfile->Printf("\n");
     log_jk_xc_summary_(phase_label, post_scf_times_, total);
+    outfile->Printf("[MEM] POST-SCF (%s done)  rss=%.1fMiB  peak=%.1fMiB\n", phase_label,
+                    mib(reks::rss_now()), mib(reks::rss_peak()));
+    print_memory_breakdown(post_scf_times_, kPostScfStageOrder, n_keys);
 }
 
 void REKS::log_jk_xc_summary_(const char* phase_label,
-                              const std::map<std::string, double>& bucket,
+                              const reks::StageBucket& bucket,
                               double phase_total_seconds) const {
     const std::size_t n_jk = sizeof(kJkSubstages) / sizeof(kJkSubstages[0]);
     const std::size_t n_xc = sizeof(kXcSubstages) / sizeof(kXcSubstages[0]);
@@ -9276,8 +9300,8 @@ void REKS::log_jk_xc_summary_(const char* phase_label,
         outfile->Printf("[TIME] %s   jk: ", phase_label);
         for (std::size_t i = 0; i < n_jk; ++i) {
             auto it = bucket.find(kJkSubstages[i]);
-            if (it == bucket.end() || it->second <= 0.0) continue;
-            outfile->Printf(" %s=%.3fs", kJkSubstages[i], it->second);
+            if (it == bucket.end() || it->second.wall <= 0.0) continue;
+            outfile->Printf(" %s=%.3fs", kJkSubstages[i], it->second.wall);
         }
         outfile->Printf("\n");
     }
@@ -9285,8 +9309,8 @@ void REKS::log_jk_xc_summary_(const char* phase_label,
         outfile->Printf("[TIME] %s   xc: ", phase_label);
         for (std::size_t i = 0; i < n_xc; ++i) {
             auto it = bucket.find(kXcSubstages[i]);
-            if (it == bucket.end() || it->second <= 0.0) continue;
-            outfile->Printf(" %s=%.3fs", kXcSubstages[i], it->second);
+            if (it == bucket.end() || it->second.wall <= 0.0) continue;
+            outfile->Printf(" %s=%.3fs", kXcSubstages[i], it->second.wall);
         }
         outfile->Printf("\n");
     }

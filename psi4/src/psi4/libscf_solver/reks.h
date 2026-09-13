@@ -52,6 +52,7 @@
 #include "reks_report.h"
 #include "reks_fon_relax.h"
 #include "reks_grad_arch.h"
+#include "reks_stage.h"
 #include "psi4/libfock/v.h"
 #include <vector>
 #include <memory>
@@ -265,6 +266,11 @@ class REKS : public HF {
         return si_model_data_;
     }
 
+    /// Post-SCF stage bucket; null below report level 4.
+    reks::StageBucket* stage_bucket() const;
+    /// [TIME]/[MEM] summary of the post-SCF stages recorded so far.
+    void log_post_scf_summary(const char* phase_label) const;
+
    protected:
 
     std::vector<SIResidualData> si_residual_data_;
@@ -297,10 +303,10 @@ class REKS : public HF {
     /// Polarized (spin-unrestricted) version of the functional.
     std::shared_ptr<SuperFunctional> polarized_functional_;
 
-    /// Stage timing (parallel to timer_on/off; gated by report level 4).
-    mutable std::map<std::string, double> scf_iter_times_;
-    mutable std::map<std::string, double> scf_total_times_;  ///< sum over all SCF iterations
-    mutable std::map<std::string, double> post_scf_times_;   ///< post-SCF accumulator (compute_si etc.)
+    /// Stage records (parallel to timer_on/off; gated by report level 4).
+    mutable reks::StageBucket scf_iter_times_;
+    mutable reks::StageBucket scf_total_times_;  ///< sum over all SCF iterations
+    mutable reks::StageBucket post_scf_times_;   ///< post-SCF accumulator (compute_si, gradient)
     mutable std::chrono::steady_clock::time_point iter_start_time_;
     mutable std::chrono::steady_clock::time_point scf_start_time_;
     mutable std::chrono::steady_clock::time_point post_scf_start_time_;  ///< post-SCF span anchor
@@ -310,9 +316,10 @@ class REKS : public HF {
 
     void log_iter_timings_(int iter, double iter_total_seconds) const;
     void log_scf_summary_() const;
-    void log_post_scf_summary_(const char* phase_label) const;
+    /// Flush the SCF summary once and open the post-SCF span.
+    void begin_post_scf_() const;
     void log_jk_xc_summary_(const char* phase_label,
-                            const std::map<std::string, double>& bucket,
+                            const reks::StageBucket& bucket,
                             double phase_total_seconds) const;
 
     SharedMatrix                      S_half_;           ///< S^{1/2}, built in reks_common_init
@@ -881,11 +888,11 @@ class REKS : public HF {
 
     /// (ij|kl) MO ERI tiles for the canonical pairs (k<=l) in rank1_pairs.
     /// Precondition: rank1_pairs canonical and strictly sorted.
-    /// stage_bucket accumulates the JK wall time under key "jk_compute_active_eri".
+    /// stage_bucket records the JK call under key "jk_compute_active_eri".
     [[nodiscard]] reks::ActiveEriTiles compute_active_mo_eri(
         const std::vector<int>& active_mo_indices,
         const std::vector<std::pair<int,int>>& rank1_pairs,
-        std::map<std::string, double>* stage_bucket);
+        reks::StageBucket* stage_bucket);
 
     /// Two-electron Hessian diagonals gamma_aa and gamma_ca, 2 sum_L C_L A2e(L,pq)
     /// over the pair ERIs (pp|kk) and (pk|pk). Those are the MO diagonals of the

@@ -229,6 +229,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                                 Process::environment.get_memory() / 8L);
 
         const int n_active = cassette.n_active_orbitals();
+        reks::ScopedStage _ss_slots(wfn->stage_bucket(), "grad_jk_slots");
         auto jk = JKGrad::build_JKGrad(1, mints);
         jk->set_memory(jk_memory);
         jk->set_do_J(true);
@@ -269,7 +270,11 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
         }
 
         jk->print_header();
-        jk->compute_gradient();
+        _ss_slots.release();
+        {
+            reks::ScopedStage _ss_jkg(wfn->stage_bucket(), "grad_jk_gradient");
+            jk->compute_gradient();
+        }
 
         auto& g = jk->gradients();
         gradients["Coulomb"] = g.at("Coulomb");
@@ -295,6 +300,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     // the structured antibonding-occupied microstates the REKS ensemble uniquely
     // evaluates with a GGA.
     if (functional->needs_xc()) {
+        reks::ScopedStage _ss_xcg(wfn->stage_bucket(), "grad_xc_gradient");
         auto pol = wfn->polarized_functional();
         if (!pol) throw PSIEXCEPTION("reks_sa_gradient: polarized functional not built");
 
@@ -332,6 +338,7 @@ SharedMatrix reks_sa_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
     } else {
         total->print_atom_vector();
     }
+    if (wfn->stage_bucket()) wfn->log_post_scf_summary("sa_gradient");
 
     return total;
 }
