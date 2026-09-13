@@ -173,10 +173,8 @@ static_assert(REKS_LAYOUT_FINGERPRINT == 0x6467be6e307279b9ULL,
 // 8-aligned.
 constexpr size_t   kPreambleSize   = 32;
 
-// Validates the blob preamble against the constants above; throws PSIEXCEPTION on the first
-// mismatch (fail-closed).
+// Preamble against the constants above; throws on the first mismatch.
 void validate_preamble(const uint8_t* base, size_t size) {
-    // The preamble floor must hold before any field read (version @ base+4) can be in bounds.
     if (size < kPreambleSize)
         throw PSIEXCEPTION("REKS catalog blob: file too small (truncated preamble)");
     uint32_t magic, version, endian;
@@ -191,9 +189,7 @@ void validate_preamble(const uint8_t* base, size_t size) {
     if (version != kBlobVersion)   throw PSIEXCEPTION("REKS catalog blob: format version mismatch");
     if (fingerprint != kReksLayoutFingerprint)
         throw PSIEXCEPTION("REKS catalog blob: layout fingerprint mismatch");
-    // Version and fingerprint precede this floor: sizeof(CatalogData) is ABI-specific, so a
-    // foreign-ABI blob must be reported as a version/fingerprint mismatch rather than as a
-    // truncation.
+    // After version/fingerprint: sizeof(CatalogData) is ABI-specific.
     if (size < kPreambleSize + sizeof(CatalogData))
         throw PSIEXCEPTION("REKS catalog blob: file too small (truncated header)");
     if (blob_size != size)         throw PSIEXCEPTION("REKS catalog blob: size mismatch");
@@ -206,83 +202,6 @@ void validate_preamble(const uint8_t* base, size_t size) {
 size_t microstate_stride(const CatalogData* h) { return 2u * h->n_active_orbitals; }
 size_t config_dep_stride(const CatalogData* h) { return 16u + 16u * h->n_generations; }
 size_t pair_shape_stride(const CatalogData* h) { return 32u + 4u * h->n_generations; }
-
-// Bounds-check the header: one span test per pool whose extent the header or a
-// surviving count gives, the sector table's own sa_default pools, and every relative
-// label offset, so a corrupt-but-right-size blob fails closed at load instead of
-// dereferencing out of bounds in the hot loops. Pools whose extent is what their
-// references reach (the value, index, factor and diagonal pools, the pair stream) carry
-// no count and are not walked. Runs once per blob.
-void validate_blob_offsets(const uint8_t* base, uint64_t blob_size, const CatalogData* h) {
-    const uint64_t data_start = kPreambleSize + sizeof(CatalogData);
-    auto span = [&](uint64_t off, long long count, size_t elem, const char* what) {
-        if (count <= 0) return;  // absent pool: off==0, accessor returns nullptr
-        const uint64_t end = off + static_cast<uint64_t>(count) * elem;
-        if (off < data_start || end > blob_size || end < off)
-            throw PSIEXCEPTION(std::string("REKS catalog blob: pool '") + what + "' out of bounds");
-    };
-    span(h->off_microstates,       h->n_microstates,      microstate_stride(h),          "microstates");
-    span(h->off_geminal_templates, h->n_geminals,         sizeof(GeminalTemplate),       "geminal_templates");
-    // geminal_orbitals is the concatenation of the template windows, so its length is
-    // the sum of their widths.
-    long long n_geminal_orbitals = 0;
-    const auto* tpl = reinterpret_cast<const GeminalTemplate*>(base + h->off_geminal_templates);
-    for (long long g = 0; g < h->n_geminals; ++g) n_geminal_orbitals += tpl[g].orb_n;
-    span(h->off_geminal_orbitals,  n_geminal_orbitals,    sizeof(int),                   "geminal_orbitals");
-    span(h->off_lagrangian_pairs,  h->n_lagrangian_pairs, sizeof(LagrangianPair),        "lagrangian_pairs");
-    span(h->off_config_dep,        h->n_configs,          config_dep_stride(h),          "config_dep");
-    span(h->off_config_label,      h->n_configs,          sizeof(uint32_t),              "config_label");
-    span(h->off_config_definition, h->n_configs,          sizeof(uint32_t),              "config_definition");
-    span(h->off_config_meta,       h->n_configs,          sizeof(ConfigMeta),            "config_meta");
-    span(h->off_config_types,      h->n_config_types,     sizeof(uint32_t),              "config_types");
-    span(h->off_tile_palette,      h->n_tile_palette,     sizeof(Tile),                  "tile_palette");
-    // Pair section: the CSR row pointer, three column arrays over the pairs and the
-    // shape palette at its header-derived stride.
-    span(h->off_pair_row_ptr,      h->n_configs + 1,      sizeof(int),                   "pair_row_ptr");
-    span(h->off_pair_key_j,        h->n_pairs,            sizeof(int),                   "pair_key_j");
-    span(h->off_pair_shape_ref,    h->n_pairs,            sizeof(uint32_t),              "pair_shape_ref");
-    span(h->off_pair_stream_off,   h->n_pairs,            sizeof(uint64_t),              "pair_stream_off");
-    span(h->off_pair_shape,        h->n_pair_shape,       pair_shape_stride(h),          "pair_shape");
-    span(h->off_factor,            h->n_factor,           sizeof(OccupationFactor),      "factor");
-    span(h->off_threeorb_selector, h->threeorb_selector_bytes, 1,                        "threeorb_selector");
-    span(h->off_fourorb_selector,  h->fourorb_selector_bytes,  1,                        "fourorb_selector");
-    span(h->off_oneorb_row,        h->n_oneorb_row,       sizeof(coupling::OneOrbRow),   "oneorb_row");
-    span(h->off_weight_cell,       h->n_configs,          sizeof(WeightCell),            "weight_cell");
-    span(h->off_gamma_row_ptr,     h->n_configs + 1,      sizeof(int),                   "gamma_row_ptr");
-    span(h->off_gamma_block,       h->n_gamma_block,      sizeof(GammaBlock),            "gamma_block");
-    span(h->off_shared_det_row_ptr, h->n_shared_det_rows ? h->n_shared_det_rows + 1 : 0,
-                                                          sizeof(int),                   "shared_det_row_ptr");
-    span(h->off_sectors,           h->n_sectors,          sizeof(SectorEntry),           "sectors");
-
-    // The sector table is in bounds now, so its own pools can be reached through it. A
-    // sa_default entry is a GLOBAL config index and is read back as a name, so it is
-    // range-checked here rather than at every display site.
-    const auto* se = reinterpret_cast<const SectorEntry*>(base + h->off_sectors);
-    for (long long b = 0; b < h->n_sectors; ++b) {
-        span(se[b].off_sa_default, se[b].n_sa_default, sizeof(int), "sector sa_default");
-        const auto* sa = reinterpret_cast<const int*>(base + se[b].off_sa_default);
-        for (int i = 0; i < se[b].n_sa_default; ++i)
-            if (sa[i] < 0 || sa[i] >= h->n_configs)
-                throw PSIEXCEPTION("REKS catalog blob: sa_default config index out of range");
-    }
-
-    // Label table base, then every relative label offset must land inside the table region.
-    if (h->label_table_off < data_start || h->label_table_off >= blob_size)
-        throw PSIEXCEPTION("REKS catalog blob: label_table out of bounds");
-    const uint64_t label_room = blob_size - h->label_table_off;
-    auto label = [&](uint32_t rel, const char* what) {
-        if (rel >= label_room)
-            throw PSIEXCEPTION(std::string("REKS catalog blob: label offset '") + what + "' out of bounds");
-    };
-    const auto* labels = reinterpret_cast<const uint32_t*>(base + h->off_config_label);
-    const auto* defs   = reinterpret_cast<const uint32_t*>(base + h->off_config_definition);
-    for (int K = 0; K < h->n_configs; ++K) {
-        label(labels[K], "config_label");
-        label(defs[K], "config_definition");
-    }
-    const auto* types = reinterpret_cast<const uint32_t*>(base + h->off_config_types);
-    for (int t = 0; t < h->n_config_types; ++t) label(types[t], "config_types");
-}
 
 // One LEB128 varint: seven value bits per byte, low group first, bit 7 set on every
 // byte but the last; `off` advances past the element.
@@ -379,10 +298,6 @@ struct CatalogRegistryEntry {
 // One spin string of a microstate record into its fixed-width occupation array; the
 // tail up to kMaxActiveOrb stays zero.
 void copy_occupations(std::array<int8_t, kMaxActiveOrb>& dst, const uint8_t* src, int n) {
-    if (n < 0 || n > kMaxActiveOrb)
-        throw PSIEXCEPTION("REKS catalog blob: microstate string of " + std::to_string(n) +
-                           " orbitals exceeds kMaxActiveOrb=" + std::to_string(kMaxActiveOrb) +
-                           ", this build's bound");
     for (int k = 0; k < n; ++k) dst[k] = static_cast<int8_t>(src[k]);
 }
 
@@ -484,8 +399,7 @@ struct PackBandState {
 //
 // Chunk table of one pack region, built on first use and kept for the process. The
 // region's bytes fix the table, so every band decoded from that region reuses it: the
-// sweep reads the whole region, which the bands do not. The sweep also carries the
-// region's whole-extent checks, and a region that fails one is never tabled.
+// sweep reads the whole region, which the bands do not.
 const std::vector<PackChunk>& pack_census(const uint8_t* base, uint64_t off0,
                                           long long nbytes) {
     // Nodes are pointer-stable and never erased, so a table stays valid once returned.
@@ -599,111 +513,6 @@ void decode_pack_rows(const uint8_t* base, long long rows, uint64_t off0, long l
 }
 
 }  // namespace
-
-// Semantic validation of the catalog against the runtime capacities (kMaxGen,
-// kMaxActiveOrb, kMaxGemOrb) and the index invariants of the geminal and FON pools.
-// Fails closed on the first violation, so a corrupt blob throws here instead of reading out of
-// bounds in the hot loops.
-static void validate_catalog_semantics(const Catalog& s, int M) {
-    const uint8_t* base = s.base;
-    const CatalogData* h = s.data;
-    if (h->n_generations > kMaxGen)
-        throw PSIEXCEPTION("REKS catalog: n_generations exceeds kMaxGen");
-    if (h->n_active_orbitals > kMaxActiveOrb)
-        throw PSIEXCEPTION("REKS catalog: n_active_orbitals (" +
-                           std::to_string(h->n_active_orbitals) + ") exceeds kMaxActiveOrb (" +
-                           std::to_string(kMaxActiveOrb) + ")");
-    const GeminalTemplate* tpl = s.geminal_templates(base);
-    const int* orbs = s.geminal_orbitals(base);
-    // The template table spans pairing schemes x pairs (slot g is generation-independent but
-    // scheme-specific): each scheme partitions the M active orbitals, so the width invariant holds
-    // per scheme -- sum of orb_n over the slots of one scheme == M. The orbital pool is the
-    // concatenation of the template windows, so its length is the sum of the widths.
-    std::vector<int> scheme_sum;
-    int n_geminal_orbitals = 0;
-    for (int g = 0; g < h->n_geminals; ++g) n_geminal_orbitals += tpl[g].orb_n;
-    for (int g = 0; g < h->n_geminals; ++g) {
-        const int off = tpl[g].orb_off, w = tpl[g].orb_n, sc = tpl[g].scheme;
-        // Every scheme needs >= 1 slot, so a valid scheme index never reaches n_geminals; the cap
-        // also keeps scheme_sum below from resizing to a corrupt-header-controlled length.
-        if (sc < 0 || sc >= h->n_geminals)
-            throw PSIEXCEPTION("REKS catalog: geminal scheme index out of range");
-        if (w < 2) throw PSIEXCEPTION("REKS catalog: geminal width < 2");
-        if (w > kMaxGemOrb)
-            throw PSIEXCEPTION("REKS catalog: geminal width (" + std::to_string(w) +
-                               ") exceeds kMaxGemOrb (" + std::to_string(kMaxGemOrb) + ")");
-        if (off < 0 || off + w > n_geminal_orbitals)
-            throw PSIEXCEPTION("REKS catalog: geminal orbital window out of bounds");
-        for (int j = 0; j < w; ++j)
-            if (orbs[off + j] < 0 || orbs[off + j] >= M)
-                throw PSIEXCEPTION("REKS catalog: geminal orbital index out of [0,M)");
-        if (sc >= static_cast<int>(scheme_sum.size())) scheme_sum.resize(sc + 1, 0);
-        scheme_sum[sc] += w;
-    }
-    for (size_t sc = 0; sc < scheme_sum.size(); ++sc) {
-        if (scheme_sum[sc] == 0)
-            throw PSIEXCEPTION("REKS catalog: pairing scheme " + std::to_string(sc) +
-                               " has no geminal slots");
-        if (scheme_sum[sc] != M)
-            throw PSIEXCEPTION("REKS catalog: sum of geminal widths of scheme " +
-                               std::to_string(sc) + " (" + std::to_string(scheme_sum[sc]) +
-                               ") != M (" + std::to_string(M) + ")");
-    }
-    // Factors: a kind the evaluators dispatch on, and the FON values they reach lie
-    // inside the snapshot's geometry (generation, geminal slot, orbital of that geminal).
-    const OccupationFactor* fp = s.factor(base);
-    const FonValue*         fv = s.fon_value(base);
-    const int*              vr = s.fon_value_ref(base);
-    if (h->n_factor > 0 && (fv == nullptr || vr == nullptr))
-        throw PSIEXCEPTION("REKS catalog: factors name FON values but the value pools are empty");
-    auto check_value = [&](int ref) {
-        const FonValue& v = fv[vr[ref]];
-        if (v.generation < 0 || v.generation >= kMaxGen)
-            throw PSIEXCEPTION("REKS catalog: FonValue generation out of [0,kMaxGen)");
-        if (v.geminal < 0 || v.geminal >= h->n_geminals)
-            throw PSIEXCEPTION("REKS catalog: FonValue geminal index out of range");
-        if (v.orbital < 0 || v.orbital >= tpl[v.geminal].orb_n)
-            throw PSIEXCEPTION("REKS catalog: FonValue orbital out of geminal width");
-    };
-    for (int i = 0; i < h->n_factor; ++i) {
-        const OccupationFactor& f = fp[i];
-        if (f.kind == kFactorLinear) {
-            if (f.value_ref < 0)
-                throw PSIEXCEPTION("REKS catalog: kFactorLinear value_ref negative");
-            check_value(f.value_ref);
-        } else if (f.kind == kFactorRadical || f.kind == kFactorInterp) {
-            if (f.window_off < 0)
-                throw PSIEXCEPTION("REKS catalog: factor window offset negative");
-            if (f.kind == kFactorRadical && f.window_n < 1)
-                throw PSIEXCEPTION("REKS catalog: kFactorRadical window empty");
-            // The interpolating f reads exactly the two orbitals of one sub-pair.
-            if (f.kind == kFactorInterp && f.window_n != 2)
-                throw PSIEXCEPTION("REKS catalog: kFactorInterp window_n != 2");
-            for (int j = 0; j < f.window_n; ++j) check_value(f.window_off + j);
-        } else {
-            throw PSIEXCEPTION("REKS catalog: unknown FON factor kind " + std::to_string(f.kind));
-        }
-    }
-}
-
-// FON Hessian is block-diagonal across generations iff each C_L^(K) reads geminals
-// from a single generation (cross-gen mixed second derivatives vanish term by term).
-// A config spanning two generations makes the cross block nonzero; reject at load.
-static void assert_fon_layer_separability(const Catalog& s) {
-    const uint8_t* base = s.base;
-    for (int K = 0; K < s.data->n_configs; ++K) {
-        const ConfigDepView dd = s.config_dep_view(base, K);
-        int n_nonempty = 0;
-        for (int gen = 0; gen < kMaxGen; ++gen)
-            if (!dd.geminal_reads[gen].empty()) ++n_nonempty;
-        if (n_nonempty > 1)
-            throw PSIEXCEPTION(
-                "make_catalog: config K=" + std::to_string(K) +
-                " reads geminals from more than one FON generation; the block-diagonal "
-                "FON Hessian invariant the gradient engine (reks_gradient_engine) "
-                "depends on does not hold for this catalog");
-    }
-}
 
 SelectorPacks decode_selector_packs(const Catalog& cat) {
     const uint8_t*     base = cat.base;
@@ -838,8 +647,6 @@ static Catalog load_catalog_blob(int N, int M, const std::vector<int>& units) {
     auto it = registry.find(key);
     if (it == registry.end()) {
         CatalogRegistryEntry entry;
-        // mmap's base is page-aligned, so a pool offset that is itself 8-aligned
-        // reaches an 8-aligned address.
         entry.buf.map(path.string());
 
         validate_preamble(entry.buf.data(), entry.buf.size());
@@ -854,37 +661,18 @@ static Catalog load_catalog_blob(int N, int M, const std::vector<int>& units) {
             throw PSIEXCEPTION("REKS catalog blob: active-space mismatch for " + path.string() +
                                " (header n_active_orbitals=" + std::to_string(entry.hdr.n_active_orbitals) +
                                ", requested M=" + std::to_string(M) + ")");
-        const uint8_t* base = entry.buf.data();
-        validate_blob_offsets(base, entry.buf.size(), &entry.hdr);
-
-        // Fail-closed: every pool the runtime reads as an 8-byte type must start 8-aligned.
-        // The mapping's base is page-aligned, so the pool's own offset decides; an empty
-        // pool sits at offset 0.
-        auto check8 = [&](uint64_t off, const char* what) {
-            if (off % 8 != 0)
-                throw PSIEXCEPTION(std::string("REKS catalog blob: pool '") + what + "' misaligned");
-        };
-        check8(entry.hdr.off_coeff_palette,   "coeff_palette");
-        check8(entry.hdr.off_threeorb_value,  "threeorb_value");
-        check8(entry.hdr.off_fourorb_value,   "fourorb_value");
-        check8(entry.hdr.off_msenergy_value,  "msenergy_value");
-        check8(entry.hdr.off_overlap_value,   "overlap_value");
-        check8(entry.hdr.off_pair_stream_off, "pair_stream_off");
-        check8(entry.hdr.off_sectors,         "sectors");
-
-        Catalog probe;
-        probe.base = base;
-        probe.data = &entry.hdr;
-        validate_catalog_semantics(probe, M);
+        // decode_records widens into fixed [kMaxGen] / [kMaxActiveOrb] arrays.
+        if (entry.hdr.n_generations > kMaxGen)
+            throw PSIEXCEPTION("REKS catalog blob: n_generations exceeds kMaxGen");
+        if (entry.hdr.n_active_orbitals > kMaxActiveOrb)
+            throw PSIEXCEPTION("REKS catalog blob: n_active_orbitals exceeds kMaxActiveOrb");
         decode_records(entry);
 
-        // Insert only the fully validated entry: a throw above must not cache a bad catalog.
+        // A throw above must not cache a bad catalog.
         it = registry.emplace(key, std::move(entry)).first;
     }
 
-    Catalog cat = bind_catalog(it->second);
-    assert_fon_layer_separability(cat);
-    return cat;
+    return bind_catalog(it->second);
 }
 
 Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units) {

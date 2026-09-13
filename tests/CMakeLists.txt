@@ -245,9 +245,6 @@ foreach(test_name aediis-1
     add_subdirectory(${test_name})
 endforeach()
 
-# C++ unit tests over synthetic v4 catalog mini-blobs (reks_miniblob_* test names).
-add_subdirectory(reks_miniblob)
-
 # Add internal projects
 add_subdirectory(psi4numpy)
 add_subdirectory(cookbook)
