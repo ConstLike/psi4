@@ -171,13 +171,22 @@ inline int eval_rdm_cells(const BlockPools& bp, int cell_off, int cell_n,
     return n;
 }
 
-// Cell count eval_rdm_cells emits for the same window: 1 per cell, plus a
-// mirror when p != q -- decided by (p, q) alone, so no term is evaluated.
-inline int count_rdm_cells(const BlockPools& bp, int cell_off, int cell_n) {
+// Number of distinct positions p*N+q that eval_rdm_cells writes for the window,
+// without evaluating a term. `seen` is N*N scratch, zero on entry and on return.
+inline int count_rdm_cells(const BlockPools& bp, int cell_off, int cell_n, int N,
+                           unsigned char* seen) {
     int n = 0;
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
-        n += (cell.p != cell.q) ? 2 : 1;
+        const int pq = cell.p * N + cell.q;
+        const int qp = cell.q * N + cell.p;
+        if (!seen[pq]) { seen[pq] = 1; ++n; }
+        if (!seen[qp]) { seen[qp] = 1; ++n; }
+    }
+    for (int c = 0; c < cell_n; ++c) {
+        const Cell cell = load_cell(bp, cell_off + c);
+        seen[cell.p * N + cell.q] = 0;
+        seen[cell.q * N + cell.p] = 0;
     }
     return n;
 }

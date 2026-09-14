@@ -120,19 +120,23 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     for (int i = 0; i < n_si; ++i)
         std::sort(blk.begin() + blk_ptr[i], blk.begin() + blk_ptr[i + 1]);
 
-    // Exact emitted size of every row: N_act diagonal entries plus what each block
-    // contributes, read from the (p, q) pack without evaluating a term. The prefix
-    // turns the counts into the row pointer, so the fill below writes each row into
-    // its own slice at its own offset.
+    // Row sizes: N_act diagonal entries plus the distinct positions of each block.
+    // The prefix sum is the row pointer the fill below writes into.
+    const size_t N2 = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
     out.row_ptr.assign(static_cast<size_t>(n_si) + 1, 0);
-#pragma omp parallel for schedule(dynamic, 32)
-    for (int i = 0; i < n_si; ++i) {
-        size_t cnt = static_cast<size_t>(N_act);
-        for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
-            const studio::GammaBlock& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
-            cnt += static_cast<size_t>(si_cassette.count_RDM_cells(br.cell_off, br.cell_n));
+#pragma omp parallel
+    {
+        std::vector<unsigned char> seen(N2, 0);
+#pragma omp for schedule(dynamic, 32)
+        for (int i = 0; i < n_si; ++i) {
+            size_t cnt = static_cast<size_t>(N_act);
+            for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
+                const studio::GammaBlock& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
+                cnt += static_cast<size_t>(
+                    si_cassette.count_RDM_cells(br.cell_off, br.cell_n, N_act, seen.data()));
+            }
+            out.row_ptr[i + 1] = cnt;
         }
-        out.row_ptr[i + 1] = cnt;
     }
     for (int i = 0; i < n_si; ++i) out.row_ptr[i + 1] += out.row_ptr[i];
 
@@ -142,6 +146,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     out.val.resize(nnz);
 
     // Rows are independent once their offsets are fixed; the scratch is per thread.
+    int mismatch_row = -1;
 #pragma omp parallel
     {
         std::vector<double> C_K(static_cast<size_t>(n_mic));
@@ -183,7 +188,12 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                                                                  N_act, cells.data(),
                                                                  fon_cache.data());
                 std::sort(cells.begin(), cells.begin() + n_cells);
+                // Cells sharing a position are summed into one entry.
                 for (int c = 0; c < n_cells; ++c) {
+                    if (c > 0 && cells[c].pq == cells[c - 1].pq) {
+                        out.val[at - 1] += cells[c].val;
+                        continue;
+                    }
                     out.col_L[at]  = L;
                     out.col_pq[at] = cells[c].pq;
                     out.val[at]    = cells[c].val;
@@ -191,8 +201,15 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                 }
             }
             if (!diagonal_done) emit_diagonal(i, at);
+            if (at != out.row_ptr[i + 1]) {
+#pragma omp critical
+                mismatch_row = i;
+            }
         }
     }
+    if (mismatch_row >= 0)
+        throw PSIEXCEPTION("rdm::diabatic: row " + std::to_string(mismatch_row) +
+                           " was filled with a different entry count than it was sized for");
 
     return out;
 }

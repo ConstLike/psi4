@@ -223,9 +223,9 @@ struct Cassette {
     /// A null fon_cache evaluates each FON factor directly.
     int compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons, int N_active,
                           RdmCell* out, const double* fon_cache = nullptr) const;
-    /// How many cells compute_RDM_cells would write for the same window, read from
-    /// the (p, q) pack without evaluating a term.
-    int count_RDM_cells(int cell_off, int cell_n) const;
+    /// Number of distinct positions compute_RDM_cells writes for the same window,
+    /// without evaluating a term. `seen` is N_active^2 scratch, zero on entry and on return.
+    int count_RDM_cells(int cell_off, int cell_n, int N_active, unsigned char* seen) const;
 
     int sector() const { return run_sector; }
 
