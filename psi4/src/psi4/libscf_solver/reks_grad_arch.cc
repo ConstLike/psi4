@@ -59,43 +59,6 @@ bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& unit
     return cat.data->n_lagrangian_pairs > 0 && cat.data->n_oneorb_row > 0;
 }
 
-std::vector<double> lagrangian_values(const Cassette& sa_cassette,
-                                      const FONSnapshot& fons,
-                                      const std::vector<SharedMatrix>& F_arows_a_L,
-                                      const std::vector<SharedMatrix>& F_arows_b_L,
-                                      const std::vector<int>& active_mo_indices) {
-    const int n_pairs = sa_cassette.n_lagrangian_pairs();
-    std::vector<double> W(static_cast<size_t>(n_pairs), 0.0);
-    std::vector<double> C_L(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-    std::vector<double> C_K(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    // SA-ensemble weights C^SA_L = sum_K w_K C^K_L; extra determinants carry
-    // their constant weights.
-    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-        sa_cassette.compute_C_L(sa_cassette.K_indices[k], fons, C_K);
-        const double w_K = sa_cassette.K_weights[k];
-        for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-            C_L[L] += w_K * C_K[L];
-    }
-    for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-        C_L[sa_cassette.n_catalog_microstates() + x] = sa_cassette.extra_weights[x];
-
-    for (int L : sa_cassette.microstates()) {
-        if (C_L[L] == 0.0) continue;
-        const Microstate& micro = sa_cassette.microstate(L);
-        double** Fa = F_arows_a_L[L]->pointer(0);
-        double** Fb = F_arows_b_L[L]->pointer(0);
-        for (int p = 0; p < n_pairs; ++p) {
-            const LagrangianPair& pr = sa_cassette.lagrangian_pair(p);
-            // F_arows rows are active-orbital-indexed directly (orb_from);
-            // columns are full-MO, so orb_to needs active_mo_indices.
-            const int col = active_mo_indices[pr.orb_to];
-            W[p] += C_L[L] * (micro.alpha[pr.orb_from] * Fa[pr.orb_from][col]
-                            + micro.beta[pr.orb_from]  * Fb[pr.orb_from][col]);
-        }
-    }
-    return W;
-}
-
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
                                   int gen, int g, int comp,
                                   const FONSnapshot& fons,
@@ -452,36 +415,6 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     return deck;
-}
-
-void print_deck(const GradDeck& deck) {
-    outfile->Printf("\n  SI gradient deck: %zu target(s)\n", deck.targets.size());
-    for (size_t t = 0; t < deck.targets.size(); ++t) {
-        const GradTarget& tg = deck.targets[t];
-        const char* mark = (static_cast<int>(t) == deck.followed) ? "  <- followed" : "";
-        outfile->Printf("    [GRAD-DECK] target %zu: cassette %d root %d  E = %20.12f%s\n",
-                        t, tg.cassette, tg.root, tg.E_m, mark);
-    }
-    for (size_t p = 0; p < deck.nac_pairs.size(); ++p) {
-        const PairRequest& pr = deck.nac_pairs[p];
-        outfile->Printf(
-            "    [GRAD-DECK] NAC pair %zu: cassette %d (%d -> %d)  gap = %.6e\n",
-            p, pr.cassette, pr.I, pr.J, pr.E_J - pr.E_I);
-    }
-    for (int gen = 0; gen < kMaxGen; ++gen) {
-        if (deck.sa_vars[gen].empty() && deck.relax_vars[gen].empty()) continue;
-        std::string sa_str, relax_str;
-        for (const studio::FonDof& dof : deck.sa_vars[gen]) {
-            if (!sa_str.empty()) sa_str += ",";
-            sa_str += std::to_string(dof.g) + ":" + std::to_string(dof.comp);
-        }
-        for (const RelaxVar& rv : deck.relax_vars[gen]) {
-            if (!relax_str.empty()) relax_str += ",";
-            relax_str += std::to_string(rv.g) + ":K" + std::to_string(rv.K_primary);
-        }
-        outfile->Printf("    [GRAD-DECK] v-range gen=%d sa=[%s] relax=[%s]\n",
-                        gen, sa_str.c_str(), relax_str.c_str());
-    }
 }
 
 }  // namespace grad

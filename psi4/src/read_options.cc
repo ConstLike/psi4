@@ -1876,12 +1876,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             |E_J - E_I| exceeds this threshold; the numerator and the gap are
             published regardless. -*/
         options.add_double("REKS_NAC_GAP_TOL", 1e-8);
-        /*- Publish the SI-gradient response intermediates (multiplier vectors,
-            response densities, W parts, weight derivatives, dense A_eff dump)
-            as wavefunction arrays for the external rebuild oracles. The dense
-            A_eff dump costs one operator apply per rotation pair per target --
-            debug-grade, never needed for the gradient itself. Default false. -*/
-        options.add_bool("REKS_GRAD_ORACLE", false);
         /*- SA-REKS extra determinants: list-of-lists. Each inner list is one
             Slater determinant's occupation vector [alpha(M) | beta(M)] of length
             2*M (M = active orbitals), entries 0 or 1, summing to the active
@@ -2077,42 +2071,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Damping factor alpha of the ORBITAL GVB-DIIS re-anchored base-map step after a restart
             (alpha * Newton on the re-anchored frame). Default 0.6. -*/
         options.add_double("REKS_DIIS_ORB_BASE_MAP_DAMP", 0.6);
-        /*- Enable the miniTRAH episode inside GVB-DIIS: a bounded matrix-free Newton-Krylov
-            solve of the reduced orbital-gradient equations g(kappa) = 0, entered on the stall
-            signature and left with the DIIS history re-anchored. Default true. -*/
-        options.add_bool("REKS_GVB_NK", true);
-        /*- Length of the flat-stall streak that opens a miniTRAH episode: consecutive GVB-DIIS
-            iterations on which the applied orbital step collapses geometrically while the
-            orbital gradient does not and the D-gate is unmet. Default 4. -*/
-        options.add_int("REKS_GVB_NK_TRIGGER", 4);
-        /*- Rollback landings that open a miniTRAH episode, the second entry signature.
-            Default 3. -*/
-        options.add_int("REKS_GVB_NK_MIN_LANDINGS", 3);
-        /*- Rejected macro-iterations, counted over the whole episode, that end a miniTRAH
-            episode. Default 1. -*/
-        options.add_int("REKS_GVB_NK_MAX_REJECT", 1);
-        /*- FON Newton steps taken inside one miniTRAH gradient evaluation, stopping early once
-            the FONs stop moving. Default 1. -*/
-        options.add_int("REKS_GVB_NK_FON_MICRO", 1);
-        /*- Require a strictly active FON bound, meaning a KKT multiplier of at least 1e-3, to
-            open a miniTRAH episode; false admits an episode with no active bound but still
-            blocks one carrying a weakly active bound. Default false. -*/
-        options.add_bool("REKS_GVB_NK_REQUIRE_ACTIVE_FON", false);
-        /*- Primary miniTRAH budget: reduced-gradient evaluations per episode, each costing about
-            one SA-Fock build. Default 150. -*/
-        options.add_int("REKS_GVB_NK_MAX_GRAD", 150);
-        /*- Secondary miniTRAH ceiling: outer Newton (macro) iterations per episode.
-            Default 10. -*/
-        options.add_int("REKS_GVB_NK_MAX_MACRO", 10);
-        /*- Lanczos steps per miniTRAH macro-iteration, one operator application each.
-            Default 20. -*/
-        options.add_int("REKS_GVB_NK_MAX_INNER", 20);
-        /*- Finite-difference step of the miniTRAH Hessian action, measured at episode entry from
-            the gradient noise and the second-derivative scale when zero. Default 0.0. -*/
-        options.add_double("REKS_GVB_NK_FD_H", 0.0);
-        /*- miniTRAH success exit: leave the episode once ||g_orb||_F / nmo falls below this
-            multiple of D_CONVERGENCE. Default 0.5. -*/
-        options.add_double("REKS_GVB_NK_EXIT_FACTOR", 0.5);
         /*- SUBSECTION Fractional Occupation UHF/UKS -*/
 
         /*- The iteration to start fractionally occupying orbitals (or 0 for no fractional occupation) -*/

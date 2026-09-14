@@ -240,31 +240,23 @@ class AEffEngine {
                double x_alpha,
                std::shared_ptr<psi::UV> uv_potential = nullptr);
 
-    /// A_eff * Y, absolute: -2 x the crew-row antisym of
-    /// lagrangian_fock_B, minus the Omega H_nn^{-1} Omega^T fold.
-    /// fon_fold=false applies the bare orbital Hessian A = d2E_SA/dtheta2
-    /// (validation against the dense TRAH block at scale exactly 1).
-    std::vector<double> apply(const std::vector<double>& Y,
-                              bool fon_fold = true) const;
-
-    /// Block apply: one multi-density JK serves every column of Ys; per-column
-    /// math identical to apply().
+    /// A_eff * Y per column of Ys, absolute: -2 x the crew-row antisym of
+    /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
+    /// multi-density JK serves every column.
     std::vector<std::vector<double>> apply_block(
-        const std::vector<std::vector<double>>& Ys, bool fon_fold = true) const;
+        const std::vector<std::vector<double>>& Ys) const;
 
     /// Crew-row theta-directional derivative of the SA Lagrangian-Fock rows
-    /// along antisymmetric Y: row-class rows of the 1e commutators [G, Yt]
-    /// + the 2e trial-density kernel rows.
-    SharedMatrix lagrangian_fock_B(const std::vector<double>& Y) const;
-
-    /// Block variant: one jk_.compute() for all Ys (the per-(L,spin) trial
-    /// slots are Y-independent; only the left factors differ per column).
+    /// along each antisymmetric Y: row-class rows of the 1e commutators
+    /// [G, Yt] + the 2e trial-density kernel rows. One jk_.compute() for all
+    /// Ys (the per-(L,spin) trial slots are Y-independent; only the left
+    /// factors differ per column).
     std::vector<SharedMatrix> lagrangian_fock_B_block(
         const std::vector<std::vector<double>>& Ys) const;
 
     /// Pulay correction of the Z channel: delta = [Zt, B0] with
     /// B0 the class-row crew matrix at C^SA weights (core rows of G_tot,
-    /// active row i of G_i, virtual rows zero). lagrangian_fock_B(Z) + delta
+    /// active row i of G_i, virtual rows zero). B(Z) + delta
     /// = the crew form (1/2) M^{Zg,T} -- same 2e rows, the 1e
     /// class-row terms cancel in the difference. antisym(delta) =
     /// [Zt, antisym(B0)] = O(|g_SA|), so the W~ Pulay weights read the
@@ -272,18 +264,10 @@ class AEffEngine {
     SharedMatrix lagrangian_fock_W_delta(const std::vector<double>& Z) const;
 
     /// Kernel (potential-response) channel of the RHS: J - g K contraction of
-    /// the carrier lists, occupation-pattern rows of each carrier's
-    /// microstate, accumulated onto X.
-    /// M_out (optional) also receives the kernel Lagrangian-Fock rows for the
-    /// Pulay weights.
-    void add_carrier_kernel(const std::vector<FockCarrier>& fock_carriers,
-                            const std::vector<EriCarrier>& eri_carriers,
-                            std::vector<double>& X,
-                            SharedMatrix M_out = nullptr) const;
-
-    /// Block variant: one jk_.compute() for every target's carrier lists;
-    /// per-target accumulation into Xs[t] / M_outs[t] identical to the
-    /// single call.
+    /// each target's carrier lists, occupation-pattern rows of each carrier's
+    /// microstate, accumulated onto Xs[t]; M_outs[t] (nullable) also receives
+    /// the kernel Lagrangian-Fock rows for the Pulay weights. One
+    /// jk_.compute() for every target.
     void add_carrier_kernel_block(
         const std::vector<std::vector<FockCarrier>>& fock_lists,
         const std::vector<std::vector<EriCarrier>>& eri_lists,
@@ -309,11 +293,6 @@ class AEffEngine {
     const RotationSpace& rot() const { return rot_; }
 
    private:
-    void build_weighted_rows(const std::vector<double>& W_L_a,
-                             const std::vector<double>& W_L_b,
-                             SharedMatrix core_rows,
-                             std::vector<std::vector<double>>& act_rows) const;
-
     const RotationSpace& rot_;
     const FonSystem& fsys_;
     const studio::Cassette& sa_cassette_;
@@ -379,12 +358,6 @@ std::vector<std::vector<double>> solve_cg_block(
     std::vector<double>& resid_norms,
     int print_lvl = 0,
     int reks_debug = 0);
-
-/// Single-RHS wrapper over solve_cg_block; identical semantics.
-std::vector<double> solve_cg(const AEffEngine& A,
-                             const std::vector<double>& RHS,
-                             double tol, int max_iter, int& n_iter,
-                             double* resid_norm = nullptr);
 
 /// Occupation-pattern Lagrangian-Fock rows of a per-microstate weight
 /// vector W_L over the cassette's microstates: row u core = sum_{L,s} W_L

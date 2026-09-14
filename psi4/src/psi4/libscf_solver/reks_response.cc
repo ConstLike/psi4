@@ -255,25 +255,6 @@ TargetDensities build_target_densities(
         for (int u = 0; u < nmo; ++u)
             for (int v = 0; v < nmo; ++v)
                 Wp[u][v] = 0.5 * (Mp2[u][v] + Mp2[v][u]);
-        auto sym_of = [&](const SharedMatrix& Min) {
-            auto S = std::make_shared<Matrix>("Wpart", nmo, nmo);
-            double** Sp2 = S->pointer(0);
-            double** Mp3 = Min->pointer(0);
-            for (int u = 0; u < nmo; ++u)
-                for (int v = 0; v < nmo; ++v)
-                    Sp2[u][v] = 0.5 * (Mp3[u][v] + Mp3[v][u]);
-            return S;
-        };
-        out.W_part_value = sym_of(sol.M_value);
-        {
-            auto BZw = BZ->clone();
-            BZw->add(dBZ);
-            out.W_part_bz = sym_of(BZw);
-        }
-        out.W_part_y = std::make_shared<Matrix>("Wy", nmo, nmo);
-        out.W_part_y->copy(out.W_ew);
-        out.W_part_y->subtract(out.W_part_value);
-        out.W_part_y->subtract(out.W_part_bz);
     }
 
     for (int u = 0; u < nmo; ++u) {

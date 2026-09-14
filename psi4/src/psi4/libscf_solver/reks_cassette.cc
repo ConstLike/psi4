@@ -435,10 +435,6 @@ const char* Cassette::config_definition(int K) const {
     return catalog_.config_definition(K);
 }
 
-int Cassette::config_index_by_name(const std::string& name) const {
-    return reks::studio::config_index_by_name(catalog_, name);
-}
-
 CallSheet build_call_sheet(const Cassette&              sa_cassette,
                        const std::vector<Cassette>& si_cassettes) {
     const int n_active = sa_cassette.n_active_orbitals();
@@ -454,15 +450,12 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
         union_set.insert(e.microstates_active.begin(),
                          e.microstates_active.end());
 
-    plan.si_sa_active = sorted_unique_from_set(union_set);
-
     std::set<int> bm_set;
-    for (int L : plan.si_sa_active) {
+    for (int L : union_set) {
         const auto& m = sa_cassette.microstate(L);
         bm_set.insert(base_density_index(m, n_active, /*beta=*/false));
         bm_set.insert(base_density_index(m, n_active, /*beta=*/true));
     }
-    plan.referenced_bitmask = sorted_unique_from_set(bm_set);
 
     std::set<int> sa_bm_set;
     for (int L : plan.sa_active) {
@@ -471,7 +464,7 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
         sa_bm_set.insert(base_density_index(m, n_active, /*beta=*/true));
     }
     plan.sa_referenced_bitmask = sorted_unique_from_set(sa_bm_set);
-    for (int p : plan.referenced_bitmask)
+    for (int p : bm_set)
         if (!sa_bm_set.count(p)) plan.si_only_bitmask.push_back(p);
 
     std::set<std::pair<int,int>> eri_set;

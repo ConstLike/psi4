@@ -137,14 +137,6 @@ inline double grad_fon_product_deriv(const OccupationFactor* fp, const FonValue*
     return total;
 }
 
-/// SA-ensemble lagrangian values from per-L Focks:
-///   W[w] = sum_K w_K sum_L C^K_L(fons) (n^a_L F^a_L + n^b_L F^b_L)
-std::vector<double> lagrangian_values(const Cassette& sa_cassette,
-                                      const FONSnapshot& fons,
-                                      const std::vector<SharedMatrix>& F_arows_a_L,
-                                      const std::vector<SharedMatrix>& F_arows_b_L,
-                                      const std::vector<int>& active_mo_indices);
-
 /// dW[w]/dx of the FON DOF (gen, g, comp) for every lagrangian w. Zero when the SA
 /// pool does not read (gen, g).
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
@@ -285,10 +277,6 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         double degen_tol,
                         const std::vector<std::array<int, 2>>& nac_orders = {},
                         bool nac_all = false);
-
-/// Deck summary print: targets (energies, followed marker), NAC pairs
-/// (gap = E_J - E_I), v-range per generation.
-void print_deck(const GradDeck& deck);
 
 }  // namespace grad
 }  // namespace studio

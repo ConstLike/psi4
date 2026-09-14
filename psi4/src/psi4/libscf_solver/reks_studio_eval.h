@@ -343,29 +343,6 @@ inline void eval_weight_deriv(const BlockPools& bp, int cell_off, int cell_n,
     }
 }
 
-// Value and 1st FON derivative of a raw Term-pool window [term_off, term_off+term_n):
-//   value = sum_t coeff_t * prod(fon factors)
-//   deriv = d value / dx,  x = FON DOF (gen, g, comp)   (Leibniz product rule, Horner fold)
-template <typename FonsT>
-inline void eval_term_window_jet(const BlockPools& bp, int term_off, int term_n,
-                                 const FonsT& fons, const DerivCtx& ctx,
-                                 int gen, int g, int comp, double& value, double& deriv) {
-    value = 0.0;
-    deriv = 0.0;
-    for (int t = 0; t < term_n; ++t) {
-        const Term tm = load_term(bp, term_off + t);
-        double P = 1.0, dP = 0.0;                // product, d/dx by Horner fold
-        for (int k = 0; k < tm.fon_n; ++k) {
-            FacJet j = fon_factor_jet(bp.factor[bp.diag_factor_ref[tm.fon_off + k]],
-                                      bp.fon_value, bp.fon_value_ref, fons, gen, g, comp, ctx);
-            dP = dP * j.v + P * j.d1;
-            P  = P  * j.v;
-        }
-        value += tm.coeff * P;
-        deriv += tm.coeff * dP;
-    }
-}
-
 // Value and FON derivative of one shared-determinant coefficient c_{K,D}: its term, a
 // palette coefficient times a monomial over the shared-det factor pool, whose factors
 // are stored outright rather than by index.

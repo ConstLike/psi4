@@ -679,15 +679,6 @@ struct Catalog {
         if (!base || t < 0 || t >= data->n_config_types) return nullptr;
         return label_at(config_types(base)[t]);
     }
-    /// Display name of the bound sector's i-th default SA config, or nullptr when i is
-    /// out of range. The sector's default pool holds GLOBAL config indices, so the name
-    /// is that config's own config_label; no separate name section is stored.
-    const char* sa_default_name(int i) const {
-        if (!base || active_sector < 0) return nullptr;
-        const SectorEntry& se = sector_entry(active_sector);
-        if (i < 0 || i >= se.n_sa_default) return nullptr;
-        return config_label(sector_sa_default(base, active_sector)[i]);
-    }
 };
 
 /// Decoded selector rows -- (index id, value id) per row -- of the bound sector's
@@ -763,13 +754,6 @@ std::string config_types_csv(const Catalog& s);
 /// malformed, repeated, out of range, or the selection is empty. Empty when the
 /// token is neither "full" nor a type present in the sector.
 std::vector<int> expand_config_token(const Catalog& s, const std::string& token);
-
-/// find_config_index, throwing PsiException with the valid-name list on miss.
-int config_index_by_name(const Catalog& s, const std::string& name);
-
-/// Default SA-config display names: the names of the bound sector's default SA pool
-/// when it carries one, else PPS1 + OSS1..OSS(n_active_orbitals/2).
-std::vector<std::string> default_sa_config_names(const Catalog& s);
 
 /// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
 /// vector when n <= 0.

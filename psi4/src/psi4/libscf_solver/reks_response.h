@@ -42,9 +42,6 @@ struct TargetDensities {
     std::vector<double> C_eff;   ///< global-L effective weights
     SharedMatrix P_relax;        ///< nmo x nmo MO relaxed density
     SharedMatrix W_ew;           ///< nmo x nmo MO energy-weighted (Pulay) density
-    SharedMatrix W_part_value;   ///< sym(M_value)
-    SharedMatrix W_part_bz;      ///< sym(B_Z + [Zt, B0]) = sym(M^{Zg})/2
-    SharedMatrix W_part_y;       ///< W_ew - W_part_value - W_part_bz
 };
 
 /// One SI pair's residual-NAC response densities: the FON-response
@@ -62,8 +59,8 @@ struct ResidualDensities {
 /// Residual analog of build_target_densities, driven by the pair multiplier
 /// z_M and back-substituted FON adjoint zeta_n (cpreks::PairResidual).
 /// W_resid = sym(B(z_M) + [z_M,B0]) + sym(occupation Fock rows of C_eff).
-/// BZ must equal aeff.lagrangian_fock_B(z_M); caller-supplied so that one
-/// lagrangian_fock_B_block serves every target and pair.
+/// BZ is the z_M column of aeff.lagrangian_fock_B_block; caller-supplied so
+/// that one block call serves every target and pair.
 ResidualDensities build_residual_densities(
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
@@ -84,8 +81,8 @@ ResidualDensities build_residual_densities(
 ///      + orbital part Z_pq-folded occupation differences
 ///      + active transition-RDM blocks 2 c_K c_K' gamma^(KK') (damped pairs
 ///        scaled by the same D the energy applied).
-/// BZ must equal aeff.lagrangian_fock_B(sol.Z); caller-supplied so that one
-/// lagrangian_fock_B_block serves every target.
+/// BZ is the sol.Z column of aeff.lagrangian_fock_B_block; caller-supplied so
+/// that one block call serves every target.
 TargetDensities build_target_densities(
     const studio::grad::GradDeck& deck,
     int target_idx,

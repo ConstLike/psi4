@@ -237,18 +237,8 @@ struct Cassette {
     const std::vector<int>& geminals_active(int s, int gen) const {
         return sector_gem_active_[s][gen];
     }
-    /// n_active_geminals = sum_gen |geminals_active[gen]|: slot count, equal to the
-    /// FON DOF count only where every width(g) == 2.
-    int n_active_geminals() const {
-        int total = 0;
-        for (int gen = 0; gen < n_generations(); ++gen)
-            total += static_cast<int>(geminals_active_pool_[gen].size());
-        return total;
-    }
     const std::vector<FonDof>& fon_dofs_gen(int gen) const { return fon_dofs[gen]; }
-    int n_fon_dofs(int gen) const { return static_cast<int>(fon_dofs[gen].size()); }
     int geminal_width(int g) const { return geminal_widths[g]; }
-    const int* geminal_widths_ptr() const { return geminal_widths.data(); }
     /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
     IntSpan geminal_orbital_span(int g) const {
         const GeminalTemplate& t = catalog_.geminal_templates(catalog_.base)[g];
@@ -272,15 +262,9 @@ struct Cassette {
     /// Wavefunction definition string of config K; nullptr if K is out of range.
     const char*       config_definition(int K) const;
 
-    /// Config index for a display name (case-insensitive); throws if absent.
-    int               config_index_by_name(const std::string& name) const;
-
     /// The active-microstate work list (global L): catalog dependency union then
     /// the extra determinants at the tail.
     const std::vector<int>& microstates()  const { return microstates_active; }
-    int                     n_microstates_active() const {
-        return static_cast<int>(microstates_active.size());
-    }
     bool active(int L) const { return active_L[L] != 0; }
 
     /// n_total_microstates = n_catalog_microstates() + n_extra_microstates(),
@@ -323,18 +307,13 @@ Cassette make_cassette(Catalog                 catalog,
 
 /// Run-wide active set. Indices are GLOBAL catalog L; no remap.
 ///
-///   sa_active          = sa_cassette.microstates_active
-///   si_sa_active       = sort_unique(sa_active U_e si_cassettes[e].microstates_active)
-///   referenced_bitmask = sort_unique{ alpha_bitmask(L), beta_bitmask(L)
-///                                     : L in si_sa_active }       (<= 2^M)
-///
-/// si_sa_active is fixed at construction.
+///   sa_active             = sa_cassette.microstates_active
+///   sa_referenced_bitmask = sort_unique{ alpha_bitmask(L), beta_bitmask(L)
+///                                        : L in sa_active }                 (<= 2^M)
+///   si_only_bitmask       = the same set over sa_active U_e si_cassettes[e]
+///                           .microstates_active, minus sa_referenced_bitmask
 struct CallSheet {
     std::vector<int>  sa_active;
-    std::vector<int>  si_sa_active;
-    std::vector<int>  referenced_bitmask;
-    /// sa_referenced_bitmask: bitmask patterns over sa_active;
-    /// si_only_bitmask = referenced_bitmask \ sa_referenced_bitmask.
     std::vector<int>  sa_referenced_bitmask;
     std::vector<int>  si_only_bitmask;
     /// Active-orbital ERI pairs: union over SI cassettes, canonical k<=l, sorted-unique.

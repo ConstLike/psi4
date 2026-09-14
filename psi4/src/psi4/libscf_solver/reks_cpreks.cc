@@ -1239,13 +1239,8 @@ std::vector<double> AEffEngine::diagonal() const {
     return d;
 }
 
-std::vector<double> AEffEngine::apply(const std::vector<double>& Y,
-                                      bool fon_fold) const {
-    return apply_block({Y}, fon_fold)[0];
-}
-
 std::vector<std::vector<double>> AEffEngine::apply_block(
-    const std::vector<std::vector<double>>& Ys, bool fon_fold) const {
+    const std::vector<std::vector<double>>& Ys) const {
     const auto Bs = lagrangian_fock_B_block(Ys);
     std::vector<std::vector<double>> out(Ys.size());
     for (size_t c = 0; c < Ys.size(); ++c) {
@@ -1259,7 +1254,7 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
 
         // Schur fold: A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y, per
         // generation (H_nn cross-generation blocks vanish).
-        if (fon_fold && !fsys_.sa.empty()) {
+        if (!fsys_.sa.empty()) {
             const std::vector<double> oy = omega_dot(Ys[c]);
             int off = 0;
             for (int gen = 0; gen < studio::kMaxGen; ++gen) {
@@ -1284,10 +1279,6 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
         out[c] = std::move(AY);
     }
     return out;
-}
-
-SharedMatrix AEffEngine::lagrangian_fock_B(const std::vector<double>& Y) const {
-    return lagrangian_fock_B_block({Y})[0];
 }
 
 std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
@@ -1567,16 +1558,6 @@ SharedMatrix AEffEngine::lagrangian_fock_W_delta(
     D->gemm(false, false, 1.0, Zt, B0, 0.0);
     D->gemm(false, false, -1.0, B0, Zt, 1.0);
     return D;
-}
-
-void AEffEngine::add_carrier_kernel(const std::vector<FockCarrier>& fock_carriers,
-                                    const std::vector<EriCarrier>& eri_carriers,
-                                    std::vector<double>& X,
-                                    SharedMatrix M_out) const {
-    std::vector<std::vector<FockCarrier>> fls{fock_carriers};
-    std::vector<std::vector<EriCarrier>> els{eri_carriers};
-    std::vector<std::vector<double>*> Xs{&X};
-    add_carrier_kernel_block(fls, els, Xs, {M_out});
 }
 
 void AEffEngine::add_carrier_kernel_block(
@@ -2234,18 +2215,6 @@ std::vector<std::vector<double>> solve_cg_block(
         resid_norms[t] = st[t].resid;
     }
     return Zs;
-}
-
-std::vector<double> solve_cg(const AEffEngine& A,
-                             const std::vector<double>& RHS,
-                             double tol, int max_iter, int& n_iter,
-                             double* resid_norm) {
-    std::vector<int> iters;
-    std::vector<double> resids;
-    auto Zs = solve_cg_block(A, {RHS}, tol, max_iter, iters, resids);
-    n_iter = iters[0];
-    if (resid_norm) *resid_norm = resids[0];
-    return std::move(Zs[0]);
 }
 
 SharedMatrix occupation_fock_rows(const studio::Cassette& cassette,

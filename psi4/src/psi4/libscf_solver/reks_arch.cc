@@ -920,29 +920,6 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
     return out;
 }
 
-int config_index_by_name(const Catalog& s, const std::string& name) {
-    const int K = find_config_index(s, name);
-    if (K < 0)
-        throw PSIEXCEPTION("Unknown REKS config name '" + name +
-                           "'. Valid names: " + config_names_csv(s) + ".");
-    return K;
-}
-
-std::vector<std::string> default_sa_config_names(const Catalog& s) {
-    // The bound sector's default pool holds GLOBAL config indices; sa_default_name maps
-    // each through config_label.
-    const int n_default = s.active_sector >= 0 ? s.sector_n_sa_default() : 0;
-    if (n_default > 0) {
-        std::vector<std::string> names;
-        names.reserve(n_default);
-        for (int i = 0; i < n_default; ++i) names.emplace_back(s.sa_default_name(i));
-        return names;
-    }
-    std::vector<std::string> names{"PPS1"};
-    const int n_oss = s.data->n_active_orbitals / 2;
-    for (int i = 1; i <= n_oss; ++i) names.push_back("OSS" + std::to_string(i));
-    return names;
-}
 
 bool has_diabatic_rdm(const Catalog& cat) {
     return cat.data && cat.data->n_gamma_block > 0;

@@ -518,7 +518,6 @@ class REKS : public HF {
     bool gvb_diis_had_swaps_ = false;          ///< Prev-iter orbital swaps occurred
     int gvb_diis_start_ = 5;                   ///< First iteration to use F^g (burn-in with F_reks)
     bool gvb_fon_initialized_ = false;         ///< First gvb_fon_step() call sets FON=1.0
-    int gvb_fon_step_swaps_ = 0;               ///< Column swaps made by the last gvb_fon_step()
 
     /// Settings shared by both gvb_fon_step() micro-solves; block-local overrides are the
     /// per-generation lower bound and the history switch.
@@ -602,88 +601,14 @@ class REKS : public HF {
     /// Previous ORBITAL step's cap-fire flag.
     bool orbital_cap_fired_this_iter_ = false;
 
-    /// Norm of the packed non-redundant generator carrying the orbitals from the previous
-    /// GVB-DIIS iterate to the current one: K1 = (U - U^T)/2, U = Ca_prev^T S Ca_, masked to
-    /// the ca/cv/av/aa blocks. Same definition on both formulations: CFM's diagonalization
-    /// yields U directly; ORBITAL reads the first-order generator off the orbitals.
-    double gvb_step_norm(SharedMatrix Ca_prev, const SharedMatrix& SC) const;
-
-    SharedMatrix gvb_prev_Ca_;                     ///< previous iterate's orbitals
-    double gvb_step_norm_ = -1.0;                  ///< this iterate's step norm (-1 = no sample)
-    double gvb_prev_step_norm_ = -1.0;             ///< previous sample
-    double gvb_prev_gorb_ = -1.0;                  ///< ||g_orb||_F of the previous sample
-
     /// Orbital-gradient norm over all rotation pairs (aa, ca, cv, av). A non-null blocks
     /// receives the per-block breakdown of the same pass.
     double compute_full_gradient_norm(SharedMatrix F_gen,
                                       reks::GradientBlocks* blocks = nullptr) const;
 
-    /// Curvature inputs of the packed Newton denominator, in the OrbitalDIISEngine layout.
-    /// Empty on a gradient-only probe, where the denominator is discarded.
-    struct NKCurvature {
-        std::vector<double> gamma_aa;
-        std::vector<double> gamma_ca;
-        std::vector<double> ipr_diag_aa;
-    };
-
-    /// Packed non-redundant rotation count in the OrbitalDIISEngine layout.
-    int nk_n_rot() const;
-
-    /// Bound state of every FON degree of freedom, ordered as capture_all_fons() flattened:
-    /// -1 at the lower bound, +1 at the upper bound, 0 free.
-    std::vector<int> nk_fon_active_set() const;
-
-    /// Reduced orbital gradient at Ca = nk_Ca_anchor_ * exp(K(kappa)), packed in the
-    /// compute_newton_rotation() layout; equivalent to a standard SCF Fock build, then
-    /// restores Ca_, the FON state and the swap counters.
-    /// A non-null denom_out also harvests the shaped Newton denominator, which requires the
-    /// full-MO XC diagonal; a null one runs the cheaper gradient-only Fock build.
-    /// With commit set the probe keeps its point: Ca_, the relaxed FON and reel_ are left at
-    /// kappa.
-    /// Returns false when a FON column swap or a FON active-set move makes the probe point
-    /// incomparable with the base point.
-    bool reduced_gradient_at(const std::vector<double>& kappa, const NKCurvature& curv,
-                             std::vector<double>& g_out, std::vector<double>* denom_out,
-                             bool commit = false);
-
-    /// H.v by one-sided finite difference of reduced_gradient_at(); v is normalized here,
-    /// g0 is the base-point gradient and is not recomputed. Ghat is g0 unpacked to a skew
-    /// matrix, built once per base point because g0 is fixed for a whole Krylov solve.
-    bool nk_Hv(const std::vector<double>& v, const std::vector<double>& g0, const SharedMatrix& Ghat,
-               double h, const NKCurvature& curv, std::vector<double>& Hv_out);
-
-    SharedMatrix nk_Ca_anchor_;                ///< Rotation anchor of the probe frame
-    bool nk_probe_gradient_only_ = false;      ///< Probe Fock build narrows the MO diagonal
-
-    /// Extent of the per-microstate MO Fock diagonal: true = all nmo, false = the active
-    /// window [Ncore, Ncore + n_active) alone.
-    bool need_full_mo_diag() const { return use_gvb_diis_ && !nk_probe_gradient_only_; }
-
-    /// KKT multiplier of every FON pinned at a bound, zero for a free one, ordered as
-    /// capture_all_fons() flattened. The multiplier is the unmasked FON gradient.
-    std::vector<double> nk_fon_kkt_multipliers() const;
-
-    /// miniTRAH episode at the current iterate: measures the finite-difference step, runs the
-    /// outer Newton loop on g(kappa) = 0 in its own rotation frame anchored here, and on a
-    /// non-zero accepted step lands Ca_, epsilon_a_ and reel_ at that point. Returns true
-    /// when it landed.
-    bool nk_run_episode(const NKCurvature& curv, const std::vector<double>& denom_live);
-
-    bool nk_enabled_ = false;                  ///< REKS_GVB_NK
-    int nk_trigger_ = 4;                       ///< REKS_GVB_NK_TRIGGER
-    int nk_min_landings_ = 3;                  ///< REKS_GVB_NK_MIN_LANDINGS
-    int nk_max_reject_ = 1;                    ///< REKS_GVB_NK_MAX_REJECT
-    int nk_fon_micro_ = 1;                     ///< REKS_GVB_NK_FON_MICRO
-    bool nk_require_active_fon_ = false;       ///< REKS_GVB_NK_REQUIRE_ACTIVE_FON
-    int nk_max_grad_ = 150;                    ///< REKS_GVB_NK_MAX_GRAD
-    int nk_max_macro_ = 10;                    ///< REKS_GVB_NK_MAX_MACRO
-    int nk_max_inner_ = 20;                    ///< REKS_GVB_NK_MAX_INNER
-    double nk_fd_h_ = 0.0;                     ///< REKS_GVB_NK_FD_H, 0 = measure at entry
-    double nk_exit_factor_ = 0.5;              ///< REKS_GVB_NK_EXIT_FACTOR
-    int nk_trigger_streak_ = 0;                ///< consecutive stall-signature iterations
-    int nk_trigger_streak_max_ = 0;            ///< longest streak of this SCF
-    bool nk_episode_done_ = false;             ///< an episode already ran this SCF
-    int nk_grad_evals_ = 0;                    ///< gradient evaluations spent by the episode
+    /// Extent of the per-microstate MO Fock diagonal: true = all nmo (GVB-DIIS Newton
+    /// denominators), false = the active window [Ncore, Ncore + n_active) alone.
+    bool need_full_mo_diag() const { return use_gvb_diis_; }
 
     /// FON Newton solve with trust region + boundary guard (GVB-DIIS mode).
     void gvb_fon_step();
@@ -887,9 +812,8 @@ class REKS : public HF {
         std::vector<double>& gamma_ca) const;
 
     /// Build reel_.F_acc_MO = transform of Sum_L C_L (Fa_AO_L + Fb_AO_L), the
-    /// C_L-weighted accumulated MO Fock. core_rows_only limits the update to the
-    /// first Ncore_ rows; other rows keep their previous values.
-    void build_F_acc_MO(bool core_rows_only = false);
+    /// C_L-weighted accumulated MO Fock.
+    void build_F_acc_MO();
 
    public:
     REKS(SharedWavefunction ref_wfn, std::shared_ptr<SuperFunctional> functional);

@@ -352,7 +352,7 @@ class OrbAdapter final : public IEngineAdapter {
         auto error = engine_->compute_newton_rotation(
             ctx.F_gen, *ctx.F_MO_diag_a_L, *ctx.F_MO_diag_b_L, *ctx.C_L, *ctx.sa_cassette,
             *ctx.active_mo_indices, ctx.Ncore, ctx.nmo, deref(ctx.gamma_aa), deref(ctx.gamma_ca),
-            ctx.iteration, deref(ctx.ipr_diag_aa), nullptr, nullptr);
+            ctx.iteration, deref(ctx.ipr_diag_aa));
 
         // r-GDIIS: cum_trial = previous cumulative + Newton (zeroed if the frame resized).
         std::vector<double> cum_trial = *ctx.cum_kappa;
