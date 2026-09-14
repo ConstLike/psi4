@@ -89,6 +89,40 @@ void allocate_reel(Reel& reel,
     reel.temp_buffer = std::make_shared<Matrix>("temp_buffer", nso, nso);
 }
 
+void release_workspace(Reel& reel) {
+    reel.J_core.reset();
+    reel.K_core.reset();
+    reel.wK_core.reset();
+    reel.J_act.clear();
+    reel.K_act.clear();
+    reel.wK_act.clear();
+
+    reel.Vxc_arows_a_L.clear();
+    reel.Vxc_arows_b_L.clear();
+    reel.Vxc_diag_a_L.clear();
+    reel.Vxc_diag_b_L.clear();
+    reel.Vxc_AO_a_L.clear();
+    reel.Vxc_AO_b_L.clear();
+    reel.V_acc_xc_a.reset();
+    reel.V_acc_xc_b.reset();
+
+    reel.F_MO_diag_a_L.clear();
+    reel.F_MO_diag_b_L.clear();
+    reel.slot_diag.clear();
+    reel.F_acc_AO.reset();
+    reel.F_alpha_AO_buffer.reset();
+    reel.F_reks.reset();
+    reel.F_reks_MO.reset();
+    reel.D_core.reset();
+
+    reel.temp_buffer.reset();
+    reel.C_core_buffer.reset();
+    reel.c_act_buffer.clear();
+    reel.trah_K.reset();
+    reel.trah_Ca_act.reset();
+    reel.trah_Ca_act_rot.reset();
+}
+
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi

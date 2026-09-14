@@ -836,11 +836,43 @@ void REKS::finalize() {
         }
     }
 
-    // The SI gradient's CP solve applies the f_xc kernel and reads the per-L
-    // full V_xc store through the SCF UV potential at gradient time; keep it
-    // alive when a gradient deck is ordered (as jk_).
-    if (uv_potential_ && !grad_deck_built_) {
+    // SCF-iteration state the post-SCF phase never reads: the HF working
+    // matrices, the DIIS histories and the solver's orbital snapshots.
+    Dold_.reset();
+    G_.reset();
+    J_.reset();
+    K_.reset();
+    wK_.reset();
+    gvb_diis_.reset();
+    orbital_diis_.reset();
+    gvb_best_Ca_.reset();
+    gvb_prev_Ca_.reset();
+    Ca_ref_.reset();
+    nk_Ca_anchor_.reset();
+
+    // CP-REKS response: no derivative integral enters it, so it belongs to the
+    // energy phase, while the SCF JK and XC engines and the driver-built
+    // collocation cache (cleared right after finalize() returns) are alive.
+    // The gradient phase contracts the packed AO result with its own
+    // derivative engines.
+    if (grad_deck_built_ && response_ordered()) {
+        si_grad_data_ = build_si_gradient_data();
+        if (reports(4)) log_post_scf_summary("response");
+    }
+
+    // End of the energy phase: the SCF workspace and engines go; the record
+    // (Ca snapshot, FONs, E_L, C_L, lagrangians, F_MO rows, F_acc_MO,
+    // SIResults, deck, packed response) stays for the gradient phase and the
+    // driver. rv_potential_ stays: the driver clears its collocation cache
+    // through V_potential() after finalize().
+    reks::studio::release_workspace(reel_);
+    active_eri_pool_ = reks::ActiveEriTiles();
+    C_occ_cache_.reset();
+    F_gen_.reset();
+    F_gen_workspace_.reset();
+    if (uv_potential_) {
         uv_potential_->finalize();
+        uv_potential_.reset();
     }
     if (rv_potential_) {
         rv_potential_->finalize();
@@ -868,22 +900,7 @@ void REKS::finalize() {
                 Ca_->coldim(h), 0.0, Lagrangian_->pointer(h)[0], ncol);
     }
 
-    Dold_.reset();
-    G_.reset();
-    J_.reset();
-    K_.reset();
-    wK_.reset();
-
-    // The SI gradient's response solve (build_si_gradient_data) applies
-    // A_eff through the SCF JK object at gradient time; keep it alive when
-    // a gradient deck is ordered.
-    if (grad_deck_built_) {
-        auto jk_keep = jk_;
-        HF::finalize();
-        jk_ = jk_keep;
-    } else {
-        HF::finalize();
-    }
+    HF::finalize();
 }
 
 SharedMatrix REKS::build_generalized_fock() const {
@@ -4449,6 +4466,21 @@ bool REKS::si_gradient_requested() const {
     return options_["SI_REKS_GRAD"].has_changed() || options_["SI_REKS_NAC"].has_changed();
 }
 
+bool REKS::response_ordered() const {
+    return options_.get_str("DERTYPE") == "FIRST";
+}
+
+const std::vector<REKS::SIGradTargetData>& REKS::si_gradient_data() const {
+    if (si_grad_data_.empty())
+        throw PSIEXCEPTION(
+            "REKS::si_gradient_data: no response was run at energy time. The "
+            "CP-REKS response runs inside finalize() when a gradient deck exists "
+            "(SI_REKS_GRAD / SI_REKS_NAC) and a first derivative is ordered "
+            "(DERTYPE FIRST, set by gradient()); an energy() wavefunction cannot "
+            "be reused through gradient(ref_wfn=...).");
+    return si_grad_data_;
+}
+
 // Post-SCF state interaction: builds SI-only base densities/Focks, relaxes
 // per-sector SI FON, then for each SI cassette solves the generalized
 // eigenproblem H_si c = E S_si c over its configurations K.
@@ -4720,10 +4752,9 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     outfile->Printf("       targets (ordered roots): %zu\n",
                     grad_deck_.targets.size());
 
-    reks::ActiveEriTiles eri_pool;
-    if (!call_sheet_.eri_pairs.empty())
-        eri_pool = compute_active_mo_eri(active_mo_indices_, call_sheet_.eri_pairs,
-                                         reports(4) ? &post_scf_times_ : nullptr);
+    // (ij|kl) tiles: the compute_si() pool covers every pair the response
+    // reads (its keys are a superset of call_sheet_.eri_pairs).
+    const reks::ActiveEriTiles& eri_pool = active_eri_pool_;
 
     std::vector<int> union_K;
     for (const reks::studio::Cassette& cassette : si_cassettes_)
@@ -4751,17 +4782,13 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                                   functional_->x_alpha(), uv_potential_);
     _ss_gfs.release();
 
-    // Base densities are frozen for the whole solve, so build the collocation
-    // cache and f_xc kernels once, before the CG loop.
+    // Base densities are frozen for the whole solve, so build the f_xc kernels
+    // once, before the CG loop. The kernel applies read the SCF collocation
+    // cache (built by the driver, shared RV -> UV), still alive here.
     {
         ScopedStage _ss_gxk(functional_->needs_xc() ? stage_bucket() : nullptr,
                             "grad_xc_kernels");
         const size_t total_doubles = Process::environment.get_memory() / 8;
-        if (uv_potential_ && functional_->needs_xc()) {
-            // The driver clears the SCF phi cache after SCF (scf_iterator.py,
-            // clear_collocation_cache); rebuild it here for the kernel applies.
-            uv_potential_->build_collocation_cache(total_doubles / 8);
-        }
         // Kernels take up to half the memory limit (all-or-nothing inside);
         // the rest stays with JK, integrals, and the response workspaces.
         aeff.build_xc_kernels(total_doubles / 2);

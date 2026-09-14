@@ -204,34 +204,33 @@ double eval_pair_dS_dn(const IntSpan& overlap_ref,
                        const FONSnapshot& fons);
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.
-/// c points into the SIResult coeffs row (stride = cassette's n_states).
-/// Precondition: the SIResults the deck was built from must remain alive.
+/// c is the root's SIResult coeffs row (length = cassette's n_states),
+/// copied at deck build.
 ///
-/// State target (c_bra == nullptr): the response RHS differentiates the
+/// State target (c_bra empty): the response RHS differentiates the
 /// quadratic form c^T (H - E_m S) c.
-/// Transition column (c_bra != nullptr): c_bra = a_I, c = a_J, E_m = E_J
+/// Transition column (c_bra set): c_bra = a_I, c = a_J, E_m = E_J
 /// (the KET energy weights the dS rows), root = J; the RHS differentiates
 /// the bilinear form a_I^T (H - E_J S) a_J at frozen coefficients -- the
 /// coupling numerator N_IJ = a_I^T (nabla H - E_J nabla S) a_J.
 struct GradTarget {
     int cassette;
     int root;
-    const double* c;
+    std::vector<double> c;
     double E_m;
-    const double* c_bra = nullptr;
+    std::vector<double> c_bra;
 };
 
 /// One nonadiabatic-coupling work unit: the directed pair (I -> J) of two
-/// distinct physical roots of one SI cassette. c_I/c_J point into the
-/// SIResult coeffs rows (stride = the cassette's n_states); same lifetime
-/// precondition as GradTarget::c. The reverse coupling J -> I is minus this
-/// one and is never stored as its own request.
+/// distinct physical roots of one SI cassette. c_I/c_J are the roots'
+/// SIResult coeffs rows (length = the cassette's n_states). The reverse
+/// coupling J -> I is minus this one and is never stored as its own request.
 struct PairRequest {
     int cassette;
     int I;
     int J;
-    const double* c_I;
-    const double* c_J;
+    std::vector<double> c_I;
+    std::vector<double> c_J;
     double E_I;
     double E_J;
 };

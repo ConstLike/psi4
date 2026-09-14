@@ -219,6 +219,12 @@ double eval_pair_dS_dn(const IntSpan& overlap_ref,
     return v;
 }
 
+// Root m's eigenvector: row m of the cassette's coeffs (stride n_states).
+static std::vector<double> coeff_row(const SIResult& res, int m) {
+    const auto first = res.coeffs.begin() + static_cast<std::ptrdiff_t>(m) * res.n_states;
+    return std::vector<double>(first, first + res.n_states);
+}
+
 // Deck assembly, in order: targets, NAC pairs, followed target, v-range.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
@@ -278,8 +284,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 }
             }
             deck.targets.push_back(GradTarget{
-                static_cast<int>(e), m, &res.coeffs[static_cast<size_t>(m) * res.n_states],
-                res.energies[m]});
+                static_cast<int>(e), m, coeff_row(res, m), res.energies[m]});
         }
     }
     const bool any_nac = nac_all || !nac_orders.empty();
@@ -372,15 +377,11 @@ GradDeck make_grad_deck(const Catalog& catalog,
                     present = present || (t.cassette == e_nac && t.root == m);
                 if (!present) {
                     deck.targets.push_back(GradTarget{
-                        e_nac, m,
-                        &res.coeffs[static_cast<size_t>(m) * res.n_states],
-                        res.energies[m]});
+                        e_nac, m, coeff_row(res, m), res.energies[m]});
                 }
             }
             deck.nac_pairs.push_back(PairRequest{
-                e_nac, p[0], p[1],
-                &res.coeffs[static_cast<size_t>(p[0]) * res.n_states],
-                &res.coeffs[static_cast<size_t>(p[1]) * res.n_states],
+                e_nac, p[0], p[1], coeff_row(res, p[0]), coeff_row(res, p[1]),
                 res.energies[p[0]], res.energies[p[1]]});
         }
         std::sort(deck.targets.begin(), deck.targets.end(),

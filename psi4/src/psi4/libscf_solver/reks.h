@@ -163,8 +163,8 @@ class REKS : public HF {
     std::vector<reks::SIResult> si_results_;
 
     /// SI gradient deck, built at the end of compute_si() when SI_REKS_GRAD
-    /// orders targets. Eigenvector pointers reference si_results_ -- valid for
-    /// this object's lifetime only.
+    /// orders targets or SI_REKS_NAC orders pairs; a self-contained record
+    /// (eigenvector copies), also the dispatch key of reksgrad (SI vs SA path).
     reks::studio::grad::GradDeck grad_deck_;
     bool grad_deck_built_ = false;
 
@@ -247,21 +247,25 @@ class REKS : public HF {
     /// full-MO rows must be retained for the rotation channel.
     [[nodiscard]] bool si_gradient_requested() const;
 
-    /// Run the CP-REKS response for every ordered target of the gradient deck
-    /// and package the nuclear-sweep inputs. Requires compute_si() to have
-    /// built the deck (SI_REKS_GRAD). Throws without a deck and for
-    /// MGGA / VV10 / LRC functionals (no analytic SI gradient there). Also fills
-    /// si_residual_data() when the deck carries NAC pairs.
-    std::vector<SIGradTargetData> build_si_gradient_data();
+    /// True when the driver ordered a first derivative (global DERTYPE FIRST,
+    /// set by run_scf_gradient): finalize() then runs the CP-REKS response
+    /// while the SCF engines are alive. SI_REKS_GRAD alone selects roots and
+    /// the followed surface; it does not order the response.
+    [[nodiscard]] bool response_ordered() const;
 
-    /// Residual-NAC sweep inputs, one per deck NAC pair; filled by the last
-    /// build_si_gradient_data() call. Empty when no NAC pairs were requested.
+    /// State-side nuclear-sweep inputs, one per ordered deck target, packed by
+    /// the response run inside finalize(). Throws when no response was run
+    /// (no deck, or the derivative was not ordered at energy time).
+    const std::vector<SIGradTargetData>& si_gradient_data() const;
+
+    /// Residual-NAC sweep inputs, one per deck NAC pair; filled by the
+    /// response run. Empty when no NAC pairs were requested.
     const std::vector<SIResidualData>& si_residual_data() const {
         return si_residual_data_;
     }
 
-    /// Model-NAC sweep inputs, one per deck NAC pair; filled by the last
-    /// build_si_gradient_data() call. Empty when no NAC pairs were requested.
+    /// Model-NAC sweep inputs, one per deck NAC pair; filled by the response
+    /// run. Empty when no NAC pairs were requested.
     const std::vector<SIModelData>& si_model_data() const {
         return si_model_data_;
     }
@@ -272,6 +276,17 @@ class REKS : public HF {
     void log_post_scf_summary(const char* phase_label) const;
 
    protected:
+
+    /// Run the CP-REKS response for every ordered target of the gradient deck
+    /// and package the nuclear-sweep inputs (AO). Needs the deck, the SCF JK
+    /// and XC engines and the collocation cache alive; throws for MGGA / VV10 /
+    /// LRC functionals (no analytic SI gradient there). Also fills
+    /// si_residual_data_ and si_model_data_ when the deck carries NAC pairs.
+    std::vector<SIGradTargetData> build_si_gradient_data();
+
+    /// Packed by the response run; a deck always carries at least one target,
+    /// so empty means "no response was run".
+    std::vector<SIGradTargetData> si_grad_data_;
 
     std::vector<SIResidualData> si_residual_data_;
 

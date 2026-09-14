@@ -3130,7 +3130,16 @@ def run_scf_gradient(name, **kwargs):
     ref_wfn = kwargs.get('ref_wfn', None)
 
     if ref_wfn is None:
-        ref_wfn = run_scf(name, **kwargs)
+        if core.get_option('SCF', 'REFERENCE') == 'REKS':
+            # Order the first derivative before the energy runs: REKS::finalize
+            # then runs the CP-REKS response for the SI gradient deck while the
+            # SCF engines are alive. SI_REKS_GRAD alone (a surface selector for
+            # scans) does not order it.
+            with p4util.OptionsStateCM(['DERTYPE']):
+                core.set_global_option('DERTYPE', 'FIRST')
+                ref_wfn = run_scf(name, **kwargs)
+        else:
+            ref_wfn = run_scf(name, **kwargs)
 
     if core.get_option('SCF', 'REFERENCE') in ['ROHF', 'CUHF']:
         ref_wfn.semicanonicalize()

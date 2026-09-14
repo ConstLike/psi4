@@ -333,11 +333,11 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
                                double hf_exchange_fraction) {
     const studio::grad::GradTarget& tg = deck.targets[target_idx];
     const int n = static_cast<int>(si_cassette.K_indices.size());
-    const double* c = tg.c;
+    const double* c = tg.c.data();
     // Bra row of the (bra x ket) weights: the ket row itself for a state
     // target (quadratic form), a_I for a transition column (bilinear form).
-    const double* cb = tg.c_bra ? tg.c_bra : c;
-    const bool is_pair = tg.c_bra != nullptr;
+    const bool is_pair = !tg.c_bra.empty();
+    const double* cb = is_pair ? tg.c_bra.data() : c;
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
@@ -698,10 +698,10 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                    const ActiveEriTiles& active_eri,
                    double hf_exchange_fraction) {
     const studio::grad::GradTarget& tg = deck.targets[target_idx];
-    const double* c = tg.c;
+    const double* c = tg.c.data();
     // Bra row of the (bra x ket) weights: the ket row itself for a state
     // target (quadratic form), a_I for a transition column (bilinear form).
-    const double* cb = tg.c_bra ? tg.c_bra : c;
+    const double* cb = tg.c_bra.empty() ? c : tg.c_bra.data();
     const int n = static_cast<int>(si_cassette.K_indices.size());
     const int n_active = si_cassette.n_active_orbitals();
     const int nmo = reel.Ca_fock_transform->colspi()[0];
@@ -2277,11 +2277,11 @@ std::vector<double> element_weights(const studio::grad::GradDeck& deck,
                                     const std::vector<double>& lagrangians,
                                     double hf_exchange_fraction) {
     const studio::grad::GradTarget& tg = deck.targets[target_idx];
-    const double* c = tg.c;
+    const double* c = tg.c.data();
     // Bra coefficients b of the direct (bra x ket) microstate density:
     // b = c_bra = a_I for a transition column, or the ket c itself for a
     // state target (bra == ket, quadratic form).
-    const double* cb = tg.c_bra ? tg.c_bra : c;
+    const double* cb = tg.c_bra.empty() ? c : tg.c_bra.data();
     const int n = static_cast<int>(si_cassette.K_indices.size());
     const int n_micro = si_cassette.n_catalog_microstates();
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;

@@ -236,7 +236,7 @@ SharedMatrix reks_si_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) 
                                "LRC functionals; use dertype=0.");
     }
 
-    const auto targets = wfn->build_si_gradient_data();
+    const auto& targets = wfn->si_gradient_data();
     if (targets.empty()) throw PSIEXCEPTION("reks_si_gradient: empty target set");
     const auto& residuals = wfn->si_residual_data();
     const auto& models = wfn->si_model_data();

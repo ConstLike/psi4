@@ -166,6 +166,13 @@ void allocate_reel(Reel& reel,
                    int nso,
                    int n_extra = 0);
 
+/// Drops the SCF workspace once the energy phase (SI, properties, response)
+/// is over: JK cache, XC accumulators and per-L Vxc stores, Fock accumulators
+/// and buffers, MO diagonals, TRAH buffers. The record stays: Ca snapshot,
+/// FONs, E_L, C_L, lagrangians, fock_aa, F_MO active rows and F_acc_MO (the
+/// SA gradient reads the last three through build_generalized_fock).
+void release_workspace(Reel& reel);
+
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
