@@ -290,6 +290,7 @@ ResidualDensities build_residual_densities(
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
+    const SharedMatrix& BZ,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
     const SharedMatrix& H_core,
@@ -376,7 +377,7 @@ ResidualDensities build_residual_densities(
                     Sp[u][v] = 0.5 * (Mp[u][v] + Mp[v][u]);
             return S;
         };
-        auto M_orb = aeff.lagrangian_fock_B_block({z_M})[0];
+        auto M_orb = BZ->clone();
         M_orb->add(aeff.lagrangian_fock_W_delta(z_M));
         auto M_fon = cpreks::occupation_fock_rows(sa_cassette, reel, H_core, pol,
                                                   Ncore, active_mo_indices,

@@ -27,7 +27,7 @@
  */
 
 #include "scf_grad.h"
-#include "reks_nuclear_gradient.h"
+#include "reks_gradient.h"
 
 #include "psi4/psi4-dec.h"
 #include "psi4/libpsi4util/process.h"
@@ -52,8 +52,8 @@ SharedMatrix scfgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
     return G;
 }
 
-// REKS gradient entry: SI response gradient when a gradient deck was built,
-// else the SA gradient.
+// REKS gradient entry: one sweep over the SI deck's targets when a gradient
+// deck was built, else over the SA ensemble.
 SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
 {
     tstart();
@@ -71,9 +71,7 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
                 "reksgrad: SI_REKS_GRAD orders targets but the wavefunction carries "
                 "no gradient deck. Use dertype=0 (finite differences).");
     }
-    SharedMatrix G = reks_wfn->has_si_gradient_deck()
-                         ? reks_si_gradient(reks_wfn, options)
-                         : reks_sa_gradient(reks_wfn, options);
+    SharedMatrix G = reks_gradient(reks_wfn, options);
 
     tstop();
     return G;

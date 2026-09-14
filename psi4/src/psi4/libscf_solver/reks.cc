@@ -856,7 +856,7 @@ void REKS::finalize() {
     // The gradient phase contracts the packed AO result with its own
     // derivative engines.
     if (grad_deck_built_ && response_ordered()) {
-        si_grad_data_ = build_si_gradient_data();
+        sweep_targets_ = build_si_gradient_data();
         if (reports(4)) log_post_scf_summary("response");
     }
 
@@ -4470,15 +4470,66 @@ bool REKS::response_ordered() const {
     return options_.get_str("DERTYPE") == "FIRST";
 }
 
-const std::vector<REKS::SIGradTargetData>& REKS::si_gradient_data() const {
-    if (si_grad_data_.empty())
+const std::vector<REKS::SweepTarget>& REKS::sweep_targets() const {
+    if (sweep_targets_.empty())
         throw PSIEXCEPTION(
-            "REKS::si_gradient_data: no response was run at energy time. The "
+            "REKS::sweep_targets: no response was run at energy time. The "
             "CP-REKS response runs inside finalize() when a gradient deck exists "
             "(SI_REKS_GRAD / SI_REKS_NAC) and a first derivative is ordered "
             "(DERTYPE FIRST, set by gradient()); an energy() wavefunction cannot "
             "be reused through gradient(ref_wfn=...).");
-    return si_grad_data_;
+    return sweep_targets_;
+}
+
+REKS::SweepTarget REKS::build_sa_sweep_target() {
+    // The IPR penalty enters E_SA through F_gen but has no nuclear derivative.
+    if (lambda_ipr() != 0.0)
+        throw PSIEXCEPTION(
+            "REKS::build_sa_sweep_target: REKS_DELOC_IPR_PENALTY != 0 contributes "
+            "to the energy but not to the analytic gradient; use dertype=0.");
+
+    SweepTarget sa;
+    sa.kind = SweepKind::SA;
+    sa.followed = true;
+    sa.E = energies_["REKS SA"];
+
+    // P_SA = sum_L C_L (Da_L + Db_L) over the weighted SA microstates.
+    sa.C_eff.assign(reel_.C_L.size(), 0.0);
+    for (int L : sa_cassette_.microstates()) {
+        const double C_L = reel_.C_L[L];
+        if (std::abs(C_L) < 1e-14) continue;
+        sa.C_eff[L] = C_L;
+        SharedMatrix Da_L = microstate_density(L, true);
+        SharedMatrix Db_L = microstate_density(L, false);
+        if (!sa.P_ao) {
+            sa.P_ao = Da_L->clone();
+            sa.P_ao->set_name("REKS P_SA");
+            sa.P_ao->zero();
+        }
+        sa.P_ao->axpy(C_L, Da_L);
+        sa.P_ao->axpy(C_L, Db_L);
+    }
+    if (!sa.P_ao) throw PSIEXCEPTION("REKS::build_sa_sweep_target: empty SA microstate set");
+
+    // W_SA = sym(C F_gen C^T): F_gen occupation is row-indexed (Filatov), so the
+    // asymmetry survives into the AO transform before the symmetrization.
+    {
+        SharedMatrix F_gen = build_generalized_fock();
+        SharedMatrix C = sa_orbitals();
+        sa.W_ao = linalg::triplet(C, F_gen, C, false, false, true);
+        SharedMatrix Wt = sa.W_ao->transpose();
+        sa.W_ao->add(Wt);
+        sa.W_ao->scale(0.5);
+        sa.W_ao->set_name("REKS W_SA");
+    }
+
+    // tr(P_SA S) must equal the electron count.
+    const double tr = sa.P_ao->vector_dot(S_);
+    const double expected = static_cast<double>(nalpha_ + nbeta_);
+    if (std::abs(tr - expected) > 1.0e-6)
+        throw PSIEXCEPTION("REKS::build_sa_sweep_target: tr(P_SA S) = " + std::to_string(tr) +
+                           " != N_e = " + std::to_string(expected));
+    return sa;
 }
 
 // Post-SCF state interaction: builds SI-only base densities/Focks, relaxes
@@ -4724,7 +4775,105 @@ void REKS::compute_si() {
     if (reports(4)) log_post_scf_summary("compute_si");
 }
 
-std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
+namespace {
+
+// Two-electron nuclear-sweep entries of one response column Z over the
+// rotation space (a state Z, a transition column, or a NAC residual z_M).
+// Channels (D)+(E), folded per (microstate L, spin): M_tot = C^SA_L (Zt o
+// (N^s_v - N^s_u)) + carrier aggregate on the active block, one bilinear
+// entry R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot, V = Ca, where
+// Zt is the antisymmetric MO matrix of Z and N^s_L the occupation vector
+// of L (core 1, active from the microstate, virtual 0). Channel (F): the
+// K2c cross-Coulomb pair-density bilinears of the ERI carriers.
+void pack_two_electron_entries(
+    const SharedMatrix& Ca, const std::vector<double>& C_sa,
+    const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
+    const std::vector<reks::cpreks::FockCarrier>& fock_carriers,
+    const std::vector<reks::cpreks::EriCarrier>& eri_carriers,
+    const reks::studio::Cassette& sa_cassette, int Ncore,
+    const std::vector<int>& active_mo_indices, const char* rt_name,
+    std::vector<REKS::SweepTarget::RTEntry>& rt_entries,
+    std::vector<REKS::SweepTarget::FEntry>& f_entries) {
+    const int nmo = Ca->colspi()[0];
+    const int nso = Ca->rowspi()[0];
+    const int n_active = static_cast<int>(active_mo_indices.size());
+
+    auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
+    double** Zp = Zt->pointer(0);
+    for (int r = 0; r < rot.n(); ++r) {
+        const auto& pq = rot.pairs[r];
+        Zp[pq.first][pq.second] = Z[r];
+        Zp[pq.second][pq.first] = -Z[r];
+    }
+
+    std::map<std::pair<int, int>, SharedMatrix> agg;
+    auto agg_at = [&](int L, int s) {
+        auto& M = agg[{L, s}];
+        if (!M) M = std::make_shared<Matrix>("M_tot", nmo, nmo);
+        return M;
+    };
+
+    // Channel (D): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
+    // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
+    for (int L : sa_cassette.microstates()) {
+        if (C_sa[L] == 0.0) continue;
+        const auto& m = sa_cassette.microstate(L);
+        for (int s = 0; s < 2; ++s) {
+            std::vector<double> N(static_cast<size_t>(nmo), 0.0);
+            for (int u = 0; u < Ncore; ++u) N[u] = 1.0;
+            for (int i = 0; i < n_active; ++i)
+                N[active_mo_indices[i]] = (s == 0) ? m.alpha[i] : m.beta[i];
+            double** Mp = agg_at(L, s)->pointer(0);
+            for (int u = 0; u < nmo; ++u)
+                for (int v = 0; v < nmo; ++v)
+                    Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
+        }
+    }
+
+    // Channel (E): carrier aggregates on the active block.
+    for (const auto& fc : fock_carriers) {
+        double** Mp = agg_at(fc.L, fc.spin)->pointer(0);
+        const int smo = active_mo_indices[fc.s];
+        const int rmo = active_mo_indices[fc.r];
+        Mp[smo][rmo] += 0.5 * fc.weight;
+        Mp[rmo][smo] += 0.5 * fc.weight;
+    }
+
+    for (auto& kv : agg) {
+        REKS::SweepTarget::RTEntry e;
+        e.L = kv.first.first;
+        e.spin = kv.first.second;
+        e.U_ao = linalg::doublet(Ca, kv.second, false, false);
+        e.U_ao->set_name(rt_name);
+        e.V_ao = Ca;
+        rt_entries.push_back(std::move(e));
+    }
+
+    // Channel (F): K2c cross-Coulomb bilinears.
+    double** Cp = Ca->pointer(0);
+    auto pair_density = [&](int x, int y) {
+        auto Dm = std::make_shared<Matrix>("D_pair", nso, nso);
+        double** Dp = Dm->pointer(0);
+        const int xmo = active_mo_indices[x];
+        const int ymo = active_mo_indices[y];
+        for (int mu = 0; mu < nso; ++mu)
+            for (int nu = 0; nu < nso; ++nu)
+                Dp[mu][nu] = 0.5 * (Cp[mu][xmo] * Cp[nu][ymo] +
+                                    Cp[mu][ymo] * Cp[nu][xmo]);
+        return Dm;
+    };
+    for (const auto& ec : eri_carriers) {
+        REKS::SweepTarget::FEntry f;
+        f.D1_ao = pair_density(ec.p, ec.q);
+        f.D2_ao = pair_density(ec.r, ec.s);
+        f.weight = ec.weight;
+        f_entries.push_back(std::move(f));
+    }
+}
+
+}  // namespace
+
+std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     if (!grad_deck_built_) {
         throw PSIEXCEPTION(
             "REKS::build_si_gradient_data: no gradient deck (set SI_REKS_GRAD).");
@@ -4881,11 +5030,25 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         1e-9, 200, options_.get_int("PRINT"), reports(4) ? 1 : 0);
     _ss_gst.release();
 
+    // B(Z) Fock-derivative block, one batched JK pass for every multiplier:
+    // the solve_deck columns (state targets, then each pair's transition
+    // column) and, after them, each pair's residual z_M.
+    const size_t n_solve_targets = solve_deck.targets.size();
+    std::vector<SharedMatrix> BZs;
+    {
+        ScopedStage _ss_gfb(stage_bucket(), "grad_fock_B_block");
+        std::vector<std::vector<double>> Zs;
+        Zs.reserve(n_solve_targets + pair_resids.size());
+        for (size_t t = 0; t < n_solve_targets; ++t) Zs.push_back(sols[t].Z);
+        for (const auto& prs : pair_resids) Zs.push_back(prs.z_M);
+        BZs = aeff.lagrangian_fock_B_block(Zs);
+    }
+
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
     // residual relaxed density (channels A/C), and the antisymmetric
     // transition density for the half-derivative-overlap channel.
-    si_residual_data_.clear();
-    si_residual_data_.reserve(grad_deck_.nac_pairs.size());
+    std::vector<SweepTarget> residuals;
+    residuals.reserve(grad_deck_.nac_pairs.size());
     if (!grad_deck_.nac_pairs.empty()) {
         ScopedStage _ss_grn(stage_bucket(), "grad_residual_nac");
         const int N_act = static_cast<int>(active_mo_indices_.size());
@@ -4898,20 +5061,20 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
         for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
             const auto& pr = grad_deck_.nac_pairs[pidx];
             const auto rdens = reks::response::build_residual_densities(
-                rot, fsys, aeff, sa_cassette_, reel_, H_, pol, Ncore_,
-                active_mo_indices_, pair_resids[pidx].z_M,
+                rot, fsys, aeff, BZs[n_solve_targets + pidx], sa_cassette_, reel_,
+                H_, pol, Ncore_, active_mo_indices_, pair_resids[pidx].z_M,
                 pair_resids[pidx].zeta_n);
 
-            SIResidualData rd;
+            SweepTarget rd;
+            rd.kind = SweepKind::NacResidual;
             rd.cassette = pr.cassette;
             rd.I = pr.I;
             rd.J = pr.J;
             rd.C_eff = rdens.C_eff;
-            rd.P_zM_ao = linalg::triplet(Ca, rdens.P_zM, Ca, false, false, true);
-            rd.P_zM_ao->set_name("SI NAC residual P_zM AO");
-            rd.W_resid_ao =
-                linalg::triplet(Ca, rdens.W_resid, Ca, false, false, true);
-            rd.W_resid_ao->set_name("SI NAC residual W_resid AO");
+            rd.P_ao = linalg::triplet(Ca, rdens.P_zM, Ca, false, false, true);
+            rd.P_ao->set_name("SI NAC residual P_zM AO");
+            rd.W_ao = linalg::triplet(Ca, rdens.W_resid, Ca, false, false, true);
+            rd.W_ao->set_name("SI NAC residual W_resid AO");
 
             // Upper triangle of M only (p < q). The half-derivative overlap
             // channel sum_{mu,nu} (C M C^T) <mu|nabla_ket nu> contracts M against
@@ -4929,65 +5092,21 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 linalg::triplet(C_active, M_anti, C_active, false, false, true);
             rd.W_anti_ao->set_name("SI NAC residual W_anti AO");
 
-            // Two-electron (Coulomb/exchange/XC) response of z_M, folded per
-            // (microstate L, spin) as M_tot[u,v] = C_sa[L] * z_M[u,v] * (N^s_v - N^s_u),
-            // R = Ca M_tot Ca^T. Supplies the two-electron cancellation that
-            // core_h(P_zM) (channel A) is missing on its own.
-            {
-                auto zMt = std::make_shared<Matrix>("zMt", nmo, nmo);
-                double** Zp = zMt->pointer(0);
-                for (int r = 0; r < rot.n(); ++r) {
-                    const auto& pq = rot.pairs[r];
-                    Zp[pq.first][pq.second] = pair_resids[pidx].z_M[r];
-                    Zp[pq.second][pq.first] = -pair_resids[pidx].z_M[r];
-                }
-                std::map<std::pair<int, int>, SharedMatrix> agg;
-                for (int L : sa_cassette_.microstates()) {
-                    if (C_sa[L] == 0.0) continue;
-                    const auto& m = sa_cassette_.microstate(L);
-                    for (int s = 0; s < 2; ++s) {
-                        std::vector<double> N(static_cast<size_t>(nmo), 0.0);
-                        for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
-                        for (int i = 0; i < N_act; ++i)
-                            N[active_mo_indices_[i]] =
-                                (s == 0) ? m.alpha[i] : m.beta[i];
-                        auto& Magg = agg[{L, s}];
-                        if (!Magg) Magg = std::make_shared<Matrix>("M_tot", nmo, nmo);
-                        double** Mp = Magg->pointer(0);
-                        for (int u = 0; u < nmo; ++u)
-                            for (int v = 0; v < nmo; ++v)
-                                Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
-                    }
-                }
-                for (auto& kv : agg) {
-                    SIGradTargetData::RTEntry e;
-                    e.L = kv.first.first;
-                    e.spin = kv.first.second;
-                    e.U_ao = linalg::doublet(Ca, kv.second, false, false);
-                    e.U_ao->set_name("SI NAC residual RT U");
-                    e.V_ao = Ca;
-                    rd.rt_entries.push_back(std::move(e));
-                }
-            }
+            // Two-electron (Coulomb/exchange/XC) response of z_M: channel (D)
+            // only (a pure orbital multiplier carries no (E)/(F) terms).
+            // Supplies the two-electron cancellation that core_h(P_zM)
+            // (channel A) is missing on its own.
+            std::vector<SweepTarget::FEntry> no_f_entries;
+            pack_two_electron_entries(
+                Ca, C_sa, rot, pair_resids[pidx].z_M, {}, {}, sa_cassette_, Ncore_,
+                active_mo_indices_, "SI NAC residual RT U", rd.rt_entries,
+                no_f_entries);
 
-            si_residual_data_.push_back(std::move(rd));
+            residuals.push_back(std::move(rd));
         }
     }
 
-    // B(Z) Fock-derivative block per target, batched for the Pulay weights.
-    // Solved over solve_deck.targets: state targets plus each pair's transition
-    // column.
-    std::vector<SharedMatrix> BZs;
-    {
-        ScopedStage _ss_gfb(stage_bucket(), "grad_fock_B_block");
-        std::vector<std::vector<double>> Zs;
-        Zs.reserve(solve_deck.targets.size());
-        for (size_t t = 0; t < solve_deck.targets.size(); ++t)
-            Zs.push_back(sols[t].Z);
-        BZs = aeff.lagrangian_fock_B_block(Zs);
-    }
-
-    std::vector<SIGradTargetData> out;
+    std::vector<SweepTarget> out;
     ScopedStage _ss_gax(stage_bucket(), "grad_assemble_X");
     for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
         const auto& tg = grad_deck_.targets[t];
@@ -4997,16 +5116,17 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
             si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
             pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
 
-        SIGradTargetData d;
+        SweepTarget d;
+        d.kind = SweepKind::State;
         d.cassette = tg.cassette;
         d.root = tg.root;
         d.followed = (static_cast<int>(t) == grad_deck_.followed);
-        d.E_m = tg.E_m;
+        d.E = tg.E_m;
         d.C_eff = dens.C_eff;
-        d.P_relax_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
-        d.P_relax_ao->set_name("SI P_relax AO");
-        d.W_ew_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
-        d.W_ew_ao->set_name("SI W_ew AO");
+        d.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
+        d.P_ao->set_name("SI P_relax AO");
+        d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
+        d.W_ao->set_name("SI W_ew AO");
 
         if (reports(4)) {
             double z2 = 0.0;
@@ -5021,94 +5141,16 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 dens.W_ew->absmax());
             outfile->Printf(
                 "                       tr(P_relax . S) = %.10f  (N_e = %d)\n",
-                d.P_relax_ao->vector_dot(S_), nalpha_ + nbeta_);
+                d.P_ao->vector_dot(S_), nalpha_ + nbeta_);
         }
         if (reports(5)) {
             dens.P_relax->print();
             dens.W_ew->print();
         }
 
-        // Channels (D)+(E), folded per (L, spin): M_tot = C^SA_L (Ztilde o
-        // (N^s_v - N^s_u)) + carrier aggregate, one bilinear entry
-        // R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot, V = Ca.
-        auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
-        {
-            double** Zp = Zt->pointer(0);
-            for (int r = 0; r < rot.n(); ++r) {
-                const auto& pq = rot.pairs[r];
-                Zp[pq.first][pq.second] = sol.Z[r];
-                Zp[pq.second][pq.first] = -sol.Z[r];
-            }
-        }
-        {
-            std::map<std::pair<int, int>, SharedMatrix> agg;
-            auto agg_at = [&](int L, int s) {
-                auto& M = agg[{L, s}];
-                if (!M) M = std::make_shared<Matrix>("M_tot", nmo, nmo);
-                return M;
-            };
-
-            // Channel (D): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
-            // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
-            for (int L : sa_cassette_.microstates()) {
-                if (C_sa[L] == 0.0) continue;
-                const auto& m = sa_cassette_.microstate(L);
-                for (int s = 0; s < 2; ++s) {
-                    std::vector<double> N(static_cast<size_t>(nmo), 0.0);
-                    for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
-                    for (int i = 0; i < n_active; ++i)
-                        N[active_mo_indices_[i]] = (s == 0) ? m.alpha[i] : m.beta[i];
-                    double** Mp = agg_at(L, s)->pointer(0);
-                    double** Zp = Zt->pointer(0);
-                    for (int u = 0; u < nmo; ++u)
-                        for (int v = 0; v < nmo; ++v)
-                            Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
-                }
-            }
-
-            // Channel (E): carrier aggregates on the active block.
-            for (const auto& fc : sol.fock_carriers) {
-                double** Mp = agg_at(fc.L, fc.spin)->pointer(0);
-                const int smo = active_mo_indices_[fc.s];
-                const int rmo = active_mo_indices_[fc.r];
-                Mp[smo][rmo] += 0.5 * fc.weight;
-                Mp[rmo][smo] += 0.5 * fc.weight;
-            }
-
-            for (auto& kv : agg) {
-                SIGradTargetData::RTEntry e;
-                e.L = kv.first.first;
-                e.spin = kv.first.second;
-                e.U_ao = linalg::doublet(Ca, kv.second, false, false);
-                e.U_ao->set_name("SI RT U");
-                e.V_ao = Ca;
-                d.rt_entries.push_back(std::move(e));
-            }
-        }
-
-        // Channel (F): K2c cross-Coulomb bilinears.
-        {
-            double** Cp = Ca->pointer(0);
-            const int nso = Ca->rowspi()[0];
-            auto pair_density = [&](int x, int y) {
-                auto Dm = std::make_shared<Matrix>("D_pair", nso, nso);
-                double** Dp = Dm->pointer(0);
-                const int xmo = active_mo_indices_[x];
-                const int ymo = active_mo_indices_[y];
-                for (int mu = 0; mu < nso; ++mu)
-                    for (int nu = 0; nu < nso; ++nu)
-                        Dp[mu][nu] = 0.5 * (Cp[mu][xmo] * Cp[nu][ymo] +
-                                            Cp[mu][ymo] * Cp[nu][xmo]);
-                return Dm;
-            };
-            for (const auto& ec : sol.eri_carriers) {
-                SIGradTargetData::FEntry f;
-                f.D1_ao = pair_density(ec.p, ec.q);
-                f.D2_ao = pair_density(ec.r, ec.s);
-                f.weight = ec.weight;
-                d.f_entries.push_back(std::move(f));
-            }
-        }
+        pack_two_electron_entries(
+            Ca, C_sa, rot, sol.Z, sol.fock_carriers, sol.eri_carriers, sa_cassette_,
+            Ncore_, active_mo_indices_, "SI RT U", d.rt_entries, d.f_entries);
 
         // Debug-grade publications for the frozen-rebuild oracle
         // (REKS_GRAD_ORACLE; the A_eff dump alone costs n_rot applies).
@@ -5150,8 +5192,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 }
                 set_array_variable("SSR GRAD AMAT", Amat);
             }
-            set_array_variable("SSR GRAD W ROOT " + tagm, d.W_ew_ao);
-            set_array_variable("SSR GRAD PRELAX ROOT " + tagm, d.P_relax_ao);
+            set_array_variable("SSR GRAD W ROOT " + tagm, d.W_ao);
+            set_array_variable("SSR GRAD PRELAX ROOT " + tagm, d.P_ao);
             const SharedMatrix& Ca2 = reel_.Ca_fock_transform;
             set_array_variable("SSR GRAD WPV ROOT " + tagm,
                 linalg::triplet(Ca2, dens.W_part_value, Ca2, false, false, true));
@@ -5221,8 +5263,8 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
                 "  [GRAD-DATA] root %d: |Z|=%.8e |y|=%.8e |y1|=%.8e |P|=%.8e "
                 "|W|=%.8e rt=%zu |U|=%.3e Ceff0=%.8e\n",
                 d.root, std::sqrt(zn), std::sqrt(yn), std::sqrt(y1n),
-                std::sqrt(d.P_relax_ao->vector_dot(d.P_relax_ao)),
-                std::sqrt(d.W_ew_ao->vector_dot(d.W_ew_ao)),
+                std::sqrt(d.P_ao->vector_dot(d.P_ao)),
+                std::sqrt(d.W_ao->vector_dot(d.W_ao)),
                 d.rt_entries.size(), std::sqrt(un),
                 d.C_eff.empty() ? 0.0 : d.C_eff[0]);
         }
@@ -5230,12 +5272,14 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
     }
     _ss_gax.release();
 
+    // Residuals ride behind the states: the sweep publishes each pair's
+    // residual before its model composes d_full = model + residual.
+    for (auto& rd : residuals) out.push_back(std::move(rd));
+
     // MODEL-NAC per coupling pair: the bilinear transition-density channels of
     // the Hellmann-Feynman coupling N_IJ = a_I^T (dH - E_J dS) a_J. sol/dens
     // come from this pair's transition column sols[n_state_targets + pidx]
-    // (bra a_I, ket a_J, E_J baked in).
-    si_model_data_.clear();
-    si_model_data_.reserve(grad_deck_.nac_pairs.size());
+    // (bra a_I, ket a_J, E_J baked in); the sweep scales by 1 / (E_J - E_I).
     ScopedStage _ss_gmn(grad_deck_.nac_pairs.empty() ? nullptr : stage_bucket(),
                         "grad_model_nac");
     for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
@@ -5248,102 +5292,23 @@ std::vector<REKS::SIGradTargetData> REKS::build_si_gradient_data() {
             si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
             pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
 
-        SIModelData m;
+        SweepTarget m;
+        m.kind = SweepKind::NacModel;
         m.cassette = pr.cassette;
         m.I = pr.I;
         m.J = pr.J;
-        m.E_I = pr.E_I;
-        m.E_J = pr.E_J;
+        m.scale = 1.0 / (pr.E_J - pr.E_I);
         m.C_eff = dens.C_eff;
-        m.P_relax_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
-        m.P_relax_ao->set_name("SI NAC model P_relax AO");
-        m.W_ew_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
-        m.W_ew_ao->set_name("SI NAC model W_ew AO");
+        m.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
+        m.P_ao->set_name("SI NAC model P_relax AO");
+        m.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
+        m.W_ao->set_name("SI NAC model W_ew AO");
 
-        // Channels (D)+(E), folded per (L, spin): M_tot = C^SA_L (Ztilde o
-        // (N^s_v - N^s_u)) + carrier aggregate, one bilinear entry
-        // R = Ca M_tot Ca^T = sym(U V^T) with U = Ca M_tot, V = Ca.
-        auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
-        {
-            double** Zp = Zt->pointer(0);
-            for (int r = 0; r < rot.n(); ++r) {
-                const auto& pq = rot.pairs[r];
-                Zp[pq.first][pq.second] = sol.Z[r];
-                Zp[pq.second][pq.first] = -sol.Z[r];
-            }
-        }
-        {
-            std::map<std::pair<int, int>, SharedMatrix> agg;
-            auto agg_at = [&](int L, int s) {
-                auto& M = agg[{L, s}];
-                if (!M) M = std::make_shared<Matrix>("M_tot", nmo, nmo);
-                return M;
-            };
+        pack_two_electron_entries(
+            Ca, C_sa, rot, sol.Z, sol.fock_carriers, sol.eri_carriers, sa_cassette_,
+            Ncore_, active_mo_indices_, "SI NAC model RT U", m.rt_entries, m.f_entries);
 
-            // Channel (D): + C^SA_L tr(D^{Z,s}_L T^{s,l}) with
-            // D^{Z,s}_L = Ca [Zt, N^s_L] Ca^T and absolute Z.
-            for (int L : sa_cassette_.microstates()) {
-                if (C_sa[L] == 0.0) continue;
-                const auto& mic = sa_cassette_.microstate(L);
-                for (int s = 0; s < 2; ++s) {
-                    std::vector<double> N(static_cast<size_t>(nmo), 0.0);
-                    for (int u = 0; u < Ncore_; ++u) N[u] = 1.0;
-                    for (int i = 0; i < n_active; ++i)
-                        N[active_mo_indices_[i]] =
-                            (s == 0) ? mic.alpha[i] : mic.beta[i];
-                    double** Mp = agg_at(L, s)->pointer(0);
-                    double** Zp = Zt->pointer(0);
-                    for (int u = 0; u < nmo; ++u)
-                        for (int v = 0; v < nmo; ++v)
-                            Mp[u][v] += C_sa[L] * Zp[u][v] * (N[v] - N[u]);
-                }
-            }
-
-            // Channel (E): carrier aggregates on the active block.
-            for (const auto& fc : sol.fock_carriers) {
-                double** Mp = agg_at(fc.L, fc.spin)->pointer(0);
-                const int smo = active_mo_indices_[fc.s];
-                const int rmo = active_mo_indices_[fc.r];
-                Mp[smo][rmo] += 0.5 * fc.weight;
-                Mp[rmo][smo] += 0.5 * fc.weight;
-            }
-
-            for (auto& kv : agg) {
-                SIGradTargetData::RTEntry e;
-                e.L = kv.first.first;
-                e.spin = kv.first.second;
-                e.U_ao = linalg::doublet(Ca, kv.second, false, false);
-                e.U_ao->set_name("SI NAC model RT U");
-                e.V_ao = Ca;
-                m.rt_entries.push_back(std::move(e));
-            }
-        }
-
-        // Channel (F): K2c cross-Coulomb bilinears.
-        {
-            double** Cp = Ca->pointer(0);
-            const int nso = Ca->rowspi()[0];
-            auto pair_density = [&](int x, int y) {
-                auto Dm = std::make_shared<Matrix>("D_pair", nso, nso);
-                double** Dp = Dm->pointer(0);
-                const int xmo = active_mo_indices_[x];
-                const int ymo = active_mo_indices_[y];
-                for (int mu = 0; mu < nso; ++mu)
-                    for (int nu = 0; nu < nso; ++nu)
-                        Dp[mu][nu] = 0.5 * (Cp[mu][xmo] * Cp[nu][ymo] +
-                                            Cp[mu][ymo] * Cp[nu][xmo]);
-                return Dm;
-            };
-            for (const auto& ec : sol.eri_carriers) {
-                SIGradTargetData::FEntry f;
-                f.D1_ao = pair_density(ec.p, ec.q);
-                f.D2_ao = pair_density(ec.r, ec.s);
-                f.weight = ec.weight;
-                m.f_entries.push_back(std::move(f));
-            }
-        }
-
-        si_model_data_.push_back(std::move(m));
+        out.push_back(std::move(m));
     }
 
     return out;

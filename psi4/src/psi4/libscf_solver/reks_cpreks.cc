@@ -1333,88 +1333,120 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         }
     }
 
-    // 2e channel: rotation-induced microstate densities of every column, ONE
-    // JK pass, then per-column weighted aggregation I_tot / I_i and their
-    // occupation-pattern rows. The (L, spin) slot structure is
-    // column-independent; only the left factors carry Yt.
+    // 2e channel. The rotation-induced density of microstate L, spin s is
+    // W^{Y,s}_L = Ca Yt N^s_L Ca^T = B_core + sum_i n^s_{L,i} B_i with
+    // B_core = (Ca Yt)[:,core] Ca[:,core]^T and B_i = (Ca Yt)[:,a_i] Ca[:,a_i]^T,
+    // since every microstate occupation is 0/1 over the same orbital set. J and
+    // K are linear, so ONE JK pass over the (1 + Na) factor pairs per column
+    // serves every (L, spin); the microstate weights fold the results after:
+    //   I_tot    = 8 S0 J[B_core] + 4 sum_i S1_i J[B_i]
+    //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])
+    //   I_act[i] = 4 S1_i J[B_core] + 2 sum_j S2_ij J[B_j]
+    //              - g (S1_i Ks[B_core] + sum_j T2_ij Ks[B_j])
+    //   S0 = sum_L C_L, S1_i = sum_L C_L (na_i + nb_i),
+    //   S2_ij = sum_L C_L (na_i + nb_i)(na_j + nb_j),
+    //   T2_ij = sum_L C_L (na_i na_j + nb_i nb_j),
+    //   Ks[B] = K[B] + K[B]^T, J of the symmetric part R = B + B^T is 2 J[B].
+    // The f_xc kernel differs per L, so its input R^s_L = R_core + sum_i
+    // n^s_{L,i} R_i is assembled per (column, L, spin) from the same pieces.
     {
         const SharedMatrix& Ca = reel_.Ca_fock_transform;
-        struct Slot { int L; int spin; std::vector<int> occ; SharedMatrix cr; };
-        std::vector<Slot> slots;
-        for (int L : sa_cassette_.microstates()) {
-            if (C_sa_[L] == 0.0) continue;
+        const bool use_k = (x_alpha_ != 0.0);
+        const bool has_core = Ncore_ > 0;
+        const int p_act0 = has_core ? 1 : 0;    // factor-pair index of active 0
+        const int n_pairs = p_act0 + n_active_;  // factor pairs per column
+
+        std::vector<int> Ls;
+        for (int L : sa_cassette_.microstates())
+            if (C_sa_[L] != 0.0) Ls.push_back(L);
+        double S0 = 0.0;
+        std::vector<double> S1(static_cast<size_t>(n_active_), 0.0);
+        std::vector<double> S2(static_cast<size_t>(n_active_) * n_active_, 0.0);
+        std::vector<double> T2(static_cast<size_t>(n_active_) * n_active_, 0.0);
+        for (int L : Ls) {
             const auto& m = sa_cassette_.microstate(L);
-            for (int s = 0; s < 2; ++s) {
-                std::vector<int> occ;
-                for (int c = 0; c < Ncore_; ++c) occ.push_back(c);
-                for (int i = 0; i < n_active_; ++i)
-                    if ((s == 0 ? m.alpha[i] : m.beta[i]) != 0)
-                        occ.push_back(active_mo_[i]);
-                auto cr = std::make_shared<Matrix>("cr", nso_, (int)occ.size());
-                for (size_t o = 0; o < occ.size(); ++o)
-                    C_DCOPY(nso_, &Ca->pointer(0)[0][occ[o]], nmo,
-                            &cr->pointer(0)[0][o], (int)occ.size());
-                slots.push_back({L, s, std::move(occ), cr});
+            const double w = C_sa_[L];
+            S0 += w;
+            for (int i = 0; i < n_active_; ++i) {
+                const double ni = m.alpha[i] + m.beta[i];
+                S1[i] += w * ni;
+                for (int j = 0; j < n_active_; ++j) {
+                    const size_t ij = static_cast<size_t>(i) * n_active_ + j;
+                    S2[ij] += w * ni * (m.alpha[j] + m.beta[j]);
+                    T2[ij] += w * (m.alpha[i] * m.alpha[j] + m.beta[i] * m.beta[j]);
+                }
             }
         }
+
+        // Right factors, shared by every column; left factors carry Yt.
+        auto column_block = [&](const SharedMatrix& M, int first, int ncol) {
+            auto blk = std::make_shared<Matrix>("cols", nso_, ncol);
+            for (int o = 0; o < ncol; ++o)
+                C_DCOPY(nso_, &M->pointer(0)[0][first + o], nmo,
+                        &blk->pointer(0)[0][o], ncol);
+            return blk;
+        };
+        SharedMatrix cr_core;
+        if (has_core) cr_core = column_block(Ca, 0, Ncore_);
+        std::vector<SharedMatrix> cr_act(static_cast<size_t>(n_active_));
+        for (int i = 0; i < n_active_; ++i) cr_act[i] = column_block(Ca, active_mo_[i], 1);
+
         auto& C_left = jk_.C_left();
         auto& C_right = jk_.C_right();
         C_left.clear();
         C_right.clear();
-        // W = C Yt N C^T per (column, L, s): C_left = (C Yt)*occupied cols,
-        // C_right = C*occupied cols. R^s_L = W + W^T.
         auto CY = std::make_shared<Matrix>("CY", nso_, nmo);
         for (int c = 0; c < nY; ++c) {
             CY->gemm(false, false, 1.0, Ca, Yts[c], 0.0);
-            for (const Slot& sl : slots) {
-                const int nocc = (int)sl.occ.size();
-                auto cl = std::make_shared<Matrix>("cl", nso_, nocc);
-                for (size_t o = 0; o < sl.occ.size(); ++o)
-                    C_DCOPY(nso_, &CY->pointer(0)[0][sl.occ[o]], nmo,
-                            &cl->pointer(0)[0][o], nocc);
-                C_left.push_back(cl);
-                C_right.push_back(sl.cr);
+            if (has_core) {
+                C_left.push_back(column_block(CY, 0, Ncore_));
+                C_right.push_back(cr_core);
+            }
+            for (int i = 0; i < n_active_; ++i) {
+                C_left.push_back(column_block(CY, active_mo_[i], 1));
+                C_right.push_back(cr_act[i]);
             }
         }
         jk_.compute();
         const auto& Js = jk_.J();
         const auto& Ks = jk_.K();
+        auto pair_of = [&](int c, int p) { return static_cast<size_t>(c) * n_pairs + p; };
 
-        // f_xc kernel requests: symmetric trial densities R^s = W + W^T per
-        // (column, L); one compute_Vx per microstate across all columns.
-        std::vector<int> uniq_L;
-        std::vector<std::array<int, 2>> slot_of;  // per uniq L: slot per spin
+        // f_xc kernel requests: R^s_L per (column, L); one compute_Vx per
+        // microstate across all columns.
         std::vector<std::pair<SharedMatrix, SharedMatrix>> Vx_req;
         if (kernel_xc_) {
-            std::map<int, std::array<int, 2>> by_L;
-            for (size_t d = 0; d < slots.size(); ++d) {
-                auto it = by_L.emplace(slots[d].L,
-                                       std::array<int, 2>{-1, -1}).first;
-                it->second[slots[d].spin] = static_cast<int>(d);
-            }
-            for (auto& kv : by_L) {
-                uniq_L.push_back(kv.first);
-                slot_of.push_back(kv.second);
-            }
             const auto& CLs = jk_.C_left();
             const auto& CRs = jk_.C_right();
+            auto sym_density = [&](size_t jd) {
+                auto R = std::make_shared<Matrix>("R_piece", nso_, nso_);
+                R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
+                R->add(R->transpose());
+                return R;
+            };
             std::vector<int> req_L;
             std::vector<SharedMatrix> req_Ra, req_Rb;
             for (int c = 0; c < nY; ++c) {
-                for (size_t u = 0; u < uniq_L.size(); ++u) {
-                    SharedMatrix Ra, Rb;
+                SharedMatrix R_core;
+                if (has_core) R_core = sym_density(pair_of(c, 0));
+                std::vector<SharedMatrix> R_act(static_cast<size_t>(n_active_));
+                for (int i = 0; i < n_active_; ++i)
+                    R_act[i] = sym_density(pair_of(c, p_act0 + i));
+                for (int L : Ls) {
+                    const auto& m = sa_cassette_.microstate(L);
+                    SharedMatrix Rs[2];
                     for (int s = 0; s < 2; ++s) {
-                        const int d = slot_of[u][s];
-                        if (d < 0) continue;
-                        const size_t jd = static_cast<size_t>(c) * slots.size() + d;
                         auto R = std::make_shared<Matrix>("R_trial", nso_, nso_);
-                        R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
-                        R->add(R->transpose());
-                        (s == 0 ? Ra : Rb) = R;
+                        if (has_core) R->copy(R_core);
+                        for (int i = 0; i < n_active_; ++i) {
+                            const double n = (s == 0) ? m.alpha[i] : m.beta[i];
+                            if (n != 0.0) R->axpy(n, R_act[i]);
+                        }
+                        Rs[s] = R;
                     }
-                    req_L.push_back(uniq_L[u]);
-                    req_Ra.push_back(Ra);
-                    req_Rb.push_back(Rb);
+                    req_L.push_back(L);
+                    req_Ra.push_back(Rs[0]);
+                    req_Rb.push_back(Rs[1]);
                 }
             }
             Vx_req = xc_kernel_batch(req_L, req_Ra, req_Rb);
@@ -1433,39 +1465,39 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         for (int c = 0; c < nY; ++c) {
             I_tot->zero();
             for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
-            for (size_t d = 0; d < slots.size(); ++d) {
-                const size_t jd = static_cast<size_t>(c) * slots.size() + d;
-                const int L = slots[d].L;
-                const int s = slots[d].spin;
-                const auto& m = sa_cassette_.microstate(L);
-                // I^s' = J(R_tot) - g K(R^{s'}): J goes to both spins, K to s.
-                // core rows: sum_s' n_core (=1 each spin) -> 2 J - g (K^a + K^b).
-                // J(R) = 2 J(W) (J of the symmetric part doubles).
-                // x_alpha == 0: the JK object carries no K vector; skip K reads.
-                const bool use_k = (x_alpha_ != 0.0);
+            if (has_core) {
+                const size_t jd = pair_of(c, 0);
+                I_tot->axpy(8.0 * S0, Js[jd]);
+                for (int i = 0; i < n_active_; ++i) I_act[i]->axpy(4.0 * S1[i], Js[jd]);
                 if (use_k) {
                     Ksym->copy(Ks[jd]);
                     Ksym->add(Ks[jd]->transpose());
+                    I_tot->axpy(-2.0 * x_alpha_ * S0, Ksym);
+                    for (int i = 0; i < n_active_; ++i)
+                        I_act[i]->axpy(-x_alpha_ * S1[i], Ksym);
                 }
-                I_tot->axpy(2.0 * 2.0 * C_sa_[L], Js[jd]);          // both spins' J
-                if (use_k) I_tot->axpy(-x_alpha_ * C_sa_[L], Ksym); // K of spin s
-                for (int i = 0; i < n_active_; ++i) {
-                    const double na = m.alpha[i];
-                    const double nb = m.beta[i];
-                    I_act[i]->axpy((na + nb) * 2.0 * C_sa_[L], Js[jd]);
-                    const double ns = (s == 0) ? na : nb;
-                    if (use_k && ns != 0.0)
-                        I_act[i]->axpy(-x_alpha_ * C_sa_[L] * ns, Ksym);
+            }
+            for (int j = 0; j < n_active_; ++j) {
+                const size_t jd = pair_of(c, p_act0 + j);
+                I_tot->axpy(4.0 * S1[j], Js[jd]);
+                for (int i = 0; i < n_active_; ++i)
+                    I_act[i]->axpy(2.0 * S2[static_cast<size_t>(i) * n_active_ + j], Js[jd]);
+                if (use_k) {
+                    Ksym->copy(Ks[jd]);
+                    Ksym->add(Ks[jd]->transpose());
+                    I_tot->axpy(-x_alpha_ * S1[j], Ksym);
+                    for (int i = 0; i < n_active_; ++i)
+                        I_act[i]->axpy(-x_alpha_ * T2[static_cast<size_t>(i) * n_active_ + j],
+                                       Ksym);
                 }
             }
 
             // f_xc kernel rows: dF^s_L picks V^s (alpha-beta coupled inside);
             // core occupation 1 in both spins, active row i spin-resolved.
             if (kernel_xc_) {
-                for (size_t u = 0; u < uniq_L.size(); ++u) {
-                    const int L = uniq_L[u];
-                    const auto& vx =
-                        Vx_req[static_cast<size_t>(c) * uniq_L.size() + u];
+                for (size_t u = 0; u < Ls.size(); ++u) {
+                    const int L = Ls[u];
+                    const auto& vx = Vx_req[static_cast<size_t>(c) * Ls.size() + u];
                     const auto& m = sa_cassette_.microstate(L);
                     I_tot->axpy(C_sa_[L], vx.first);
                     I_tot->axpy(C_sa_[L], vx.second);

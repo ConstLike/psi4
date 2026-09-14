@@ -62,10 +62,13 @@ struct ResidualDensities {
 /// Residual analog of build_target_densities, driven by the pair multiplier
 /// z_M and back-substituted FON adjoint zeta_n (cpreks::PairResidual).
 /// W_resid = sym(B(z_M) + [z_M,B0]) + sym(occupation Fock rows of C_eff).
+/// BZ must equal aeff.lagrangian_fock_B(z_M); caller-supplied so that one
+/// lagrangian_fock_B_block serves every target and pair.
 ResidualDensities build_residual_densities(
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
+    const SharedMatrix& BZ,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
     const SharedMatrix& H_core,

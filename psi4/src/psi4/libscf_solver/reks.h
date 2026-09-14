@@ -169,15 +169,33 @@ class REKS : public HF {
     bool grad_deck_built_ = false;
 
    public:
-    /// One ordered SI target's state-side gradient inputs, AO basis throughout.
-    struct SIGradTargetData {
+    /// What a nuclear-sweep target is; the electronic contraction is the same
+    /// for every kind, the kind decides the nuclear/dispersion terms, the
+    /// symmetrization, the scale and the published name.
+    enum class SweepKind {
+        State,        ///< SI state gradient (deck target)
+        NacModel,     ///< Hellmann-Feynman coupling numerator / (E_J - E_I)
+        NacResidual,  ///< orbital + FON response part of the coupling
+        SA            ///< SA-REKS ensemble gradient (no deck)
+    };
+
+    /// One nuclear-sweep target, AO basis throughout:
+    ///   g = [nuclear + dispersion] + tr(P h^x) + ext(P) - tr(W S^x)
+    ///       + sum_L C_eff[L] (J^x - g_hf K^x + V_xc^x)[D_L]
+    ///       + (D)+(E) bilinears + (F) cross-Coulomb + XC response of (D)+(E)
+    ///       [+ W_anti half-derivative overlap],  times scale.
+    struct SweepTarget {
+        SweepKind kind = SweepKind::State;
         int cassette = -1;
-        int root = -1;
-        bool followed = false;         ///< the deck's followed target (the returned gradient)
-        double E_m = 0.0;              ///< target energy, Hartree
+        int root = -1;                 ///< State
+        int I = -1;                    ///< NacModel / NacResidual
+        int J = -1;
+        bool followed = false;         ///< the returned gradient (State / SA)
+        double E = 0.0;                ///< report only
+        double scale = 1.0;            ///< NacModel: 1 / (E_J - E_I)
         std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
-        SharedMatrix P_relax_ao;       ///< channel (A) relaxed density
-        SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights
+        SharedMatrix P_ao;             ///< channel (A) density
+        SharedMatrix W_ao;             ///< channel (B) energy-weighted (Pulay) density
         /// Channels (D)+(E), folded per (L, spin): derivative-Fock contraction
         /// tr(R T^{s,l(2e)}_L) with R = (U V^T + V U^T)/2 = Ca M_tot Ca^T,
         /// M_tot the weight-folded MO response + carrier aggregate (symmetric).
@@ -195,47 +213,9 @@ class REKS : public HF {
             double weight;
         };
         std::vector<FEntry> f_entries;
-    };
-
-    /// One SI pair's residual-NAC nuclear-sweep inputs (AO basis): FON-response
-    /// weights C_eff (channel C), residual relaxed density P_zM (channel A), and
-    /// antisymmetric transition-density weight W_anti (half-derivative overlap
-    /// channel).
-    struct SIResidualData {
-        int cassette = -1;
-        int I = -1;
-        int J = -1;
-        std::vector<double> C_eff;
-        SharedMatrix P_zM_ao;
+        /// NacResidual only: antisymmetric transition density contracted with
+        /// the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;
-        /// Energy-weighted (Pulay) density of the residual response, AO. The
-        /// analog of the state W_ew: the residual FON nuclear sweep needs the
-        /// -overlap_grad(W_resid) channel (state Channel B) that the direct FON
-        /// response requires but the state gradient never exercises (dE/dn = 0).
-        SharedMatrix W_resid_ao;
-        /// Two-electron (Coulomb/exchange/XC) response of the z_M orbital-rotation
-        /// density P_zM: the channel-(D) analog of the state relaxed density, folded
-        /// per (microstate L, spin) as R = Ca M_tot Ca^T with M_tot = C^SA_L (z_M o
-        /// (N^s_v - N^s_u)). Mirrors SIGradTargetData::rt_entries with z_M in place of
-        /// the state Z; no carrier (E)/(F) entries (z_M is a pure orbital multiplier).
-        std::vector<SIGradTargetData::RTEntry> rt_entries;
-    };
-
-    /// One SI pair's model-NAC nuclear-sweep inputs (AO basis): the bilinear
-    /// transition-density channels of the Hellmann-Feynman coupling
-    /// N_IJ = a_I^T (dH - E_J dS) a_J. Same channel structure as SIGradTargetData
-    /// (state gradient) but built from the transition column (bra a_I, ket a_J).
-    struct SIModelData {
-        int cassette = -1;
-        int I = -1;
-        int J = -1;
-        double E_I = 0.0;              ///< bra energy (Hartree)
-        double E_J = 0.0;              ///< ket energy (Hartree); denominator E_J - E_I
-        std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
-        SharedMatrix P_relax_ao;       ///< channel (A) transition relaxed density
-        SharedMatrix W_ew_ao;          ///< channel (B) Pulay weights (E_J baked in)
-        std::vector<SIGradTargetData::RTEntry> rt_entries;  ///< channels (D)+(E)
-        std::vector<SIGradTargetData::FEntry> f_entries;    ///< channel (F)
     };
 
     /// True once compute_si() has built the SI gradient deck.
@@ -253,22 +233,16 @@ class REKS : public HF {
     /// the followed surface; it does not order the response.
     [[nodiscard]] bool response_ordered() const;
 
-    /// State-side nuclear-sweep inputs, one per ordered deck target, packed by
-    /// the response run inside finalize(). Throws when no response was run
-    /// (no deck, or the derivative was not ordered at energy time).
-    const std::vector<SIGradTargetData>& si_gradient_data() const;
+    /// Nuclear-sweep targets of the SI deck, packed by the response run inside
+    /// finalize(): the ordered state targets, then each NAC pair's residual,
+    /// then each pair's model column. Throws when no response was run (no
+    /// deck, or the derivative was not ordered at energy time).
+    const std::vector<SweepTarget>& sweep_targets() const;
 
-    /// Residual-NAC sweep inputs, one per deck NAC pair; filled by the
-    /// response run. Empty when no NAC pairs were requested.
-    const std::vector<SIResidualData>& si_residual_data() const {
-        return si_residual_data_;
-    }
-
-    /// Model-NAC sweep inputs, one per deck NAC pair; filled by the response
-    /// run. Empty when no NAC pairs were requested.
-    const std::vector<SIModelData>& si_model_data() const {
-        return si_model_data_;
-    }
+    /// The SA ensemble as a sweep target (no deck): C_eff = C_L, P = sum_L C_L
+    /// (Da_L + Db_L), W = sym(C F_gen C^T) from the generalized Fock. Throws
+    /// when the IPR penalty is on (it enters E_SA but has no derivative here).
+    SweepTarget build_sa_sweep_target();
 
     /// Post-SCF stage bucket; null below report level 4.
     reks::StageBucket* stage_bucket() const;
@@ -278,19 +252,14 @@ class REKS : public HF {
    protected:
 
     /// Run the CP-REKS response for every ordered target of the gradient deck
-    /// and package the nuclear-sweep inputs (AO). Needs the deck, the SCF JK
+    /// and package the nuclear-sweep targets (AO). Needs the deck, the SCF JK
     /// and XC engines and the collocation cache alive; throws for MGGA / VV10 /
-    /// LRC functionals (no analytic SI gradient there). Also fills
-    /// si_residual_data_ and si_model_data_ when the deck carries NAC pairs.
-    std::vector<SIGradTargetData> build_si_gradient_data();
+    /// LRC functionals (no analytic SI gradient there).
+    std::vector<SweepTarget> build_si_gradient_data();
 
     /// Packed by the response run; a deck always carries at least one target,
     /// so empty means "no response was run".
-    std::vector<SIGradTargetData> si_grad_data_;
-
-    std::vector<SIResidualData> si_residual_data_;
-
-    std::vector<SIModelData> si_model_data_;
+    std::vector<SweepTarget> sweep_targets_;
 
     /// Primary (first) cassette result; empty while compute_si() has not run.
     [[nodiscard]] const reks::SIResult& primary_si_result() const;
