@@ -261,6 +261,14 @@ void REKS::setup_potential() {
     }
 }
 
+void REKS::release_uv_potential() {
+    kernel_memo_.reset();
+    if (uv_potential_) {
+        uv_potential_->finalize();
+        uv_potential_.reset();
+    }
+}
+
 void REKS::save_density_and_energy() { Dold_->copy(Da_); }
 
 double REKS::compute_initial_E() { return nuclearrep_ + Da_->vector_dot(H_); }
@@ -851,25 +859,29 @@ void REKS::finalize() {
     // collocation cache (cleared right after finalize() returns) are alive.
     // The gradient phase contracts the packed AO result with its own
     // derivative engines.
-    if (grad_deck_built_ && response_ordered()) {
+    const bool si_gradient_follows = grad_deck_built_ && response_ordered();
+    if (si_gradient_follows) {
         sweep_targets_ = build_si_gradient_data();
         if (reports(4)) log_post_scf_summary("response");
     }
 
-    // End of the energy phase: the SCF workspace and engines go; the record
-    // (Ca snapshot, FONs, E_L, C_L, lagrangians, F_MO rows, F_acc_MO,
-    // SIResults, deck, packed response) stays for the gradient phase and the
-    // driver. rv_potential_ stays: the driver clears its collocation cache
-    // through V_potential() after finalize().
+    // SCF workspace and engines are released; state the gradient phase and
+    // the driver still need stays untouched.
     reks::studio::release_workspace(reel_);
     active_eri_pool_ = reks::ActiveEriTiles();
     C_occ_cache_.reset();
     F_gen_.reset();
     F_gen_workspace_.reset();
-    if (uv_potential_) {
-        uv_potential_->finalize();
-        uv_potential_.reset();
+    // If the SI gradient sweep follows, uv_potential_ only drops its sweep
+    // scratch: the grid, point workers and f_xc memo stay for the gradient's
+    // own XC sweep and release right after it. Otherwise it releases now.
+    if (si_gradient_follows && uv_potential_) {
+        uv_potential_->release_sweep_scratch();
+    } else {
+        release_uv_potential();
     }
+    // rv_potential_ is finalized but not reset: the driver clears its
+    // collocation cache through V_potential() after finalize() returns.
     if (rv_potential_) {
         rv_potential_->finalize();
     }
@@ -4268,23 +4280,26 @@ namespace {
 //         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = Ca Zt,
 // carried as one ResponseColumn {w = C^SA, CY_occ = CZ over the occupied
 // window, carriers A}. Channel (F): the K2c cross-Coulomb pair-density
-// bilinears of the ERI carriers as one active tile over the active window.
+// bilinears of the ERI weight tensor as one active tile over the active window.
 void pack_two_electron_entries(
     const SharedMatrix& Ca, const std::vector<double>& C_sa,
     const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
-    const std::vector<reks::cpreks::FockCarrier>& fock_carriers,
-    const std::vector<reks::cpreks::EriCarrier>& eri_carriers,
+    const reks::cpreks::CarrierAggregates& carriers,
     const reks::studio::Cassette& sa_cassette, int Ncore,
     const std::vector<int>& active_mo_indices, const char* rt_name,
-    UV::ResponseColumn& resp, REKS::SweepTarget::ActiveTile& tile) {
+    UV::ResponseColumn& resp, SharedMatrix& tile_W) {
     const int nmo = Ca->colspi()[0];
     const int nso = Ca->rowspi()[0];
     const int n_active = static_cast<int>(active_mo_indices.size());
     const int n_p = Ncore + n_active;
+    const size_t na2 = static_cast<size_t>(n_active) * n_active;
     for (int i = 0; i < n_active; ++i)
         if (active_mo_indices[i] != Ncore + i)
             throw PSIEXCEPTION("pack_two_electron_entries: active orbitals must be the "
                                "contiguous window [Ncore, Ncore + n_active).");
+    if (!carriers.fock_A.empty() && carriers.n_active != n_active)
+        throw PSIEXCEPTION("pack_two_electron_entries: carrier aggregates are not over the "
+                           "active window.");
 
     auto Zt = std::make_shared<Matrix>("Zt", nmo, nmo);
     double** Zp = Zt->pointer(0);
@@ -4312,37 +4327,26 @@ void pack_two_electron_entries(
         resp.CY_occ.reset();
     }
     resp.carriers.clear();
-    {
-        std::map<std::pair<int, int>, size_t> carrier_at;
-        for (const auto& fc : fock_carriers) {
-            const std::pair<int, int> key{fc.L, fc.spin};
-            auto it = carrier_at.find(key);
-            if (it == carrier_at.end()) {
-                UV::ResponseColumn::Carrier car;
-                car.L = fc.L;
-                car.spin = fc.spin;
-                car.A.assign(static_cast<size_t>(n_active) * n_active, 0.0);
-                resp.carriers.push_back(std::move(car));
-                it = carrier_at.emplace(key, resp.carriers.size() - 1).first;
-            }
-            std::vector<double>& A = resp.carriers[it->second].A;
-            A[static_cast<size_t>(fc.s) * n_active + fc.r] += 0.5 * fc.weight;
-            A[static_cast<size_t>(fc.r) * n_active + fc.s] += 0.5 * fc.weight;
+    for (int L = 0; L < carriers.n_total(); ++L) {
+        for (int s = 0; s < 2; ++s) {
+            if (!carriers.fock_block_nonzero(L, s)) continue;
+            UV::ResponseColumn::Carrier car;
+            car.L = L;
+            car.spin = s;
+            car.A.resize(na2);
+            const double* A = carriers.fock_block(L, s);
+            for (size_t k = 0; k < na2; ++k) car.A[k] = 0.5 * A[k];
+            resp.carriers.push_back(std::move(car));
         }
     }
 
     // Channel (F): the K2c cross-Coulomb bilinears as one active tile over the
-    // active window of Ca.
-    tile.C_act.reset();
-    tile.carriers.clear();
-    if (!eri_carriers.empty()) {
-        tile.C_act = std::make_shared<Matrix>(std::string(rt_name) + " C_act", nso, n_active);
-        double** Cap = Ca->pointer(0);
-        double** Ctp = tile.C_act->pointer(0);
-        for (int mu = 0; mu < nso; ++mu)
-            for (int i = 0; i < n_active; ++i) Ctp[mu][i] = Cap[mu][Ncore + i];
-        for (const auto& ec : eri_carriers)
-            tile.carriers.push_back({ec.p, ec.q, ec.r, ec.s, ec.weight});
+    // active window of Ca, the raw weight tensor as emitted.
+    tile_W.reset();
+    if (carriers.any_eri()) {
+        tile_W = std::make_shared<Matrix>(std::string(rt_name) + " K2c W", static_cast<int>(na2),
+                                          static_cast<int>(na2));
+        std::copy(carriers.eri_W.begin(), carriers.eri_W.end(), tile_W->pointer(0)[0]);
     }
 }
 
@@ -4392,64 +4396,6 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     reks::studio::Cassette union_cassette = reks::studio::make_cassette(
         catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
 
-    ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
-    const auto fsys = reks::cpreks::build_fon_system(
-        grad_deck_, sa_cassette_, union_cassette, sa_fons(), reel_.E_L);
-    reks::scf::build_full_vxc_ao(
-        reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
-        uv_potential_, reel_.Ca_fock_transform, active_mo_indices_);
-    const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
-    const SharedMatrix& Ca = reel_.Ca_fock_transform;
-    const int nmo = Ca->colspi()[0];
-    const int n_active = static_cast<int>(active_mo_indices_.size());
-    const auto rot =
-        reks::cpreks::make_rotation_space(nmo, Ncore_, active_mo_indices_);
-    reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, H_, pol,
-                                  Ncore_, active_mo_indices_, *jk_,
-                                  functional_->x_alpha(), uv_potential_);
-    aeff.set_stage_bucket(stage_bucket());
-    _ss_gfs.release();
-
-    // Base densities are frozen for the whole solve, so memoize the f_xc
-    // kernel slices once, before the CG loop. The grid sweeps read the SCF
-    // collocation cache (built by the driver, shared RV -> UV), still alive here.
-    {
-        ScopedStage _ss_gxk(functional_->needs_xc() ? stage_bucket() : nullptr,
-                            "grad_xc_kernels");
-        const size_t total_doubles = Process::environment.get_memory() / 8;
-        // The memo takes up to half the memory limit (as many keys as fit);
-        // the rest stays with JK, integrals, and the response workspaces.
-        aeff.build_kernel_memo(total_doubles / 2);
-    }
-
-    if (reports(4)) {
-        outfile->Printf("       active orbitals: %d   nmo: %d\n", n_active, nmo);
-        outfile->Printf("       active-ERI pool pairs: %d\n", eri_pool.n_pairs());
-        outfile->Printf("       union SI cassette microstates (K): %zu\n",
-                        union_cassette.K_indices.size());
-        outfile->Printf("       FON response: n_sa = %d   n_relax = %d\n",
-                        fsys.n_sa(), fsys.n_relax());
-        outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
-    }
-
-    // C_sa[L] = sum_k K_weights[k] * C_L(K_k)[L] over catalog microstates;
-    // extra microstates take extra_weights[x] directly.
-    std::vector<double> C_sa(
-        static_cast<size_t>(sa_cassette_.n_total_microstates()), 0.0);
-    {
-        std::vector<double> C_tmp(
-            static_cast<size_t>(sa_cassette_.n_catalog_microstates()), 0.0);
-        for (size_t k = 0; k < sa_cassette_.K_indices.size(); ++k) {
-            sa_cassette_.compute_C_L(sa_cassette_.K_indices[k], sa_fons(), C_tmp);
-            for (int L :
-                 sa_cassette_.config_microstate_writes(sa_cassette_.K_indices[k]))
-                C_sa[L] += sa_cassette_.K_weights[k] * C_tmp[L];
-        }
-        for (int x = 0; x < sa_cassette_.n_extra_microstates(); ++x)
-            C_sa[sa_cassette_.n_catalog_microstates() + x] =
-                sa_cassette_.extra_weights[x];
-    }
-
     // Solve deck: the ordered state targets plus one transition column per
     // coupling pair (directed I -> J: bra a_I, ket a_J, dS rows weighted by
     // the ket energy E_J). The pair columns ride the same batched CG;
@@ -4466,6 +4412,119 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         solve_deck.targets.push_back(tg);
     }
     const size_t n_state_targets = grad_deck_.targets.size();
+
+    ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
+    ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
+    const auto fsys = reks::cpreks::build_fon_system(
+        grad_deck_, sa_cassette_, union_cassette, sa_fons(), reel_.E_L, reks_fon_lower_,
+        fon_micro_cfg_.upper_bound);
+    _ss_gfj.release();
+    const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
+    const SharedMatrix& Ca = reel_.Ca_fock_transform;
+    const int nmo = Ca->colspi()[0];
+    const int n_active = static_cast<int>(active_mo_indices_.size());
+    const auto rot =
+        reks::cpreks::make_rotation_space(nmo, Ncore_, active_mo_indices_);
+
+    // The FON side of every solve-deck target's RHS: Y, the relax multipliers
+    // y1 and the relax forcing of Y's SA block.
+    ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
+    auto fon_rhs = reks::cpreks::assemble_fon_rhs(
+        solve_deck, fsys, si_cassettes_, sa_cassette_, union_cassette, reel_,
+        active_mo_indices_, eri_pool, functional_->x_alpha());
+    _ss_gay.release();
+
+    // Every weighted Fock of the response is a class-row pattern over the global
+    // L space: the solve-deck X assemblies give the target patterns (their y1
+    // relax fold included), the book collects them with the SA and Omega
+    // patterns, and the JK part reads the MO-transformed cache.
+    std::vector<reks::cpreks::XResult> xrs;
+    ScopedStage _ss_gxd(stage_bucket(), "grad_assemble_X_deck");
+    for (size_t t = 0; t < solve_deck.targets.size(); ++t)
+        xrs.push_back(reks::cpreks::assemble_X(
+            solve_deck, static_cast<int>(t), rot,
+            si_cassettes_[solve_deck.targets[t].cassette], sa_cassette_, reel_,
+            active_mo_indices_, eri_pool, functional_->x_alpha()));
+    _ss_gxd.release();
+    ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
+    reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
+        fsys, sa_cassette_, union_cassette, reel_, xrs, fon_rhs);
+    const reks::cpreks::FockCacheMO cache =
+        reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
+    _ss_gfb.release();
+
+    // XC part: ONE grid sweep over the microstates of the global L space
+    // gives every pattern's XC class rows, the (1 + n_active) full AO XC
+    // matrices of the SA pattern, and the f_xc kernel memo of the weighted
+    // SA base densities (as many keys as fit half of the free memory; the
+    // rest stays with the solve workspaces). The sweep reads the SCF
+    // collocation cache (built by the driver, shared RV -> UV), still alive
+    // here.
+    psi::UV::MicrostateSet set;
+    if (functional_->needs_xc()) {
+        if (!uv_potential_)
+            throw PSIEXCEPTION(
+                "REKS::build_si_gradient_data: XC content needs the UV potential "
+                "of the energy phase for the pattern sweep (none alive).");
+        ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
+        const int n_total = sa_cassette_.n_total_microstates();
+        set.Ca = Ca;
+        set.Ncore = Ncore_;
+        set.nact = n_active;
+        for (int L = 0; L < n_total; ++L) {
+            const auto& m = sa_cassette_.microstate(L);
+            std::vector<double> oa(n_active), ob(n_active);
+            for (int i = 0; i < n_active; ++i) {
+                oa[i] = m.alpha[i];
+                ob[i] = m.beta[i];
+            }
+            set.occ_a.push_back(std::move(oa));
+            set.occ_b.push_back(std::move(ob));
+        }
+        std::vector<psi::UV::FockPattern> patterns(book.W.size());
+        for (size_t p = 0; p < book.W.size(); ++p) patterns[p].W = book.W[p];
+        patterns[book.sa_full].full_ao = true;
+        std::vector<char> memo_key(n_total, 0);
+        for (int L : sa_cassette_.microstates())
+            if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 1;
+        const uint64_t mem_limit = Process::environment.get_memory();
+        const uint64_t used = reks::rss_now();
+        const size_t budget = (mem_limit > used ? mem_limit - used : 0) / 16;
+        psi::UV::PatternResult pr =
+            uv_potential_->compute_V_microstates_patterns(set, patterns, memo_key, budget);
+        if (reports(4)) {
+            const auto& s = pr.split;
+            outfile->Printf(
+                "  [TIME] pattern sweep (thread-summed s): prologue=%.2f xc_d2=%.2f xc_d1=%.2f "
+                "copy=%.2f coef=%.2f cw=%.2f rows=%.2f ao=%.2f\n",
+                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.rows, s.ao);
+        }
+        book.rows = std::move(pr.rows);
+        book.ao_xc = std::move(pr.ao[book.sa_full]);
+        kernel_memo_ = pr.memo;
+    }
+
+    ScopedStage _ss_gen(stage_bucket(), "grad_engine");
+    reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
+                                  active_mo_indices_, *jk_, functional_->x_alpha(),
+                                  uv_potential_, book, cache, std::move(set));
+    aeff.set_memo(kernel_memo_);
+    aeff.set_stage_bucket(stage_bucket());
+    _ss_gen.release();
+    _ss_gfs.release();
+
+    if (reports(4)) {
+        outfile->Printf("       active orbitals: %d   nmo: %d\n", n_active, nmo);
+        outfile->Printf("       active-ERI pool pairs: %d\n", eri_pool.n_pairs());
+        outfile->Printf("       union SI cassette microstates (K): %zu\n",
+                        union_cassette.K_indices.size());
+        outfile->Printf("       FON response: n_sa = %d   n_relax = %d\n",
+                        fsys.n_sa(), fsys.n_relax());
+        outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
+    }
+
+    // SA-ensemble weights C_sa[L] over the global L space (extras included).
+    const std::vector<double>& C_sa = book.W[book.sa_full];
 
     // Residual-NAC ingredients per coupling pair: the signed adiabatic
     // transition-RDM antisymmetric block M (orbital channel) and the sa-space
@@ -4503,25 +4562,11 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // Every target's CP-REKS response system solved in one batched Krylov run.
     ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
     const auto sols = reks::cpreks::solve_targets(
-        solve_deck, rot, fsys, aeff, si_cassettes_, sa_cassette_,
-        union_cassette, reel_, H_, pol, Ncore_, active_mo_indices_, eri_pool,
-        functional_->x_alpha(), pair_M_active, pair_w, &pair_resids,
-        1e-9, 200, options_.get_int("PRINT"), reports(4) ? 1 : 0);
+        rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, cache,
+        sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
+        pair_w, &pair_resids, 1e-9, 200, options_.get_int("PRINT"),
+        reports(4) ? 1 : 0);
     _ss_gst.release();
-
-    // B(Z) Fock-derivative block, one batched JK pass for every multiplier:
-    // the solve_deck columns (state targets, then each pair's transition
-    // column) and, after them, each pair's residual z_M.
-    const size_t n_solve_targets = solve_deck.targets.size();
-    std::vector<SharedMatrix> BZs;
-    {
-        ScopedStage _ss_gfb(stage_bucket(), "grad_fock_B_block");
-        std::vector<std::vector<double>> Zs;
-        Zs.reserve(n_solve_targets + pair_resids.size());
-        for (size_t t = 0; t < n_solve_targets; ++t) Zs.push_back(sols[t].Z);
-        for (const auto& prs : pair_resids) Zs.push_back(prs.z_M);
-        BZs = aeff.lagrangian_fock_B_block(Zs);
-    }
 
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
     // residual relaxed density (channels A/C), and the antisymmetric
@@ -4540,8 +4585,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
             const auto& pr = grad_deck_.nac_pairs[pidx];
             const auto rdens = reks::response::build_residual_densities(
-                rot, fsys, aeff, BZs[n_solve_targets + pidx], sa_cassette_, reel_,
-                H_, pol, Ncore_, active_mo_indices_, pair_resids[pidx].z_M,
+                rot, fsys, aeff, pair_resids[pidx].B, sa_cassette_, reel_,
+                Ncore_, active_mo_indices_, pair_resids[pidx].z_M,
                 pair_resids[pidx].zeta_n);
 
             SweepTarget rd;
@@ -4576,8 +4621,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
             // Supplies the two-electron cancellation that core_h(P_zM)
             // (channel A) is missing on its own.
             pack_two_electron_entries(
-                Ca, C_sa, rot, pair_resids[pidx].z_M, {}, {}, sa_cassette_, Ncore_,
-                active_mo_indices_, "SI NAC residual", rd.resp, rd.tile);
+                Ca, C_sa, rot, pair_resids[pidx].z_M, {}, sa_cassette_, Ncore_,
+                active_mo_indices_, "SI NAC residual", rd.resp, rd.tile_W);
 
             residuals.push_back(std::move(rd));
         }
@@ -4589,9 +4634,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         const auto& tg = grad_deck_.targets[t];
         const auto& sol = sols[t];
         const auto dens = reks::response::build_target_densities(
-            grad_deck_, static_cast<int>(t), rot, fsys, aeff, sol, BZs[t],
-            si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
-            pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
+            rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
+            union_cassette, reel_, Ncore_, active_mo_indices_);
 
         SweepTarget d;
         d.kind = SweepKind::State;
@@ -4626,8 +4670,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         }
 
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.fock_carriers, sol.eri_carriers, sa_cassette_,
-            Ncore_, active_mo_indices_, "SI", d.resp, d.tile);
+            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
+            Ncore_, active_mo_indices_, "SI", d.resp, d.tile_W);
 
         out.push_back(std::move(d));
     }
@@ -4649,9 +4693,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         const auto& tg = solve_deck.targets[ti];
         const auto& sol = sols[ti];
         const auto dens = reks::response::build_target_densities(
-            solve_deck, static_cast<int>(ti), rot, fsys, aeff, sol, BZs[ti],
-            si_cassettes_[tg.cassette], sa_cassette_, union_cassette, reel_, H_,
-            pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha());
+            rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
+            union_cassette, reel_, Ncore_, active_mo_indices_);
 
         SweepTarget m;
         m.kind = SweepKind::NacModel;
@@ -4666,8 +4709,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         m.W_ao->set_name("SI NAC model W_ew AO");
 
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.fock_carriers, sol.eri_carriers, sa_cassette_,
-            Ncore_, active_mo_indices_, "SI NAC model", m.resp, m.tile);
+            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
+            Ncore_, active_mo_indices_, "SI NAC model", m.resp, m.tile_W);
 
         out.push_back(std::move(m));
     }
@@ -8434,21 +8477,24 @@ const char* const kPostScfStageOrder[] = {
     "si_diagonalize",
     "state_properties",  "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
-    "grad_response_data", "grad_fon_system",   "grad_xc_kernels",
-    "grad_residual_fon",  "grad_solve_targets", "grad_residual_nac",
+    "grad_response_data", "grad_fon_system",   "grad_fon_jacobian",
+    "grad_assemble_Y",    "grad_assemble_X_deck", "grad_fock_book",
+    "grad_xc_patterns",   "grad_engine",        "grad_residual_fon",
+    "grad_solve_targets",
+    "grad_residual_nac",  "grad_rhs_jk",        "grad_rhs_xc",
     "grad_cg_jk",         "grad_cg_xc",         "grad_cg_algebra",
-    "grad_fock_B_block",  "grad_assemble_X",    "grad_model_nac",
-    "grad_jk_slots",      "grad_jk_gradient",   "grad_xc_gradient",
+    "grad_assemble_X",    "grad_model_nac",
+    "grad_xc_gradient",   "grad_jk_slots",      "grad_jk_gradient",
     "grad_assemble",      "grad_nac",
 };
 
 const char* const kJkSubstages[] = {
-    "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri", "grad_cg_jk",
-    "grad_jk_gradient",
+    "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri", "grad_rhs_jk",
+    "grad_cg_jk", "grad_jk_gradient",
 };
 const char* const kXcSubstages[] = {
     "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_compute_si",
-    "grad_xc_kernels", "grad_cg_xc", "grad_xc_gradient",
+    "grad_xc_patterns", "grad_rhs_xc", "grad_cg_xc", "grad_xc_gradient",
 };
 
 double sum_keys(const reks::StageBucket& bucket,
@@ -8480,9 +8526,10 @@ void print_memory_breakdown(const reks::StageBucket& bucket,
         if (it == bucket.end() || it->second.calls == 0) continue;
         const reks::StageStat& st = it->second;
         const double d = mib(st.rss_out) - mib(st.rss_in);
-        outfile->Printf("[MEM]   %-30s in=%9.1fMiB  out=%9.1fMiB  d=%+8.1fMiB  peak=%9.1fMiB%s  calls=%d\n",
+        outfile->Printf("[MEM]   %-30s in=%9.1fMiB  out=%9.1fMiB  d=%+8.1fMiB  peak=%9.1fMiB%s"
+                        "  use=%9.1f->%9.1fMiB  calls=%d\n",
                         keys[i], mib(st.rss_in), mib(st.rss_out), d, mib(st.rss_peak),
-                        st.set_peak ? "*" : " ", st.calls);
+                        st.set_peak ? "*" : " ", mib(st.use_in), mib(st.use_out), st.calls);
     }
 }
 
@@ -8534,8 +8581,8 @@ void REKS::log_post_scf_summary(const char* phase_label) const {
     print_breakdown(post_scf_times_, kPostScfStageOrder, n_keys);
     outfile->Printf("\n");
     log_jk_xc_summary_(phase_label, post_scf_times_, total);
-    outfile->Printf("[MEM] POST-SCF (%s done)  rss=%.1fMiB  peak=%.1fMiB\n", phase_label,
-                    mib(reks::rss_now()), mib(reks::rss_peak()));
+    outfile->Printf("[MEM] POST-SCF (%s done)  rss=%.1fMiB  peak=%.1fMiB  use=%.1fMiB\n", phase_label,
+                    mib(reks::rss_now()), mib(reks::rss_peak()), mib(reks::heap_in_use()));
     print_memory_breakdown(post_scf_times_, kPostScfStageOrder, n_keys);
 }
 

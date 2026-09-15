@@ -276,29 +276,30 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
 struct MixedFacJet { double v, di, dj, dij; };
 
 // Value, both 1st derivatives and the mixed 2nd derivative of one factor w.r.t. the FON
-// DOFs (gt, gi, ci) and (gt, gj, cj). One Horner fold over the factor's window carries
-// its product R and its three derivatives at once; dij is identically zero for a linear
-// factor, and for the other kinds it is nonzero only where the window reaches both DOFs.
+// DOFs (gen_i, gi, ci) and (gen_j, gj, cj), of the same or of different generations.
+// One Horner fold over the factor's window carries its product R and its three
+// derivatives at once; dij is identically zero for a linear factor, and for the other
+// kinds it is nonzero only where the window reaches both DOFs.
 template <typename FonsT>
 inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValue* fv,
                                         const int* value_ref,
-                                        const FonsT& fons, int gt, int gi, int ci,
-                                        int gj, int cj, const DerivCtx& ctx) {
+                                        const FonsT& fons, int gen_i, int gi, int ci,
+                                        int gen_j, int gj, int cj, const DerivCtx& ctx) {
     const int wi = ctx.geminal_width[gi];
     const int wj = ctx.geminal_width[gj];
     if (f.kind == kFactorLinear) {
         const FonValue& s = fv[value_ref[f.value_ref]];
         return { fon_value_at(s, fons),
-                 fon_value_dof_deriv(s, gt, gi, ci, wi),
-                 fon_value_dof_deriv(s, gt, gj, cj, wj), 0.0 };
+                 fon_value_dof_deriv(s, gen_i, gi, ci, wi),
+                 fon_value_dof_deriv(s, gen_j, gj, cj, wj), 0.0 };
     }
     // R, dR/dx_i, dR/dx_j, d2R/(dx_i dx_j) by Horner fold (sub-factors linear)
     double R = 1.0, dRi = 0.0, dRj = 0.0, d2Rij = 0.0;
     for (int k = 0; k < f.window_n; ++k) {
         const FonValue& s = fv[value_ref[f.window_off + k]];
         double vs = fon_value_at(s, fons);
-        double di = fon_value_dof_deriv(s, gt, gi, ci, wi);
-        double dj = fon_value_dof_deriv(s, gt, gj, cj, wj);
+        double di = fon_value_dof_deriv(s, gen_i, gi, ci, wi);
+        double dj = fon_value_dof_deriv(s, gen_j, gj, cj, wj);
         d2Rij = d2Rij * vs + dRi * dj + dRj * di;    // old dRi,dRj,R before update
         dRi   = dRi   * vs + R * di;
         dRj   = dRj   * vs + R * dj;
@@ -365,11 +366,11 @@ inline void eval_shared_det_term_jet(const SharedDetTerm& tm,
     deriv = c * dP;
 }
 
-// d2C_L/(dx_i dx_j) over a weight row's cells; x_i,x_j = FON DOFs (gen,g_i,c_i),(gen,g_j,c_j).
+// d2C_L/(dx_i dx_j) over a weight row's cells; x_i,x_j = FON DOFs (gen_i,g_i,c_i),(gen_j,g_j,c_j).
 template <typename FonsT>
 inline void eval_weight_mixed_deriv(const BlockPools& bp, int cell_off, int cell_n,
                                     const FonsT& fons, const DerivCtx& ctx,
-                                    int gen, int g_i, int c_i, int g_j, int c_j,
+                                    int gen_i, int g_i, int c_i, int gen_j, int g_j, int c_j,
                                     std::vector<double>& d2C_mixed) {
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
@@ -380,7 +381,7 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, int cell_off, int cell
             for (int k = 0; k < tm.fon_n; ++k) {
                 const OccupationFactor& f = bp.factor[bp.diag_factor_ref[tm.fon_off + k]];
                 MixedFacJet j = fon_factor_mixed_jet(f, bp.fon_value, bp.fon_value_ref,
-                                                     fons, gen, g_i, c_i, g_j, c_j, ctx);
+                                                     fons, gen_i, g_i, c_i, gen_j, g_j, c_j, ctx);
                 d2Pij = d2Pij * j.v + dPi * j.dj + dPj * j.di + P * j.dij;   // old dPi,dPj,P before update
                 dPi   = dPi   * j.v + P * j.di;
                 dPj   = dPj   * j.v + P * j.dj;

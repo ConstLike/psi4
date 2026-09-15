@@ -459,9 +459,36 @@ class BlockOPoints {
     const std::vector<int>& functions_local_to_global() const { return functions_local_to_global_; }
 };
 
+/// Per-point work of BeckeWeightDerivatives::weight_derivative, sized for natom atoms;
+/// the caller owns one per thread.
+struct BeckeWeightScratch {
+    /// Distance and unit vector from every atom to the point.
+    std::vector<double> dist, uvec;
+    /// Cell values s_ij and ds_ij/dmu per atom pair.
+    std::vector<double> smat, dsmat;
+    /// Per row i: product of the nonzero s_ij, count of zero s_ij and the last zero column.
+    std::vector<double> prodnz;
+    std::vector<int> nzero, jzero;
+    /// Cell products N_i and the derivatives of N_A and Z = sum_i N_i.
+    std::vector<double> N, dNA, dZ;
+    explicit BeckeWeightScratch(int natom = 0) { resize(natom); }
+    void resize(int natom) {
+        dist.resize(natom);
+        uvec.resize(3 * natom);
+        smat.resize(natom * natom);
+        dsmat.resize(natom * natom);
+        prodnz.resize(natom);
+        nzero.resize(natom);
+        jzero.resize(natom);
+        N.resize(natom);
+        dNA.resize(3 * natom);
+        dZ.resize(3 * natom);
+    }
+};
+
 /// Analytic geometric derivatives of the nuclear-partition grid weights.
 /// Value formula mirrors NuclearWeightMgr (cubature.cc); derivatives follow
-/// B. G. Johnson, P. M. W. Gill, J. A. Pople, J. Chem. Phys. 98, 5612 (1993).
+/// Johnson, B. G.; Gill, P. M. W.; Pople, J. A. J. Chem. Phys. 1993, 98, 5612.
 class BeckeWeightDerivatives {
    protected:
     /// Must match NuclearWeightMgr::NuclearSchemes and MolecularGridOptions::nucscheme
@@ -469,8 +496,12 @@ class BeckeWeightDerivatives {
 
     enum NuclearSchemes scheme_;
     std::shared_ptr<Molecule> molecule_;
+    /// Nuclear coordinates, xyz_[3 A + c] = R_A[c]
+    std::vector<double> xyz_;
     /// inv_dist_[A][B] = 1 / |R_A - R_B|
     std::vector<double> inv_dist_;
+    /// Pair unit vectors evec_[3 (A natom + B) + c] = (R_A - R_B)[c] / |R_A - R_B|
+    std::vector<double> evec_;
     /// Atomic-size adjustment a_ij of the cell function argument
     std::vector<double> amatrix_;
 
@@ -480,14 +511,11 @@ class BeckeWeightDerivatives {
    public:
     BeckeWeightDerivatives(std::shared_ptr<Molecule> molecule, int scheme);
 
-    /// Nuclear partition weight at point r for parent atom A
-    double weight(double x, double y, double z, int A) const;
-
     /// Nuclear partition weight and its total geometric derivative for a grid point
     /// attached to parent atom A (the point translates rigidly with A; the parent row
     /// is obtained from translational invariance). dw must hold natom x 3 doubles,
-    /// row B = d w_nuc / d R_B. Returns the weight value.
-    double weight_derivative(double x, double y, double z, int A, double* dw) const;
+    /// row B = d w_nuc / d R_B; scratch is sized for this molecule. Returns the weight value.
+    double weight_derivative(double x, double y, double z, int A, double* dw, BeckeWeightScratch& scratch) const;
 };
 
 class BasisExtents {

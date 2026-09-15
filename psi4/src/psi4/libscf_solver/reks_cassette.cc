@@ -295,8 +295,8 @@ void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
     eval_weight_deriv(bp, w->cell_off, w->cell_n, fons, dctx, gen, g, comp, dC, d2C);
 }
 
-void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i,
-                                           int g_j, int c_j,
+void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
+                                           int gen_j, int g_j, int c_j,
                                            const FONSnapshot& fons,
                                            std::vector<double>& d2C_mixed) const {
     const uint8_t* base = catalog_.base;
@@ -304,14 +304,14 @@ void Cassette::compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i,
         d2C_mixed.resize(catalog_.data->n_microstates);
     for (int L : config_microstate_writes(K)) d2C_mixed[L] = 0.0;
     // Same DOF twice is not a mixed derivative; distinct comps of one geminal are.
-    if (g_i == g_j && c_i == c_j) return;
+    if (gen_i == gen_j && g_i == g_j && c_i == c_j) return;
     const WeightCell* w = weight_row(catalog_, base, K);
     if (!w) return;
     const BlockPools bp = catalog_.block_pools(base);
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
     eval_weight_mixed_deriv(bp, w->cell_off, w->cell_n, fons, dctx,
-                            gen, g_i, c_i, g_j, c_j, d2C_mixed);
+                            gen_i, g_i, c_i, gen_j, g_j, c_j, d2C_mixed);
 }
 
 int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons,

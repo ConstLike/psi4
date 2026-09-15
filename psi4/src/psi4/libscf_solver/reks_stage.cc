@@ -32,7 +32,9 @@
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #else
+#include <malloc.h>
 #include <unistd.h>
 #include <cstdio>
 #endif
@@ -80,6 +82,18 @@ std::uint64_t rss_peak() {
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
     return static_cast<std::uint64_t>(ru.ru_maxrss) * 1024u;  // kilobytes
+#endif
+}
+
+std::uint64_t heap_in_use() {
+#if defined(__APPLE__)
+    malloc_statistics_t st;
+    malloc_zone_statistics(nullptr, &st);
+    return static_cast<std::uint64_t>(st.size_in_use);
+#else
+    // uordblks: bytes in the malloc arena; hblkhd: bytes in mmap'd blocks bypassing it.
+    const struct mallinfo2 mi = mallinfo2();
+    return static_cast<std::uint64_t>(mi.uordblks) + static_cast<std::uint64_t>(mi.hblkhd);
 #endif
 }
 

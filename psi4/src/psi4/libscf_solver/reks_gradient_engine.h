@@ -458,7 +458,7 @@ class REKSGradientEngine {
     /// H_ff for block (s, gen), n_fon x n_fon row-major over its free FON DOFs.
     /// H[i,i]        = sum_L wd.d2C_row(i)[L] * E_L[L]
     /// H[i,j] (i!=j) = sum_K w_K * sum_L (d2C^K / dx_i dx_j) * E_L[L]
-    ///   via sa_cassette.compute_mixed_weight_derivs(gen, ...). K runs over run
+    ///   via sa_cassette.compute_mixed_weight_derivs(K, gen, ...). K runs over run
     ///   sector s's configs only.
     static std::vector<double> fon_hessian_from(const WeightDerivs& wd, int s, int gen,
                                                 const studio::Cassette& sa_cassette,
@@ -489,7 +489,8 @@ class REKSGradientEngine {
                 for (int pos : positions) {
                     const int    K   = sa_cassette.K_indices[pos];
                     const double w_K = sa_cassette.K_weights[pos];
-                    sa_cassette.compute_mixed_weight_derivs(gen, K, g_i, c_i, g_j, c_j, fons, d2C_mix);
+                    sa_cassette.compute_mixed_weight_derivs(K, gen, g_i, c_i, gen, g_j, c_j, fons,
+                                                            d2C_mix);
                     for (int L : sa_cassette.config_dep(K).microstate_writes)
                         acc += w_K * d2C_mix[L] * E_L[L];
                 }

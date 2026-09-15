@@ -101,8 +101,6 @@ void release_workspace(Reel& reel) {
     reel.Vxc_arows_b_L.clear();
     reel.Vxc_diag_a_L.clear();
     reel.Vxc_diag_b_L.clear();
-    reel.Vxc_AO_a_L.clear();
-    reel.Vxc_AO_b_L.clear();
     reel.V_acc_xc_a.reset();
     reel.V_acc_xc_b.reset();
 

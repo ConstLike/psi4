@@ -261,44 +261,64 @@ class UV : public VBase {
     };
     MicrostateScratch ms_scratch_;
 
-    /// Per-thread scratch of compute_Vx_microstates_mo, retained across calls and rebuilt
-    /// only when Shape changes. Accumulators are zeroed per call or per block by the sweep.
+    /// Per-thread scratch of the two class-row sweeps (compute_Vx_microstates_mo,
+    /// compute_V_microstates_patterns), retained across calls and rebuilt only when Shape
+    /// changes. Accumulators are zeroed per call or per block by the sweep.
     struct ResponseScratch {
         struct Shape {
+            int sweep = -1;      ///< 0: f_xc response columns, 1: potential patterns
             int nbf = -1;
             int nmo = -1;
             int n_p = -1;
             int nact = -1;
             int n_micro = -1;
             int n_strings = -1;
-            int ncols = -1;
-            int n_eval = -1;     ///< keys evaluated on the fly per block (not memoized)
-            int chunk = -1;      ///< keys per batched functional call; 0 when n_eval == 0
+            int ncols = -1;      ///< response columns, or patterns
+            int n_eval = -1;     ///< keys evaluated on the fly per block (response: f_xc; patterns: potential)
+            int chunk = -1;      ///< keys per batched call of the on-the-fly worker; 0 when n_eval == 0
+            int n_memo = -1;     ///< pattern sweep: memo keys evaluated at deriv 2 per block
+            int chunk_memo = -1; ///< keys per batched call of the memo worker; 0 when n_memo == 0
+            int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices
             int max_points = -1;
             int max_functions = -1;
             int ansatz = -1;
             int num_threads = -1;
             bool operator==(const Shape& o) const {
-                return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
+                return sweep == o.sweep && nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
                        n_micro == o.n_micro && n_strings == o.n_strings && ncols == o.ncols &&
-                       n_eval == o.n_eval && chunk == o.chunk && max_points == o.max_points &&
+                       n_eval == o.n_eval && chunk == o.chunk && n_memo == o.n_memo &&
+                       chunk_memo == o.chunk_memo && n_ao == o.n_ao && max_points == o.max_points &&
                        max_functions == o.max_functions && ansatz == o.ansatz &&
                        num_threads == o.num_threads;
             }
         };
         struct Thread {
             SharedMatrix Cloc, chi, chix, chiy, chiz;
+            /// Response sweep: one column's lam = phi CY_occ with its gradient.
             SharedMatrix ClocY, lam, lamx, lamy, lamz;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam;
+            /// Stacked class-row projection: Q0..Qz are max_points x (ncols n_p), wa is
+            /// (ncols n_p) x max_functions.
             SharedMatrix Q0, Qx, Qy, Qz, wa;
-            /// Trial-density pieces and class potentials per column: [ncols][1+nact][4][max_points].
+            /// Response sweep: trial-density pieces per column [ncols][1+nact][4][max_points];
+            /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points].
             std::vector<double> pieces, acc;
-            /// One (L, column) pair's trial densities, gamma contractions and coefficients.
+            /// Response sweep: one (L, column) pair's trial densities and coefficients.
             std::vector<double> trial, coef;
-            /// Kernel slices of the on-the-fly keys on the current block: [n_eval][nslices][npoints].
+            /// Functional values of the keys on the current block: response sweep
+            /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
+            /// [n_memo + n_eval][ne][npoints] (first derivatives).
             std::vector<double> eval_slab;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
+            /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
+            /// table S [(key, spin)][ng][max_points], the AO projection work (T npoints x
+            /// nlocal, Vloc nlocal x nlocal) and the full AO accumulators [n_ao][1+nact].
+            std::map<std::string, SharedVector> bin_memo;
+            std::shared_ptr<SuperFunctional> bworker_memo;
+            std::vector<double> S;
+            SharedMatrix T, Vloc;
+            std::vector<SharedMatrix> ao;
             /// Weighted-AO occupied rows per column: [ncols][n_p][nbf].
             std::vector<double> wrows;
         };
@@ -306,6 +326,8 @@ class UV : public VBase {
         std::vector<Thread> threads;
     };
     ResponseScratch rx_scratch_;
+    /// Rebuilds rx_scratch_ for shape when it differs from the retained one.
+    void build_response_scratch(const ResponseScratch::Shape& shape);
 
     /// Per-thread scratch of compute_gradient_microstates_mo, retained across calls and
     /// rebuilt only when Shape changes. Accumulators are zeroed per block by the sweep.
@@ -317,23 +339,24 @@ class UV : public VBase {
             int nact = -1;
             int n_micro = -1;
             int n_strings = -1;
-            int n_keys = -1;
+            int n_d1 = -1;       ///< canonical pairs evaluated at deriv 1 per block
+            int chunk_d1 = -1;   ///< pairs per batched call of the deriv-1 worker; 0 when n_d1 == 0
+            int n_d2 = -1;       ///< canonical pairs evaluated at deriv 2 per block (no slab, responding)
+            int chunk_d2 = -1;   ///< pairs per batched call of the deriv-2 worker; 0 when n_d2 == 0
             int ntargets = -1;
             int n_resp = -1;     ///< targets carrying a response column
-            int chunk = -1;      ///< keys per batched functional call
             int max_points = -1;
             int max_functions = -1;
             int ansatz = -1;
-            int fderiv = -1;     ///< functional derivative level (2 when any target responds)
             int num_threads = -1;
             int natom = -1;
             bool operator==(const Shape& o) const {
                 return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
-                       n_micro == o.n_micro && n_strings == o.n_strings && n_keys == o.n_keys &&
-                       ntargets == o.ntargets && n_resp == o.n_resp && chunk == o.chunk &&
+                       n_micro == o.n_micro && n_strings == o.n_strings && n_d1 == o.n_d1 &&
+                       chunk_d1 == o.chunk_d1 && n_d2 == o.n_d2 && chunk_d2 == o.chunk_d2 &&
+                       ntargets == o.ntargets && n_resp == o.n_resp &&
                        max_points == o.max_points && max_functions == o.max_functions &&
-                       ansatz == o.ansatz && fderiv == o.fderiv && num_threads == o.num_threads &&
-                       natom == o.natom;
+                       ansatz == o.ansatz && num_threads == o.num_threads && natom == o.natom;
             }
         };
         struct Thread {
@@ -342,9 +365,11 @@ class UV : public VBase {
             /// lam = phi CY_occ with its gradient.
             std::vector<SharedMatrix> ClocY, lam, lamx, lamy, lamz;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
-            /// Functional values per key on the block [n_keys][nval][npoints]: the first
-            /// derivatives, then (at fderiv 2) the kernel slices in KernelSlice order.
-            std::vector<double> vals_slab;
+            /// Functional values per canonical pair on the block: vals1 [n_d1][ne1][npoints]
+            /// holds the first derivatives of the deriv-1 pairs, vals2 [n_d2][ne1 + nslices]
+            /// [npoints] those of the deriv-2 pairs followed by their kernel slices in
+            /// KernelSlice order.
+            std::vector<double> vals1, vals2;
             /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
             std::vector<double> vec1;
             /// Response pieces per responding target [n_resp][1+nact][4][max_points], one
@@ -359,8 +384,10 @@ class UV : public VBase {
             SharedMatrix TA, tC, U1, Q, Q2, T2;
             std::vector<double> colsum, dw;
             std::vector<SharedMatrix> G;
-            std::map<std::string, SharedVector> bin;
-            std::shared_ptr<SuperFunctional> bworker;
+            /// The deriv-1 worker of the pairs (memoized or without response) and the
+            /// deriv-2 worker of the pairs whose kernel slices no memo slab provides.
+            std::map<std::string, SharedVector> bin_d1, bin_d2;
+            std::shared_ptr<SuperFunctional> bworker_d1, bworker_d2;
         };
         Shape shape;
         std::vector<Thread> threads;
@@ -416,6 +443,9 @@ class UV : public VBase {
     ~UV() override;
 
     void initialize() override;
+    /// Releases the per-thread scratch of the SCF and class-row microstate sweeps while
+    /// the grid and the point workers stay for the gradient sweep.
+    void release_sweep_scratch();
     void finalize() override;
 
     void compute_V(std::vector<SharedMatrix> ret) override;
@@ -434,13 +464,11 @@ class UV : public VBase {
     ///     MO column window [mo_lo, mo_lo + mo_width), mo_width taken from the arows;
     ///   - diag_{a,b}[L]  [nmo]: diagonal of C^T V_xc^L C, only when need_diag; left
     ///     empty otherwise;
-    ///   - V_acc_{a,b} [nbf x nbf]: ONE C_L-weighted AO back-projection Sum_L C_L V_xc^L_{a,b},
+    ///   - V_acc_{a,b} [nbf x nbf]: ONE C_L-weighted AO back-projection sum_L C_L V_xc^L_{a,b},
     ///     skipped entirely when the pair is null;
     ///   - quad_values_["RHO_A"/"RHO_B"] = quadrature integral of the C_L-weighted
     ///     total density (grid-electron diagnostic, closed-shell RHO convention).
     /// occ over the first n_p = Ncore+n_active columns (active contiguous: active_mo[i]=Ncore+i).
-    /// Vfull_a/Vfull_b (optional): per-L FULL AO V_xc^L into caller-allocated
-    /// nbf x nbf matrices (LDA/GGA only; throws for MGGA).
     void compute_V_microstates_mo(SharedMatrix Ca_full,
                                   int Ncore, int n_active,
                                   const std::vector<int>& active_mo,
@@ -457,16 +485,47 @@ class UV : public VBase {
                                   SharedMatrix V_acc_a,
                                   SharedMatrix V_acc_b,
                                   bool need_diag,
-                                  int mo_lo = 0,
-                                  std::vector<SharedMatrix>* Vfull_a = nullptr,
-                                  std::vector<SharedMatrix>* Vfull_b = nullptr);
+                                  int mo_lo = 0);
 
-    /// f_xc kernel memo over the distinct (occ_a, occ_b) keys of the set, canonical keys in
-    /// set order until the next slab would exceed budget_doubles; keys left out are
-    /// evaluated on the fly by compute_Vx_microstates_mo. One block-outer sweep: MO values,
-    /// string densities, one batched deriv-2 functional call per chunk of keys. LDA/GGA;
-    /// throws for MGGA and VV10. Prints one summary line.
-    std::shared_ptr<MicrostateKernelMemo> build_kernel_memo(const MicrostateSet& set, size_t budget_doubles);
+    /// One weight vector over the set microstates (set order, length n_micro); full_ao also
+    /// asks for the (1 + nact) full AO XC matrices of the pattern.
+    struct FockPattern {
+        std::vector<double> W;
+        bool full_ao = false;
+    };
+
+    /// Output of compute_V_microstates_patterns. rows[p] are the n_p x nmo XC class rows of
+    /// pattern p (MO); ao[p] is empty, or for a full_ao pattern the (1 + nact) nbf x nbf AO XC
+    /// matrices by class: [0] = sum_L W_L (V^a_L + V^b_L), [1+i] = sum_L W_L (n^a_{L,i} V^a_L +
+    /// n^b_{L,i} V^b_L); memo holds the f_xc slabs of the memo keys that fit the budget (null
+    /// when none fit).
+    struct PatternResult {
+        std::vector<SharedMatrix> rows;
+        std::vector<std::vector<SharedMatrix>> ao;
+        std::shared_ptr<MicrostateKernelMemo> memo;
+        /// Wall time of the sweep's block phases summed over threads (seconds): the
+        /// prologue (collocation, chi, string densities), the functional at second
+        /// (memo keys) and first (on-the-fly keys) derivative level, the copies of its
+        /// outputs into the memo slabs and the eval slab, the coefficient table S, the
+        /// class-coefficient DGEMM acc = CW S, the class-row projection, the full AO
+        /// class matrices.
+        struct Split {
+            double prologue = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, copy = 0.0, coef = 0.0, cw = 0.0,
+                   rows = 0.0, ao = 0.0;
+        } split;
+    };
+
+    /// XC class rows of weighted potential patterns over the set microstates, grid-direct:
+    /// with V^s_L = V_xc^s[rho_L],
+    ///   rows[p][u][:]       = (Ca^T sum_L W_L (V^a_L + V^b_L) Ca)[u][:]                     u < Ncore
+    ///   rows[p][Ncore+i][:] = (Ca^T sum_L W_L (n^a_{L,i} V^a_L + n^b_{L,i} V^b_L) Ca)[Ncore+i][:]
+    /// plus the full AO class matrices of the full_ao patterns, in ONE block-outer sweep.
+    /// The same sweep memoizes the f_xc kernel slices (KernelSlice order) of the canonical
+    /// keys of the set microstates flagged in memo_key_of_L, in set order, as many as fit
+    /// memo_budget_doubles; every other key is evaluated at first-derivative level only.
+    /// LDA/GGA; throws for MGGA and VV10. Prints one summary line for the memo.
+    PatternResult compute_V_microstates_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
+                                                 const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles);
 
     /// One target of compute_gradient_microstates_mo: the microstate-weighted XC energy
     /// gradient sum_L C_eff[L] dE_xc[rho_L]/dR and, when resp is set, the XC response
@@ -482,9 +541,13 @@ class UV : public VBase {
     /// host grid: basis-function derivatives plus the grid response (partition-weight
     /// derivatives and rigid translation of every point with its parent atom). The
     /// energy term supports LDA/GGA/MGGA; a target with a response requires LDA/GGA.
-    /// Throws for VV10 and for non-C1 symmetry.
+    /// Every canonical key in use is evaluated at first-derivative level per block; the
+    /// kernel slices of the response come from memo (may be null or partial) where the
+    /// key has a slab and are evaluated at deriv 2 otherwise. Throws for VV10 and for
+    /// non-C1 symmetry.
     std::vector<SharedMatrix> compute_gradient_microstates_mo(const MicrostateSet& set,
-                                                              const std::vector<GradientTarget>& targets);
+                                                              const std::vector<GradientTarget>& targets,
+                                                              const MicrostateKernelMemo* memo);
 
     /// Occupied MO rows of the class-weighted f_xc response of every column, grid-direct:
     /// with V^{c,s}_L = f_xc[rho_L] applied to the column's trial density (ResponseColumn),

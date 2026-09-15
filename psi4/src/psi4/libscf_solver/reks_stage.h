@@ -43,6 +43,11 @@ namespace reks {
 std::uint64_t rss_now();
 /// Process high-water mark of the same quantity, bytes.
 std::uint64_t rss_peak();
+/// Bytes the program currently holds from malloc (allocated, not freed); 0 when
+/// unavailable. Unlike the footprint it does not depend on when the allocator
+/// hands freed pages back to the kernel, so it is the same at a program point
+/// from run to run.
+std::uint64_t heap_in_use();
 
 /// One named stage over all its visits.
 struct StageStat {
@@ -51,13 +56,19 @@ struct StageStat {
     std::uint64_t rss_in = 0;     ///< resident set at the first entry
     std::uint64_t rss_out = 0;    ///< resident set at the last exit
     std::uint64_t rss_peak = 0;   ///< process high-water mark at the last exit
+    std::uint64_t use_in = 0;     ///< heap in use at the first entry
+    std::uint64_t use_out = 0;    ///< heap in use at the last exit
     bool          set_peak = false;  ///< a visit raised the high-water mark
 
     void add(const StageStat& o) {
-        if (calls == 0) rss_in = o.rss_in;
+        if (calls == 0) {
+            rss_in = o.rss_in;
+            use_in = o.use_in;
+        }
         wall += o.wall;
         calls += o.calls;
         rss_out = o.rss_out;
+        use_out = o.use_out;
         rss_peak = std::max(rss_peak, o.rss_peak);
         set_peak = set_peak || o.set_peak;
     }
@@ -72,6 +83,7 @@ class ScopedStage {
         if (bucket_) {
             start_ = std::chrono::steady_clock::now();
             rss_in_ = rss_now();
+            use_in_ = heap_in_use();
             peak_in_ = rss_peak();
         }
     }
@@ -81,9 +93,13 @@ class ScopedStage {
         StageStat& st = (*bucket_)[key_];
         st.wall += std::chrono::duration<double>(std::chrono::steady_clock::now() - start_)
                        .count();
-        if (st.calls == 0) st.rss_in = rss_in_;
+        if (st.calls == 0) {
+            st.rss_in = rss_in_;
+            st.use_in = use_in_;
+        }
         st.calls += 1;
         st.rss_out = rss_now();
+        st.use_out = heap_in_use();
         const std::uint64_t peak = rss_peak();
         st.rss_peak = std::max(st.rss_peak, peak);
         st.set_peak = st.set_peak || peak > peak_in_;
@@ -97,6 +113,7 @@ class ScopedStage {
     const char*   key_;
     std::chrono::steady_clock::time_point start_;
     std::uint64_t rss_in_ = 0;
+    std::uint64_t use_in_ = 0;
     std::uint64_t peak_in_ = 0;
 };
 

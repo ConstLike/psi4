@@ -37,16 +37,13 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/mintshelper.h"
 #include "psi4/libmints/molecule.h"
-#include "psi4/libmints/vector.h"
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/process.h"
-#include "psi4/libqt/qt.h"
 #include "psi4/psi4-dec.h"
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,14 +65,6 @@ const char* kind_name(SweepKind k) {
     }
     return "?";
 }
-
-/// One microstate's occupied orbitals and spin densities, built once per L
-/// from the Fock-snapshot orbitals (microstate_density is a fresh GEMM on
-/// every call). Cb aliases Ca when both spins occupy the same orbitals, which
-/// JKGrad reads as a restricted stream.
-struct Micro {
-    SharedMatrix Ca, Cb, Da, Db, Dt;
-};
 
 }  // namespace
 
@@ -188,57 +177,64 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         set.occ_b.push_back(std::move(ob));
     }
     const int nso = set.Ca->rowspi()[0];
-    std::map<int, Micro> micro_of;
-    auto micro_at = [&](int L) -> const Micro& {
-        auto it = micro_of.find(L);
-        if (it != micro_of.end()) return it->second;
-        Micro m;
-        m.Ca = wfn->microstate_occupied_orbitals(L, true);
-        const auto& ms = cassette.microstate(L);
-        bool same_occ = true;
-        for (int i = 0; i < n_active; ++i)
-            if (ms.alpha[i] != ms.beta[i]) { same_occ = false; break; }
-        m.Cb = same_occ ? m.Ca : wfn->microstate_occupied_orbitals(L, false);
-        m.Da = wfn->microstate_density(L, true);
-        m.Db = wfn->microstate_density(L, false);
-        m.Dt = m.Da->clone();
-        m.Dt->add(m.Db);
-        return micro_of.emplace(L, std::move(m)).first->second;
-    };
-
-    // Channel-(C) union: { L : max over targets of |C_eff[L]| >= 1e-14 }.
-    std::vector<int> c_Ls;
-    {
-        size_t n_micro = 0;
-        for (const auto& t : targets) n_micro = std::max(n_micro, t.C_eff.size());
-        for (size_t L = 0; L < n_micro; ++L) {
-            double wmax = 0.0;
-            for (const auto& t : targets)
-                if (L < t.C_eff.size()) wmax = std::max(wmax, std::abs(t.C_eff[L]));
-            if (wmax >= 1e-14) c_Ls.push_back(static_cast<int>(L));
-        }
-    }
-    const int nL = static_cast<int>(c_Ls.size());
-    if (dbg >= 1) {
-        outfile->Printf("    [REKS-GRAD] channel-(C) union microstates: %d\n", nL);
-        for (const auto& t : targets)
-            for (int L : c_Ls)
-                if (static_cast<size_t>(L) < t.C_eff.size() && t.C_eff[L] != 0.0)
-                    outfile->Printf("      %-12s microstate %3d : C_eff = %15.10f\n",
-                                    kind_name(t.kind), L, t.C_eff[L]);
-    }
+    const int n_p = Ncore + n_active;
     auto c_weight = [&](const SweepTarget& t, int L) {
         return static_cast<size_t>(L) < t.C_eff.size() ? t.C_eff[L] : 0.0;
     };
+    if (dbg >= 1) {
+        int nL = 0;
+        for (int L = 0; L < n_total; ++L) {
+            double wmax = 0.0;
+            for (const auto& t : targets) wmax = std::max(wmax, std::abs(c_weight(t, L)));
+            if (wmax >= 1e-14) ++nL;
+        }
+        outfile->Printf("    [REKS-GRAD] channel-(C) union microstates: %d\n", nL);
+        for (const auto& t : targets)
+            for (int L = 0; L < n_total; ++L)
+                if (c_weight(t, L) != 0.0)
+                    outfile->Printf("      %-12s microstate %3d : C_eff = %15.10f\n",
+                                    kind_name(t.kind), L, t.C_eff[L]);
+    }
+
+    // Channel (C) XC gradient of the union microstates and the XC response of
+    // the (D)+(E) bilinears, every target in ONE grid sweep (basis-function
+    // derivatives + grid response). The SI path reuses the wavefunction's
+    // energy-phase potential (its live grid and point workers) and its f_xc
+    // memo from the response run; the SA path builds its own polarized
+    // potential. The sweep precedes the JK derivative engine and releases
+    // the potential and the memo, so the grid never coexists with the
+    // engine's working set.
+    reks::StageBucket* const stages = wfn->stage_bucket();
+    std::vector<SharedMatrix> gxc(targets.size());
+    if (needs_xc) {
+        reks::ScopedStage _ss_xcg(stages, "grad_xc_gradient");
+        std::shared_ptr<UV> uv_xc = wfn->uv_potential();
+        const bool own_uv = !uv_xc;
+        if (own_uv) {
+            auto pol = wfn->polarized_functional();
+            if (!pol) throw PSIEXCEPTION("reks_gradient: polarized functional not built");
+            uv_xc = std::make_shared<UV>(pol, basisset, options);
+            uv_xc->initialize();
+        }
+        std::vector<UV::GradientTarget> gtargets(targets.size());
+        for (size_t t = 0; t < targets.size(); ++t) {
+            gtargets[t].C_eff = targets[t].C_eff;
+            gtargets[t].resp = targets[t].has_response() ? &targets[t].resp : nullptr;
+        }
+        gxc = uv_xc->compute_gradient_microstates_mo(set, gtargets, wfn->kernel_memo().get());
+        if (own_uv) {
+            uv_xc->finalize();
+        } else {
+            wfn->release_uv_potential();
+        }
+    }
 
     // => One derivative sweep for channels (C) + (D) + (E) + (F) <= //
     //
-    // One JKGrad slot per target t: each union microstate L is registered once
-    // and lands in the slot of every target with weight C_eff[t][L] (the fold
-    // happens inside the engine, one K stream per L); the target's (D)/(E)
-    // factored bilinears and its (F) active tile go into the same slot.
-    // slot_gradients(t) is the target's whole two-electron derivative.
-    reks::StageBucket* const stages = wfn->stage_bucket();
+    // One JKGrad slot per target t over the occupied window C_win = Ca[:, 0:n_p]:
+    // the microstate weights C_eff[t] (channel C), the response column (CY, w,
+    // carriers) of channels (D)/(E) and the (F) active tile. slot_gradients(t)
+    // is the target's whole two-electron derivative.
     reks::ScopedStage _ss_slots(stages, "grad_jk_slots");
     auto jk = JKGrad::build_JKGrad(1, mints);
     jk->set_memory(jk_memory);
@@ -247,103 +243,46 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     jk->set_do_wK(is_lrc);
     if (is_lrc) jk->set_omega(functional->x_omega());
 
-    std::vector<bool> slot_used(targets.size(), false);
-    for (int L : c_Ls) {
-        std::vector<JKGradSlotWeight> slots;
-        for (size_t t = 0; t < targets.size(); ++t) {
-            const double w = c_weight(targets[t], L);
-            if (std::abs(w) < 1e-14) continue;
-            slots.push_back({static_cast<int>(t), w, w});
-            slot_used[t] = true;
-        }
-        const Micro& m = micro_at(L);
-        SharedMatrix Ca = m.Ca, Cb = m.Cb, Da = m.Da, Db = m.Db;
-        // JKGrad requires na >= nb per density set; J contracts only Dt and
-        // K/wK sum over spins, so the spin swap is exact.
-        if (Cb->colspi()[0] > Ca->colspi()[0]) {
-            std::swap(Ca, Cb);
-            std::swap(Da, Db);
-        }
-        jk->add_density(Ca, Cb, Da, Db, m.Dt, slots);
+    JKGradWindowFamily fam;
+    fam.C_win = std::make_shared<Matrix>("C_win", nso, n_p);
+    {
+        double** Cp = set.Ca->pointer(0);
+        double** Wp = fam.C_win->pointer(0);
+        for (int mu = 0; mu < nso; ++mu)
+            for (int I = 0; I < n_p; ++I) Wp[mu][I] = Cp[mu][I];
     }
-    // Channels (D)+(E) of a target as factored cross sets, one per (L, spin) the
-    // response touches: R^s_L = (U V^T + V U^T)/2 with
-    //   U = [2 w[L] CY_occ diag(N^s_L) | Ca_act A^{L,s}],  V = [Ca_occ | Ca_act]
-    // over the occupied columns of spin s (the Z block only for w[L] != 0, the
-    // carrier block only when the (L, s) aggregate exists).
-    auto add_factored_cross_sets = [&](int slot, const SweepTarget& d) {
-        if (!d.has_response()) return false;
-        const auto& rc = d.resp;
-        const bool has_z = !rc.w.empty() && rc.CY_occ;
-        std::map<std::pair<int, int>, const std::vector<double>*> A_of;
-        std::vector<int> Ls;
-        for (const auto& car : rc.carriers) {
-            A_of[{car.L, car.spin}] = &car.A;
-            Ls.push_back(car.L);
-        }
-        if (has_z)
-            for (int L = 0; L < static_cast<int>(rc.w.size()); ++L)
-                if (rc.w[L] != 0.0) Ls.push_back(L);
-        std::sort(Ls.begin(), Ls.end());
-        Ls.erase(std::unique(Ls.begin(), Ls.end()), Ls.end());
-        bool added = false;
-        for (int L : Ls) {
-            const double wL = has_z ? rc.w[L] : 0.0;
-            for (int s = 0; s < 2; ++s) {
-                const auto a_it = A_of.find({L, s});
-                const std::vector<double>* A = (a_it == A_of.end()) ? nullptr : a_it->second;
-                if (wL == 0.0 && !A) continue;
-                std::vector<int> occ_cols;
-                if (wL != 0.0) {
-                    for (int o = 0; o < Ncore; ++o) occ_cols.push_back(o);
-                    for (int i = 0; i < n_active; ++i)
-                        if ((s == 0 ? set.occ_a[L][i] : set.occ_b[L][i]) != 0.0) occ_cols.push_back(Ncore + i);
-                }
-                const int nz = static_cast<int>(occ_cols.size());
-                const int ncols = nz + (A ? n_active : 0);
-                if (ncols == 0) continue;
-                auto U = std::make_shared<Matrix>("cross U", nso, ncols);
-                auto V = std::make_shared<Matrix>("cross V", nso, ncols);
-                double** Up = U->pointer(0);
-                double** Vp = V->pointer(0);
-                double** Cp = set.Ca->pointer(0);
-                if (nz) {
-                    double** CYp = rc.CY_occ->pointer(0);
-                    for (int mu = 0; mu < nso; ++mu)
-                        for (int k = 0; k < nz; ++k) {
-                            Up[mu][k] = 2.0 * wL * CYp[mu][occ_cols[k]];
-                            Vp[mu][k] = Cp[mu][occ_cols[k]];
-                        }
-                }
-                if (A) {
-                    const double* Ap = A->data();
-                    for (int mu = 0; mu < nso; ++mu)
-                        for (int q = 0; q < n_active; ++q) {
-                            double u = 0.0;
-                            for (int p = 0; p < n_active; ++p) u += Cp[mu][Ncore + p] * Ap[p * n_active + q];
-                            Up[mu][nz + q] = u;
-                            Vp[mu][nz + q] = Cp[mu][Ncore + q];
-                        }
-                }
-                const Micro& m = micro_at(L);
-                const bool alpha = (s == 0);
-                jk->add_cross_density(slot, U, V, nullptr, alpha ? m.Ca : m.Cb,
-                                      alpha ? m.Da : m.Db, m.Dt, 1.0, 1.0);
-                added = true;
-            }
-        }
-        return added;
-    };
-
+    fam.Ncore = Ncore;
+    fam.nact = n_active;
+    fam.occ_a = set.occ_a;
+    fam.occ_b = set.occ_b;
+    std::vector<bool> slot_used(targets.size(), false);
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
-        const int slot = static_cast<int>(t);
-        if (add_factored_cross_sets(slot, d)) slot_used[t] = true;
-        if (d.has_tile()) {
-            jk->add_active_tile(slot, d.tile.C_act, d.tile.carriers);
+        JKGradWindowFamily::Slot sl;
+        sl.C_eff.assign(n_total, 0.0);
+        for (int L = 0; L < n_total; ++L) {
+            sl.C_eff[L] = c_weight(d, L);
+            if (std::abs(sl.C_eff[L]) >= 1e-14) slot_used[t] = true;
+        }
+        if (d.has_response()) {
+            const auto& rc = d.resp;
+            if (!rc.w.empty() && rc.CY_occ) {
+                if (rc.w.size() > static_cast<size_t>(n_total))
+                    throw PSIEXCEPTION("reks_gradient: response weights outside the microstate set");
+                sl.CY = rc.CY_occ;
+                sl.w.assign(n_total, 0.0);
+                std::copy(rc.w.begin(), rc.w.end(), sl.w.begin());
+            }
+            for (const auto& car : rc.carriers) sl.carriers.push_back({car.L, car.spin, car.A});
             slot_used[t] = true;
         }
+        if (d.has_tile()) {
+            sl.tile = d.tile_W;
+            slot_used[t] = true;
+        }
+        fam.slots.push_back(std::move(sl));
     }
+    jk->set_window_family(fam);
     const bool any_set =
         std::any_of(slot_used.begin(), slot_used.end(), [](bool u) { return u; });
     jk->print_header();
@@ -352,26 +291,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         reks::ScopedStage _ss_jkg(stages, "grad_jk_gradient");
         if (any_set) jk->compute_gradient();
     }
-
-    // Channel (C) XC gradient of the union microstates and the XC response of
-    // the (D)+(E) bilinears, every target in ONE grid sweep (basis-function
-    // derivatives + grid response) on a fresh polarized potential.
-    reks::ScopedStage _ss_xcg(needs_xc ? stages : nullptr, "grad_xc_gradient");
-    std::shared_ptr<UV> uv_xc;
-    std::vector<SharedMatrix> gxc(targets.size());
-    if (needs_xc) {
-        auto pol = wfn->polarized_functional();
-        if (!pol) throw PSIEXCEPTION("reks_gradient: polarized functional not built");
-        uv_xc = std::make_shared<UV>(pol, basisset, options);
-        uv_xc->initialize();
-        std::vector<UV::GradientTarget> gtargets(targets.size());
-        for (size_t t = 0; t < targets.size(); ++t) {
-            gtargets[t].C_eff = targets[t].C_eff;
-            gtargets[t].resp = targets[t].has_response() ? &targets[t].resp : nullptr;
-        }
-        gxc = uv_xc->compute_gradient_microstates_mo(set, gtargets);
-    }
-    _ss_xcg.release();
 
     // => Assembly per target <= //
     //
@@ -484,8 +403,8 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         }
         outfile->Printf("\n  [REKS-GRAD] %s", label.c_str());
         if (energy_like) outfile->Printf("  E = %20.12f", d.E);
-        outfile->Printf("\n    response = %s (carriers %zu)   tile carriers = %zu   C_eff nonzero = %d\n",
-                        d.has_response() ? "yes" : "no", d.resp.carriers.size(), d.tile.carriers.size(),
+        outfile->Printf("\n    response = %s (carriers %zu)   tile = %s   C_eff nonzero = %d\n",
+                        d.has_response() ? "yes" : "no", d.resp.carriers.size(), d.has_tile() ? "yes" : "no",
                         static_cast<int>(std::count_if(
                             d.C_eff.begin(), d.C_eff.end(),
                             [](double w) { return std::abs(w) > 1e-14; })));
@@ -538,7 +457,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     }
     _ss_asm.release();
 
-    if (uv_xc) uv_xc->finalize();
     if (!followed_total) throw PSIEXCEPTION("reks_gradient: no followed target.");
     if (stages) wfn->log_post_scf_summary("gradient");
 

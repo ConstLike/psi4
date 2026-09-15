@@ -55,7 +55,6 @@ struct FONObjective {
 
 
 struct Config1DNR {
-    double lower_bound = 0.0;
     double grad_tol = 1e-10;
     double energy_tol_factor = 0.0;
     double hess_threshold = 1e-10;
@@ -70,7 +69,6 @@ struct Config1DNR {
 
     static Config1DNR post_scf_preset() {
         Config1DNR c;
-        c.lower_bound = 1.0;
         c.grad_tol = 1e-10;
         c.energy_tol_factor = 10.0;
         c.hess_threshold = 1e-12;

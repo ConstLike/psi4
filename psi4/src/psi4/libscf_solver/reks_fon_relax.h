@@ -40,6 +40,18 @@ namespace psi {
 namespace reks {
 namespace fon_relax {
 
+/// The FON box a relaxation moves a geminal's occupations in. Upper bound
+/// inside 2.0: the scheme>0 C_K weight has a df_interp singularity at
+/// occupancy 2.0 (dC/d2C undefined there); the gap (1e-8) is below the
+/// outer Gauss-Seidel tolerance. A pair geminal's occupation n_a runs in
+/// [kPairFloor, kUpperBound] (n_b = 2 - n_a); a wide geminal's free
+/// occupations each sit above kSimplexFloor with kUpperBound as the budget on
+/// their sum, so every occupation, the dependent one included, stays off the
+/// singularity.
+constexpr double kUpperBound   = 2.0 - 1e-8;
+constexpr double kPairFloor    = 1.0;
+constexpr double kSimplexFloor = 1e-8;
+
 /// Per-SI-cassette FON output.
 /// layers[gen] is the relaxed FON vector of generation gen (n, m, u, ...).
 struct Result {

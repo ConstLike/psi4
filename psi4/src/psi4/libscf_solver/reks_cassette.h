@@ -120,10 +120,11 @@ struct Cassette {
     void compute_weight_derivs(int gen, int K, int g, int comp, const FONSnapshot& fons,
                                std::vector<double>& dC,
                                std::vector<double>& d2C) const;
-    /// d2C_L/(dx_i dx_j) for the two FON DOFs (gen, g_i, c_i), (gen, g_j, c_j);
-    /// zero-filled when they are the same DOF (g_i == g_j and c_i == c_j).
-    /// Same output window and sizing rule as compute_C_L.
-    void compute_mixed_weight_derivs(int gen, int K, int g_i, int c_i, int g_j, int c_j,
+    /// d2C_L/(dx_i dx_j) for the two FON DOFs (gen_i, g_i, c_i), (gen_j, g_j, c_j),
+    /// of the same or of different generations; zero-filled when they are the
+    /// same DOF. Same output window and sizing rule as compute_C_L.
+    void compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
+                                     int gen_j, int g_j, int c_j,
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
 

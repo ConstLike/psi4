@@ -2986,13 +2986,25 @@ BeckeWeightDerivatives::BeckeWeightDerivatives(std::shared_ptr<Molecule> molecul
     scheme_ = (enum NuclearSchemes)scheme;
     molecule_ = molecule;
     int natom = molecule->natom();
+    xyz_.resize((size_t)natom * 3);
+    for (int A = 0; A < natom; A++) {
+        xyz_[3 * A + 0] = molecule->x(A);
+        xyz_[3 * A + 1] = molecule->y(A);
+        xyz_[3 * A + 2] = molecule->z(A);
+    }
     inv_dist_.assign((size_t)natom * natom, 0.0);
+    evec_.assign((size_t)natom * natom * 3, 0.0);
     amatrix_.assign((size_t)natom * natom, 0.0);
     for (int A = 0; A < natom; A++) {
         for (int B = 0; B < A; B++) {
             double inv = 1.0 / molecule->xyz(A).distance(molecule->xyz(B));
             inv_dist_[A * natom + B] = inv;
             inv_dist_[B * natom + A] = inv;
+            for (int c = 0; c < 3; c++) {
+                double e = (xyz_[3 * A + c] - xyz_[3 * B + c]) * inv;
+                evec_[3 * (A * natom + B) + c] = e;
+                evec_[3 * (B * natom + A) + c] = -e;
+            }
         }
     }
     // Atomic-size adjustment a_ij; zero for NAIVE and STRATMANN (matches NuclearWeightMgr)
@@ -3043,43 +3055,15 @@ void BeckeWeightDerivatives::cell_function(int i, int j, double mu, double* s, d
     }
 }
 
-double BeckeWeightDerivatives::weight(double x, double y, double z, int A) const {
-    int natom = molecule_->natom();
-    std::vector<double> dist(natom);
-    for (int l = 0; l < natom; l++) {
-        double dx = x - molecule_->x(l), dy = y - molecule_->y(l), dz = z - molecule_->z(l);
-        dist[l] = sqrt(dx * dx + dy * dy + dz * dz);
-    }
-    const double invRCut = 1.0 / 5.0;
-    double numerator = 0.0;
-    double denominator = 0.0;
-    for (int i = 0; i < natom; i++) {
-        double prod = 1.0;
-        for (int j = 0; j < natom; j++) {
-            if (i == j) continue;
-            double g = inv_dist_[i * natom + j];
-            if (scheme_ == SBECKE && g < invRCut) g = invRCut;
-            double mu = (dist[i] - dist[j]) * g;
-            if (scheme_ == SBECKE) mu = (mu < -1.0) ? -1.0 : (mu > 1.0) ? 1.0 : mu;
-            double s, ds_dmu;
-            cell_function(i, j, mu, &s, &ds_dmu);
-            prod *= s;
-            if (prod == 0) break;
-        }
-        if (i == A) numerator = prod;
-        denominator += prod;
-    }
-    return numerator / denominator;
-}
-
-double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, int A, double* dw) const {
+double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, int A, double* dw,
+                                                 BeckeWeightScratch& scratch) const {
     int natom = molecule_->natom();
     for (int B = 0; B < 3 * natom; B++) dw[B] = 0.0;
 
-    std::vector<double> dist(natom);
-    std::vector<double> uvec(3 * natom);
+    std::vector<double>& dist = scratch.dist;
+    std::vector<double>& uvec = scratch.uvec;
     for (int l = 0; l < natom; l++) {
-        double dx = x - molecule_->x(l), dy = y - molecule_->y(l), dz = z - molecule_->z(l);
+        double dx = x - xyz_[3 * l + 0], dy = y - xyz_[3 * l + 1], dz = z - xyz_[3 * l + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
         dist[l] = r;
         // Point at a nucleus: direction undefined, but every affected pair sits at
@@ -3090,24 +3074,23 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
         uvec[3 * l + 2] = dz * invr;
     }
 
-    // Pair pass: cell values s_ij and derivative coefficients, with per-row zero tracking
-    std::vector<double> smat(natom * natom, 1.0);
-    std::vector<double> dsmat(natom * natom, 0.0);   // ds/dmu
-    std::vector<double> dmui(3 * natom * natom);     // d mu_ij / d R_i
-    std::vector<double> dmuj(3 * natom * natom);     // d mu_ij / d R_j
-    std::vector<double> prodnz(natom, 1.0);          // product of nonzero s in row i
-    std::vector<int> nzero(natom, 0);
-    std::vector<int> jzero(natom, -1);
+    // Pair pass, for every ordered pair (i,j): mu_ij = rdiff*g, rdiff = dist_i - dist_j,
+    // g = 1/R_ij (SBECKE clamps g >= invRCut and mu in [-1,1], zeroing ds_ij/dmu at the clamp).
+    // nzero_i/jzero_i track zero s_ij factors in row i, used by the N_i product below.
+    std::vector<double>& smat = scratch.smat;
+    std::vector<double>& dsmat = scratch.dsmat;   // ds_ij/dmu
+    std::vector<double>& prodnz = scratch.prodnz; // product of nonzero s_ij in row i
+    std::vector<int>& nzero = scratch.nzero;
+    std::vector<int>& jzero = scratch.jzero;
+    std::fill(prodnz.begin(), prodnz.end(), 1.0);
+    std::fill(nzero.begin(), nzero.end(), 0);
+    std::fill(jzero.begin(), jzero.end(), -1);
     const double invRCut = 1.0 / 5.0;
     for (int i = 0; i < natom; i++) {
         for (int j = 0; j < natom; j++) {
             if (i == j) continue;
             double g = inv_dist_[i * natom + j];
-            double gp = -g * g;
-            if (scheme_ == SBECKE && g < invRCut) {
-                g = invRCut;
-                gp = 0.0;
-            }
+            if (scheme_ == SBECKE && g < invRCut) g = invRCut;
             double mu = (dist[i] - dist[j]) * g;
             bool clipped = false;
             if (scheme_ == SBECKE && (mu <= -1.0 || mu >= 1.0)) {
@@ -3118,18 +3101,6 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
             cell_function(i, j, mu, &s, &ds_dmu);
             smat[i * natom + j] = s;
             dsmat[i * natom + j] = clipped ? 0.0 : ds_dmu;
-            // e_ij = (R_i - R_j) / R_ij
-            double rij_inv = inv_dist_[i * natom + j];
-            double ex = (molecule_->x(i) - molecule_->x(j)) * rij_inv;
-            double ey = (molecule_->y(i) - molecule_->y(j)) * rij_inv;
-            double ez = (molecule_->z(i) - molecule_->z(j)) * rij_inv;
-            double rdiff = dist[i] - dist[j];
-            dmui[3 * (i * natom + j) + 0] = -uvec[3 * i + 0] * g + rdiff * gp * ex;
-            dmui[3 * (i * natom + j) + 1] = -uvec[3 * i + 1] * g + rdiff * gp * ey;
-            dmui[3 * (i * natom + j) + 2] = -uvec[3 * i + 2] * g + rdiff * gp * ez;
-            dmuj[3 * (i * natom + j) + 0] = uvec[3 * j + 0] * g - rdiff * gp * ex;
-            dmuj[3 * (i * natom + j) + 1] = uvec[3 * j + 1] * g - rdiff * gp * ey;
-            dmuj[3 * (i * natom + j) + 2] = uvec[3 * j + 2] * g - rdiff * gp * ez;
             if (s == 0.0) {
                 nzero[i]++;
                 jzero[i] = j;
@@ -3139,7 +3110,7 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
         }
     }
 
-    std::vector<double> N(natom);
+    std::vector<double>& N = scratch.N;
     double Z = 0.0;
     for (int i = 0; i < natom; i++) {
         N[i] = (nzero[i] > 0) ? 0.0 : prodnz[i];
@@ -3148,9 +3119,17 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
     double wA = N[A] / Z;
     if (N[A] == 0.0) return 0.0;  // s = 0 implies ds = 0: zero-weight point has zero response
 
-    // Accumulate dN_A and dZ over pair contributions; dN_i/dR_B is nonzero only for B = i or B = j
-    std::vector<double> dNA(3 * natom, 0.0);
-    std::vector<double> dZ(3 * natom, 0.0);
+    // N_i = prod_{j!=i} s_ij; product rule: d N_i/dR_B = sum_j P_ij*(ds_ij/dmu)*(d mu_ij/dR_B),
+    // B = i or j, P_ij = prod_{k!=i,j} s_ik = N_i/s_ij when no factor vanishes. With exactly
+    // one zero factor (at j = jzero[i]) only that term survives, P_ij = prodnz[i]; two or more
+    // zero factors give d N_i = 0. dZ sums d N_i over all i; dNA sums it only for i = A.
+    // With e_ij = (R_i-R_j)/R_ij and gp = dg/dR_ij = -g^2 (0 at the SBECKE clamp):
+    //   dmui = d mu_ij/dR_i = -uvec_i*g + rdiff*gp*e_ij
+    //   dmuj = d mu_ij/dR_j =  uvec_j*g - rdiff*gp*e_ij
+    std::vector<double>& dNA = scratch.dNA;
+    std::vector<double>& dZ = scratch.dZ;
+    std::fill(dNA.begin(), dNA.end(), 0.0);
+    std::fill(dZ.begin(), dZ.end(), 0.0);
     for (int i = 0; i < natom; i++) {
         if (nzero[i] > 1) continue;
         for (int j = 0; j < natom; j++) {
@@ -3165,9 +3144,17 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
             }
             double coef = prodexcl * dsmat[i * natom + j];
             if (coef == 0.0) continue;
+            double g = inv_dist_[i * natom + j];
+            double gp = -g * g;
+            if (scheme_ == SBECKE && g < invRCut) {
+                g = invRCut;
+                gp = 0.0;
+            }
+            double rdiff = dist[i] - dist[j];
+            const double* e = &evec_[3 * (i * natom + j)];
             for (int c = 0; c < 3; c++) {
-                double di = coef * dmui[3 * (i * natom + j) + c];
-                double dj = coef * dmuj[3 * (i * natom + j) + c];
+                double di = coef * (-uvec[3 * i + c] * g + rdiff * gp * e[c]);
+                double dj = coef * (uvec[3 * j + c] * g - rdiff * gp * e[c]);
                 dZ[3 * i + c] += di;
                 dZ[3 * j + c] += dj;
                 if (i == A) {
@@ -3178,8 +3165,8 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
         }
     }
 
-    // Fixed-point derivative for B != A; parent row from translational invariance
-    // (this also accounts for the point moving rigidly with the parent)
+    // dw/dR_A is not computed directly: it follows from sum_B dw/dR_B = 0 (translational
+    // invariance, since the point moves rigidly with its parent atom A), i.e. -sum_{B!=A} dw/dR_B.
     for (int B = 0; B < natom; B++) {
         if (B == A) continue;
         for (int c = 0; c < 3; c++) {

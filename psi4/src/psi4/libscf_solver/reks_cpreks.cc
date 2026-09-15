@@ -27,13 +27,13 @@
  */
 
 #include "reks_cpreks.h"
-#include "reks_gradient_engine.h"
+#include "reks_fon_relax.h"
 #include "reks_math.h"
+#include "psi4/lib3index/dfhelper.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
-#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -62,14 +62,56 @@ double diag_dH(const studio::Cassette& cassette, int K, int gen, int g, int comp
     return dE;
 }
 
-// H_KK of one config's diagonal.
-double diag_H(const studio::Cassette& cassette, int K,
-              const studio::FONSnapshot& fons, const std::vector<double>& E_L,
-              std::vector<double>& C_K) {
-    cassette.compute_C_L(K, fons, C_K);
-    double E = 0.0;
-    for (int L : cassette.config_microstate_writes(K)) E += C_K[L] * E_L[L];
-    return E;
+// d2H_KK/dx2 along the same DOF from the d2C the diag_dH call just filled.
+double diag_d2H(const studio::Cassette& cassette, int K, const std::vector<double>& E_L,
+                const std::vector<double>& d2C) {
+    double d2E = 0.0;
+    for (int L : cassette.config_microstate_writes(K)) d2E += d2C[L] * E_L[L];
+    return d2E;
+}
+
+// Every config's microstate weights C_L(K_i) over its write window, evaluated
+// once at the snapshot: config i's entries sit at C[off[i], off[i+1]) in the
+// order of config_microstate_writes(K_i), and Hdiag[i] = sum_L C_L(K_i) E_L.
+struct ConfigWeights {
+    std::vector<int> off;
+    std::vector<double> C;
+    std::vector<double> Hdiag;
+};
+
+ConfigWeights config_weights(const studio::Cassette& cassette,
+                             const studio::FONSnapshot& fons,
+                             const std::vector<double>& E_L,
+                             const double* fon_cache) {
+    const int n = static_cast<int>(cassette.K_indices.size());
+    ConfigWeights cw;
+    cw.off.assign(static_cast<size_t>(n) + 1, 0);
+    for (int i = 0; i < n; ++i)
+        cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).n;
+    cw.C.assign(static_cast<size_t>(cw.off[n]), 0.0);
+    cw.Hdiag.assign(static_cast<size_t>(n), 0.0);
+    std::vector<double> C_K(static_cast<size_t>(cassette.n_catalog_microstates()), 0.0);
+    for (int i = 0; i < n; ++i) {
+        const int K = cassette.K_indices[i];
+        cassette.compute_C_L(K, fons, C_K, fon_cache);
+        const studio::IntSpan Ls = cassette.config_microstate_writes(K);
+        double* Ci = cw.C.data() + cw.off[i];
+        double E = 0.0;
+        for (int k = 0; k < Ls.n; ++k) {
+            Ci[k] = C_K[Ls[k]];
+            E += Ci[k] * E_L[Ls[k]];
+        }
+        cw.Hdiag[i] = E;
+    }
+    return cw;
+}
+
+// W_L += scale * C_L(K_i) over config i's write window.
+inline void add_config_weights(const studio::Cassette& cassette, const ConfigWeights& cw,
+                               int i, double scale, std::vector<double>& W_L) {
+    const studio::IntSpan Ls = cassette.config_microstate_writes(cassette.K_indices[i]);
+    const double* Ci = cw.C.data() + cw.off[i];
+    for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
 }
 
 
@@ -88,27 +130,88 @@ studio::Catalog cassette_view(const studio::Catalog& cat,
     return view;
 }
 
-// One spin string of a microstate as 0/1 occupations of the n_active active orbitals.
-std::vector<double> active_occupation(const studio::Microstate& m, int n_active, bool beta) {
-    std::vector<double> occ(static_cast<size_t>(n_active));
-    for (int i = 0; i < n_active; ++i) occ[i] = static_cast<double>(beta ? m.beta[i] : m.alpha[i]);
-    return occ;
+// One row of the relax Jacobian over the variables of `index`: out[v] = dG_r/dn_v
+// with G_r = dH_{Kp}/dn_r, written for the DOFs of the geminals the primary
+// config reads (config_dep), every other entry left untouched: C_L(Kp) is a
+// function of those geminals' occupations alone, so its derivative along any
+// other DOF is identically zero. Every entry is the analytic second weight
+// derivative (the mixed one across DOFs of any generations), exact at the box
+// edges where the weight interpolant's curvature diverges.
+void relax_jacobian_row(const studio::Cassette& union_si_cassette, int Kp, const FonVar& vr,
+                        const studio::grad::FonVarIndex& index,
+                        const studio::FONSnapshot& fons, const std::vector<double>& E_L,
+                        std::vector<double>& dC, std::vector<double>& d2C,
+                        std::vector<double>& d2Cm, double* out) {
+    const studio::ConfigDepView dep = union_si_cassette.config_dep(Kp);
+    const studio::IntSpan Ls = union_si_cassette.config_microstate_writes(Kp);
+    for (int gen = 0; gen < studio::kMaxGen; ++gen) {
+        for (int g : dep.geminal_reads[gen]) {
+            for (int comp = 0; comp < index.width[g] - 1; ++comp) {
+                const int v = index.at(gen, g, comp);
+                if (v < 0) continue;
+                double dG = 0.0;
+                if (gen == vr.gen && g == vr.g && comp == vr.comp) {
+                    union_si_cassette.compute_weight_derivs(gen, Kp, g, comp, fons, dC, d2C);
+                    for (int L : Ls) dG += d2C[L] * E_L[L];
+                } else {
+                    union_si_cassette.compute_mixed_weight_derivs(Kp, vr.gen, vr.g, vr.comp,
+                                                                  gen, g, comp, fons, d2Cm);
+                    for (int L : Ls) dG += d2Cm[L] * E_L[L];
+                }
+                out[v] = dG;
+            }
+        }
+    }
 }
 
-// The relax stationarity residual vector G_r = dH_{K_prim(r)}/dn_r at fons.
-std::vector<double> relax_residual(const FonSystem& fsys,
-                                   const studio::Cassette& union_si_cassette,
-                                   const studio::FONSnapshot& fons,
-                                   const std::vector<double>& E_L) {
+// SA-ensemble microstate weights C^SA_L = sum_k w_k C_L(K_k) over the cassette's
+// configs, the extra microstates carrying their own weights in the tail.
+std::vector<double> sa_ensemble_weights(const studio::Cassette& sa_cassette, const studio::FONSnapshot& fons) {
+    const int n_cat = sa_cassette.n_catalog_microstates();
+    std::vector<double> C_tmp(static_cast<size_t>(n_cat), 0.0);
+    std::vector<double> C_sa(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
+    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
+        sa_cassette.compute_C_L(sa_cassette.K_indices[k], fons, C_tmp);
+        for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
+            C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
+    }
+    for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x) C_sa[n_cat + x] = sa_cassette.extra_weights[x];
+    return C_sa;
+}
+
+// The relax stationarity residual G_r = dH_{K_prim(r)}/dn_r at fons and the
+// matching diagonal curvature H_r = d2H_{K_prim(r)}/dn_r^2.
+void relax_residual(const FonSystem& fsys, const studio::Cassette& union_si_cassette,
+                    const studio::FONSnapshot& fons, const std::vector<double>& E_L,
+                    std::vector<double>& G, std::vector<double>& H) {
     const int n_micro = union_si_cassette.n_catalog_microstates();
     std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> G(fsys.relax.size(), 0.0);
+    G.assign(fsys.relax.size(), 0.0);
+    H.assign(fsys.relax.size(), 0.0);
     for (size_t r = 0; r < fsys.relax.size(); ++r) {
-        G[r] = diag_dH(union_si_cassette, fsys.relax_primary[r],
-                       fsys.relax[r].gen, fsys.relax[r].g, fsys.relax[r].comp, fons, E_L, dC, d2C);
+        const int Kp = fsys.relax_primary[r];
+        G[r] = diag_dH(union_si_cassette, Kp, fsys.relax[r].gen, fsys.relax[r].g,
+                       fsys.relax[r].comp, fons, E_L, dC, d2C);
+        H[r] = diag_d2H(union_si_cassette, Kp, E_L, d2C);
     }
-    return G;
+}
+
+// Solve H_nn x = b over the free SA variables. Returns x of length
+// fsys.n_sa(); reads only b's SA prefix. Throws if the LAPACK factor-solve
+// fails.
+std::vector<double> hnn_solve(const FonSystem& fsys, const std::vector<double>& b) {
+    const int n = fsys.n_sa();
+    std::vector<double> x(b.begin(), b.begin() + n);
+    if (n == 0) return x;
+    std::vector<double> Hcopy = fsys.H_nn;
+    std::vector<int> ipiv(static_cast<size_t>(n), 0);
+    const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(), x.data(), n);
+    if (info != 0) {
+        throw std::runtime_error("REKS cpreks::hnn_solve: H_nn solve failed (info " +
+                                 std::to_string(info) + ").");
+    }
+    return x;
 }
 
 }  // namespace
@@ -118,52 +221,74 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& union_si_cassette,
                            const studio::FONSnapshot& fons,
                            const std::vector<double>& E_L,
+                           const std::array<double, studio::kMaxGen>& sa_fon_floor,
+                           double sa_fon_ceiling,
                            double stat_tol) {
-    // Variable classification by the stationarity residual:
-    //   interior-stationary (|residual| <= stat_tol)  -> free response variable
-    //   cap-pinned (at the FON box edge, residual big) -> FROZEN constant: the
-    //     box constraint stays active under perturbation, the variable has no
-    //     response and no multiplier row
-    //   interior with a big residual                   -> unconverged, throw.
-    // The cap test mirrors the optimizers' boxes (POSTSCF_UPPER_BOUND
-    // = 2 - 1e-8; the SCF m-FON seed REKS_M_FON typically sits there).
-    constexpr double kCapEps = 1e-6;
+    // Variable classification: the KKT active set of the box [lo, hi] the
+    // DOF's optimizer converged it in, read within that optimizer's own clamp
+    // window w (the micro solver masks a bound within 1e-10; the SCF's TRAH
+    // locks a FON within 1e-8 of its bound).
+    //   clamped on an edge, p >= hi - w with dE/dn < 0 or p <= lo + w with
+    //     dE/dn > 0, and |dE/dn| > stat_tol -> active constraint: FROZEN
+    //     constant, no response and no multiplier row.
+    //   stationary within stat_tol in the DOF's own units, |G| <= stat_tol *
+    //     max(1, |H|): the residual for soft directions, the displacement G/H
+    //     to the stationary point for stiff ones -> free response variable.
+    //     The weight interpolant's curvature diverges at n -> 2 (H ~
+    //     delta^-3/2, 2.5e6 at delta = 1e-8), so a wall minimum a few 1e-8
+    //     inside the cap, converged on fon_relax's energy criterion, carries
+    //     |G| >> stat_tol at G/H ~ 1e-11: an interior stationary point with
+    //     a response that is not small, free. A DOF on an edge with |G| <=
+    //     stat_tol is the degenerate case; it stays on the free branch
+    //     without reading the sign of a round-off residual.
+    //   otherwise unconverged, throw.
+    constexpr double kMicroWindow = 1e-10;
+    constexpr double kTrahWindow = 1e-8;
+    enum class Kind { Pinned, Free, Unconverged };
+    auto classify = [&](double p, double lo, double hi, double w, double G, double H) {
+        const bool clamped = (p >= hi - w && G < 0.0) || (p <= lo + w && G > 0.0);
+        if (clamped && std::abs(G) > stat_tol) return Kind::Pinned;
+        if (std::abs(G) <= stat_tol * std::max(1.0, std::abs(H))) return Kind::Free;
+        return Kind::Unconverged;
+    };
     FonSystem fsys;
     {
         const int n_micro_sa = sa_cassette.n_catalog_microstates();
         std::vector<double> dC(static_cast<size_t>(n_micro_sa), 0.0);
         std::vector<double> d2C(static_cast<size_t>(n_micro_sa), 0.0);
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-            int n_free = 0;
             for (const studio::FonDof& dof : deck.sa_vars[gen]) {
                 const int g = dof.g, comp = dof.comp;
-                double g_sa = 0.0;
+                double g_sa = 0.0, h_sa = 0.0;
                 for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                     const int K = sa_cassette.K_indices[k];
-                    g_sa += sa_cassette.K_weights[k] *
-                            diag_dH(sa_cassette, K, gen, g, comp, fons, E_L, dC, d2C);
+                    const double w_K = sa_cassette.K_weights[k];
+                    g_sa += w_K * diag_dH(sa_cassette, K, gen, g, comp, fons, E_L, dC, d2C);
+                    h_sa += w_K * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
                 const double p = fons.layers[gen][g].n[comp];
-                const bool at_cap = std::min(p, 2.0 - p) <= kCapEps;
-                if (std::abs(g_sa) <= stat_tol) {
-                    fsys.sa.push_back(FonVar{gen, g, comp});
-                    ++n_free;
-                } else if (at_cap) {
-                    outfile->Printf(
-                        "  [GRAD-FON] SA variable (gen %d, g %d) cap-pinned at "
-                        "n = %.10f (|dE_SA/dn| = %.3e): frozen, no response row\n",
-                        gen, g, p, std::abs(g_sa));
-                } else {
-                    throw std::runtime_error(
-                        "REKS cpreks::build_fon_system: SA FON stationarity "
-                        "residual |dE_SA/dn| = " + std::to_string(std::abs(g_sa)) +
-                        " > " + std::to_string(stat_tol) + " at the interior point "
-                        "n = " + std::to_string(p) + " (gen " + std::to_string(gen) +
-                        ", g " + std::to_string(g) + "): unconverged FON, the "
-                        "analytic SI gradient is undefined.");
+                switch (classify(p, std::max(sa_fon_floor[gen], 0.0), sa_fon_ceiling,
+                                 kTrahWindow, g_sa, h_sa)) {
+                    case Kind::Pinned:
+                        outfile->Printf(
+                            "  [GRAD-FON] SA variable (gen %d, g %d) pinned at "
+                            "n = %.10f (|dE_SA/dn| = %.3e): frozen, no response row\n",
+                            gen, g, p, std::abs(g_sa));
+                        break;
+                    case Kind::Free:
+                        fsys.sa.push_back(FonVar{gen, g, comp});
+                        break;
+                    case Kind::Unconverged:
+                        throw std::runtime_error(
+                            "REKS cpreks::build_fon_system: SA FON stationarity "
+                            "residual |dE_SA/dn| = " + std::to_string(std::abs(g_sa)) +
+                            " > " + std::to_string(stat_tol) + " * max(1, |H| = " +
+                            std::to_string(std::abs(h_sa)) + ") at the interior point "
+                            "n = " + std::to_string(p) + " (gen " + std::to_string(gen) +
+                            ", g " + std::to_string(g) + "): unconverged FON, the "
+                            "analytic SI gradient is undefined.");
                 }
             }
-            fsys.n_sa_gen[gen] = n_free;
         }
     }
     {
@@ -174,125 +299,82 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 cand.relax_primary.push_back(rv.K_primary);
             }
         }
-        const std::vector<double> G =
-            relax_residual(cand, union_si_cassette, fons, E_L);
+        std::vector<double> G, H;
+        relax_residual(cand, union_si_cassette, fons, E_L, G, H);
         for (size_t r = 0; r < cand.relax.size(); ++r) {
             const FonVar& v = cand.relax[r];
             const double p = fons.layers[v.gen][v.g].n[v.comp];
-            const bool at_cap = std::min(p, 2.0 - p) <= kCapEps;
-            if (std::abs(G[r]) <= stat_tol) {
-                fsys.relax.push_back(v);
-                fsys.relax_primary.push_back(cand.relax_primary[r]);
-            } else if (at_cap) {
-                outfile->Printf(
-                    "  [GRAD-FON] relax variable (gen %d, g %d, primary K %d) "
-                    "cap-pinned at n = %.10f (|G| = %.3e): frozen, no response row\n",
-                    v.gen, v.g, cand.relax_primary[r], p, std::abs(G[r]));
-            } else {
-                throw std::runtime_error(
-                    "REKS cpreks::build_fon_system: fon_relax stationarity residual "
-                    "|G| = " + std::to_string(std::abs(G[r])) + " > " +
-                    std::to_string(stat_tol) + " at the interior point n = " +
-                    std::to_string(p) + " (gen " + std::to_string(v.gen) + ", g " +
-                    std::to_string(v.g) + ", primary K " +
-                    std::to_string(cand.relax_primary[r]) + "): unconverged "
-                    "fon_relax, the analytic SI gradient is undefined.");
+            const double lo = union_si_cassette.geminal_width(v.g) == 2
+                                  ? fon_relax::kPairFloor
+                                  : fon_relax::kSimplexFloor;
+            switch (classify(p, lo, fon_relax::kUpperBound, kMicroWindow, G[r], H[r])) {
+                case Kind::Pinned:
+                    outfile->Printf(
+                        "  [GRAD-FON] relax variable (gen %d, g %d, primary K %d) "
+                        "pinned at n = %.10f (|G| = %.3e): frozen, no response row\n",
+                        v.gen, v.g, cand.relax_primary[r], p, std::abs(G[r]));
+                    break;
+                case Kind::Free:
+                    fsys.relax.push_back(v);
+                    fsys.relax_primary.push_back(cand.relax_primary[r]);
+                    break;
+                case Kind::Unconverged:
+                    throw std::runtime_error(
+                        "REKS cpreks::build_fon_system: fon_relax stationarity residual "
+                        "|G| = " + std::to_string(std::abs(G[r])) + " > " +
+                        std::to_string(stat_tol) + " * max(1, |H| = " +
+                        std::to_string(std::abs(H[r])) + ") at the interior point n = " +
+                        std::to_string(p) + " (gen " + std::to_string(v.gen) + ", g " +
+                        std::to_string(v.g) + ", primary K " +
+                        std::to_string(cand.relax_primary[r]) + "): unconverged "
+                        "fon_relax, the analytic SI gradient is undefined.");
             }
         }
     }
 
-    // H_nn per generation over the FREE SA variables: SA-ensemble second
-    // weight derivatives contracted with E_L (cross-generation blocks vanish).
-    const int n_micro = sa_cassette.n_catalog_microstates();
-    std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> d2C_mixed(static_cast<size_t>(n_micro), 0.0);
-    for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-        std::vector<FonVar> vars;
-        for (const FonVar& v : fsys.sa)
-            if (v.gen == gen) vars.push_back(v);
-        const int n = static_cast<int>(vars.size());
-        if (n == 0) continue;
-        fsys.H_nn[gen].assign(static_cast<size_t>(n) * n, 0.0);
+    // H_nn over the FREE SA variables: SA-ensemble second weight derivatives
+    // contracted with E_L.
+    {
+        const int n_micro = sa_cassette.n_catalog_microstates();
+        std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
+        std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
+        const int n = fsys.n_sa();
+        fsys.H_nn.assign(static_cast<size_t>(n) * n, 0.0);
         for (int a = 0; a < n; ++a) {
+            const FonVar& va = fsys.sa[a];
             for (int b = a; b < n; ++b) {
+                const FonVar& vb = fsys.sa[b];
                 double H_ab = 0.0;
                 for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
                     const int K = sa_cassette.K_indices[k];
-                    const double w_K = sa_cassette.K_weights[k];
-                    if (a == b) {
-                        sa_cassette.compute_weight_derivs(gen, K, vars[a].g, vars[a].comp, fons, dC, d2C);
-                        for (int L : sa_cassette.config_microstate_writes(K))
-                            H_ab += w_K * d2C[L] * E_L[L];
-                    } else {
-                        sa_cassette.compute_mixed_weight_derivs(gen, K, vars[a].g, vars[a].comp,
-                                                                vars[b].g, vars[b].comp,
-                                                                fons, d2C_mixed);
-                        for (int L : sa_cassette.config_microstate_writes(K))
-                            H_ab += w_K * d2C_mixed[L] * E_L[L];
-                    }
+                    if (a == b)
+                        sa_cassette.compute_weight_derivs(va.gen, K, va.g, va.comp, fons, dC, d2C);
+                    else
+                        sa_cassette.compute_mixed_weight_derivs(K, va.gen, va.g, va.comp,
+                                                                vb.gen, vb.g, vb.comp, fons, d2C);
+                    H_ab += sa_cassette.K_weights[k] * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
-                fsys.H_nn[gen][static_cast<size_t>(a) * n + b] = H_ab;
-                fsys.H_nn[gen][static_cast<size_t>(b) * n + a] = H_ab;
+                fsys.H_nn[static_cast<size_t>(a) * n + b] = H_ab;
+                fsys.H_nn[static_cast<size_t>(b) * n + a] = H_ab;
             }
         }
     }
 
-    // Relax Jacobian J[r,s] = dG_r/dn_s = d2H_{K_prim(r)}/dn_r dn_s.
-    // Within-generation entries are analytic (second weight derivatives of the
-    // primary config -- exact even where boundary proximity blows the FD
-    // truncation up). Cross-generation entries have no analytic API; central
-    // FD of the analytic G_r at h = 1e-7 (G is a smooth closed-form weight
-    // contraction; roundoff ~1e-9 absolute).
+    // Relax Jacobian J[r,s] = dG_r/dn_s = d2H_{K_prim(r)}/dn_r dn_s, row r over
+    // the DOFs its primary config reads (the rest of the row is zero).
     const int n_rx = fsys.n_relax();
     if (n_rx > 0) {
         fsys.J.assign(static_cast<size_t>(n_rx) * n_rx, 0.0);
+        studio::grad::FonVarIndex index(union_si_cassette.geminal_widths);
+        for (const FonVar& v : fsys.relax) index.add(v.gen, v.g, v.comp);
         const int n_micro_u = union_si_cassette.n_catalog_microstates();
         std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
         std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
         std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
         for (int r = 0; r < n_rx; ++r) {
-            const FonVar& vr = fsys.relax[r];
-            const int Kp = fsys.relax_primary[r];
-            for (int s = 0; s < n_rx; ++s) {
-                const FonVar& vs = fsys.relax[s];
-                double Jrs = 0.0;
-                if (vs.gen == vr.gen) {
-                    if (vs.g == vr.g && vs.comp == vr.comp) {
-                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons,
-                                                                dC_u, d2C_u);
-                        for (int L : union_si_cassette.config_microstate_writes(Kp))
-                            Jrs += d2C_u[L] * E_L[L];
-                    } else {
-                        union_si_cassette.compute_mixed_weight_derivs(
-                            vr.gen, Kp, vr.g, vr.comp, vs.g, vs.comp, fons, d2Cm_u);
-                        for (int L : union_si_cassette.config_microstate_writes(Kp))
-                            Jrs += d2Cm_u[L] * E_L[L];
-                    }
-                } else {
-                    // Step along the DOF direction the analytic branch differentiates:
-                    // dn_j/dx = [j == comp] - [j == w-1], w = geminal width.
-                    constexpr double h = 1e-7;
-                    const int w = union_si_cassette.geminal_width(vs.g);
-                    const double p = fons.layers[vs.gen][vs.g].n[vs.comp];
-                    auto perturb = [&](studio::FONSnapshot& f, double dh) {
-                        auto& cell = f.layers[vs.gen][vs.g];
-                        cell.n[vs.comp] = p + dh;
-                        double s = 0.0;
-                        for (int c = 0; c < w - 1; ++c) s += cell.n[c];
-                        cell.n[w - 1] = 2.0 - s;
-                    };
-                    studio::FONSnapshot fp = fons, fm = fons;
-                    perturb(fp, +h);
-                    perturb(fm, -h);
-                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp, fp,
-                                              E_L, dC_u, d2C_u);
-                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp, fm,
-                                              E_L, dC_u, d2C_u);
-                    Jrs = (Gp - Gm) / (2.0 * h);
-                }
-                fsys.J[static_cast<size_t>(r) * n_rx + s] = Jrs;
-            }
+            relax_jacobian_row(union_si_cassette, fsys.relax_primary[r], fsys.relax[r], index,
+                               fons, E_L, dC_u, d2C_u, d2Cm_u,
+                               fsys.J.data() + static_cast<size_t>(r) * n_rx);
         }
     }
 
@@ -347,7 +429,6 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     const int* key_j   = si_cassette.pair_key_j();
 
     const int n_micro = si_cassette.n_catalog_microstates();
-    std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
 
@@ -369,39 +450,68 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
     const auto* overlap_value  = cat.overlap_value(base);
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     const int n_active = si_cassette.n_active_orbitals();
-    std::vector<int> win_scratch;
-    auto EH = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+    // FON factors depend only on the snapshot, not on the config or pair; cache once.
+    std::vector<double> fon_cache;
+    studio::build_fon_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
+                            fons, &f_interp, fon_cache);
+    auto EH = [&](const studio::coupling::PairValues& win) {
         return studio::coupling::eval_pair_H(win, factor, factor_ref,
             fon_value, fon_value_ref, coeff_palette, msenergy_value, threeorb_index,
             threeorb_value, packs.threeorb.data(), fourorb_index, fourorb_value,
-            packs.fourorb.data(), oneorb_row, f, E_L, fock_aa_row, fock_aa,
-            n_active, active_eri, lagrangians);
+            packs.fourorb.data(), oneorb_row, fons, E_L, fock_aa_row, fock_aa,
+            n_active, active_eri, lagrangians, fon_cache.data());
     };
-    auto ES = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+    auto ES = [&](const studio::coupling::PairValues& win) {
         return studio::coupling::eval_pair_S(win.overlap_ref, factor, factor_ref,
-            fon_value, fon_value_ref, coeff_palette, overlap_value, f);
+            fon_value, fon_value_ref, coeff_palette, overlap_value, fons, fon_cache.data());
     };
-    auto dEH = [&](const studio::coupling::PairValues& win, int gen, int g, int comp, int width,
-                   const std::vector<double>& dW) {
-        return studio::grad::eval_pair_dH_dn(win, factor, factor_ref,
+
+    // Response variables in the flat Y order (sa, then relax) keyed by FON DOF;
+    // every pair's derivative is evaluated for all of them in one pass.
+    studio::grad::FonVarIndex index(sa_cassette.geminal_widths);
+    for (const FonVar& var : fsys.sa) index.add(var.gen, var.g, var.comp);
+    for (const FonVar& var : fsys.relax) index.add(var.gen, var.g, var.comp);
+    const int n_var = index.n_var();
+    studio::grad::LagrangianDerivs dW;
+    for (int v = 0; v < n_var; ++v) {
+        const studio::grad::FonVarIndex::Dof& x = index.var[v];
+        std::vector<double> dW_v = studio::grad::lagrangian_dW(
+            sa_cassette, x.gen, x.g, x.comp, fons, F_arows_a_L, F_arows_b_L,
+            active_mo_indices);
+        if (std::all_of(dW_v.begin(), dW_v.end(), [](double d) { return d == 0.0; })) continue;
+        dW.var.push_back(v);
+        dW.dW.push_back(std::move(dW_v));
+    }
+    auto dEH = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
+        studio::grad::eval_pair_dH_dn_all(win, factor, factor_ref,
             fon_value, fon_value_ref, coeff_palette, msenergy_value, threeorb_index,
             threeorb_value, packs.threeorb.data(), fourorb_index, fourorb_value,
-            packs.fourorb.data(), oneorb_row, gen, g, comp, width, fons, E_L,
-            fock_aa_row, fock_aa, n_active, active_eri, lagrangians, dW);
+            packs.fourorb.data(), oneorb_row, index, fons, E_L,
+            fock_aa_row, fock_aa, n_active, active_eri, lagrangians, dW,
+            fon_cache.data(), acc);
     };
-    auto dES = [&](const studio::coupling::PairValues& win, int gen, int g, int comp, int width) {
-        return studio::grad::eval_pair_dS_dn(win.overlap_ref, factor, factor_ref,
-            fon_value, fon_value_ref, coeff_palette, overlap_value, gen, g, comp, width, fons);
+    auto dES = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
+        studio::grad::eval_pair_dS_dn_all(win.overlap_ref, factor, factor_ref,
+            fon_value, fon_value_ref, coeff_palette, overlap_value, index, fons,
+            fon_cache.data(), acc);
     };
 
-    // Diagonal values once (damping arguments).
-    std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
-    for (int i = 0; i < n; ++i)
-        Hdiag[i] = diag_H(si_cassette, si_cassette.K_indices[i], fons, E_L, C_K);
+    // Diagonal values once (damping arguments) and the diagonal derivatives of
+    // every variable, config-major: dHdiag[i * n_var + v], with the variables
+    // each config's diagonal actually responds to.
+    const std::vector<double> Hdiag =
+        config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
+    std::vector<double> dHdiag(static_cast<size_t>(n) * n_var, 0.0);
+    std::vector<std::vector<int>> diag_vars(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        double* dHd = dHdiag.data() + static_cast<size_t>(i) * n_var;
+        studio::grad::diag_dH_all(si_cassette, si_cassette.K_indices[i], fons, E_L, index,
+                                  dC, d2C, dHd);
+        for (int v = 0; v < n_var; ++v)
+            if (dHd[v] != 0.0) diag_vars[i].push_back(v);
+    }
 
-    const int n_var = fsys.n_sa() + fsys.n_relax();
     std::vector<double> Y(static_cast<size_t>(n_var), 0.0);
-    std::vector<double> dHdiag(static_cast<size_t>(n), 0.0);
 
     // Rank-deficient-S correction. The standard generalized-Hellmann-Feynman
     // dE_m/dn = c^T(dH/dn - E_m dS/dn)c is exact only for a full-space eigenpair.
@@ -422,25 +532,43 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<double> Sc(static_cast<size_t>(n), 0.0);
         for (int i = 0; i < n; ++i) {
             S_mat[i * n + i] = 1.0;
-            Hc[i] += Hdiag[i] * c[i];
-            Sc[i] += c[i];
-            const int K_i = si_cassette.K_indices[i];
-            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-                const int j = si_cassette.local_index(key_j[p]);
-                if (j < 0) continue;
-                const studio::coupling::PairValues win =
-                    si_cassette.pair_values(p, win_scratch);
-                double Hij = EH(win, fons);
-                if (damping_live && si_cassette.pair_ref(p).sh->damped) {
-                    const double dE = Hdiag[i] - Hdiag[j];
-                    Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
+            Hc[i] = Hdiag[i] * c[i];
+            Sc[i] = c[i];
+        }
+        // Rows split across threads (row lengths vary widely -- dynamic
+        // scheduling); a pair's S entries are its own, while Hc and Sc take a
+        // pair at both ends, so those partial sums are per thread and folded
+        // after the region.
+#pragma omp parallel
+        {
+            std::vector<double> Hc_t(static_cast<size_t>(n), 0.0);
+            std::vector<double> Sc_t(static_cast<size_t>(n), 0.0);
+            std::vector<int> win_scratch;
+#pragma omp for schedule(dynamic, 8) nowait
+            for (int i = 0; i < n; ++i) {
+                const int K_i = si_cassette.K_indices[i];
+                for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
+                    const int j = si_cassette.local_index(key_j[p]);
+                    if (j < 0) continue;
+                    const studio::coupling::PairValues win =
+                        si_cassette.pair_values(p, win_scratch);
+                    double Hij = EH(win);
+                    if (damping_live && si_cassette.pair_ref(p).sh->damped) {
+                        const double dE = Hdiag[i] - Hdiag[j];
+                        Hij *= p1 * std::exp(-p2 * dE * dE * dE * dE);
+                    }
+                    const double Sij = ES(win);
+                    S_mat[i * n + j] = S_mat[j * n + i] = Sij;
+                    Hc_t[i] += Hij * c[j];
+                    Hc_t[j] += Hij * c[i];
+                    Sc_t[i] += Sij * c[j];
+                    Sc_t[j] += Sij * c[i];
                 }
-                const double Sij = ES(win, fons);
-                S_mat[i * n + j] = S_mat[j * n + i] = Sij;
-                Hc[i] += Hij * c[j];
-                Hc[j] += Hij * c[i];
-                Sc[i] += Sij * c[j];
-                Sc[j] += Sij * c[i];
+            }
+#pragma omp critical
+            for (int i = 0; i < n; ++i) {
+                Hc[i] += Hc_t[i];
+                Sc[i] += Sc_t[i];
             }
         }
         for (int i = 0; i < n; ++i) r_null[i] = Hc[i] - tg.E_m * Sc[i];
@@ -457,45 +585,78 @@ std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
         }
     }
 
-    for (int v = 0; v < n_var; ++v) {
-        const FonVar& var = (v < fsys.n_sa()) ? fsys.sa[v]
-                                              : fsys.relax[v - fsys.n_sa()];
-        const int width = sa_cassette.geminal_width(var.g);
-        const std::vector<double> dW = studio::grad::lagrangian_dW(
-            sa_cassette, var.gen, var.g, var.comp, fons, F_arows_a_L, F_arows_b_L,
-            active_mo_indices);
-        for (int i = 0; i < n; ++i)
-            dHdiag[i] = diag_dH(si_cassette, si_cassette.K_indices[i], var.gen, var.g, var.comp,
-                                fons, E_L, dC, d2C);
+    for (int i = 0; i < n; ++i) {
+        const double* dHd = dHdiag.data() + static_cast<size_t>(i) * n_var;
+        for (int v = 0; v < n_var; ++v) Y[v] += cb[i] * c[i] * dHd[v];
+    }
 
-        double Yv = 0.0;
-        for (int i = 0; i < n; ++i) Yv += cb[i] * c[i] * dHdiag[i];
-
+    // One pass over the coupled pairs, rows split across threads: every
+    // variable's dH and dS of the pair at once, the damping chain per variable
+    // from the diagonal derivatives. A pair reaches the variables its H/S terms
+    // read and, when damped, those its two diagonals respond to; every other
+    // variable's contribution is an exact zero. Each thread sums into its own
+    // Y, folded after the region.
+#pragma omp parallel
+    {
+        studio::grad::FonDerivAcc dH(n_var);
+        studio::grad::FonDerivAcc dS(n_var);
+        std::vector<int> win_scratch;
+        std::vector<int> pair_vars;
+        std::vector<int> pair_seen(static_cast<size_t>(n_var), 0);
+        int pair_stamp = 0;
+        std::vector<double> Y_t(static_cast<size_t>(n_var), 0.0);
+#pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
             const int K_i = si_cassette.K_indices[i];
+            const double* dHd_i = dHdiag.data() + static_cast<size_t>(i) * n_var;
             for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
                 const int j = si_cassette.local_index(key_j[p]);
                 if (j < 0) continue;
                 const studio::coupling::PairValues win =
                     si_cassette.pair_values(p, win_scratch);
-                double dH = dEH(win, var.gen, var.g, var.comp, width, dW);
-                if (damping_live && si_cassette.pair_ref(p).sh->damped) {
-                    const double H0 = EH(win, fons);
-                    const double dE = Hdiag[i] - Hdiag[j];
-                    const double D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                    const double dD = -4.0 * p2 * dE * dE * dE * D *
-                                      (dHdiag[i] - dHdiag[j]);
-                    dH = D * dH + H0 * dD;
-                }
-                const double dS = dES(win, var.gen, var.g, var.comp, width);
-                Yv += (cb[i] * c[j] + cb[j] * c[i]) * (dH - tg.E_m * dS);
+                dEH(win, dH);
+                dES(win, dS);
+                const double w_ij = cb[i] * c[j] + cb[j] * c[i];
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
                 // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S) and
                 // zero-by-construction for transition columns.
-                Yv += 2.0 * (r_null[i] * p_vec[j] + r_null[j] * p_vec[i]) * dS;
+                const double corr_ij = 2.0 * (r_null[i] * p_vec[j] + r_null[j] * p_vec[i]);
+                const bool damped = damping_live && si_cassette.pair_ref(p).sh->damped;
+                ++pair_stamp;
+                pair_vars.clear();
+                auto collect = [&](const std::vector<int>& vars) {
+                    for (int v : vars) {
+                        if (pair_seen[v] == pair_stamp) continue;
+                        pair_seen[v] = pair_stamp;
+                        pair_vars.push_back(v);
+                    }
+                };
+                collect(dH.touched);
+                collect(dS.touched);
+                double H0 = 0.0, dE = 0.0, D = 1.0;
+                if (damped) {
+                    collect(diag_vars[i]);
+                    collect(diag_vars[j]);
+                    H0 = EH(win);
+                    dE = Hdiag[i] - Hdiag[j];
+                    D = p1 * std::exp(-p2 * dE * dE * dE * dE);
+                }
+                const double* dHd_j = dHdiag.data() + static_cast<size_t>(j) * n_var;
+                for (int v : pair_vars) {
+                    double dH_v = dH.out[v];
+                    if (damped) {
+                        const double dD = -4.0 * p2 * dE * dE * dE * D * (dHd_i[v] - dHd_j[v]);
+                        dH_v = D * dH_v + H0 * dD;
+                    }
+                    Y_t[v] += w_ij * (dH_v - tg.E_m * dS.out[v]);
+                    Y_t[v] += corr_ij * dS.out[v];
+                }
+                dH.clear();
+                dS.clear();
             }
         }
-        Y[v] = Yv;
+#pragma omp critical
+        for (int v = 0; v < n_var; ++v) Y[v] += Y_t[v];
     }
     return Y;
 }
@@ -517,6 +678,50 @@ std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
             "(C_DGESV info = " + std::to_string(info) + ").");
     }
     return y1;
+}
+
+std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
+                                     const FonSystem& fsys,
+                                     const std::vector<studio::Cassette>& si_cassettes,
+                                     const studio::Cassette& sa_cassette,
+                                     const studio::Cassette& union_si_cassette,
+                                     const studio::Reel& reel,
+                                     const std::vector<int>& active_mo_indices,
+                                     const ActiveEriTiles& active_eri,
+                                     double hf_exchange_fraction) {
+    // FON state is per run sector; the SA side reads its own cassette's sector.
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
+    const int n_sa = fsys.n_sa();
+    const int n_rx = fsys.n_relax();
+    // The SA variables keyed by FON DOF for the relax forcing rows dG_r/dn_sa.
+    studio::grad::FonVarIndex sa_index(union_si_cassette.geminal_widths);
+    for (const FonVar& v : fsys.sa) sa_index.add(v.gen, v.g, v.comp);
+    const int n_micro_u = union_si_cassette.n_catalog_microstates();
+    std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
+    std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
+    std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
+    std::vector<double> dG_sa(static_cast<size_t>(n_sa), 0.0);
+
+    std::vector<FonRhs> rhs(deck.targets.size());
+    for (size_t t = 0; t < deck.targets.size(); ++t) {
+        const studio::Cassette& si_cassette = si_cassettes[deck.targets[t].cassette];
+        FonRhs& r = rhs[t];
+        r.Y = assemble_Y(deck, static_cast<int>(t), fsys, si_cassette, sa_cassette, fons,
+                         reel.E_L, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
+                         active_mo_indices, reel.fock_aa_row, reel.fock_aa, active_eri,
+                         reel.lagrangians, hf_exchange_fraction);
+        r.y1 = solve_relax_multipliers(fsys, r.Y);
+        // Relax forcing of the SA block: Y[sa] += y1 . dG/dn_sa, the Jacobian
+        // rows of the relax variables over the SA variables (same policy as J).
+        for (int rr = 0; rr < n_rx; ++rr) {
+            if (r.y1[rr] == 0.0) continue;
+            std::fill(dG_sa.begin(), dG_sa.end(), 0.0);
+            relax_jacobian_row(union_si_cassette, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
+                               fons, reel.E_L, dC_u, d2C_u, d2Cm_u, dG_sa.data());
+            for (int v = 0; v < n_sa; ++v) r.Y[v] += r.y1[rr] * dG_sa[v];
+        }
+    }
+    return rhs;
 }
 
 std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
@@ -608,64 +813,6 @@ inline void add_rot(std::vector<double>& X, const RotationSpace& rot, int nmo,
     }
 }
 
-// AO accumulation of a (L, spin)-weighted Fock sum from the Reel JK cache:
-//   F = (sum V) H + J_core [2 sum(Va+Vb)] + J_act[i] [sum (Va+Vb)(na+nb)_i]
-//     - exchange(core: sum V_s; act i: sum V_s n^s_i), per the policy,
-//     + sum_L (V_a[L] V_xc^a_L + V_b[L] V_xc^b_L) when XC content is stored.
-// V_a/V_b are per-L weights over the cassette's microstates() work set.
-void weighted_fock_AO(const studio::Cassette& cassette,
-                      const studio::Reel& reel,
-                      const SharedMatrix& H_core,
-                      const scf::FockExchangePolicy& pol,
-                      int Ncore, int n_active,
-                      const std::vector<double>& V_a,
-                      const std::vector<double>& V_b,
-                      SharedMatrix out) {
-    std::vector<double> wJ(static_cast<size_t>(n_active), 0.0);
-    std::vector<double> wK_a(static_cast<size_t>(n_active), 0.0);
-    std::vector<double> wK_b(static_cast<size_t>(n_active), 0.0);
-    double sum_Va = 0.0, sum_Vb = 0.0;
-    for (int L : cassette.microstates()) {
-        const double va = V_a[L];
-        const double vb = V_b[L];
-        if (va == 0.0 && vb == 0.0) continue;
-        const auto& m = cassette.microstate(L);
-        sum_Va += va;
-        sum_Vb += vb;
-        for (int i = 0; i < n_active; ++i) {
-            const double nab = static_cast<double>(m.alpha[i] + m.beta[i]);
-            wJ[i] += (va + vb) * nab;
-            wK_a[i] += va * m.alpha[i];
-            wK_b[i] += vb * m.beta[i];
-        }
-    }
-
-    out->zero();
-    out->axpy(sum_Va + sum_Vb, H_core);
-    scf::add_coulomb_pattern(out, reel, Ncore, n_active, 2.0 * (sum_Va + sum_Vb),
-                             wJ.data());
-    scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Va, wK_a.data());
-    scf::add_exchange_pattern(out, reel, Ncore, n_active, pol, sum_Vb, wK_b.data());
-
-    // XC: per-L full AO operators (no aggregated cache; V_xc is nonlinear in the density).
-    for (int L : cassette.microstates()) {
-        const double va = V_a[L];
-        const double vb = V_b[L];
-        if (va == 0.0 && vb == 0.0) continue;
-        if (static_cast<size_t>(L) >= reel.Vxc_arows_a_L.size() ||
-            !reel.Vxc_arows_a_L[L])
-            continue;  // HF content for this L
-        if (static_cast<size_t>(L) >= reel.Vxc_AO_a_L.size() ||
-            !reel.Vxc_AO_a_L[L])
-            throw std::runtime_error(
-                "REKS cpreks::weighted_fock_AO: microstate " + std::to_string(L) +
-                " has XC content but no full AO V_xc store; call "
-                "scf::build_full_vxc_ao before the CP-REKS operators.");
-        if (va != 0.0) out->axpy(va, reel.Vxc_AO_a_L[L]);
-        if (vb != 0.0) out->axpy(vb, reel.Vxc_AO_b_L[L]);
-    }
-}
-
 }  // namespace
 
 XResult assemble_X(const studio::grad::GradDeck& deck,
@@ -674,9 +821,6 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                    const studio::Cassette& si_cassette,
                    const studio::Cassette& sa_cassette,
                    const studio::Reel& reel,
-                   const SharedMatrix& H_core,
-                   const scf::FockExchangePolicy& pol,
-                   int Ncore,
                    const std::vector<int>& active_mo_indices,
                    const ActiveEriTiles& active_eri,
                    double hf_exchange_fraction) {
@@ -702,6 +846,10 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     // ROW). X reads -2 x antisym; the Pulay W reads sym at 0.5.
     res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
     double** Mp = res.M_value->pointer(0);
+    // Carrier aggregates over the global L space of the SA cassette (the K2b
+    // terms name catalog microstates, the one-orbital expansion SA microstates).
+    res.carriers.allocate(sa_cassette.n_total_microstates(),
+                          static_cast<int>(active_mo_indices.size()));
 
     // Bind the interned coupling pool pointers once; the three- and four-orbital
     // selector columns are varint-coded and decoded for the sector.
@@ -720,44 +868,44 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     const auto* oneorb_row     = cat.oneorb_row(base);
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     std::vector<int> win_scratch;
-    auto fonp = [&](int64_t off, int nf, const studio::FONSnapshot& f) {
-        return studio::fon_product(factor, fon_value, factor_ref,
-                                   fon_value_ref, off, nf, f, &f_interp);
+    // FON factors depend only on the snapshot, not on the config or pair; cache once.
+    std::vector<double> fon_cache;
+    studio::build_fon_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
+                            fons, &f_interp, fon_cache);
+    auto fonp = [&](int64_t off, int nf) {
+        return studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, off, nf,
+                                   fons, &f_interp, fon_cache.data());
     };
-    auto EH = [&](const studio::coupling::PairValues& win, const studio::FONSnapshot& f) {
+    auto EH = [&](const studio::coupling::PairValues& win) {
         return studio::coupling::eval_pair_H(win, factor, factor_ref,
             fon_value, fon_value_ref, coeff_palette, msenergy_value, threeorb_index,
             threeorb_value, packs.threeorb.data(), fourorb_index, fourorb_value,
-            packs.fourorb.data(), oneorb_row, f, reel.E_L, reel.fock_aa_row,
-            reel.fock_aa, n_active, active_eri, reel.lagrangians);
+            packs.fourorb.data(), oneorb_row, fons, reel.E_L, reel.fock_aa_row,
+            reel.fock_aa, n_active, active_eri, reel.lagrangians, fon_cache.data());
     };
 
     // Coupled pairs of this cassette (see assemble_Y): CSR row K_i, partner mapped
     // to its local index, each unordered pair visited once under its lower key.
     const int* row_ptr = si_cassette.pair_row_ptr();
     const int* key_j   = si_cassette.pair_key_j();
-    std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
-    for (int i = 0; i < n; ++i) {
-        si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
-        double E = 0.0;
-        for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
-            E += C_K[L] * reel.E_L[L];
-        Hdiag[i] = E;
-    }
+    // Config weights and diagonal energies once; the damping chain of every
+    // damped pair reads its two configs' windows.
+    const ConfigWeights cw = config_weights(si_cassette, fons, reel.E_L, fon_cache.data());
+    const std::vector<double>& Hdiag = cw.Hdiag;
 
-    // SA weights C^SA_L for the lagrangian per-L expansion.
-    std::vector<double> C_sa(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-    {
-        std::vector<double> C_tmp(
-            static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            sa_cassette.compute_C_L(sa_cassette.K_indices[k], fons, C_tmp);
-            for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-                C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
+    // SA weights C^SA_L for the lagrangian per-L expansion, and the weighted SA
+    // microstates each active orbital is occupied in, per spin (n^s_{L,a} = 1):
+    // the expansion of orbital `from` runs over exactly these (L, s).
+    const std::vector<double> C_sa = sa_ensemble_weights(sa_cassette, fons);
+    struct OccEntry { int L; int s; };
+    std::vector<std::vector<OccEntry>> occ_of(static_cast<size_t>(n_active));
+    for (int L : sa_cassette.microstates()) {
+        if (C_sa[L] == 0.0) continue;
+        const studio::Microstate& m = sa_cassette.microstate(L);
+        for (int a = 0; a < n_active; ++a) {
+            if (m.alpha[a]) occ_of[a].push_back({L, 0});
+            if (m.beta[a]) occ_of[a].push_back({L, 1});
         }
-        for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-            C_sa[sa_cassette.n_catalog_microstates() + x] = sa_cassette.extra_weights[x];
     }
 
     // Per-microstate weights of the occupation-difference channel: diagonal +
@@ -765,13 +913,14 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
     // content only -- the lagrangian expansion feeds the arows entries and the
     // carriers, never this channel.
     std::vector<double> W_L(static_cast<size_t>(n_micro), 0.0);
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        si_cassette.compute_C_L(K_i, fons, C_K);
-        for (int L : si_cassette.config_microstate_writes(K_i))
-            W_L[L] += cb[i] * c[i] * C_K[L];
-    }
+    for (int i = 0; i < n; ++i) add_config_weights(si_cassette, cw, i, cb[i] * c[i], W_L);
+    // Summed one-orbital term weight per lagrangian pair.
+    std::vector<double> w1(static_cast<size_t>(sa_cassette.n_lagrangian_pairs()), 0.0);
 
+    // One pass over the coupled pairs: every channel of a pair is a scalar
+    // weight into its carrier (W_L, the (L, spin) Fock aggregates, the
+    // lagrangian pair weights, the ERI weights); the Fock rows are contracted
+    // once after the loop.
     for (int i = 0; i < n; ++i) {
         const int K_i = si_cassette.K_indices[i];
         for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
@@ -782,20 +931,15 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
             const double cc = cb[i] * c[j] + cb[j] * c[i];
 
             double D = 1.0;
-            const bool damped = damping_live && si_cassette.pair_ref(p).sh->damped;
-            if (damped) {
+            if (damping_live && si_cassette.pair_ref(p).sh->damped) {
                 const double dE = Hdiag[i] - Hdiag[j];
                 D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
                 // diagonal occupation-difference channels of K_i and K_j.
-                const double H0 = EH(win, fons);
+                const double H0 = EH(win);
                 const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
-                si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
-                for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
-                    W_L[L] += chain * C_K[L];
-                si_cassette.compute_C_L(si_cassette.K_indices[j], fons, C_K);
-                for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[j]))
-                    W_L[L] -= chain * C_K[L];
+                add_config_weights(si_cassette, cw, i, chain, W_L);
+                add_config_weights(si_cassette, cw, j, -chain, W_L);
             }
 
             // E terms: occupation-difference channel at the term's microstate.
@@ -804,151 +948,83 @@ XResult assemble_X(const studio::grad::GradDeck& deck,
                 const int L = win.msenergy_ref[2 * t];
                 const studio::grad::ValTerm e = studio::grad::load_val(
                     coeff_palette, msenergy_value[win.msenergy_ref[2 * t + 1]].word);
-                W_L[L] += cc * D * e.coeff * fonp(e.fon_off, e.fon_n, fons);
+                W_L[L] += cc * D * e.coeff * fonp(e.fon_off, e.fon_n);
             }
 
-            // Three-orbital terms (K2b quartets): stored-arows rotation entries + a
-            // kernel carrier each. Spin-fold: the energy term is
-            // coeff*fon*(F_a - F_b); emit BOTH spin channels with folded sign
-            // (alpha = +wt on F_a, beta = -wt on F_b).
+            // Three-orbital terms (K2b quartets): one (L, spin) carrier each.
+            // Spin-fold: the energy term is coeff*fon*(F_a - F_b); emit BOTH spin
+            // channels with folded sign (alpha = +wt on F_a, beta = -wt on F_b).
             for (int t = 0; t < win.threeorb_ref.n; ++t) {
                 const int row = win.threeorb_ref[t];
                 const studio::coupling::ThreeOrbIndex& ip =
                     threeorb_index[packs.threeorb[2 * row]];
                 const studio::grad::ValTerm f = studio::grad::load_val(
                     coeff_palette, threeorb_value[packs.threeorb[2 * row + 1]].word);
-                const double wt = cc * D * f.coeff * fonp(f.fon_off, f.fon_n, fons);
+                const double wt = cc * D * f.coeff * fonp(f.fon_off, f.fon_n);
                 if (wt == 0.0) continue;
-                const int rmo = active_mo_indices[ip.p];
-                const int smo = active_mo_indices[ip.q];
-                for (int s = 0; s < 2; ++s) {
-                    const double wts = (s == 0) ? wt : -wt;
-                    const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[ip.microstate]
-                                                      : reel.F_MO_arows_b_L[ip.microstate];
-                    double** Fp = Fr->pointer(0);
-                    // Index channel: M_Delta[p, r] += wts F[p, s],
-                    // M_Delta[p, s] += wts F[r, p]. Stored as crew rows
-                    // (1/2) M_Delta^T, hence row-side writes at 0.5.
-                    for (int v = 0; v < nmo; ++v) {
-                        Mp[rmo][v] += 0.5 * wts * Fp[ip.q][v];
-                        Mp[smo][v] += 0.5 * wts * Fp[ip.p][v];
-                    }
-                    res.fock_carriers.push_back(FockCarrier{ip.microstate, s, ip.p, ip.q, wts});
-                }
+                res.carriers.add_fock(ip.microstate, 0, ip.p, ip.q, wt);
+                res.carriers.add_fock(ip.microstate, 1, ip.p, ip.q, -wt);
             }
 
-            // One-orbital terms: per-L expansion with weights C^SA_L n^s_from.
+            // One-orbital terms: the weight of the lagrangian pair they name; the
+            // per-L expansion follows once per pair after the loop.
             for (int t = 0; t < win.oneorb_ref.n; ++t) {
                 const studio::coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[t]];
                 const studio::grad::ValTerm w =
                     studio::grad::load_val(coeff_palette, row.word);
-                const double wt = cc * D * w.coeff * fonp(w.fon_off, w.fon_n, fons);
-                if (wt == 0.0) continue;
-                const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(row.pair);
-                const int rmo = active_mo_indices[pr.orb_from];
-                const int smo = active_mo_indices[pr.orb_to];
-                for (int L : sa_cassette.microstates()) {
-                    if (C_sa[L] == 0.0) continue;
-                    const studio::Microstate& m = sa_cassette.microstate(L);
-                    for (int s = 0; s < 2; ++s) {
-                        const double occ = (s == 0) ? m.alpha[pr.orb_from]
-                                                    : m.beta[pr.orb_from];
-                        if (occ == 0.0) continue;
-                        const double wL = wt * C_sa[L] * occ;
-                        const SharedMatrix& Fr = (s == 0) ? reel.F_MO_arows_a_L[L]
-                                                          : reel.F_MO_arows_b_L[L];
-                        double** Fp = Fr->pointer(0);
-                        for (int v = 0; v < nmo; ++v) {
-                            Mp[rmo][v] += 0.5 * wL * Fp[pr.orb_to][v];
-                            Mp[smo][v] += 0.5 * wL * Fp[pr.orb_from][v];
-                        }
-                        res.fock_carriers.push_back(
-                            FockCarrier{L, s, pr.orb_from, pr.orb_to, wL});
-                    }
-                }
+                w1[row.pair] += cc * D * w.coeff * fonp(w.fon_off, w.fon_n);
             }
 
-            // Four-orbital (K2c ERI) terms: Coulomb carriers (rotation entries are
-            // MO elements of J(C_x C_y^T)).
+            // Four-orbital (K2c ERI) terms: Coulomb weights at the raw index
+            // positions (rotation entries are MO elements of J(C_x C_y^T)).
             for (int t = 0; t < win.fourorb_ref.n; ++t) {
                 const int row = win.fourorb_ref[t];
                 const studio::coupling::FourOrbIndex& ip =
                     fourorb_index[packs.fourorb[2 * row]];
                 const studio::grad::ValTerm g = studio::grad::load_val(
                     coeff_palette, fourorb_value[packs.fourorb[2 * row + 1]].word);
-                const double wt = cc * D * g.coeff * fonp(g.fon_off, g.fon_n, fons);
+                const double wt = cc * D * g.coeff * fonp(g.fon_off, g.fon_n);
                 if (wt == 0.0) continue;
-                res.eri_carriers.push_back(EriCarrier{ip.p, ip.q, ip.r, ip.s, wt});
+                res.carriers.add_eri(ip.p, ip.q, ip.r, ip.s, wt);
+            }
+        }
+    }
+
+    // One-orbital expansion: the summed weight of the lagrangian pair (from ->
+    // to) spreads over the SA microstates as carriers of weight C^SA_L n^s_from.
+    for (int q = 0; q < static_cast<int>(w1.size()); ++q) {
+        if (w1[q] == 0.0) continue;
+        const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(q);
+        for (const OccEntry& o : occ_of[pr.orb_from])
+            res.carriers.add_fock(o.L, o.s, pr.orb_from, pr.orb_to, w1[q] * C_sa[o.L]);
+    }
+
+    // Fock channels of M from the carrier aggregates. A term of weight w at
+    // (L, s, p, q) writes the crew rows M[a(p)][:] += 0.5 w F^s_L[q][:] and
+    // M[a(q)][:] += 0.5 w F^s_L[p][:] (M = (1/2) M_Delta^T); the aggregate holds
+    // A[p][q] = A[q][p] = w (2w on the diagonal, where the two writes coincide),
+    // so M[a(p)][:] += 0.5 sum_q A[p][q] F^s_L[q][:] over the nonzero blocks
+    // reproduces every term.
+    const int n_total = sa_cassette.n_total_microstates();
+    for (int L = 0; L < n_total; ++L) {
+        for (int s = 0; s < 2; ++s) {
+            if (!res.carriers.fock_block_nonzero(L, s)) continue;
+            const double* A = res.carriers.fock_block(L, s);
+            double** Fp = ((s == 0) ? reel.F_MO_arows_a_L[L] : reel.F_MO_arows_b_L[L])->pointer(0);
+            for (int p = 0; p < n_active; ++p) {
+                for (int q = 0; q < n_active; ++q) {
+                    const double a = A[p * n_active + q];
+                    if (a == 0.0) continue;
+                    C_DAXPY(nmo, 0.5 * a, Fp[q], 1, Mp[active_mo_indices[p]], 1);
+                }
             }
         }
     }
 
     // Occupation-difference channel: A^w[u,v] = sum_{L,s} W_L n^s_{u,L}
-    // F^s_L[u,v]; X[pq] += A[p,q] - A[q,p]. Rows by orbital class: core u read
-    // G_tot = sum_L W_L (F^a_L + F^b_L); active i reads G_i = sum_{L,s} W_L
-    // n^s_{i,L} F^s_L; virtual rows vanish. Each weighted Fock is one cache
-    // accumulation + one row-block MO transform.
-    {
-        const SharedMatrix& Ca = reel.Ca_fock_transform;
-        const int nso = Ca->rowspi()[0];
-        double** Cp = Ca->pointer(0);
-        auto F_AO = std::make_shared<Matrix>("F_w", nso, nso);
-        auto Gmat = std::make_shared<Matrix>("G", nso, nmo);
-        std::vector<double> V_a(static_cast<size_t>(n_micro), 0.0);
-        std::vector<double> V_b(static_cast<size_t>(n_micro), 0.0);
-
-        std::vector<int> cls(static_cast<size_t>(nmo), 2);
-        for (int u = 0; u < Ncore; ++u) cls[u] = 0;
-        std::vector<int> act_order(static_cast<size_t>(nmo), -1);
-        for (int i = 0; i < n_active; ++i) {
-            cls[active_mo_indices[i]] = 1;
-            act_order[active_mo_indices[i]] = i;
-        }
-
-        auto core_rows = std::make_shared<Matrix>("A_core", std::max(Ncore, 1), nmo);
-        std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active));
-
-        if (Ncore > 0) {
-            for (int L : si_cassette.microstates()) {
-                V_a[L] = W_L[L];
-                V_b[L] = W_L[L];
-            }
-            weighted_fock_AO(si_cassette, reel, H_core, pol, Ncore, n_active,
-                             V_a, V_b, F_AO);
-            Gmat->gemm(false, false, 1.0, F_AO, Ca, 0.0);
-            // C_core^T G: first Ncore MO columns of Ca against G.
-            C_DGEMM('T', 'N', Ncore, nmo, nso, 1.0, &Cp[0][0], nmo,
-                    Gmat->pointer(0)[0], nmo, 0.0, core_rows->pointer(0)[0], nmo);
-        }
-        for (int i = 0; i < n_active; ++i) {
-            std::fill(V_a.begin(), V_a.end(), 0.0);
-            std::fill(V_b.begin(), V_b.end(), 0.0);
-            bool any = false;
-            for (int L : si_cassette.microstates()) {
-                const auto& m = si_cassette.microstate(L);
-                if (W_L[L] == 0.0) continue;
-                V_a[L] = W_L[L] * m.alpha[i];
-                V_b[L] = W_L[L] * m.beta[i];
-                any = any || V_a[L] != 0.0 || V_b[L] != 0.0;
-            }
-            act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
-            if (!any) continue;
-            weighted_fock_AO(si_cassette, reel, H_core, pol, Ncore, n_active,
-                             V_a, V_b, F_AO);
-            Gmat->gemm(false, false, 1.0, F_AO, Ca, 0.0);
-            C_DGEMM('T', 'N', 1, nmo, nso, 1.0, &Cp[0][active_mo_indices[i]], nmo,
-                    Gmat->pointer(0)[0], nmo, 0.0, act_rows[i].data(), nmo);
-        }
-
-        for (int u = 0; u < nmo; ++u) {
-            if (cls[u] == 0) {
-                for (int v = 0; v < nmo; ++v) Mp[u][v] += core_rows->pointer(0)[u][v];
-            } else if (cls[u] == 1) {
-                const auto& row = act_rows[act_order[u]];
-                for (int v = 0; v < nmo; ++v) Mp[u][v] += row[v];
-            }
-        }
-    }
+    // F^s_L[u,v], the class rows of the pattern W_L over the global L space.
+    res.W_L.assign(static_cast<size_t>(n_total), 0.0);
+    std::copy(W_L.begin(), W_L.end(), res.W_L.begin());
 
     // X_m[pq] = d(c^T H c)/dtheta_pq, absolute. M is stored in crew
     // rows, M_stored = (1/2) M_Delta^T, so the antisym projection carries -2.
@@ -972,34 +1048,500 @@ SharedMatrix mo_full(const SharedMatrix& A, const SharedMatrix& C) {
     return M;
 }
 
+// Scalar weights of the (L, spin)-weighted Fock sum over the JK cache elements:
+//   F = sumV (H + 2 J_core) + sum_i wJ[i] J_act[i]
+//     - exchange(core: sumV; active i: wK[i]), per the policy,
+// sumV = sum_L (V_a + V_b), wJ[i] = sum_L (V_a + V_b)(n^a_i + n^b_i), wK[i] =
+// sum_L (V_a n^a_i + V_b n^b_i). V_a / V_b run over the global L space (catalog +
+// extras), read through the SA cassette.
+struct PatternWeights {
+    double sumV = 0.0;
+    std::vector<double> wJ, wK;
+};
+
+PatternWeights pattern_weights(const studio::Cassette& sa_cassette, int n_active,
+                               const std::vector<double>& V_a, const std::vector<double>& V_b) {
+    PatternWeights w;
+    w.wJ.assign(static_cast<size_t>(n_active), 0.0);
+    w.wK.assign(static_cast<size_t>(n_active), 0.0);
+    for (size_t L = 0; L < V_a.size(); ++L) {
+        const double va = V_a[L];
+        const double vb = V_b[L];
+        if (va == 0.0 && vb == 0.0) continue;
+        const auto& m = sa_cassette.microstate(static_cast<int>(L));
+        w.sumV += va + vb;
+        for (int i = 0; i < n_active; ++i) {
+            w.wJ[i] += (va + vb) * (m.alpha[i] + m.beta[i]);
+            w.wK[i] += va * m.alpha[i] + vb * m.beta[i];
+        }
+    }
+    return w;
+}
+
+// Rows [row_lo, row_hi) of the weighted Fock combination of the MO cache elements,
+// written to out (row-major, nmo columns, row_lo at out[0]).
+void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int Ncore,
+             const PatternWeights& w, int row_lo, int row_hi, double* out) {
+    const int nmo = cache.H->colspi()[0];
+    const size_t n = static_cast<size_t>(row_hi - row_lo) * nmo;
+    const int n_active = static_cast<int>(cache.J_act.size());
+    auto row0 = [&](const SharedMatrix& M) { return M->pointer(0)[row_lo]; };
+    std::fill(out, out + n, 0.0);
+    C_DAXPY(n, w.sumV, row0(cache.H), 1, out, 1);
+    if (Ncore > 0 && cache.J_core) C_DAXPY(n, 2.0 * w.sumV, row0(cache.J_core), 1, out, 1);
+    for (int i = 0; i < n_active; ++i)
+        if (w.wJ[i] != 0.0) C_DAXPY(n, w.wJ[i], row0(cache.J_act[i]), 1, out, 1);
+    if (pol.apply_K) {
+        if (Ncore > 0 && cache.K_core) C_DAXPY(n, -pol.k_scale * w.sumV, row0(cache.K_core), 1, out, 1);
+        for (int i = 0; i < n_active; ++i)
+            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.k_scale * w.wK[i], row0(cache.K_act[i]), 1, out, 1);
+    }
+    if (pol.apply_wK) {
+        if (Ncore > 0 && cache.wK_core) C_DAXPY(n, -pol.wk_scale * w.sumV, row0(cache.wK_core), 1, out, 1);
+        for (int i = 0; i < n_active; ++i)
+            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.wk_scale * w.wK[i], row0(cache.wK_act[i]), 1, out, 1);
+    }
+}
+
 }  // namespace
+
+FockPatternBook build_fock_patterns(const FonSystem& fsys,
+                                    const studio::Cassette& sa_cassette,
+                                    const studio::Cassette& union_si_cassette,
+                                    const studio::Reel& reel,
+                                    const std::vector<XResult>& xrs,
+                                    const std::vector<FonRhs>& rhs) {
+    if (rhs.size() != xrs.size())
+        throw std::runtime_error("REKS cpreks::build_fock_patterns: one FON RHS per solve-deck target.");
+    const auto& fons = reel.fon_state[sa_cassette.sector()];
+    const int n_total = sa_cassette.n_total_microstates();
+    const int n_cat = sa_cassette.n_catalog_microstates();
+    FockPatternBook book;
+    auto add = [&](std::vector<double> W) {
+        if (static_cast<int>(W.size()) != n_total)
+            throw std::runtime_error("REKS cpreks::build_fock_patterns: every pattern spans the global L space.");
+        book.W.push_back(std::move(W));
+        return static_cast<int>(book.W.size()) - 1;
+    };
+
+    // SA-ensemble weights, extras included.
+    book.sa_full = add(sa_ensemble_weights(sa_cassette, fons));
+
+    // dC^SA_L/dn_v of every free SA variable.
+    std::vector<double> dC(static_cast<size_t>(n_cat), 0.0);
+    std::vector<double> d2C(static_cast<size_t>(n_cat), 0.0);
+    for (const FonVar& var : fsys.sa) {
+        std::vector<double> dC_sa(static_cast<size_t>(n_total), 0.0);
+        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
+            const int K = sa_cassette.K_indices[k];
+            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
+            for (int L : sa_cassette.config_microstate_writes(K))
+                dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
+        }
+        book.omega.push_back(add(std::move(dC_sa)));
+    }
+
+    // The solve-deck targets' occupation-difference weights with the relax fold
+    // y1_t[r] dC^{K_prim(r)}_L/dn_r over the union SI cassette.
+    const int n_union = union_si_cassette.n_catalog_microstates();
+    std::vector<double> dCu(static_cast<size_t>(n_union), 0.0);
+    std::vector<double> d2Cu(static_cast<size_t>(n_union), 0.0);
+    for (size_t t = 0; t < xrs.size(); ++t) {
+        std::vector<double> W = xrs[t].W_L;
+        for (int r = 0; r < fsys.n_relax(); ++r) {
+            const double y1 = rhs[t].y1[r];
+            if (y1 == 0.0) continue;
+            const FonVar& vr = fsys.relax[r];
+            const int Kp = fsys.relax_primary[r];
+            union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons, dCu, d2Cu);
+            for (int L : union_si_cassette.config_microstate_writes(Kp)) W[L] += y1 * dCu[L];
+        }
+        book.targets.push_back(add(std::move(W)));
+    }
+    return book;
+}
+
+FockCacheMO build_fock_cache_mo(const studio::Reel& reel,
+                                const SharedMatrix& H_core,
+                                const scf::FockExchangePolicy& pol,
+                                int Ncore) {
+    const SharedMatrix& Ca = reel.Ca_fock_transform;
+    FockCacheMO cache;
+    cache.H = mo_full(H_core, Ca);
+    if (Ncore > 0 && reel.J_core) cache.J_core = mo_full(reel.J_core, Ca);
+    cache.J_act.resize(reel.J_act.size());
+    for (size_t i = 0; i < reel.J_act.size(); ++i) cache.J_act[i] = mo_full(reel.J_act[i], Ca);
+    if (pol.apply_K) {
+        if (Ncore > 0 && reel.K_core) cache.K_core = mo_full(reel.K_core, Ca);
+        cache.K_act.resize(reel.K_act.size());
+        for (size_t i = 0; i < reel.K_act.size(); ++i) cache.K_act[i] = mo_full(reel.K_act[i], Ca);
+    }
+    if (pol.apply_wK) {
+        if (Ncore > 0 && reel.wK_core) cache.wK_core = mo_full(reel.wK_core, Ca);
+        cache.wK_act.resize(reel.wK_act.size());
+        for (size_t i = 0; i < reel.wK_act.size(); ++i) cache.wK_act[i] = mo_full(reel.wK_act[i], Ca);
+    }
+    return cache;
+}
+
+SharedMatrix class_rows(const FockCacheMO& cache,
+                        const scf::FockExchangePolicy& pol,
+                        const studio::Cassette& sa_cassette,
+                        int Ncore,
+                        const std::vector<double>& W,
+                        const SharedMatrix& xc_rows) {
+    const int nmo = cache.H->colspi()[0];
+    const int n_active = sa_cassette.n_active_orbitals();
+    const int n_p = Ncore + n_active;
+    auto R = std::make_shared<Matrix>("class rows", n_p, nmo);
+    double** Rp = R->pointer(0);
+    if (Ncore > 0) combine(cache, pol, Ncore, pattern_weights(sa_cassette, n_active, W, W), 0, Ncore, Rp[0]);
+    std::vector<double> V_a(W.size(), 0.0), V_b(W.size(), 0.0);
+    for (int i = 0; i < n_active; ++i) {
+        for (size_t L = 0; L < W.size(); ++L) {
+            if (W[L] == 0.0) {
+                V_a[L] = V_b[L] = 0.0;
+                continue;
+            }
+            const auto& m = sa_cassette.microstate(static_cast<int>(L));
+            V_a[L] = W[L] * m.alpha[i];
+            V_b[L] = W[L] * m.beta[i];
+        }
+        combine(cache, pol, Ncore, pattern_weights(sa_cassette, n_active, V_a, V_b), Ncore + i, Ncore + i + 1,
+                Rp[Ncore + i]);
+    }
+    if (xc_rows) R->add(xc_rows);
+    return R;
+}
+
+SharedMatrix full_fock(const FockCacheMO& cache,
+                       const scf::FockExchangePolicy& pol,
+                       const studio::Cassette& sa_cassette,
+                       int Ncore,
+                       const std::vector<double>& V_a,
+                       const std::vector<double>& V_b,
+                       const SharedMatrix& xc_mo) {
+    const int nmo = cache.H->colspi()[0];
+    auto G = std::make_shared<Matrix>("G", nmo, nmo);
+    combine(cache, pol, Ncore, pattern_weights(sa_cassette, sa_cassette.n_active_orbitals(), V_a, V_b), 0, nmo,
+            G->pointer(0)[0]);
+    if (xc_mo) G->add(xc_mo);
+    return G;
+}
+
+namespace {
+
+// Column block [first, first + ncol) of M (nso x *) as its own nso x ncol matrix.
+SharedMatrix column_block(const SharedMatrix& M, int first, int ncol) {
+    const int nso = M->rowspi()[0];
+    const int ld = M->colspi()[0];
+    auto blk = std::make_shared<Matrix>("cols", nso, ncol);
+    for (int o = 0; o < ncol; ++o)
+        C_DCOPY(nso, &M->pointer(0)[0][first + o], ld, &blk->pointer(0)[0][o], ncol);
+    return blk;
+}
+
+// The window Cocc = [Ca[:, 0:Ncore) | Ca[:, active_mo[i]]] (nso x n_p).
+SharedMatrix window_columns(const SharedMatrix& Ca, int Ncore, const std::vector<int>& active_mo) {
+    const int nso = Ca->rowspi()[0];
+    const int n_active = static_cast<int>(active_mo.size());
+    auto Cocc = std::make_shared<Matrix>("Cocc", nso, Ncore + n_active);
+    double** Cp = Ca->pointer(0);
+    double** Op = Cocc->pointer(0);
+    for (int mu = 0; mu < nso; ++mu) {
+        for (int u = 0; u < Ncore; ++u) Op[mu][u] = Cp[mu][u];
+        for (int i = 0; i < n_active; ++i) Op[mu][Ncore + i] = Cp[mu][active_mo[i]];
+    }
+    return Cocc;
+}
+
+/// RowJK on jk.compute(): the class and pair densities go through the SCF's
+/// JK object as C_left / C_right factor pairs (C_left != C_right, no
+/// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T (K + K^T) Ca.
+class GenericRowJK final : public RowJK {
+   public:
+    GenericRowJK(psi::JK& jk, const SharedMatrix& Ca, int Ncore,
+                 const std::vector<int>& active_mo, bool do_K)
+        : jk_(jk), Ca_(Ca), Ncore_(Ncore), active_mo_(active_mo), do_K_(do_K) {
+        nso_ = Ca->rowspi()[0];
+        n_active_ = static_cast<int>(active_mo.size());
+        // The column CY blocks are the window [0, Ncore + n_active): active i is column Ncore + i.
+        for (int i = 0; i < n_active_; ++i)
+            if (active_mo_[i] != Ncore_ + i)
+                throw std::runtime_error(
+                    "REKS cpreks::GenericRowJK: active orbitals must be the contiguous "
+                    "window [Ncore, Ncore + n_active).");
+        Cocc_ = window_columns(Ca, Ncore, active_mo);
+        // Right factors of the class densities, shared by every column.
+        if (Ncore_ > 0) cr_core_ = column_block(Ca, 0, Ncore_);
+        cr_act_.resize(static_cast<size_t>(n_active_));
+        for (int i = 0; i < n_active_; ++i) cr_act_[i] = column_block(Ca, active_mo_[i], 1);
+    }
+
+    void column_rows(const std::vector<SharedMatrix>& CYs,
+                     std::vector<std::vector<SharedMatrix>>& rows_J,
+                     std::vector<std::vector<SharedMatrix>>& rows_Ksym) override {
+        const int nY = static_cast<int>(CYs.size());
+        const int n_cls = (Ncore_ > 0 ? 1 : 0) + n_active_;
+        auto& C_left = jk_.C_left();
+        auto& C_right = jk_.C_right();
+        C_left.clear();
+        C_right.clear();
+        for (int c = 0; c < nY; ++c) {
+            if (Ncore_ > 0) {
+                C_left.push_back(column_block(CYs[c], 0, Ncore_));
+                C_right.push_back(cr_core_);
+            }
+            for (int i = 0; i < n_active_; ++i) {
+                C_left.push_back(column_block(CYs[c], Ncore_ + i, 1));
+                C_right.push_back(cr_act_[i]);
+            }
+        }
+        jk_.compute();
+        rows_of(jk_.J(), jk_.K(), nY, n_cls, rows_J, rows_Ksym);
+        C_left.clear();
+        C_right.clear();
+    }
+
+    void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Krows) override {
+        const int P = n_active_ * (n_active_ + 1) / 2;
+        auto& C_left = jk_.C_left();
+        auto& C_right = jk_.C_right();
+        C_left.clear();
+        C_right.clear();
+        for (int p = 0; p < n_active_; ++p) {
+            for (int q = p; q < n_active_; ++q) {
+                C_left.push_back(cr_act_[p]);
+                C_right.push_back(cr_act_[q]);
+            }
+        }
+        jk_.compute();
+        std::vector<std::vector<SharedMatrix>> J1, K1;
+        rows_of(jk_.J(), jk_.K(), 1, P, J1, K1);
+        Jrows = std::move(J1[0]);
+        Krows = do_K_ ? std::move(K1[0]) : std::vector<SharedMatrix>{};
+        C_left.clear();
+        C_right.clear();
+    }
+
+   private:
+    // Rows of the densities laid out column-major over (c, k): rows[c][k] from
+    // slot c * n_k + k of the JK result lists.
+    void rows_of(const std::vector<SharedMatrix>& Js, const std::vector<SharedMatrix>& Ks,
+                 int n_c, int n_k,
+                 std::vector<std::vector<SharedMatrix>>& rows_J,
+                 std::vector<std::vector<SharedMatrix>>& rows_Ksym) const {
+        rows_J.assign(static_cast<size_t>(n_c), std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
+        rows_Ksym.assign(static_cast<size_t>(do_K_ ? n_c : 0),
+                         std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
+        auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
+        for (int c = 0; c < n_c; ++c) {
+            for (int k = 0; k < n_k; ++k) {
+                const size_t slot = static_cast<size_t>(c) * n_k + k;
+                rows_J[c][k] = linalg::triplet(Cocc_, Js[slot], Ca_, true, false, false);
+                if (do_K_) {
+                    Ksym->copy(Ks[slot]);
+                    Ksym->hermitivitize();
+                    Ksym->scale(2.0);
+                    rows_Ksym[c][k] = linalg::triplet(Cocc_, Ksym, Ca_, true, false, false);
+                }
+            }
+        }
+    }
+
+    psi::JK& jk_;
+    SharedMatrix Ca_;
+    SharedMatrix Cocc_;
+    int Ncore_;
+    std::vector<int> active_mo_;
+    bool do_K_;
+    int nso_ = 0;
+    int n_active_ = 0;
+    SharedMatrix cr_core_;
+    std::vector<SharedMatrix> cr_act_;
+};
+
+/// RowJK on the fitted tensor of the SCF's MemDFJK. Its DFHelper (STORE, metric
+/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 and DFHelper::transform()
+/// yields C_1^T B^Q C_2 from it directly. In "pQq" order the transformed tensor
+/// of a space C is T[o][Q][p] = (Q|o p) (o over C, p over Ca; Matrix n x
+/// (naux nmo)), so the joint (o, Q) index of a class of window orbitals
+/// [o0, o0 + nk) is one contiguous block of nk naux rows of length nmo. With
+/// the once-per-solve window tensor T (o over Cocc = Ca[:, 0:n_p)) and, per
+/// round, X[c n_p + o][Q][p] = (Q|o~_c p) of the stacked rotated windows
+/// [CY_0 | CY_1 | ...] ((Q|o' o~) = X[c n_p + o][Q][o'] by the symmetry of B^Q):
+///   rows(J[B])    = sum_Q t_Q T[.][Q][.],   t_Q = sum_{o in cls} X[c n_p + o][Q][o]
+///   rows(K[B])    = sum_{(o,Q) in cls} X[c n_p + o][Q][o'] T[o][Q][p']
+///   rows(K[B]^T)  = sum_{(o,Q) in cls} T[o][Q][o'] X[c n_p + o][Q][p']
+/// (two DGEMMs of width nk naux per class), and the active pair rows from T
+/// alone: J[E_pq] with t_Q = T[o_p][Q][o_q], K[E_pq] rows = sum_Q T[o_p][Q][o']
+/// T[o_q][Q][p'], K^T with p <-> q. Without exchange the round's X is
+/// transformed against the window only (p over Cocc), the block t_Q reads.
+class DfRowJK final : public RowJK {
+   public:
+    DfRowJK(std::shared_ptr<DFHelper> dfh, const SharedMatrix& Ca, int Ncore,
+            const std::vector<int>& active_mo, bool do_K)
+        : dfh_(std::move(dfh)), Ca_(Ca), Ncore_(Ncore), do_K_(do_K) {
+        nso_ = Ca->rowspi()[0];
+        nmo_ = Ca->colspi()[0];
+        n_active_ = static_cast<int>(active_mo.size());
+        n_p_ = Ncore_ + n_active_;
+        naux_ = static_cast<int>(dfh_->get_naux());
+        for (int i = 0; i < n_active_; ++i) {
+            if (active_mo[i] != Ncore_ + i)
+                throw std::runtime_error(
+                    "REKS cpreks::DfRowJK: the window must be the first Ncore + Na columns "
+                    "of Ca (active_mo[i] == Ncore + i).");
+        }
+        dfh_->set_MO_core(true);
+        Cocc_ = window_columns(Ca, Ncore, active_mo);
+        oQp_ = transform_rows("oQp", Cocc_, Ca_);
+    }
+
+    void column_rows(const std::vector<SharedMatrix>& CYs,
+                     std::vector<std::vector<SharedMatrix>>& rows_J,
+                     std::vector<std::vector<SharedMatrix>>& rows_Ksym) override {
+        const int nY = static_cast<int>(CYs.size());
+        const int p_act0 = (Ncore_ > 0 ? 1 : 0);
+        const int n_cls = p_act0 + n_active_;
+        auto stack = std::make_shared<Matrix>("cy", nso_, nY * n_p_);
+        for (int c = 0; c < nY; ++c) {
+            for (int mu = 0; mu < nso_; ++mu)
+                C_DCOPY(n_p_, CYs[c]->pointer(0)[mu], 1, &stack->pointer(0)[mu][c * n_p_], 1);
+        }
+        // Without exchange only the window block (Q|o~ o) of X is read.
+        const int nx = do_K_ ? nmo_ : n_p_;
+        const SharedMatrix X = transform_rows("cyQp", stack, do_K_ ? Ca_ : Cocc_);
+
+        rows_Ksym.assign(static_cast<size_t>(do_K_ ? nY : 0),
+                         std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
+        const int M = nY * n_cls;
+        std::vector<double> Tmat(static_cast<size_t>(naux_) * M, 0.0);
+        for (int c = 0; c < nY; ++c) {
+            for (int k = 0; k < n_cls; ++k) {
+                const int o0 = (k < p_act0) ? 0 : Ncore_ + (k - p_act0);
+                const int nk = (k < p_act0) ? Ncore_ : 1;
+                double* Xc = X->pointer(0)[c * n_p_ + o0];
+                double* Tc = oQp_->pointer(0)[o0];
+                for (int o = 0; o < nk; ++o)
+                    C_DAXPY(naux_, 1.0, Xc + static_cast<size_t>(o) * naux_ * nx + (o0 + o), nx,
+                            Tmat.data() + c * n_cls + k, M);
+                if (do_K_) rows_Ksym[c][k] = exchange_rows(Xc, Tc, nk * naux_);
+            }
+        }
+        std::vector<SharedMatrix> J = coulomb_rows(Tmat, M);
+        rows_J.assign(static_cast<size_t>(nY), std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
+        for (int c = 0; c < nY; ++c)
+            for (int k = 0; k < n_cls; ++k) rows_J[c][k] = J[c * n_cls + k];
+    }
+
+    void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Krows) override {
+        const int P = n_active_ * (n_active_ + 1) / 2;
+        Krows.assign(static_cast<size_t>(do_K_ ? P : 0), SharedMatrix{});
+        std::vector<double> Tmat(static_cast<size_t>(naux_) * P, 0.0);
+        int k = 0;
+        for (int p = 0; p < n_active_; ++p) {
+            for (int q = p; q < n_active_; ++q, ++k) {
+                double* Tp = oQp_->pointer(0)[Ncore_ + p];
+                double* Tq = oQp_->pointer(0)[Ncore_ + q];
+                C_DCOPY(naux_, Tp + (Ncore_ + q), nmo_, Tmat.data() + k, P);
+                if (do_K_) Krows[k] = exchange_rows(Tp, Tq, naux_);
+            }
+        }
+        Jrows = coulomb_rows(Tmat, P);
+    }
+
+   private:
+    // (L | Q | R) of the spaces L (nso x n) and R (nso x m) as a Matrix
+    // (n, naux m), in core.
+    SharedMatrix transform_rows(const std::string& name, const SharedMatrix& L, const SharedMatrix& R) {
+        dfh_->add_space("left", L);
+        dfh_->add_space("right", R);
+        dfh_->add_transformation(name, "left", "right", "pQq");
+        dfh_->transform();
+        SharedMatrix out = dfh_->get_tensor(name);
+        dfh_->clear_spaces();
+        dfh_->clear_transformations();
+        return out;
+    }
+
+    // rows[m][o'][p'] = sum_Q t^m_Q T[o'][Q][p'] of the M coefficient vectors stored as
+    // the columns of Tmat (naux x M): one pass over the window tensor per o'.
+    std::vector<SharedMatrix> coulomb_rows(std::vector<double>& Tmat, int M) const {
+        std::vector<SharedMatrix> rows(static_cast<size_t>(M));
+        for (int m = 0; m < M; ++m) rows[m] = std::make_shared<Matrix>("Jrows", n_p_, nmo_);
+        if (M == 0) return rows;
+        std::vector<double> out(static_cast<size_t>(M) * nmo_);
+        for (int o = 0; o < n_p_; ++o) {
+            C_DGEMM('T', 'N', M, nmo_, naux_, 1.0, Tmat.data(), M, oQp_->pointer(0)[o], nmo_, 0.0, out.data(),
+                    nmo_);
+            for (int m = 0; m < M; ++m)
+                C_DCOPY(nmo_, out.data() + static_cast<size_t>(m) * nmo_, 1, rows[m]->pointer(0)[o], 1);
+        }
+        return rows;
+    }
+
+    // rows = A^T B + B^T A over a joint index of the given width, A and B
+    // (width x nmo, leading dimension nmo) read on their first n_p columns for
+    // the transposed factor.
+    SharedMatrix exchange_rows(double* A, double* B, int width) const {
+        auto rows = std::make_shared<Matrix>("Krows", n_p_, nmo_);
+        C_DGEMM('T', 'N', n_p_, nmo_, width, 1.0, A, nmo_, B, nmo_, 0.0, rows->pointer(0)[0], nmo_);
+        C_DGEMM('T', 'N', n_p_, nmo_, width, 1.0, B, nmo_, A, nmo_, 1.0, rows->pointer(0)[0], nmo_);
+        return rows;
+    }
+
+    std::shared_ptr<DFHelper> dfh_;
+    SharedMatrix Ca_;
+    SharedMatrix Cocc_;
+    int Ncore_;
+    bool do_K_;
+    int nso_ = 0;
+    int nmo_ = 0;
+    int n_active_ = 0;
+    int n_p_ = 0;
+    int naux_ = 0;
+    SharedMatrix oQp_;   ///< (Q|o p) as T[o][Q][p]: n_p x (naux nmo)
+};
+
+}  // namespace
+
+std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
+                                   const SharedMatrix& Ca,
+                                   int Ncore,
+                                   const std::vector<int>& active_mo_indices,
+                                   bool do_K) {
+    // The DF backend needs the helper's plain fitted tensor: with wK the STORE
+    // helper carries a half-metric tensor instead (and none under wcombine).
+    if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
+        std::shared_ptr<DFHelper> dfh = mem_df->dfh();
+        if (!dfh->get_do_wK()) return std::make_unique<DfRowJK>(dfh, Ca, Ncore, active_mo_indices, do_K);
+    }
+    return std::make_unique<GenericRowJK>(jk, Ca, Ncore, active_mo_indices, do_K);
+}
 
 AEffEngine::AEffEngine(const RotationSpace& rot,
                        const FonSystem& fsys,
                        const studio::Cassette& sa_cassette,
                        const studio::Reel& reel,
-                       const SharedMatrix& H_core,
                        const scf::FockExchangePolicy& pol,
                        int Ncore,
                        const std::vector<int>& active_mo_indices,
                        psi::JK& jk,
                        double x_alpha,
-                       std::shared_ptr<psi::UV> uv_potential)
+                       std::shared_ptr<psi::UV> uv_potential,
+                       const FockPatternBook& book,
+                       const FockCacheMO& cache,
+                       psi::UV::MicrostateSet set)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
-      H_core_(H_core), pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
-      jk_(jk), x_alpha_(x_alpha), uv_(std::move(uv_potential)) {
+      pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
+      row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, x_alpha != 0.0)),
+      x_alpha_(x_alpha), uv_(std::move(uv_potential)),
+      kernel_xc_(!book.rows.empty()), set_(std::move(set)) {
     nmo_ = reel.Ca_fock_transform->colspi()[0];
     nso_ = reel.Ca_fock_transform->rowspi()[0];
     n_active_ = sa_cassette.n_active_orbitals();
 
-    // XC content detection: any SA microstate with stored XC rows.
-    for (int L : sa_cassette.microstates()) {
-        if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
-            reel.Vxc_arows_a_L[L]) {
-            kernel_xc_ = true;
-            break;
-        }
-    }
     if (kernel_xc_ && !uv_)
         throw std::runtime_error(
             "REKS cpreks::AEffEngine: XC content needs a UV potential for "
@@ -1019,100 +1561,38 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     }
 
     // SA-ensemble weights, extras included (A_eff is the SA Hessian).
-    const int n_total = sa_cassette.n_total_microstates();
-    C_sa_.assign(static_cast<size_t>(n_total), 0.0);
-    {
-        std::vector<double> C_tmp(
-            static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            sa_cassette.compute_C_L(sa_cassette.K_indices[k],
-                                    reel.fon_state[sa_cassette.sector()], C_tmp);
-            for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-                C_sa_[L] += sa_cassette.K_weights[k] * C_tmp[L];
-        }
-        for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-            C_sa_[sa_cassette.n_catalog_microstates() + x] =
-                sa_cassette.extra_weights[x];
-    }
+    C_sa_ = book.W[book.sa_full];
+    const int n_total = static_cast<int>(C_sa_.size());
 
-    // Microstate set of the f_xc response over the global L space (catalog + extras).
-    set_.Ca = reel.Ca_fock_transform;
-    set_.Ncore = Ncore_;
-    set_.nact = n_active_;
-    for (int L = 0; L < n_total; ++L) {
-        const auto& m = sa_cassette.microstate(L);
-        set_.occ_a.push_back(active_occupation(m, n_active_, false));
-        set_.occ_b.push_back(active_occupation(m, n_active_, true));
-    }
-
-    // G_tot / G_i: full MO weighted SA Focks.
-    auto F_AO = std::make_shared<Matrix>("F_w", nso_, nso_);
+    // G_tot / G_i: full MO weighted SA Focks, the (1 + Na) weightings of the
+    // sa_full pattern with its full AO XC class matrices.
+    const SharedMatrix& Ca = reel.Ca_fock_transform;
+    auto xc_of = [&](int cls) { return kernel_xc_ ? mo_full(book.ao_xc[cls], Ca) : SharedMatrix{}; };
     std::vector<double> V_a(static_cast<size_t>(n_total), 0.0);
     std::vector<double> V_b(static_cast<size_t>(n_total), 0.0);
-    for (int L : sa_cassette.microstates()) {
-        V_a[L] = C_sa_[L];
-        V_b[L] = C_sa_[L];
-    }
-    weighted_fock_AO(sa_cassette, reel, H_core_, pol_, Ncore_, n_active_,
-                     V_a, V_b, F_AO);
-    G_tot_ = mo_full(F_AO, reel.Ca_fock_transform);
+    G_tot_ = full_fock(cache, pol_, sa_cassette, Ncore_, C_sa_, C_sa_, xc_of(0));
     G_act_.resize(static_cast<size_t>(n_active_));
     for (int i = 0; i < n_active_; ++i) {
-        std::fill(V_a.begin(), V_a.end(), 0.0);
-        std::fill(V_b.begin(), V_b.end(), 0.0);
-        for (int L : sa_cassette.microstates()) {
+        for (int L = 0; L < n_total; ++L) {
             const auto& m = sa_cassette.microstate(L);
             V_a[L] = C_sa_[L] * m.alpha[i];
             V_b[L] = C_sa_[L] * m.beta[i];
         }
-        weighted_fock_AO(sa_cassette, reel, H_core_, pol_, Ncore_, n_active_,
-                         V_a, V_b, F_AO);
-        G_act_[i] = mo_full(F_AO, reel.Ca_fock_transform);
+        G_act_[i] = full_fock(cache, pol_, sa_cassette, Ncore_, V_a, V_b, xc_of(1 + i));
     }
 
-    // Omega_v vectors over the rotation space for every free SA variable.
-    const int n_micro_cat = sa_cassette.n_catalog_microstates();
-    std::vector<double> dC(static_cast<size_t>(n_micro_cat), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(n_micro_cat), 0.0);
-    std::vector<double> dC_sa(static_cast<size_t>(n_total), 0.0);
+    // Omega_v: the class rows of the pattern W = dC^SA_L/dn_v and its rotation-space
+    // vector Omega_v[pq] = d2E_SA/dn_v dtheta_pq, absolute = -2 x the crew-row antisym.
+    omega_rows_.resize(fsys.sa.size());
     omega_.resize(fsys.sa.size());
     for (size_t v = 0; v < fsys_.sa.size(); ++v) {
-        const FonVar& var = fsys_.sa[v];
-        std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            const int K = sa_cassette.K_indices[k];
-            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp,
-                                              reel.fon_state[sa_cassette.sector()],
-                                              dC, d2C);
-            for (int L : sa_cassette.config_microstate_writes(K))
-                dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
-        }
-        // A^w rows with W_L = dC^SA_L/dn_v; Omega_v[pq] = d2E_SA/dn_v dtheta_pq
-        // absolute = -2 x the crew-row antisym.
-        SharedMatrix Gt;
-        std::vector<SharedMatrix> Gi(static_cast<size_t>(n_active_));
-        for (int L = 0; L < n_total; ++L) {
-            V_a[L] = dC_sa[L];
-            V_b[L] = dC_sa[L];
-        }
-        weighted_fock_AO(sa_cassette, reel, H_core_, pol_, Ncore_, n_active_,
-                         V_a, V_b, F_AO);
-        Gt = mo_full(F_AO, reel.Ca_fock_transform);
-        for (int i = 0; i < n_active_; ++i) {
-            std::fill(V_a.begin(), V_a.end(), 0.0);
-            std::fill(V_b.begin(), V_b.end(), 0.0);
-            for (int L : sa_cassette.microstates()) {
-                const auto& m = sa_cassette.microstate(L);
-                V_a[L] = dC_sa[L] * m.alpha[i];
-                V_b[L] = dC_sa[L] * m.beta[i];
-            }
-            weighted_fock_AO(sa_cassette, reel, H_core_, pol_, Ncore_, n_active_,
-                             V_a, V_b, F_AO);
-            Gi[i] = mo_full(F_AO, reel.Ca_fock_transform);
-        }
+        const int p = book.omega[v];
+        omega_rows_[v] = class_rows(cache, pol_, sa_cassette, Ncore_, book.W[p],
+                                    kernel_xc_ ? book.rows[p] : SharedMatrix{});
+        double** R = omega_rows_[v]->pointer(0);
         auto A_at = [&](int u, int w) -> double {
-            if (cls_[u] == 0) return Gt->pointer(0)[u][w];
-            if (cls_[u] == 1) return Gi[act_order_[u]]->pointer(0)[u][w];
+            if (cls_[u] == 0) return R[u][w];
+            if (cls_[u] == 1) return R[Ncore_ + act_order_[u]][w];
             return 0.0;
         };
         omega_[v].assign(static_cast<size_t>(rot_.n()), 0.0);
@@ -1124,22 +1604,16 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     }
 }
 
-void AEffEngine::build_kernel_memo(size_t budget_doubles) {
-    memo_.reset();
-    if (!uv_ || !kernel_xc_) return;
-    // Base densities: the weighted SA microstates. The memo is keyed by
-    // occupation strings, so this sub-list serves the full set.
-    UV::MicrostateSet weighted;
-    weighted.Ca = set_.Ca;
-    weighted.Ncore = set_.Ncore;
-    weighted.nact = set_.nact;
-    for (int L : sa_cassette_.microstates()) {
-        if (C_sa_[L] == 0.0) continue;
-        weighted.occ_a.push_back(set_.occ_a[L]);
-        weighted.occ_b.push_back(set_.occ_b[L]);
+SharedMatrix AEffEngine::sa_fold_fock(const std::vector<double>& y) const {
+    auto M = std::make_shared<Matrix>("M_rows", nmo_, nmo_);
+    double** Mp = M->pointer(0);
+    for (size_t v = 0; v < omega_rows_.size(); ++v) {
+        if (y[v] == 0.0) continue;
+        double** R = omega_rows_[v]->pointer(0);
+        for (int u = 0; u < Ncore_; ++u) C_DAXPY(nmo_, y[v], R[u], 1, Mp[u], 1);
+        for (int i = 0; i < n_active_; ++i) C_DAXPY(nmo_, y[v], R[Ncore_ + i], 1, Mp[active_mo_[i]], 1);
     }
-    if (weighted.occ_a.empty()) return;
-    memo_ = uv_->build_kernel_memo(weighted, budget_doubles);
+    return M;
 }
 
 std::vector<double> AEffEngine::omega_dot(const std::vector<double>& Y) const {
@@ -1153,25 +1627,42 @@ std::vector<double> AEffEngine::omega_dot(const std::vector<double>& Y) const {
 }
 
 std::vector<double> AEffEngine::diagonal() const {
-    // Orbital-energy-difference estimate from the diagonal of the SA
-    // generalized Fock combinations; floored away from zero.
+    // Exact diagonal of the 1e channel and of the Schur fold, per pair t = (p, q):
+    //   A_1e(t)    = 2 [(G_p - G_q)_qq - (G_p - G_q)_pp]
+    //   A_schur(t) = -sum_v Omega_v[t] (H_nn^{-1} w_t)_v,   w_t[v] = Omega_v[t]
+    // with G_u the row-class matrix of u (G_tot core, G_i active, zero virtual):
+    // apply_block at the unit vector e_t, 1e rows of lagrangian_fock_B_block
+    // and the Schur fold read at component t. The 2e (J/K, f_xc) diagonal is
+    // not included. Absolute value and floor keep the preconditioner SPD
+    // (near-redundant active pairs have exact diagonals near zero).
     std::vector<double> d(static_cast<size_t>(rot_.n()), 1.0);
-    auto eps = [&](int u) -> double {
-        if (cls_[u] == 0) return G_tot_->pointer(0)[u][u] * 0.5;
-        if (cls_[u] == 1) return G_act_[act_order_[u]]->pointer(0)[u][u];
-        return G_tot_->pointer(0)[u][u] * 0.5;
+    auto class_diag = [&](int u, int w) -> double {
+        if (cls_[u] == 0) return G_tot_->pointer(0)[w][w];
+        if (cls_[u] == 1) return G_act_[act_order_[u]]->pointer(0)[w][w];
+        return 0.0;
     };
+    const int n_sa = static_cast<int>(omega_.size());
+    std::vector<double> w_t(static_cast<size_t>(n_sa), 0.0);
     for (int t = 0; t < rot_.n(); ++t) {
-        const auto& pq = rot_.pairs[t];
-        const double g = 2.0 * std::abs(eps(pq.second) - eps(pq.first));
-        d[t] = std::max(g, 0.05);
+        const int p = rot_.pairs[t].first;
+        const int q = rot_.pairs[t].second;
+        const double a_1e = 2.0 * ((class_diag(p, q) - class_diag(q, q)) -
+                                   (class_diag(p, p) - class_diag(q, p)));
+        double a_schur = 0.0;
+        if (n_sa > 0) {
+            for (int v = 0; v < n_sa; ++v) w_t[v] = omega_[v][t];
+            const std::vector<double> h_t = hnn_solve(fsys_, w_t);
+            for (int v = 0; v < n_sa; ++v) a_schur -= omega_[v][t] * h_t[v];
+        }
+        d[t] = std::max(std::abs(a_1e + a_schur), 0.05);
     }
     return d;
 }
 
 std::vector<std::vector<double>> AEffEngine::apply_block(
-    const std::vector<std::vector<double>>& Ys) const {
-    const auto Bs = lagrangian_fock_B_block(Ys);
+    const std::vector<std::vector<double>>& Ys,
+    std::vector<SharedMatrix>& Bs) const {
+    Bs = lagrangian_fock_B_block(Ys);
     std::vector<std::vector<double>> out(Ys.size());
     for (size_t c = 0; c < Ys.size(); ++c) {
         double** Bp = Bs[c]->pointer(0);
@@ -1182,28 +1673,11 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
             AY[t] = -2.0 * (Bp[pq.first][pq.second] - Bp[pq.second][pq.first]);
         }
 
-        // Schur fold: A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y, per
-        // generation (H_nn cross-generation blocks vanish).
+        // Schur fold: A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y.
         if (!fsys_.sa.empty()) {
-            const std::vector<double> oy = omega_dot(Ys[c]);
-            int off = 0;
-            for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-                const int n = fsys_.n_sa_gen[gen];
-                if (n == 0) continue;
-                std::vector<double> rhs(oy.begin() + off, oy.begin() + off + n);
-                std::vector<double> Hcopy = fsys_.H_nn[gen];
-                std::vector<int> ipiv(static_cast<size_t>(n), 0);
-                const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(),
-                                         rhs.data(), n);
-                if (info != 0) {
-                    throw std::runtime_error(
-                        "REKS cpreks::AEffEngine::apply: H_nn solve failed (gen " +
-                        std::to_string(gen) + ", info " + std::to_string(info) + ").");
-                }
-                for (int v = 0; v < n; ++v)
-                    C_DAXPY(rot_.n(), -rhs[v], omega_[off + v].data(), 1, AY.data(), 1);
-                off += n;
-            }
+            const std::vector<double> hy = hnn_solve(fsys_, omega_dot(Ys[c]));
+            for (int v = 0; v < fsys_.n_sa(); ++v)
+                C_DAXPY(rot_.n(), -hy[v], omega_[v].data(), 1, AY.data(), 1);
         }
         out[c] = std::move(AY);
     }
@@ -1255,13 +1729,13 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
     // W^{Y,s}_L = Ca Yt N^s_L Ca^T = B_core + sum_i n^s_{L,i} B_i with
     // B_core = (Ca Yt)[:,core] Ca[:,core]^T and B_i = (Ca Yt)[:,a_i] Ca[:,a_i]^T,
     // since every microstate occupation is 0/1 over the same orbital set. J and
-    // K are linear, so ONE JK pass over the (1 + Na) factor pairs per column
-    // serves every (L, spin); the microstate weights fold the results after
-    // (g = x_alpha_, the HF-exchange fraction):
+    // K are linear, so ONE RowJK round over the (1 + Na) class densities per
+    // column serves every (L, spin); the microstate weights fold the occupied
+    // rows after (g = x_alpha_, the HF-exchange fraction):
     //   I_tot    = 8 S0 J[B_core] + 4 sum_i S1_i J[B_i]
-    //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])
+    //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])      (core rows)
     //   I_act[i] = 4 S1_i J[B_core] + 2 sum_j S2_ij J[B_j]
-    //              - g (S1_i Ks[B_core] + sum_j T2_ij Ks[B_j])
+    //              - g (S1_i Ks[B_core] + sum_j T2_ij Ks[B_j])     (row Ncore + i)
     //   S0 = sum_L C_L, S1_i = sum_L C_L (na_i + nb_i),
     //   S2_ij = sum_L C_L (na_i + nb_i)(na_j + nb_j),
     //   T2_ij = sum_L C_L (na_i na_j + nb_i nb_j),
@@ -1273,8 +1747,7 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         const SharedMatrix& Ca = reel_.Ca_fock_transform;
         const bool use_k = (x_alpha_ != 0.0);
         const bool has_core = Ncore_ > 0;
-        const int p_act0 = has_core ? 1 : 0;    // factor-pair index of active 0
-        const int n_pairs = p_act0 + n_active_;  // factor pairs per column
+        const int p_act0 = has_core ? 1 : 0;    // class index of active 0
 
         std::vector<int> Ls;
         for (int L : sa_cassette_.microstates())
@@ -1298,44 +1771,22 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
             }
         }
 
-        // Right factors, shared by every column; left factors carry Yt.
-        auto column_block = [&](const SharedMatrix& M, int first, int ncol) {
-            auto blk = std::make_shared<Matrix>("cols", nso_, ncol);
-            for (int o = 0; o < ncol; ++o)
-                C_DCOPY(nso_, &M->pointer(0)[0][first + o], nmo,
-                        &blk->pointer(0)[0][o], ncol);
-            return blk;
-        };
-        SharedMatrix cr_core;
-        if (has_core) cr_core = column_block(Ca, 0, Ncore_);
-        std::vector<SharedMatrix> cr_act(static_cast<size_t>(n_active_));
-        for (int i = 0; i < n_active_; ++i) cr_act[i] = column_block(Ca, active_mo_[i], 1);
-
-        auto& C_left = jk_.C_left();
-        auto& C_right = jk_.C_right();
-        C_left.clear();
-        C_right.clear();
+        // Rotated window orbitals (Ca Yt)[:, 0:n_p) per column: the class densities and
+        // the f_xc trial densities read those columns only.
+        const int n_p = Ncore_ + n_active_;
         std::vector<SharedMatrix> CYs(static_cast<size_t>(nY));
         for (int c = 0; c < nY; ++c) {
-            CYs[c] = std::make_shared<Matrix>("CY", nso_, nmo);
-            CYs[c]->gemm(false, false, 1.0, Ca, Yts[c], 0.0);
-            if (has_core) {
-                C_left.push_back(column_block(CYs[c], 0, Ncore_));
-                C_right.push_back(cr_core);
-            }
-            for (int i = 0; i < n_active_; ++i) {
-                C_left.push_back(column_block(CYs[c], active_mo_[i], 1));
-                C_right.push_back(cr_act[i]);
-            }
+            CYs[c] = std::make_shared<Matrix>("CY", nso_, n_p);
+            C_DGEMM('N', 'N', nso_, n_p, nmo, 1.0, Ca->pointer(0)[0], nmo, Yts[c]->pointer(0)[0], nmo, 0.0,
+                    CYs[c]->pointer(0)[0], n_p);
         }
         stage_alg.release();
+        std::vector<std::vector<SharedMatrix>> rows_J;
+        std::vector<std::vector<SharedMatrix>> rows_K;
         {
             ScopedStage stage_jk(stages_, "grad_cg_jk");
-            jk_.compute();
+            row_jk_->column_rows(CYs, rows_J, rows_K);
         }
-        const auto& Js = jk_.J();
-        const auto& Ks = jk_.K();
-        auto pair_of = [&](int c, int p) { return static_cast<size_t>(c) * n_pairs + p; };
 
         // f_xc kernel rows per column, grid-direct: the trial density of (L, s) is
         // C_L (CY N^s_L Ca_occ^T + transpose); rows_xc[c] holds the occupied MO rows
@@ -1354,85 +1805,56 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
             uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
         }
 
-        // AO aggregates per column: I rows by class.
+        // Class fold on the occupied rows per column: rows [0, Ncore) of I_tot,
+        // row Ncore + i of I_act[i], as DAXPY sweeps over the stored class rows.
         ScopedStage stage_fold(stages_, "grad_cg_algebra");
-        auto I_tot = std::make_shared<Matrix>("I_tot", nso_, nso_);
-        std::vector<SharedMatrix> I_act(static_cast<size_t>(n_active_));
-        for (int i = 0; i < n_active_; ++i)
-            I_act[i] = std::make_shared<Matrix>("I_i", nso_, nso_);
-        auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
-        double** Cp = Ca->pointer(0);
-        // Row transforms: core rows as T = I_tot^T Ca_core (nso x Ncore) then
-        // T^T Ca; active row i as t = I_act[i]^T Ca[:,a_i] then t^T Ca.
-        auto T = std::make_shared<Matrix>("T", nso_, std::max(Ncore_, 1));
-        std::vector<double> t(static_cast<size_t>(nso_), 0.0);
-        auto core_rows = std::make_shared<Matrix>("cr", std::max(Ncore_, 1), nmo);
-        std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
-        for (int i = 0; i < n_active_; ++i) act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
+        const size_t n_core = static_cast<size_t>(Ncore_) * nmo;
+        auto rows = std::make_shared<Matrix>("rows", Ncore_ + n_active_, nmo);
+        double** Rp = rows->pointer(0);
         for (int c = 0; c < nY; ++c) {
-            I_tot->zero();
-            for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
+            rows->zero();
+            auto fold = [&](int k, double w_core_J, double w_core_K,
+                            const std::vector<double>& w_act_J, const std::vector<double>& w_act_K) {
+                double** Jr = rows_J[c][k]->pointer(0);
+                if (has_core) C_DAXPY(n_core, w_core_J, Jr[0], 1, Rp[0], 1);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo, w_act_J[i], Jr[Ncore_ + i], 1, Rp[Ncore_ + i], 1);
+                if (!use_k) return;
+                double** Kr = rows_K[c][k]->pointer(0);
+                if (has_core) C_DAXPY(n_core, w_core_K, Kr[0], 1, Rp[0], 1);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo, w_act_K[i], Kr[Ncore_ + i], 1, Rp[Ncore_ + i], 1);
+            };
+            std::vector<double> wJ(static_cast<size_t>(n_active_));
+            std::vector<double> wK(static_cast<size_t>(n_active_));
             if (has_core) {
-                const size_t jd = pair_of(c, 0);
-                I_tot->axpy(8.0 * S0, Js[jd]);
-                for (int i = 0; i < n_active_; ++i) I_act[i]->axpy(4.0 * S1[i], Js[jd]);
-                if (use_k) {
-                    Ksym->copy(Ks[jd]);
-                    Ksym->hermitivitize();
-                    Ksym->scale(2.0);
-                    I_tot->axpy(-2.0 * x_alpha_ * S0, Ksym);
-                    for (int i = 0; i < n_active_; ++i)
-                        I_act[i]->axpy(-x_alpha_ * S1[i], Ksym);
+                for (int i = 0; i < n_active_; ++i) {
+                    wJ[i] = 4.0 * S1[i];
+                    wK[i] = -x_alpha_ * S1[i];
                 }
+                fold(0, 8.0 * S0, -2.0 * x_alpha_ * S0, wJ, wK);
             }
             for (int j = 0; j < n_active_; ++j) {
-                const size_t jd = pair_of(c, p_act0 + j);
-                I_tot->axpy(4.0 * S1[j], Js[jd]);
-                for (int i = 0; i < n_active_; ++i)
-                    I_act[i]->axpy(2.0 * S2[static_cast<size_t>(i) * n_active_ + j], Js[jd]);
-                if (use_k) {
-                    Ksym->copy(Ks[jd]);
-                    Ksym->hermitivitize();
-                    Ksym->scale(2.0);
-                    I_tot->axpy(-x_alpha_ * S1[j], Ksym);
-                    for (int i = 0; i < n_active_; ++i)
-                        I_act[i]->axpy(-x_alpha_ * T2[static_cast<size_t>(i) * n_active_ + j],
-                                       Ksym);
+                for (int i = 0; i < n_active_; ++i) {
+                    const size_t ij = static_cast<size_t>(i) * n_active_ + j;
+                    wJ[i] = 2.0 * S2[ij];
+                    wK[i] = -x_alpha_ * T2[ij];
                 }
-            }
-
-            double** Bp = Bs[c]->pointer(0);
-            if (Ncore_ > 0) {
-                C_DGEMM('T', 'N', nso_, Ncore_, nso_, 1.0, I_tot->pointer(0)[0], nso_, Cp[0], nmo,
-                        0.0, T->pointer(0)[0], Ncore_);
-                C_DGEMM('T', 'N', Ncore_, nmo, nso_, 1.0, T->pointer(0)[0], Ncore_, Cp[0], nmo,
-                        0.0, core_rows->pointer(0)[0], nmo);
-            }
-            for (int i = 0; i < n_active_; ++i) {
-                C_DGEMV('T', nso_, nso_, 1.0, I_act[i]->pointer(0)[0], nso_, &Cp[0][active_mo_[i]],
-                        nmo, 0.0, t.data(), 1);
-                C_DGEMV('T', nso_, nmo, 1.0, Cp[0], nmo, t.data(), 1, 0.0, act_rows[i].data(), 1);
+                fold(p_act0 + j, 4.0 * S1[j], -x_alpha_ * S1[j], wJ, wK);
             }
             // f_xc kernel rows: already class-weighted MO rows (core: both spins;
             // active row i: spin-resolved occupation).
-            if (kernel_xc_) {
-                double** xr = rows_xc[c]->pointer(0);
-                for (int u = 0; u < Ncore_; ++u)
-                    C_DAXPY(nmo, 1.0, xr[u], 1, core_rows->pointer(0)[u], 1);
-                for (int i = 0; i < n_active_; ++i)
-                    C_DAXPY(nmo, 1.0, xr[Ncore_ + i], 1, act_rows[i].data(), 1);
-            }
+            if (kernel_xc_) rows->add(rows_xc[c]);
+
+            double** Bp = Bs[c]->pointer(0);
             for (int u = 0; u < nmo; ++u) {
                 if (cls_[u] == 0) {
-                    for (int v = 0; v < nmo; ++v) Bp[u][v] += core_rows->pointer(0)[u][v];
+                    C_DAXPY(nmo, 1.0, Rp[u], 1, Bp[u], 1);
                 } else if (cls_[u] == 1) {
-                    const auto& row = act_rows[act_order_[u]];
-                    for (int v = 0; v < nmo; ++v) Bp[u][v] += row[v];
+                    C_DAXPY(nmo, 1.0, Rp[Ncore_ + act_order_[u]], 1, Bp[u], 1);
                 }
             }
         }
-        C_left.clear();
-        C_right.clear();
     }
 
     return Bs;
@@ -1469,164 +1891,130 @@ SharedMatrix AEffEngine::lagrangian_fock_W_delta(
     return D;
 }
 
-void AEffEngine::add_carrier_kernel_block(
-    const std::vector<std::vector<FockCarrier>>& fock_lists,
-    const std::vector<std::vector<EriCarrier>>& eri_lists,
-    std::vector<std::vector<double>*>& Xs,
-    const std::vector<SharedMatrix>& M_outs) const {
-    const size_t nT = fock_lists.size();
-    const SharedMatrix& Ca = reel_.Ca_fock_transform;
-    double** Cp = Ca->pointer(0);
+void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
+                                          const std::vector<SharedMatrix>& M_outs) const {
+    const size_t nT = xrs.size();
+    const size_t na2 = static_cast<size_t>(n_active_) * n_active_;
 
-    // Per-target slot construction; one shared JK density list. The slot
-    // structure and FP accumulation order per target match the single call.
-    struct SlotInfo { int L; int spin; bool eri; std::pair<int, int> pair; };
-    std::vector<std::vector<SlotInfo>> slots(nT);
-    std::vector<std::vector<int>> slot_jk(nT);   // JK density index per slot
-    std::vector<std::map<std::pair<int, int>, int>> eri_pair_slot(nT);
-
-    auto& C_left = jk_.C_left();
-    auto& C_right = jk_.C_right();
-    C_left.clear();
-    C_right.clear();
+    // Per target, the nonzero symmetric (L, spin) aggregates S^{L,s} of its
+    // Fock carriers: the densities R^s = D + D^T in the active MO basis that
+    // the f_xc kernel column carries, and the pair weights of the JK rows below.
+    std::vector<UV::ResponseColumn> xc_cols(nT);
+    std::vector<bool> has_eri(nT, false);
     bool any = false;
     for (size_t t = 0; t < nT; ++t) {
-        if (fock_lists[t].empty() && eri_lists[t].empty()) continue;
-        any = true;
-        // Aggregate Fock carriers by (L, spin): D^{(L,s)} = sum w C_s C_r^T.
-        // Each aggregate is one rank-(#terms) JK density; the kernel
-        // contraction is linear in the density.
-        std::map<std::pair<int, int>, std::vector<const FockCarrier*>> by_slot;
-        for (const FockCarrier& fc : fock_lists[t])
-            by_slot[{fc.L, fc.spin}].push_back(&fc);
-        for (const auto& kv : by_slot) {
-            const int nterm = static_cast<int>(kv.second.size());
-            auto cl = std::make_shared<Matrix>("cl", nso_, nterm);
-            auto cr = std::make_shared<Matrix>("cr", nso_, nterm);
-            for (int tt = 0; tt < nterm; ++tt) {
-                const FockCarrier& fc = *kv.second[tt];
-                // D += w C_s C_r^T  (one-sided; w folded into the left factor).
-                for (int mu = 0; mu < nso_; ++mu) {
-                    cl->pointer(0)[mu][tt] = fc.weight * Cp[mu][active_mo_[fc.s]];
-                    cr->pointer(0)[mu][tt] = Cp[mu][active_mo_[fc.r]];
-                }
+        const CarrierAggregates& kc = xrs[t].carriers;
+        for (int L = 0; L < kc.n_total(); ++L) {
+            for (int s = 0; s < 2; ++s) {
+                if (!kc.fock_block_nonzero(L, s)) continue;
+                UV::ResponseColumn::Carrier car;
+                car.L = L;
+                car.spin = s;
+                car.A.assign(kc.fock_block(L, s), kc.fock_block(L, s) + na2);
+                xc_cols[t].carriers.push_back(std::move(car));
             }
-            slot_jk[t].push_back(static_cast<int>(C_left.size()));
-            C_left.push_back(cl);
-            C_right.push_back(cr);
-            slots[t].push_back({kv.first.first, kv.first.second, false, {}});
         }
-        // Unique active pairs of the ERI carriers (Coulomb-only densities).
-        for (const EriCarrier& ec : eri_lists[t]) {
-            eri_pair_slot[t].emplace(std::make_pair(ec.r, ec.s), 0);
-            eri_pair_slot[t].emplace(std::make_pair(ec.p, ec.q), 0);
-        }
-        for (auto& kv : eri_pair_slot[t]) {
-            auto cl = std::make_shared<Matrix>("cl", nso_, 1);
-            auto cr = std::make_shared<Matrix>("cr", nso_, 1);
-            for (int mu = 0; mu < nso_; ++mu) {
-                cl->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.first]];
-                cr->pointer(0)[mu][0] = Cp[mu][active_mo_[kv.first.second]];
-            }
-            kv.second = static_cast<int>(C_left.size());
-            C_left.push_back(cl);
-            C_right.push_back(cr);
-            slots[t].push_back({-1, -1, true, kv.first});
-            slot_jk[t].push_back(kv.second);
-        }
+        has_eri[t] = kc.any_eri();
+        any = any || has_eri[t] || !xc_cols[t].carriers.empty();
     }
     if (!any) return;
-    jk_.compute();
-    const auto& Js = jk_.J();
-    const auto& Ks = jk_.K();
 
-    // f_xc kernel rows of the carrier densities, grid-direct: one column per
-    // target whose (L, spin) aggregates A_{sr} += w, A_{rs} += w over its Fock
-    // carriers are the symmetric densities R^s = D + D^T in the active MO
-    // basis; rows_xc[t] holds the occupied MO rows of the class-weighted
-    // response (core rows: both spins; active row i: spin-resolved occupation).
+    const bool use_k = (x_alpha_ != 0.0);   // x_alpha == 0: no exchange rows
+
+    // Every carrier density is a combination of the active pair densities
+    // E_pq = C_p C_q^T: a Fock slot (L, s) aggregates to D^{(L,s)} =
+    // sum_terms w C_s C_r^T = sum_pq A_pq E_pq, and an ERI weight reads
+    // J(E_rs). J and K are linear, so ONE RowJK pair round over the
+    // P = Na (Na + 1) / 2 canonical pairs (p <= q; J(E_qp) = J(E_pq),
+    // K(E_qp) = K(E_pq)^T) serves every target, and the consumers below read
+    // only occupied MO rows:
+    //   Jrows[k] = Cocc^T J(E_k) Ca,   Krows[k] = Cocc^T (K(E_k) + K(E_k)^T) Ca.
+    const int P = n_active_ * (n_active_ + 1) / 2;
+    auto pair_index = [&](int p, int q) {
+        if (p > q) std::swap(p, q);
+        return p * n_active_ - p * (p - 1) / 2 + (q - p);
+    };
+    std::vector<SharedMatrix> Jrows;
+    std::vector<SharedMatrix> Krows;
+    {
+        ScopedStage stage_jk(stages_, "grad_rhs_jk");
+        row_jk_->pair_rows(Jrows, Krows);
+    }
+
+    // f_xc kernel rows of the carrier densities, grid-direct, at each
+    // carrier's own microstate density; rows_xc[t] holds the occupied MO rows
+    // of the class-weighted response (core rows: both spins; active row i:
+    // spin-resolved occupation).
     std::vector<SharedMatrix> rows_xc;
     if (kernel_xc_) {
-        std::vector<UV::ResponseColumn> xc_cols(nT);
-        for (size_t t = 0; t < nT; ++t) {
-            std::map<std::pair<int, int>, size_t> carrier_of;
-            for (const FockCarrier& fc : fock_lists[t]) {
-                auto it = carrier_of.find({fc.L, fc.spin});
-                if (it == carrier_of.end()) {
-                    it = carrier_of.emplace(std::make_pair(fc.L, fc.spin),
-                                            xc_cols[t].carriers.size()).first;
-                    UV::ResponseColumn::Carrier car;
-                    car.L = fc.L;
-                    car.spin = fc.spin;
-                    car.A.assign(static_cast<size_t>(n_active_) * n_active_, 0.0);
-                    xc_cols[t].carriers.push_back(std::move(car));
-                }
-                std::vector<double>& A = xc_cols[t].carriers[it->second].A;
-                A[static_cast<size_t>(fc.s) * n_active_ + fc.r] += fc.weight;
-                A[static_cast<size_t>(fc.r) * n_active_ + fc.s] += fc.weight;
-            }
-        }
+        ScopedStage stage_xc(stages_, "grad_rhs_xc");
         uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
     }
 
-    // Row transforms: core rows as T = I_tot^T Ca_core (nso x Ncore) then
-    // T^T Ca; active row i as t = I_act[i]^T Ca[:,a_i] then t^T Ca.
-    auto T = std::make_shared<Matrix>("T", nso_, std::max(Ncore_, 1));
-    std::vector<double> tv(static_cast<size_t>(nso_), 0.0);
     auto core_rows = std::make_shared<Matrix>("cr2", std::max(Ncore_, 1), nmo_);
     std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
-    for (int i = 0; i < n_active_; ++i) act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
-    auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
-    auto I_tot = std::make_shared<Matrix>("I_tot", nso_, nso_);
-    std::vector<SharedMatrix> I_act(static_cast<size_t>(n_active_));
-    for (int i = 0; i < n_active_; ++i)
-        I_act[i] = std::make_shared<Matrix>("I_i", nso_, nso_);
+    std::vector<std::vector<double>> eri_rows(static_cast<size_t>(n_active_));
+    for (int i = 0; i < n_active_; ++i) {
+        act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
+        eri_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
+    }
+    std::vector<double> wJ_core(static_cast<size_t>(P));
+    std::vector<double> wK_core(static_cast<size_t>(P));
+    std::vector<std::vector<double>> wJ_act(static_cast<size_t>(n_active_));
+    std::vector<std::vector<double>> wK_act(static_cast<size_t>(n_active_));
 
     for (size_t t = 0; t < nT; ++t) {
-        if (fock_lists[t].empty() && eri_lists[t].empty()) continue;
-        std::vector<double>& X = *Xs[t];
+        if (xc_cols[t].carriers.empty() && !has_eri[t]) continue;
+        std::vector<double>& X = xrs[t].X;
         const SharedMatrix& M_out = M_outs[t];
 
-        // Fock-carrier channel: per slot (L, s), I^{s'} = J(D + D^T) - g K-part
-        // (g = x_alpha_); contribution to X via the occupation-pattern rows of L.
-        I_tot->zero();
-        for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
-        bool any_fock = false;
-        for (size_t d = 0; d < slots[t].size(); ++d) {
-            if (slots[t][d].eri) continue;
-            any_fock = true;
-            const int jd = slot_jk[t][d];
-            // sa_cassette dispatches the full global-L space (catalog + extras).
-            const auto& m = sa_cassette_.microstate(slots[t][d].L);
-            const int s = slots[t][d].spin;
-            // x_alpha == 0: the JK object carries no K vector; skip K reads.
-            const bool use_k = (x_alpha_ != 0.0);
-            if (use_k) {
-                Ksym->copy(Ks[jd]);
-                Ksym->hermitivitize();
-                Ksym->scale(2.0);
-            }
-            I_tot->axpy(2.0 * 2.0, Js[jd]);
-            if (use_k) I_tot->axpy(-x_alpha_, Ksym);
+        // Fock-carrier channel: per slot (L, s), I = 4 J(D) - g Ksym(D)
+        // (g = x_alpha_) on the core rows and 2 (na_i + nb_i) J(D) - g n^s_i
+        // Ksym(D) on active row i, with J(D) = sum_k w_k J(E_k), Ksym(D) =
+        // sum_k w_k Ksym(E_k), w_k = A_pq (p < q), A_pp / 2. The pair weights
+        // are summed over the target's slots first; the rows follow as one
+        // DAXPY sweep over the stored pair rows.
+        if (!xc_cols[t].carriers.empty()) {
+            std::fill(wJ_core.begin(), wJ_core.end(), 0.0);
+            std::fill(wK_core.begin(), wK_core.end(), 0.0);
             for (int i = 0; i < n_active_; ++i) {
-                const double na = m.alpha[i];
-                const double nb = m.beta[i];
-                I_act[i]->axpy((na + nb) * 2.0, Js[jd]);
-                const double ns = (s == 0) ? na : nb;
-                if (use_k && ns != 0.0) I_act[i]->axpy(-x_alpha_ * ns, Ksym);
+                wJ_act[i].assign(static_cast<size_t>(P), 0.0);
+                wK_act[i].assign(static_cast<size_t>(P), 0.0);
             }
-        }
-        if (any_fock) {
-            if (Ncore_ > 0) {
-                C_DGEMM('T', 'N', nso_, Ncore_, nso_, 1.0, I_tot->pointer(0)[0], nso_, Cp[0], nmo_,
-                        0.0, T->pointer(0)[0], Ncore_);
-                C_DGEMM('T', 'N', Ncore_, nmo_, nso_, 1.0, T->pointer(0)[0], Ncore_, Cp[0], nmo_,
-                        0.0, core_rows->pointer(0)[0], nmo_);
+            for (const UV::ResponseColumn::Carrier& car : xc_cols[t].carriers) {
+                // sa_cassette dispatches the full global-L space (catalog + extras).
+                const auto& m = sa_cassette_.microstate(car.L);
+                for (int p = 0; p < n_active_; ++p) {
+                    for (int q = p; q < n_active_; ++q) {
+                        const double a = car.A[static_cast<size_t>(p) * n_active_ + q];
+                        if (a == 0.0) continue;
+                        const double w = (p == q) ? 0.5 * a : a;
+                        const int k = pair_index(p, q);
+                        wJ_core[k] += 4.0 * w;
+                        wK_core[k] += w;
+                        for (int i = 0; i < n_active_; ++i) {
+                            const double na = m.alpha[i];
+                            const double nb = m.beta[i];
+                            wJ_act[i][k] += 2.0 * (na + nb) * w;
+                            wK_act[i][k] += ((car.spin == 0) ? na : nb) * w;
+                        }
+                    }
+                }
             }
-            for (int i = 0; i < n_active_; ++i) {
-                C_DGEMV('T', nso_, nso_, 1.0, I_act[i]->pointer(0)[0], nso_, &Cp[0][active_mo_[i]],
-                        nmo_, 0.0, tv.data(), 1);
-                C_DGEMV('T', nso_, nmo_, 1.0, Cp[0], nmo_, tv.data(), 1, 0.0, act_rows[i].data(), 1);
+            core_rows->zero();
+            for (int i = 0; i < n_active_; ++i)
+                std::fill(act_rows[i].begin(), act_rows[i].end(), 0.0);
+            for (int k = 0; k < P; ++k) {
+                double** Jr = Jrows[k]->pointer(0);
+                double** Kr = use_k ? Krows[k]->pointer(0) : nullptr;
+                for (int u = 0; u < Ncore_; ++u) {
+                    C_DAXPY(nmo_, wJ_core[k], Jr[u], 1, core_rows->pointer(0)[u], 1);
+                    if (use_k) C_DAXPY(nmo_, -x_alpha_ * wK_core[k], Kr[u], 1, core_rows->pointer(0)[u], 1);
+                }
+                for (int i = 0; i < n_active_; ++i) {
+                    C_DAXPY(nmo_, wJ_act[i][k], Jr[Ncore_ + i], 1, act_rows[i].data(), 1);
+                    if (use_k) C_DAXPY(nmo_, -x_alpha_ * wK_act[i][k], Kr[Ncore_ + i], 1, act_rows[i].data(), 1);
+                }
             }
             // f_xc kernel of the carrier densities at each carrier's own
             // microstate density: class-weighted MO rows of that L's
@@ -1651,65 +2039,71 @@ void AEffEngine::add_carrier_kernel_block(
             }
             if (M_out) {
                 double** Mo = M_out->pointer(0);
-                for (int u = 0; u < nmo_; ++u)
-                    for (int v = 0; v < nmo_; ++v) Mo[u][v] += 0.5 * B_at(u, v);
+                for (int u = 0; u < Ncore_; ++u) C_DAXPY(nmo_, 0.5, core_rows->pointer(0)[u], 1, Mo[u], 1);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo_, 0.5, act_rows[i].data(), 1, Mo[active_mo_[i]], 1);
             }
         }
 
-        // ERI-carrier channel: rotation entries of (p,q|r,s) read MO elements
-        // of J(C_x C_y^T) -- delta positions p/q via J(D_rs), r/s via J(D_pq).
-        if (!eri_lists[t].empty()) {
-            std::map<std::pair<int, int>, SharedMatrix> Jmo;
-            for (const auto& kv : eri_pair_slot[t])
-                Jmo[kv.first] = mo_full(Js[kv.second], Ca);
-            for (const EriCarrier& ec : eri_lists[t]) {
-                // (v,q|r,s) = [J(C_r C_s^T)]_MO[v,q] exactly: J of the
-                // one-sided pair density reproduces the single Mulliken ERI,
-                // no doubling. ERI channel: crew-row M_out at
-                // 0.5 x weight, absolute X at -2 x 0.5 = -1 x weight.
-                double** Jrs = Jmo[{ec.r, ec.s}]->pointer(0);
-                double** Jpq = Jmo[{ec.p, ec.q}]->pointer(0);
-                const int pmo = active_mo_[ec.p];
-                const int qmo = active_mo_[ec.q];
-                const int rmo = active_mo_[ec.r];
-                const int smo = active_mo_[ec.s];
-                const double wh = 0.5 * ec.weight;
-                const double wx = -ec.weight;
-                for (int v = 0; v < nmo_; ++v) {
-                    add_rot(X, rot_, nmo_, pmo, v, wx * Jrs[v][qmo]);
-                    add_rot(X, rot_, nmo_, qmo, v, wx * Jrs[pmo][v]);
-                    add_rot(X, rot_, nmo_, rmo, v, wx * Jpq[v][smo]);
-                    add_rot(X, rot_, nmo_, smo, v, wx * Jpq[rmo][v]);
+        // ERI-weight channel: rotation entries of (p,q|r,s) read MO elements
+        // of J(C_x C_y^T) -- delta positions p/q via J(E_rs), r/s via J(E_pq).
+        // (v,q|r,s) = [J(E_rs)]_MO[v,q] exactly: J of the one-sided pair
+        // density reproduces the single Mulliken ERI, no doubling; J_MO is
+        // symmetric, so column q is the stored active row q. The weighted rows
+        // gather on the target's active rows first; crew-row M_out takes 0.5 x,
+        // absolute X takes -2 x 0.5 = -1 x antisym.
+        if (has_eri[t]) {
+            for (int i = 0; i < n_active_; ++i) std::fill(eri_rows[i].begin(), eri_rows[i].end(), 0.0);
+            const double* W = xrs[t].carriers.eri_W.data();
+            for (size_t pq = 0; pq < na2; ++pq) {
+                const int p = static_cast<int>(pq) / n_active_;
+                const int q = static_cast<int>(pq) % n_active_;
+                double** Jpq = Jrows[pair_index(p, q)]->pointer(0);
+                for (size_t rs = 0; rs < na2; ++rs) {
+                    const double w = W[pq * na2 + rs];
+                    if (w == 0.0) continue;
+                    const int r = static_cast<int>(rs) / n_active_;
+                    const int s = static_cast<int>(rs) % n_active_;
+                    double** Jrs = Jrows[pair_index(r, s)]->pointer(0);
+                    C_DAXPY(nmo_, w, Jrs[Ncore_ + q], 1, eri_rows[p].data(), 1);
+                    C_DAXPY(nmo_, w, Jrs[Ncore_ + p], 1, eri_rows[q].data(), 1);
+                    C_DAXPY(nmo_, w, Jpq[Ncore_ + s], 1, eri_rows[r].data(), 1);
+                    C_DAXPY(nmo_, w, Jpq[Ncore_ + r], 1, eri_rows[s].data(), 1);
                 }
-                if (M_out) {
-                    double** Mo = M_out->pointer(0);
-                    for (int v = 0; v < nmo_; ++v) {
-                        Mo[pmo][v] += wh * Jrs[v][qmo];
-                        Mo[qmo][v] += wh * Jrs[pmo][v];
-                        Mo[rmo][v] += wh * Jpq[v][smo];
-                        Mo[smo][v] += wh * Jpq[rmo][v];
-                    }
-                }
+            }
+            auto R_at = [&](int u, int v) -> double {
+                return (cls_[u] == 1) ? eri_rows[act_order_[u]][v] : 0.0;
+            };
+            for (int tt = 0; tt < rot_.n(); ++tt) {
+                const auto& pq = rot_.pairs[tt];
+                X[tt] -= R_at(pq.first, pq.second) - R_at(pq.second, pq.first);
+            }
+            if (M_out) {
+                double** Mo = M_out->pointer(0);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo_, 0.5, eri_rows[i].data(), 1, Mo[active_mo_[i]], 1);
             }
         }
     }
-    C_left.clear();
-    C_right.clear();
 }
 
 namespace {
 /// One target's Krylov state in the lockstep block solve: preconditioned CG
-/// until negative curvature, then preconditioned MINRES (Paige & Saunders,
-/// SIAM J. Numer. Anal. 12, 617 (1975); Jacobi preconditioner
+/// until negative curvature, then preconditioned MINRES (Paige, C. C.;
+/// Saunders, M. A. SIAM J. Numer. Anal. 1975, 12, 617; Jacobi preconditioner
 /// M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires; the Lanczos
 /// recursion tracks the M^{-1}-norm residual phibar, acceptance verified in
 /// the true 2-norm, tightening the inner estimate until both pass).
-/// Per-target recurrences are exactly the sequential solver's; only the
+/// Per-target recurrences follow the standard CG/MINRES algorithm; only the
 /// A applications are batched across targets.
 struct KrylovState {
     enum class Mode { CG, MINRES, DONE };
     Mode mode = Mode::CG;
     std::vector<double> Z;
+    /// B(Z) of the current Z: CG accumulates sum_k alpha_k B(p_k) beside
+    /// Z = sum_k alpha_k p_k; MINRES stores the B of its accepting verify
+    /// apply (its request vector is Z itself). Null = B(0).
+    SharedMatrix B_acc;
     double thresh = 0.0;
     int n_applies = 0;     ///< CG steps + MINRES applies (incl. verifies)
     double resid = 0.0;
@@ -1740,11 +2134,13 @@ std::vector<std::vector<double>> solve_cg_block(
     double tol, int max_iter,
     std::vector<int>& n_iters,
     std::vector<double>& resid_norms,
+    std::vector<SharedMatrix>& Bs,
     int print_lvl,
     int reks_debug) {
     const int nT = static_cast<int>(RHSs.size());
     n_iters.assign(static_cast<size_t>(nT), 0);
     resid_norms.assign(static_cast<size_t>(nT), 0.0);
+    Bs.assign(static_cast<size_t>(nT), SharedMatrix{});
     std::vector<std::vector<double>> Zs(static_cast<size_t>(nT));
     if (nT == 0) return Zs;
     const int n = static_cast<int>(RHSs[0].size());
@@ -1795,6 +2191,7 @@ std::vector<std::vector<double>> solve_cg_block(
         s.mode = KrylovState::Mode::MINRES;
         s.used_minres = true;
         s.Z.assign(static_cast<size_t>(n), 0.0);
+        s.B_acc.reset();
         s.b.assign(static_cast<size_t>(n), 0.0);
         for (int i = 0; i < n; ++i) s.b[i] = -RHSs[t][i];
         s.cap = std::max(4 * n + 100, max_iter);
@@ -1871,7 +2268,8 @@ std::vector<std::vector<double>> solve_cg_block(
             req_t.push_back(t);
         }
         if (req_t.empty()) break;
-        const auto AVs = A.apply_block(req_v);
+        std::vector<SharedMatrix> Bv;
+        const auto AVs = A.apply_block(req_v, Bv);
 
         for (size_t k = 0; k < req_t.size(); ++k) {
             const int t = req_t[k];
@@ -1913,6 +2311,12 @@ std::vector<std::vector<double>> solve_cg_block(
                     s.r[i] -= alpha * Av[i];
                     s.rn += s.r[i] * s.r[i];
                 }
+                if (s.B_acc) {
+                    s.B_acc->axpy(alpha, Bv[k]);
+                } else {
+                    s.B_acc = Bv[k];
+                    s.B_acc->scale(alpha);
+                }
                 ++s.n_applies;
                 ++s.it;
                 if (std::sqrt(s.rn) < s.thresh || s.it >= s.cap) {
@@ -1940,6 +2344,7 @@ std::vector<std::vector<double>> solve_cg_block(
                 s.resid = std::sqrt(rn2);
                 if (s.resid <= s.thresh) {
                     s.mode = KrylovState::Mode::DONE;
+                    s.B_acc = Bv[k];
                     continue;
                 }
                 if (s.breakdown) {
@@ -2109,206 +2514,25 @@ std::vector<std::vector<double>> solve_cg_block(
         Zs[t] = std::move(st[t].Z);
         n_iters[t] = st[t].n_applies;
         resid_norms[t] = st[t].resid;
+        Bs[t] = st[t].B_acc ? st[t].B_acc
+                            : std::make_shared<Matrix>("B_Z", A.nmo(), A.nmo());
     }
     return Zs;
 }
 
-SharedMatrix occupation_fock_rows(const studio::Cassette& cassette,
-                                  const studio::Reel& reel,
-                                  const SharedMatrix& H_core,
-                                  const scf::FockExchangePolicy& pol,
-                                  int Ncore,
-                                  const std::vector<int>& active_mo_indices,
-                                  const std::vector<double>& W_L) {
-    const SharedMatrix& Ca = reel.Ca_fock_transform;
-    const int nso = Ca->rowspi()[0];
-    const int nmo = Ca->colspi()[0];
-    const int n_active = cassette.n_active_orbitals();
-    double** Cp = Ca->pointer(0);
-    auto M = std::make_shared<Matrix>("M_rows", nmo, nmo);
-    double** Mp = M->pointer(0);
-    auto F_AO = std::make_shared<Matrix>("F_w", nso, nso);
-    auto Gmat = std::make_shared<Matrix>("G", nso, nmo);
-    const size_t n_L = W_L.size();
-    std::vector<double> V_a(n_L, 0.0), V_b(n_L, 0.0);
-    if (Ncore > 0) {
-        for (int L : cassette.microstates()) {
-            V_a[L] = W_L[L];
-            V_b[L] = W_L[L];
-        }
-        weighted_fock_AO(cassette, reel, H_core, pol, Ncore, n_active,
-                         V_a, V_b, F_AO);
-        Gmat->gemm(false, false, 1.0, F_AO, Ca, 0.0);
-        C_DGEMM('T', 'N', Ncore, nmo, nso, 1.0, &Cp[0][0], nmo,
-                Gmat->pointer(0)[0], nmo, 0.0, Mp[0], nmo);
-    }
-    for (int i = 0; i < n_active; ++i) {
-        std::fill(V_a.begin(), V_a.end(), 0.0);
-        std::fill(V_b.begin(), V_b.end(), 0.0);
-        bool any = false;
-        for (int L : cassette.microstates()) {
-            if (W_L[L] == 0.0) continue;
-            const auto& m = cassette.microstate(L);
-            V_a[L] = W_L[L] * m.alpha[i];
-            V_b[L] = W_L[L] * m.beta[i];
-            any = any || V_a[L] != 0.0 || V_b[L] != 0.0;
-        }
-        if (!any) continue;
-        weighted_fock_AO(cassette, reel, H_core, pol, Ncore, n_active,
-                         V_a, V_b, F_AO);
-        Gmat->gemm(false, false, 1.0, F_AO, Ca, 0.0);
-        C_DGEMM('T', 'N', 1, nmo, nso, 1.0, &Cp[0][active_mo_indices[i]], nmo,
-                Gmat->pointer(0)[0], nmo, 0.0, Mp[active_mo_indices[i]], nmo);
-    }
-    return M;
-}
-
-std::vector<double> element_weights(const studio::grad::GradDeck& deck,
-                                    int target_idx,
-                                    const studio::Cassette& si_cassette,
-                                    const studio::FONSnapshot& fons,
-                                    const std::vector<double>& E_L,
-                                    const std::vector<int>& fock_aa_row,
-                                    const std::vector<double>& fock_aa,
-                                    const ActiveEriTiles& active_eri,
-                                    const std::vector<double>& lagrangians,
-                                    double hf_exchange_fraction) {
-    const studio::grad::GradTarget& tg = deck.targets[target_idx];
-    const double* c = tg.c.data();
-    // Bra coefficients b of the direct (bra x ket) microstate density:
-    // b = c_bra = a_I for a transition column, or the ket c itself for a
-    // state target (bra == ket, quadratic form).
-    const double* cb = tg.c_bra.empty() ? c : tg.c_bra.data();
-    const int n = static_cast<int>(si_cassette.K_indices.size());
-    const int n_micro = si_cassette.n_catalog_microstates();
-    const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p1 = 0.619;
-    constexpr double p2 = 3.27;
-    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
-    const uint8_t* base = cat.base;
-    const auto* factor         = cat.factor(base);
-    const auto* factor_ref     = cat.factor_ref(base);
-    const auto* fon_value      = cat.fon_value(base);
-    const auto* fon_value_ref  = cat.fon_value_ref(base);
-    const auto* coeff_palette  = cat.coeff_palette(base);
-    const auto* msenergy_value = cat.msenergy_value(base);
-    const auto* threeorb_index = cat.threeorb_index(base);
-    const auto* threeorb_value = cat.threeorb_value(base);
-    const auto* fourorb_index  = cat.fourorb_index(base);
-    const auto* fourorb_value  = cat.fourorb_value(base);
-    const auto* oneorb_row     = cat.oneorb_row(base);
-    const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
-    const int n_active = si_cassette.n_active_orbitals();
-    std::vector<int> win_scratch;
-
-    // Coupled pairs of this cassette (see assemble_Y): CSR row K_i, partner mapped
-    // to its local index, each unordered pair visited once under its lower key.
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j   = si_cassette.pair_key_j();
-
-    std::vector<double> C_K(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> Hdiag(static_cast<size_t>(n), 0.0);
-    for (int i = 0; i < n; ++i)
-        Hdiag[i] = diag_H(si_cassette, si_cassette.K_indices[i], fons, E_L, C_K);
-
-    std::vector<double> W_L(static_cast<size_t>(n_micro), 0.0);
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        si_cassette.compute_C_L(K_i, fons, C_K);
-        // Diagonal direct weight: bilinear bra(x)ket density (cb == c for state
-        // targets, reducing to c[i]^2).
-        for (int L : si_cassette.config_microstate_writes(K_i))
-            W_L[L] += cb[i] * c[i] * C_K[L];
-    }
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-            const int j = si_cassette.local_index(key_j[p]);
-            if (j < 0) continue;
-            const studio::coupling::PairValues win =
-                si_cassette.pair_values(p, win_scratch);
-            // Off-diagonal direct weight: bilinear bra(x)ket density (cb == c for
-            // state targets, reducing to 2 c[i] c[j]).
-            const double cc = cb[i] * c[j] + cb[j] * c[i];
-            double D = 1.0;
-            if (damping_live && si_cassette.pair_ref(p).sh->damped) {
-                const double dE = Hdiag[i] - Hdiag[j];
-                D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                const double H0 = studio::coupling::eval_pair_H(
-                    win, factor, factor_ref, fon_value, fon_value_ref,
-                    coeff_palette, msenergy_value, threeorb_index, threeorb_value,
-                    packs.threeorb.data(), fourorb_index, fourorb_value, packs.fourorb.data(),
-                    oneorb_row, fons, E_L, fock_aa_row, fock_aa, n_active,
-                    active_eri, lagrangians);
-                // D's own dependence on the K_i/K_j diagonal channels:
-                // chain = cc H0 dD/ddE = cc H0 (-4 p2 dE^3 D).
-                const double chain = cc * H0 * (-4.0 * p2 * dE * dE * dE * D);
-                si_cassette.compute_C_L(si_cassette.K_indices[i], fons, C_K);
-                for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[i]))
-                    W_L[L] += chain * C_K[L];
-                si_cassette.compute_C_L(si_cassette.K_indices[j], fons, C_K);
-                for (int L : si_cassette.config_microstate_writes(si_cassette.K_indices[j]))
-                    W_L[L] -= chain * C_K[L];
-            }
-            const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
-            for (int t = 0; t < n_e; ++t) {
-                const int L = win.msenergy_ref[2 * t];
-                const studio::grad::ValTerm e = studio::grad::load_val(
-                    coeff_palette, msenergy_value[win.msenergy_ref[2 * t + 1]].word);
-                W_L[L] += cc * D * e.coeff *
-                          studio::fon_product(factor, fon_value, factor_ref,
-                                              fon_value_ref, e.fon_off, e.fon_n, fons,
-                                              &f_interp);
-            }
-        }
-    }
-    return W_L;
-}
-
-namespace {
-
-// Solve H_nn x = b over the per-generation SA slices (H_nn is block-diagonal,
-// cross-generation zero). Returns x of length fsys.n_sa(); reads only b's SA
-// prefix. Throws if a generation's LAPACK factor-solve fails.
-std::vector<double> hnn_block_solve(const FonSystem& fsys,
-                                    const std::vector<double>& b) {
-    std::vector<double> x(static_cast<size_t>(fsys.n_sa()), 0.0);
-    int off = 0;
-    for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-        const int n = fsys.n_sa_gen[gen];
-        if (n == 0) continue;
-        std::vector<double> rhs(b.begin() + off, b.begin() + off + n);
-        std::vector<double> Hcopy = fsys.H_nn[gen];
-        std::vector<int> ipiv(static_cast<size_t>(n), 0);
-        const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(), rhs.data(), n);
-        if (info != 0) {
-            throw std::runtime_error(
-                "REKS cpreks::hnn_block_solve: H_nn solve failed (gen " +
-                std::to_string(gen) + ", info " + std::to_string(info) + ").");
-        }
-        for (int v = 0; v < n; ++v) x[off + v] = rhs[v];
-        off += n;
-    }
-    return x;
-}
-
-}  // namespace
-
 std::vector<TargetSolution> solve_targets(
-    const studio::grad::GradDeck& deck,
     const RotationSpace& rot,
     const FonSystem& fsys,
     const AEffEngine& A,
-    const std::vector<studio::Cassette>& si_cassettes,
+    std::vector<XResult> xrs,
+    std::vector<FonRhs> rhs,
+    const FockPatternBook& book,
+    const FockCacheMO& cache,
     const studio::Cassette& sa_cassette,
-    const studio::Cassette& union_si_cassette,
     const studio::Reel& reel,
-    const SharedMatrix& H_core,
     const scf::FockExchangePolicy& pol,
     int Ncore,
     const std::vector<int>& active_mo_indices,
-    const ActiveEriTiles& active_eri,
-    double hf_exchange_fraction,
     const std::vector<std::vector<double>>& pair_M_active,
     const std::vector<std::vector<double>>& pair_w,
     std::vector<PairResidual>* pair_resids,
@@ -2316,171 +2540,66 @@ std::vector<TargetSolution> solve_targets(
     int cg_max_iter,
     int print_lvl,
     int reks_debug) {
-    // FON state is per run sector; the SA side reads its own cassette's sector.
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_sa = fsys.n_sa();
-    const int n_rx = fsys.n_relax();
-    const int nT = static_cast<int>(deck.targets.size());
+    const int nT = static_cast<int>(xrs.size());
+    const int nmo = reel.Ca_fock_transform->colspi()[0];
+    const int n_active = sa_cassette.n_active_orbitals();
+    if (static_cast<int>(rhs.size()) != nT || static_cast<int>(book.targets.size()) != nT)
+        throw std::runtime_error(
+            "REKS cpreks::solve_targets: one XResult, one FON RHS and one target pattern "
+            "per deck target.");
+    const bool xc_rows = !book.rows.empty();
+
+    // Class rows R (n_p x nmo, core rows then the active rows) folded into a
+    // target's crew rows and absolute X: M += R at the core/active MO rows
+    // (virtual rows zero), X[pq] += -2 (R[p][q] - R[q][p]). The y1 . dG/dtheta
+    // relax forcing rides in the target pattern (FockPatternBook), so the fold
+    // carries the relax theta rows as well: crew rows into M_value (Pulay
+    // weights read the symmetric part), the absolute dG_r/dtheta into X.
+    std::vector<int> row_of(static_cast<size_t>(nmo), -1);
+    for (int u = 0; u < Ncore; ++u) row_of[u] = u;
+    for (int i = 0; i < n_active; ++i) row_of[active_mo_indices[i]] = Ncore + i;
+    auto fold_rows = [&](XResult& xr, const SharedMatrix& R) {
+        double** Mp = xr.M_value->pointer(0);
+        double** Rp = R->pointer(0);
+        for (int u = 0; u < nmo; ++u)
+            if (row_of[u] >= 0) C_DAXPY(nmo, 1.0, Rp[row_of[u]], 1, Mp[u], 1);
+        auto R_at = [&](int u, int w) { return row_of[u] >= 0 ? Rp[row_of[u]][w] : 0.0; };
+        for (int t = 0; t < rot.n(); ++t) {
+            const auto& pq = rot.pairs[t];
+            xr.X[t] += -2.0 * (R_at(pq.first, pq.second) - R_at(pq.second, pq.first));
+        }
+    };
 
     std::vector<TargetSolution> sols(static_cast<size_t>(nT));
-    std::vector<std::vector<double>> Ys(static_cast<size_t>(nT));
-    std::vector<XResult> xrs(static_cast<size_t>(nT));
 
-    // Per target: FON RHS, triangular relax multipliers, and the
-    // occupation/rotation channels of X_m (all integral-free).
+    // Per target: the occupation channel of X_m (the class rows of the target's
+    // pattern) and the relax multipliers of its FON RHS.
     for (int t = 0; t < nT; ++t) {
-        const studio::Cassette& si_cassette =
-            si_cassettes[deck.targets[t].cassette];
-        Ys[t] = assemble_Y(deck, t, fsys, si_cassette, sa_cassette, fons,
-                           reel.E_L, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
-                           active_mo_indices, reel.fock_aa_row, reel.fock_aa,
-                           active_eri, reel.lagrangians, hf_exchange_fraction);
-        sols[t].y1 = solve_relax_multipliers(fsys, Ys[t]);
-        xrs[t] = assemble_X(deck, t, rot, si_cassette, sa_cassette, reel,
-                            H_core, pol, Ncore, active_mo_indices, active_eri,
-                            hf_exchange_fraction);
-        sols[t].M_kernel = std::make_shared<Matrix>(
-            "M_kernel", reel.Ca_fock_transform->colspi()[0],
-            reel.Ca_fock_transform->colspi()[0]);
+        sols[t].y1 = std::move(rhs[t].y1);
+        const int p = book.targets[t];
+        fold_rows(xrs[t], class_rows(cache, pol, sa_cassette, Ncore, book.W[p],
+                                     xc_rows ? book.rows[p] : SharedMatrix{}));
+        sols[t].M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
     }
 
-    // Carrier kernel: ONE JK serves every target's carrier lists.
+    // Carrier kernel: ONE JK serves every target's carrier aggregates.
     {
-        std::vector<std::vector<FockCarrier>> fls(static_cast<size_t>(nT));
-        std::vector<std::vector<EriCarrier>> els(static_cast<size_t>(nT));
-        std::vector<std::vector<double>*> Xps(static_cast<size_t>(nT));
         std::vector<SharedMatrix> Ms(static_cast<size_t>(nT));
-        for (int t = 0; t < nT; ++t) {
-            fls[t] = xrs[t].fock_carriers;
-            els[t] = xrs[t].eri_carriers;
-            Xps[t] = &xrs[t].X;
-            Ms[t] = sols[t].M_kernel;
-        }
-        A.add_carrier_kernel_block(fls, els, Xps, Ms);
+        for (int t = 0; t < nT; ++t) Ms[t] = sols[t].M_kernel;
+        A.add_carrier_kernel_block(xrs, Ms);
     }
 
     std::vector<std::vector<double>> RHSs(static_cast<size_t>(nT));
     for (int ti = 0; ti < nT; ++ti) {
     TargetSolution& sol = sols[ti];
     XResult& xr = xrs[ti];
-    std::vector<double>& Y = Ys[ti];
-
-    // Relax forcing: X += y1 . dG/dtheta (occupation-difference channel of the
-    // primary configs with weights dC^{K_prim}/dn_r); Y[sa] += y1 . dG/dn_sa
-    // (hybrid analytic/FD mixed derivatives, same policy as J).
-    if (n_rx > 0) {
-        const int nmo = reel.Ca_fock_transform->colspi()[0];
-        const int n_active = sa_cassette.n_active_orbitals();
-        const int n_micro = union_si_cassette.n_catalog_microstates();
-        std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
-        std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
-        std::vector<double> d2Cm(static_cast<size_t>(n_micro), 0.0);
-        auto F_AO = std::make_shared<Matrix>(
-            "F_w", reel.Ca_fock_transform->rowspi()[0],
-            reel.Ca_fock_transform->rowspi()[0]);
-        std::vector<double> V_a(static_cast<size_t>(n_micro), 0.0);
-        std::vector<double> V_b(static_cast<size_t>(n_micro), 0.0);
-        std::vector<int> cls(static_cast<size_t>(nmo), 2);
-        std::vector<int> act_order(static_cast<size_t>(nmo), -1);
-        for (int u = 0; u < Ncore; ++u) cls[u] = 0;
-        for (int i = 0; i < n_active; ++i) {
-            cls[active_mo_indices[i]] = 1;
-            act_order[active_mo_indices[i]] = i;
-        }
-        for (int r = 0; r < n_rx; ++r) {
-            if (sol.y1[r] == 0.0) continue;
-            const FonVar& vr = fsys.relax[r];
-            const int Kp = fsys.relax_primary[r];
-            union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons, dC, d2C);
-            // dG_r/dtheta: A^w rows with W_L = dC^{Kp}_L.
-            SharedMatrix Gt;
-            std::vector<SharedMatrix> Gi(static_cast<size_t>(n_active));
-            std::fill(V_a.begin(), V_a.end(), 0.0);
-            std::fill(V_b.begin(), V_b.end(), 0.0);
-            for (int L : union_si_cassette.config_microstate_writes(Kp)) {
-                V_a[L] = dC[L];
-                V_b[L] = dC[L];
-            }
-            weighted_fock_AO(union_si_cassette, reel, H_core, pol, Ncore,
-                             n_active, V_a, V_b, F_AO);
-            Gt = mo_full(F_AO, reel.Ca_fock_transform);
-            for (int i = 0; i < n_active; ++i) {
-                std::fill(V_a.begin(), V_a.end(), 0.0);
-                std::fill(V_b.begin(), V_b.end(), 0.0);
-                for (int L : union_si_cassette.config_microstate_writes(Kp)) {
-                    const auto& m = union_si_cassette.microstate(L);
-                    V_a[L] = dC[L] * m.alpha[i];
-                    V_b[L] = dC[L] * m.beta[i];
-                }
-                weighted_fock_AO(union_si_cassette, reel, H_core, pol, Ncore,
-                                 n_active, V_a, V_b, F_AO);
-                Gi[i] = mo_full(F_AO, reel.Ca_fock_transform);
-            }
-            auto A_at = [&](int u, int w) -> double {
-                if (cls[u] == 0) return Gt->pointer(0)[u][w];
-                if (cls[u] == 1) return Gi[act_order[u]]->pointer(0)[u][w];
-                return 0.0;
-            };
-            // The y1.G term's Lagrangian-Fock rows: crew rows into M_value
-            // (Pulay weights read the symmetric part); X' takes the absolute
-            // dG_r/dtheta = -2 x the crew-row antisym.
-            double** Mvp = xr.M_value->pointer(0);
-            for (int u = 0; u < nmo; ++u)
-                for (int w = 0; w < nmo; ++w)
-                    Mvp[u][w] += sol.y1[r] * A_at(u, w);
-            for (int t = 0; t < rot.n(); ++t) {
-                const auto& pq = rot.pairs[t];
-                xr.X[t] += sol.y1[r] * -2.0 *
-                           (A_at(pq.first, pq.second) - A_at(pq.second, pq.first));
-            }
-            // dG_r/dn_sa: analytic within generation, FD cross-generation.
-            for (int v = 0; v < n_sa; ++v) {
-                const FonVar& vs = fsys.sa[v];
-                double dGdn = 0.0;
-                if (vs.gen == vr.gen) {
-                    if (vs.g == vr.g && vs.comp == vr.comp) {
-                        union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp,
-                                                                fons, dC, d2C);
-                        for (int L : union_si_cassette.config_microstate_writes(Kp))
-                            dGdn += d2C[L] * reel.E_L[L];
-                    } else {
-                        union_si_cassette.compute_mixed_weight_derivs(
-                            vr.gen, Kp, vr.g, vr.comp, vs.g, vs.comp, fons, d2Cm);
-                        for (int L : union_si_cassette.config_microstate_writes(Kp))
-                            dGdn += d2Cm[L] * reel.E_L[L];
-                    }
-                } else {
-                    // Step along the DOF direction the analytic branch differentiates:
-                    // dn_j/dx = [j == comp] - [j == w-1], w = geminal width.
-                    constexpr double h = 1e-7;
-                    const int w = union_si_cassette.geminal_width(vs.g);
-                    const double p = fons.layers[vs.gen][vs.g].n[vs.comp];
-                    auto perturb = [&](studio::FONSnapshot& f, double dh) {
-                        auto& cell = f.layers[vs.gen][vs.g];
-                        cell.n[vs.comp] = p + dh;
-                        double s = 0.0;
-                        for (int c = 0; c < w - 1; ++c) s += cell.n[c];
-                        cell.n[w - 1] = 2.0 - s;
-                    };
-                    studio::FONSnapshot fp = fons, fm = fons;
-                    perturb(fp, +h);
-                    perturb(fm, -h);
-                    const double Gp = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp,
-                                              fp, reel.E_L, dC, d2C);
-                    const double Gm = diag_dH(union_si_cassette, Kp, vr.gen, vr.g, vr.comp,
-                                              fm, reel.E_L, dC, d2C);
-                    dGdn = (Gp - Gm) / (2.0 * h);
-                }
-                Y[v] += sol.y1[r] * dGdn;
-            }
-        }
-    }
 
     // Schur fold of the SA FON block: A_eff Z = -X' + Omega
     // H_nn^{-1} Y'[sa]. The block solver negates, so RHS = X' - Omega
     // H_nn^{-1} Y'.
     std::vector<double> RHS = xr.X;
-    const std::vector<double> hinv_Y = hnn_block_solve(fsys, Y);
+    const std::vector<double> hinv_Y = hnn_solve(fsys, rhs[ti].Y);
     for (int v = 0; v < n_sa; ++v)
         for (int t = 0; t < rot.n(); ++t)
             RHS[t] -= A.omega_at(v, t) * hinv_Y[v];
@@ -2488,9 +2607,9 @@ std::vector<TargetSolution> solve_targets(
     double rn = 0.0;
     for (double x : RHS) rn += x * x;
     sol.rhs_norm = std::sqrt(rn);
-    sol.fock_carriers = std::move(xr.fock_carriers);
-    sol.eri_carriers = std::move(xr.eri_carriers);
+    sol.carriers = std::move(xr.carriers);
     sol.M_value = xr.M_value;
+    sol.W_L = std::move(xr.W_L);
     RHSs[ti] = std::move(RHS);
     }
 
@@ -2506,7 +2625,6 @@ std::vector<TargetSolution> solve_targets(
     }
     std::vector<std::vector<double>> resid_hinv_w(static_cast<size_t>(n_pairs));
     {
-        const int nmo = reel.Ca_fock_transform->colspi()[0];
         const int N_act = static_cast<int>(active_mo_indices.size());
         for (int pi = 0; pi < n_pairs; ++pi) {
             std::vector<double> vecM(static_cast<size_t>(rot.n()), 0.0);
@@ -2515,7 +2633,7 @@ std::vector<TargetSolution> solve_targets(
                     add_rot(vecM, rot, nmo, active_mo_indices[ap],
                             active_mo_indices[aq],
                             pair_M_active[pi][static_cast<size_t>(ap) * N_act + aq]);
-            resid_hinv_w[pi] = hnn_block_solve(fsys, pair_w[pi]);
+            resid_hinv_w[pi] = hnn_solve(fsys, pair_w[pi]);
             std::vector<double> RHS(static_cast<size_t>(rot.n()), 0.0);
             for (int t = 0; t < rot.n(); ++t) RHS[t] = -vecM[t];
             for (int v = 0; v < n_sa; ++v)
@@ -2525,14 +2643,17 @@ std::vector<TargetSolution> solve_targets(
         }
     }
 
-    // Block solve: one A_eff application per round serves every target.
+    // Block solve: one A_eff application per round serves every target; the
+    // solver hands back B(Z) of every column with its Z.
     {
         std::vector<int> iters;
         std::vector<double> resids;
-        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids,
+        std::vector<SharedMatrix> BZs;
+        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids, BZs,
                                  print_lvl, reks_debug);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
+            sols[ti].B = std::move(BZs[ti]);
             sols[ti].cg_iters = iters[ti];
             sols[ti].cg_resid = resids[ti];
         }
@@ -2540,6 +2661,7 @@ std::vector<TargetSolution> solve_targets(
             pair_resids->resize(static_cast<size_t>(n_pairs));
             for (int pi = 0; pi < n_pairs; ++pi) {
                 (*pair_resids)[pi].z_M = std::move(Zs[nT + pi]);
+                (*pair_resids)[pi].B = std::move(BZs[nT + pi]);
                 // FON adjoint back-substitution, identical operator sequence to
                 // the state y below (with Y' -> -w, Z -> z_M):
                 //   zeta_n = -H_nn^{-1}(-w + Omega z_M) = H_nn^{-1} w - H_nn^{-1} Omega z_M.
@@ -2551,23 +2673,22 @@ std::vector<TargetSolution> solve_targets(
                 if (n_sa > 0) {
                     const std::vector<double> oz =
                         A.omega_dot((*pair_resids)[pi].z_M);
-                    std::vector<double> rhs(static_cast<size_t>(n_sa), 0.0);
-                    for (int v = 0; v < n_sa; ++v) rhs[v] = -pair_w[pi][v] + oz[v];
-                    const std::vector<double> hz = hnn_block_solve(fsys, rhs);
+                    std::vector<double> b(static_cast<size_t>(n_sa), 0.0);
+                    for (int v = 0; v < n_sa; ++v) b[v] = -pair_w[pi][v] + oz[v];
+                    const std::vector<double> hz = hnn_solve(fsys, b);
                     for (int v = 0; v < n_sa; ++v) zn[v] = -hz[v];
                 }
-                // Leading minus of the adjoint contraction. The NAC residual is
+                // Leading minus of the adjoint contraction: the NAC residual formula is
                 //   residual = -z_M^T B_theta^x - zeta_n^T B_n^x + chD,
-                // both multiplier contractions carrying the minus. The state's
+                // with both multiplier contractions carrying the minus. The state's
                 // Z,y already carry it through their negated RHS (A Z = -X',
-                // y = -H_nn^{-1}(Y' + Omega^T Z)); the residual RHS is the bare
-                // +M,+w (A z_M = +M - Omega H_nn^{-1} w), so the minus is applied
-                // here instead. Negating both adjoint multipliers makes every
-                // downstream response density (P_zM, the C_eff FON fold, W_resid,
-                // and the two-electron rt rows) evaluate -[zeta]^T B^x. The AO
-                // half-derivative channel (chD) contracts the fixed transition
-                // block M directly, not z_M/zeta_n, so it stays as assembled.
+                // y = -H_nn^{-1}(Y' + Omega^T Z)); the residual RHS here is the bare
+                // +M,+w (A z_M = +M - Omega H_nn^{-1} w), so z_M and zeta_n absorb
+                // the minus by negation instead (B(z_M) is linear in z_M and follows
+                // it). chD contracts the fixed transition block M directly, not
+                // z_M/zeta_n, so M is left unnegated.
                 for (double& z : (*pair_resids)[pi].z_M) z = -z;
+                (*pair_resids)[pi].B->scale(-1.0);
                 for (double& z : zn) z = -z;
             }
         }
@@ -2579,9 +2700,9 @@ std::vector<TargetSolution> solve_targets(
         sol.y.assign(static_cast<size_t>(n_sa), 0.0);
         if (n_sa == 0) continue;
         const std::vector<double> oZ = A.omega_dot(sol.Z);
-        std::vector<double> rhs(static_cast<size_t>(n_sa), 0.0);
-        for (int v = 0; v < n_sa; ++v) rhs[v] = Ys[ti][v] + oZ[v];
-        const std::vector<double> hy = hnn_block_solve(fsys, rhs);
+        std::vector<double> b(static_cast<size_t>(n_sa), 0.0);
+        for (int v = 0; v < n_sa; ++v) b[v] = rhs[ti].Y[v] + oZ[v];
+        const std::vector<double> hy = hnn_solve(fsys, b);
         for (int v = 0; v < n_sa; ++v) sol.y[v] = -hy[v];
     }
     return sols;

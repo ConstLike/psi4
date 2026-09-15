@@ -113,11 +113,6 @@ struct Reel {
     SharedMatrix V_acc_xc_a;  ///< nso x nso
     SharedMatrix V_acc_xc_b;
 
-    /// Per-microstate FULL AO V_xc^L (nso x nso): filled lazily by
-    /// scf::build_full_vxc_ao. Null outside the gradient tract and for HF.
-    std::vector<SharedMatrix> Vxc_AO_a_L;
-    std::vector<SharedMatrix> Vxc_AO_b_L;
-
     /// Coupling Fock.
     SharedMatrix F_reks;      ///< AO (nso x nso)
     SharedMatrix F_reks_MO;   ///< MO (nmo x nmo); lazy: null until first use

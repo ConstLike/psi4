@@ -59,8 +59,8 @@ struct ResidualDensities {
 /// Residual analog of build_target_densities, driven by the pair multiplier
 /// z_M and back-substituted FON adjoint zeta_n (cpreks::PairResidual).
 /// W_resid = sym(B(z_M) + [z_M,B0]) + sym(occupation Fock rows of C_eff).
-/// BZ is the z_M column of aeff.lagrangian_fock_B_block; caller-supplied so
-/// that one block call serves every target and pair.
+/// BZ is B(z_M) in z_M's sign convention (cpreks::PairResidual::B, accumulated
+/// by the block solve).
 ResidualDensities build_residual_densities(
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
@@ -68,24 +68,19 @@ ResidualDensities build_residual_densities(
     const SharedMatrix& BZ,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
-    const SharedMatrix& H_core,
-    const scf::FockExchangePolicy& pol,
     int Ncore,
     const std::vector<int>& active_mo_indices,
     const std::vector<double>& z_M,
     const std::vector<double>& zeta_n);
 
 /// Build C~_L and P^r of one solved target.
-/// C~_L = element_weights + sum_v y_v dC^SA_L/dn_v + sum_r y1_r dC^{Kp(r)}_L/dn_r.
+/// C~_L = sol.W_L + sum_v y_v dC^SA_L/dn_v + sum_r y1_r dC^{Kp(r)}_L/dn_r.
 /// P^r  = diag occupation part (C~-weighted microstate occupations)
 ///      + orbital part Z_pq-folded occupation differences
 ///      + active transition-RDM blocks 2 c_K c_K' gamma^(KK') (damped pairs
 ///        scaled by the same D the energy applied).
-/// BZ is the sol.Z column of aeff.lagrangian_fock_B_block; caller-supplied so
-/// that one block call serves every target.
+/// BZ is B(sol.Z) (cpreks::TargetSolution::B, accumulated by the block solve).
 TargetDensities build_target_densities(
-    const studio::grad::GradDeck& deck,
-    int target_idx,
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
@@ -95,12 +90,8 @@ TargetDensities build_target_densities(
     const studio::Cassette& sa_cassette,
     const studio::Cassette& union_si_cassette,
     const studio::Reel& reel,
-    const SharedMatrix& H_core,
-    const scf::FockExchangePolicy& pol,
     int Ncore,
-    const std::vector<int>& active_mo_indices,
-    const ActiveEriTiles& active_eri,
-    double hf_exchange_fraction);
+    const std::vector<int>& active_mo_indices);
 }  // namespace response
 }  // namespace reks
 }  // namespace psi

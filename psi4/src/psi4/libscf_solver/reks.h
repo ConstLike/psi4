@@ -54,7 +54,6 @@
 #include "reks_grad_arch.h"
 #include "reks_stage.h"
 #include "psi4/libfock/v.h"
-#include "psi4/scfgrad/jk_grad.h"
 #include <vector>
 #include <memory>
 #include <utility>
@@ -182,7 +181,7 @@ class REKS : public HF {
 
     /// One nuclear-sweep target, AO basis throughout:
     ///   g = [nuclear + dispersion] + tr(P h^x) + ext(P) - tr(W S^x)
-    ///       + sum_L C_eff[L] (J^x - g_hf K^x + V_xc^x)[D_L]
+    ///       + sum_L C_eff[L] (J^x - g_hf K^x - g_lr wK^x + V_xc^x)[D_L]
     ///       + (D)+(E) bilinears + (F) cross-Coulomb + XC response of (D)+(E)
     ///       [+ W_anti half-derivative overlap],  times scale.
     struct SweepTarget {
@@ -207,15 +206,13 @@ class REKS : public HF {
         [[nodiscard]] bool has_response() const {
             return (!resp.w.empty() && resp.CY_occ) || !resp.carriers.empty();
         }
-        /// Channel (F): the K2c cross-Coulomb bilinears of the ERI carriers,
-        /// weight * d'(E_pq|E_rs)_J with E_xy = C_act E^{xy} C_act^T over the
-        /// active orbitals C_act (nso x n_active); one JKGrad active tile.
-        struct ActiveTile {
-            SharedMatrix C_act;
-            std::vector<scfgrad::ActiveTileCarrier> carriers;
-        };
-        ActiveTile tile;
-        [[nodiscard]] bool has_tile() const { return tile.C_act && !tile.carriers.empty(); }
+        /// Channel (F): the K2c cross-Coulomb bilinears sum_{pq,rs} W[(p,q)][(r,s)]
+        /// d'(E_pq|E_rs)_J, E_xy = C_act E^{xy} C_act^T over the active orbitals
+        /// of Ca; tile_W is the n_active^2 x n_active^2 raw ERI weight tensor of
+        /// the target's carrier aggregates (null without K2c terms), one JKGrad
+        /// active tile over the window family's active columns.
+        SharedMatrix tile_W;
+        [[nodiscard]] bool has_tile() const { return static_cast<bool>(tile_W); }
         /// NacResidual only: antisymmetric transition density contracted with
         /// the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;
@@ -281,6 +278,10 @@ class REKS : public HF {
 
     /// UKS XC for microstates whose D_alpha may differ from D_beta.
     std::shared_ptr<psi::UV> uv_potential_;
+
+    /// f_xc kernel slices at the weighted SA base densities; null when none fit
+    /// or without XC content.
+    std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo_;
 
     /// RKS XC for the closed-shell SCF density Da_ (Db_ aliases Da_).
     std::shared_ptr<psi::RV> rv_potential_;
@@ -998,6 +999,19 @@ class REKS : public HF {
     [[nodiscard]] std::shared_ptr<SuperFunctional> polarized_functional() const {
         return polarized_functional_;
     }
+
+    /// The energy-phase UV potential (grid and point workers), kept through the SI
+    /// gradient sweep when a response was run; null otherwise.
+    [[nodiscard]] std::shared_ptr<psi::UV> uv_potential() const { return uv_potential_; }
+
+    /// The f_xc memo of the response run, kept with the UV potential; null otherwise.
+    [[nodiscard]] std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo() const {
+        return kernel_memo_;
+    }
+
+    /// Drops the f_xc memo and finalizes and releases the UV potential: at the end of
+    /// the energy phase when no gradient sweep follows, else right after that sweep.
+    void release_uv_potential();
 
     /// IPR delocalization-penalty strength; 0.0 = penalty off.
     [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }

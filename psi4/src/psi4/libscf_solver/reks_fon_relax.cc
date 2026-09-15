@@ -49,15 +49,6 @@ namespace {
 
 constexpr double OUTER_TOL = 1e-7;
 
-// Stays inside 2.0: scheme>0 C_K weight has a df_interp singularity at
-// occupancy = 2.0 (dC/d2C undefined there). Gap (1e-8) is < OUTER_TOL.
-constexpr double POSTSCF_UPPER_BOUND = 2.0 - 1e-8;
-
-// Floor on each free FON component of a simplex block. With POSTSCF_UPPER_BOUND as the
-// block budget on their sum, every occupation -- the dependent one included -- stays in
-// [SIMPLEX_FLOOR, POSTSCF_UPPER_BOUND], hence off the C_K singularity at 2.0.
-constexpr double SIMPLEX_FLOOR = 1e-8;
-
 // Accessors into the generation-indexed snapshot/cassette/ConfigDep storage,
 // keyed by `gen`. `name` is this side's FON channel display name.
 struct SideOps {
@@ -83,8 +74,8 @@ MicroSolverConfig make_microsolver_config(const Config1DNR& preset,
     mcfg.energy_tol_factor     = preset.energy_tol_factor;
     mcfg.convergence_tol       = preset.check_step_convergence ? preset.step_tol : 0.0;
     mcfg.max_step              = preset.max_step;
-    mcfg.lower_bound           = preset.lower_bound;
-    mcfg.upper_bound           = POSTSCF_UPPER_BOUND;
+    mcfg.lower_bound           = kPairFloor;
+    mcfg.upper_bound           = kUpperBound;
     mcfg.boundary_masking      = preset.boundary_masking;
     mcfg.hess_threshold        = preset.hess_threshold;
     mcfg.reject_positive_hess  = preset.reject_positive_hess;
@@ -186,8 +177,9 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         }
         for (int d = 0; d < M; ++d)
             for (int e = d + 1; e < M; ++e) {
-                si_cassette.compute_mixed_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d],
-                                                        gs[dof_gi[e]], dof_ci[e], snap, d2C_mixed);
+                si_cassette.compute_mixed_weight_derivs(K, gen, gs[dof_gi[d]], dof_ci[d],
+                                                        gen, gs[dof_gi[e]], dof_ci[e], snap,
+                                                        d2C_mixed);
                 double h = 0.0;
                 for (int L : Ls) h += d2C_mixed[L] * E_L[L];
                 H[static_cast<size_t>(d) * M + e] = h;
@@ -210,12 +202,12 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
     mcfg.min_eigenvalue   = 1e-8;
     for (int i = 0; i < N; ++i) {
         const int wfree = si_cassette.geminal_width(gs[i]) - 1;
-        mcfg.blocks.push_back({gem_off[i], wfree, POSTSCF_UPPER_BOUND,
-                               std::vector<double>(wfree, SIMPLEX_FLOOR)});
+        mcfg.blocks.push_back({gem_off[i], wfree, kUpperBound,
+                               std::vector<double>(wfree, kSimplexFloor)});
     }
 
     // veps insets each vertex off the exact n=2 corner, the C_K singularity
-    // POSTSCF_UPPER_BOUND guards, so no seed starts on it.
+    // kUpperBound guards, so no seed starts on it.
     constexpr double veps = 0.01;
     std::vector<std::vector<double>> seeds{ std::vector<double>{} };
     for (int i = 0; i < N; ++i) {
@@ -281,7 +273,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     auto mixed_derivs = [&si_cassette, gen](int Kc, int gi, int gj,
                                             const studio::FONSnapshot& f,
                                             std::vector<double>& d2Cm) {
-        si_cassette.compute_mixed_weight_derivs(gen, Kc, gi, 0, gj, 0, f, d2Cm);
+        si_cassette.compute_mixed_weight_derivs(Kc, gen, gi, 0, gen, gj, 0, f, d2Cm);
     };
 
     std::vector<double> x_old(N);
@@ -290,11 +282,11 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         for (int i = 0; i < N; ++i) x_old[i] = fons[gs[i]].n[0];
     }
 
-    const double lb = preset.lower_bound;
-    const double ub = POSTSCF_UPPER_BOUND;
+    const double lb = kPairFloor;
+    const double ub = kUpperBound;
 
     // Multistart seeds: 2^N corners of [LB, UB]^N plus x_old; no corner sits
-    // at the C_K singularity (see POSTSCF_UPPER_BOUND).
+    // at the C_K singularity (see kUpperBound).
     std::vector<std::vector<double>> seeds;
     const int n_corners = 1 << N;
     seeds.reserve(static_cast<size_t>(n_corners) + 1);

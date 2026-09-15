@@ -248,8 +248,9 @@ void export_functional(py::module &m) {
             static const std::map<std::string, int> schemes = {
                 {"NAIVE", 0}, {"BECKE", 1}, {"TREUTLER", 2}, {"STRATMANN", 3}, {"SBECKE", 4}};
             BeckeWeightDerivatives engine(mol, schemes.at(scheme));
+            BeckeWeightScratch scratch(mol->natom());
             auto dw = std::make_shared<Matrix>("dw_nuc/dR", mol->natom(), 3);
-            double w = engine.weight_derivative(x, y, z, parent, dw->get_pointer());
+            double w = engine.weight_derivative(x, y, z, parent, dw->get_pointer(), scratch);
             return py::make_tuple(w, dw);
         },
         "Nuclear partition weight and its total geometric derivative at a grid point attached to a parent atom.");

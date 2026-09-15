@@ -2639,9 +2639,12 @@ void UV::initialize() {
         point_workers_.push_back(point_tmp);
     }
 }
-void UV::finalize() {
+void UV::release_sweep_scratch() {
     ms_scratch_ = MicrostateScratch();
     rx_scratch_ = ResponseScratch();
+}
+void UV::finalize() {
+    release_sweep_scratch();
     gx_scratch_ = GradientScratch();
     VBase::finalize();
 }
@@ -2988,22 +2991,13 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                   SharedMatrix V_acc_a,
                                   SharedMatrix V_acc_b,
                                   bool need_diag,
-                                  int mo_lo,
-                                  std::vector<SharedMatrix>* Vfull_a,
-                                  std::vector<SharedMatrix>* Vfull_b) {
+                                  int mo_lo) {
     timer_on("UV: Form V mo");
 
     const int n_micro = static_cast<int>(occ_alpha.size());
     if (n_micro == 0) { timer_off("UV: Form V mo"); return; }
     if (AO2USO_) throw PSIEXCEPTION("UV::compute_V_microstates_mo: symmetry (AO2USO_) not supported; REKS runs C1.");
     if (functional_->needs_grac()) throw PSIEXCEPTION("UV::compute_V_microstates_mo: GRAC not supported.");
-    const bool emit_full = (Vfull_a != nullptr);
-    if (emit_full) {
-        if (!Vfull_b || (int)Vfull_a->size() != n_micro || (int)Vfull_b->size() != n_micro)
-            throw PSIEXCEPTION("UV::compute_V_microstates_mo: per-L AO emission needs both Vfull vectors sized n_micro.");
-        if (functional_->ansatz() >= 2)
-            throw PSIEXCEPTION("UV::compute_V_microstates_mo: per-L AO V_xc emission not implemented for MGGA.");
-    }
 
     const int nmo   = Ca_full->colspi()[0];
     const int n_p   = Ncore + n_active;        // occupied+active columns participating in rho
@@ -3104,8 +3098,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         tr_a[L] = tr_b[L] = E_xc[L] = 0.0;
     }
     if (want_e1) { V_acc_a->zero(); V_acc_b->zero(); }
-    if (emit_full)
-        for (int L = 0; L < n_micro; ++L) { (*Vfull_a)[L]->zero(); (*Vfull_b)[L]->zero(); }
 
     // Weighted-AO active rows (already the active MO block when project_in_block), reduced
     // over threads and moved into arows once after the sweep.
@@ -3232,20 +3224,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             if (ansatz >= 2) { ts.stauA.resize(max_points); ts.stauB.resize(max_points); }  // meta E1 per-point
         }
     }
-    // Per-thread per-L AO accumulators for the optional full-V_xc emission. They stay out of
-    // the cached scratch: they are wanted on a minority of calls and must open at zero on
-    // every one of them, which the freshly built matrices give.
-    std::vector<std::vector<SharedMatrix>> VfA_T(num_threads_), VfB_T(num_threads_);
-    if (emit_full) {
-        for (int t = 0; t < num_threads_; ++t) {
-            VfA_T[t].resize(n_micro);
-            VfB_T[t].resize(n_micro);
-            for (int L = 0; L < n_micro; ++L) {
-                VfA_T[t][L] = std::make_shared<Matrix>("VfA", nbf_, nbf_);
-                if (!closed_ms[L]) VfB_T[t][L] = std::make_shared<Matrix>("VfB", nbf_, nbf_);
-            }
-        }
-    }
     std::vector<double> nqT(num_threads_, 0.0);  // C_L-weighted quadrature electron count
 
     double** Ca_p = Ca_full->pointer();
@@ -3304,10 +3282,9 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         double** M1w  = ts.M1w->pointer();
         double** M2S  = ts.M2S->pointer();
         double** M3   = (ansatz >= 2) ? ts.M3->pointer() : nullptr;
-        // Tap/TapAcc below feed the E1 back-projection, the per-L AO emission and, outside
-        // project_in_block, the active-row GEMM; skip that per-point AO pass when none of
-        // the three is wanted.
-        const bool need_ao_pass = want_e1 || emit_full || !project_in_block;
+        // Tap/TapAcc below feed the E1 back-projection and, outside project_in_block, the
+        // active-row GEMM; skip that per-point AO pass when neither is wanted.
+        const bool need_ao_pass = want_e1 || !project_in_block;
         const int ld_tw  = max_functions * (project_in_block ? 1 : stage);
         const int ld_taw = nact * stage;
         const int ld_m1w = std::max(max_functions, nact) * stage;
@@ -3385,26 +3362,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                                   string_occ[s].data(), chi, chix, chiy, chiz,
                                                   core_sums, channel_rows(s));
             }
-
-            // Per-L full AO V_xc emission: V^(L)_s += sym(phi^T Tap_slice), the same M + M^T
-            // convention as the E1 back-projection (Tap already carries w and 0.5). The E1
-            // accumulator folds C_L into its sum over microstates, so the per-L matrices have
-            // to be built from the slice's own Tap rows, which live only until the slice's
-            // staging column is reused: the emission runs as soon as the rows are complete.
-            // Vloc is free here, its only other writer being the E1 GEMM after the chunk loop,
-            // which opens with beta = 0.0. A closed microstate stages no beta slice; its beta
-            // matrix is copied from alpha after the reduction.
-            auto emit_slice = [&](int L, int beta, size_t scol) {
-                if (nlocal == 0) return;
-                C_DGEMM('T','N', nlocal, nlocal, npoints, 1.0, phi[0], coll_funcs,
-                        TapWide[0] + scol, ld_tw, 0.0, Vloc_p[0], max_functions);
-                double** Vf = (beta ? VfB_T : VfA_T)[rank][L]->pointer();
-                for (int ml = 0; ml < nlocal; ++ml) {
-                    const int mg = function_map[ml];
-                    for (int nl = 0; nl < nlocal; ++nl)
-                        Vf[mg][function_map[nl]] += Vloc_p[ml][nl] + Vloc_p[nl][ml];
-                }
-            };
 
             int sbase = 0;  // slices staged so far in this block
             for (int c0 = 0; c0 < n_micro; c0 += chunk) {
@@ -3616,7 +3573,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                 }
                             }
                         }
-                        if (emit_full) emit_slice(L, 0, scol);
                     }
                     if (!closed) {  // beta slice
                         if (nw == stage) flush_stage();
@@ -3652,7 +3608,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                 }
                             }
                         }
-                        if (emit_full) emit_slice(L, 1, scol);
                     }
                 }  // end microstates in chunk
 
@@ -3810,13 +3765,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                     C_DAXPY(nmo, 1.0, diB + (size_t)L*nmo, 1, diag_b[L].data(), 1);
                 }
             }
-            // The per-L AO potentials, which the C_L-weighted E1 accumulator cannot carry.
-            if (emit_full) {
-                for (int L = 0; L < n_micro; ++L) {
-                    (*Vfull_a)[L]->add(VfA_T[rank][L]);
-                    if (!closed_ms[L]) (*Vfull_b)[L]->add(VfB_T[rank][L]);
-                }
-            }
         }
     }  // end omp parallel
     timer_off(t_grid);
@@ -3863,7 +3811,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         if (!closed_ms[L]) continue;
         arows_b[L]->copy(arows_a[L]);
         if (need_diag) diag_b[L] = diag_a[L];
-        if (emit_full) (*Vfull_b)[L]->copy((*Vfull_a)[L]);
     }
 
     for (int L = 0; L < n_micro; ++L)

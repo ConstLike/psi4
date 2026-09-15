@@ -168,22 +168,6 @@ void build_microstate_xc(
     int                           mo_width,
     bool                          want_v_acc);
 
-/// Gradient-tract lazy store: per-L FULL AO V_xc^L into reel.Vxc_AO_a/b_L for
-/// every microstate of the SA work set and all SI cassettes (extras included).
-/// One grid sweep at the state-of-record densities (occupations x Ca_full);
-/// idempotent; no-op for HF / null uv. Parity gate: active MO rows of
-/// C^T V_xc^L_AO C must reproduce the stored SCF reel.Vxc_arows_*_L to 1e-10
-/// (grid + density consistency with the state of record); throws on miss.
-void build_full_vxc_ao(
-    studio::Reel&                        reel,
-    const studio::Cassette&              sa_cassette,
-    const std::vector<studio::Cassette>& si_cassettes,
-    int                                Ncore,
-    psi::SuperFunctional&              functional,
-    const std::shared_ptr<psi::UV>&    uv_potential,
-    const SharedMatrix&                Ca_full,
-    const std::vector<int>&            active_mo);
-
 /// Which exchange terms enter the Fock, and at what scale.
 struct FockExchangePolicy {
     bool   apply_K  = false;   ///< is_x_hybrid && !reel.K_act.empty() && !wcombine

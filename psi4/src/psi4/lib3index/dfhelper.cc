@@ -1878,14 +1878,18 @@ void DFHelper::transform() {
     std::pair<size_t, size_t> Qlargest = Qshell_blocks_for_transform(memory_, wtmp, wfinal, Qsteps);
     size_t max_block = std::get<1>(Qlargest);
 
-    // prepare eri and C buffers per thread
+    // C buffers per thread; eri objects only for direct_ || direct_iaQ_, which need an
+    // integral engine to build AOs here. STORE reads AOs from core or disk instead.
     size_t nthread = nthreads_;
     std::vector<std::vector<double>> C_buffers(nthreads_);
-    std::shared_ptr<BasisSet> zero = BasisSet::zero_ao_basis_set();
-    auto rifactory = std::make_shared<IntegralFactory>(aux_, zero, primary_, primary_);
+    const bool compute_AO = direct_ || direct_iaQ_;
     std::vector<std::shared_ptr<TwoBodyAOInt>> eri(nthread);
-    eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->eri());
-    if (!(eri.front()->sieve_initialized())) eri.front()->initialize_sieve();
+    if (compute_AO) {
+        std::shared_ptr<BasisSet> zero = BasisSet::zero_ao_basis_set();
+        auto rifactory = std::make_shared<IntegralFactory>(aux_, zero, primary_, primary_);
+        eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->eri());
+        if (!(eri.front()->sieve_initialized())) eri.front()->initialize_sieve();
+    }
 #pragma omp parallel num_threads(nthreads_)
     {
         int rank = 0;
@@ -1894,7 +1898,7 @@ void DFHelper::transform() {
 #endif
         std::vector<double> Cp(nbf_ * wtmp);
         C_buffers[rank] = Cp;
-        if (rank) {
+        if (rank && compute_AO) {
             eri[rank] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
         }
     }

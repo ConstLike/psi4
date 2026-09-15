@@ -78,8 +78,6 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
 }  // namespace
 
 TargetDensities build_target_densities(
-    const studio::grad::GradDeck& deck,
-    int target_idx,
     const cpreks::RotationSpace& rot,
     const cpreks::FonSystem& fsys,
     const cpreks::AEffEngine& aeff,
@@ -89,12 +87,8 @@ TargetDensities build_target_densities(
     const studio::Cassette& sa_cassette,
     const studio::Cassette& union_si_cassette,
     const studio::Reel& reel,
-    const SharedMatrix& H_core,
-    const scf::FockExchangePolicy& pol,
     int Ncore,
-    const std::vector<int>& active_mo_indices,
-    const ActiveEriTiles& active_eri,
-    double hf_exchange_fraction) {
+    const std::vector<int>& active_mo_indices) {
     // FON state is per run sector; the SA side reads its own cassette's sector.
     const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int nmo = reel.Ca_fock_transform->colspi()[0];
@@ -103,12 +97,10 @@ TargetDensities build_target_densities(
 
     TargetDensities out;
 
-    // C_eff[L] = element_weights[L] (value channel)
+    // C_eff[L] = W_L (value channel, catalog microstates)
     //   + sum_v y[v] sum_k K_weights[k] dC^SA_L/dn_v   (SA fold)
     //   + sum_r y1[r] dC^{Kp(r)}_L/dn_r                (relax fold)
-    out.C_eff = cpreks::element_weights(
-        deck, target_idx, si_cassette, fons, reel.E_L, reel.fock_aa_row, reel.fock_aa,
-        active_eri, reel.lagrangians, hf_exchange_fraction);
+    out.C_eff.assign(sol.W_L.begin(), sol.W_L.begin() + n_micro);
     {
         std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
         std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
@@ -172,11 +164,20 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (3) Transition part: the carrier coefficient w = fc.weight of h_MO[r,s]
-    // enters as w/2 at BOTH (r,s) and (s,r) -- the one-slot write below plus
-    // the final symmetrization lands exactly that.
-    for (const cpreks::FockCarrier& fc : sol.fock_carriers) {
-        P[active_mo_indices[fc.r]][active_mo_indices[fc.s]] += fc.weight;
+    // (3) Transition part: each carrier coefficient w of h_MO[r,s] enters as
+    // w/2 at BOTH (r,s) and (s,r); the aggregates S^{L,s} hold w at both
+    // slots, so their sum over (L, s) at 0.5 is exactly that (symmetric, left
+    // unchanged by the final symmetrization).
+    {
+        const cpreks::CarrierAggregates& kc = sol.carriers;
+        const int na = kc.n_active;
+        const size_t na2 = static_cast<size_t>(na) * na;
+        std::vector<double> S(na2, 0.0);
+        for (size_t off = 0; off < kc.fock_A.size(); off += na2)
+            for (size_t k = 0; k < na2; ++k) S[k] += kc.fock_A[off + k];
+        for (int r = 0; r < na; ++r)
+            for (int s = 0; s < na; ++s)
+                P[active_mo_indices[r]][active_mo_indices[s]] += 0.5 * S[static_cast<size_t>(r) * na + s];
     }
 
     // W~: the energy-weighted (Pulay) density = symmetric projection of the
@@ -189,32 +190,7 @@ TargetDensities build_target_densities(
         M_tot->add(sol.M_value);
         M_tot->add(sol.M_kernel);
         M_tot->add(BZ);
-        {
-            std::vector<double> W_y(
-                static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-            std::vector<double> dC(
-                static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-            std::vector<double> d2C(dC.size(), 0.0);
-            bool any = false;
-            for (int v = 0; v < fsys.n_sa(); ++v) {
-                if (sol.y[v] == 0.0) continue;
-                const cpreks::FonVar& var = fsys.sa[v];
-                for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-                    const int K = sa_cassette.K_indices[k];
-                    sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp,
-                                                      fons, dC, d2C);
-                    for (int L : sa_cassette.config_microstate_writes(K)) {
-                        W_y[L] += sol.y[v] * sa_cassette.K_weights[k] * dC[L];
-                        any = true;
-                    }
-                }
-            }
-            if (any) {
-                M_tot->add(cpreks::occupation_fock_rows(
-                    sa_cassette, reel, H_core, pol, Ncore, active_mo_indices,
-                    W_y));
-            }
-        }
+        M_tot->add(aeff.sa_fold_fock(sol.y));
 
         // Stationarity assert: at the multiplier solution
         // antisym(M_total) over the rotation space = (1/2) x the CG
@@ -274,8 +250,6 @@ ResidualDensities build_residual_densities(
     const SharedMatrix& BZ,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
-    const SharedMatrix& H_core,
-    const scf::FockExchangePolicy& pol,
     int Ncore,
     const std::vector<int>& active_mo_indices,
     const std::vector<double>& z_M,
@@ -360,9 +334,7 @@ ResidualDensities build_residual_densities(
         };
         auto M_orb = BZ->clone();
         M_orb->add(aeff.lagrangian_fock_W_delta(z_M));
-        auto M_fon = cpreks::occupation_fock_rows(sa_cassette, reel, H_core, pol,
-                                                  Ncore, active_mo_indices,
-                                                  out.C_eff);
+        const SharedMatrix M_fon = aeff.sa_fold_fock(zeta_n);
         out.W_resid = sym_of(M_orb);
         out.W_resid->add(sym_of(M_fon));
         out.W_resid->set_name("W_resid");
