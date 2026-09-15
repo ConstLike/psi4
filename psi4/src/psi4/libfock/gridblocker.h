@@ -49,19 +49,20 @@ class GridBlocker {
     int print_;
     int bench_;
 
-    // Reference to previous grid layout
+    // Input arrays before blocking; parent_ref_[Q] is the parent atom of point Q.
     const int npoints_ref_;
     double const* x_ref_;
     double const* y_ref_;
     double const* z_ref_;
     double const* w_ref_;
+    int const* parent_ref_;
 
     const size_t tol_max_points_;
     const size_t tol_min_points_;
     const double tol_max_radius_;
     std::shared_ptr<BasisExtents> extents_;
 
-    // New grid layout (built in blocks -- method specific)
+    // Output arrays after blocking, laid out block by block; parent_ is permuted with the points.
     int npoints_;
     int max_points_;
     int max_functions_;
@@ -71,12 +72,13 @@ class GridBlocker {
     double* y_;
     double* z_;
     double* w_;
+    int* parent_;
     std::vector<std::shared_ptr<BlockOPoints>> blocks_;
 
    public:
     GridBlocker(const int npoints_ref, double const* x_ref, double const* y_ref, double const* z_ref,
-                double const* w_ref, const int max_points, const int min_points, const double max_radius,
-                std::shared_ptr<BasisExtents> extents);
+                double const* w_ref, int const* parent_ref, const int max_points, const int min_points,
+                const double max_radius, std::shared_ptr<BasisExtents> extents);
     virtual ~GridBlocker();
 
     virtual void block() = 0;
@@ -89,6 +91,7 @@ class GridBlocker {
     double* y() const { return y_; }
     double* z() const { return z_; }
     double* w() const { return w_; }
+    int* parent() const { return parent_; }
     const std::vector<std::shared_ptr<BlockOPoints>>& blocks() const { return blocks_; }
     virtual const std::vector<std::vector<std::shared_ptr<BlockOPoints>>>& atomic_blocks() {
         throw PSIEXCEPTION("GridBlocker: Atomic blocks not implemented in parent class.");
@@ -105,8 +108,9 @@ class GridBlocker {
 class AtomicGridBlocker : public GridBlocker {
    public:
     AtomicGridBlocker(const int npoints_ref, double const* x_ref, double const* y_ref, double const* z_ref,
-                      double const* w_ref, const int max_points, const int min_points, const double max_radius,
-                      std::shared_ptr<BasisExtents> extents, const std::shared_ptr<Molecule> molecule,
+                      double const* w_ref, int const* parent_ref, const int max_points, const int min_points,
+                      const double max_radius, std::shared_ptr<BasisExtents> extents,
+                      const std::shared_ptr<Molecule> molecule,
                       const std::vector<std::vector<MassPoint>> atomic_grids);
     ~AtomicGridBlocker() override;
 
@@ -123,8 +127,8 @@ class AtomicGridBlocker : public GridBlocker {
 class NaiveGridBlocker : public GridBlocker {
    public:
     NaiveGridBlocker(const int npoints_ref, double const* x_ref, double const* y_ref, double const* z_ref,
-                     double const* w_ref, const int max_points, const int min_points, const double max_radius,
-                     std::shared_ptr<BasisExtents> extents);
+                     double const* w_ref, int const* parent_ref, const int max_points, const int min_points,
+                     const double max_radius, std::shared_ptr<BasisExtents> extents);
     ~NaiveGridBlocker() override;
 
     void block() override;
@@ -136,8 +140,8 @@ class NaiveGridBlocker : public GridBlocker {
 class OctreeGridBlocker : public GridBlocker {
    public:
     OctreeGridBlocker(const int npoints_ref, double const* x_ref, double const* y_ref, double const* z_ref,
-                      double const* w_ref, const int max_points, const int min_points, const double max_radius,
-                      std::shared_ptr<BasisExtents> extents);
+                      double const* w_ref, int const* parent_ref, const int max_points, const int min_points,
+                      const double max_radius, std::shared_ptr<BasisExtents> extents);
     ~OctreeGridBlocker() override;
 
     void block() override;

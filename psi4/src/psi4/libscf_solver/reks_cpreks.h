@@ -33,6 +33,9 @@
 #include "reks_grad_arch.h"
 #include "reks_reel.h"
 #include "reks_scf.h"
+#include "reks_stage.h"
+
+#include "psi4/libfock/v.h"
 
 #include <array>
 #include <map>
@@ -40,8 +43,6 @@
 #include <vector>
 
 namespace psi {
-
-struct XCKernelData;
 
 namespace reks {
 
@@ -284,15 +285,19 @@ class AEffEngine {
     /// energy differences; never used for convergence decisions).
     std::vector<double> diagonal() const;
 
-    /// Precomputes the f_xc kernel (grid values + functional second
-    /// derivatives) for every distinct (alpha, beta) base-density pair of
-    /// the SA cassette, all-or-nothing against budget_doubles. On overflow it
-    /// stores nothing and prints a note.
-    void build_xc_kernels(size_t budget_doubles);
+    /// Memoizes the f_xc functional-derivative slices at the base densities of
+    /// the weighted SA microstates, as many keys as fit budget_doubles; the
+    /// rest are evaluated per grid block in every response apply.
+    void build_kernel_memo(size_t budget_doubles);
+
+    /// Stage bucket for the per-apply split (grad_cg_jk / grad_cg_xc /
+    /// grad_cg_algebra); null disables the timers.
+    void set_stage_bucket(StageBucket* bucket) { stages_ = bucket; }
 
     const RotationSpace& rot() const { return rot_; }
 
    private:
+    StageBucket* stages_ = nullptr;
     const RotationSpace& rot_;
     const FonSystem& fsys_;
     const studio::Cassette& sa_cassette_;
@@ -306,22 +311,11 @@ class AEffEngine {
     std::shared_ptr<psi::UV> uv_;          ///< f_xc kernel; null = HF content
     bool kernel_xc_ = false;               ///< any worklist L carries XC
 
-    /// Precomputed f_xc kernels keyed by (alpha, beta) base-density index
-    /// pair (distinct microstates may share one); empty when none are cached.
-    std::map<std::pair<int, int>, std::shared_ptr<psi::XCKernelData>> vx_kernels_;
-
-    /// Spin base density of any global microstate L (kernel evaluation
-    /// point), resolved through the Reel bitmask table; throws when absent.
-    SharedMatrix base_density(int L, bool beta) const;
-
-    /// Per-request f_xc kernel: request k gets (V^a, V^b) = f_xc[D_{Ls[k]}]
-    /// applied to the SYMMETRIC AO trial pair (R_a[k], R_b[k]); one
-    /// UV::compute_Vx per distinct L (per-microstate kernel), alpha-beta
-    /// coupled. Null R entries mean a zero trial density for that spin.
-    std::vector<std::pair<SharedMatrix, SharedMatrix>> xc_kernel_batch(
-        const std::vector<int>& Ls,
-        const std::vector<SharedMatrix>& R_a,
-        const std::vector<SharedMatrix>& R_b) const;
+    /// Every global microstate L (catalog + extras) as occupation strings over
+    /// the active window: the f_xc base densities, indexed by L.
+    psi::UV::MicrostateSet set_;
+    /// f_xc slices memoized at the weighted SA base densities; null when none fit.
+    std::shared_ptr<psi::UV::MicrostateKernelMemo> memo_;
 
     int nmo_ = 0;
     int nso_ = 0;

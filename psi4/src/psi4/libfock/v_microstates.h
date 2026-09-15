@@ -1,0 +1,556 @@
+/*
+ * @BEGIN LICENSE
+ *
+ * Psi4: an open-source quantum chemistry software package
+ *
+ * Copyright (c) 2007-2025 The Psi4 Developers.
+ *
+ * The copyrights for code used from other parties are included in
+ * the corresponding files.
+ *
+ * This file is part of Psi4.
+ *
+ * Psi4 is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, version 3.
+ *
+ * Psi4 is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with Psi4; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * @END LICENSE
+ */
+
+#ifndef LIBFOCK_V_MICROSTATES_H
+#define LIBFOCK_V_MICROSTATES_H
+
+/// Grid-block helpers shared by the microstate XC sweeps of UV: MO values on the
+/// block, per-string channel densities, stacked functional inputs, and the
+/// pointwise response kernel. Every microstate is an occupation string over the
+/// occupied MO window [0, n_p) of one MO basis; the helpers work on one block at a
+/// time with caller-owned scratch.
+
+#include "psi4/libqt/qt.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
+
+namespace psi {
+namespace vmicro {
+
+// Project C_subset onto the block's local AO rows and form chi = phi @ Cloc (value, and for
+// ansatz>=1 the three gradient tensors).
+inline void build_microstate_chi(int npoints, int nlocal, int n_p, int ansatz, int coll_funcs,
+                                 double** C_subset_p, const std::vector<int>& function_map,
+                                 double** phi, double** phix, double** phiy, double** phiz,
+                                 double** Cloc, double** chi, double** chix, double** chiy, double** chiz) {
+    for (int ml = 0; ml < nlocal; ++ml) {
+        const int mg = function_map[ml];
+        for (int p = 0; p < n_p; ++p) Cloc[ml][p] = C_subset_p[mg][p];
+    }
+    C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phi[0], coll_funcs, Cloc[0], n_p, 0.0, chi[0], n_p);
+    if (ansatz >= 1) {
+        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phix[0], coll_funcs, Cloc[0], n_p, 0.0, chix[0], n_p);
+        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phiy[0], coll_funcs, Cloc[0], n_p, 0.0, chiy[0], n_p);
+        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phiz[0], coll_funcs, Cloc[0], n_p, 0.0, chiz[0], n_p);
+    }
+}
+
+// One channel's per-point grid sums over the MO columns of a contiguous range: density, its
+// gradient, the same-spin gamma_ss = |grad|^2, and the square-gradient sum behind tau. As a
+// seed, tau carries that sum raw, before the 0.5 that turns it into tau.
+struct MicrostateChannelSums {
+    double* rho = nullptr;
+    double* gx = nullptr;
+    double* gy = nullptr;
+    double* gz = nullptr;
+    double* gamma = nullptr;
+    double* tau = nullptr;
+};
+
+// One spin channel's grid density from the chi tensor and occupations over columns [p0, n_p):
+// rho, and for higher ansatz the gradient (rho_{x,y,z}), the same-spin gamma_ss = |grad|^2, and
+// tau. Every accumulator opens at its seed entry, the partial sum over [0, p0), and runs on from
+// there in ascending p; a null seed member opens it at zero. occ_scale multiplies the
+// occupations: 1.0 for the per-spin (UKS) convention, 2.0 for the total-density (RKS) convention
+// the restricted functional expects (rho_total = 2 rho_alpha, closed shell). tau_factor scales
+// the square-gradient sum: 0.5 yields tau, 1.0 leaves the sum raw for use as a seed.
+inline void accumulate_microstate_rho_channel(int npoints, int p0, int n_p, int ansatz, double occ_scale,
+                                              double tau_factor, const double* occ,
+                                              double** chi, double** chix, double** chiy, double** chiz,
+                                              const MicrostateChannelSums& seed,
+                                              const MicrostateChannelSums& out) {
+    for (int P = 0; P < npoints; ++P) {
+        double r = seed.rho ? seed.rho[P] : 0.0;
+        const double* chi_row = chi[P];
+        for (int p = p0; p < n_p; ++p) {
+            const double c2 = chi_row[p] * chi_row[p];
+            r += occ_scale * occ[p] * c2;
+        }
+        out.rho[P] = r;
+    }
+    if (ansatz >= 1) {
+        for (int P = 0; P < npoints; ++P) {
+            double rx = seed.gx ? seed.gx[P] : 0.0;
+            double ry = seed.gy ? seed.gy[P] : 0.0;
+            double rz = seed.gz ? seed.gz[P] : 0.0;
+            const double* c = chi[P];
+            const double* cx = chix[P];
+            const double* cy = chiy[P];
+            const double* cz = chiz[P];
+            for (int p = p0; p < n_p; ++p) {
+                const double tw = 2.0 * occ_scale * occ[p] * c[p];
+                rx += tw * cx[p];
+                ry += tw * cy[p];
+                rz += tw * cz[p];
+            }
+            out.gx[P] = rx;
+            out.gy[P] = ry;
+            out.gz[P] = rz;
+            out.gamma[P] = rx * rx + ry * ry + rz * rz;
+        }
+    }
+    if (ansatz >= 2) {
+        for (int P = 0; P < npoints; ++P) {
+            double t = seed.tau ? seed.tau[P] : 0.0;
+            const double* cx = chix[P];
+            const double* cy = chiy[P];
+            const double* cz = chiz[P];
+            for (int p = p0; p < n_p; ++p)
+                t += occ_scale * occ[p] * (cx[p] * cx[p] + cy[p] * cy[p] + cz[p] * cz[p]);
+            out.tau[P] = tau_factor * t;
+        }
+    }
+}
+
+// Distinct spin strings of a microstate list: a channel density depends only on its
+// occupation vector, so each distinct vector is accumulated once per block and shared by every
+// channel carrying it. string_occ holds the distinct vectors in first-seen order; str_a[L] /
+// str_b[L] index them.
+inline void intern_strings(const std::vector<std::vector<double>>& occ_alpha,
+                           const std::vector<std::vector<double>>& occ_beta,
+                           std::vector<std::vector<double>>& string_occ,
+                           std::vector<int>& str_a, std::vector<int>& str_b) {
+    const int n_micro = static_cast<int>(occ_alpha.size());
+    string_occ.clear();
+    str_a.assign(n_micro, -1);
+    str_b.assign(n_micro, -1);
+    std::map<std::vector<double>, int> string_id;
+    auto intern = [&](const std::vector<double>& o) {
+        auto it = string_id.find(o);
+        if (it != string_id.end()) return it->second;
+        const int id = static_cast<int>(string_occ.size());
+        string_id.emplace(o, id);
+        string_occ.push_back(o);
+        return id;
+    };
+    for (int L = 0; L < n_micro; ++L) {
+        str_a[L] = intern(occ_alpha[L]);
+        str_b[L] = intern(occ_beta[L]);
+    }
+}
+
+// Stacked functional inputs for one (alpha string sa, beta string sb) pair at slot offset off:
+// the per-string density tables (row = string) are copied into the batched input vectors and
+// gamma_ab is formed from the two string gradients. The functional is pointwise, so stacked
+// slices give per-pair values from one compute_functional call.
+inline void pack_string_point_values(int npoints, int ansatz, size_t off, int sa, int sb,
+                                     double** SDrho, double** SDgx, double** SDgy, double** SDgz,
+                                     double** SDgam, double** SDtau,
+                                     double* brho_a, double* brho_b, double* bgaa, double* bgab,
+                                     double* bgbb, double* btau_a, double* btau_b) {
+    const double* ra = SDrho[sa];
+    const double* rb = SDrho[sb];
+    std::copy(ra, ra + npoints, brho_a + off);
+    std::copy(rb, rb + npoints, brho_b + off);
+    if (ansatz >= 1) {
+        std::copy(SDgam[sa], SDgam[sa] + npoints, bgaa + off);
+        std::copy(SDgam[sb], SDgam[sb] + npoints, bgbb + off);
+        const double* gax = SDgx[sa]; const double* gay = SDgy[sa]; const double* gaz = SDgz[sa];
+        const double* gbx = SDgx[sb]; const double* gby = SDgy[sb]; const double* gbz = SDgz[sb];
+        double* gab = bgab + off;
+        for (int P = 0; P < npoints; ++P)
+            gab[P] = gax[P]*gbx[P] + gay[P]*gby[P] + gaz[P]*gbz[P];
+    }
+    if (ansatz >= 2) {
+        std::copy(SDtau[sa], SDtau[sa] + npoints, btau_a + off);
+        std::copy(SDtau[sb], SDtau[sb] + npoints, btau_b + off);
+    }
+}
+
+/// Functional-derivative slices the response kernel reads, in storage order: the three
+/// rho-rho second derivatives (all an LDA functional has), then the GGA gamma blocks.
+enum KernelSlice {
+    kV2RhoAA = 0, kV2RhoAB, kV2RhoBB,
+    kVGammaAA, kVGammaAB, kVGammaBB,
+    kV2GaaGaa, kV2GaaGab, kV2GaaGbb, kV2GabGab, kV2GabGbb, kV2GbbGbb,
+    kV2RhoAGaa, kV2RhoAGab, kV2RhoAGbb, kV2RhoBGaa, kV2RhoBGab, kV2RhoBGbb,
+    kNumKernelSlices
+};
+constexpr int kNumLdaKernelSlices = 3;
+
+/// SuperFunctional output names of the slices, in KernelSlice order.
+inline const char* kernel_slice_name(int slice) {
+    static const char* const names[kNumKernelSlices] = {
+        "V_RHO_A_RHO_A", "V_RHO_A_RHO_B", "V_RHO_B_RHO_B",
+        "V_GAMMA_AA", "V_GAMMA_AB", "V_GAMMA_BB",
+        "V_GAMMA_AA_GAMMA_AA", "V_GAMMA_AA_GAMMA_AB", "V_GAMMA_AA_GAMMA_BB",
+        "V_GAMMA_AB_GAMMA_AB", "V_GAMMA_AB_GAMMA_BB", "V_GAMMA_BB_GAMMA_BB",
+        "V_RHO_A_GAMMA_AA", "V_RHO_A_GAMMA_AB", "V_RHO_A_GAMMA_BB",
+        "V_RHO_B_GAMMA_AA", "V_RHO_B_GAMMA_AB", "V_RHO_B_GAMMA_BB"};
+    return names[slice];
+}
+
+/// The functional is symmetric under the exchange of the spin labels, so the slices at
+/// (rho_b, rho_a, gamma_bb, gamma_ab, gamma_aa) are those at (rho_a, rho_b, gamma_aa,
+/// gamma_ab, gamma_bb) with alpha and beta swapped: slice j of the mirrored point is slice
+/// kernel_slice_mirror(j) of the stored one.
+inline int kernel_slice_mirror(int slice) {
+    static const int mirror[kNumKernelSlices] = {
+        kV2RhoBB, kV2RhoAB, kV2RhoAA,
+        kVGammaBB, kVGammaAB, kVGammaAA,
+        kV2GbbGbb, kV2GabGbb, kV2GaaGbb, kV2GabGab, kV2GaaGab, kV2GaaGaa,
+        kV2RhoBGbb, kV2RhoBGab, kV2RhoBGaa, kV2RhoAGbb, kV2RhoAGab, kV2RhoAGaa};
+    return mirror[slice];
+}
+
+/// Point values of one spin channel on a block: the density and, for GGA, its gradient.
+struct SpinPointValues {
+    const double* rho = nullptr;
+    const double* gx = nullptr;
+    const double* gy = nullptr;
+    const double* gz = nullptr;
+};
+
+/// Per-point coefficients of phi and grad phi in a response potential: the potential of
+/// one spin is V = phi^T T + T^T phi with T_P = a0(P) phi_P + a(P) . grad phi_P.
+struct PotentialCoefficients {
+    double* a0 = nullptr;
+    double* ax = nullptr;
+    double* ay = nullptr;
+    double* az = nullptr;
+};
+
+/// Pointwise f_xc response kernel of one (alpha, beta) trial density pair at one base
+/// density, the V and W terms of Johnson, B. G.; Fisch, M. J. J. Chem. Phys. 1994, 100,
+/// 7429 (DOI 10.1063/1.466887), in the symmetrized form of UV::compute_Vx. With
+/// rho_k the trial density of the spin and Gamma_k the trial gamma contractions
+///   gamma_aak = 2 grad rho_ak . grad rho_a,  gamma_bbk = 2 grad rho_bk . grad rho_b,
+///   gamma_abk = grad rho_ak . grad rho_b + grad rho_bk . grad rho_a,
+/// the alpha coefficients are
+///   a0 = 0.5 w [f_aa rho_ak + f_ab rho_bk
+///             + f_{a,gaa} gamma_aak + f_{a,gab} gamma_abk + f_{a,gbb} gamma_bbk]
+///   a  = w [2 f_gaa grad rho_ak + f_gab grad rho_bk + 2 t_aa grad rho_a + t_ab grad rho_b],
+///   t_aa = f_{a,gaa} rho_ak + f_{b,gaa} rho_bk + f_{gaa,gaa} gamma_aak + f_{gaa,gab} gamma_abk + f_{gaa,gbb} gamma_bbk,
+///   t_ab = f_{a,gab} rho_ak + f_{b,gab} rho_bk + f_{gaa,gab} gamma_aak + f_{gab,gab} gamma_abk + f_{gab,gbb} gamma_bbk,
+/// and beta by the spin mirror. Points with rho_a + rho_b at or below rho_cutoff get zero
+/// coefficients; LDA (ansatz 0) writes a0 only. k[j] is slice j (KernelSlice order) on the
+/// block.
+inline void vx_point_coefficients(int npoints, int ansatz, double rho_cutoff, const double* w,
+                                  const SpinPointValues& rho_a, const SpinPointValues& rho_b,
+                                  const double* const* k,
+                                  const SpinPointValues& rho_ak, const SpinPointValues& rho_bk,
+                                  const PotentialCoefficients& Ta, const PotentialCoefficients& Tb) {
+    const double* v2_rho2_aa = k[kV2RhoAA];
+    const double* v2_rho2_ab = k[kV2RhoAB];
+    const double* v2_rho2_bb = k[kV2RhoBB];
+    for (int P = 0; P < npoints; ++P) {
+        double ta = 0.0, tb = 0.0;
+        if (rho_a.rho[P] + rho_b.rho[P] > rho_cutoff) {
+            ta = v2_rho2_aa[P] * rho_ak.rho[P];
+            ta += v2_rho2_ab[P] * rho_bk.rho[P];
+            ta *= 0.5 * w[P];
+            tb = v2_rho2_bb[P] * rho_bk.rho[P];
+            tb += v2_rho2_ab[P] * rho_ak.rho[P];
+            tb *= 0.5 * w[P];
+        }
+        Ta.a0[P] = ta;
+        Tb.a0[P] = tb;
+    }
+    if (ansatz < 1) return;
+
+    const double* v_gamma_aa = k[kVGammaAA];
+    const double* v_gamma_ab = k[kVGammaAB];
+    const double* v_gamma_bb = k[kVGammaBB];
+    const double* v2_gamma_aa_gamma_aa = k[kV2GaaGaa];
+    const double* v2_gamma_aa_gamma_ab = k[kV2GaaGab];
+    const double* v2_gamma_aa_gamma_bb = k[kV2GaaGbb];
+    const double* v2_gamma_ab_gamma_ab = k[kV2GabGab];
+    const double* v2_gamma_ab_gamma_bb = k[kV2GabGbb];
+    const double* v2_gamma_bb_gamma_bb = k[kV2GbbGbb];
+    const double* v2_rho_a_gamma_aa = k[kV2RhoAGaa];
+    const double* v2_rho_a_gamma_ab = k[kV2RhoAGab];
+    const double* v2_rho_a_gamma_bb = k[kV2RhoAGbb];
+    const double* v2_rho_b_gamma_aa = k[kV2RhoBGaa];
+    const double* v2_rho_b_gamma_ab = k[kV2RhoBGab];
+    const double* v2_rho_b_gamma_bb = k[kV2RhoBGbb];
+    for (int P = 0; P < npoints; ++P) {
+        Ta.ax[P] = Ta.ay[P] = Ta.az[P] = 0.0;
+        Tb.ax[P] = Tb.ay[P] = Tb.az[P] = 0.0;
+        if (rho_a.rho[P] + rho_b.rho[P] < rho_cutoff) continue;
+
+        double gamma_aak = rho_ak.gx[P] * rho_a.gx[P];
+        gamma_aak += rho_ak.gy[P] * rho_a.gy[P];
+        gamma_aak += rho_ak.gz[P] * rho_a.gz[P];
+        gamma_aak *= 2.0;
+        double gamma_bbk = rho_bk.gx[P] * rho_b.gx[P];
+        gamma_bbk += rho_bk.gy[P] * rho_b.gy[P];
+        gamma_bbk += rho_bk.gz[P] * rho_b.gz[P];
+        gamma_bbk *= 2.0;
+        double gamma_abk = rho_ak.gx[P] * rho_b.gx[P] + rho_bk.gx[P] * rho_a.gx[P];
+        gamma_abk += rho_ak.gy[P] * rho_b.gy[P] + rho_bk.gy[P] * rho_a.gy[P];
+        gamma_abk += rho_ak.gz[P] * rho_b.gz[P] + rho_bk.gz[P] * rho_a.gz[P];
+
+        // Term 2b: the phi coefficient of the rho-gamma cross derivatives.
+        double tmp = v2_rho_a_gamma_aa[P] * gamma_aak;
+        tmp += v2_rho_a_gamma_ab[P] * gamma_abk;
+        tmp += v2_rho_a_gamma_bb[P] * gamma_bbk;
+        Ta.a0[P] += 0.5 * w[P] * tmp;
+        tmp = v2_rho_b_gamma_aa[P] * gamma_aak;
+        tmp += v2_rho_b_gamma_ab[P] * gamma_abk;
+        tmp += v2_rho_b_gamma_bb[P] * gamma_bbk;
+        Tb.a0[P] += 0.5 * w[P] * tmp;
+
+        // W terms, alpha: the grad phi coefficient.
+        double v2_val_aa = v2_rho_a_gamma_aa[P] * rho_ak.rho[P];
+        double v2_val_ab = v2_rho_a_gamma_ab[P] * rho_ak.rho[P];
+        v2_val_aa += v2_rho_b_gamma_aa[P] * rho_bk.rho[P];
+        v2_val_ab += v2_rho_b_gamma_ab[P] * rho_bk.rho[P];
+        v2_val_aa += v2_gamma_aa_gamma_aa[P] * gamma_aak;
+        v2_val_ab += v2_gamma_aa_gamma_ab[P] * gamma_aak;
+        v2_val_aa += v2_gamma_aa_gamma_ab[P] * gamma_abk;
+        v2_val_ab += v2_gamma_ab_gamma_ab[P] * gamma_abk;
+        v2_val_aa += v2_gamma_aa_gamma_bb[P] * gamma_bbk;
+        v2_val_ab += v2_gamma_ab_gamma_bb[P] * gamma_bbk;
+
+        tmp = 2.0 * v_gamma_aa[P] * rho_ak.gx[P];
+        tmp += v_gamma_ab[P] * rho_bk.gx[P];
+        tmp += 2.0 * v2_val_aa * rho_a.gx[P];
+        tmp += v2_val_ab * rho_b.gx[P];
+        Ta.ax[P] = w[P] * tmp;
+        tmp = 2.0 * v_gamma_aa[P] * rho_ak.gy[P];
+        tmp += v_gamma_ab[P] * rho_bk.gy[P];
+        tmp += 2.0 * v2_val_aa * rho_a.gy[P];
+        tmp += v2_val_ab * rho_b.gy[P];
+        Ta.ay[P] = w[P] * tmp;
+        tmp = 2.0 * v_gamma_aa[P] * rho_ak.gz[P];
+        tmp += v_gamma_ab[P] * rho_bk.gz[P];
+        tmp += 2.0 * v2_val_aa * rho_a.gz[P];
+        tmp += v2_val_ab * rho_b.gz[P];
+        Ta.az[P] = w[P] * tmp;
+
+        // W terms, beta.
+        double v2_val_bb = v2_rho_a_gamma_bb[P] * rho_ak.rho[P];
+        v2_val_ab = v2_rho_a_gamma_ab[P] * rho_ak.rho[P];
+        v2_val_bb += v2_rho_b_gamma_bb[P] * rho_bk.rho[P];
+        v2_val_ab += v2_rho_b_gamma_ab[P] * rho_bk.rho[P];
+        v2_val_bb += v2_gamma_bb_gamma_bb[P] * gamma_bbk;
+        v2_val_ab += v2_gamma_ab_gamma_bb[P] * gamma_bbk;
+        v2_val_bb += v2_gamma_ab_gamma_bb[P] * gamma_abk;
+        v2_val_ab += v2_gamma_ab_gamma_ab[P] * gamma_abk;
+        v2_val_bb += v2_gamma_aa_gamma_bb[P] * gamma_aak;
+        v2_val_ab += v2_gamma_aa_gamma_ab[P] * gamma_aak;
+
+        tmp = 2.0 * v_gamma_bb[P] * rho_bk.gx[P];
+        tmp += v_gamma_ab[P] * rho_ak.gx[P];
+        tmp += 2.0 * v2_val_bb * rho_b.gx[P];
+        tmp += v2_val_ab * rho_a.gx[P];
+        Tb.ax[P] = w[P] * tmp;
+        tmp = 2.0 * v_gamma_bb[P] * rho_bk.gy[P];
+        tmp += v_gamma_ab[P] * rho_ak.gy[P];
+        tmp += 2.0 * v2_val_bb * rho_b.gy[P];
+        tmp += v2_val_ab * rho_a.gy[P];
+        Tb.ay[P] = w[P] * tmp;
+        tmp = 2.0 * v_gamma_bb[P] * rho_bk.gz[P];
+        tmp += v_gamma_ab[P] * rho_ak.gz[P];
+        tmp += 2.0 * v2_val_bb * rho_b.gz[P];
+        tmp += v2_val_ab * rho_a.gz[P];
+        Tb.az[P] = w[P] * tmp;
+    }
+}
+
+/// Rank-structured pieces of one response column on a block: with lam = phi CY_occ the
+/// trial density of a microstate is a sum over its occupied orbitals of
+///   rho_o = 2 lam_o chi_o,  grad rho_o = 2 (grad lam_o chi_o + lam_o grad chi_o),
+/// summed once over the core class and kept per active orbital. pc holds
+/// [1+nact][ng][max_points] with ng = 1 (LDA) or 4 (value, x, y, z).
+inline void response_pieces(int npoints, int Ncore, int nact, int ansatz, int max_points,
+                            double** chi, double** chix, double** chiy, double** chiz,
+                            double** lam, double** lamx, double** lamy, double** lamz, double* pc) {
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    const size_t cls_stride = (size_t)ng * max_points;
+    std::fill(pc, pc + (size_t)(1 + nact) * cls_stride, 0.0);
+    for (int P = 0; P < npoints; ++P) {
+        const double* ch = chi[P];
+        const double* lm = lam[P];
+        double* core = pc + P;
+        for (int o = 0; o < Ncore; ++o) core[0] += 2.0 * lm[o] * ch[o];
+        for (int i = 0; i < nact; ++i) {
+            const int o = Ncore + i;
+            pc[(size_t)(1 + i) * cls_stride + P] = 2.0 * lm[o] * ch[o];
+        }
+        if (ansatz >= 1) {
+            const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
+            const double* lx = lamx[P]; const double* ly = lamy[P]; const double* lz = lamz[P];
+            for (int o = 0; o < Ncore; ++o) {
+                core[max_points] += 2.0 * (lx[o] * ch[o] + lm[o] * cx[o]);
+                core[2 * max_points] += 2.0 * (ly[o] * ch[o] + lm[o] * cy[o]);
+                core[3 * max_points] += 2.0 * (lz[o] * ch[o] + lm[o] * cz[o]);
+            }
+            for (int i = 0; i < nact; ++i) {
+                const int o = Ncore + i;
+                double* pi = pc + (size_t)(1 + i) * cls_stride + P;
+                pi[max_points] = 2.0 * (lx[o] * ch[o] + lm[o] * cx[o]);
+                pi[2 * max_points] = 2.0 * (ly[o] * ch[o] + lm[o] * cy[o]);
+                pi[3 * max_points] = 2.0 * (lz[o] * ch[o] + lm[o] * cz[o]);
+            }
+        }
+    }
+}
+
+/// Trial density of one (column, microstate, spin) on a block from the column's pieces
+/// (response_pieces layout) and carrier aggregate:
+///   rho = wl [rho_core + sum_i occ_i rho_i] + sum_rs A_rs chi_r chi_s   (grad likewise),
+/// the first part only for wl != 0, the second only when A is given (nact x nact,
+/// symmetric, active index). tr receives ng slices of max_points (value, x, y, z);
+/// u is caller scratch of nact for the per-point contraction u_q = sum_p A_qp chi_p.
+inline void assemble_trial_density(int npoints, int Ncore, int nact, int ansatz, int max_points, double wl,
+                                   const double* pc, const double* occ, const double* A,
+                                   double** chi, double** chix, double** chiy, double** chiz, double* tr,
+                                   double* u) {
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    const size_t cls_stride = (size_t)ng * max_points;
+    std::fill(tr, tr + (size_t)ng * max_points, 0.0);
+    if (wl != 0.0) {
+        for (int g = 0; g < ng; ++g) {
+            double* t = tr + (size_t)g * max_points;
+            const double* core = pc + (size_t)g * max_points;
+            for (int P = 0; P < npoints; ++P) t[P] = core[P];
+            for (int i = 0; i < nact; ++i) {
+                if (occ[i] == 0.0) continue;
+                const double* pi = pc + (size_t)(1 + i) * cls_stride + (size_t)g * max_points;
+                for (int P = 0; P < npoints; ++P) t[P] += pi[P];
+            }
+            for (int P = 0; P < npoints; ++P) t[P] *= wl;
+        }
+    }
+    if (!A) return;
+    for (int P = 0; P < npoints; ++P) {
+        const double* ch = chi[P] + Ncore;
+        double r = 0.0;
+        for (int q = 0; q < nact; ++q) {
+            double uq = 0.0;
+            for (int p = 0; p < nact; ++p) uq += A[q * nact + p] * ch[p];
+            u[q] = uq;
+            r += uq * ch[q];
+        }
+        tr[P] += r;
+        if (ansatz >= 1) {
+            const double* cx = chix[P] + Ncore;
+            const double* cy = chiy[P] + Ncore;
+            const double* cz = chiz[P] + Ncore;
+            double rx = 0.0, ry = 0.0, rz = 0.0;
+            for (int q = 0; q < nact; ++q) {
+                rx += u[q] * cx[q];
+                ry += u[q] * cy[q];
+                rz += u[q] * cz[q];
+            }
+            tr[max_points + P] += 2.0 * rx;
+            tr[2 * max_points + P] += 2.0 * ry;
+            tr[3 * max_points + P] += 2.0 * rz;
+        }
+    }
+}
+
+/// Per-point coefficients of the XC response gradient d/dR tr(P^a V^a[rho] + P^b V^b[rho])
+/// at one base density (rho_a, rho_b) for one response density pair (p_a, p_b): the
+/// f''-chain against the moving base density, scalar sD^s and vector vD^s per spin, and
+/// the bilinear integrand zkI of the partition-weight term. With
+///   G_aa = 2 grad rho_a . grad p_a,  G_bb = 2 grad rho_b . grad p_b,
+///   G_ab = grad rho_a . grad p_b + grad rho_b . grad p_a,
+///   zkI  = v_a p_a + v_b p_b + v_gaa G_aa + v_gab G_ab + v_gbb G_bb,
+///   sD_a = f_aa p_a + f_ab p_b + f_{a,gaa} G_aa + f_{a,gab} G_ab + f_{a,gbb} G_bb,
+///   A_gaa = f_{a,gaa} p_a + f_{b,gaa} p_b + f_{gaa,gaa} G_aa + f_{gaa,gab} G_ab + f_{gaa,gbb} G_bb
+///   (A_gab, A_gbb likewise),
+///   vD_a = 2 A_gaa grad rho_a + A_gab grad rho_b + 2 v_gaa grad p_a + v_gab grad p_b,
+/// and beta by the spin mirror. The f'' pieces (sD, the A_g terms of vD) are zero where
+/// |rho_a| + |rho_b| <= rho_cutoff; zkI and the f' half of vD are not screened. The
+/// f'-chain against the moving response density uses the energy-term coefficients
+/// (v_rho^s, 2 v_gss grad rho^s + v_gab grad rho^s') and is not formed here. k[j] is
+/// kernel slice j (KernelSlice order) on the block; LDA (ansatz 0) writes sD and zkI only.
+inline void response_gradient_coefficients(int npoints, int ansatz, double rho_cutoff,
+                                           const SpinPointValues& rho_a, const SpinPointValues& rho_b,
+                                           const double* v_rho_a, const double* v_rho_b,
+                                           const double* const* k,
+                                           const SpinPointValues& p_a, const SpinPointValues& p_b,
+                                           double* sDa, double* sDb, double* vDax, double* vDay, double* vDaz,
+                                           double* vDbx, double* vDby, double* vDbz, double* zkI) {
+    const double* f_aa = k[kV2RhoAA];
+    const double* f_ab = k[kV2RhoAB];
+    const double* f_bb = k[kV2RhoBB];
+    if (ansatz < 1) {
+        for (int P = 0; P < npoints; ++P) {
+            const double pa = p_a.rho[P], pb = p_b.rho[P];
+            const bool live = (std::fabs(rho_a.rho[P]) + std::fabs(rho_b.rho[P]) > rho_cutoff);
+            zkI[P] = v_rho_a[P] * pa + v_rho_b[P] * pb;
+            sDa[P] = live ? f_aa[P] * pa + f_ab[P] * pb : 0.0;
+            sDb[P] = live ? f_ab[P] * pa + f_bb[P] * pb : 0.0;
+        }
+        return;
+    }
+    const double* v_gaa = k[kVGammaAA];
+    const double* v_gab = k[kVGammaAB];
+    const double* v_gbb = k[kVGammaBB];
+    const double* f_a_gaa = k[kV2RhoAGaa];
+    const double* f_a_gab = k[kV2RhoAGab];
+    const double* f_a_gbb = k[kV2RhoAGbb];
+    const double* f_b_gaa = k[kV2RhoBGaa];
+    const double* f_b_gab = k[kV2RhoBGab];
+    const double* f_b_gbb = k[kV2RhoBGbb];
+    const double* f_gaa_gaa = k[kV2GaaGaa];
+    const double* f_gaa_gab = k[kV2GaaGab];
+    const double* f_gaa_gbb = k[kV2GaaGbb];
+    const double* f_gab_gab = k[kV2GabGab];
+    const double* f_gab_gbb = k[kV2GabGbb];
+    const double* f_gbb_gbb = k[kV2GbbGbb];
+    for (int P = 0; P < npoints; ++P) {
+        const double pa = p_a.rho[P], pb = p_b.rho[P];
+        const double gax = rho_a.gx[P], gay = rho_a.gy[P], gaz = rho_a.gz[P];
+        const double gbx = rho_b.gx[P], gby = rho_b.gy[P], gbz = rho_b.gz[P];
+        const double gpax = p_a.gx[P], gpay = p_a.gy[P], gpaz = p_a.gz[P];
+        const double gpbx = p_b.gx[P], gpby = p_b.gy[P], gpbz = p_b.gz[P];
+        const bool live = (std::fabs(rho_a.rho[P]) + std::fabs(rho_b.rho[P]) > rho_cutoff);
+        const double Gaa = 2.0 * (gax * gpax + gay * gpay + gaz * gpaz);
+        const double Gbb = 2.0 * (gbx * gpbx + gby * gpby + gbz * gpbz);
+        const double Gab = gax * gpbx + gay * gpby + gaz * gpbz + gbx * gpax + gby * gpay + gbz * gpaz;
+        zkI[P] = v_rho_a[P] * pa + v_rho_b[P] * pb + v_gaa[P] * Gaa + v_gab[P] * Gab + v_gbb[P] * Gbb;
+        double Agaa = 0.0, Agab = 0.0, Agbb = 0.0;
+        if (live) {
+            sDa[P] = f_aa[P] * pa + f_ab[P] * pb + f_a_gaa[P] * Gaa + f_a_gab[P] * Gab + f_a_gbb[P] * Gbb;
+            sDb[P] = f_ab[P] * pa + f_bb[P] * pb + f_b_gaa[P] * Gaa + f_b_gab[P] * Gab + f_b_gbb[P] * Gbb;
+            Agaa = f_a_gaa[P] * pa + f_b_gaa[P] * pb + f_gaa_gaa[P] * Gaa + f_gaa_gab[P] * Gab + f_gaa_gbb[P] * Gbb;
+            Agab = f_a_gab[P] * pa + f_b_gab[P] * pb + f_gaa_gab[P] * Gaa + f_gab_gab[P] * Gab + f_gab_gbb[P] * Gbb;
+            Agbb = f_a_gbb[P] * pa + f_b_gbb[P] * pb + f_gaa_gbb[P] * Gaa + f_gab_gbb[P] * Gab + f_gbb_gbb[P] * Gbb;
+        } else {
+            sDa[P] = 0.0;
+            sDb[P] = 0.0;
+        }
+        vDax[P] = 2.0 * Agaa * gax + Agab * gbx + 2.0 * v_gaa[P] * gpax + v_gab[P] * gpbx;
+        vDay[P] = 2.0 * Agaa * gay + Agab * gby + 2.0 * v_gaa[P] * gpay + v_gab[P] * gpby;
+        vDaz[P] = 2.0 * Agaa * gaz + Agab * gbz + 2.0 * v_gaa[P] * gpaz + v_gab[P] * gpbz;
+        vDbx[P] = 2.0 * Agbb * gbx + Agab * gax + 2.0 * v_gbb[P] * gpbx + v_gab[P] * gpax;
+        vDby[P] = 2.0 * Agbb * gby + Agab * gay + 2.0 * v_gbb[P] * gpby + v_gab[P] * gpay;
+        vDbz[P] = 2.0 * Agbb * gbz + Agab * gaz + 2.0 * v_gbb[P] * gpbz + v_gab[P] * gpaz;
+    }
+}
+
+}  // namespace vmicro
+}  // namespace psi
+#endif

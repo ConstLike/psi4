@@ -88,28 +88,11 @@ studio::Catalog cassette_view(const studio::Catalog& cat,
     return view;
 }
 
-// AO density of one occupation pattern: D = C_occ C_occ^T over the core columns
-// plus the active columns the bitmask sets, taken from the Fock-snapshot orbitals
-// Ca -- the basis every per-microstate Fock and energy was evaluated in.
-SharedMatrix occupation_density(const SharedMatrix& Ca, int nso, int Ncore,
-                                const std::vector<int>& active_mo, int bitmask) {
-    std::vector<int> cols;
-    cols.reserve(static_cast<size_t>(Ncore) + active_mo.size());
-    for (int c = 0; c < Ncore; ++c) cols.push_back(c);
-    for (size_t i = 0; i < active_mo.size(); ++i)
-        if (bitmask & (1 << i)) cols.push_back(active_mo[i]);
-
-    auto D = std::make_shared<Matrix>("D_base", nso, nso);
-    if (cols.empty()) return D;
-    const int n_occ = static_cast<int>(cols.size());
-    Matrix C_occ("C_occ", nso, n_occ);
-    double** Cp = Ca->pointer(0);
-    double** Op = C_occ.pointer(0);
-    for (int mu = 0; mu < nso; ++mu)
-        for (int j = 0; j < n_occ; ++j) Op[mu][j] = Cp[mu][cols[j]];
-    C_DGEMM('N', 'T', nso, nso, n_occ, 1.0, Op[0], n_occ, Op[0], n_occ, 0.0,
-            D->pointer(0)[0], nso);
-    return D;
+// One spin string of a microstate as 0/1 occupations of the n_active active orbitals.
+std::vector<double> active_occupation(const studio::Microstate& m, int n_active, bool beta) {
+    std::vector<double> occ(static_cast<size_t>(n_active));
+    for (int i = 0; i < n_active; ++i) occ[i] = static_cast<double>(beta ? m.beta[i] : m.alpha[i]);
+    return occ;
 }
 
 // The relax stationarity residual vector G_r = dH_{K_prim(r)}/dn_r at fons.
@@ -983,13 +966,9 @@ namespace {
 
 // Full MO transform M = C^T A C.
 SharedMatrix mo_full(const SharedMatrix& A, const SharedMatrix& C) {
-    const int nso = C->rowspi()[0];
     const int nmo = C->colspi()[0];
-    auto G = std::make_shared<Matrix>("G", nso, nmo);
     auto M = std::make_shared<Matrix>("M", nmo, nmo);
-    G->gemm(false, false, 1.0, A, C, 0.0);
-    C_DGEMM('T', 'N', nmo, nmo, nso, 1.0, C->pointer(0)[0], nmo,
-            G->pointer(0)[0], nmo, 0.0, M->pointer(0)[0], nmo);
+    M->transform(A, C);
     return M;
 }
 
@@ -1013,8 +992,7 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     nso_ = reel.Ca_fock_transform->rowspi()[0];
     n_active_ = sa_cassette.n_active_orbitals();
 
-    // XC content detection (the kernel evaluation points resolve lazily
-    // through base_density).
+    // XC content detection: any SA microstate with stored XC rows.
     for (int L : sa_cassette.microstates()) {
         if (static_cast<size_t>(L) < reel.Vxc_arows_a_L.size() &&
             reel.Vxc_arows_a_L[L]) {
@@ -1026,6 +1004,12 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         throw std::runtime_error(
             "REKS cpreks::AEffEngine: XC content needs a UV potential for "
             "the f_xc kernel (none supplied).");
+    // The grid-direct kernel reads the active MOs as the contiguous block after the core.
+    for (int i = 0; i < n_active_; ++i)
+        if (kernel_xc_ && active_mo_[i] != Ncore_ + i)
+            throw std::runtime_error(
+                "REKS cpreks::AEffEngine: the f_xc kernel needs contiguous active MOs "
+                "(active_mo[i] == Ncore + i).");
     cls_.assign(static_cast<size_t>(nmo_), 2);
     act_order_.assign(static_cast<size_t>(nmo_), -1);
     for (int u = 0; u < Ncore_; ++u) cls_[u] = 0;
@@ -1051,7 +1035,17 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                 sa_cassette.extra_weights[x];
     }
 
-    // G_tot / G_i: full MO weighted SA Focks for the 1e commutator channel.
+    // Microstate set of the f_xc response over the global L space (catalog + extras).
+    set_.Ca = reel.Ca_fock_transform;
+    set_.Ncore = Ncore_;
+    set_.nact = n_active_;
+    for (int L = 0; L < n_total; ++L) {
+        const auto& m = sa_cassette.microstate(L);
+        set_.occ_a.push_back(active_occupation(m, n_active_, false));
+        set_.occ_b.push_back(active_occupation(m, n_active_, true));
+    }
+
+    // G_tot / G_i: full MO weighted SA Focks.
     auto F_AO = std::make_shared<Matrix>("F_w", nso_, nso_);
     std::vector<double> V_a(static_cast<size_t>(n_total), 0.0);
     std::vector<double> V_b(static_cast<size_t>(n_total), 0.0);
@@ -1130,86 +1124,22 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     }
 }
 
-SharedMatrix AEffEngine::base_density(int L, bool beta) const {
-    const auto& m = sa_cassette_.microstate(L);
-    return occupation_density(reel_.Ca_fock_transform, nso_, Ncore_, active_mo_,
-                              studio::base_density_index(m, n_active_, beta));
-}
-
-void AEffEngine::build_xc_kernels(size_t budget_doubles) {
-    vx_kernels_.clear();
+void AEffEngine::build_kernel_memo(size_t budget_doubles) {
+    memo_.reset();
     if (!uv_ || !kernel_xc_) return;
-
-    // Distinct (alpha, beta) occupation-bitmask pairs over the SA cassette;
-    // distinct microstates may share one kernel evaluation point.
-    std::vector<std::pair<int, int>> pairs;
+    // Base densities: the weighted SA microstates. The memo is keyed by
+    // occupation strings, so this sub-list serves the full set.
+    UV::MicrostateSet weighted;
+    weighted.Ca = set_.Ca;
+    weighted.Ncore = set_.Ncore;
+    weighted.nact = set_.nact;
     for (int L : sa_cassette_.microstates()) {
-        const auto& m = sa_cassette_.microstate(L);
-        const std::pair<int, int> key{studio::base_density_index(m, n_active_, false),
-                                      studio::base_density_index(m, n_active_, true)};
-        if (std::find(pairs.begin(), pairs.end(), key) == pairs.end()) pairs.push_back(key);
+        if (C_sa_[L] == 0.0) continue;
+        weighted.occ_a.push_back(set_.occ_a[L]);
+        weighted.occ_b.push_back(set_.occ_b[L]);
     }
-    if (pairs.empty()) return;
-
-    for (const auto& key : pairs) {
-        uv_->set_D({occupation_density(reel_.Ca_fock_transform, nso_, Ncore_,
-                                       active_mo_, key.first),
-                    occupation_density(reel_.Ca_fock_transform, nso_, Ncore_,
-                                       active_mo_, key.second)});
-        auto kernel = uv_->evaluate_vx_kernel();
-        // Kernel size is uniform (grid + functional only): the first one
-        // projects the total. Over budget -> keep none (all-or-nothing).
-        if (kernel->doubles * pairs.size() > budget_doubles) {
-            vx_kernels_.clear();
-            outfile->Printf(
-                "       CP-REKS XC kernel cache disabled: %zu kernels need %.2f GiB "
-                "(budget %.2f GiB); using per-iteration evaluation.\n",
-                pairs.size(), 8.0 * kernel->doubles * pairs.size() / 1073741824.0,
-                8.0 * budget_doubles / 1073741824.0);
-            return;
-        }
-        vx_kernels_[key] = kernel;
-    }
-    size_t total_doubles = 0;
-    for (const auto& kv : vx_kernels_) total_doubles += kv.second->doubles;
-    outfile->Printf("       CP-REKS XC kernel cache: %zu kernels, %.2f GiB.\n",
-                    vx_kernels_.size(), 8.0 * total_doubles / 1073741824.0);
-}
-
-std::vector<std::pair<SharedMatrix, SharedMatrix>> AEffEngine::xc_kernel_batch(
-    const std::vector<int>& Ls,
-    const std::vector<SharedMatrix>& R_a,
-    const std::vector<SharedMatrix>& R_b) const {
-    const size_t nreq = Ls.size();
-    std::vector<std::pair<SharedMatrix, SharedMatrix>> out(nreq);
-    if (nreq == 0) return out;
-    std::map<int, std::vector<size_t>> by_L;
-    for (size_t k = 0; k < nreq; ++k) by_L[Ls[k]].push_back(k);
-    auto zero = std::make_shared<Matrix>("R_zero", nso_, nso_);
-    for (const auto& kv : by_L) {
-        const int L = kv.first;
-        const auto& m = sa_cassette_.microstate(L);
-        const auto hit = vx_kernels_.find(
-            {studio::base_density_index(m, n_active_, false),
-             studio::base_density_index(m, n_active_, true)});
-        std::vector<SharedMatrix> Dx, Vx;
-        for (size_t k : kv.second) {
-            Dx.push_back(R_a[k] ? R_a[k] : zero);
-            Dx.push_back(R_b[k] ? R_b[k] : zero);
-            Vx.push_back(std::make_shared<Matrix>("Vx_a", nso_, nso_));
-            Vx.push_back(std::make_shared<Matrix>("Vx_b", nso_, nso_));
-        }
-        // A cached kernel carries its own density; compute_Vx_cached needs no set_D.
-        if (hit != vx_kernels_.end()) {
-            uv_->compute_Vx_cached(*hit->second, Dx, Vx);
-        } else {
-            uv_->set_D({base_density(L, false), base_density(L, true)});
-            uv_->compute_Vx(Dx, Vx);
-        }
-        for (size_t i = 0; i < kv.second.size(); ++i)
-            out[kv.second[i]] = {Vx[2 * i], Vx[2 * i + 1]};
-    }
-    return out;
+    if (weighted.occ_a.empty()) return;
+    memo_ = uv_->build_kernel_memo(weighted, budget_doubles);
 }
 
 std::vector<double> AEffEngine::omega_dot(const std::vector<double>& Y) const {
@@ -1271,8 +1201,7 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
                         std::to_string(gen) + ", info " + std::to_string(info) + ").");
                 }
                 for (int v = 0; v < n; ++v)
-                    for (int t = 0; t < rot_.n(); ++t)
-                        AY[t] -= omega_[off + v][t] * rhs[v];
+                    C_DAXPY(rot_.n(), -rhs[v], omega_[off + v].data(), 1, AY.data(), 1);
                 off += n;
             }
         }
@@ -1302,25 +1231,23 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         Bs[c] = std::make_shared<Matrix>("B_Z", nmo, nmo);
     }
 
-    // 1e channel: row-class rows of the commutators [G, Yt], per column.
+    // 1e channel: class rows of the commutators [G, Yt] = G Yt - Yt G, per
+    // column, formed row-only: the contiguous core block [0, Ncore_) from
+    // G_tot_, the single row u = active_mo_[i] from G_act_[i].
+    ScopedStage stage_alg(stages_, "grad_cg_algebra");
     for (int c = 0; c < nY; ++c) {
         double** Bp = Bs[c]->pointer(0);
-        auto comm = [&](const SharedMatrix& G) {
-            auto M1 = std::make_shared<Matrix>("GY", nmo, nmo);
-            M1->gemm(false, false, 1.0, G, Yts[c], 0.0);
-            M1->gemm(false, false, -1.0, Yts[c], G, 1.0);
-            return M1;  // [G, Yt]
-        };
-        const auto Ct = comm(G_tot_);
-        std::vector<SharedMatrix> Ci(static_cast<size_t>(n_active_));
-        for (int i = 0; i < n_active_; ++i) Ci[i] = comm(G_act_[i]);
-        for (int u = 0; u < nmo; ++u) {
-            if (cls_[u] == 0) {
-                for (int v = 0; v < nmo; ++v) Bp[u][v] += Ct->pointer(0)[u][v];
-            } else if (cls_[u] == 1) {
-                double** Cip = Ci[act_order_[u]]->pointer(0);
-                for (int v = 0; v < nmo; ++v) Bp[u][v] += Cip[u][v];
-            }
+        double** Yp = Yts[c]->pointer(0);
+        if (Ncore_ > 0) {
+            double** Gt = G_tot_->pointer(0);
+            C_DGEMM('N', 'N', Ncore_, nmo, nmo, 1.0, Gt[0], nmo, Yp[0], nmo, 1.0, Bp[0], nmo);
+            C_DGEMM('N', 'N', Ncore_, nmo, nmo, -1.0, Yp[0], nmo, Gt[0], nmo, 1.0, Bp[0], nmo);
+        }
+        for (int i = 0; i < n_active_; ++i) {
+            const int u = active_mo_[i];
+            double** Gp = G_act_[i]->pointer(0);
+            C_DGEMV('T', nmo, nmo, 1.0, Yp[0], nmo, Gp[u], 1, 1.0, Bp[u], 1);
+            C_DGEMV('T', nmo, nmo, -1.0, Gp[0], nmo, Yp[u], 1, 1.0, Bp[u], 1);
         }
     }
 
@@ -1329,7 +1256,8 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
     // B_core = (Ca Yt)[:,core] Ca[:,core]^T and B_i = (Ca Yt)[:,a_i] Ca[:,a_i]^T,
     // since every microstate occupation is 0/1 over the same orbital set. J and
     // K are linear, so ONE JK pass over the (1 + Na) factor pairs per column
-    // serves every (L, spin); the microstate weights fold the results after:
+    // serves every (L, spin); the microstate weights fold the results after
+    // (g = x_alpha_, the HF-exchange fraction):
     //   I_tot    = 8 S0 J[B_core] + 4 sum_i S1_i J[B_i]
     //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])
     //   I_act[i] = 4 S1_i J[B_core] + 2 sum_j S2_ij J[B_j]
@@ -1338,8 +1266,9 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
     //   S2_ij = sum_L C_L (na_i + nb_i)(na_j + nb_j),
     //   T2_ij = sum_L C_L (na_i na_j + nb_i nb_j),
     //   Ks[B] = K[B] + K[B]^T, J of the symmetric part R = B + B^T is 2 J[B].
-    // The f_xc kernel differs per L, so its input R^s_L = R_core + sum_i
-    // n^s_{L,i} R_i is assembled per (column, L, spin) from the same pieces.
+    // The f_xc kernel differs per L; its trial densities C_L (R_core + sum_i
+    // n^s_{L,i} R_i) are never formed in the AO basis: one grid sweep over the
+    // MO values of (Ca Yt)[:, occ] returns the class-weighted MO rows directly.
     {
         const SharedMatrix& Ca = reel_.Ca_fock_transform;
         const bool use_k = (x_alpha_ != 0.0);
@@ -1386,73 +1315,60 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         auto& C_right = jk_.C_right();
         C_left.clear();
         C_right.clear();
-        auto CY = std::make_shared<Matrix>("CY", nso_, nmo);
+        std::vector<SharedMatrix> CYs(static_cast<size_t>(nY));
         for (int c = 0; c < nY; ++c) {
-            CY->gemm(false, false, 1.0, Ca, Yts[c], 0.0);
+            CYs[c] = std::make_shared<Matrix>("CY", nso_, nmo);
+            CYs[c]->gemm(false, false, 1.0, Ca, Yts[c], 0.0);
             if (has_core) {
-                C_left.push_back(column_block(CY, 0, Ncore_));
+                C_left.push_back(column_block(CYs[c], 0, Ncore_));
                 C_right.push_back(cr_core);
             }
             for (int i = 0; i < n_active_; ++i) {
-                C_left.push_back(column_block(CY, active_mo_[i], 1));
+                C_left.push_back(column_block(CYs[c], active_mo_[i], 1));
                 C_right.push_back(cr_act[i]);
             }
         }
-        jk_.compute();
+        stage_alg.release();
+        {
+            ScopedStage stage_jk(stages_, "grad_cg_jk");
+            jk_.compute();
+        }
         const auto& Js = jk_.J();
         const auto& Ks = jk_.K();
         auto pair_of = [&](int c, int p) { return static_cast<size_t>(c) * n_pairs + p; };
 
-        // f_xc kernel requests: R^s_L per (column, L); one compute_Vx per
-        // microstate across all columns.
-        std::vector<std::pair<SharedMatrix, SharedMatrix>> Vx_req;
+        // f_xc kernel rows per column, grid-direct: the trial density of (L, s) is
+        // C_L (CY N^s_L Ca_occ^T + transpose); rows_xc[c] holds the occupied MO rows
+        // of the class-weighted response (core rows: both spins; active row i:
+        // spin-resolved occupation).
+        std::vector<SharedMatrix> rows_xc;
         if (kernel_xc_) {
-            const auto& CLs = jk_.C_left();
-            const auto& CRs = jk_.C_right();
-            auto sym_density = [&](size_t jd) {
-                auto R = std::make_shared<Matrix>("R_piece", nso_, nso_);
-                R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
-                R->add(R->transpose());
-                return R;
-            };
-            std::vector<int> req_L;
-            std::vector<SharedMatrix> req_Ra, req_Rb;
+            ScopedStage stage_xc(stages_, "grad_cg_xc");
+            std::vector<double> w_sa(C_sa_.size(), 0.0);
+            for (int L : Ls) w_sa[L] = C_sa_[L];
+            std::vector<UV::ResponseColumn> xc_cols(static_cast<size_t>(nY));
             for (int c = 0; c < nY; ++c) {
-                SharedMatrix R_core;
-                if (has_core) R_core = sym_density(pair_of(c, 0));
-                std::vector<SharedMatrix> R_act(static_cast<size_t>(n_active_));
-                for (int i = 0; i < n_active_; ++i)
-                    R_act[i] = sym_density(pair_of(c, p_act0 + i));
-                for (int L : Ls) {
-                    const auto& m = sa_cassette_.microstate(L);
-                    SharedMatrix Rs[2];
-                    for (int s = 0; s < 2; ++s) {
-                        auto R = std::make_shared<Matrix>("R_trial", nso_, nso_);
-                        if (has_core) R->copy(R_core);
-                        for (int i = 0; i < n_active_; ++i) {
-                            const double n = (s == 0) ? m.alpha[i] : m.beta[i];
-                            if (n != 0.0) R->axpy(n, R_act[i]);
-                        }
-                        Rs[s] = R;
-                    }
-                    req_L.push_back(L);
-                    req_Ra.push_back(Rs[0]);
-                    req_Rb.push_back(Rs[1]);
-                }
+                xc_cols[c].w = w_sa;
+                xc_cols[c].CY_occ = CYs[c];
             }
-            Vx_req = xc_kernel_batch(req_L, req_Ra, req_Rb);
+            uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
         }
 
         // AO aggregates per column: I rows by class.
+        ScopedStage stage_fold(stages_, "grad_cg_algebra");
         auto I_tot = std::make_shared<Matrix>("I_tot", nso_, nso_);
         std::vector<SharedMatrix> I_act(static_cast<size_t>(n_active_));
         for (int i = 0; i < n_active_; ++i)
             I_act[i] = std::make_shared<Matrix>("I_i", nso_, nso_);
         auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
         double** Cp = Ca->pointer(0);
-        auto Gm = std::make_shared<Matrix>("Gm", nso_, nmo);
+        // Row transforms: core rows as T = I_tot^T Ca_core (nso x Ncore) then
+        // T^T Ca; active row i as t = I_act[i]^T Ca[:,a_i] then t^T Ca.
+        auto T = std::make_shared<Matrix>("T", nso_, std::max(Ncore_, 1));
+        std::vector<double> t(static_cast<size_t>(nso_), 0.0);
         auto core_rows = std::make_shared<Matrix>("cr", std::max(Ncore_, 1), nmo);
         std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
+        for (int i = 0; i < n_active_; ++i) act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
         for (int c = 0; c < nY; ++c) {
             I_tot->zero();
             for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
@@ -1462,7 +1378,8 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                 for (int i = 0; i < n_active_; ++i) I_act[i]->axpy(4.0 * S1[i], Js[jd]);
                 if (use_k) {
                     Ksym->copy(Ks[jd]);
-                    Ksym->add(Ks[jd]->transpose());
+                    Ksym->hermitivitize();
+                    Ksym->scale(2.0);
                     I_tot->axpy(-2.0 * x_alpha_ * S0, Ksym);
                     for (int i = 0; i < n_active_; ++i)
                         I_act[i]->axpy(-x_alpha_ * S1[i], Ksym);
@@ -1475,7 +1392,8 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                     I_act[i]->axpy(2.0 * S2[static_cast<size_t>(i) * n_active_ + j], Js[jd]);
                 if (use_k) {
                     Ksym->copy(Ks[jd]);
-                    Ksym->add(Ks[jd]->transpose());
+                    Ksym->hermitivitize();
+                    Ksym->scale(2.0);
                     I_tot->axpy(-x_alpha_ * S1[j], Ksym);
                     for (int i = 0; i < n_active_; ++i)
                         I_act[i]->axpy(-x_alpha_ * T2[static_cast<size_t>(i) * n_active_ + j],
@@ -1483,35 +1401,26 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                 }
             }
 
-            // f_xc kernel rows: dF^s_L picks V^s (alpha-beta coupled inside);
-            // core occupation 1 in both spins, active row i spin-resolved.
-            if (kernel_xc_) {
-                for (size_t u = 0; u < Ls.size(); ++u) {
-                    const int L = Ls[u];
-                    const auto& vx = Vx_req[static_cast<size_t>(c) * Ls.size() + u];
-                    const auto& m = sa_cassette_.microstate(L);
-                    I_tot->axpy(C_sa_[L], vx.first);
-                    I_tot->axpy(C_sa_[L], vx.second);
-                    for (int i = 0; i < n_active_; ++i) {
-                        const double na = m.alpha[i];
-                        const double nb = m.beta[i];
-                        if (na != 0.0) I_act[i]->axpy(C_sa_[L] * na, vx.first);
-                        if (nb != 0.0) I_act[i]->axpy(C_sa_[L] * nb, vx.second);
-                    }
-                }
-            }
-
             double** Bp = Bs[c]->pointer(0);
             if (Ncore_ > 0) {
-                Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
-                C_DGEMM('T', 'N', Ncore_, nmo, nso_, 1.0, &Cp[0][0], nmo,
-                        Gm->pointer(0)[0], nmo, 0.0, core_rows->pointer(0)[0], nmo);
+                C_DGEMM('T', 'N', nso_, Ncore_, nso_, 1.0, I_tot->pointer(0)[0], nso_, Cp[0], nmo,
+                        0.0, T->pointer(0)[0], Ncore_);
+                C_DGEMM('T', 'N', Ncore_, nmo, nso_, 1.0, T->pointer(0)[0], Ncore_, Cp[0], nmo,
+                        0.0, core_rows->pointer(0)[0], nmo);
             }
             for (int i = 0; i < n_active_; ++i) {
-                act_rows[i].assign(static_cast<size_t>(nmo), 0.0);
-                Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
-                C_DGEMM('T', 'N', 1, nmo, nso_, 1.0, &Cp[0][active_mo_[i]], nmo,
-                        Gm->pointer(0)[0], nmo, 0.0, act_rows[i].data(), nmo);
+                C_DGEMV('T', nso_, nso_, 1.0, I_act[i]->pointer(0)[0], nso_, &Cp[0][active_mo_[i]],
+                        nmo, 0.0, t.data(), 1);
+                C_DGEMV('T', nso_, nmo, 1.0, Cp[0], nmo, t.data(), 1, 0.0, act_rows[i].data(), 1);
+            }
+            // f_xc kernel rows: already class-weighted MO rows (core: both spins;
+            // active row i: spin-resolved occupation).
+            if (kernel_xc_) {
+                double** xr = rows_xc[c]->pointer(0);
+                for (int u = 0; u < Ncore_; ++u)
+                    C_DAXPY(nmo, 1.0, xr[u], 1, core_rows->pointer(0)[u], 1);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo, 1.0, xr[Ncore_ + i], 1, act_rows[i].data(), 1);
             }
             for (int u = 0; u < nmo; ++u) {
                 if (cls_[u] == 0) {
@@ -1631,48 +1540,42 @@ void AEffEngine::add_carrier_kernel_block(
     const auto& Js = jk_.J();
     const auto& Ks = jk_.K();
 
-    // f_xc kernel requests: per (target, L) symmetric carrier densities
-    // R^s = D + D^T from the slot factors; one compute_Vx per microstate.
-    std::vector<std::vector<size_t>> xc_req_of(nT);  // per t: request per uniq L
-    std::vector<std::vector<int>> xc_uniq_L(nT);
-    std::vector<std::pair<SharedMatrix, SharedMatrix>> Vx_req;
+    // f_xc kernel rows of the carrier densities, grid-direct: one column per
+    // target whose (L, spin) aggregates A_{sr} += w, A_{rs} += w over its Fock
+    // carriers are the symmetric densities R^s = D + D^T in the active MO
+    // basis; rows_xc[t] holds the occupied MO rows of the class-weighted
+    // response (core rows: both spins; active row i: spin-resolved occupation).
+    std::vector<SharedMatrix> rows_xc;
     if (kernel_xc_) {
-        const auto& CLs = jk_.C_left();
-        const auto& CRs = jk_.C_right();
-        std::vector<int> req_L;
-        std::vector<SharedMatrix> req_Ra, req_Rb;
+        std::vector<UV::ResponseColumn> xc_cols(nT);
         for (size_t t = 0; t < nT; ++t) {
-            std::map<int, std::array<int, 2>> by_L;
-            for (size_t d = 0; d < slots[t].size(); ++d) {
-                if (slots[t][d].eri) continue;
-                auto it = by_L.emplace(slots[t][d].L,
-                                       std::array<int, 2>{-1, -1}).first;
-                it->second[slots[t][d].spin] = static_cast<int>(d);
-            }
-            for (const auto& kv : by_L) {
-                SharedMatrix Ra, Rb;
-                for (int s = 0; s < 2; ++s) {
-                    const int d = kv.second[s];
-                    if (d < 0) continue;
-                    const size_t jd = static_cast<size_t>(slot_jk[t][d]);
-                    auto R = std::make_shared<Matrix>("R_carr", nso_, nso_);
-                    R->gemm(false, true, 1.0, CLs[jd], CRs[jd], 0.0);
-                    R->add(R->transpose());
-                    (s == 0 ? Ra : Rb) = R;
+            std::map<std::pair<int, int>, size_t> carrier_of;
+            for (const FockCarrier& fc : fock_lists[t]) {
+                auto it = carrier_of.find({fc.L, fc.spin});
+                if (it == carrier_of.end()) {
+                    it = carrier_of.emplace(std::make_pair(fc.L, fc.spin),
+                                            xc_cols[t].carriers.size()).first;
+                    UV::ResponseColumn::Carrier car;
+                    car.L = fc.L;
+                    car.spin = fc.spin;
+                    car.A.assign(static_cast<size_t>(n_active_) * n_active_, 0.0);
+                    xc_cols[t].carriers.push_back(std::move(car));
                 }
-                xc_uniq_L[t].push_back(kv.first);
-                xc_req_of[t].push_back(req_L.size());
-                req_L.push_back(kv.first);
-                req_Ra.push_back(Ra);
-                req_Rb.push_back(Rb);
+                std::vector<double>& A = xc_cols[t].carriers[it->second].A;
+                A[static_cast<size_t>(fc.s) * n_active_ + fc.r] += fc.weight;
+                A[static_cast<size_t>(fc.r) * n_active_ + fc.s] += fc.weight;
             }
         }
-        Vx_req = xc_kernel_batch(req_L, req_Ra, req_Rb);
+        uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
     }
 
-    auto Gm = std::make_shared<Matrix>("Gm", nso_, nmo_);
+    // Row transforms: core rows as T = I_tot^T Ca_core (nso x Ncore) then
+    // T^T Ca; active row i as t = I_act[i]^T Ca[:,a_i] then t^T Ca.
+    auto T = std::make_shared<Matrix>("T", nso_, std::max(Ncore_, 1));
+    std::vector<double> tv(static_cast<size_t>(nso_), 0.0);
     auto core_rows = std::make_shared<Matrix>("cr2", std::max(Ncore_, 1), nmo_);
     std::vector<std::vector<double>> act_rows(static_cast<size_t>(n_active_));
+    for (int i = 0; i < n_active_; ++i) act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
     auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
     auto I_tot = std::make_shared<Matrix>("I_tot", nso_, nso_);
     std::vector<SharedMatrix> I_act(static_cast<size_t>(n_active_));
@@ -1684,8 +1587,8 @@ void AEffEngine::add_carrier_kernel_block(
         std::vector<double>& X = *Xs[t];
         const SharedMatrix& M_out = M_outs[t];
 
-        // Fock-carrier channel: per slot (L, s), I^{s'} = J(D + D^T) - g
-        // K-part; contribution to X via the occupation-pattern rows of L.
+        // Fock-carrier channel: per slot (L, s), I^{s'} = J(D + D^T) - g K-part
+        // (g = x_alpha_); contribution to X via the occupation-pattern rows of L.
         I_tot->zero();
         for (int i = 0; i < n_active_; ++i) I_act[i]->zero();
         bool any_fock = false;
@@ -1700,7 +1603,8 @@ void AEffEngine::add_carrier_kernel_block(
             const bool use_k = (x_alpha_ != 0.0);
             if (use_k) {
                 Ksym->copy(Ks[jd]);
-                Ksym->add(Ks[jd]->transpose());
+                Ksym->hermitivitize();
+                Ksym->scale(2.0);
             }
             I_tot->axpy(2.0 * 2.0, Js[jd]);
             if (use_k) I_tot->axpy(-x_alpha_, Ksym);
@@ -1712,35 +1616,27 @@ void AEffEngine::add_carrier_kernel_block(
                 if (use_k && ns != 0.0) I_act[i]->axpy(-x_alpha_ * ns, Ksym);
             }
         }
-        // f_xc kernel of the carrier densities, evaluated at each carrier's
-        // own microstate densities; rows via that L's occupation pattern.
-        if (kernel_xc_) {
-            for (size_t u = 0; u < xc_uniq_L[t].size(); ++u) {
-                const int L = xc_uniq_L[t][u];
-                const auto& vx = Vx_req[xc_req_of[t][u]];
-                const auto& m = sa_cassette_.microstate(L);
-                any_fock = true;
-                I_tot->axpy(1.0, vx.first);
-                I_tot->axpy(1.0, vx.second);
-                for (int i = 0; i < n_active_; ++i) {
-                    const double na = m.alpha[i];
-                    const double nb = m.beta[i];
-                    if (na != 0.0) I_act[i]->axpy(na, vx.first);
-                    if (nb != 0.0) I_act[i]->axpy(nb, vx.second);
-                }
-            }
-        }
         if (any_fock) {
             if (Ncore_ > 0) {
-                Gm->gemm(false, false, 1.0, I_tot, Ca, 0.0);
-                C_DGEMM('T', 'N', Ncore_, nmo_, nso_, 1.0, &Cp[0][0], nmo_,
-                        Gm->pointer(0)[0], nmo_, 0.0, core_rows->pointer(0)[0], nmo_);
+                C_DGEMM('T', 'N', nso_, Ncore_, nso_, 1.0, I_tot->pointer(0)[0], nso_, Cp[0], nmo_,
+                        0.0, T->pointer(0)[0], Ncore_);
+                C_DGEMM('T', 'N', Ncore_, nmo_, nso_, 1.0, T->pointer(0)[0], Ncore_, Cp[0], nmo_,
+                        0.0, core_rows->pointer(0)[0], nmo_);
             }
             for (int i = 0; i < n_active_; ++i) {
-                act_rows[i].assign(static_cast<size_t>(nmo_), 0.0);
-                Gm->gemm(false, false, 1.0, I_act[i], Ca, 0.0);
-                C_DGEMM('T', 'N', 1, nmo_, nso_, 1.0, &Cp[0][active_mo_[i]], nmo_,
-                        Gm->pointer(0)[0], nmo_, 0.0, act_rows[i].data(), nmo_);
+                C_DGEMV('T', nso_, nso_, 1.0, I_act[i]->pointer(0)[0], nso_, &Cp[0][active_mo_[i]],
+                        nmo_, 0.0, tv.data(), 1);
+                C_DGEMV('T', nso_, nmo_, 1.0, Cp[0], nmo_, tv.data(), 1, 0.0, act_rows[i].data(), 1);
+            }
+            // f_xc kernel of the carrier densities at each carrier's own
+            // microstate density: class-weighted MO rows of that L's
+            // occupation pattern, already summed over the target's carriers.
+            if (kernel_xc_) {
+                double** xr = rows_xc[t]->pointer(0);
+                for (int u = 0; u < Ncore_; ++u)
+                    C_DAXPY(nmo_, 1.0, xr[u], 1, core_rows->pointer(0)[u], 1);
+                for (int i = 0; i < n_active_; ++i)
+                    C_DAXPY(nmo_, 1.0, xr[Ncore_ + i], 1, act_rows[i].data(), 1);
             }
             auto B_at = [&](int u, int v) -> double {
                 if (cls_[u] == 0) return core_rows->pointer(0)[u][v];

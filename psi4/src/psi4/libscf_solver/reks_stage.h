@@ -37,9 +37,11 @@
 namespace psi {
 namespace reks {
 
-/// Resident set of this process, bytes; 0 when unavailable.
+/// Memory of this process, bytes; 0 when unavailable. Apple: the physical
+/// footprint (resident + compressed), which page compression cannot shrink;
+/// Linux: the resident set.
 std::uint64_t rss_now();
-/// Process high-water mark of the resident set, bytes.
+/// Process high-water mark of the same quantity, bytes.
 std::uint64_t rss_peak();
 
 /// One named stage over all its visits.

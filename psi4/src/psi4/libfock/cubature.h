@@ -86,6 +86,8 @@ class MolecularGrid {
     double* z_;
     /// Full weights
     double* w_;
+    /// Parent atom of every point (the atom whose atomic grid it came from)
+    int* parent_;
 
     // ==> Clean Grid Specification <== //
 
@@ -175,6 +177,8 @@ class MolecularGrid {
     double* z() const { return z_; }
     /// The weights, normalized to 1 on R3. You do not own this
     double* w() const { return w_; }
+    /// The parent atom of every point, in block order. You do not own this
+    const int* parent() const { return parent_; }
 
     /// Pointer to basis extents
     std::shared_ptr<BasisExtents> extents() const { return extents_; }
@@ -385,6 +389,9 @@ class BlockOPoints {
     double* z_;
     /// Pointer to w (does not own)
     double* w_;
+    /// Pointer to the parent atom of every point (does not own); null when the
+    /// block was built without one
+    const int* parent_ = nullptr;
     /// Relevant shells, local -> global
     std::vector<int> shells_local_to_global_;
     /// Relevant functions, local -> global
@@ -408,7 +415,7 @@ class BlockOPoints {
    public:
     BlockOPoints(SharedVector x, SharedVector y, SharedVector z, SharedVector w, std::shared_ptr<BasisExtents> extents);
     BlockOPoints(size_t index, size_t npoints, double* x, double* y, double* z, double* w,
-                 std::shared_ptr<BasisExtents> extents);
+                 std::shared_ptr<BasisExtents> extents, const int* parent = nullptr);
     virtual ~BlockOPoints();
 
     /// Refresh populations (if extents_->delta() changes)
@@ -441,6 +448,8 @@ class BlockOPoints {
     double* z() const { return z_; }
     /// The weights. You do not own this
     double* w() const { return w_; }
+    /// The parent atom of every point; null when unset. You do not own this
+    const int* parent() const { return parent_; }
     /// The center of the block
     Vector3 center() const { return xc_; }
 

@@ -40,14 +40,24 @@
 namespace psi {
 namespace reks {
 
+#if defined(__APPLE__)
+namespace {
+// Physical footprint (resident + compressed + wired), the figure Activity
+// Monitor reports; the plain resident size drops whenever the kernel
+// compresses idle pages and is therefore run-dependent at the GiB scale.
+bool task_footprint(task_vm_info_data_t& info) {
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info),
+                     &count) == KERN_SUCCESS;
+}
+}  // namespace
+#endif
+
 std::uint64_t rss_now() {
 #if defined(__APPLE__)
-    mach_task_basic_info info;
-    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
-                  reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
-        return 0;
-    return static_cast<std::uint64_t>(info.resident_size);
+    task_vm_info_data_t info;
+    if (!task_footprint(info)) return 0;
+    return static_cast<std::uint64_t>(info.phys_footprint);
 #else
     // /proc/self/statm: "size resident shared text lib data dt", in pages.
     FILE* f = std::fopen("/proc/self/statm", "r");
@@ -62,11 +72,13 @@ std::uint64_t rss_now() {
 }
 
 std::uint64_t rss_peak() {
+#if defined(__APPLE__)
+    task_vm_info_data_t info;
+    if (!task_footprint(info)) return 0;
+    return static_cast<std::uint64_t>(info.ledger_phys_footprint_peak);
+#else
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
-#if defined(__APPLE__)
-    return static_cast<std::uint64_t>(ru.ru_maxrss);          // bytes
-#else
     return static_cast<std::uint64_t>(ru.ru_maxrss) * 1024u;  // kilobytes
 #endif
 }

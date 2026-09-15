@@ -54,6 +54,7 @@
 #include "reks_grad_arch.h"
 #include "reks_stage.h"
 #include "psi4/libfock/v.h"
+#include "psi4/scfgrad/jk_grad.h"
 #include <vector>
 #include <memory>
 #include <utility>
@@ -186,7 +187,7 @@ class REKS : public HF {
     ///       [+ W_anti half-derivative overlap],  times scale.
     struct SweepTarget {
         SweepKind kind = SweepKind::State;
-        int cassette = -1;
+        int cassette = -1;              ///< index into si_cassettes_
         int root = -1;                 ///< State
         int I = -1;                    ///< NacModel / NacResidual
         int J = -1;
@@ -196,23 +197,25 @@ class REKS : public HF {
         std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
         SharedMatrix P_ao;             ///< channel (A) density
         SharedMatrix W_ao;             ///< channel (B) energy-weighted (Pulay) density
-        /// Channels (D)+(E), folded per (L, spin): derivative-Fock contraction
-        /// tr(R T^{s,l(2e)}_L) with R = (U V^T + V U^T)/2 = Ca M_tot Ca^T,
-        /// M_tot the weight-folded MO response + carrier aggregate (symmetric).
-        struct RTEntry {
-            int L;
-            int spin;
-            SharedMatrix U_ao;  ///< Ca M_tot
-            SharedMatrix V_ao;  ///< Ca
+        /// Channels (D)+(E), factored: the derivative-Fock contraction
+        /// sum_{L,s} tr(R^s_L T^{s,l(2e)}_L) with
+        ///   R^s_L = w[L] (CY_occ N^s_L Ca_occ^T + transpose) + Ca_act A^{L,s} Ca_act^T,
+        /// w = C^SA_L over the SA microstates, CY_occ = (Ca Zt)[:, 0:n_p] the response
+        /// column over the occupied window, A^{L,s} the symmetric carrier aggregate
+        /// (0.5 x weight both ways). Empty w and no carriers: no response.
+        UV::ResponseColumn resp;
+        [[nodiscard]] bool has_response() const {
+            return (!resp.w.empty() && resp.CY_occ) || !resp.carriers.empty();
+        }
+        /// Channel (F): the K2c cross-Coulomb bilinears of the ERI carriers,
+        /// weight * d'(E_pq|E_rs)_J with E_xy = C_act E^{xy} C_act^T over the
+        /// active orbitals C_act (nso x n_active); one JKGrad active tile.
+        struct ActiveTile {
+            SharedMatrix C_act;
+            std::vector<scfgrad::ActiveTileCarrier> carriers;
         };
-        std::vector<RTEntry> rt_entries;
-        /// Channel (F): weight * d'(D1|D2)_J cross-Coulomb bilinears.
-        struct FEntry {
-            SharedMatrix D1_ao;
-            SharedMatrix D2_ao;
-            double weight;
-        };
-        std::vector<FEntry> f_entries;
+        ActiveTile tile;
+        [[nodiscard]] bool has_tile() const { return tile.C_act && !tile.carriers.empty(); }
         /// NacResidual only: antisymmetric transition density contracted with
         /// the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;

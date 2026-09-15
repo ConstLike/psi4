@@ -40,6 +40,7 @@
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/matrix.h"
 
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <sstream>
@@ -4294,8 +4295,8 @@ BlockOPoints::BlockOPoints(SharedVector x, SharedVector y, SharedVector z, Share
     populate();
 }
 BlockOPoints::BlockOPoints(size_t index, size_t npoints, double *x, double *y, double *z, double *w,
-                           std::shared_ptr<BasisExtents> extents)
-    : index_(index), npoints_(npoints), x_(x), y_(y), z_(z), w_(w), extents_(extents) {
+                           std::shared_ptr<BasisExtents> extents, const int *parent)
+    : index_(index), npoints_(npoints), x_(x), y_(y), z_(z), w_(w), parent_(parent), extents_(extents) {
     bound();
     populate();
 }
@@ -4560,7 +4561,7 @@ void PseudospectralGrid::buildGridFromOptions() {
 }
 
 MolecularGrid::MolecularGrid(std::shared_ptr<Molecule> molecule)
-    : debug_(0), molecule_(molecule), npoints_(0), max_points_(0), max_functions_(0) {}
+    : debug_(0), molecule_(molecule), npoints_(0), max_points_(0), max_functions_(0), parent_(nullptr) {}
 MolecularGrid::~MolecularGrid() {
     if (npoints_) {
         delete[] x_;
@@ -4568,16 +4569,35 @@ MolecularGrid::~MolecularGrid() {
         delete[] z_;
         delete[] w_;
     }
+    delete[] parent_;
 }
 
 void MolecularGrid::block(int max_points, int min_points, double max_radius) {
+    // The unblocked points run atom by atom in atomic_grids_ order, so the parent of
+    // every point follows from the per-atom counts; the blocker permutes it with the
+    // points.
+    std::vector<int> parent_ref(npoints_);
+    {
+        size_t offset = 0;
+        for (size_t A = 0; A < atomic_grids_.size(); ++A) {
+            std::fill(parent_ref.begin() + offset, parent_ref.begin() + offset + atomic_grids_[A].size(),
+                      static_cast<int>(A));
+            offset += atomic_grids_[A].size();
+        }
+        if (offset != static_cast<size_t>(npoints_))
+            throw PSIEXCEPTION("MolecularGrid::block: atomic grids do not account for every point.");
+    }
+
     std::shared_ptr<GridBlocker> blocker;
     if (options_.blockscheme == "NAIVE") {
-        blocker = std::make_shared<NaiveGridBlocker>(npoints_, x_, y_, z_, w_, max_points, min_points, max_radius, extents_);
+        blocker = std::make_shared<NaiveGridBlocker>(npoints_, x_, y_, z_, w_, parent_ref.data(), max_points,
+                                                     min_points, max_radius, extents_);
     } else if (options_.blockscheme == "OCTREE") {
-        blocker = std::make_shared<OctreeGridBlocker>(npoints_, x_, y_, z_, w_, max_points, min_points, max_radius, extents_);
+        blocker = std::make_shared<OctreeGridBlocker>(npoints_, x_, y_, z_, w_, parent_ref.data(), max_points,
+                                                      min_points, max_radius, extents_);
     } else if (options_.blockscheme == "ATOMIC") {
-        blocker = std::make_shared<AtomicGridBlocker>(npoints_, x_, y_, z_, w_, max_points, min_points, max_radius, extents_, molecule_, atomic_grids_);
+        blocker = std::make_shared<AtomicGridBlocker>(npoints_, x_, y_, z_, w_, parent_ref.data(), max_points,
+                                                      min_points, max_radius, extents_, molecule_, atomic_grids_);
     }
 
     blocker->set_print(options_.print);
@@ -4590,11 +4610,13 @@ void MolecularGrid::block(int max_points, int min_points, double max_radius) {
     delete[] y_;
     delete[] z_;
     delete[] w_;
+    delete[] parent_;
 
     x_ = blocker->x();
     y_ = blocker->y();
     z_ = blocker->z();
     w_ = blocker->w();
+    parent_ = blocker->parent();
 
     npoints_ = blocker->npoints();
     max_points_ = blocker->max_points();
@@ -4653,7 +4675,6 @@ void MolecularGrid::postProcess(std::shared_ptr<BasisExtents> extents, int max_p
     extents_ = extents;
     primary_ = extents_->basis();
 
-    // => Remove points that are very distant <= //
     if (options_.remove_distant_points) {
         remove_distant_points(extents_->maxR());
     }
@@ -4706,8 +4727,8 @@ void MolecularGrid::print_details(std::string out, int /*print*/) const {
 }
 
 GridBlocker::GridBlocker(const int npoints_ref, double const *x_ref, double const *y_ref, double const *z_ref,
-                         double const *w_ref, const int max_points, const int min_points, const double max_radius,
-                         std::shared_ptr<BasisExtents> extents)
+                         double const *w_ref, int const *parent_ref, const int max_points, const int min_points,
+                         const double max_radius, std::shared_ptr<BasisExtents> extents)
     : debug_(0),
       print_(1),
       npoints_ref_(npoints_ref),
@@ -4715,18 +4736,20 @@ GridBlocker::GridBlocker(const int npoints_ref, double const *x_ref, double cons
       y_ref_(y_ref),
       z_ref_(z_ref),
       w_ref_(w_ref),
+      parent_ref_(parent_ref),
       tol_max_points_(max_points),
       tol_min_points_(min_points),
       tol_max_radius_(max_radius),
-      extents_(extents) {}
+      extents_(extents),
+      parent_(nullptr) {}
 GridBlocker::~GridBlocker() {}
 
 AtomicGridBlocker::AtomicGridBlocker(const int npoints_ref, double const *x_ref, double const *y_ref,
-                                     double const *z_ref, double const *w_ref, const int max_points,
-                                     const int min_points, const double max_radius,
+                                     double const *z_ref, double const *w_ref, int const *parent_ref,
+                                     const int max_points, const int min_points, const double max_radius,
                                      std::shared_ptr<BasisExtents> extents, const std::shared_ptr<Molecule> molecule,
                                      const std::vector<std::vector<MassPoint>> atomic_grids)
-    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, max_points, min_points, max_radius, extents),
+    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, parent_ref, max_points, min_points, max_radius, extents),
       molecule_(molecule),
       atomic_grids_(atomic_grids) {}
 AtomicGridBlocker::~AtomicGridBlocker() {}
@@ -4734,16 +4757,11 @@ void AtomicGridBlocker::block() {
     npoints_ = npoints_ref_;
     max_points_ = tol_max_points_;
 
-    auto nat = molecule_->natom();
-
-    // TODO: add option to re-assign grid points to closest atom.
-    // Needed to make a spatial close subdivision for atomic blocking.
-
-    // Need this for BlockOPoints.
     x_ = new double[npoints_];
     y_ = new double[npoints_];
     z_ = new double[npoints_];
     w_ = new double[npoints_];
+    parent_ = new int[npoints_];
 
     atomic_blocks_.clear();
     atomic_blocks_.resize(molecule_->natom());
@@ -4756,15 +4774,16 @@ void AtomicGridBlocker::block() {
         size_t points_per_atom = atomic_grids_[i].size();
         for (size_t Q = 0; Q < points_per_atom; Q += max_points_) {
             size_t n = (Q + max_points_ >= points_per_atom ? points_per_atom - Q : max_points_);
-            // Need to split up the MassPoint into individual components and assign to arrays.
             for (size_t N = 0; N < n; N++) {
                 x_[point_index + N] = atomic_grids_[i][Q + N].x;
                 y_[point_index + N] = atomic_grids_[i][Q + N].y;
                 z_[point_index + N] = atomic_grids_[i][Q + N].z;
                 w_[point_index + N] = atomic_grids_[i][Q + N].w;
+                parent_[point_index + N] = static_cast<int>(i);
             }
             auto bop = std::make_shared<BlockOPoints>(block_index, n, &x_[point_index], &y_[point_index],
-                                                      &z_[point_index], &w_[point_index], extents_);
+                                                      &z_[point_index], &w_[point_index], extents_,
+                                                      &parent_[point_index]);
             if (bop->local_nbf()) {
                 bop->set_parent_atom(i);
                 blocks_.push_back(bop);
@@ -4774,7 +4793,6 @@ void AtomicGridBlocker::block() {
             point_index += n;
         }
     }
-    // Determine max_functions per block and collocation size.
     max_functions_ = 0;
     collocation_size_ = 0;
     for (size_t A = 0; A < blocks_.size(); A++) {
@@ -4787,9 +4805,10 @@ void AtomicGridBlocker::block() {
 }
 
 NaiveGridBlocker::NaiveGridBlocker(const int npoints_ref, double const *x_ref, double const *y_ref, double const *z_ref,
-                                   double const *w_ref, const int max_points, const int min_points,
-                                   const double max_radius, std::shared_ptr<BasisExtents> extents)
-    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, max_points, min_points, max_radius, extents) {}
+                                   double const *w_ref, int const *parent_ref, const int max_points,
+                                   const int min_points, const double max_radius,
+                                   std::shared_ptr<BasisExtents> extents)
+    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, parent_ref, max_points, min_points, max_radius, extents) {}
 NaiveGridBlocker::~NaiveGridBlocker() {}
 void NaiveGridBlocker::block() {
     npoints_ = npoints_ref_;
@@ -4799,16 +4818,18 @@ void NaiveGridBlocker::block() {
     y_ = new double[npoints_];
     z_ = new double[npoints_];
     w_ = new double[npoints_];
+    parent_ = new int[npoints_];
 
     ::memcpy((void *)x_, (void *)x_ref_, sizeof(double) * npoints_);
     ::memcpy((void *)y_, (void *)y_ref_, sizeof(double) * npoints_);
     ::memcpy((void *)z_, (void *)z_ref_, sizeof(double) * npoints_);
     ::memcpy((void *)w_, (void *)w_ref_, sizeof(double) * npoints_);
+    ::memcpy((void *)parent_, (void *)parent_ref_, sizeof(int) * npoints_);
 
     blocks_.clear();
     for (size_t Q = 0; Q < npoints_; Q += max_points_) {
         size_t n = (Q + max_points_ >= npoints_ ? npoints_ - Q : max_points_);
-        auto bop = std::make_shared<BlockOPoints>(Q, n, &x_[Q], &y_[Q], &z_[Q], &w_[Q], extents_);
+        auto bop = std::make_shared<BlockOPoints>(Q, n, &x_[Q], &y_[Q], &z_[Q], &w_[Q], extents_, &parent_[Q]);
         // prevent blocks without bf that will crash collocation caching
         if (bop->local_nbf()) {
             blocks_.push_back(bop);
@@ -4826,10 +4847,10 @@ void NaiveGridBlocker::block() {
 
 }
 OctreeGridBlocker::OctreeGridBlocker(const int npoints_ref, double const *x_ref, double const *y_ref,
-                                     double const *z_ref, double const *w_ref, const int max_points,
-                                     const int min_points, const double max_radius,
+                                     double const *z_ref, double const *w_ref, int const *parent_ref,
+                                     const int max_points, const int min_points, const double max_radius,
                                      std::shared_ptr<BasisExtents> extents)
-    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, max_points, min_points, max_radius, extents) {}
+    : GridBlocker(npoints_ref, x_ref, y_ref, z_ref, w_ref, parent_ref, max_points, min_points, max_radius, extents) {}
 OctreeGridBlocker::~OctreeGridBlocker() {}
 void OctreeGridBlocker::block() {
     // K-PR Octree algorithm (Rob Parrish and Justin Turney)
@@ -4987,18 +5008,19 @@ void OctreeGridBlocker::block() {
         if (completed) break;
     }
 
-    // Move stuff over
+    // Flatten completed_tree into per-block contiguous arrays; parent_ is
+    // permuted along with the points via parent_ref_[delta].
     x_ = new double[npoints_];
     y_ = new double[npoints_];
     z_ = new double[npoints_];
     w_ = new double[npoints_];
+    parent_ = new int[npoints_];
 
     int index = 0;
     int unique_block = 0;
     if (bench_) {
         auto mode = std::ostream::app;
         printer = std::make_shared<PsiOutStream>("finished_blocks.dat", mode);
-        // outfile->Printf(fh_blocks, "#  %4s %15s %15s %15s %15s\n", "ID", "X", "Y", "Z", "W");
     }
     for (size_t A = 0; A < completed_tree.size(); A++) {
         std::vector<int> block = completed_tree[A];
@@ -5008,6 +5030,7 @@ void OctreeGridBlocker::block() {
             y_[index] = y[delta];
             z_[index] = z[delta];
             w_[index] = w[delta];
+            parent_[index] = parent_ref_[delta];
             if (bench_)
                 printer->Printf("   %4d %15.6E %15.6E %15.6E %15.6E\n", unique_block, x_[index], y_[index], z_[index],
                                 w_[index]);
@@ -5022,8 +5045,8 @@ void OctreeGridBlocker::block() {
     for (size_t A = 0; A < completed_tree.size(); A++) {
         std::vector<int> block = completed_tree[A];
         if (!block.size()) continue;
-        auto bop =
-            std::make_shared<BlockOPoints>(A, block.size(), &x_[index], &y_[index], &z_[index], &w_[index], extents_);
+        auto bop = std::make_shared<BlockOPoints>(A, block.size(), &x_[index], &y_[index], &z_[index], &w_[index],
+                                                  extents_, &parent_[index]);
         // BlockOPoints construction performs additional pruning. Need to test if any points remain.
         if (bop->local_nbf()) {
             blocks_.push_back(bop);

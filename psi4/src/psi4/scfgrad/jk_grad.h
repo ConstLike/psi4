@@ -43,22 +43,28 @@ class MintsHelper;
 
 namespace scfgrad {
 
-/// One weighted density set for the JK gradient: the engine accumulates
-///   wJ_d * dJ[D_d]/dx  and  wK_d * dK[D_d]/dx
-/// into the set's output slot, all sets in a single derivative-integral
-/// sweep. Cb == Ca (same object) marks a restricted set; nb <= na is
-/// required (swap spins at the call site). Weights may be negative; every
-/// contraction is linear in the accumulated tensors. The wK gradient (LRC)
-/// reuses wK.
+/// One output slot of a density set with its J and K weights.
+struct JKGradSlotWeight {
+    int slot;
+    double wJ;
+    double wK;
+};
+
+/// One weighted density set for the JK gradient: the engine forms the set's
+/// contractions once and accumulates
+///   wJ * dJ[D]/dx  and  wK * dK[D]/dx
+/// into every listed slot with that slot's weights, all sets in a single
+/// derivative-integral sweep. Cb == Ca (same object) marks a restricted set;
+/// nb <= na is required (swap spins at the call site). Weights may be
+/// negative; every contraction is linear in the accumulated tensors. The wK
+/// gradient (LRC) reuses wK.
 struct JKGradDensitySet {
     SharedMatrix Ca;
     SharedMatrix Cb;
     SharedMatrix Da;
     SharedMatrix Db;
     SharedMatrix Dt;
-    double wJ;
-    double wK;
-    int slot;
+    std::vector<JKGradSlotWeight> slots;
 };
 
 /// One bilinear (cross) density set: the engine accumulates into its slot
@@ -84,6 +90,31 @@ struct JKGradCrossSet {
     int slot;
 };
 
+/// One carrier of an active tile: the J-only bilinear
+///   weight * dJx(E_pq, E_rs)/dx,   E_xy = C_act E^{xy} C_act^T,
+///   E^{xy} = 0.5 (e_x e_y^T + e_y e_x^T)
+/// over the tile's active orbitals (p, q, r, s index the columns of C_act).
+struct ActiveTileCarrier {
+    int p;
+    int q;
+    int r;
+    int s;
+    double weight;
+};
+
+/// One active tile: the cross-Coulomb bilinears of its carriers over the
+/// active orbitals C_act (nso x Na), accumulated into its slot's Coulomb
+/// gradient. The DF engine contracts the tile in the active basis and never
+/// forms the AO pair densities; the direct engine expands each carrier into
+/// a J-only cross set.
+struct JKGradActiveTile {
+    SharedMatrix C_act;
+    std::vector<ActiveTileCarrier> carriers;
+    int slot;
+};
+
+/// Base J/K/wK nuclear-gradient engine over density/cross/tile sets tagged
+/// by output slot; compute_gradient() forms them in one sweep into slot_gradients().
 class JKGrad {
 
 protected:
@@ -117,16 +148,20 @@ protected:
     /// Cross (bilinear) list filled by add_cross_density(); gradient-only.
     std::vector<JKGradCrossSet> cross_sets_;
 
-    /// Working lists for one compute_gradient call: density_sets_ and
-    /// cross_sets_, or the single legacy Ca_/Cb_/Da_/Db_/Dt_ set at weight 1
-    /// when both lists are empty. Validates cross sets, forms any missing
-    /// dense D1 from the factors, and sizes slot_gradients_. Throws on an
-    /// incomplete set and on cross sets under do_wK.
+    /// Active tiles filled by add_active_tile(); gradient-only.
+    std::vector<JKGradActiveTile> active_tiles_;
+
+    /// Working lists for one compute_gradient call: density_sets_,
+    /// cross_sets_ and active_tiles_, or the single legacy Ca_/Cb_/Da_/Db_/Dt_
+    /// set at weight 1 when all lists are empty. Validates cross sets, forms
+    /// any missing dense D1 from the factors, and sizes slot_gradients_.
+    /// Throws on an incomplete set and on cross sets under do_wK.
     std::vector<JKGradDensitySet> dens_;
     std::vector<JKGradCrossSet> cross_;
+    std::vector<JKGradActiveTile> tiles_;
     void stage_densities();
 
-    /// Slot count staged for this call: 1 + max slot over both lists.
+    /// Slot count staged for this call: 1 + max slot over the lists.
     int n_slots_ = 1;
 
     /// Per-slot gradient maps ("Coulomb"/"Exchange"/"Exchange,LR");
@@ -181,6 +216,14 @@ public:
                      SharedMatrix Db, SharedMatrix Dt, double wJ, double wK);
 
     /**
+    * Multi-slot variant: the set's contractions are formed once and land in
+    * every listed slot with that slot's weights (a density shared by several
+    * targets costs one K stream). Slots may repeat; an empty list is an error.
+    */
+    void add_density(SharedMatrix Ca, SharedMatrix Cb, SharedMatrix Da, SharedMatrix Db,
+                     SharedMatrix Dt, const std::vector<JKGradSlotWeight>& slots);
+
+    /**
     * Append one bilinear (cross) set, accumulated into slot_gradients(slot):
     * wJ * dJx(D1, D2t)/dx + wK * dKx(D1, D2s)/dx with
     * cross(D1, D2) == quad(D1+D2) - quad(D1) - quad(D2) of the quadratic
@@ -194,9 +237,19 @@ public:
                            double wJ, double wK);
 
     /**
-     * Cutoff for individual contributions to the J/K matrices
-     * Eventually we hope to use Schwarz/MBIE/Density cutoffs,
-     * for now just Schwarz
+    * Append one active tile, accumulated into slot_gradients(slot)["Coulomb"]:
+    * sum over carriers of weight * dJx(E_pq, E_rs)/dx with the pair densities
+    * E_xy = C_act E^{xy} C_act^T, E^{xy} = 0.5 (e_x e_y^T + e_y e_x^T), over
+    * the columns of C_act (nso x Na). Equals add_cross_density(slot, null,
+    * null, E_pq, null, null, E_rs, weight, 0) per carrier without forming the
+    * AO pair densities. Gradient-only.
+    */
+    void add_active_tile(int slot, SharedMatrix C_act,
+                         const std::vector<ActiveTileCarrier>& carriers);
+
+    /**
+     * Cutoff for individual contributions to the J/K matrices,
+     * screened by the Schwarz bound on shell-quartet magnitude.
      * @param cutoff ceiling of magnitude of elements to be
      *        ignored if possible
      */
@@ -252,8 +305,6 @@ public:
 
     /// Per-slot gradients of the last compute_gradient; slot 0 == gradients().
     std::map<std::string, SharedMatrix>& slot_gradients(int slot) { return slot_gradients_.at(slot); }
-    /// Slot count of the last compute_gradient call.
-    int n_slots() const { return n_slots_; }
 
     virtual void compute_gradient() = 0;
     virtual void compute_hessian() = 0;
@@ -261,6 +312,17 @@ public:
     virtual void print_header() const = 0;
 };
 
+/// Three-index intermediates of the DF gradient: one entry per K stream
+/// ((A|ij), and (A|w|ij) under LRC) and per cross-stream side ((A|Uj),
+/// (A|Vj)), each naux x cols row-major, identified by (PSIO unit, name).
+/// Held in core when every declared entry fits the budget, else striped on
+/// the PSIO units; consumers address row blocks through write_rows() /
+/// rows() and transform through metric_transform() without seeing the
+/// backend.
+class DFJKGradStripes;
+
+/// Density-fitted J/K/wK gradient engine: builds the (A|mn)-type three-index
+/// stripes (DFJKGradStripes) and contracts them through the fitting metric.
 class DFJKGrad : public JKGrad {
 
 protected:
@@ -268,6 +330,11 @@ protected:
     std::shared_ptr<MintsHelper> mints_;
 
     std::shared_ptr<PSIO> psio_;
+
+    /// The (A|ij)-type intermediates of the current compute_gradient call.
+    std::unique_ptr<DFJKGradStripes> stripes_;
+    /// Doubles of memory_ left for block buffers after the in-core stripes.
+    size_t block_memory() const;
 
     /// Number of threads for DF integrals
     int df_ints_num_threads_;
@@ -298,6 +365,17 @@ protected:
     /// as dvec_.
     std::vector<SharedVector> dvec_x1_;
     std::vector<SharedVector> dvec_x2_;
+
+    /// Per-tile active pair integrals (A|xy) = C_act^T (A|mn) C_act as
+    /// naux x Na^2 in build_Amn_terms, metric-transformed in place to
+    /// d^A_xy = (A|B)^-1 (B|xy) in build_AB_inv_terms, where the carrier
+    /// contraction G^A_xy = sum_c w_c [d^A_rs E^{pq}_xy + d^A_pq E^{rs}_xy]
+    /// (= d Ws with the symmetric Na^2 x Na^2 carrier weight matrix Ws) is
+    /// formed as well. Gamma^A = C_act G^A C_act^T is the tile's Coulomb
+    /// stripe (build_Amn_x_terms) and d Ws d^T = G d^T its aux-space density
+    /// (build_AB_x_terms).
+    std::vector<SharedMatrix> tile_d_;
+    std::vector<SharedMatrix> tile_G_;
 
 public:
     DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints);
@@ -339,6 +417,8 @@ public:
     void set_df_ints_num_threads(int val) { df_ints_num_threads_ = val; }
 };
 
+/// Direct (exact-ERI) J/K/wK gradient engine: contracts derivative
+/// shell-quartet integrals against the AO densities without density fitting.
 class DirectJKGrad : public JKGrad {
 
 protected:

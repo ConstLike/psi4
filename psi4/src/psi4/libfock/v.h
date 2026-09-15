@@ -43,58 +43,6 @@ class DFTGrid;
 class SuperFunctional;
 class BlockOPoints;
 
-/// One grid block's XC kernel snapshot, deep-copied at evaluation time:
-/// named read-only pointers into the owning XCKernelData::slab, each an
-/// npoints-long slice, contiguous in the slab in this declaration order.
-/// For an LDA-only functional the GGA pointers stay nullptr and are never
-/// dereferenced. Valid only for the density and grid the kernel was
-/// evaluated on.
-struct XCKernelBlock {
-    // Density point values
-    const double* rho_a = nullptr;
-    const double* rho_b = nullptr;
-    // Second functional derivatives, rho-rho
-    const double* v2_rho2_aa = nullptr;
-    const double* v2_rho2_ab = nullptr;
-    const double* v2_rho2_bb = nullptr;
-    // Density gradient and gamma point values (GGA)
-    const double* rho_ax = nullptr;
-    const double* rho_ay = nullptr;
-    const double* rho_az = nullptr;
-    const double* rho_bx = nullptr;
-    const double* rho_by = nullptr;
-    const double* rho_bz = nullptr;
-    const double* gamma_aa = nullptr;
-    const double* gamma_ab = nullptr;
-    const double* gamma_bb = nullptr;
-    // First functional derivatives, gamma (GGA)
-    const double* v_gamma_aa = nullptr;
-    const double* v_gamma_ab = nullptr;
-    const double* v_gamma_bb = nullptr;
-    // Second functional derivatives, gamma-gamma (GGA)
-    const double* v2_gamma_aa_gamma_aa = nullptr;
-    const double* v2_gamma_aa_gamma_ab = nullptr;
-    const double* v2_gamma_aa_gamma_bb = nullptr;
-    const double* v2_gamma_ab_gamma_ab = nullptr;
-    const double* v2_gamma_ab_gamma_bb = nullptr;
-    const double* v2_gamma_bb_gamma_bb = nullptr;
-    // Second functional derivatives, rho-gamma (GGA)
-    const double* v2_rho_a_gamma_aa = nullptr;
-    const double* v2_rho_a_gamma_ab = nullptr;
-    const double* v2_rho_a_gamma_bb = nullptr;
-    const double* v2_rho_b_gamma_aa = nullptr;
-    const double* v2_rho_b_gamma_ab = nullptr;
-    const double* v2_rho_b_gamma_bb = nullptr;
-};
-/// blocks[Q] is grid_->blocks()[Q]'s snapshot, pointing into slab: one
-/// contiguous block-major allocation for all blocks' slices.
-/// doubles = slab.size() (cache-budget accounting).
-struct XCKernelData {
-    std::vector<XCKernelBlock> blocks;
-    std::vector<double> slab;
-    size_t doubles = 0;
-};
-
 // => BASE CLASS <= //
 
 /**
@@ -205,9 +153,6 @@ class PSI_API VBase {
     virtual void compute_Vx(const std::vector<SharedMatrix> Dx, std::vector<SharedMatrix> ret);
     virtual std::vector<SharedMatrix> compute_fock_derivatives();
     virtual SharedMatrix compute_gradient();
-    /// Grid-response part of the XC nuclear gradient omitted by compute_gradient.
-    /// Throws by default.
-    virtual SharedMatrix compute_gradient_grid_response();
     virtual SharedMatrix compute_hessian();
 
     void set_print(int print) { print_ = print; }
@@ -269,12 +214,6 @@ class RV : public VBase {
 
 class UV : public VBase {
    protected:
-    /// kernel == nullptr evaluates rho/gamma/fxc at the set_D density per
-    /// block; kernel != nullptr skips that evaluation and reads the
-    /// deep-copied per-block data instead (phi via prepare_basis_only).
-    void compute_Vx_impl(const std::vector<SharedMatrix>& Dx, std::vector<SharedMatrix>& ret,
-                         XCKernelData* kernel);
-
     /// Per-thread scratch, retained across calls and rebuilt only when Shape changes.
     /// Buffers are zeroed before use; retention alone does not clear them.
     struct MicrostateScratch {
@@ -322,7 +261,157 @@ class UV : public VBase {
     };
     MicrostateScratch ms_scratch_;
 
+    /// Per-thread scratch of compute_Vx_microstates_mo, retained across calls and rebuilt
+    /// only when Shape changes. Accumulators are zeroed per call or per block by the sweep.
+    struct ResponseScratch {
+        struct Shape {
+            int nbf = -1;
+            int nmo = -1;
+            int n_p = -1;
+            int nact = -1;
+            int n_micro = -1;
+            int n_strings = -1;
+            int ncols = -1;
+            int n_eval = -1;     ///< keys evaluated on the fly per block (not memoized)
+            int chunk = -1;      ///< keys per batched functional call; 0 when n_eval == 0
+            int max_points = -1;
+            int max_functions = -1;
+            int ansatz = -1;
+            int num_threads = -1;
+            bool operator==(const Shape& o) const {
+                return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
+                       n_micro == o.n_micro && n_strings == o.n_strings && ncols == o.ncols &&
+                       n_eval == o.n_eval && chunk == o.chunk && max_points == o.max_points &&
+                       max_functions == o.max_functions && ansatz == o.ansatz &&
+                       num_threads == o.num_threads;
+            }
+        };
+        struct Thread {
+            SharedMatrix Cloc, chi, chix, chiy, chiz;
+            SharedMatrix ClocY, lam, lamx, lamy, lamz;
+            SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam;
+            SharedMatrix Q0, Qx, Qy, Qz, wa;
+            /// Trial-density pieces and class potentials per column: [ncols][1+nact][4][max_points].
+            std::vector<double> pieces, acc;
+            /// One (L, column) pair's trial densities, gamma contractions and coefficients.
+            std::vector<double> trial, coef;
+            /// Kernel slices of the on-the-fly keys on the current block: [n_eval][nslices][npoints].
+            std::vector<double> eval_slab;
+            std::map<std::string, SharedVector> bin;
+            std::shared_ptr<SuperFunctional> bworker;
+            /// Weighted-AO occupied rows per column: [ncols][n_p][nbf].
+            std::vector<double> wrows;
+        };
+        Shape shape;
+        std::vector<Thread> threads;
+    };
+    ResponseScratch rx_scratch_;
+
+    /// Per-thread scratch of compute_gradient_microstates_mo, retained across calls and
+    /// rebuilt only when Shape changes. Accumulators are zeroed per block by the sweep.
+    struct GradientScratch {
+        struct Shape {
+            int nbf = -1;
+            int nmo = -1;
+            int n_p = -1;
+            int nact = -1;
+            int n_micro = -1;
+            int n_strings = -1;
+            int n_keys = -1;
+            int ntargets = -1;
+            int n_resp = -1;     ///< targets carrying a response column
+            int chunk = -1;      ///< keys per batched functional call
+            int max_points = -1;
+            int max_functions = -1;
+            int ansatz = -1;
+            int fderiv = -1;     ///< functional derivative level (2 when any target responds)
+            int num_threads = -1;
+            int natom = -1;
+            bool operator==(const Shape& o) const {
+                return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
+                       n_micro == o.n_micro && n_strings == o.n_strings && n_keys == o.n_keys &&
+                       ntargets == o.ntargets && n_resp == o.n_resp && chunk == o.chunk &&
+                       max_points == o.max_points && max_functions == o.max_functions &&
+                       ansatz == o.ansatz && fderiv == o.fderiv && num_threads == o.num_threads &&
+                       natom == o.natom;
+            }
+        };
+        struct Thread {
+            SharedMatrix Cloc, chi, chix, chiy, chiz;
+            /// Response columns on the block, one per responding target: local CY_occ and
+            /// lam = phi CY_occ with its gradient.
+            std::vector<SharedMatrix> ClocY, lam, lamx, lamy, lamz;
+            SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
+            /// Functional values per key on the block [n_keys][nval][npoints]: the first
+            /// derivatives, then (at fderiv 2) the kernel slices in KernelSlice order.
+            std::vector<double> vals_slab;
+            /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
+            std::vector<double> vec1;
+            /// Response pieces per responding target [n_resp][1+nact][4][max_points], one
+            /// (target, L) trial density [8][max_points], its coefficients [9][max_points].
+            std::vector<double> pieces, trial, rcoef;
+            /// Class accumulators: base-density family per target [ntargets][1+nact][ngD][max_points],
+            /// response-density family per responding target [n_resp][1+nact][4][max_points],
+            /// carrier factors [n_resp][max_points][nact] and [n_resp][3][max_points][nact],
+            /// partition-weight integrand per target [ntargets][max_points].
+            std::vector<double> accD, accP, R, R2, I;
+            /// Per-target contraction work: term-1 factors and U, term-2 stacks and T2.
+            SharedMatrix TA, tC, U1, Q, Q2, T2;
+            std::vector<double> colsum, dw;
+            std::vector<SharedMatrix> G;
+            std::map<std::string, SharedVector> bin;
+            std::shared_ptr<SuperFunctional> bworker;
+        };
+        Shape shape;
+        std::vector<Thread> threads;
+    };
+    GradientScratch gx_scratch_;
+
    public:
+    /// Microstates over one MO basis: Ca (nbf x nmo), core columns [0, Ncore) occupied in
+    /// both spins, active columns [Ncore, Ncore+nact) occupied per string; occ_a[L] / occ_b[L]
+    /// are the 0/1 occupations of the nact active orbitals.
+    struct MicrostateSet {
+        SharedMatrix Ca;
+        int Ncore = 0;
+        int nact = 0;
+        std::vector<std::vector<double>> occ_a, occ_b;
+    };
+
+    /// One output column of compute_Vx_microstates_mo. Its trial density for set
+    /// microstate L and spin s is
+    ///   rho^{c,s}_L = w[L] (CY_occ N^s_L Ca_occ^T + transpose) + Ca_act A^{c,L,s} Ca_act^T
+    /// with N^s_L the occupation of the n_p = Ncore+nact occupied columns (core 1), and
+    /// A^{c,L,s} the symmetric nact x nact aggregate of the carriers with that (L, spin).
+    /// Empty w or null CY_occ drops the first part; no carriers drops the second.
+    struct ResponseColumn {
+        std::vector<double> w;
+        SharedMatrix CY_occ;
+        struct Carrier {
+            int L = -1;
+            int spin = 0;
+            std::vector<double> A;
+        };
+        std::vector<Carrier> carriers;
+    };
+
+    /// Functional-derivative slices (vmicro::KernelSlice order) at the base densities of
+    /// distinct occupation-string pairs, one block-major slab per canonical key: key
+    /// (occ_a, occ_b) over the n_p occupied columns with occ_a <= occ_b lexicographically;
+    /// the mirror pair reads the same slab through vmicro::kernel_slice_mirror.
+    struct MicrostateKernelMemo {
+        int nslices = 0;
+        size_t total_points = 0;
+        /// Slab offset of each grid block: nslices x (points before the block).
+        std::vector<size_t> block_offset;
+        std::map<std::pair<std::vector<double>, std::vector<double>>, int> key_slab;
+        std::vector<std::vector<double>> slabs;
+        size_t doubles = 0;
+        /// Slab of the (possibly mirrored) key, or -1 when it is not memoized; swapped
+        /// reports whether the stored orientation is the mirror of (occ_a, occ_b).
+        int find(const std::vector<double>& occ_a, const std::vector<double>& occ_b, bool& swapped) const;
+    };
+
     UV(std::shared_ptr<SuperFunctional> functional, std::shared_ptr<BasisSet> primary, Options& options);
     ~UV() override;
 
@@ -337,43 +426,6 @@ class UV : public VBase {
     std::vector<SharedMatrix> compute_fock_derivatives() override;
     SharedMatrix compute_gradient() override;
     SharedMatrix compute_hessian() override;
-
-    /// Grid-response part of the XC nuclear gradient omitted by compute_gradient:
-    /// quadrature points translate rigidly with their parent atom and the Becke
-    /// nuclear-partition weights respond to all nuclear displacements.
-    /// Johnson, Gill, Pople, J. Chem. Phys. 98, 5612 (1993).
-    SharedMatrix compute_gradient_grid_response() override;
-
-    /// Basis-derivative part of d/dR tr(P^a V_xc^a[rho] + P^b V_xc^b[rho]) at
-    /// the set_D densities: f'-chain against the moving response density plus
-    /// the full f''-chain (rho and gamma blocks, alpha-beta coupled) against
-    /// the moving base density. UKS LDA/GGA; throws for MGGA/VV10. P is read
-    /// through its symmetric part.
-    SharedMatrix compute_response_gradient(SharedMatrix Pa, SharedMatrix Pb);
-
-    /// Grid-response part omitted by compute_response_gradient: partition-
-    /// weight derivatives against the bilinear integrand + rigid parent-atom
-    /// point translation.
-    SharedMatrix compute_response_gradient_grid_response(SharedMatrix Pa, SharedMatrix Pb);
-
-    /// Batched forms: one rho/fxc evaluation per block, applied to every
-    /// (Pa, Pb) pair; per-pair results are identical to the single-pair
-    /// calls.
-    std::vector<SharedMatrix> compute_response_gradient_batch(
-        const std::vector<std::pair<SharedMatrix, SharedMatrix>>& Ps);
-    std::vector<SharedMatrix> compute_response_gradient_grid_response_batch(
-        const std::vector<std::pair<SharedMatrix, SharedMatrix>>& Ps);
-
-    /// Evaluates the XC kernel (point values + deriv-2 functional values)
-    /// at the current set_D density; see XCKernelBlock for field meaning
-    /// and validity.
-    std::shared_ptr<XCKernelData> evaluate_vx_kernel();
-
-    /// compute_Vx from an evaluated XCKernelData: skips the per-block
-    /// compute_points / compute_functional. Bit-identical to compute_Vx at
-    /// the kernel's density.
-    void compute_Vx_cached(XCKernelData& kernel, const std::vector<SharedMatrix>& Dx,
-                           std::vector<SharedMatrix>& ret);
 
     /// Grid-direct microstate XC. For K microstates sharing the MO basis Ca_full
     /// (all nmo columns), computes WITHOUT materializing a per-microstate AO V_xc:
@@ -408,6 +460,40 @@ class UV : public VBase {
                                   int mo_lo = 0,
                                   std::vector<SharedMatrix>* Vfull_a = nullptr,
                                   std::vector<SharedMatrix>* Vfull_b = nullptr);
+
+    /// f_xc kernel memo over the distinct (occ_a, occ_b) keys of the set, canonical keys in
+    /// set order until the next slab would exceed budget_doubles; keys left out are
+    /// evaluated on the fly by compute_Vx_microstates_mo. One block-outer sweep: MO values,
+    /// string densities, one batched deriv-2 functional call per chunk of keys. LDA/GGA;
+    /// throws for MGGA and VV10. Prints one summary line.
+    std::shared_ptr<MicrostateKernelMemo> build_kernel_memo(const MicrostateSet& set, size_t budget_doubles);
+
+    /// One target of compute_gradient_microstates_mo: the microstate-weighted XC energy
+    /// gradient sum_L C_eff[L] dE_xc[rho_L]/dR and, when resp is set, the XC response
+    /// sum_{L,s} d/dR tr(R^{s}_L V_xc^s[rho_L]) of the column's trial densities
+    /// (ResponseColumn, carriers with A = 0.5 w symmetric). C_eff is indexed by set
+    /// microstate and may be shorter than the set (missing entries are zero).
+    struct GradientTarget {
+        std::vector<double> C_eff;
+        const ResponseColumn* resp = nullptr;
+    };
+
+    /// XC nuclear gradient (natom x 3) of every target in ONE block-outer sweep over the
+    /// host grid: basis-function derivatives plus the grid response (partition-weight
+    /// derivatives and rigid translation of every point with its parent atom). The
+    /// energy term supports LDA/GGA/MGGA; a target with a response requires LDA/GGA.
+    /// Throws for VV10 and for non-C1 symmetry.
+    std::vector<SharedMatrix> compute_gradient_microstates_mo(const MicrostateSet& set,
+                                                              const std::vector<GradientTarget>& targets);
+
+    /// Occupied MO rows of the class-weighted f_xc response of every column, grid-direct:
+    /// with V^{c,s}_L = f_xc[rho_L] applied to the column's trial density (ResponseColumn),
+    ///   rows[c][u][:]       = (Ca^T sum_L (V^{c,a}_L + V^{c,b}_L) Ca)[u][:]              u < Ncore
+    ///   rows[c][Ncore+i][:] = (Ca^T sum_L (N^a_{L,i} V^{c,a}_L + N^b_{L,i} V^{c,b}_L) Ca)[Ncore+i][:]
+    /// rows[c] is allocated n_p x nmo. Kernel slices come from memo (may be null or
+    /// partial); the rest are evaluated per block. LDA/GGA; throws for MGGA and VV10.
+    void compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
+                                   const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows);
 
     void print_header() const override;
 };
