@@ -3546,7 +3546,12 @@ void REKS::reks_common_init() {
             catalog_sector_view(s), std::move(sl_copy), {},
             reks::studio::CassetteRole::SI);
         c.run_sector = s;
-        if (!si_report.empty()) c.report_states = si_report[i];
+        if (!si_report.empty()) {
+            c.report_states = si_report[i];
+        } else if (c.n_active_orbitals() >= reks::kReportCapMinActive &&
+                   static_cast<int>(c.K_indices.size()) > reks::kReportCapStates) {
+            c.report_states = reks::kReportCapStates;
+        }
         si_cassettes_.push_back(std::move(c));
     }
 
@@ -4430,7 +4435,7 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // y1 and the relax forcing of Y's SA block.
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
-        solve_deck, fsys, si_cassettes_, sa_cassette_, union_cassette, reel_,
+        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, union_cassette, reel_,
         active_mo_indices_, eri_pool, functional_->x_alpha());
     _ss_gay.release();
 
@@ -4438,13 +4443,23 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // L space: the solve-deck X assemblies give the target patterns (their y1
     // relax fold included), the book collects them with the SA and Omega
     // patterns, and the JK part reads the MO-transformed cache.
-    std::vector<reks::cpreks::XResult> xrs;
+    std::vector<reks::cpreks::XResult> xrs(solve_deck.targets.size());
     ScopedStage _ss_gxd(stage_bucket(), "grad_assemble_X_deck");
-    for (size_t t = 0; t < solve_deck.targets.size(); ++t)
-        xrs.push_back(reks::cpreks::assemble_X(
-            solve_deck, static_cast<int>(t), rot,
-            si_cassettes_[solve_deck.targets[t].cassette], sa_cassette_, reel_,
-            active_mo_indices_, eri_pool, functional_->x_alpha()));
+    {
+        // The pair term values are the cassette's: one assembly per cassette
+        // over all of its targets.
+        std::vector<std::vector<int>> targets_of(si_cassettes_.size());
+        for (size_t t = 0; t < solve_deck.targets.size(); ++t)
+            targets_of[solve_deck.targets[t].cassette].push_back(static_cast<int>(t));
+        for (size_t ce = 0; ce < si_cassettes_.size(); ++ce) {
+            if (targets_of[ce].empty()) continue;
+            std::vector<reks::cpreks::XResult> xs = reks::cpreks::assemble_X(
+                solve_deck, targets_of[ce], rot, si_cassettes_[ce], sa_cassette_,
+                si_results_[ce], reel_, active_mo_indices_, functional_->x_alpha());
+            for (size_t k = 0; k < targets_of[ce].size(); ++k)
+                xrs[targets_of[ce][k]] = std::move(xs[k]);
+        }
+    }
     _ss_gxd.release();
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(

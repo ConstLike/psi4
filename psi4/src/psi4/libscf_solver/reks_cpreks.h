@@ -107,7 +107,8 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            double sa_fon_ceiling,
                            double stat_tol = 1e-5);
 
-/// Y_m of one target over the full flat v-range (sa then relax):
+/// Y_m of every listed target of one SI cassette over the full flat v-range
+/// (sa then relax), one vector per target in list order:
 /// Y_m[v] = sum_K w_KK dH_KK/dn_v
 ///        + sum_{K<L} w_KL ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ),
 /// with the damping chain D dH + H dD on damped pairs (PairShape::damped) under
@@ -116,25 +117,32 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra --
 /// the frozen-coefficient FON rows of a_I^T (H - E_J S) a_J. The
 /// rank-deficient-S eigenvalue correction applies to state targets only.
+/// The pair derivatives dH/dn, dS/dn depend on the cassette alone, so they are
+/// evaluated once and every target's weights are applied to them in the same
+/// pass. target_idx lists deck targets of si_cassette. sir is the cassette's SI
+/// result: its damped Hamiltonian feeds the damping chain and, with its blocked
+/// overlap, the rank-deficient-S correction (H c, S c, S^+ c); the targets'
+/// (c, E_m) are its eigenpairs, built at the FON snapshot `fons`.
 /// fock_aa_row/fock_aa are reel.fock_aa_row/reel.fock_aa: the active block of each
 /// microstate's MO Fock spin difference, which is what the SI coupling channels read.
 /// F_arows_a_L/F_arows_b_L stay for the SA Lagrangian derivative, which needs the
 /// full-MO columns instead.
-std::vector<double> assemble_Y(const studio::grad::GradDeck& deck,
-                               int target_idx,
-                               const FonSystem& fsys,
-                               const studio::Cassette& si_cassette,
-                               const studio::Cassette& sa_cassette,
-                               const studio::FONSnapshot& fons,
-                               const std::vector<double>& E_L,
-                               const std::vector<SharedMatrix>& F_arows_a_L,
-                               const std::vector<SharedMatrix>& F_arows_b_L,
-                               const std::vector<int>& active_mo_indices,
-                               const std::vector<int>& fock_aa_row,
-                               const std::vector<double>& fock_aa,
-                               const ActiveEriTiles& active_eri,
-                               const std::vector<double>& lagrangians,
-                               double hf_exchange_fraction);
+std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
+                                            const std::vector<int>& target_idx,
+                                            const FonSystem& fsys,
+                                            const studio::Cassette& si_cassette,
+                                            const studio::Cassette& sa_cassette,
+                                            const reks::SIResult& sir,
+                                            const studio::FONSnapshot& fons,
+                                            const std::vector<double>& E_L,
+                                            const std::vector<SharedMatrix>& F_arows_a_L,
+                                            const std::vector<SharedMatrix>& F_arows_b_L,
+                                            const std::vector<int>& active_mo_indices,
+                                            const std::vector<int>& fock_aa_row,
+                                            const std::vector<double>& fock_aa,
+                                            const ActiveEriTiles& active_eri,
+                                            const std::vector<double>& lagrangians,
+                                            double hf_exchange_fraction);
 
 /// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA
 /// coupling): y1 = -J^{-T} Y[relax]. Y is the flat assemble_Y vector; returns
@@ -153,10 +161,12 @@ struct FonRhs {
 /// dG/dn_sa (the relax Jacobian rows over the SA variables, same policy as J).
 /// Reads no Fock pattern, so it precedes the pattern book, whose target patterns
 /// carry the y1-weighted relax weights. si_cassettes is the host's full cassette
-/// list (each target indexes its own); union_si_cassette the pool fon_relax used.
+/// list (each target indexes its own), si_results their SI results in the same
+/// order; union_si_cassette the pool fon_relax used.
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
+                                     const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
                                      const studio::Cassette& union_si_cassette,
                                      const studio::Reel& reel,
@@ -331,18 +341,22 @@ SharedMatrix full_fock(const FockCacheMO& cache,
                        const std::vector<double>& V_b,
                        const SharedMatrix& xc_mo);
 
-/// Assembles target_idx's XResult (see above) over the rotation space `rot`. The
-/// occupation-difference channel's class rows (the pattern W_L) are folded in by
-/// solve_targets once the pattern rows exist.
-XResult assemble_X(const studio::grad::GradDeck& deck,
-                   int target_idx,
-                   const RotationSpace& rot,
-                   const studio::Cassette& si_cassette,
-                   const studio::Cassette& sa_cassette,
-                   const studio::Reel& reel,
-                   const std::vector<int>& active_mo_indices,
-                   const ActiveEriTiles& active_eri,
-                   double hf_exchange_fraction);
+/// Assembles the XResult (see above) of every listed deck target of si_cassette
+/// over the rotation space `rot`, one per target in list order. A pair's term
+/// values are the cassette's and are formed once; each target contributes its
+/// pair weight cb_i c_j + cb_j c_i. The damping chain reads the damped SI
+/// element from sir (the cassette's SI result). The occupation-difference
+/// channel's class rows (the pattern W_L) are folded in by solve_targets once
+/// the pattern rows exist.
+std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
+                                const std::vector<int>& target_idx,
+                                const RotationSpace& rot,
+                                const studio::Cassette& si_cassette,
+                                const studio::Cassette& sa_cassette,
+                                const reks::SIResult& sir,
+                                const studio::Reel& reel,
+                                const std::vector<int>& active_mo_indices,
+                                double hf_exchange_fraction);
 
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
 /// (core block then the active orbitals). Every consumer reads n_p x nmo rows

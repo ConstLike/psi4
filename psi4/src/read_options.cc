@@ -1827,7 +1827,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the per-state tables and arrays to the physical state count,
             which a geometry with a rank-deficient overlap may push below
             the requested cap, and the eigenvector matrix to the
-            configuration dimension. Absent: all states reported.
+            configuration dimension. Absent: all states reported, except
+            that a cassette of 8 or more active orbitals whose dimension
+            exceeds 50 reports its first 50 states (an (8,8) full board has
+            1934 configurations; its adiabatic 1-RDM alone is 0.5 GB at full
+            report). Set the entry to the cassette dimension to report every
+            state of such a cassette. Roots ordered in SI_REKS_GRAD and
+            SI_REKS_NAC must lie below the cap in force.
             Alias: REKS_SI_REPORT_STATES (specify only one of the two; throws if
             both set). -*/
         options.add("SI_REKS_REPORT_STATES", new ArrayType());

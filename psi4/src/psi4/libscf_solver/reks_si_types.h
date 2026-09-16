@@ -39,6 +39,14 @@ namespace reks {
 /// Max columns per block when printing wide SI matrices.
 inline constexpr int kSIBlockColumns = 18;
 
+/// Default report cap of an SI cassette when SI_REKS_REPORT_STATES is absent: cassettes of
+/// kReportCapMinActive or more active orbitals whose dimension exceeds kReportCapStates
+/// present their first kReportCapStates states; every other cassette presents all of them.
+/// The per-state arrays (adiabatic 1-RDM n_rep^2 N_act^2, its n_rep x n_si x N_act^2 build
+/// temporary, dipoles, naturals) and the state tables scale with the presented count.
+inline constexpr int kReportCapMinActive = 8;
+inline constexpr int kReportCapStates    = 50;
+
 /// Position of pair (I < J) in the upper-triangular packing over n states.
 inline int si_pair_index(int I, int J, int n) { return I * n - I * (I + 1) / 2 + (J - I - 1); }
 
