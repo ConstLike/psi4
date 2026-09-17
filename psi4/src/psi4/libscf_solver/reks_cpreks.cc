@@ -28,6 +28,7 @@
 
 #include "reks_cpreks.h"
 #include "reks_fon_relax.h"
+#include "reks_fon_solver.h"
 #include "reks_math.h"
 #include "psi4/lib3index/dfhelper.h"
 #include "psi4/libfock/jk.h"
@@ -226,7 +227,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            double stat_tol) {
     // Variable classification: the KKT active set of the box [lo, hi] the
     // DOF's optimizer converged it in, read within that optimizer's own clamp
-    // window w (the micro solver masks a bound within 1e-10; the SCF's TRAH
+    // window w (the micro solver's facet window kFacetWindow; the SCF's TRAH
     // clamps a FON step onto its bound, 1e-8 below the cap).
     //   active constraint: p within w of an edge, dE/dn pushing outward
     //     (dE/dn < 0 at hi, > 0 at lo), |dE/dn| > stat_tol, and the free
@@ -246,7 +247,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     //     stays on the free branch without reading the sign of a round-off
     //     residual.
     //   otherwise unconverged, throw.
-    constexpr double kMicroWindow = 1e-10;
+    constexpr double kMicroWindow = kFacetWindow;
     constexpr double kTrahWindow = 1e-8;
     enum class Kind { Pinned, Free, Unconverged };
     auto classify = [&](double p, double lo, double hi, double w, double G, double H) {

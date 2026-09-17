@@ -2639,7 +2639,6 @@ void REKS::reks_common_init() {
     fon_micro_cfg_.min_eigenvalue  = options_.get_double("REKS_FON_MICRO_MIN_EIGENVALUE");
     fon_micro_cfg_.lower_bound     = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
     fon_micro_cfg_.upper_bound     = 2.0 - fon_micro_cfg_.lower_bound;
-    fon_micro_cfg_.two_pass_ls     = true;
     fon_micro_cfg_.collect_history = false;
     fon_micro_boundary_skin_ = options_.get_double("REKS_FON_MICRO_BOUNDARY_SKIN");
 

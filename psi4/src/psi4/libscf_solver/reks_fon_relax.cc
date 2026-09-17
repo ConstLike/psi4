@@ -36,8 +36,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,6 +48,12 @@ namespace fon_relax {
 namespace {
 
 constexpr double OUTER_TOL = 1e-7;
+/// Outer Gauss-Seidel sweeps before the relaxation is declared stuck.
+constexpr int    OUTER_MAX = 100;
+/// Inset of the multistart vertices from the n = 2 cap: the C_K interpolant's
+/// curvature diverges as (2 - n)^-3/2 there, and a seed on the cap costs tens of
+/// Newton iterations to leave it.
+constexpr double kSeedInset = 0.01;
 
 // Accessors into the generation-indexed snapshot/cassette/ConfigDep storage,
 // keyed by `gen`. `name` is this side's FON channel display name.
@@ -66,24 +72,45 @@ struct SideOps {
     }
 };
 
-MicroSolverConfig make_microsolver_config(const Config1DNR& preset,
-                                          bool use_line_search) {
+// Micro solver settings of the post-SCF relaxation: KKT residual 1e-10, or a
+// projected Newton step of 1e-12 (stiff directions at the n = 2 cap).
+MicroSolverConfig relax_config() {
     MicroSolverConfig mcfg;
-    mcfg.max_nr_iter           = preset.max_iter;
-    mcfg.gradient_tol          = preset.grad_tol;
-    mcfg.energy_tol_factor     = preset.energy_tol_factor;
-    mcfg.convergence_tol       = preset.check_step_convergence ? preset.step_tol : 0.0;
-    mcfg.max_step              = preset.max_step;
-    mcfg.lower_bound           = kPairFloor;
-    mcfg.upper_bound           = kUpperBound;
-    mcfg.boundary_masking      = preset.boundary_masking;
-    mcfg.hess_threshold        = preset.hess_threshold;
-    mcfg.reject_positive_hess  = preset.reject_positive_hess;
-    mcfg.proportional_fallback = preset.proportional_fallback;
-    mcfg.fallback_fraction     = preset.fallback_fraction;
-    mcfg.use_line_search       = use_line_search;
-    mcfg.collect_history       = report::reports(4);
+    mcfg.max_nr_iter     = 50;
+    mcfg.max_ls_iter     = 20;
+    mcfg.lower_bound     = kPairFloor;
+    mcfg.upper_bound     = kUpperBound;
+    mcfg.gradient_tol    = 1e-10;
+    mcfg.convergence_tol = 1e-12;
+    mcfg.min_eigenvalue  = 1e-8;
+    mcfg.max_step        = 0.5;
+    mcfg.collect_history = report::reports(4);
     return mcfg;
+}
+
+// Lowest-energy multistart result; every seed is a full Newton run, so the
+// winner must have converged -- an unconverged winner is a solver failure, not
+// a FON.
+const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>& results,
+                                           const SideOps& side, int K,
+                                           const std::vector<int>& gs) {
+    // Strict <, ascending seed order: on a tie the lowest-index seed wins.
+    size_t best = 0;
+    for (size_t s = 1; s < results.size(); ++s)
+        if (results[s].energy < results[best].energy) best = s;
+    const MicroSolverResult& win = results[best];
+    if (!win.converged) {
+        std::string g_str;
+        for (size_t i = 0; i < gs.size(); ++i) g_str += (i ? "," : "") + std::to_string(gs[i]);
+        char tail[96];
+        std::snprintf(tail, sizeof(tail), "%d Newton iterations, KKT residual %.2e, E = %.10f",
+                      win.nr_iterations, win.residual, win.energy);
+        throw std::runtime_error(
+            "REKS fon_relax: the lowest-energy multistart seed of channel " + side.name +
+            ", primary K " + std::to_string(K) + ", geminals [" + g_str +
+            "] did not converge: " + tail);
+    }
+    return win;
 }
 
 // Primary-K: minimum global config index in si_cassette.K_indices that reads
@@ -116,7 +143,6 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
                          const std::vector<int>&    gs,
                          const SideOps&             side,
                          const std::vector<double>& E_L,
-                         const Config1DNR&          preset,
                          studio::FONSnapshot&         snap) {
     const int N   = static_cast<int>(gs.size());
     const int gen = side.gen;
@@ -132,7 +158,11 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         for (int c = 0; c < w - 1; ++c) { dof_gi.push_back(i); dof_ci.push_back(c); ++M; }
     }
 
-    std::vector<double> C_K(n_micro), dC(n_micro), d2C(n_micro), d2C_mixed(n_micro);
+    std::vector<double> C_K(n_micro), d2C_mixed(n_micro);
+    // dC[d]/d2C[d]: first/second derivative of C_K[L] wrt DOF d, swept once per x.
+    std::vector<std::vector<double>> dC(M, std::vector<double>(n_micro));
+    std::vector<std::vector<double>> d2C(M, std::vector<double>(n_micro));
+    std::vector<double> x_swept;
 
     auto write_x = [&](const std::vector<double>& x) {
         auto& fons = side.fons(snap);
@@ -144,6 +174,13 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
             for (int c = 0; c < w - 1; ++c) s += f.n[c];
             f.n[w - 1] = 2.0 - s;
         }
+    };
+    // Recomputes dC/d2C only if x != x_swept; assumes write_x(x) already ran.
+    auto sweep = [&](const std::vector<double>& x) {
+        if (x_swept == x) return;
+        for (int d = 0; d < M; ++d)
+            si_cassette.compute_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d], snap, dC[d], d2C[d]);
+        x_swept = x;
     };
 
     FONObjective obj;
@@ -157,22 +194,22 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
     };
     obj.gradient = [&](const std::vector<double>& x) {
         write_x(x);
+        sweep(x);
         std::vector<double> g(M, 0.0);
         for (int d = 0; d < M; ++d) {
-            si_cassette.compute_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d], snap, dC, d2C);
             double dE = 0.0;
-            for (int L : Ls) dE += dC[L] * E_L[L];
+            for (int L : Ls) dE += dC[d][L] * E_L[L];
             g[d] = dE;
         }
         return g;
     };
     obj.hessian = [&](const std::vector<double>& x) {
         write_x(x);
+        sweep(x);
         std::vector<double> H(static_cast<size_t>(M) * M, 0.0);
         for (int d = 0; d < M; ++d) {
-            si_cassette.compute_weight_derivs(gen, K, gs[dof_gi[d]], dof_ci[d], snap, dC, d2C);
             double d2E = 0.0;
-            for (int L : Ls) d2E += d2C[L] * E_L[L];
+            for (int L : Ls) d2E += d2C[d][L] * E_L[L];
             H[static_cast<size_t>(d) * M + d] = d2E;
         }
         for (int d = 0; d < M; ++d)
@@ -194,25 +231,17 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         for (int d = 0; d < M; ++d) x_old[d] = fons[gs[dof_gi[d]]].n[dof_ci[d]];
     }
 
-    // Masking off + step-based convergence: the preset's per-coordinate masking box is not
-    // the simplex floor and would pin a minimum on its n=1 face as converged.
-    auto mcfg = make_microsolver_config(preset, /*use_line_search=*/(M >= 2));
-    mcfg.boundary_masking = false;
-    mcfg.convergence_tol  = 1e-12;
-    mcfg.min_eigenvalue   = 1e-8;
+    auto mcfg = relax_config();
     for (int i = 0; i < N; ++i) {
         const int wfree = si_cassette.geminal_width(gs[i]) - 1;
         mcfg.blocks.push_back({gem_off[i], wfree, kUpperBound,
                                std::vector<double>(wfree, kSimplexFloor)});
     }
 
-    // veps insets each vertex off the exact n=2 corner, the C_K singularity
-    // kUpperBound guards, so no seed starts on it.
-    constexpr double veps = 0.01;
     std::vector<std::vector<double>> seeds{ std::vector<double>{} };
     for (int i = 0; i < N; ++i) {
         const int w = si_cassette.geminal_width(gs[i]);
-        const auto verts = simplex::simplex_vertices(w, veps);
+        const auto verts = simplex::simplex_vertices(w, kSeedInset);
         std::vector<std::vector<double>> expanded;
         expanded.reserve(seeds.size() * verts.size());
         for (const auto& prefix : seeds)
@@ -225,13 +254,13 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
     }
     seeds.push_back(x_old);
 
-    double best_E = std::numeric_limits<double>::infinity();
-    std::vector<double> best_x = x_old;
+    std::vector<MicroSolverResult> results;
+    results.reserve(seeds.size());
     for (const auto& seed : seeds) {
         FONMicroSolver solver(M);
-        auto res = solver.solve(obj, seed, mcfg);
-        if (res.energy < best_E) { best_E = res.energy; best_x = res.fon; }
+        results.push_back(solver.solve(obj, seed, mcfg));
     }
+    const std::vector<double>& best_x = multistart_winner(results, side, K, gs).fon;
 
     write_x(best_x);
     double max_delta = 0.0;
@@ -243,8 +272,9 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
 // Minimises E_K(x) = sum_L C_L^{K}(x) * E_L[L] over x in [LB, UB]^N where
 // x[i] = side_fons[gs[i]].n[0]; every geminal of gs is 2 orbitals wide, wider
 // groups are handed to run_nd_group_wide.
-// Multistart from 2^N corner-points + start point; keeps the lowest-energy
-// result. Returns max_i |x_new[i] - x_old[i]| as the outer-GS termination delta.
+// Multistart from the 2^N corners of the box (cap corners inset by kSeedInset) +
+// start point; keeps the lowest-energy result. Returns max_i |x_new[i] - x_old[i]|
+// as the outer-GS termination delta.
 //
 // Hessian diag d2E/dx_i^2 via compute_weight_derivs, off-diag d2E/dx_i dx_j
 // via compute_mixed_weight_derivs.
@@ -253,12 +283,11 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     const std::vector<int>&    gs,
                     const SideOps&             side,
                     const std::vector<double>& E_L,
-                    const Config1DNR&          preset,
                     studio::FONSnapshot&         snap) {
     const int N       = static_cast<int>(gs.size());
     for (int i = 0; i < N; ++i)
         if (si_cassette.geminal_width(gs[i]) > 2)
-            return run_nd_group_wide(si_cassette, K, gs, side, E_L, preset, snap);
+            return run_nd_group_wide(si_cassette, K, gs, side, E_L, snap);
     const int n_micro = static_cast<int>(E_L.size());
     // compute_C_L / weight_derivs touch only config_dep(K).microstate_writes;
     // elsewhere outputs are 0. Sum only over that set.
@@ -283,10 +312,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     }
 
     const double lb = kPairFloor;
-    const double ub = kUpperBound;
+    const double ub = kUpperBound - kSeedInset;
 
-    // Multistart seeds: 2^N corners of [LB, UB]^N plus x_old; no corner sits
-    // at the C_K singularity (see kUpperBound).
+    // Multistart seeds: 2^N corners of [lb, ub]^N plus x_old.
     std::vector<std::vector<double>> seeds;
     const int n_corners = 1 << N;
     seeds.reserve(static_cast<size_t>(n_corners) + 1);
@@ -297,8 +325,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     }
     seeds.push_back(x_old);
 
-    // 1D uses raw NR + clamp; 2D+ uses line-search.
-    auto mcfg = make_microsolver_config(preset, /*use_line_search=*/(N >= 2));
+    const auto mcfg = relax_config();
 
     auto fmt_g_list = [&gs, N]() {
         std::string s;
@@ -400,35 +427,27 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
     }
 
-    // Strict <, ascending seed order: on a tie the lowest-index seed wins.
-    double best_E = std::numeric_limits<double>::infinity();
-    std::vector<double> best_x = x_old;
-    for (int s = 0; s < n_seeds; ++s) {
-        if (results[s].energy < best_E) {
-            best_E = results[s].energy;
-            best_x = results[s].fon;
-        }
-    }
-
     if (report::reports(4)) {
         const std::string g_str = fmt_g_list();
         for (int s = 0; s < n_seeds; ++s) {
             const std::string seed_str = fmt_vec(seeds[s]);
             for (const auto& it : results[s].history) {
                 outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
-                                "iter=%d fon=[%s] energy=%.10f grad_norm=%.2e step_norm=%.2e\n",
+                                "iter=%d fon=[%s] energy=%.10f residual=%.2e step_norm=%.2e\n",
                                 side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
                                 it.iter, fmt_vec(it.fon).c_str(), it.energy,
-                                it.grad_norm, it.step_norm);
+                                it.residual, it.step_norm);
             }
             outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
-                            "FINAL iter=%d fon=[%s] energy=%.10f conv=%d\n",
+                            "FINAL iter=%d fon=[%s] energy=%.10f residual=%.2e conv=%d\n",
                             side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
                             results[s].nr_iterations, fmt_vec(results[s].fon).c_str(),
-                            results[s].energy, results[s].converged ? 1 : 0);
+                            results[s].energy, results[s].residual,
+                            results[s].converged ? 1 : 0);
         }
     }
 
+    const std::vector<double>& best_x = multistart_winner(results, side, K, gs).fon;
     {
         auto& fons = side.fons(snap);
         for (int i = 0; i < N; ++i) fons[gs[i]].set_pair(best_x[i]);
@@ -441,8 +460,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 }
 
 // One side (generation): outer Gauss-Seidel sweeps over the primary-K groups
-// relax_groups() built for this side, until max_delta < OUTER_TOL. No iteration
-// cap: block-coordinate descent with a descent guarantee converges.
+// relax_groups() built for this side, until max_delta < OUTER_TOL. Every group
+// leaves its solve at its own KKT point, so a sweep that moves nothing leaves
+// every group stationary against the others' final FONs.
 void optimize_side(const studio::Cassette&      si_cassette,
                    const SideOps&             side,
                    const std::map<int, std::vector<int>>& groups,
@@ -450,19 +470,25 @@ void optimize_side(const studio::Cassette&      si_cassette,
                    studio::FONSnapshot&         snap) {
     if (groups.empty()) return;
 
-    auto preset = Config1DNR::post_scf_preset();
     for (int outer = 0; ; ++outer) {
         double max_delta = 0.0;
         for (const auto& kv : groups) {
             max_delta = std::max(max_delta,
-                run_nd_group(si_cassette, kv.first, kv.second, side,
-                             E_L, preset, snap));
+                run_nd_group(si_cassette, kv.first, kv.second, side, E_L, snap));
         }
         if (report::reports(4)) {
             outfile->Printf("  fon_relax %s outer=%d max_delta=%.2e\n",
                             side.name.c_str(), outer, max_delta);
         }
         if (max_delta < OUTER_TOL) break;
+        if (outer + 1 >= OUTER_MAX) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.2e", max_delta);
+            throw std::runtime_error(
+                "REKS fon_relax: channel " + side.name + " Gauss-Seidel over " +
+                std::to_string(groups.size()) + " primary-K groups still moves max_delta = " +
+                buf + " after " + std::to_string(OUTER_MAX) + " sweeps.");
+        }
     }
 }
 

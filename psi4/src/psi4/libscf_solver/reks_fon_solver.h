@@ -38,8 +38,9 @@
 #include <cmath>
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
-#include <numeric>
 
 namespace psi {
 namespace reks {
@@ -53,46 +54,17 @@ struct FONObjective {
     std::function<std::vector<double>(const std::vector<double>&)> hessian;
 };
 
-
-struct Config1DNR {
-    double grad_tol = 1e-10;
-    double energy_tol_factor = 0.0;
-    double hess_threshold = 1e-10;
-    bool reject_positive_hess = false;
-    bool boundary_masking = false;
-    double max_step = 0.5;
-    int max_iter = 50;
-    double step_tol = 0.0;
-    bool check_step_convergence = false;
-    bool proportional_fallback = false;
-    double fallback_fraction = 0.5;
-
-    static Config1DNR post_scf_preset() {
-        Config1DNR c;
-        c.grad_tol = 1e-10;
-        c.energy_tol_factor = 10.0;
-        c.hess_threshold = 1e-12;
-        c.reject_positive_hess = false;
-        c.boundary_masking = true;
-        c.max_step = 0.5;
-        c.max_iter = 50;
-        c.check_step_convergence = false;
-        c.proportional_fallback = true;
-        c.fallback_fraction = 0.1;
-        return c;
-    }
-};
-
 struct MicroSolverIterInfo {
     int iter;
     double energy;
-    double grad_norm;
+    double residual;   ///< KKT residual ||P(x - g) - x|| at the iterate the step left
     double step_norm;
     std::vector<double> fon;
 };
 
 /// One per-geminal feasible block over a contiguous run of the flat FON vector:
 /// x[offset+i] >= lb[i] for i in [0, width), and sum_i x[offset+i] <= budget.
+/// A width-1 block is the box [lb, budget] of a pair geminal's free occupation.
 struct FonBlockSpec {
     int offset;
     int width;
@@ -100,171 +72,197 @@ struct FonBlockSpec {
     std::vector<double> lb;
 };
 
+/// Slack within which a facet counts as active: a coordinate this close to its
+/// bound, or a block sum this close to its budget, is on the facet.
+constexpr double kFacetWindow = 1e-10;
+
 struct MicroSolverConfig {
     int max_nr_iter = 50;
+    int max_ls_iter = 20;
     double lower_bound = 0.0;
     double upper_bound = 2.0;
     /// Per-geminal simplex blocks; empty => per-coordinate box [lower_bound, upper_bound].
     std::vector<FonBlockSpec> blocks;
     bool collect_history = false;    ///< fills MicroSolverResult::history
 
-    double gradient_tol = 0.0;       ///< ||grad|| (0 = disabled)
-    double convergence_tol = 1e-12;  ///< ||dx|| (0 = disabled)
-    double energy_tol_factor = 0.0;  ///< predicted |dE| < factor*eps*max(1,|E|) (0 = disabled)
+    double gradient_tol = 0.0;       ///< KKT residual ||P(x - g) - x|| (0 = disabled)
+    double convergence_tol = 1e-12;  ///< projected Newton step ||P(x + d) - x|| (0 = disabled)
 
-    double hess_threshold = 1e-10;
-    bool reject_positive_hess = false;
-    bool proportional_fallback = false;  ///< true = -fraction*grad; false = fixed-size SD
-    double fallback_fraction = 0.5;
-    double max_step = 0.0;               ///< 0 = unlimited
-    bool boundary_masking = false;
-
-    bool use_line_search = true;         ///< false = raw NR + clamp
-    int max_ls_iter = 20;
-    double min_eigenvalue = 0.01;        ///< LS-mode eigenvalue floor
-    bool two_pass_ls = true;             ///< Try negative direction on failure
+    double min_eigenvalue = 1e-8;    ///< floor on |eigenvalue| of the reduced Hessian
+    double max_step = 0.0;           ///< cap on ||d|| (0 = unlimited)
 };
 
 struct MicroSolverResult {
     std::vector<double> fon;
     double energy = 0.0;
+    double residual = 0.0;   ///< KKT residual at the last gradient evaluation
     bool converged = false;
     int nr_iterations = 0;
     std::vector<MicroSolverIterInfo> history;  ///< populated if cfg.collect_history
 };
 
-/// N-dim Newton-Raphson + golden-ratio line search FON solver: drives the
-/// FON state to local-min within a single call.
+/// Projected Newton minimizer of a FON energy over the product P of the
+/// per-geminal blocks P_b = { x_i >= lb_i, sum_i x_i <= budget_b } (two-metric
+/// projection, Bertsekas, D. P. SIAM J. Control Optim. 1982, 20, 221, on the
+/// facets of the blocks). Per iteration at x, with g = grad E(x), H = hess E(x):
+///
+///   1. y = P(x - g);  r = ||y - x||  is the KKT residual: r = 0 iff -g lies in
+///      the normal cone of P at x. Converged when r < gradient_tol.
+///   2. Working set W = facets active at x (within kFacetWindow) that y keeps,
+///      i.e. those whose multiplier in the projection is nonnegative. A facet
+///      active at x that y leaves is released.
+///   3. Newton direction on the face of W: freeze the coordinates of W's lower
+///      bounds (row/column i of H -> e_i, g_i -> 0) and project each block whose
+///      sum facet is in W onto the tangent space of that facet, u = 1_F/sqrt|F|
+///      over its free coordinates F:  g <- (I - uu^T) g,  H <- (I - uu^T) H (I - uu^T).
+///      H is made positive definite by |w| on its eigenvalues (floored at
+///      min_eigenvalue), so d = -H_mod^{-1} g is a descent direction on the face
+///      also at a saddle, with the Newton scale along negative curvature.
+///      A released facet that d would cross (a lower bound with d_i < 0, a sum
+///      facet with sum_F d > 0) joins W and d is recomputed on the smaller face.
+///   4. Projected full step s = P(x + d) - x. Converged when ||s|| <= convergence_tol:
+///      the residual test alone is unreachable in a stiff direction (H ~ 1e6 at the
+///      n = 2 cap puts the minimum within 1e-16 of x at |g| = 1e-10). When the
+///      predicted change g^T s is below the resolution of E, 10 eps max(1, |E|),
+///      the step is taken as is: Newton converges on the analytic gradient where an
+///      energy comparison is noise.
+///   5. Otherwise Armijo backtracking along the projection arc x(a) = P(x + a d),
+///      a = 1, 1/2, 1/4, ...:  E(x(a)) <= E(x) + c g^T (x(a) - x), c = 1e-4. Facets
+///      d crosses at a < 1 are entered exactly by the projection, so the next
+///      iteration sees them active.
+///
+/// An iteration whose line search finds no acceptable step, and the iteration cap,
+/// return converged = false.
 class FONMicroSolver {
 public:
     explicit FONMicroSolver(int ndim) : ndim_(ndim) {}
 
-    // Single-start Newton descent on the feasible set of cfg. Per iter:
-    //   g = grad(x),  dx = -H_reg^{-1} g  (eigenvalue-regularized, or raw NR),
-    //   x <- project(x + alpha dx)        (alpha from line search, or alpha = 1).
-    // Converges on masked ||g|| < gradient_tol, ||dx|| < convergence_tol, or
-    // predicted |dE| < energy_tol_factor*eps*max(1,|E|); an exact zero step
-    // exits non-converged.
     MicroSolverResult solve(const FONObjective& obj,
                             const std::vector<double>& start,
                             const MicroSolverConfig& cfg) {
+        std::vector<FonBlockSpec> box;
+        if (cfg.blocks.empty()) {
+            box.reserve(ndim_);
+            for (int i = 0; i < ndim_; ++i)
+                box.push_back({i, 1, cfg.upper_bound, std::vector<double>(1, cfg.lower_bound)});
+        }
+        const std::vector<FonBlockSpec>& blocks = cfg.blocks.empty() ? box : cfg.blocks;
+        const int nb = static_cast<int>(blocks.size());
+
         MicroSolverResult result;
         result.fon = start;
-        project(result.fon, cfg);
+        project(result.fon, blocks);
+        std::vector<double>& x = result.fon;
 
-        double E_current = obj.energy(result.fon);
-        result.energy = E_current;
+        double E = obj.energy(x);
+        result.energy = E;
+
+        std::vector<double> y(ndim_), d(ndim_), x_trial(ndim_), g, H;
+        std::vector<char> frozen(ndim_), sum_on(nb);
 
         for (int iter = 0; iter < cfg.max_nr_iter; ++iter) {
-            auto grad = obj.gradient(result.fon);
+            g = obj.gradient(x);
 
-            // Boundary masking: convergence check only; Newton step uses unmasked grad.
-            double gnorm;
-            if (cfg.boundary_masking) {
-                double masked_sq = 0.0;
-                for (int i = 0; i < ndim_; ++i) {
-                    double g = grad[i];
-                    if (result.fon[i] >= cfg.upper_bound - 1e-10 && g < 0.0) g = 0.0;
-                    if (result.fon[i] <= cfg.lower_bound + 1e-10 && g > 0.0) g = 0.0;
-                    masked_sq += g * g;
-                }
-                gnorm = std::sqrt(masked_sq);
-            } else {
-                gnorm = vec_norm(grad);
-            }
+            for (int i = 0; i < ndim_; ++i) y[i] = x[i] - g[i];
+            project(y, blocks);
+            const double r = distance(y, x);
+            result.residual = r;
 
-            if (cfg.gradient_tol > 0.0 && gnorm < cfg.gradient_tol) {
-                result.energy = E_current;
+            if (cfg.gradient_tol > 0.0 && r < cfg.gradient_tol) {
+                result.energy = E;
                 result.converged = true;
                 result.nr_iterations = iter;
                 return result;
             }
 
             // Hessian only needed for the Newton step; skip it on the converged iter.
-            auto hess = obj.hessian(result.fon);
+            H = obj.hessian(x);
 
-            std::vector<double> dx;
-            if (cfg.use_line_search) {
-                dx = compute_newton_step(grad, hess, cfg.min_eigenvalue);
-            } else {
-                dx = compute_raw_nr_step(grad, hess, cfg);
-            }
+            working_set(x, y, blocks, frozen, sum_on);
+            do {
+                newton_direction(g, H, blocks, frozen, sum_on, cfg.min_eigenvalue, d);
+            } while (freeze_crossed(x, d, blocks, frozen, sum_on));
 
             if (cfg.max_step > 0.0) {
-                double dx_norm = vec_norm(dx);
-                if (dx_norm > cfg.max_step) {
-                    double scale = cfg.max_step / dx_norm;
-                    for (int i = 0; i < ndim_; ++i) dx[i] *= scale;
+                const double dnorm = norm(d);
+                if (dnorm > cfg.max_step) {
+                    const double scale = cfg.max_step / dnorm;
+                    for (int i = 0; i < ndim_; ++i) d[i] *= scale;
                 }
             }
 
-            // dE_lin = sum_i grad[i] * (clamp(x_i+dx_i, LB, UB) - x_i): first-order
-            // energy change of the box-clamped trial step.
-            if (cfg.energy_tol_factor > 0.0) {
-                double dE_lin = 0.0;
-                for (int i = 0; i < ndim_; ++i) {
-                    const double xi = std::max(cfg.lower_bound,
-                                               std::min(cfg.upper_bound,
-                                                        result.fon[i] + dx[i]));
-                    dE_lin += grad[i] * (xi - result.fon[i]);
+            // Projected full step: the step test, and the energy-resolution test.
+            for (int i = 0; i < ndim_; ++i) x_trial[i] = x[i] + d[i];
+            project(x_trial, blocks);
+            double dE_full = 0.0, sq_full = 0.0;
+            for (int i = 0; i < ndim_; ++i) {
+                const double s = x_trial[i] - x[i];
+                dE_full += g[i] * s;
+                sq_full += s * s;
+            }
+            const double step_full = std::sqrt(sq_full);
+            if (cfg.convergence_tol > 0.0 && step_full <= cfg.convergence_tol) {
+                result.energy = E;
+                result.converged = true;
+                result.nr_iterations = iter;
+                return result;
+            }
+            const double dE_res = kEnergyResolution * std::numeric_limits<double>::epsilon() *
+                                  std::max(1.0, std::abs(E));
+
+            double step_norm = step_full;
+            if (std::abs(dE_full) < dE_res) {
+                E = obj.energy(x_trial);
+            } else {
+                // Armijo backtracking along the projection arc; ls = 0 is the full step.
+                bool accepted = false;
+                double alpha = 1.0;
+                double dE_lin = dE_full, sq = sq_full;
+                for (int ls = 0; ls < cfg.max_ls_iter; ++ls) {
+                    if (ls > 0) {
+                        alpha *= 0.5;
+                        dE_lin = 0.0;
+                        sq = 0.0;
+                        for (int i = 0; i < ndim_; ++i) {
+                            x_trial[i] = x[i] + alpha * d[i];
+                        }
+                        project(x_trial, blocks);
+                        for (int i = 0; i < ndim_; ++i) {
+                            const double s = x_trial[i] - x[i];
+                            dE_lin += g[i] * s;
+                            sq += s * s;
+                        }
+                    }
+                    if (sq == 0.0) continue;
+                    const double E_trial = obj.energy(x_trial);
+                    if (E_trial <= E + kArmijo * dE_lin) {
+                        accepted = true;
+                        step_norm = std::sqrt(sq);
+                        E = E_trial;
+                        break;
+                    }
                 }
-                const double dE_tol = cfg.energy_tol_factor *
-                                      std::numeric_limits<double>::epsilon() *
-                                      std::max(1.0, std::abs(E_current));
-                if (std::abs(dE_lin) < dE_tol) {
-                    result.energy = E_current;
-                    result.converged = true;
-                    result.nr_iterations = iter;
+                if (!accepted) {
+                    result.energy = E;
+                    result.converged = false;
+                    result.nr_iterations = iter + 1;
                     return result;
                 }
             }
-
-            double actual_step_norm;
-            if (cfg.use_line_search) {
-                auto ls = line_search(obj, result.fon, dx, E_current, cfg);
-                result.fon = ls.fon;
-                E_current = ls.energy;
-                actual_step_norm = ls.actual_step_norm;
-            } else {
-                std::vector<double> x_prev = result.fon;
-                for (int i = 0; i < ndim_; ++i) result.fon[i] += dx[i];
-                project(result.fon, cfg);
-                double sq = 0.0;
-                for (int i = 0; i < ndim_; ++i) {
-                    double d = result.fon[i] - x_prev[i];
-                    sq += d * d;
-                }
-                actual_step_norm = std::sqrt(sq);
-                E_current = obj.energy(result.fon);
-            }
+            x.swap(x_trial);
 
             if (cfg.collect_history) {
                 MicroSolverIterInfo info;
                 info.iter = iter;
-                info.energy = E_current;
-                info.grad_norm = gnorm;
-                info.step_norm = actual_step_norm;
-                info.fon = result.fon;
+                info.energy = E;
+                info.residual = r;
+                info.step_norm = step_norm;
+                info.fon = x;
                 result.history.push_back(info);
-            }
-
-            if (cfg.convergence_tol > 0.0 && actual_step_norm > 0.0 &&
-                actual_step_norm <= cfg.convergence_tol) {
-                result.energy = E_current;
-                result.converged = true;
-                result.nr_iterations = iter + 1;
-                return result;
-            }
-
-            if (actual_step_norm == 0.0) {
-                result.energy = E_current;
-                result.converged = false;
-                result.nr_iterations = iter + 1;
-                return result;
             }
         }
 
-        result.energy = E_current;
+        result.energy = E;
         result.converged = false;
         result.nr_iterations = cfg.max_nr_iter;
         return result;
@@ -273,215 +271,161 @@ public:
 private:
     int ndim_;
 
-    static constexpr double GOLDEN = 1.6180339887498948482;
-    static constexpr double GOLDEN_SQ = GOLDEN * GOLDEN;
+    static constexpr double kArmijo = 1e-4;
+    /// Predicted |dE| below kEnergyResolution * eps * max(1, |E|) is not resolvable
+    /// by an energy comparison.
+    static constexpr double kEnergyResolution = 10.0;
 
-    struct LSResult {
-        std::vector<double> fon;
-        double energy;
-        double actual_step_norm;
-    };
-
-    /// Regularized Newton dx = -H_reg^{-1} g via DSYEV; eigenvalues clamped to
-    /// min_eigenvalue. Scalar fast path for N=1.
-    std::vector<double> compute_newton_step(
-        const std::vector<double>& grad,
-        const std::vector<double>& hess,
-        double min_eigenvalue) const {
-
-        if (ndim_ == 1) {
-            double h = hess[0];
-            if (h < min_eigenvalue) h = min_eigenvalue;
-            return {-grad[0] / h};
-        }
-
-        std::vector<double> V(ndim_ * ndim_);
-        for (int i = 0; i < ndim_ * ndim_; ++i) V[i] = hess[i];
-
-        std::vector<double> w(ndim_);
-        int lwork = std::max(3 * ndim_ - 1, 1);
-        std::vector<double> work(lwork);
-        int info = C_DSYEV('V', 'L', ndim_, V.data(), ndim_, w.data(), work.data(), lwork);
-
-        // DSYEV failure: fixed-length steepest descent.
-        if (info != 0) {
-            double gnorm = vec_norm(grad);
-            if (gnorm < 1e-14) return std::vector<double>(ndim_, 0.0);
-            std::vector<double> step(ndim_);
-            double fallback_step = 0.01;
-            for (int i = 0; i < ndim_; ++i) {
-                step[i] = -fallback_step * grad[i] / gnorm;
+    /// W = facets active at x that the projection y = P(x - g) keeps.
+    static void working_set(const std::vector<double>& x, const std::vector<double>& y,
+                            const std::vector<FonBlockSpec>& blocks,
+                            std::vector<char>& frozen, std::vector<char>& sum_on) {
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            const FonBlockSpec& blk = blocks[b];
+            double sx = 0.0, sy = 0.0;
+            for (int c = 0; c < blk.width; ++c) {
+                const int i = blk.offset + c;
+                frozen[i] = (x[i] - blk.lb[c] <= kFacetWindow) && (y[i] - blk.lb[c] <= kFacetWindow);
+                sx += x[i];
+                sy += y[i];
             }
-            return step;
+            sum_on[b] = (blk.budget - sx <= kFacetWindow) && (blk.budget - sy <= kFacetWindow);
         }
-
-        for (int i = 0; i < ndim_; ++i) {
-            if (w[i] < min_eigenvalue) w[i] = min_eigenvalue;
-        }
-
-        // dx = V diag(-1/w) V^T g in the eigenbasis: g_e = V^T g, dx_e = -g_e/w, dx = V dx_e.
-        std::vector<double> g_e(ndim_, 0.0);
-        for (int i = 0; i < ndim_; ++i) {
-            for (int j = 0; j < ndim_; ++j) {
-                g_e[i] += V[j + i * ndim_] * grad[j];
-            }
-        }
-
-        std::vector<double> dx_e(ndim_);
-        for (int i = 0; i < ndim_; ++i) {
-            dx_e[i] = -g_e[i] / w[i];
-        }
-
-        std::vector<double> dx(ndim_, 0.0);
-        for (int i = 0; i < ndim_; ++i) {
-            for (int j = 0; j < ndim_; ++j) {
-                dx[i] += V[i + j * ndim_] * dx_e[j];
-            }
-        }
-
-        return dx;
     }
 
-    /// Raw Newton dx = -H^{-1} g; falls back to gradient step on singular H or
-    /// (with reject_positive_hess) convex H.
-    std::vector<double> compute_raw_nr_step(
-        const std::vector<double>& grad,
-        const std::vector<double>& hess,
-        const MicroSolverConfig& cfg) const {
-
-        std::vector<double> V(ndim_ * ndim_);
-        for (int i = 0; i < ndim_ * ndim_; ++i) V[i] = hess[i];
-
-        std::vector<double> w(ndim_);
-        int lwork = std::max(3 * ndim_ - 1, 1);
-        std::vector<double> work(lwork);
-        int info = C_DSYEV('V', 'L', ndim_, V.data(), ndim_, w.data(), work.data(), lwork);
-
-        if (info != 0) {
-            return compute_fallback_step(grad, cfg);
+    /// Adds to W every released active facet that d crosses; true if W grew.
+    static bool freeze_crossed(const std::vector<double>& x, const std::vector<double>& d,
+                               const std::vector<FonBlockSpec>& blocks,
+                               std::vector<char>& frozen, std::vector<char>& sum_on) {
+        bool grew = false;
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            const FonBlockSpec& blk = blocks[b];
+            double sx = 0.0, sd = 0.0;
+            for (int c = 0; c < blk.width; ++c) {
+                const int i = blk.offset + c;
+                if (!frozen[i] && x[i] - blk.lb[c] <= kFacetWindow && d[i] < 0.0) {
+                    frozen[i] = 1;
+                    grew = true;
+                }
+                sx += x[i];
+                sd += d[i];
+            }
+            if (!sum_on[b] && blk.budget - sx <= kFacetWindow && sd > 0.0) {
+                sum_on[b] = 1;
+                grew = true;
+            }
         }
-
-        bool use_fallback = false;
-        bool all_positive = true;
-        for (int i = 0; i < ndim_; ++i) {
-            if (std::abs(w[i]) < cfg.hess_threshold) use_fallback = true;
-            if (w[i] <= 0.0) all_positive = false;
-        }
-        if (cfg.reject_positive_hess && all_positive) use_fallback = true;
-
-        if (use_fallback) {
-            return compute_fallback_step(grad, cfg);
-        }
-
-        // dx = V diag(-1/w) V^T g in the eigenbasis: g_e = V^T g, dx_e = -g_e/w, dx = V dx_e.
-        std::vector<double> g_e(ndim_, 0.0);
-        for (int i = 0; i < ndim_; ++i)
-            for (int j = 0; j < ndim_; ++j)
-                g_e[i] += V[j + i * ndim_] * grad[j];
-
-        std::vector<double> dx_e(ndim_);
-        for (int i = 0; i < ndim_; ++i)
-            dx_e[i] = -g_e[i] / w[i];
-
-        std::vector<double> dx(ndim_, 0.0);
-        for (int i = 0; i < ndim_; ++i)
-            for (int j = 0; j < ndim_; ++j)
-                dx[i] += V[i + j * ndim_] * dx_e[j];
-
-        return dx;
+        return grew;
     }
 
-    /// Gradient fallback: proportional (-fraction*grad) or fixed-size SD.
-    std::vector<double> compute_fallback_step(
-        const std::vector<double>& grad,
-        const MicroSolverConfig& cfg) const {
+    /// d = -H_mod^{-1} g on the face of W (see the class comment, step 3).
+    void newton_direction(const std::vector<double>& g_in, const std::vector<double>& H_in,
+                          const std::vector<FonBlockSpec>& blocks,
+                          const std::vector<char>& frozen, const std::vector<char>& sum_on,
+                          double min_eigenvalue, std::vector<double>& d) const {
+        const int n = ndim_;
+        std::vector<double> g = g_in;
+        std::vector<double> H = H_in;
 
-        if (cfg.proportional_fallback) {
-            std::vector<double> dx(ndim_);
-            for (int i = 0; i < ndim_; ++i) dx[i] = -cfg.fallback_fraction * grad[i];
-            return dx;
+        for (int i = 0; i < n; ++i) {
+            if (!frozen[i]) continue;
+            for (int k = 0; k < n; ++k) {
+                H[i * n + k] = 0.0;
+                H[k * n + i] = 0.0;
+            }
+            H[i * n + i] = 1.0;
+            g[i] = 0.0;
         }
-        double gnorm = vec_norm(grad);
-        if (gnorm < 1e-10) return std::vector<double>(ndim_, 0.0);
-        std::vector<double> dx(ndim_);
-        double step = cfg.max_step * cfg.fallback_fraction;
-        for (int i = 0; i < ndim_; ++i) dx[i] = -step * grad[i] / gnorm;
-        return dx;
-    }
-
-    /// Golden-ratio backtracking LS, factor /= GOLDEN^2 (accelerated past midpoint).
-    /// Two-pass tries the negative direction if positive fails.
-    LSResult line_search(const FONObjective& obj,
-                         const std::vector<double>& x_current,
-                         const std::vector<double>& dx,
-                         double E_current,
-                         const MicroSolverConfig& cfg) const {
-
-        double dx_norm = vec_norm(dx);
-
-        int n_passes = cfg.two_pass_ls ? 2 : 1;
-
-        for (int pass = 0; pass < n_passes; ++pass) {
-            double sign = (pass == 0) ? 1.0 : -1.0;
-            double factor = sign;
-
-            for (int ls = 0; ls < cfg.max_ls_iter; ++ls) {
-                std::vector<double> x_trial(ndim_);
-                for (int i = 0; i < ndim_; ++i) {
-                    x_trial[i] = x_current[i] + factor * dx[i];
-                }
-                project(x_trial, cfg);
-
-                double E_trial = obj.energy(x_trial);
-
-                if (E_trial < E_current) {
-                    double actual_norm = 0.0;
-                    for (int i = 0; i < ndim_; ++i) {
-                        double d = x_trial[i] - x_current[i];
-                        actual_norm += d * d;
-                    }
-                    return {x_trial, E_trial, std::sqrt(actual_norm)};
-                }
-
-                double ls_bailout = (cfg.convergence_tol > 0.0) ? cfg.convergence_tol : 1e-14;
-                if (std::abs(factor) * dx_norm < ls_bailout) {
-                    break;
-                }
-
-                factor /= GOLDEN_SQ;
-                if (ls > cfg.max_ls_iter / 2) {
-                    factor /= GOLDEN_SQ;
-                }
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            if (!sum_on[b]) continue;
+            const FonBlockSpec& blk = blocks[b];
+            std::vector<int> F;
+            for (int c = 0; c < blk.width; ++c)
+                if (!frozen[blk.offset + c]) F.push_back(blk.offset + c);
+            if (F.empty()) continue;
+            const double inv = 1.0 / static_cast<double>(F.size());
+            double gm = 0.0;
+            for (int i : F) gm += g[i];
+            gm *= inv;
+            for (int i : F) g[i] -= gm;
+            for (int k = 0; k < n; ++k) {
+                double cm = 0.0;
+                for (int i : F) cm += H[i * n + k];
+                cm *= inv;
+                for (int i : F) H[i * n + k] -= cm;
+            }
+            for (int i = 0; i < n; ++i) {
+                double rm = 0.0;
+                for (int k : F) rm += H[i * n + k];
+                rm *= inv;
+                for (int k : F) H[i * n + k] -= rm;
             }
         }
 
-        return {x_current, E_current, 0.0};
+        if (n == 1) {
+            const double h = std::max(std::abs(H[0]), min_eigenvalue);
+            d[0] = -g[0] / h;
+        } else {
+            std::vector<double> w(n);
+            const int lwork = std::max(3 * n - 1, 1);
+            std::vector<double> work(lwork);
+            const int info = C_DSYEV('V', 'L', n, H.data(), n, w.data(), work.data(), lwork);
+            if (info != 0)
+                throw std::runtime_error("REKS FONMicroSolver: DSYEV on the " + std::to_string(n) +
+                                         "x" + std::to_string(n) + " FON Hessian failed, info = " +
+                                         std::to_string(info));
+            // d = V diag(-1/|w|) V^T g; V column-major in H after DSYEV.
+            std::fill(d.begin(), d.end(), 0.0);
+            for (int e = 0; e < n; ++e) {
+                double ge = 0.0;
+                for (int j = 0; j < n; ++j) ge += H[j + e * n] * g[j];
+                const double coef = -ge / std::max(std::abs(w[e]), min_eigenvalue);
+                for (int i = 0; i < n; ++i) d[i] += H[i + e * n] * coef;
+            }
+        }
+
+        // Back onto the face: roundoff of the frozen rows and of the sum-facet
+        // null direction.
+        for (int i = 0; i < n; ++i)
+            if (frozen[i]) d[i] = 0.0;
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            if (!sum_on[b]) continue;
+            const FonBlockSpec& blk = blocks[b];
+            double dm = 0.0;
+            int nf = 0;
+            for (int c = 0; c < blk.width; ++c)
+                if (!frozen[blk.offset + c]) { dm += d[blk.offset + c]; ++nf; }
+            if (nf == 0) continue;
+            dm /= static_cast<double>(nf);
+            for (int c = 0; c < blk.width; ++c)
+                if (!frozen[blk.offset + c]) d[blk.offset + c] -= dm;
+        }
     }
 
-    static void project(std::vector<double>& x, const MicroSolverConfig& cfg) {
-        if (cfg.blocks.empty()) {
-            clamp(x, cfg.lower_bound, cfg.upper_bound);
-            return;
-        }
+    static void project(std::vector<double>& x, const std::vector<FonBlockSpec>& blocks) {
         // Scratch reused across blocks and calls; assign() overwrites it, so no
         // state carries over.
         thread_local std::vector<double> sub;
-        for (const FonBlockSpec& b : cfg.blocks) {
+        for (const FonBlockSpec& b : blocks) {
+            if (b.width == 1) {
+                x[b.offset] = std::max(b.lb[0], std::min(b.budget, x[b.offset]));
+                continue;
+            }
             sub.assign(x.begin() + b.offset, x.begin() + b.offset + b.width);
             simplex::simplex_project(sub, b.lb, b.budget);
             for (int i = 0; i < b.width; ++i) x[b.offset + i] = sub[i];
         }
     }
 
-    static void clamp(std::vector<double>& x, double lb, double ub) {
-        for (double& v : x) {
-            v = std::max(lb, std::min(ub, v));
-        }
-    }
-
-    static double vec_norm(const std::vector<double>& v) {
+    static double norm(const std::vector<double>& v) {
         double s = 0.0;
         for (double x : v) s += x * x;
+        return std::sqrt(s);
+    }
+
+    static double distance(const std::vector<double>& a, const std::vector<double>& b) {
+        double s = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
         return std::sqrt(s);
     }
 };

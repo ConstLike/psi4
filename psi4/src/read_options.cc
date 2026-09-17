@@ -1941,13 +1941,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Newton-Raphson iteration cap of the FON micro-solver, per geminal block and SCF
             iteration. Default 20. -*/
         options.add_int("REKS_FON_MICRO_MAX_NR_ITER", 20);
-        /*- Golden-ratio line-search iteration cap inside one FON micro-solver Newton step.
+        /*- Armijo backtracking (step halving) cap inside one FON micro-solver Newton step.
             Default 20. -*/
         options.add_int("REKS_FON_MICRO_MAX_LS_ITER", 20);
         /*- Step-norm convergence threshold ||dFON|| of the FON micro-solver. Default 1e-12. -*/
         options.add_double("REKS_FON_MICRO_CONV_TOL", 1e-12);
-        /*- Eigenvalue floor of the FON micro-solver Hessian in line-search mode, below which
-            modes are lifted. Default 1e-8. -*/
+        /*- Floor on the absolute eigenvalues of the FON micro-solver's reduced Hessian; negative
+            curvature is flipped, so the Newton step descends also at a saddle. Default 1e-8. -*/
         options.add_double("REKS_FON_MICRO_MIN_EIGENVALUE", 1e-8);
         /*- Interior margin of the FON micro-solver box: the solver optimizes FONs over
             [margin, 2 - margin] rather than the closed [0, 2], a generation floor (REKS_N_FON
