@@ -98,6 +98,7 @@ namespace psi {
 using vmicro::MicrostateChannelSums;
 using vmicro::accumulate_microstate_rho_channel;
 using vmicro::build_microstate_chi;
+using vmicro::intern_strings;
 using vmicro::pack_string_point_values;
 
 VBase::VBase(std::shared_ptr<SuperFunctional> functional, std::shared_ptr<BasisSet> primary, Options& options)
@@ -3048,22 +3049,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     // Each string's density is accumulated once per block and shared by every microstate
     // channel that carries it.
     std::vector<std::vector<double>> string_occ;
-    std::vector<int> str_a(n_micro), str_b(n_micro);
-    {
-        std::map<std::vector<double>, int> string_id;
-        auto intern = [&](const std::vector<double>& o) {
-            auto it = string_id.find(o);
-            if (it != string_id.end()) return it->second;
-            const int id = static_cast<int>(string_occ.size());
-            string_id.emplace(o, id);
-            string_occ.push_back(o);
-            return id;
-        };
-        for (int L = 0; L < n_micro; ++L) {
-            str_a[L] = intern(occ_alpha[L]);
-            str_b[L] = intern(occ_beta[L]);
-        }
-    }
+    std::vector<int> str_a, str_b;
+    intern_strings(occ_alpha, occ_beta, string_occ, str_a, str_b);
     const int n_strings = static_cast<int>(string_occ.size());
 
     // The core columns carry the same partial sum in every string, accumulated once per block

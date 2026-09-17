@@ -2168,11 +2168,11 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
 
 namespace {
 /// One target's Krylov state in the lockstep block solve: preconditioned CG
-/// until negative curvature, then preconditioned MINRES (Paige, C. C.;
-/// Saunders, M. A. SIAM J. Numer. Anal. 1975, 12, 617; Jacobi preconditioner
-/// M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires; the Lanczos
-/// recursion tracks the M^{-1}-norm residual phibar, acceptance verified in
-/// the true 2-norm, tightening the inner estimate until both pass).
+/// until negative curvature, then preconditioned MINRES from the CG iterate
+/// (Paige, C. C.; Saunders, M. A. SIAM J. Numer. Anal. 1975, 12, 617; Jacobi
+/// preconditioner M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires; the
+/// Lanczos recursion tracks the M^{-1}-norm residual phibar, acceptance
+/// verified in the true 2-norm, tightening the inner estimate until both pass).
 /// Per-target recurrences follow the standard CG/MINRES algorithm; only the
 /// A applications are batched across targets.
 struct KrylovState {
@@ -2260,7 +2260,12 @@ std::vector<std::vector<double>> solve_cg_block(
         s.rn = rhs_norm * rhs_norm;
     }
 
-    // MINRES (re)start of one target after a CG negative-curvature exit.
+    // MINRES start of one target after a CG negative-curvature exit. MINRES
+    // continues from the CG iterate Z0 when that has lowered the residual
+    // (r0 = -RHS - A Z0, the CG residual; Z accumulates the increments on top
+    // of Z0 and the true-norm verification reads the total Z against -RHS);
+    // otherwise it starts from Z = 0 with r0 = -RHS. Both are starts of the
+    // same system; the first is the shorter path to its solution.
     auto minres_init = [&](int t) {
         KrylovState& s = st[t];
         if (print_lvl)
@@ -2269,18 +2274,25 @@ std::vector<std::vector<double>> solve_cg_block(
                 "saddle-type SA solution)\n", t);
         s.mode = KrylovState::Mode::MINRES;
         s.used_minres = true;
-        s.Z.assign(static_cast<size_t>(n), 0.0);
-        s.B_acc.reset();
         s.b.assign(static_cast<size_t>(n), 0.0);
         for (int i = 0; i < n; ++i) s.b[i] = -RHSs[t][i];
+        const double rhs_norm = std::sqrt(dot(s.b, s.b));
+        const double cg_norm = std::sqrt(s.rn);
+        if (cg_norm < rhs_norm) {
+            s.r1 = s.r;
+            s.resid = cg_norm;
+        } else {
+            s.Z.assign(static_cast<size_t>(n), 0.0);
+            s.B_acc.reset();
+            s.r1 = s.b;
+            s.resid = rhs_norm;
+        }
         s.cap = std::max(4 * n + 100, max_iter);
         s.it = 0;
-        s.resid = std::sqrt(dot(s.b, s.b));
         if (s.resid <= s.thresh) {
             s.mode = KrylovState::Mode::DONE;
             return;
         }
-        s.r1 = s.b;
         s.y.assign(static_cast<size_t>(n), 0.0);
         for (int i = 0; i < n; ++i) s.y[i] = s.r1[i] / dpre[i];
         s.beta1 = std::sqrt(dot(s.r1, s.y));

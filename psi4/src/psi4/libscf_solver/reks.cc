@@ -4576,12 +4576,20 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
 
     // Every target's CP-REKS response system solved in one batched Krylov run.
     ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
+    if (uv_potential_) uv_potential_->reset_response_split();
     const auto sols = reks::cpreks::solve_targets(
         rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, cache,
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
         pair_w, &pair_resids, 1e-9, 200, options_.get_int("PRINT"),
         reports(4) ? 1 : 0);
     _ss_gst.release();
+    if (reports(4) && uv_potential_) {
+        const auto& s = uv_potential_->response_split();
+        outfile->Printf(
+            "  [TIME] response sweeps (%d calls, thread-summed s): prologue=%.2f xc_eval=%.2f "
+            "pieces=%.2f kernel=%.2f project=%.2f\n",
+            s.calls, s.prologue, s.xc_eval, s.pieces, s.kernel, s.project);
+    }
 
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
     // residual relaxed density (channels A/C), and the antisymmetric

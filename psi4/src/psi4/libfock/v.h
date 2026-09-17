@@ -279,6 +279,7 @@ class UV : public VBase {
             int n_memo = -1;     ///< pattern sweep: memo keys evaluated at deriv 2 per block
             int chunk_memo = -1; ///< keys per batched call of the memo worker; 0 when n_memo == 0
             int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices
+            int n_slots = -1;    ///< response sweep: carrier factor slots of one microstate range
             int max_points = -1;
             int max_functions = -1;
             int ansatz = -1;
@@ -287,8 +288,8 @@ class UV : public VBase {
                 return sweep == o.sweep && nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
                        n_micro == o.n_micro && n_strings == o.n_strings && ncols == o.ncols &&
                        n_eval == o.n_eval && chunk == o.chunk && n_memo == o.n_memo &&
-                       chunk_memo == o.chunk_memo && n_ao == o.n_ao && max_points == o.max_points &&
-                       max_functions == o.max_functions && ansatz == o.ansatz &&
+                       chunk_memo == o.chunk_memo && n_ao == o.n_ao && n_slots == o.n_slots &&
+                       max_points == o.max_points && max_functions == o.max_functions && ansatz == o.ansatz &&
                        num_threads == o.num_threads;
             }
         };
@@ -300,11 +301,15 @@ class UV : public VBase {
             /// Stacked class-row projection: Q0..Qz are max_points x (ncols n_p), wa is
             /// (ncols n_p) x max_functions.
             SharedMatrix Q0, Qx, Qy, Qz, wa;
-            /// Response sweep: trial-density pieces per column [ncols][1+nact][4][max_points];
+            /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points];
             /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points].
             std::vector<double> pieces, acc;
-            /// Response sweep: one (L, column) pair's trial densities and coefficients.
-            std::vector<double> trial, coef;
+            /// Response sweep: string trial densities per column [ncols][n_strings][ng]
+            /// [max_points], the string coefficient accumulators of the same shape, one
+            /// (L, column) pair's carrier-bearing trial densities [8][max_points], the
+            /// quadrature weight screened for one microstate [max_points], and the carrier
+            /// factors of one microstate range [ng][max_points][n_slots x nact].
+            std::vector<double> dstr, accs, trial, w_eff, ucar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
             /// [n_memo + n_eval][ne][npoints] (first derivatives).
@@ -345,6 +350,7 @@ class UV : public VBase {
             int chunk_d2 = -1;   ///< pairs per batched call of the deriv-2 worker; 0 when n_d2 == 0
             int ntargets = -1;
             int n_resp = -1;     ///< targets carrying a response column
+            int n_slots = -1;    ///< carrier factor slots of one microstate range
             int max_points = -1;
             int max_functions = -1;
             int ansatz = -1;
@@ -354,7 +360,7 @@ class UV : public VBase {
                 return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
                        n_micro == o.n_micro && n_strings == o.n_strings && n_d1 == o.n_d1 &&
                        chunk_d1 == o.chunk_d1 && n_d2 == o.n_d2 && chunk_d2 == o.chunk_d2 &&
-                       ntargets == o.ntargets && n_resp == o.n_resp &&
+                       ntargets == o.ntargets && n_resp == o.n_resp && n_slots == o.n_slots &&
                        max_points == o.max_points && max_functions == o.max_functions &&
                        ansatz == o.ansatz && num_threads == o.num_threads && natom == o.natom;
             }
@@ -372,14 +378,18 @@ class UV : public VBase {
             std::vector<double> vals1, vals2;
             /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
             std::vector<double> vec1;
-            /// Response pieces per responding target [n_resp][1+nact][4][max_points], one
-            /// (target, L) trial density [8][max_points], its coefficients [9][max_points].
-            std::vector<double> pieces, trial, rcoef;
-            /// Class accumulators: base-density family per target [ntargets][1+nact][ngD][max_points],
-            /// response-density family per responding target [n_resp][1+nact][4][max_points],
-            /// carrier factors [n_resp][max_points][nact] and [n_resp][3][max_points][nact],
-            /// partition-weight integrand per target [ntargets][max_points].
-            std::vector<double> accD, accP, R, R2, I;
+            /// Response pieces per responding target [n_resp][1+nact][4][max_points], the
+            /// string trial densities built from them [n_resp][n_strings][4][max_points], one
+            /// (target, L) trial density [8][max_points], its coefficients [9][max_points], the
+            /// carrier factors of one microstate range [4][max_points][n_slots x nact].
+            std::vector<double> pieces, dstr, trial, rcoef, ucar;
+            /// String accumulators: base-density family per target [ntargets][n_strings][ngD]
+            /// [max_points], response-density family per responding target [n_resp][n_strings]
+            /// [4][max_points]; their class folds accD [ntargets][1+nact][ngD][max_points] and
+            /// accP [n_resp][1+nact][4][max_points]; carrier factors [n_resp][max_points][nact]
+            /// and [n_resp][3][max_points][nact]; partition-weight integrand per target
+            /// [ntargets][max_points].
+            std::vector<double> accE, accPS, accD, accP, R, R2, I;
             /// Per-target contraction work: term-1 factors and U, term-2 stacks and T2.
             SharedMatrix TA, tC, U1, Q, Q2, T2;
             std::vector<double> colsum, dw;
@@ -537,6 +547,17 @@ class UV : public VBase {
         const ResponseColumn* resp = nullptr;
     };
 
+    /// Wall time of the gradient sweep's block phases summed over threads (seconds):
+    /// the prologue (collocation at hessian level, chi, string densities), the
+    /// functional at first and second derivative level, the energy term over the
+    /// microstates, the response terms over the responding pairs, the class folds with
+    /// the per-target contractions and binning, and the partition-weight response.
+    struct GradientSplit {
+        double prologue = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, energy = 0.0, response = 0.0, contract = 0.0,
+               weights = 0.0;
+    };
+    const GradientSplit& gradient_split() const { return gx_split_; }
+
     /// XC nuclear gradient (natom x 3) of every target in ONE block-outer sweep over the
     /// host grid: basis-function derivatives plus the grid response (partition-weight
     /// derivatives and rigid translation of every point with its parent atom). The
@@ -544,10 +565,22 @@ class UV : public VBase {
     /// Every canonical key in use is evaluated at first-derivative level per block; the
     /// kernel slices of the response come from memo (may be null or partial) where the
     /// key has a slab and are evaluated at deriv 2 otherwise. Throws for VV10 and for
-    /// non-C1 symmetry.
+    /// non-C1 symmetry. Fills gradient_split().
     std::vector<SharedMatrix> compute_gradient_microstates_mo(const MicrostateSet& set,
                                                               const std::vector<GradientTarget>& targets,
                                                               const MicrostateKernelMemo* memo);
+
+    /// Wall time of the response sweep's block phases summed over threads and over every
+    /// call since the last reset (seconds): the prologue (collocation, chi, string
+    /// densities), the on-the-fly functional, the column pieces and string trials, the
+    /// microstate kernel loop, the class folds with the class-row projection; calls counts
+    /// the sweeps.
+    struct ResponseSplit {
+        double prologue = 0.0, xc_eval = 0.0, pieces = 0.0, kernel = 0.0, project = 0.0;
+        int calls = 0;
+    };
+    const ResponseSplit& response_split() const { return rx_split_; }
+    void reset_response_split() { rx_split_ = ResponseSplit(); }
 
     /// Occupied MO rows of the class-weighted f_xc response of every column, grid-direct:
     /// with V^{c,s}_L = f_xc[rho_L] applied to the column's trial density (ResponseColumn),
@@ -555,10 +588,15 @@ class UV : public VBase {
     ///   rows[c][Ncore+i][:] = (Ca^T sum_L (N^a_{L,i} V^{c,a}_L + N^b_{L,i} V^{c,b}_L) Ca)[Ncore+i][:]
     /// rows[c] is allocated n_p x nmo. Kernel slices come from memo (may be null or
     /// partial); the rest are evaluated per block. LDA/GGA; throws for MGGA and VV10.
+    /// Adds its phases to response_split().
     void compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows);
 
     void print_header() const override;
+
+   protected:
+    GradientSplit gx_split_;
+    ResponseSplit rx_split_;
 };
 }
 #endif
