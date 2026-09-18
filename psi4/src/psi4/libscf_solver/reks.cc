@@ -244,6 +244,7 @@ void REKS::setup_potential() {
         polarized_functional_ = functional_->build_polarized();
         uv_potential_ = std::make_shared<psi::UV>(polarized_functional_, basisset_, options_);
         uv_potential_->initialize();
+        uv_potential_->xc_split();
 
         // Both potentials integrate the same molecule with the same options, so one grid serves both.
         rv_potential_ = std::make_shared<psi::RV>(functional_, basisset_, options_);
@@ -257,6 +258,9 @@ void REKS::setup_potential() {
             outfile->Printf("        Functional: %s -> %s (polarized)\n", functional_->name().c_str(),
                             polarized_functional_->name().c_str());
             outfile->Printf("  REKS: Initialized RV potential for closed-shell XC on Da_\n");
+        }
+        if (reports(1)) {
+            outfile->Printf("  [REKS] XC split: %s\n", uv_potential_->xc_split_description().c_str());
         }
     }
 }
@@ -4510,8 +4514,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
             const auto& s = pr.split;
             outfile->Printf(
                 "  [TIME] pattern sweep (thread-summed s): prologue=%.2f xc_d2=%.2f xc_d1=%.2f "
-                "copy=%.2f coef=%.2f cw=%.2f rows=%.2f ao=%.2f\n",
-                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.rows, s.ao);
+                "copy=%.2f coef=%.2f cw=%.2f rows=%.2f ao=%.2f xc_x=%.2f\n",
+                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.rows, s.ao, s.xc_x);
         }
         book.rows = std::move(pr.rows);
         book.ao_xc = std::move(pr.ao[book.sa_full]);

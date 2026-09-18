@@ -88,6 +88,19 @@ class LibXCFunctional : public Functional {
     void set_tweak(std::map<std::string, double>, bool);
     std::vector<std::tuple<std::string, int, double>> get_mix_data();
 
+    /// One component of a LibXC mix as a standalone functional of the same polarization,
+    /// carrying the component's current parameters, alpha_ times its mixing coefficient and
+    /// this functional's density cutoff; exchange tells XC_EXCHANGE from XC_CORRELATION.
+    struct MixComponent {
+        std::shared_ptr<LibXCFunctional> functional;
+        bool exchange;
+    };
+    /// The components of the wrapped functional when it is a pure linear mix of exchange and
+    /// correlation functionals (no kernel of its own, every component of kind exchange or
+    /// correlation): summing their outputs reproduces this functional term by term. Empty
+    /// otherwise.
+    std::vector<MixComponent> split_mix();
+
     // Make queries to libxc
     std::map<std::string, double> query_libxc(const std::string& functional);
     double query_density_cutoff() override;

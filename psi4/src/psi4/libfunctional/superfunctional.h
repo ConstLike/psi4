@@ -168,6 +168,15 @@ class SuperFunctional {
     // Builds a worker version of the superfunctional
     std::shared_ptr<SuperFunctional> build_worker();
 
+    /// Worker copies of this superfunctional holding only its exchange (x) and only its
+    /// correlation (c) components, so that x + c reproduces compute_functional term by term:
+    /// explicit component lists are divided as given, a single LibXC exchange-correlation
+    /// mix through LibXCFunctional::split_mix. Returns false, leaving x and c untouched, when
+    /// the mix does not split or when c alone would not reach this superfunctional's ansatz
+    /// (its values would then lack the gamma or tau entries the consumers of the parent's
+    /// ansatz read). x may end up without components.
+    bool split_xc(std::shared_ptr<SuperFunctional>& x, std::shared_ptr<SuperFunctional>& c);
+
     // Allocate values (MUST be called after adding new functionals to the superfunctional)
     void allocate();
 

@@ -36,6 +36,7 @@
 #include "psi4/libpsi4util/exception.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <algorithm>
 
@@ -367,6 +368,41 @@ std::vector<std::tuple<std::string, int, double>> LibXCFunctional::get_mix_data(
         }
     }
     return ret;
+}
+// A LibXC mix is E_mix = sum_i mix_coef[i] * E_aux_i over its aux functionals. Each aux_i is
+// rebuilt below as a standalone child through the wrapper's persistent state -- name, tweakers
+// (ext_params), alpha_ * mix_coef[i], density cutoff -- the same state build_worker() uses to
+// reconstruct the LibXC object, so the child reproduces aux_i exactly.
+std::vector<LibXCFunctional::MixComponent> LibXCFunctional::split_mix() {
+    std::vector<MixComponent> parts;
+    const xc_func_type* mix = xc_functional_.get();
+    if (mix->mix_coef == nullptr || mix->info->lda || mix->info->gga || mix->info->mgga) return parts;
+    for (int i = 0; i < mix->n_func_aux; i++) {
+        int kind = xc_func_info_get_kind(mix->func_aux[i]->info);
+        if (kind != XC_EXCHANGE && kind != XC_CORRELATION) return parts;
+    }
+
+    for (int i = 0; i < mix->n_func_aux; i++) {
+        const xc_func_type* aux = mix->func_aux[i];
+        char* libxc_name = xc_functional_get_name(xc_func_info_get_number(aux->info));
+        std::string name(libxc_name);
+        free(libxc_name);
+        auto part = std::make_shared<LibXCFunctional>(name, unpolarized_);
+
+        int npars = xc_func_info_get_n_ext_params(aux->info);
+        if (npars > 0) {
+            std::map<std::string, double> params;
+            for (int par = 0; par < npars; par++) {
+                params[xc_func_info_get_ext_params_name(aux->info, par)] = aux->ext_params[par];
+            }
+            part->set_tweak(params, true);
+        }
+        part->set_alpha(alpha_ * mix->mix_coef[i]);
+        part->set_density_cutoff(density_cutoff_);
+
+        parts.push_back({part, xc_func_info_get_kind(aux->info) == XC_EXCHANGE});
+    }
+    return parts;
 }
 void LibXCFunctional::compute_functional(const std::map<std::string, SharedVector>& in,
                                          const std::map<std::string, SharedVector>& out, int npoints, int deriv) {

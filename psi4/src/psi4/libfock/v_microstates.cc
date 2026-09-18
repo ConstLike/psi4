@@ -153,16 +153,6 @@ void check_functional(const SuperFunctional& functional, const SharedMatrix& AO2
     if (functional.ansatz() >= 2) throw PSIEXCEPTION(std::string(who) + ": MGGA not supported.");
 }
 
-/// Keys per batched functional call: the worker's output vectors scale with
-/// chunk x max_points, held to a few MiB per thread.
-int kernel_chunk(int max_points) {
-    const int c = static_cast<int>((2ull << 20) / ((size_t)max_points * 8 * 32));
-    return std::max(1, std::min(32, c));
-}
-
-/// Keys per functional call for a batch of n keys (0 when the batch is empty).
-int batch_chunk(int n, int max_points) { return n ? std::min(n, kernel_chunk(max_points)) : 0; }
-
 /// A memo handed to a sweep must have been built on this grid and functional.
 void check_memo(const UV::MicrostateKernelMemo* memo, size_t nblocks, int nslices, const char* who) {
     if (memo && memo->block_offset.size() != nblocks)
@@ -256,61 +246,6 @@ std::vector<std::pair<int, int>> carrier_ranges(const std::vector<CarrierPlan>& 
     return ranges;
 }
 
-/// Seconds elapsed since a steady-clock mark.
-inline double seconds_since(const std::chrono::steady_clock::time_point& mark) {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - mark).count();
-}
-
-/// Batched functional inputs and the worker of one thread at derivative level deriv;
-/// the clock accumulates the wall time of its functional calls and output copies.
-struct KernelWorker {
-    std::map<std::string, SharedVector> bin;
-    std::shared_ptr<SuperFunctional> worker;
-    double t_functional = 0.0;
-    double t_copy = 0.0;
-    void build(SuperFunctional& functional, int ansatz, int deriv, int bpts) {
-        bin["RHO_A"] = std::make_shared<Vector>("RHO_A", bpts);
-        bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
-        if (ansatz >= 1) {
-            bin["GAMMA_AA"] = std::make_shared<Vector>("GAMMA_AA", bpts);
-            bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
-            bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
-        }
-        if (ansatz >= 2) {
-            bin["TAU_A"] = std::make_shared<Vector>("TAU_A", bpts);
-            bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
-        }
-        worker = functional.build_worker();
-        worker->set_deriv(deriv);
-        worker->set_max_points(bpts);
-        worker->allocate();
-    }
-};
-
-/// Per-string channel density tables of one thread: row s = string s, row n_strings =
-/// the core partial sums every string opens on.
-struct StringDensities {
-    double** rho = nullptr;
-    double** gx = nullptr;
-    double** gy = nullptr;
-    double** gz = nullptr;
-    double** gam = nullptr;
-    double** tau = nullptr;
-    MicrostateChannelSums row(int s, int ansatz) const {
-        MicrostateChannelSums c;
-        c.rho = rho[s];
-        if (ansatz >= 1) { c.gx = gx[s]; c.gy = gy[s]; c.gz = gz[s]; c.gamma = gam[s]; }
-        if (ansatz >= 2) c.tau = tau[s];
-        return c;
-    }
-    SpinPointValues spin(int s, int ansatz) const {
-        SpinPointValues v;
-        v.rho = rho[s];
-        if (ansatz >= 1) { v.gx = gx[s]; v.gy = gy[s]; v.gz = gz[s]; }
-        return v;
-    }
-};
-
 /// The block's string densities: core partial sums once (the square-gradient sum
 /// raw), then every distinct string (tau = 0.5 x the sum).
 void block_string_densities(int npoints, int ansatz, const SetView& v, const std::vector<double>& core_occ,
@@ -323,47 +258,6 @@ void block_string_densities(int npoints, int ansatz, const SetView& v, const std
         accumulate_microstate_rho_channel(npoints, v.Ncore, v.n_p, ansatz, 1.0, 0.5,
                                           v.string_occ[s].data(), chi, chix, chiy, chiz, core,
                                           sd.row(s, ansatz));
-}
-
-/// One destination of a functional output on a block: output `name` of pair j lands at
-/// (*base)[j] + slice * npoints. A name may be routed to several destinations.
-struct OutputRoute {
-    const char* name;
-    int slice;
-    const std::vector<double*>* base;
-};
-
-/// Functional outputs of the string pairs `pairs` on one block, chunked through the
-/// batched worker and copied out along `routes`.
-void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int ansatz,
-                           const std::vector<std::pair<int, int>>& pairs, const StringDensities& sd,
-                           const std::vector<OutputRoute>& routes) {
-    auto& bin = kw.bin;
-    double* brho_a = bin.at("RHO_A")->pointer();
-    double* brho_b = bin.at("RHO_B")->pointer();
-    double* bgaa = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
-    double* bgab = (ansatz >= 1) ? bin.at("GAMMA_AB")->pointer() : nullptr;
-    double* bgbb = (ansatz >= 1) ? bin.at("GAMMA_BB")->pointer() : nullptr;
-    double* btau_a = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
-    double* btau_b = (ansatz >= 2) ? bin.at("TAU_B")->pointer() : nullptr;
-    const int n = static_cast<int>(pairs.size());
-    for (int c0 = 0; c0 < n; c0 += chunk) {
-        const int nc = std::min(chunk, n - c0);
-        for (int j = 0; j < nc; ++j)
-            pack_string_point_values(npoints, ansatz, (size_t)j * npoints, pairs[c0 + j].first,
-                                     pairs[c0 + j].second, sd.rho, sd.gx, sd.gy, sd.gz, sd.gam, sd.tau,
-                                     brho_a, brho_b, bgaa, bgab, bgbb, btau_a, btau_b);
-        auto mark = std::chrono::steady_clock::now();
-        auto& vals = kw.worker->compute_functional(bin, nc * npoints);
-        kw.t_functional += seconds_since(mark);
-        mark = std::chrono::steady_clock::now();
-        for (const OutputRoute& r : routes) {
-            double* src = vals.at(r.name)->pointer();
-            for (int j = 0; j < nc; ++j)
-                C_DCOPY(npoints, src + (size_t)j * npoints, 1, (*r.base)[c0 + j] + (size_t)r.slice * npoints, 1);
-        }
-        kw.t_copy += seconds_since(mark);
-    }
 }
 
 /// Routes of the kernel slices (KernelSlice order) into slice s of every pair's region.
@@ -553,17 +447,29 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
         } else {
             ts.eval_slab.assign((size_t)n_canon * ne * max_points, 0.0);
             ts.S.assign((size_t)2 * n_canon * ng * max_points, 0.0);
+            // With the exchange split off, the key workers evaluate the correlation part
+            // and the exchange worker every string at the sweep's highest derivative.
+            SuperFunctional& key_functional = split_exchange() ? *c_functional_ : *functional_;
             if (shape.n_eval) {
                 KernelWorker kw;
-                kw.build(*functional_, ansatz, 1, shape.chunk * max_points);
+                kw.build(key_functional, ansatz, 1, shape.chunk * max_points);
                 ts.bin = std::move(kw.bin);
                 ts.bworker = std::move(kw.worker);
             }
             if (shape.n_memo) {
                 KernelWorker kw;
-                kw.build(*functional_, ansatz, 2, shape.chunk_memo * max_points);
+                kw.build(key_functional, ansatz, 2, shape.chunk_memo * max_points);
                 ts.bin_memo = std::move(kw.bin);
                 ts.bworker_memo = std::move(kw.worker);
+            }
+            if (split_exchange()) {
+                KernelWorker kw;
+                kw.build(*x_functional_, ansatz, shape.n_memo ? 2 : 1,
+                         batch_chunk(shape.n_strings, max_points) * max_points);
+                ts.bin_x = std::move(kw.bin);
+                ts.bworker_x = std::move(kw.worker);
+                ts.xstrings = std::make_shared<ExchangeStrings>();
+                ts.xstrings->build(*ts.bworker_x, shape.n_strings, max_points);
             }
             if (shape.n_ao) {
                 ts.T = std::make_shared<Matrix>("T", max_points, max_functions);
@@ -599,6 +505,7 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                                                      size_t memo_budget_doubles) {
     const char* who = "UV::compute_V_microstates_patterns";
     check_functional(*functional_, AO2USO_, who);
+    xc_split();
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int npat = static_cast<int>(patterns.size());
     const int nmo = set.Ca->colspi()[0];
@@ -682,6 +589,8 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     canon_all.insert(canon_all.end(), eval_pairs.begin(), eval_pairs.end());
     const int chunk = batch_chunk(n_eval, max_points);
     const int chunk_memo = batch_chunk(static_cast<int>(n_memo), max_points);
+    const int chunk_x = batch_chunk(v.n_strings, max_points);
+    const std::vector<std::pair<int, int>> xpairs = string_pairs(v.n_strings);
 
     // Class weights CW[(p, cls)][(u, s)] of pattern p, class cls (0 core, 1+i active i),
     // canonical pair u and spin s of its potential; a microstate whose key is the mirror
@@ -769,6 +678,11 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         KernelWorker kw_memo;
         kw_memo.bin = ts.bin_memo;
         kw_memo.worker = ts.bworker_memo;
+        KernelWorker kw_x;
+        kw_x.bin = ts.bin_x;
+        kw_x.worker = ts.bworker_x;
+        ExchangeStrings* xs = ts.xstrings.get();
+        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
         // The memo keys write their kernel slices into the slab and their first
         // derivatives into the eval slab; the on-the-fly keys only the latter.
         std::vector<double*> memo_dst(n_memo), eval_dst_memo(n_memo), eval_dst(n_eval);
@@ -802,8 +716,12 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                 eval_dst_memo[m] = ts.eval_slab.data() + m * ne * npoints;
             }
             for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (n_memo + e) * ne * npoints;
-            if (n_memo) evaluate_string_pairs(kw_memo, chunk_memo, npoints, ansatz, canon, sd, memo_routes);
-            if (n_eval) evaluate_string_pairs(kw_eval, chunk, npoints, ansatz, eval_pairs, sd, eval_routes);
+            if (xs) {
+                xs->set_block(npoints);
+                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
+            }
+            if (n_memo) evaluate_string_pairs(kw_memo, chunk_memo, npoints, ansatz, canon, sd, memo_routes, xs);
+            if (n_eval) evaluate_string_pairs(kw_eval, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
 
             // Point coefficients of every canonical pair and spin: a0 = 0.5 w v_rho^s,
             // a = w vec^s, rows (u, s) of S.
@@ -889,12 +807,14 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         }
         split.xc_d2 = kw_memo.t_functional;
         split.xc_d1 = kw_eval.t_functional;
-        split.copy = kw_memo.t_copy + kw_eval.t_copy;
+        split.xc_x = kw_x.t_functional;
+        split.copy = kw_memo.t_copy + kw_eval.t_copy + kw_x.t_copy;
     }
     for (const PatternResult::Split& s : split_t) {
         out.split.prologue += s.prologue;
         out.split.xc_d2 += s.xc_d2;
         out.split.xc_d1 += s.xc_d1;
+        out.split.xc_x += s.xc_x;
         out.split.copy += s.copy;
         out.split.coef += s.coef;
         out.split.cw += s.cw;
@@ -1071,7 +991,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             double** phiz = b.phi_d[2];
             if (n_eval) {
                 for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)e * nslices * npoints;
-                evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes);
+                evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, nullptr);
             }
 
             // Rank-structured part of every column: lam = phi CY_occ over the occupied
@@ -1219,6 +1139,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     if (AO2USO_) throw PSIEXCEPTION(std::string(who) + ": symmetry (AO2USO_) not supported; REKS runs C1.");
     if (functional_->needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
+    xc_split();
     const int ansatz = functional_->ansatz();
     const int ntargets = static_cast<int>(targets.size());
     const int nmo = set.Ca->colspi()[0];
@@ -1332,6 +1253,8 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     const int n_d2 = static_cast<int>(d2_pairs.size());
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
+    const int chunk_x = batch_chunk(v.n_strings, max_points);
+    const std::vector<std::pair<int, int>> xpairs = string_pairs(v.n_strings);
     const int ngD = (ansatz >= 2) ? 5 : ((ansatz >= 1) ? 4 : 1);   // S, Vx, Vy, Vz, Tau
     const int ngP = (ansatz >= 1) ? 4 : 1;
     const int ngR = (ansatz >= 1) ? 4 : 1;                          // response pieces per class
@@ -1419,17 +1342,28 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             ts.dw.assign((size_t)3 * natom, 0.0);
             ts.G.resize(ntargets);
             for (int t = 0; t < ntargets; ++t) ts.G[t] = std::make_shared<Matrix>("G Temp", natom, 3);
+            // With the exchange split off, the pair workers evaluate the correlation part
+            // and the exchange worker every string at the sweep's highest derivative.
+            SuperFunctional& pair_functional = split_exchange() ? *c_functional_ : *functional_;
             if (n_d1) {
                 KernelWorker kw;
-                kw.build(*functional_, ansatz, 1, chunk_d1 * max_points);
+                kw.build(pair_functional, ansatz, 1, chunk_d1 * max_points);
                 ts.bin_d1 = std::move(kw.bin);
                 ts.bworker_d1 = std::move(kw.worker);
             }
             if (n_d2) {
                 KernelWorker kw;
-                kw.build(*functional_, ansatz, 2, chunk_d2 * max_points);
+                kw.build(pair_functional, ansatz, 2, chunk_d2 * max_points);
                 ts.bin_d2 = std::move(kw.bin);
                 ts.bworker_d2 = std::move(kw.worker);
+            }
+            if (split_exchange()) {
+                KernelWorker kw;
+                kw.build(*x_functional_, ansatz, n_d2 ? 2 : 1, chunk_x * max_points);
+                ts.bin_x = std::move(kw.bin);
+                ts.bworker_x = std::move(kw.worker);
+                ts.xstrings = std::make_shared<ExchangeStrings>();
+                ts.xstrings->build(*ts.bworker_x, v.n_strings, max_points);
             }
         }
     }
@@ -1509,6 +1443,11 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         KernelWorker kw_d2;
         kw_d2.bin = ts.bin_d2;
         kw_d2.worker = ts.bworker_d2;
+        KernelWorker kw_x;
+        kw_x.bin = ts.bin_x;
+        kw_x.worker = ts.bworker_x;
+        ExchangeStrings* xs = ts.xstrings.get();
+        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
         std::vector<double*> dst_d1(n_d1), dst_d2(n_d2);
         std::vector<OutputRoute> routes_d1(ne1), routes_d2(ne1);
         for (int r = 0; r < ne1; ++r) {
@@ -1555,8 +1494,12 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
 
             for (int j = 0; j < n_d1; ++j) dst_d1[j] = ts.vals1.data() + (size_t)j * ne1 * npoints;
             for (int j = 0; j < n_d2; ++j) dst_d2[j] = ts.vals2.data() + (size_t)j * nval * npoints;
-            if (n_d1) evaluate_string_pairs(kw_d1, chunk_d1, npoints, ansatz, d1_pairs, sd, routes_d1);
-            if (n_d2) evaluate_string_pairs(kw_d2, chunk_d2, npoints, ansatz, d2_pairs, sd, routes_d2);
+            if (xs) {
+                xs->set_block(npoints);
+                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
+            }
+            if (n_d1) evaluate_string_pairs(kw_d1, chunk_d1, npoints, ansatz, d1_pairs, sd, routes_d1, xs);
+            if (n_d2) evaluate_string_pairs(kw_d2, chunk_d2, npoints, ansatz, d2_pairs, sd, routes_d2, xs);
 
             // Response columns on the block: lam = phi CY_occ, the class pieces and the
             // string trial densities of every responding target with a rank-structured part.
@@ -1840,6 +1783,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         }
         split.xc_d1 = kw_d1.t_functional + kw_d1.t_copy;
         split.xc_d2 = kw_d2.t_functional + kw_d2.t_copy;
+        split.xc_x = kw_x.t_functional + kw_x.t_copy;
     }
 
     gx_split_ = GradientSplit();
@@ -1847,6 +1791,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         gx_split_.prologue += s.prologue;
         gx_split_.xc_d1 += s.xc_d1;
         gx_split_.xc_d2 += s.xc_d2;
+        gx_split_.xc_x += s.xc_x;
         gx_split_.energy += s.energy;
         gx_split_.response += s.response;
         gx_split_.contract += s.contract;

@@ -42,6 +42,9 @@ class Options;
 class DFTGrid;
 class SuperFunctional;
 class BlockOPoints;
+namespace vmicro {
+struct ExchangeStrings;
+}
 
 // => BASE CLASS <= //
 
@@ -197,9 +200,9 @@ class RV : public VBase {
     void compute_V(std::vector<SharedMatrix> ret) override;
     /// Compute the orbital derivative of the KS potential, contract against Dx, and
     /// putting the result in ret. ret[i] is Vx where x = Dx[i]. The "true" vector has
-    /// 2^-0.5 Dx[i] for each input spin case and returns **half** the α component of the output.
-    /// The singlet flag controls whether to assume singlet spin-integration (β components
-    /// are the α components) or triplet (β components are -α components)
+    /// 2^-0.5 Dx[i] for each input spin case and returns **half** the alpha component of the output.
+    /// The singlet flag controls whether to assume singlet spin-integration (beta components
+    /// are the alpha components) or triplet (beta components are -alpha components)
     void compute_Vx_full(const std::vector<SharedMatrix> Dx, std::vector<SharedMatrix> ret, bool singlet);
     /// A convenience function to call compute_Vx_full for singlets.
     /// And no, we can't just make singlet a default argument. Then compute_Vx has different signatures for
@@ -249,6 +252,12 @@ class UV : public VBase {
             SharedMatrix TapWide, TAwide, M1w, M2S, M3, Vcof;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
+            /// With the exchange split off (UV::split_exchange): the exchange worker of the
+            /// strings and their per-block exchange table; xstrings is null when the
+            /// functional is evaluated whole per microstate.
+            std::map<std::string, SharedVector> bin_x;
+            std::shared_ptr<SuperFunctional> bworker_x;
+            std::shared_ptr<vmicro::ExchangeStrings> xstrings;
             std::vector<double> diA, diB, trA, trB, exc, stauA, stauB;
             /// MO-diagonal staging: point-local products, and the per-slice diagonal.
             std::vector<double> Zd, Dd;
@@ -321,6 +330,12 @@ class UV : public VBase {
             /// nlocal, Vloc nlocal x nlocal) and the full AO accumulators [n_ao][1+nact].
             std::map<std::string, SharedVector> bin_memo;
             std::shared_ptr<SuperFunctional> bworker_memo;
+            /// Pattern sweep with the exchange split off (UV::split_exchange): the exchange
+            /// worker of the strings and their per-block exchange table; xstrings is null
+            /// when the functional is evaluated whole per key.
+            std::map<std::string, SharedVector> bin_x;
+            std::shared_ptr<SuperFunctional> bworker_x;
+            std::shared_ptr<vmicro::ExchangeStrings> xstrings;
             std::vector<double> S;
             SharedMatrix T, Vloc;
             std::vector<SharedMatrix> ao;
@@ -398,6 +413,12 @@ class UV : public VBase {
             /// deriv-2 worker of the pairs whose kernel slices no memo slab provides.
             std::map<std::string, SharedVector> bin_d1, bin_d2;
             std::shared_ptr<SuperFunctional> bworker_d1, bworker_d2;
+            /// With the exchange split off (UV::split_exchange): the exchange worker of the
+            /// strings and their per-block exchange table; xstrings is null when the
+            /// functional is evaluated whole per key.
+            std::map<std::string, SharedVector> bin_x;
+            std::shared_ptr<SuperFunctional> bworker_x;
+            std::shared_ptr<vmicro::ExchangeStrings> xstrings;
         };
         Shape shape;
         std::vector<Thread> threads;
@@ -515,12 +536,13 @@ class UV : public VBase {
         std::shared_ptr<MicrostateKernelMemo> memo;
         /// Wall time of the sweep's block phases summed over threads (seconds): the
         /// prologue (collocation, chi, string densities), the functional at second
-        /// (memo keys) and first (on-the-fly keys) derivative level, the copies of its
-        /// outputs into the memo slabs and the eval slab, the coefficient table S, the
-        /// class-coefficient DGEMM acc = CW S, the class-row projection, the full AO
+        /// (memo keys) and first (on-the-fly keys) derivative level, the exchange part
+        /// per string when it is split off, the copies of the outputs into the memo
+        /// slabs and the eval slab (with the exchange add-ins), the coefficient table S,
+        /// the class-coefficient DGEMM acc = CW S, the class-row projection, the full AO
         /// class matrices.
         struct Split {
-            double prologue = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, copy = 0.0, coef = 0.0, cw = 0.0,
+            double prologue = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, xc_x = 0.0, copy = 0.0, coef = 0.0, cw = 0.0,
                    rows = 0.0, ao = 0.0;
         } split;
     };
@@ -549,12 +571,13 @@ class UV : public VBase {
 
     /// Wall time of the gradient sweep's block phases summed over threads (seconds):
     /// the prologue (collocation at hessian level, chi, string densities), the
-    /// functional at first and second derivative level, the energy term over the
-    /// microstates, the response terms over the responding pairs, the class folds with
-    /// the per-target contractions and binning, and the partition-weight response.
+    /// functional at first and second derivative level, the exchange part per string
+    /// when it is split off, the energy term over the microstates, the response terms
+    /// over the responding pairs, the class folds with the per-target contractions and
+    /// binning, and the partition-weight response.
     struct GradientSplit {
-        double prologue = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, energy = 0.0, response = 0.0, contract = 0.0,
-               weights = 0.0;
+        double prologue = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, xc_x = 0.0, energy = 0.0, response = 0.0,
+               contract = 0.0, weights = 0.0;
     };
     const GradientSplit& gradient_split() const { return gx_split_; }
 
@@ -592,11 +615,25 @@ class UV : public VBase {
     void compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows);
 
+    /// Divides the functional into its exchange and correlation parts
+    /// (SuperFunctional::split_xc) on the first call; later calls return at once. After it,
+    /// split_exchange() tells whether x_functional_ / c_functional_ are set, and
+    /// xc_split_description() names the parts or the reason the functional stays whole.
+    void xc_split();
+    bool split_exchange() const { return x_functional_ != nullptr; }
+    const std::string& xc_split_description() const { return xc_split_description_; }
+
     void print_header() const override;
 
    protected:
     GradientSplit gx_split_;
     ResponseSplit rx_split_;
+
+    /// Exchange and correlation halves of functional_, both null when it does not split or
+    /// has no exchange component.
+    std::shared_ptr<SuperFunctional> x_functional_, c_functional_;
+    bool xc_split_done_ = false;
+    std::string xc_split_description_;
 };
 }
 #endif

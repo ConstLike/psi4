@@ -46,8 +46,10 @@
 #include "psi4/libmints/petitelist.h"
 #include "psi4/libmints/vector.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/libpsi4util.h"
 #include "psi4/libpsi4util/process.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -95,11 +97,19 @@ extern bool brianBuildingNLCGrid;
 
 namespace psi {
 
+using vmicro::ExchangeStrings;
+using vmicro::KernelWorker;
 using vmicro::MicrostateChannelSums;
+using vmicro::OutputRoute;
+using vmicro::StringDensities;
 using vmicro::accumulate_microstate_rho_channel;
+using vmicro::batch_chunk;
 using vmicro::build_microstate_chi;
+using vmicro::evaluate_string_pairs;
+using vmicro::exchange_routes;
 using vmicro::intern_strings;
 using vmicro::pack_string_point_values;
+using vmicro::string_pairs;
 
 VBase::VBase(std::shared_ptr<SuperFunctional> functional, std::shared_ptr<BasisSet> primary, Options& options)
     : options_(options), primary_(primary), functional_(functional) {
@@ -2649,6 +2659,41 @@ void UV::finalize() {
     gx_scratch_ = GradientScratch();
     VBase::finalize();
 }
+void UV::xc_split() {
+    if (xc_split_done_) return;
+    xc_split_done_ = true;
+
+    std::shared_ptr<SuperFunctional> x, c;
+    if (!functional_->split_xc(x, c)) {
+        xc_split_description_ =
+            "functional evaluated per key (no exchange/correlation split of " + functional_->name() + ")";
+        return;
+    }
+    if (x->x_functionals().empty()) {
+        xc_split_description_ = "functional evaluated per key (no exchange component)";
+        return;
+    }
+    x_functional_ = x;
+    c_functional_ = c;
+
+    // "{LDA_X x 0.08 + GGA_X_B88 x 0.72}": the LibXC names upper-cased without psi4's XC_
+    // prefix, each with the component's alpha.
+    auto list = [](const std::vector<std::shared_ptr<Functional>>& parts) {
+        std::string out = "{";
+        for (size_t i = 0; i < parts.size(); i++) {
+            std::string name = to_upper_copy(parts[i]->name());
+            if (name.rfind("XC_", 0) == 0) name.erase(0, 3);
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%.10g", parts[i]->alpha());
+            std::string coef(buf);
+            if (coef.find_first_of(".e") == std::string::npos) coef += ".0";
+            out += (i ? " + " : "") + name + " x " + coef;
+        }
+        return out + "}";
+    };
+    xc_split_description_ = "exchange " + list(x->x_functionals()) + " per string, correlation " +
+                            list(c->c_functionals()) + " per key";
+}
 void UV::print_header() const { VBase::print_header(); }
 void UV::compute_V(std::vector<SharedMatrix> ret) {
     // => Validate object <=
@@ -2999,6 +3044,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     if (n_micro == 0) { timer_off("UV: Form V mo"); return; }
     if (AO2USO_) throw PSIEXCEPTION("UV::compute_V_microstates_mo: symmetry (AO2USO_) not supported; REKS runs C1.");
     if (functional_->needs_grac()) throw PSIEXCEPTION("UV::compute_V_microstates_mo: GRAC not supported.");
+    xc_split();
 
     const int nmo   = Ca_full->colspi()[0];
     const int n_p   = Ncore + n_active;        // occupied+active columns participating in rho
@@ -3077,6 +3123,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     // TapWide carries an AO row per point per slice, so its width takes its own budget.
     int stage = static_cast<int>((2ull << 20) / ((size_t)max_points * max_functions * 8));
     stage = std::max(2, std::min(stage, max_slices));
+    // With the exchange split off, the functional worker of the microstates holds the
+    // correlation part and the exchange of every string is evaluated once per block at
+    // its symmetric point, chunk_x strings per call, and added into the microstate outputs
+    // through the spin-scaling map of ExchangeStrings.
+    const int chunk_x = split_exchange() ? batch_chunk(n_strings, max_points) : 0;
+    const std::vector<std::pair<int, int>> xpairs = string_pairs(split_exchange() ? n_strings : 0);
 
     // Zero outputs and E1 accumulators.
     for (int L = 0; L < n_micro; ++L) {
@@ -3180,22 +3232,22 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                               std::max(max_functions, nact) * stage);
             ts.M2S = std::make_shared<Matrix>("M2S", n_active * stage, max_functions);
             // Batched functional evaluation: one compute_functional call per chunk over stacked
-            // per-microstate point slices (slot j at offset j*npoints).
-            auto& bin = ts.bin;
-            bin["RHO_A"] = std::make_shared<Vector>("RHO_A", bpts);
-            bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
-            if (ansatz >= 1) {
-                bin["GAMMA_AA"] = std::make_shared<Vector>("GAMMA_AA", bpts);
-                bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
-                bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
+            // per-microstate point slices (slot j at offset j*npoints). The workers inherit
+            // the derivative level of functional_.
+            {
+                KernelWorker kw;
+                kw.build(split_exchange() ? *c_functional_ : *functional_, ansatz, functional_->deriv(), bpts);
+                ts.bin = std::move(kw.bin);
+                ts.bworker = std::move(kw.worker);
             }
-            if (ansatz >= 2) {
-                bin["TAU_A"] = std::make_shared<Vector>("TAU_A", bpts);
-                bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
+            if (split_exchange()) {
+                KernelWorker kw;
+                kw.build(*x_functional_, ansatz, functional_->deriv(), chunk_x * max_points);
+                ts.bin_x = std::move(kw.bin);
+                ts.bworker_x = std::move(kw.worker);
+                ts.xstrings = std::make_shared<ExchangeStrings>();
+                ts.xstrings->build(*ts.bworker_x, n_strings, max_points);
             }
-            ts.bworker = functional_->build_worker();
-            ts.bworker->set_max_points(bpts);
-            ts.bworker->allocate();
             // Per-L MO diagonal (flat, n_micro*nmo), unallocated when no diagonal is wanted.
             if (need_diag) {
                 ts.diA.resize((size_t)n_micro * nmo);
@@ -3299,15 +3351,31 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         double* btau_a = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
         double* btau_b = (ansatz >= 2) ? bin.at("TAU_B")->pointer() : nullptr;
         std::vector<int> slice_L(2 * n_micro), slice_beta(2 * n_micro);
-        // Channel rows of the per-string density tables; row n_strings carries the core prefix.
-        auto channel_rows = [&](int row) {
-            MicrostateChannelSums c;
-            c.rho = SDrho[row];
-            if (ansatz >= 1) { c.gx = SDgx[row]; c.gy = SDgy[row]; c.gz = SDgz[row]; c.gamma = SDgam[row]; }
-            if (ansatz >= 2) c.tau = SDtau[row];
-            return c;
-        };
-        const MicrostateChannelSums core_sums = channel_rows(n_strings);
+        // The per-string density tables as one view; row n_strings carries the core prefix.
+        StringDensities sd;
+        sd.rho = SDrho;
+        sd.gx = SDgx; sd.gy = SDgy; sd.gz = SDgz; sd.gam = SDgam;
+        sd.tau = SDtau;
+        const MicrostateChannelSums core_sums = sd.row(n_strings, ansatz);
+        // Exchange per string: the worker, the table, its routes, and the add-ins of every
+        // output the microstate loop reads (V from both strings at weight 0.5, the alpha
+        // names from the alpha string, the beta names from the beta string; V_GAMMA_AB has
+        // no exchange part and is left out). Empty when the functional is evaluated whole.
+        KernelWorker kw_x;
+        kw_x.bin = ts.bin_x;
+        kw_x.worker = ts.bworker_x;
+        ExchangeStrings* xs = ts.xstrings.get();
+        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
+        std::vector<std::pair<const char*, ExchangeStrings::AddIn>> xadd;
+        if (xs) {
+            std::vector<const char*> names = {"V", "V_RHO_A", "V_RHO_B"};
+            if (ansatz >= 1) names.insert(names.end(), {"V_GAMMA_AA", "V_GAMMA_AB", "V_GAMMA_BB"});
+            if (ansatz >= 2) names.insert(names.end(), {"V_TAU_A", "V_TAU_B"});
+            for (const char* name : names) {
+                const ExchangeStrings::AddIn a = xs->add_in(name);
+                if (a.col_a >= 0 || a.col_b >= 0) xadd.emplace_back(name, a);
+            }
+        }
 
 #pragma omp for schedule(guided)
         for (size_t Q = 0; Q < grid_->blocks().size(); ++Q) {
@@ -3347,7 +3415,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             for (int s = 0; s < n_strings; ++s) {
                 accumulate_microstate_rho_channel(npoints, Ncore, n_p, ansatz, 1.0, 0.5,
                                                   string_occ[s].data(), chi, chix, chiy, chiz,
-                                                  core_sums, channel_rows(s));
+                                                  core_sums, sd.row(s, ansatz));
+            }
+            // The exchange of every string at its symmetric point, into the table rows.
+            if (xs) {
+                xs->set_block(npoints);
+                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
             }
 
             int sbase = 0;  // slices staged so far in this block
@@ -3368,6 +3441,20 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 // One functional evaluation for the whole chunk: the functional is pointwise,
                 // stacked slices give the per-microstate values.
                 auto& bvals = bworker->compute_functional(bin, nc * npoints);
+                // The exchange of the chunk's microstates from the string table, added onto
+                // the worker's outputs in place.
+                for (const auto& x : xadd) {
+                    const ExchangeStrings::AddIn& a = x.second;
+                    double* dst = bvals.at(x.first)->pointer();
+                    for (int j = 0; j < nc; ++j) {
+                        const int L = c0 + j;
+                        double* d = dst + (size_t)j * npoints;
+                        if (a.col_a >= 0)
+                            C_DAXPY(npoints, a.weight, xs->row[str_a[L]] + (size_t)a.col_a * npoints, 1, d, 1);
+                        if (a.col_b >= 0)
+                            C_DAXPY(npoints, a.weight, xs->row[str_b[L]] + (size_t)a.col_b * npoints, 1, d, 1);
+                    }
+                }
                 double* zk = bvals["V"]->pointer();
                 double* v_rho_a = bvals["V_RHO_A"]->pointer();
                 double* v_rho_b = bvals["V_RHO_B"]->pointer();

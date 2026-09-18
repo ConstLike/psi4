@@ -192,6 +192,38 @@ std::shared_ptr<SuperFunctional> SuperFunctional::build_worker() {
 
     return sup;
 }
+bool SuperFunctional::split_xc(std::shared_ptr<SuperFunctional>& x, std::shared_ptr<SuperFunctional>& c) {
+    std::vector<LibXCFunctional::MixComponent> mix_parts;
+    if (libxc_xc_func_) {
+        auto mix = dynamic_cast<LibXCFunctional*>(c_functionals_[0].get());
+        if (!mix) return false;
+        mix_parts = mix->split_mix();
+        if (mix_parts.empty()) return false;
+    }
+
+    // build_worker() locks xs/cs (its allocate() sets locked_), which blocks add_x/c_functional();
+    // the component lists below are edited directly instead, and values_ is rebuilt by the
+    // allocate() calls at the end of this function.
+    auto xs = build_worker();
+    auto cs = build_worker();
+    xs->c_functionals_.clear();
+    cs->x_functionals_.clear();
+    if (libxc_xc_func_) {
+        cs->c_functionals_.clear();
+        for (auto& part : mix_parts) {
+            (part.exchange ? xs->x_functionals_ : cs->c_functionals_).push_back(part.functional);
+        }
+        xs->libxc_xc_func_ = false;
+        cs->libxc_xc_func_ = false;
+    }
+    if (cs->ansatz() != ansatz()) return false;
+    xs->allocate();
+    cs->allocate();
+
+    x = xs;
+    c = cs;
+    return true;
+}
 void SuperFunctional::print(std::string out, int level) const {
     if (level < 1) return;
     std::shared_ptr<psi::PsiOutStream> printer = (out == "outfile" ? outfile : std::make_shared<PsiOutStream>(out));
