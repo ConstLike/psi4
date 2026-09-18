@@ -2168,155 +2168,89 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
 }
 
 namespace {
-/// One target's Krylov state in the lockstep block solve: preconditioned CG
-/// until negative curvature, then preconditioned MINRES from the CG iterate
-/// (Paige, C. C.; Saunders, M. A. SIAM J. Numer. Anal. 1975, 12, 617; Jacobi
-/// preconditioner M = diag(max(|A_ii|, floor)) -- SPD as MINRES requires; the
-/// Lanczos recursion tracks the M^{-1}-norm residual phibar, acceptance
-/// verified in the true 2-norm, tightening the inner estimate until both pass).
-/// Per-target recurrences follow the standard CG/MINRES algorithm; only the
-/// A applications are batched across targets.
-struct KrylovState {
-    enum class Mode { CG, MINRES, DONE };
-    Mode mode = Mode::CG;
-    std::vector<double> Z;
-    /// B(Z) of the current Z: CG accumulates sum_k alpha_k B(p_k) beside
-    /// Z = sum_k alpha_k p_k; MINRES stores the B of its accepting verify
-    /// apply (its request vector is Z itself). Null = B(0).
-    SharedMatrix B_acc;
-    double thresh = 0.0;
-    int n_applies = 0;     ///< CG steps + MINRES applies (incl. verifies)
-    double resid = 0.0;
-    int it = 0;            ///< mode-local iteration counter
-    int cap = 0;           ///< mode-local iteration cap
-    // CG recurrence
-    std::vector<double> r, z, p;
-    double rz = 0.0, rn = 0.0;
-    // MINRES recurrence
-    std::vector<double> b, r1, r2, y, v, w, w1, w2;
-    double beta1 = 0.0, oldb = 0.0, beta = 0.0, dbar = 0.0, epsln = 0.0,
-           phibar = 0.0, cs = -1.0, sn = 0.0, thresh_pre = 0.0;
-    bool verify_pending = false;
-    bool breakdown = false;
-    // Diagnostic-only fields: per-target apply split and a crude spectral
-    // estimate from CG Rayleigh quotients; never feeds a convergence decision.
-    bool used_minres = false;
-    int cg_applies = 0;
-    int minres_applies = 0;
+/// Diagnostics of one target in the shared-subspace solve: its applies and the
+/// Rayleigh-quotient range of its search directions (a negative quotient marks
+/// a saddle-type SA solution). Never feeds a convergence decision.
+struct TargetTrace {
+    int applies = 0;
     double lam_min = 0.0, lam_max = 0.0;
     bool lam_seen = false;
+    bool saddle_reported = false;
 };
 }  // namespace
 
-std::vector<std::vector<double>> solve_cg_block(
+std::vector<std::vector<double>> solve_gcr_block(
     const AEffEngine& A,
     const std::vector<std::vector<double>>& RHSs,
     double tol, int max_iter,
-    std::vector<int>& n_iters,
+    std::vector<int>& n_applies,
     std::vector<double>& resid_norms,
     std::vector<SharedMatrix>& Bs,
     int print_lvl,
     int reks_debug) {
     const int nT = static_cast<int>(RHSs.size());
-    n_iters.assign(static_cast<size_t>(nT), 0);
+    n_applies.assign(static_cast<size_t>(nT), 0);
     resid_norms.assign(static_cast<size_t>(nT), 0.0);
     Bs.assign(static_cast<size_t>(nT), SharedMatrix{});
-    std::vector<std::vector<double>> Zs(static_cast<size_t>(nT));
-    if (nT == 0) return Zs;
+    std::vector<std::vector<double>> Z(static_cast<size_t>(nT));
+    if (nT == 0) return Z;
     const int n = static_cast<int>(RHSs[0].size());
 
+    // Jacobi preconditioner: |diagonal| of the 1e + Schur channels (floored
+    // in A.diagonal()); the relative floor keeps a zero row finite. dmax is
+    // also the scale of A_eff (a lower bound of its 2-norm) for the
+    // null-direction test below.
     const std::vector<double> diag = A.diagonal();
     std::vector<double> dpre(static_cast<size_t>(n));
-    {
-        double dmax = 0.0;
-        for (int i = 0; i < n; ++i) dmax = std::max(dmax, std::abs(diag[i]));
-        if (dmax <= 0.0) dmax = 1.0;
-        for (int i = 0; i < n; ++i)
-            dpre[i] = std::max(std::abs(diag[i]), 1e-8 * dmax);
-    }
-    auto dot = [n](const std::vector<double>& u, const std::vector<double>& v) {
-        double s = 0.0;
-        for (int i = 0; i < n; ++i) s += u[i] * v[i];
-        return s;
+    double dmax = 0.0;
+    for (int i = 0; i < n; ++i) dmax = std::max(dmax, std::abs(diag[i]));
+    if (dmax <= 0.0) dmax = 1.0;
+    for (int i = 0; i < n; ++i) dpre[i] = std::max(std::abs(diag[i]), 1e-8 * dmax);
+    auto norm2 = [n](const std::vector<double>& v) {
+        return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
 
-    std::vector<KrylovState> st(static_cast<size_t>(nT));
+    // Solve A Z = -RHS per target: b_t = -RHS_t, residual r_t = b_t - A Z_t;
+    // a zero RHS is solved by Z = 0 without entering the loop.
+    std::vector<std::vector<double>> b(static_cast<size_t>(nT)), R(static_cast<size_t>(nT));
+    std::vector<double> thresh(static_cast<size_t>(nT), 0.0), rhs_norm(static_cast<size_t>(nT), 0.0);
+    std::vector<char> live(static_cast<size_t>(nT), 0);
     for (int t = 0; t < nT; ++t) {
-        KrylovState& s = st[t];
-        s.Z.assign(static_cast<size_t>(n), 0.0);
-        const double rhs_norm = std::sqrt(dot(RHSs[t], RHSs[t]));
-        if (rhs_norm < 1e-14) {  // zero RHS -> zero solution in 0 iters
-            s.mode = KrylovState::Mode::DONE;
-            continue;
-        }
-        s.thresh = tol * std::max(1.0, rhs_norm);
-        s.cap = max_iter;
-        // Solve A Z = -RHS.
-        s.r.assign(static_cast<size_t>(n), 0.0);
-        for (int i = 0; i < n; ++i) s.r[i] = -RHSs[t][i];
-        s.z.assign(static_cast<size_t>(n), 0.0);
-        for (int i = 0; i < n; ++i) s.z[i] = s.r[i] / diag[i];
-        s.p = s.z;
-        s.rz = dot(s.r, s.z);
-        s.rn = rhs_norm * rhs_norm;
+        Z[t].assign(static_cast<size_t>(n), 0.0);
+        b[t].assign(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) b[t][i] = -RHSs[t][i];
+        rhs_norm[t] = norm2(b[t]);
+        if (rhs_norm[t] < 1e-14) continue;
+        live[t] = 1;
+        thresh[t] = tol * std::max(1.0, rhs_norm[t]);
+        R[t] = b[t];
     }
-
-    // MINRES start of one target after a CG negative-curvature exit. MINRES
-    // continues from the CG iterate Z0 when that has lowered the residual
-    // (r0 = -RHS - A Z0, the CG residual; Z accumulates the increments on top
-    // of Z0 and the true-norm verification reads the total Z against -RHS);
-    // otherwise it starts from Z = 0 with r0 = -RHS. Both are starts of the
-    // same system; the first is the shorter path to its solution.
-    auto minres_init = [&](int t) {
-        KrylovState& s = st[t];
-        if (print_lvl)
-            outfile->Printf(
-                "      (equation %d: negative A_eff curvature -> MINRES, "
-                "saddle-type SA solution)\n", t);
-        s.mode = KrylovState::Mode::MINRES;
-        s.used_minres = true;
-        s.b.assign(static_cast<size_t>(n), 0.0);
-        for (int i = 0; i < n; ++i) s.b[i] = -RHSs[t][i];
-        const double rhs_norm = std::sqrt(dot(s.b, s.b));
-        const double cg_norm = std::sqrt(s.rn);
-        if (cg_norm < rhs_norm) {
-            s.r1 = s.r;
-            s.resid = cg_norm;
-        } else {
-            s.Z.assign(static_cast<size_t>(n), 0.0);
-            s.B_acc.reset();
-            s.r1 = s.b;
-            s.resid = rhs_norm;
-        }
-        s.cap = std::max(4 * n + 100, max_iter);
-        s.it = 0;
-        if (s.resid <= s.thresh) {
-            s.mode = KrylovState::Mode::DONE;
-            return;
-        }
-        s.y.assign(static_cast<size_t>(n), 0.0);
-        for (int i = 0; i < n; ++i) s.y[i] = s.r1[i] / dpre[i];
-        s.beta1 = std::sqrt(dot(s.r1, s.y));
-        s.r2 = s.r1;
-        s.v.assign(static_cast<size_t>(n), 0.0);
-        s.w.assign(static_cast<size_t>(n), 0.0);
-        s.w1.assign(static_cast<size_t>(n), 0.0);
-        s.w2.assign(static_cast<size_t>(n), 0.0);
-        s.oldb = 0.0;
-        s.beta = s.beta1;
-        s.dbar = 0.0;
-        s.epsln = 0.0;
-        s.phibar = s.beta1;
-        s.cs = -1.0;
-        s.sn = 0.0;
-        // Inner (preconditioned-norm) target; tightened whenever the
-        // true-norm verification fails.
-        s.thresh_pre = s.thresh * s.beta1 / s.resid;
-        s.verify_pending = false;
-        s.breakdown = false;
+    auto active_targets = [&]() {
+        std::vector<int> act;
+        for (int t = 0; t < nT; ++t)
+            if (live[t] && norm2(R[t]) > thresh[t]) act.push_back(t);
+        return act;
     };
 
-    // Convergence table: one row per lockstep round.
+    // Shared search space: rows of P (directions) and Q = A P (orthonormal
+    // images), flat [m][n]. Every target's Z_t = sum_j (q_j . b_t) p_j is its
+    // least-squares solution over span{p_j}; R_t is the matching residual.
+    std::vector<double> P, Q;
+    int m = 0;
+    // Projects q onto the complement of span{Q} (twice: classical
+    // reorthogonalization), moving d by the same coefficients on P so that
+    // q = A d stays exact.
+    auto orthogonalize = [&](std::vector<double>& d, std::vector<double>& q) {
+        if (m == 0) return;
+        std::vector<double> c(static_cast<size_t>(m));
+        for (int pass = 0; pass < 2; ++pass) {
+            C_DGEMV('N', m, n, 1.0, Q.data(), n, q.data(), 1, 0.0, c.data(), 1);
+            C_DGEMV('T', m, n, -1.0, Q.data(), n, c.data(), 1, 1.0, q.data(), 1);
+            C_DGEMV('T', m, n, -1.0, P.data(), n, c.data(), 1, 1.0, d.data(), 1);
+        }
+    };
+
+    // Convergence table: one row per round.
     const std::time_t start = std::time(nullptr);
     if (print_lvl) {
         outfile->Printf("\n");
@@ -2331,236 +2265,143 @@ std::vector<std::vector<double>> solve_cg_block(
         outfile->Printf("   -----------------------------------------------------\n");
     }
 
-    // Current residual estimate of one target: true 2-norm in CG / DONE, the
-    // preconditioned monitor in MINRES.
-    auto cur_res = [](const KrylovState& s) -> double {
-        if (s.mode == KrylovState::Mode::DONE) return s.resid;
-        if (s.mode == KrylovState::Mode::CG) return std::sqrt(s.rn);
-        return s.phibar;
-    };
-
-    int round = 0;
+    std::vector<TargetTrace> tr(static_cast<size_t>(nT));
+    int round = 0, applies = 0, explicit_applies = 0, dropped = 0;
     while (true) {
-        // One request per unconverged target: CG direction, MINRES Lanczos
-        // vector, or MINRES verify point. One A application serves all.
-        std::vector<int> req_t;
-        std::vector<std::vector<double>> req_v;
-        for (int t = 0; t < nT; ++t) {
-            KrylovState& s = st[t];
-            if (s.mode == KrylovState::Mode::DONE) continue;
-            if (s.mode == KrylovState::Mode::CG) {
-                req_v.push_back(s.p);
-            } else if (s.verify_pending) {
-                req_v.push_back(s.Z);
-            } else {
-                const double sc = 1.0 / s.beta;
-                for (int i = 0; i < n; ++i) s.v[i] = sc * s.y[i];
-                req_v.push_back(s.v);
+        std::vector<int> act = active_targets();
+        if (act.empty()) {
+            // Explicit residuals of every live target from one batched apply
+            // of the solutions: B(Z_t) and the reported norm; a target whose
+            // recursive residual drifted below threshold goes on from the
+            // explicit one.
+            std::vector<std::vector<double>> Zl;
+            std::vector<int> lt;
+            for (int t = 0; t < nT; ++t)
+                if (live[t]) {
+                    Zl.push_back(Z[t]);
+                    lt.push_back(t);
+                }
+            if (lt.empty()) break;
+            std::vector<SharedMatrix> Bl;
+            const auto AZ = A.apply_block(Zl, Bl);
+            applies += static_cast<int>(lt.size());
+            explicit_applies += static_cast<int>(lt.size());
+            double max_r = 0.0;
+            for (size_t k = 0; k < lt.size(); ++k) {
+                const int t = lt[k];
+                ++tr[t].applies;
+                for (int i = 0; i < n; ++i) R[t][i] = b[t][i] - AZ[k][i];
+                resid_norms[t] = norm2(R[t]);
+                max_r = std::max(max_r, resid_norms[t]);
+                Bs[t] = Bl[k];
             }
-            req_t.push_back(t);
+            act = active_targets();
+            if (print_lvl)
+                outfile->Printf("      (explicit residuals: max |R| = %.3e, %zu target(s) above threshold)\n",
+                                max_r, act.size());
+            if (act.empty()) break;
         }
-        if (req_t.empty()) break;
-        std::vector<SharedMatrix> Bv;
-        const auto AVs = A.apply_block(req_v, Bv);
+        if (round >= max_iter)
+            throw std::runtime_error(
+                "REKS cpreks::solve_gcr_block: no convergence in " +
+                std::to_string(max_iter) + " rounds (n = " + std::to_string(n) +
+                ", " + std::to_string(act.size()) + " target(s) open).");
 
-        for (size_t k = 0; k < req_t.size(); ++k) {
-            const int t = req_t[k];
-            KrylovState& s = st[t];
-            const std::vector<double>& Av = AVs[k];
-            if (s.mode == KrylovState::Mode::CG) {
-                ++s.cg_applies;
-                double pAp = 0.0, p2 = 0.0;
-                for (int i = 0; i < n; ++i) {
-                    pAp += s.p[i] * Av[i];
-                    p2 += s.p[i] * s.p[i];
-                }
-                // Rayleigh-quotient spectral estimate (profiling only).
-                if (p2 > 0.0) {
-                    const double rq = pAp / p2;
-                    if (!s.lam_seen) {
-                        s.lam_min = s.lam_max = rq;
-                        s.lam_seen = true;
-                    } else {
-                        s.lam_min = std::min(s.lam_min, rq);
-                        s.lam_max = std::max(s.lam_max, rq);
-                    }
-                }
-                // A_eff is PSD at a joint SA minimum; negative curvature
-                // = saddle-type SA solution, CG invalid.
-                if (pAp < -1e-12 * p2) {
-                    minres_init(t);
-                    continue;
-                }
-                if (std::abs(pAp) < 1e-30) {
-                    s.mode = KrylovState::Mode::DONE;
-                    s.resid = std::sqrt(s.rn);
-                    continue;
-                }
-                const double alpha = s.rz / pAp;
-                s.rn = 0.0;
-                for (int i = 0; i < n; ++i) {
-                    s.Z[i] += alpha * s.p[i];
-                    s.r[i] -= alpha * Av[i];
-                    s.rn += s.r[i] * s.r[i];
-                }
-                if (s.B_acc) {
-                    s.B_acc->axpy(alpha, Bv[k]);
-                } else {
-                    s.B_acc = Bv[k];
-                    s.B_acc->scale(alpha);
-                }
-                ++s.n_applies;
-                ++s.it;
-                if (std::sqrt(s.rn) < s.thresh || s.it >= s.cap) {
-                    s.mode = KrylovState::Mode::DONE;
-                    s.resid = std::sqrt(s.rn);
-                    continue;
-                }
-                double rz_new = 0.0;
-                for (int i = 0; i < n; ++i) {
-                    s.z[i] = s.r[i] / diag[i];
-                    rz_new += s.r[i] * s.z[i];
-                }
-                const double beta = rz_new / s.rz;
-                s.rz = rz_new;
-                for (int i = 0; i < n; ++i) s.p[i] = s.z[i] + beta * s.p[i];
-            } else if (s.verify_pending) {
-                // True-norm verification at the current MINRES point.
-                ++s.minres_applies;
-                ++s.n_applies;
-                double rn2 = 0.0;
-                for (int i = 0; i < n; ++i) {
-                    const double ri = s.b[i] - Av[i];
-                    rn2 += ri * ri;
-                }
-                s.resid = std::sqrt(rn2);
-                if (s.resid <= s.thresh) {
-                    s.mode = KrylovState::Mode::DONE;
-                    s.B_acc = Bv[k];
-                    continue;
-                }
-                if (s.breakdown) {
-                    throw std::runtime_error(
-                        "REKS cpreks::solve_minres: Lanczos breakdown at "
-                        "residual " + std::to_string(s.resid) +
-                        " above threshold (A_eff singular on the Krylov "
-                        "space).");
-                }
-                s.thresh_pre *= 0.1;
-                s.verify_pending = false;
-                ++s.it;
-                if (s.it >= s.cap) {
-                    throw std::runtime_error(
-                        "REKS cpreks::solve_minres: no convergence in " +
-                        std::to_string(s.cap) + " iterations (n = " +
-                        std::to_string(n) +
-                        "); A_eff may be singular (degenerate SA solution).");
-                }
+        // One preconditioned residual per open target, unit-normalized (the
+        // sweeps see O(1) trial vectors at every residual level), one batched
+        // apply.
+        std::vector<std::vector<double>> D(act.size(), std::vector<double>(static_cast<size_t>(n)));
+        for (size_t k = 0; k < act.size(); ++k) {
+            for (int i = 0; i < n; ++i) D[k][i] = R[act[k]][i] / dpre[i];
+            C_DSCAL(n, 1.0 / norm2(D[k]), D[k].data(), 1);
+        }
+        std::vector<SharedMatrix> Bd;
+        std::vector<std::vector<double>> AD = A.apply_block(D, Bd);
+        applies += static_cast<int>(act.size());
+
+        int accepted = 0;
+        for (size_t k = 0; k < act.size(); ++k) {
+            const int t = act[k];
+            TargetTrace& s = tr[t];
+            ++s.applies;
+            std::vector<double>& d = D[k];
+            std::vector<double>& q = AD[k];
+            // Rayleigh quotient of the unit direction (diagnostic). A_eff is
+            // PSD at a joint SA minimum; negative curvature along a search
+            // direction = saddle-type SA solution.
+            const double rq = C_DDOT(n, d.data(), 1, q.data(), 1);
+            if (!s.lam_seen) {
+                s.lam_min = s.lam_max = rq;
+                s.lam_seen = true;
             } else {
-                // MINRES Lanczos step along v.
-                std::vector<double> ay = Av;
-                ++s.minres_applies;
-                ++s.n_applies;
-                if (s.it >= 1) {
-                    const double c = s.beta / s.oldb;
-                    for (int i = 0; i < n; ++i) ay[i] -= c * s.r1[i];
-                }
-                const double alfa = dot(s.v, ay);
-                {
-                    const double c = alfa / s.beta;
-                    for (int i = 0; i < n; ++i) ay[i] -= c * s.r2[i];
-                }
-                s.r1 = s.r2;
-                s.r2 = std::move(ay);
-                for (int i = 0; i < n; ++i) s.y[i] = s.r2[i] / dpre[i];
-                s.oldb = s.beta;
-                s.beta = std::sqrt(dot(s.r2, s.y));
-
-                const double oldeps = s.epsln;
-                const double delta = s.cs * s.dbar + s.sn * alfa;
-                const double gbar = s.sn * s.dbar - s.cs * alfa;
-                s.epsln = s.sn * s.beta;
-                s.dbar = -s.cs * s.beta;
-                double gamma = std::sqrt(gbar * gbar + s.beta * s.beta);
-                gamma = std::max(gamma, 1e-300);
-                s.cs = gbar / gamma;
-                s.sn = s.beta / gamma;
-                const double phi = s.cs * s.phibar;
-                s.phibar = s.sn * s.phibar;
-
-                s.w1 = s.w2;
-                s.w2 = s.w;
-                for (int i = 0; i < n; ++i)
-                    s.w[i] = (s.v[i] - oldeps * s.w1[i] - delta * s.w2[i]) / gamma;
-                for (int i = 0; i < n; ++i) s.Z[i] += phi * s.w[i];
-
-                // Lanczos breakdown (beta -> 0): the Krylov space is
-                // invariant and the current x is its exact least-squares
-                // solution -- verify and stop (the next iteration would
-                // divide by beta).
-                s.breakdown = (s.beta <= 1e-14 * s.beta1);
-                if (s.breakdown || s.phibar <= s.thresh_pre) {
-                    s.verify_pending = true;
-                } else {
-                    ++s.it;
-                    if (s.it >= s.cap) {
-                        throw std::runtime_error(
-                            "REKS cpreks::solve_minres: no convergence in " +
-                            std::to_string(s.cap) + " iterations (n = " +
-                            std::to_string(n) +
-                            "); A_eff may be singular (degenerate SA "
-                            "solution).");
-                    }
-                }
+                s.lam_min = std::min(s.lam_min, rq);
+                s.lam_max = std::max(s.lam_max, rq);
+            }
+            if (rq < 0.0 && !s.saddle_reported) {
+                s.saddle_reported = true;
+                if (print_lvl)
+                    outfile->Printf(
+                        "      (equation %d: negative A_eff curvature, saddle-type SA solution)\n", t);
+            }
+            // A direction whose image lies in span{Q} adds nothing (the
+            // residual is already minimal along it); a unit direction whose
+            // image vanishes on the scale of A_eff is a null direction, whose
+            // least-squares step would be unbounded.
+            const double q0 = norm2(q);
+            orthogonalize(d, q);
+            const double nq = norm2(q);
+            if (nq <= 1e-12 * std::max(q0, dmax)) {
+                ++dropped;
+                continue;
+            }
+            C_DSCAL(n, 1.0 / nq, q.data(), 1);
+            C_DSCAL(n, 1.0 / nq, d.data(), 1);
+            P.insert(P.end(), d.begin(), d.end());
+            Q.insert(Q.end(), q.begin(), q.end());
+            ++m;
+            ++accepted;
+            // Least-squares update of every live target along the new direction.
+            for (int u = 0; u < nT; ++u) {
+                if (!live[u]) continue;
+                const double a = C_DDOT(n, R[u].data(), 1, q.data(), 1);
+                if (a == 0.0) continue;
+                C_DAXPY(n, a, d.data(), 1, Z[u].data(), 1);
+                C_DAXPY(n, -a, q.data(), 1, R[u].data(), 1);
             }
         }
-
-        // One table row per completed lockstep round.
+        if (accepted == 0)
+            throw std::runtime_error(
+                "REKS cpreks::solve_gcr_block: no new search direction at round " +
+                std::to_string(round + 1) + " (A_eff singular on the search space; "
+                "degenerate SA solution).");
         ++round;
+
         if (print_lvl) {
             double sum_r = 0.0, max_r = 0.0;
-            for (int t : req_t) {
-                const double r = cur_res(st[t]);
+            for (int t : act) {
+                const double r = norm2(R[t]);
                 sum_r += r;
                 max_r = std::max(max_r, r);
             }
-            int remain = 0;
-            for (int t = 0; t < nT; ++t)
-                if (st[t].mode != KrylovState::Mode::DONE) ++remain;
-            outfile->Printf("    %5d %14.3e %12.3e %7d %9ld\n", round,
-                            sum_r / static_cast<double>(req_t.size()), max_r,
-                            remain, static_cast<long>(std::time(nullptr) - start));
+            outfile->Printf("    %5d %14.3e %12.3e %7zu %9ld\n", round,
+                            sum_r / static_cast<double>(act.size()), max_r,
+                            active_targets().size(),
+                            static_cast<long>(std::time(nullptr) - start));
         }
     }
-
     if (print_lvl) {
-        int nremain = 0;
-        for (int t = 0; t < nT; ++t)
-            if (st[t].resid > st[t].thresh) ++nremain;
         outfile->Printf("   -----------------------------------------------------\n");
-        if (nremain)
-            outfile->Printf("\n    Warning! %d Z-vector equation(s) did not "
-                            "converge.\n\n", nremain);
-        else
-            outfile->Printf("\n    Z-vector solver has converged.\n\n");
+        outfile->Printf("\n    Z-vector solver has converged.\n\n");
     }
 
-    // Z-vector profile (reks_debug > 0): per-target CG/MINRES applies, MINRES
-    // fire-rate, rounds = JK builds, RHS Gram spectrum, crude conditioning.
+    // Z-vector profile (reks_debug > 0): applies = columns of A_eff, rounds =
+    // batched applies, the search-space dimension, the RHS Gram spectrum and
+    // per target its applies, residual and crude curvature range.
     if (reks_debug > 0) {
-        long cg_tot = 0, mr_tot = 0;
-        int n_minres = 0;
-        for (int t = 0; t < nT; ++t) {
-            cg_tot += st[t].cg_applies;
-            mr_tot += st[t].minres_applies;
-            if (st[t].used_minres) ++n_minres;
-        }
-        // RHS overlap: Gram spectrum of the stacked right-hand sides.
         std::vector<double> gram(static_cast<size_t>(nT) * nT, 0.0);
         for (int i = 0; i < nT; ++i)
             for (int j = i; j < nT; ++j) {
-                double s = 0.0;
-                for (int k = 0; k < n; ++k) s += RHSs[i][k] * RHSs[j][k];
+                const double s = C_DDOT(n, RHSs[i].data(), 1, RHSs[j].data(), 1);
                 gram[i * nT + j] = s;
                 gram[j * nT + i] = s;
             }
@@ -2575,41 +2416,31 @@ std::vector<std::vector<double>> solve_cg_block(
         outfile->Printf("    [PROF] equations(nT)   = %d\n", nT);
         outfile->Printf("    [PROF] vector length n = %d\n", n);
         outfile->Printf("    [PROF] rounds(JK)      = %d\n", round);
-        outfile->Printf("    [PROF] applies total   = %ld (CG %ld, MINRES %ld)\n",
-                        cg_tot + mr_tot, cg_tot, mr_tot);
-        outfile->Printf("    [PROF] MINRES fired    = %d / %d (%.1f%%)\n",
-                        n_minres, nT,
-                        nT ? 100.0 * n_minres / nT : 0.0);
+        outfile->Printf("    [PROF] applies total   = %d (search %d, explicit %d)\n",
+                        applies, applies - explicit_applies, explicit_applies);
+        outfile->Printf("    [PROF] search space    = %d directions (%d dropped)\n", m, dropped);
         outfile->Printf("    [PROF] RHS Gram rank   = %d / %d  (eval %.3e .. %.3e)\n",
                         grank, nT, gev.empty() ? 0.0 : gev[0], gmax);
-        outfile->Printf("    [PROF] %4s %8s %8s %8s %12s %12s %11s\n", "tgt",
-                        "branch", "cg_app", "mr_app", "rhs_norm", "resid",
-                        "cond_est");
+        outfile->Printf("    [PROF] %4s %8s %8s %12s %12s %11s\n", "tgt",
+                        "shape", "applies", "rhs_norm", "resid", "cond_est");
         for (int t = 0; t < nT; ++t) {
-            const KrylovState& s = st[t];
-            double rn = 0.0;
-            for (int k = 0; k < n; ++k) rn += RHSs[t][k] * RHSs[t][k];
-            rn = std::sqrt(rn);
+            const TargetTrace& s = tr[t];
             const double cond =
                 (s.lam_seen && std::abs(s.lam_min) > 1e-300)
                     ? std::abs(s.lam_max / s.lam_min)
                     : 0.0;
-            outfile->Printf("    [PROF] %4d %8s %8d %8d %12.3e %12.3e %11.3e\n",
-                            t, s.used_minres ? "MINRES" : "CG",
-                            s.cg_applies, s.minres_applies, rn, s.resid,
-                            cond);
+            outfile->Printf("    [PROF] %4d %8s %8d %12.3e %12.3e %11.3e\n",
+                            t, s.saddle_reported ? "saddle" : "min",
+                            s.applies, rhs_norm[t], resid_norms[t], cond);
         }
         outfile->Printf("\n");
     }
 
     for (int t = 0; t < nT; ++t) {
-        Zs[t] = std::move(st[t].Z);
-        n_iters[t] = st[t].n_applies;
-        resid_norms[t] = st[t].resid;
-        Bs[t] = st[t].B_acc ? st[t].B_acc
-                            : std::make_shared<Matrix>("B_Z", A.nmo(), A.nmo());
+        n_applies[t] = tr[t].applies;
+        if (!Bs[t]) Bs[t] = std::make_shared<Matrix>("B_Z", A.nmo(), A.nmo());
     }
-    return Zs;
+    return Z;
 }
 
 std::vector<TargetSolution> solve_targets(
@@ -2628,8 +2459,8 @@ std::vector<TargetSolution> solve_targets(
     const std::vector<std::vector<double>>& pair_M_active,
     const std::vector<std::vector<double>>& pair_w,
     std::vector<PairResidual>* pair_resids,
-    double cg_tol,
-    int cg_max_iter,
+    double solve_tol,
+    int solve_max_iter,
     int print_lvl,
     int reks_debug) {
     const int n_sa = fsys.n_sa();
@@ -2738,16 +2569,16 @@ std::vector<TargetSolution> solve_targets(
     // Block solve: one A_eff application per round serves every target; the
     // solver hands back B(Z) of every column with its Z.
     {
-        std::vector<int> iters;
+        std::vector<int> applies;
         std::vector<double> resids;
         std::vector<SharedMatrix> BZs;
-        auto Zs = solve_cg_block(A, RHSs, cg_tol, cg_max_iter, iters, resids, BZs,
-                                 print_lvl, reks_debug);
+        auto Zs = solve_gcr_block(A, RHSs, solve_tol, solve_max_iter, applies, resids, BZs,
+                                  print_lvl, reks_debug);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
             sols[ti].B = std::move(BZs[ti]);
-            sols[ti].cg_iters = iters[ti];
-            sols[ti].cg_resid = resids[ti];
+            sols[ti].solve_applies = applies[ti];
+            sols[ti].solve_resid = resids[ti];
         }
         if (pair_resids && n_pairs > 0) {
             pair_resids->resize(static_cast<size_t>(n_pairs));

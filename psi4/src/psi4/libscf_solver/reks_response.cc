@@ -193,7 +193,7 @@ TargetDensities build_target_densities(
         M_tot->add(aeff.sa_fold_fock(sol.y));
 
         // Stationarity assert: at the multiplier solution
-        // antisym(M_total) over the rotation space = (1/2) x the CG
+        // antisym(M_total) over the rotation space = (1/2) x the solve
         // residual; anything larger is an assembly/convention defect.
         // Runs on the Jacobian-form BZ -- the Pulay correction below
         // shifts the antisym part by O(|g_SA| |Z|) (Jacobian vs transposed
@@ -208,12 +208,12 @@ TargetDensities build_target_densities(
                 rn2 += a * a;
             }
             const double resid = std::sqrt(rn2);
-            const double thr = 2.5 * sol.cg_resid + 1e-10;
+            const double thr = 2.5 * sol.solve_resid + 1e-10;
             if (resid > thr) {
                 throw std::runtime_error(
                     "REKS response::build_target_densities: |antisym(M_total)| "
                     "= " + std::to_string(resid) + " over the rotation space "
-                    "exceeds the CG-residual bound " + std::to_string(thr) +
+                    "exceeds the solve-residual bound " + std::to_string(thr) +
                     " -- the multiplier solve and the Lagrangian-Fock assembly "
                     "disagree.");
             }

@@ -424,7 +424,7 @@ class AEffEngine {
     /// A_eff * Y per column of Ys, absolute: -2 x the crew-row antisym of
     /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
     /// RowJK round serves every column. Bs receives the B(Y) matrices the
-    /// fold read (one per column), so a solver can accumulate B(Z) alongside Z.
+    /// fold read (one per column); applied to a converged Z it is B(Z).
     std::vector<std::vector<double>> apply_block(
         const std::vector<std::vector<double>>& Ys,
         std::vector<SharedMatrix>& Bs) const;
@@ -523,25 +523,26 @@ class AEffEngine {
     std::vector<std::vector<double>> omega_;
 };
 
-/// Batched preconditioned CG on A_eff, one RHS per target; returns Z_t with
-/// |A Z_t + RHS_t| <= tol * max(1, |RHS_t|). RHS convention: solves
-/// A_eff Z = -RHS (the multiplier equation). Per-target recurrences
-/// run in lockstep: every round applies A_eff ONCE (apply_block) to the
-/// vector each unconverged target requests (CG direction, MINRES Lanczos
-/// vector, or MINRES verify point), so the JK cost per round is flat in the
-/// target count. Curvature probe per target: p^T A p < 0 (saddle-type SA
-/// solution) restarts that target with preconditioned MINRES (true-residual
-/// acceptance, thresh_pre tightening); |pAp| < 1e-30 stops it silently.
-/// n_iters[t] counts that target's applies (CG steps + MINRES applies incl.
-/// verifies); resid_norms[t] receives the achieved |A Z_t + RHS_t|.
-/// Bs[t] receives B(Z_t), the Lagrangian-Fock Jacobian matrix of the
-/// solution, formed from the B's of the applies (B is linear in Y: the CG
-/// sum of alpha_k B(p_k); the accepting MINRES verify apply is B(Z_t) itself).
-std::vector<std::vector<double>> solve_cg_block(
+/// Shared-subspace minimum-residual solve (GCR with full orthogonalization,
+/// Eisenstat, S. C.; Elman, H. C.; Schultz, M. H. SIAM J. Numer. Anal. 1983,
+/// 20, 345) of A_eff Z_t = -RHS_t for every target at once; returns Z_t with
+/// |A Z_t + RHS_t| <= tol * max(1, |RHS_t|). All targets share one search
+/// space span{p_j} whose images q_j = A p_j are kept orthonormal; each Z_t is
+/// the least-squares solution over that space, so the residual of every
+/// target is minimal over every direction any target has generated. A round
+/// adds the Jacobi-preconditioned residual of each open target through ONE
+/// batched apply_block; A_eff need be neither definite (saddle-type SA
+/// solutions are reported, not special-cased) nor exactly symmetric.
+/// Converged solutions are applied once more, batched: Bs[t] receives B(Z_t),
+/// the Lagrangian-Fock Jacobian matrix of the solution, and resid_norms[t]
+/// the explicit |A Z_t + RHS_t| (a target whose recursive residual drifted
+/// below tol continues from the explicit one). n_applies[t] counts that
+/// target's columns in the applies. max_iter caps the rounds (throws).
+std::vector<std::vector<double>> solve_gcr_block(
     const AEffEngine& A,
     const std::vector<std::vector<double>>& RHSs,
     double tol, int max_iter,
-    std::vector<int>& n_iters,
+    std::vector<int>& n_applies,
     std::vector<double>& resid_norms,
     std::vector<SharedMatrix>& Bs,
     int print_lvl = 0,
@@ -558,9 +559,9 @@ struct TargetSolution {
     SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows
     SharedMatrix M_kernel;   ///< carrier-kernel crew rows
     SharedMatrix B;          ///< B(Z): Lagrangian-Fock Jacobian rows along Z (Jacobian form)
-    int cg_iters = 0;
+    int solve_applies = 0;   ///< this target's columns in the A_eff applies
     double rhs_norm = 0.0;
-    double cg_resid = 0.0;   ///< achieved |A_eff Z + RHS|
+    double solve_resid = 0.0;  ///< explicit |A_eff Z + RHS| of the solution
 };
 
 /// Residual-NAC response of one adiabatic state pair: the rotation-space
@@ -606,8 +607,8 @@ std::vector<TargetSolution> solve_targets(
     const std::vector<std::vector<double>>& pair_M_active = {},
     const std::vector<std::vector<double>>& pair_w = {},
     std::vector<PairResidual>* pair_resids = nullptr,
-    double cg_tol = 1e-9,
-    int cg_max_iter = 200,
+    double solve_tol = 1e-9,
+    int solve_max_iter = 200,
     int print_lvl = 1,
     int reks_debug = 0);
 
