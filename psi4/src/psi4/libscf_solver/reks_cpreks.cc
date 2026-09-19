@@ -503,18 +503,20 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         dW.var.push_back(v);
         dW.dW.push_back(std::move(dW_v));
     }
+    // Every pool factor's derivative over the variables it reads, once; the
+    // pair terms are windows over this pool.
+    studio::grad::FonDerivCache fon_deriv;
+    studio::grad::build_fon_deriv_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
+                                        index, fons, &f_interp, &df_interp, fon_deriv);
     auto dEH = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
-        studio::grad::eval_pair_dH_dn_all(win, factor, factor_ref,
-            fon_value, fon_value_ref, coeff_palette, msenergy_value, threeorb_index,
-            threeorb_value, packs.threeorb.data(), fourorb_index, fourorb_value,
-            packs.fourorb.data(), oneorb_row, index, fons, E_L,
-            fock_aa_row, fock_aa, n_active, active_eri, lagrangians, dW,
-            fon_cache.data(), acc);
+        studio::grad::eval_pair_dH_dn_all(win, factor_ref, coeff_palette, msenergy_value,
+            threeorb_index, threeorb_value, packs.threeorb.data(), fourorb_index,
+            fourorb_value, packs.fourorb.data(), oneorb_row, E_L, fock_aa_row, fock_aa,
+            n_active, active_eri, lagrangians, dW, fon_cache.data(), fon_deriv, acc);
     };
     auto dES = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
-        studio::grad::eval_pair_dS_dn_all(win.overlap_ref, factor, factor_ref,
-            fon_value, fon_value_ref, coeff_palette, overlap_value, index, fons,
-            fon_cache.data(), acc);
+        studio::grad::eval_pair_dS_dn_all(win.overlap_ref, factor_ref, coeff_palette,
+            overlap_value, fon_cache.data(), fon_deriv, acc);
     };
 
     // Diagonal values once (damping arguments) and the diagonal derivatives of
@@ -860,6 +862,18 @@ inline void add_rot(std::vector<double>& X, const RotationSpace& rot, int nmo,
 
 }  // namespace
 
+SharedMatrix CarrierAggregates::lag_CY_occ(const SharedMatrix& Ca, int Ncore, double scale) const {
+    if (!any_lag()) return nullptr;
+    const int nso = Ca->rowspi()[0];
+    const int nmo = Ca->colspi()[0];
+    const int n_p = Ncore + n_active;
+    auto CY = std::make_shared<Matrix>("lag CY_occ", nso, n_p);
+    // CY[:, Ncore + f] = scale * sum_t Ca[:, Ncore + t] W[f][t].
+    C_DGEMM('N', 'T', nso, n_active, n_active, scale, Ca->pointer(0)[0] + Ncore, nmo,
+            const_cast<double*>(lag_W.data()), n_active, 0.0, CY->pointer(0)[0] + Ncore, n_p);
+    return CY;
+}
+
 std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const std::vector<int>& target_idx,
                                 const RotationSpace& rot,
@@ -925,7 +939,6 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const auto* fourorb_value  = cat.fourorb_value(base);
     const auto* oneorb_row     = cat.oneorb_row(base);
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
-    std::vector<int> win_scratch;
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
     std::vector<double> fon_cache;
     studio::build_fon_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
@@ -959,126 +972,161 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         }
     }
 
+    // Every accumulator of the pair loop is a small dense table with the target
+    // innermost (slot * nT + t): a term's nT weights land in one cache line.
     // Per-microstate weights of the occupation-difference channel: diagonal +
     // off-diagonal E terms + the damping chain's diagonal fold. SI-element
     // content only -- the lagrangian expansion feeds the arows entries and the
     // carriers, never this channel.
-    std::vector<std::vector<double>> W_L(
-        static_cast<size_t>(nT), std::vector<double>(static_cast<size_t>(n_micro), 0.0));
-    // Config-diagonal weights per target, wcfg[t * n + i]: the diagonal cb_i c_i
-    // plus the damping chain of every damped pair the config sits on; each
-    // config's C_L(K_i) window is scattered into W_L once with the summed weight.
-    std::vector<double> wcfg(static_cast<size_t>(nT) * n, 0.0);
-    for (int t = 0; t < nT; ++t)
-        for (int i = 0; i < n; ++i) wcfg[static_cast<size_t>(t) * n + i] = cb[t][i] * c[t][i];
-    // Summed one-orbital term weight per lagrangian pair, per target.
-    std::vector<std::vector<double>> w1(
-        static_cast<size_t>(nT),
-        std::vector<double>(static_cast<size_t>(sa_cassette.n_lagrangian_pairs()), 0.0));
-    std::vector<double> cc(static_cast<size_t>(nT), 0.0);
+    std::vector<double> W_L(static_cast<size_t>(n_micro) * nT, 0.0);
+    // Config-diagonal weights, wcfg[i * nT + t]: the diagonal cb_i c_i plus the
+    // damping chain of every damped pair the config sits on; each config's
+    // C_L(K_i) window is scattered into W_L once with the summed weight.
+    std::vector<double> wcfg(static_cast<size_t>(n) * nT, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int t = 0; t < nT; ++t) wcfg[static_cast<size_t>(i) * nT + t] = cb[t][i] * c[t][i];
+    // Summed one-orbital term weight per lagrangian pair.
+    std::vector<double> w1(static_cast<size_t>(sa_cassette.n_lagrangian_pairs()) * nT, 0.0);
+    // The three- and four-orbital channels address their carrier slots through
+    // the catalog's interned index rows -- a few hundred (L, p, q) and
+    // (p, q, r, s) rows behind tens of millions of term references -- so the
+    // term weights are summed per index row and each row's sum reaches the
+    // carriers once, after the loop.
+    int n_idx3 = 0, n_idx4 = 0;
+    for (size_t k = 0; k < packs.threeorb.size(); k += 2)
+        n_idx3 = std::max(n_idx3, packs.threeorb[k] + 1);
+    for (size_t k = 0; k < packs.fourorb.size(); k += 2)
+        n_idx4 = std::max(n_idx4, packs.fourorb[k] + 1);
+    std::vector<double> w3(static_cast<size_t>(n_idx3) * nT, 0.0);
+    std::vector<double> w4(static_cast<size_t>(n_idx4) * nT, 0.0);
 
-    // One pass over the coupled pairs: every channel of a pair is a scalar
-    // weight into its carrier (W_L, the (L, spin) Fock aggregates, the
-    // lagrangian pair weights, the ERI weights); the pair's term value is
-    // formed once and each target's cc scales it. The Fock rows are
-    // contracted once after the loop.
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-            const int j = si_cassette.local_index(key_j[p]);
-            if (j < 0) continue;
-            const studio::coupling::PairValues win =
-                si_cassette.pair_values(p, win_scratch);
-            for (int t = 0; t < nT; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
+    // One pass over the coupled pairs, rows split across threads: every
+    // channel of a pair is a scalar weight into its accumulator; the pair's
+    // term value is formed once and each target's cc scales it. Each thread
+    // sums into its own tables, folded after the region.
+#pragma omp parallel
+    {
+        std::vector<int> win_scratch;
+        std::vector<double> cc(static_cast<size_t>(nT), 0.0);
+        std::vector<double> W_L_t(W_L.size(), 0.0);
+        std::vector<double> wcfg_t(wcfg.size(), 0.0);
+        std::vector<double> w1_t(w1.size(), 0.0);
+        std::vector<double> w3_t(w3.size(), 0.0);
+        std::vector<double> w4_t(w4.size(), 0.0);
+#pragma omp for schedule(dynamic, 8) nowait
+        for (int i = 0; i < n; ++i) {
+            const int K_i = si_cassette.K_indices[i];
+            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
+                const int j = si_cassette.local_index(key_j[p]);
+                if (j < 0) continue;
+                const studio::coupling::PairValues win =
+                    si_cassette.pair_values(p, win_scratch);
+                for (int t = 0; t < nT; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
 
-            double D = 1.0;
-            if (damping_live && si_cassette.pair_ref(p).sh->damped) {
-                const double dE = Hdiag[i] - Hdiag[j];
-                D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
-                // diagonal occupation-difference channels of K_i and K_j; the
-                // damped element D H_KL is the stored H_ij.
-                const double chain =
-                    H_si[static_cast<size_t>(i) * n + j] * (-4.0 * p2 * dE * dE * dE);
-                for (int t = 0; t < nT; ++t) {
-                    wcfg[static_cast<size_t>(t) * n + i] += cc[t] * chain;
-                    wcfg[static_cast<size_t>(t) * n + j] -= cc[t] * chain;
+                double D = 1.0;
+                if (damping_live && si_cassette.pair_ref(p).sh->damped) {
+                    const double dE = Hdiag[i] - Hdiag[j];
+                    D = p1 * std::exp(-p2 * dE * dE * dE * dE);
+                    // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
+                    // diagonal occupation-difference channels of K_i and K_j; the
+                    // damped element D H_KL is the stored H_ij.
+                    const double chain =
+                        H_si[static_cast<size_t>(i) * n + j] * (-4.0 * p2 * dE * dE * dE);
+                    double* wi = wcfg_t.data() + static_cast<size_t>(i) * nT;
+                    double* wj = wcfg_t.data() + static_cast<size_t>(j) * nT;
+                    for (int t = 0; t < nT; ++t) {
+                        wi[t] += cc[t] * chain;
+                        wj[t] -= cc[t] * chain;
+                    }
                 }
-            }
 
-            // E terms: occupation-difference channel at the term's microstate.
-            const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
-            for (int k = 0; k < n_e; ++k) {
-                const int L = win.msenergy_ref[2 * k];
-                const studio::grad::ValTerm e = studio::grad::load_val(
-                    coeff_palette, msenergy_value[win.msenergy_ref[2 * k + 1]].word);
-                const double val = D * e.coeff * fonp(e.fon_off, e.fon_n);
-                for (int t = 0; t < nT; ++t) W_L[t][L] += cc[t] * val;
-            }
-
-            // Three-orbital terms (K2b quartets): one (L, spin) carrier each.
-            // Spin-fold: the energy term is coeff*fon*(F_a - F_b); emit BOTH spin
-            // channels with folded sign (alpha = +wt on F_a, beta = -wt on F_b).
-            for (int k = 0; k < win.threeorb_ref.n; ++k) {
-                const int row = win.threeorb_ref[k];
-                const studio::coupling::ThreeOrbIndex& ip =
-                    threeorb_index[packs.threeorb[2 * row]];
-                const studio::grad::ValTerm f = studio::grad::load_val(
-                    coeff_palette, threeorb_value[packs.threeorb[2 * row + 1]].word);
-                const double val = D * f.coeff * fonp(f.fon_off, f.fon_n);
-                if (val == 0.0) continue;
-                for (int t = 0; t < nT; ++t) {
-                    const double wt = cc[t] * val;
-                    if (wt == 0.0) continue;
-                    results[t].carriers.add_fock(ip.microstate, 0, ip.p, ip.q, wt);
-                    results[t].carriers.add_fock(ip.microstate, 1, ip.p, ip.q, -wt);
+                // E terms: occupation-difference channel at the term's microstate.
+                const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
+                for (int k = 0; k < n_e; ++k) {
+                    const int L = win.msenergy_ref[2 * k];
+                    const studio::grad::ValTerm e = studio::grad::load_val(
+                        coeff_palette, msenergy_value[win.msenergy_ref[2 * k + 1]].word);
+                    const double val = D * e.coeff * fonp(e.fon_off, e.fon_n);
+                    double* w = W_L_t.data() + static_cast<size_t>(L) * nT;
+                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
                 }
-            }
 
-            // One-orbital terms: the weight of the lagrangian pair they name; the
-            // per-L expansion follows once per pair after the loop.
-            for (int k = 0; k < win.oneorb_ref.n; ++k) {
-                const studio::coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[k]];
-                const studio::grad::ValTerm w =
-                    studio::grad::load_val(coeff_palette, row.word);
-                const double val = D * w.coeff * fonp(w.fon_off, w.fon_n);
-                for (int t = 0; t < nT; ++t) w1[t][row.pair] += cc[t] * val;
-            }
+                // Three-orbital terms (K2b quartets): the weight of their index row.
+                for (int k = 0; k < win.threeorb_ref.n; ++k) {
+                    const int row = win.threeorb_ref[k];
+                    const studio::grad::ValTerm f = studio::grad::load_val(
+                        coeff_palette, threeorb_value[packs.threeorb[2 * row + 1]].word);
+                    const double val = D * f.coeff * fonp(f.fon_off, f.fon_n);
+                    double* w = w3_t.data() + static_cast<size_t>(packs.threeorb[2 * row]) * nT;
+                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
+                }
 
-            // Four-orbital (K2c ERI) terms: Coulomb weights at the raw index
-            // positions (rotation entries are MO elements of J(C_x C_y^T)).
-            for (int k = 0; k < win.fourorb_ref.n; ++k) {
-                const int row = win.fourorb_ref[k];
-                const studio::coupling::FourOrbIndex& ip =
-                    fourorb_index[packs.fourorb[2 * row]];
-                const studio::grad::ValTerm g = studio::grad::load_val(
-                    coeff_palette, fourorb_value[packs.fourorb[2 * row + 1]].word);
-                const double val = D * g.coeff * fonp(g.fon_off, g.fon_n);
-                if (val == 0.0) continue;
-                for (int t = 0; t < nT; ++t) {
-                    const double wt = cc[t] * val;
-                    if (wt == 0.0) continue;
-                    results[t].carriers.add_eri(ip.p, ip.q, ip.r, ip.s, wt);
+                // One-orbital terms: the weight of the lagrangian pair they name; the
+                // per-L expansion follows once per pair after the loop.
+                for (int k = 0; k < win.oneorb_ref.n; ++k) {
+                    const studio::coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[k]];
+                    const studio::grad::ValTerm w =
+                        studio::grad::load_val(coeff_palette, row.word);
+                    const double val = D * w.coeff * fonp(w.fon_off, w.fon_n);
+                    double* wq = w1_t.data() + static_cast<size_t>(row.pair) * nT;
+                    for (int t = 0; t < nT; ++t) wq[t] += cc[t] * val;
+                }
+
+                // Four-orbital (K2c ERI) terms: the weight of their index row.
+                for (int k = 0; k < win.fourorb_ref.n; ++k) {
+                    const int row = win.fourorb_ref[k];
+                    const studio::grad::ValTerm g = studio::grad::load_val(
+                        coeff_palette, fourorb_value[packs.fourorb[2 * row + 1]].word);
+                    const double val = D * g.coeff * fonp(g.fon_off, g.fon_n);
+                    double* w = w4_t.data() + static_cast<size_t>(packs.fourorb[2 * row]) * nT;
+                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
                 }
             }
         }
+#pragma omp critical
+        {
+            C_DAXPY(W_L.size(), 1.0, W_L_t.data(), 1, W_L.data(), 1);
+            C_DAXPY(wcfg.size(), 1.0, wcfg_t.data(), 1, wcfg.data(), 1);
+            C_DAXPY(w1.size(), 1.0, w1_t.data(), 1, w1.data(), 1);
+            C_DAXPY(w3.size(), 1.0, w3_t.data(), 1, w3.data(), 1);
+            C_DAXPY(w4.size(), 1.0, w4_t.data(), 1, w4.data(), 1);
+        }
     }
-
     const int n_total = sa_cassette.n_total_microstates();
     for (int t = 0; t < nT; ++t) {
         XResult& res = results[t];
         double** Mp = res.M_value->pointer(0);
 
+        res.W_L.assign(static_cast<size_t>(n_total), 0.0);
+        for (int L = 0; L < n_micro; ++L) res.W_L[L] = W_L[static_cast<size_t>(L) * nT + t];
         for (int i = 0; i < n; ++i)
-            add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(t) * n + i], W_L[t]);
+            add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
 
-        // One-orbital expansion: the summed weight of the lagrangian pair (from ->
-        // to) spreads over the SA microstates as carriers of weight C^SA_L n^s_from.
-        for (int q = 0; q < static_cast<int>(w1[t].size()); ++q) {
-            if (w1[t][q] == 0.0) continue;
+        // Three-orbital rows: one (L, spin) carrier each. Spin-fold: the energy
+        // term is coeff*fon*(F_a - F_b); emit BOTH spin channels with folded sign
+        // (alpha = +w on F_a, beta = -w on F_b).
+        for (int r = 0; r < n_idx3; ++r) {
+            const double w = w3[static_cast<size_t>(r) * nT + t];
+            if (w == 0.0) continue;
+            const studio::coupling::ThreeOrbIndex& ip = threeorb_index[r];
+            res.carriers.add_fock(ip.microstate, 0, ip.p, ip.q, w);
+            res.carriers.add_fock(ip.microstate, 1, ip.p, ip.q, -w);
+        }
+        // Four-orbital (K2c ERI) rows: Coulomb weights at the raw index positions
+        // (rotation entries are MO elements of J(C_x C_y^T)).
+        for (int r = 0; r < n_idx4; ++r) {
+            const double w = w4[static_cast<size_t>(r) * nT + t];
+            if (w == 0.0) continue;
+            const studio::coupling::FourOrbIndex& ip = fourorb_index[r];
+            res.carriers.add_eri(ip.p, ip.q, ip.r, ip.s, w);
+        }
+
+        // One-orbital rows: the summed weight of the lagrangian pair (from -> to).
+        for (int q = 0; q < sa_cassette.n_lagrangian_pairs(); ++q) {
+            const double w = w1[static_cast<size_t>(q) * nT + t];
+            if (w == 0.0) continue;
             const studio::LagrangianPair& pr = sa_cassette.lagrangian_pair(q);
-            for (const OccEntry& o : occ_of[pr.orb_from])
-                res.carriers.add_fock(o.L, o.s, pr.orb_from, pr.orb_to, w1[t][q] * C_sa[o.L]);
+            res.carriers.add_lag(pr.orb_from, pr.orb_to, w);
         }
 
         // Fock channels of M from the carrier aggregates. A term of weight w at
@@ -1101,9 +1149,22 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 }
             }
         }
-
-        res.W_L.assign(static_cast<size_t>(n_total), 0.0);
-        std::copy(W_L[t].begin(), W_L[t].end(), res.W_L.begin());
+        // The lagrangian channel's carriers are the (L, s) with C^SA_L n^s_from = 1,
+        // each of weight W[from][to] C^SA_L at (to, from) and (from, to): the same
+        // two crew-row writes per (L, s).
+        for (int f = 0; f < n_active; ++f) {
+            for (int tt = 0; tt < n_active; ++tt) {
+                const double w = res.carriers.lag_W[static_cast<size_t>(f) * n_active + tt];
+                if (w == 0.0) continue;
+                for (const OccEntry& o : occ_of[f]) {
+                    double** Fp = ((o.s == 0) ? reel.F_MO_arows_a_L[o.L]
+                                              : reel.F_MO_arows_b_L[o.L])->pointer(0);
+                    const double x = 0.5 * w * C_sa[o.L];
+                    C_DAXPY(nmo, x, Fp[f], 1, Mp[active_mo_indices[tt]], 1);
+                    C_DAXPY(nmo, x, Fp[tt], 1, Mp[active_mo_indices[f]], 1);
+                }
+            }
+        }
 
         // X_m[pq] = d(c^T H c)/dtheta_pq, absolute. M is stored in crew
         // rows, M_stored = (1/2) M_Delta^T, so the antisym projection carries -2.
@@ -1640,9 +1701,31 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         act_order_[active_mo_[i]] = i;
     }
 
-    // SA-ensemble weights, extras included (A_eff is the SA Hessian).
+    // SA-ensemble weights, extras included (A_eff is the SA Hessian), and the
+    // occupation pattern sums of the weighted microstates.
     C_sa_ = book.W[book.sa_full];
     const int n_total = static_cast<int>(C_sa_.size());
+    for (int L : sa_cassette.microstates())
+        if (C_sa_[L] != 0.0) Ls_.push_back(L);
+    w_sa_.assign(C_sa_.size(), 0.0);
+    for (int L : Ls_) w_sa_[L] = C_sa_[L];
+    S1_.assign(static_cast<size_t>(n_active_), 0.0);
+    S2_.assign(static_cast<size_t>(n_active_) * n_active_, 0.0);
+    T2_.assign(static_cast<size_t>(n_active_) * n_active_, 0.0);
+    for (int L : Ls_) {
+        const auto& m = sa_cassette.microstate(L);
+        const double w = C_sa_[L];
+        S0_ += w;
+        for (int i = 0; i < n_active_; ++i) {
+            const double ni = m.alpha[i] + m.beta[i];
+            S1_[i] += w * ni;
+            for (int j = 0; j < n_active_; ++j) {
+                const size_t ij = static_cast<size_t>(i) * n_active_ + j;
+                S2_[ij] += w * ni * (m.alpha[j] + m.beta[j]);
+                T2_[ij] += w * (m.alpha[i] * m.alpha[j] + m.beta[i] * m.beta[j]);
+            }
+        }
+    }
 
     // G_tot / G_i: full MO weighted SA Focks, the (1 + Na) weightings of the
     // sa_full pattern with its full AO XC class matrices.
@@ -1816,9 +1899,7 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
     //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])      (core rows)
     //   I_act[i] = 4 S1_i J[B_core] + 2 sum_j S2_ij J[B_j]
     //              - g (S1_i Ks[B_core] + sum_j T2_ij Ks[B_j])     (row Ncore + i)
-    //   S0 = sum_L C_L, S1_i = sum_L C_L (na_i + nb_i),
-    //   S2_ij = sum_L C_L (na_i + nb_i)(na_j + nb_j),
-    //   T2_ij = sum_L C_L (na_i na_j + nb_i nb_j),
+    //   S0, S1, S2, T2 the pattern sums of the SA ensemble (members),
     //   Ks[B] = K[B] + K[B]^T, J of the symmetric part R = B + B^T is 2 J[B].
     // The f_xc kernel differs per L; its trial densities C_L (R_core + sum_i
     // n^s_{L,i} R_i) are never formed in the AO basis: one grid sweep over the
@@ -1828,28 +1909,10 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         const bool use_k = (x_alpha_ != 0.0);
         const bool has_core = Ncore_ > 0;
         const int p_act0 = has_core ? 1 : 0;    // class index of active 0
-
-        std::vector<int> Ls;
-        for (int L : sa_cassette_.microstates())
-            if (C_sa_[L] != 0.0) Ls.push_back(L);
-        double S0 = 0.0;
-        std::vector<double> S1(static_cast<size_t>(n_active_), 0.0);
-        std::vector<double> S2(static_cast<size_t>(n_active_) * n_active_, 0.0);
-        std::vector<double> T2(static_cast<size_t>(n_active_) * n_active_, 0.0);
-        for (int L : Ls) {
-            const auto& m = sa_cassette_.microstate(L);
-            const double w = C_sa_[L];
-            S0 += w;
-            for (int i = 0; i < n_active_; ++i) {
-                const double ni = m.alpha[i] + m.beta[i];
-                S1[i] += w * ni;
-                for (int j = 0; j < n_active_; ++j) {
-                    const size_t ij = static_cast<size_t>(i) * n_active_ + j;
-                    S2[ij] += w * ni * (m.alpha[j] + m.beta[j]);
-                    T2[ij] += w * (m.alpha[i] * m.alpha[j] + m.beta[i] * m.beta[j]);
-                }
-            }
-        }
+        const double S0 = S0_;
+        const std::vector<double>& S1 = S1_;
+        const std::vector<double>& S2 = S2_;
+        const std::vector<double>& T2 = T2_;
 
         // Rotated window orbitals (Ca Yt)[:, 0:n_p) per column: the class densities and
         // the f_xc trial densities read those columns only.
@@ -1875,11 +1938,9 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         std::vector<SharedMatrix> rows_xc;
         if (kernel_xc_) {
             ScopedStage stage_xc(stages_, "grad_cg_xc");
-            std::vector<double> w_sa(C_sa_.size(), 0.0);
-            for (int L : Ls) w_sa[L] = C_sa_[L];
             std::vector<UV::ResponseColumn> xc_cols(static_cast<size_t>(nY));
             for (int c = 0; c < nY; ++c) {
-                xc_cols[c].w = w_sa;
+                xc_cols[c].w = w_sa_;
                 xc_cols[c].CY_occ = CYs[c];
             }
             uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
@@ -1976,10 +2037,14 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     const size_t nT = xrs.size();
     const size_t na2 = static_cast<size_t>(n_active_) * n_active_;
 
-    // Per target, the nonzero symmetric (L, spin) aggregates S^{L,s} of its
-    // Fock carriers: the densities R^s = D + D^T in the active MO basis that
-    // the f_xc kernel column carries, and the pair weights of the JK rows below.
+    // Per target, its f_xc kernel column: the nonzero symmetric (L, spin)
+    // aggregates S^{L,s} of its Fock carriers (the densities R^s = D + D^T in
+    // the active MO basis) and the lagrangian channel as the rank-structured
+    // part {w = C^SA, CY_occ = [0 | Ca_act W^T]}; the pair weights of the JK
+    // rows below read the same aggregates.
+    const SharedMatrix& Ca = reel_.Ca_fock_transform;
     std::vector<UV::ResponseColumn> xc_cols(nT);
+    std::vector<bool> has_fock(nT, false);
     std::vector<bool> has_eri(nT, false);
     bool any = false;
     for (size_t t = 0; t < nT; ++t) {
@@ -1994,8 +2059,11 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
                 xc_cols[t].carriers.push_back(std::move(car));
             }
         }
+        xc_cols[t].CY_occ = kc.lag_CY_occ(Ca, Ncore_, 1.0);
+        if (xc_cols[t].CY_occ) xc_cols[t].w = w_sa_;
+        has_fock[t] = !xc_cols[t].carriers.empty() || xc_cols[t].CY_occ;
         has_eri[t] = kc.any_eri();
-        any = any || has_eri[t] || !xc_cols[t].carriers.empty();
+        any = any || has_eri[t] || has_fock[t];
     }
     if (!any) return;
 
@@ -2044,7 +2112,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     std::vector<std::vector<double>> wK_act(static_cast<size_t>(n_active_));
 
     for (size_t t = 0; t < nT; ++t) {
-        if (xc_cols[t].carriers.empty() && !has_eri[t]) continue;
+        if (!has_fock[t] && !has_eri[t]) continue;
         std::vector<double>& X = xrs[t].X;
         const SharedMatrix& M_out = M_outs[t];
 
@@ -2053,8 +2121,11 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
         // Ksym(D) on active row i, with J(D) = sum_k w_k J(E_k), Ksym(D) =
         // sum_k w_k Ksym(E_k), w_k = A_pq (p < q), A_pp / 2. The pair weights
         // are summed over the target's slots first; the rows follow as one
-        // DAXPY sweep over the stored pair rows.
-        if (!xc_cols[t].carriers.empty()) {
+        // DAXPY sweep over the stored pair rows. The lagrangian channel's slots
+        // are every (L, s) with C^SA_L n^s_{L,from} = 1 at the weight
+        // W[from][to] C^SA_L, so their sum is the ensemble pattern sums: 4 W S1_f
+        // and W S1_f on the core rows, 2 W S2_fi and W T2_fi on active row i.
+        if (has_fock[t]) {
             std::fill(wJ_core.begin(), wJ_core.end(), 0.0);
             std::fill(wK_core.begin(), wK_core.end(), 0.0);
             for (int i = 0; i < n_active_; ++i) {
@@ -2078,6 +2149,21 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
                             wJ_act[i][k] += 2.0 * (na + nb) * w;
                             wK_act[i][k] += ((car.spin == 0) ? na : nb) * w;
                         }
+                    }
+                }
+            }
+            const std::vector<double>& lag_W = xrs[t].carriers.lag_W;
+            for (int f = 0; f < n_active_; ++f) {
+                for (int to = 0; to < n_active_; ++to) {
+                    const double w = lag_W[static_cast<size_t>(f) * n_active_ + to];
+                    if (w == 0.0) continue;
+                    const int k = pair_index(f, to);
+                    wJ_core[k] += 4.0 * w * S1_[f];
+                    wK_core[k] += w * S1_[f];
+                    for (int i = 0; i < n_active_; ++i) {
+                        const size_t fi = static_cast<size_t>(f) * n_active_ + i;
+                        wJ_act[i][k] += 2.0 * w * S2_[fi];
+                        wK_act[i][k] += w * T2_[fi];
                     }
                 }
             }

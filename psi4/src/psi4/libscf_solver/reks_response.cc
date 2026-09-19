@@ -152,9 +152,9 @@ TargetDensities build_target_densities(
     // (2) Orbital-response part: [Zt, 2 f^SA], entries
     // 2 Z_pq (f^SA_q - f^SA_p) -- symmetric, written to BOTH slots (the
     // final symmetrization leaves it unchanged).
+    const std::vector<double> f_sa =
+        sa_active_occupations(sa_cassette, fons, active_mo_indices, Ncore, nmo);
     {
-        const std::vector<double> f_sa =
-            sa_active_occupations(sa_cassette, fons, active_mo_indices, Ncore, nmo);
         for (int t = 0; t < rot.n(); ++t) {
             const auto& pq = rot.pairs[t];
             const double val =
@@ -167,7 +167,9 @@ TargetDensities build_target_densities(
     // (3) Transition part: each carrier coefficient w of h_MO[r,s] enters as
     // w/2 at BOTH (r,s) and (s,r); the aggregates S^{L,s} hold w at both
     // slots, so their sum over (L, s) at 0.5 is exactly that (symmetric, left
-    // unchanged by the final symmetrization).
+    // unchanged by the final symmetrization). The lagrangian channel's
+    // aggregates sum over (L, s) to W[f][t] sum_{L,s} C^SA_L n^s_{L,f}
+    // = 2 W[f][t] f_sa[a(f)] at both (t, f) and (f, t).
     {
         const cpreks::CarrierAggregates& kc = sol.carriers;
         const int na = kc.n_active;
@@ -175,6 +177,14 @@ TargetDensities build_target_densities(
         std::vector<double> S(na2, 0.0);
         for (size_t off = 0; off < kc.fock_A.size(); off += na2)
             for (size_t k = 0; k < na2; ++k) S[k] += kc.fock_A[off + k];
+        for (int f = 0; f < na; ++f) {
+            const double x = 2.0 * f_sa[active_mo_indices[f]];
+            for (int t = 0; t < na; ++t) {
+                const double w = kc.lag_W[static_cast<size_t>(f) * na + t] * x;
+                S[static_cast<size_t>(f) * na + t] += w;
+                S[static_cast<size_t>(t) * na + f] += w;
+            }
+        }
         for (int r = 0; r < na; ++r)
             for (int s = 0; s < na; ++s)
                 P[active_mo_indices[r]][active_mo_indices[s]] += 0.5 * S[static_cast<size_t>(r) * na + s];

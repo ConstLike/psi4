@@ -206,16 +206,24 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 
 /// The potential-response carriers of one target (X_m's kernel channel, nuclear
 /// channels (E) and (F)), summed at emission over its coupling terms -- every
-/// consumer reads only these sums, which are linear in the term weights.
+/// consumer reads only these sums, which are linear in the term weights. A term
+/// weight folds the config-pair weight (2 c_K c_K' for a state target,
+/// b_K c_K' + b_K' c_K for a transition column), the term coefficient, the FON
+/// prefactor and the damping factor.
 ///
 /// fock_A: per (microstate L of the global SA space, spin s) the symmetric
-/// nact x nact aggregate of the weight * C_s' C_r^T one-sided transition
-/// densities, S^{L,s}[r][s'] = S^{L,s}[s'][r] = sum of the term weights at (r, s')
-/// and at (s', r); row-major block (2 L + s) nact^2, an all-zero block = no
-/// carrier of that (L, s). A term weight folds the config-pair weight (2 c_K c_K'
-/// for a state target, b_K c_K' + b_K' c_K for a transition column), the term
-/// coefficient, the FON prefactor, the damping factor and (lagrangian expansion)
-/// C^SA_L n^s.
+/// nact x nact aggregate of the three-orbital (K2b) terms' weight * C_s' C_r^T
+/// one-sided transition densities, S^{L,s}[r][s'] = S^{L,s}[s'][r] = sum of the
+/// term weights at (r, s') and at (s', r); row-major block (2 L + s) nact^2, an
+/// all-zero block = no carrier of that (L, s).
+///
+/// lag_W: the one-orbital (lagrangian) terms' weights per lagrangian pair,
+/// W[from][to] row-major. The pair's expansion over the SA ensemble is
+/// rank-structured: every weighted SA microstate L carries per spin the
+/// aggregate C^SA_L (N^s_L W + W^T N^s_L), N^s_L its active occupations, i.e.
+/// the density C^SA_L (Ca_act W^T N^s_L Ca_act^T + transpose) -- the shape of a
+/// UV::ResponseColumn with w = C^SA and CY_occ = [0_core | Ca_act W^T], and
+/// every ensemble contraction of it is a pattern sum over C^SA_L n^s_{L,from}.
 ///
 /// eri_W: the K2c ERI terms' Coulomb weights, nact^2 x nact^2 row-major,
 /// W[(p,q)][(r,s)] = sum of the term weights at the raw index positions of
@@ -224,12 +232,14 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 struct CarrierAggregates {
     int n_active = 0;
     std::vector<double> fock_A;
+    std::vector<double> lag_W;
     std::vector<double> eri_W;
 
     /// Zeroed tables for n_total microstates over nact active orbitals.
     void allocate(int n_total, int nact) {
         n_active = nact;
         fock_A.assign(static_cast<size_t>(n_total) * 2 * nact * nact, 0.0);
+        lag_W.assign(static_cast<size_t>(nact) * nact, 0.0);
         eri_W.assign(static_cast<size_t>(nact) * nact * nact * nact, 0.0);
     }
     int n_total() const {
@@ -244,6 +254,9 @@ struct CarrierAggregates {
         A[static_cast<size_t>(s) * n_active + r] += weight;
         A[static_cast<size_t>(r) * n_active + s] += weight;
     }
+    void add_lag(int from, int to, double weight) {
+        lag_W[static_cast<size_t>(from) * n_active + to] += weight;
+    }
     void add_eri(int p, int q, int r, int s, double weight) {
         const size_t na2 = static_cast<size_t>(n_active) * n_active;
         eri_W[(static_cast<size_t>(p) * n_active + q) * na2 + static_cast<size_t>(r) * n_active + s] += weight;
@@ -255,11 +268,20 @@ struct CarrierAggregates {
             if (A[k] != 0.0) return true;
         return false;
     }
+    bool any_lag() const {
+        for (double w : lag_W)
+            if (w != 0.0) return true;
+        return false;
+    }
     bool any_eri() const {
         for (double w : eri_W)
             if (w != 0.0) return true;
         return false;
     }
+    /// [0_core | Ca_act W^T] over the occupied window [0, Ncore + nact): the CY_occ
+    /// of the lagrangian channel's response column (Ca's active columns at
+    /// [Ncore, Ncore + nact)), scaled; null when W == 0.
+    SharedMatrix lag_CY_occ(const SharedMatrix& Ca, int Ncore, double scale) const;
 };
 
 /// X_m of one target over the rotation space, WITHOUT the potential-response
@@ -511,6 +533,15 @@ class AEffEngine {
     std::vector<int> cls_;        ///< 0 core, 1 active, 2 virt
     std::vector<int> act_order_;  ///< MO -> active order, -1 otherwise
     std::vector<double> C_sa_;    ///< SA-ensemble per-L weights (incl. extras)
+    std::vector<int> Ls_;         ///< the SA microstates of nonzero weight
+    std::vector<double> w_sa_;    ///< C_sa_ on Ls_, zero elsewhere: the response columns' w
+    /// Occupation pattern sums of the SA ensemble over its microstates L
+    /// (na, nb the active occupations of L): S0 = sum_L C_L,
+    /// S1_i = sum_L C_L (na_i + nb_i), S2_ij = sum_L C_L (na_i + nb_i)(na_j + nb_j),
+    /// T2_ij = sum_L C_L (na_i na_j + nb_i nb_j) -- the weights that fold the
+    /// occupied JK rows of any density of the form C_L (B N^s_L + transpose).
+    double S0_ = 0.0;
+    std::vector<double> S1_, S2_, T2_;
 
     /// Full MO weighted SA Focks: G_tot = sum_{L,s} C^SA_L F^s_L and
     /// G_i = sum_{L,s} C^SA_L n^s_{i,L} F^s_L (1e commutator channel).

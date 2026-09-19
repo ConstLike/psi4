@@ -70,9 +70,19 @@ inline bool fon_value_in_snapshot(const FonValue& s, const FonsT& fons) {
            s.geminal < static_cast<int>(fons.layers[s.generation].size());
 }
 
+/// True when every occupation a factor reads addresses a geminal this snapshot
+/// carries (a factor of another spin sector does not).
+template <typename FonsT>
+inline bool fon_factor_in_snapshot(const OccupationFactor& f, const FonValue* fv,
+                                   const int* value_ref, const FonsT& fons) {
+    if (f.kind == kFactorLinear) return fon_value_in_snapshot(fv[value_ref[f.value_ref]], fons);
+    for (int j = 0; j < f.window_n; ++j)
+        if (!fon_value_in_snapshot(fv[value_ref[f.window_off + j]], fons)) return false;
+    return true;
+}
+
 /// Every pool factor's value at this snapshot, indexed by pool id; a factor for another
-/// spin sector is NaN. A factor belongs to this snapshot when every occupation of its
-/// argument does.
+/// spin sector is NaN.
 template <typename FonsT>
 inline void build_fon_cache(const OccupationFactor* fp, int n_factor, const FonValue* fv,
                             const int* value_ref, const FonsT& fons,
@@ -81,14 +91,8 @@ inline void build_fon_cache(const OccupationFactor* fp, int n_factor, const FonV
                std::numeric_limits<double>::quiet_NaN());
     for (int k = 0; k < n_factor; ++k) {
         const OccupationFactor& f = fp[k];
-        bool ok = true;
-        if (f.kind == kFactorLinear) {
-            ok = fon_value_in_snapshot(fv[value_ref[f.value_ref]], fons);
-        } else {
-            for (int j = 0; j < f.window_n && ok; ++j)
-                ok = fon_value_in_snapshot(fv[value_ref[f.window_off + j]], fons);
-        }
-        if (ok) out[k] = fon_factor_value(f, fv, value_ref, fons, f_interp);
+        if (fon_factor_in_snapshot(f, fv, value_ref, fons))
+            out[k] = fon_factor_value(f, fv, value_ref, fons, f_interp);
     }
 }
 

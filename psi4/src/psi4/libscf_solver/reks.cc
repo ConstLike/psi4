@@ -4287,8 +4287,11 @@ namespace {
 //   R^s_L = Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
 //         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = Ca Zt,
 // carried as one ResponseColumn {w = C^SA, CY_occ = CZ over the occupied
-// window, carriers A}. Channel (F): the K2c cross-Coulomb pair-density
-// bilinears of the ERI weight tensor as one active tile over the active window.
+// window, carriers A}. The lagrangian channel's aggregate is itself of the
+// first form, 0.5 C^SA_L (Ca_act W^T N^s_L Ca_act^T + transpose), so it rides
+// CY_occ as CZ + 0.5 [0 | Ca_act W^T]. Channel (F): the K2c cross-Coulomb
+// pair-density bilinears of the ERI weight tensor as one active tile over the
+// active window.
 void pack_two_electron_entries(
     const SharedMatrix& Ca, const std::vector<double>& C_sa,
     const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
@@ -4330,6 +4333,7 @@ void pack_two_electron_entries(
         resp.CY_occ = std::make_shared<Matrix>(std::string(rt_name) + " CZ_occ", nso, n_p);
         C_DGEMM('N', 'N', nso, n_p, nmo, 1.0, Ca->pointer(0)[0], nmo, Zp[0], nmo, 0.0,
                 resp.CY_occ->pointer(0)[0], n_p);
+        if (const SharedMatrix lag = carriers.lag_CY_occ(Ca, Ncore, 0.5)) resp.CY_occ->add(lag);
     } else {
         resp.w.clear();
         resp.CY_occ.reset();

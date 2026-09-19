@@ -96,10 +96,7 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 }
 
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
-                         const OccupationFactor* factor,
                          const int* factor_ref,
-                         const FonValue* fon_value,
-                         const int* fon_value_ref,
                          const Coeff* coeff_palette,
                          const coupling::ValueRow* msenergy_value,
                          const coupling::ThreeOrbIndex* threeorb_index,
@@ -109,8 +106,6 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::ValueRow* fourorb_value,
                          const int* fourorb_selector,
                          const coupling::OneOrbRow* oneorb_row,
-                         const FonVarIndex& index,
-                         const FONSnapshot& fons,
                          const std::vector<double>& E_L,
                          const std::vector<int>& fock_aa_row,
                          const std::vector<double>& fock_aa,
@@ -119,14 +114,14 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const std::vector<double>& lagrangians,
                          const LagrangianDerivs& dW,
                          const double* fon_cache,
+                         const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc) {
     const int n_e = win.msenergy_ref.n / 2;        // (L, value id) per element
     for (int t = 0; t < n_e; ++t) {
         const int L = win.msenergy_ref[2 * t];
         const ValTerm e = load_val(coeff_palette, msenergy_value[win.msenergy_ref[2 * t + 1]].word);
-        grad_fon_product_deriv_all(factor, fon_value, factor_ref, fon_value_ref,
-                                   e.fon_off, e.fon_n, index, fons, &f_interp, &df_interp,
-                                   fon_cache, e.coeff, E_L[L], acc);
+        grad_fon_product_deriv_all(factor_ref, e.fon_off, e.fon_n, fon_cache, fon_deriv,
+                                   e.coeff, E_L[L], acc);
     }
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
         const int row = win.threeorb_ref[t];
@@ -135,18 +130,16 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
         // Active block of F_MO_a - F_MO_b: row = ip.p, column = ip.q, both in active order.
         const double fval = fock_aa[static_cast<size_t>(fock_aa_row[ip.microstate]) * n_active * n_active
                                     + static_cast<size_t>(ip.p) * n_active + ip.q];
-        grad_fon_product_deriv_all(factor, fon_value, factor_ref, fon_value_ref,
-                                   f.fon_off, f.fon_n, index, fons, &f_interp, &df_interp,
-                                   fon_cache, f.coeff, fval, acc);
+        grad_fon_product_deriv_all(factor_ref, f.fon_off, f.fon_n, fon_cache, fon_deriv,
+                                   f.coeff, fval, acc);
     }
     for (int t = 0; t < win.oneorb_ref.n; ++t) {
         const coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[t]];
         const ValTerm w = load_val(coeff_palette, row.word);
-        grad_fon_product_deriv_all(factor, fon_value, factor_ref, fon_value_ref,
-                                   w.fon_off, w.fon_n, index, fons, &f_interp, &df_interp,
-                                   fon_cache, w.coeff, lagrangians[row.pair], acc);
-        const double P = studio::fon_product(factor, fon_value, factor_ref, fon_value_ref,
-                                             w.fon_off, w.fon_n, fons, &f_interp, fon_cache);
+        grad_fon_product_deriv_all(factor_ref, w.fon_off, w.fon_n, fon_cache, fon_deriv,
+                                   w.coeff, lagrangians[row.pair], acc);
+        double P = 1.0;
+        for (int i = 0; i < w.fon_n; ++i) P *= fon_cache[factor_ref[w.fon_off + i]];
         for (size_t k = 0; k < dW.var.size(); ++k)
             acc.add(dW.var[k], w.coeff * P * dW.dW[k][row.pair]);
     }
@@ -154,28 +147,22 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
         const int row = win.fourorb_ref[t];
         const coupling::FourOrbIndex& ip = fourorb_index[fourorb_selector[2 * row]];
         const ValTerm g_e = load_val(coeff_palette, fourorb_value[fourorb_selector[2 * row + 1]].word);
-        grad_fon_product_deriv_all(factor, fon_value, factor_ref, fon_value_ref,
-                                   g_e.fon_off, g_e.fon_n, index, fons, &f_interp, &df_interp,
-                                   fon_cache, g_e.coeff, active_eri.at(ip.p, ip.q, ip.r, ip.s), acc);
+        grad_fon_product_deriv_all(factor_ref, g_e.fon_off, g_e.fon_n, fon_cache, fon_deriv,
+                                   g_e.coeff, active_eri.at(ip.p, ip.q, ip.r, ip.s), acc);
     }
 }
 
 void eval_pair_dS_dn_all(const IntSpan& overlap_ref,
-                         const OccupationFactor* factor,
                          const int* factor_ref,
-                         const FonValue* fon_value,
-                         const int* fon_value_ref,
                          const Coeff* coeff_palette,
                          const coupling::ValueRow* overlap_value,
-                         const FonVarIndex& index,
-                         const FONSnapshot& fons,
                          const double* fon_cache,
+                         const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc) {
     for (int t = 0; t < overlap_ref.n; ++t) {
         const ValTerm s = load_val(coeff_palette, overlap_value[overlap_ref[t]].word);
-        grad_fon_product_deriv_all(factor, fon_value, factor_ref, fon_value_ref,
-                                   s.fon_off, s.fon_n, index, fons, &f_interp, &df_interp,
-                                   fon_cache, s.coeff, 1.0, acc);
+        grad_fon_product_deriv_all(factor_ref, s.fon_off, s.fon_n, fon_cache, fon_deriv,
+                                   s.coeff, 1.0, acc);
     }
 }
 

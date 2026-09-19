@@ -146,20 +146,18 @@ struct FonVarIndex {
 
 /// Sparse accumulator of a FON derivative over the response variables: out[v]
 /// is the running sum for the variables in `touched` and exactly zero elsewhere.
-/// The term-level scratch (tot, term_vars, fac_vars) belongs to
-/// grad_fon_product_deriv_all.
+/// The term-level scratch (tot, term_vars) belongs to grad_fon_product_deriv_all.
 struct FonDerivAcc {
     std::vector<double> out;
     std::vector<int>    touched;
     std::vector<char>   is_touched;
     std::vector<double> tot;
-    std::vector<int>    term_vars, term_seen, fac_vars, fac_seen;
-    int term_stamp = 0, fac_stamp = 0;
+    std::vector<int>    term_vars, term_seen;
+    int term_stamp = 0;
 
     explicit FonDerivAcc(int n_var)
         : out(static_cast<size_t>(n_var), 0.0), is_touched(static_cast<size_t>(n_var), 0),
-          tot(static_cast<size_t>(n_var), 0.0), term_seen(static_cast<size_t>(n_var), 0),
-          fac_seen(static_cast<size_t>(n_var), 0) {}
+          tot(static_cast<size_t>(n_var), 0.0), term_seen(static_cast<size_t>(n_var), 0) {}
 
     void add(int v, double x) {
         out[v] += x;
@@ -178,54 +176,81 @@ struct FonDerivAcc {
     }
 };
 
+/// d f_a/dx_v of every pool factor a over the response variables its occupation
+/// reads select (FonVarIndex::for_each_var), CSR by factor: row a is
+/// var/d[row_ptr[a], row_ptr[a + 1]), zero derivatives dropped, factors of
+/// another spin sector empty. The derivative companion of build_fon_cache: the
+/// pool is a few thousand factors, the coupling terms tens of millions of
+/// windows over it.
+struct FonDerivCache {
+    std::vector<int>    row_ptr;
+    std::vector<int>    var;
+    std::vector<double> d;
+};
+
+template <typename FonsT>
+inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, const FonValue* fv,
+                                  const int* value_ref, const FonVarIndex& index,
+                                  const FonsT& fons,
+                                  double (*f_interp)(double),
+                                  double (*df_interp)(double),
+                                  FonDerivCache& out) {
+    const int nf = n_factor < 0 ? 0 : n_factor;
+    out.row_ptr.assign(static_cast<size_t>(nf) + 1, 0);
+    out.var.clear();
+    out.d.clear();
+    std::vector<int> vars;
+    std::vector<int> seen(static_cast<size_t>(index.n_var()), 0);
+    int stamp = 0;
+    for (int a = 0; a < nf; ++a) {
+        const OccupationFactor& f = fp[a];
+        if (fon_factor_in_snapshot(f, fv, value_ref, fons)) {
+            ++stamp;
+            vars.clear();
+            auto collect = [&](int v) {
+                if (seen[v] == stamp) return;
+                seen[v] = stamp;
+                vars.push_back(v);
+            };
+            if (f.kind == kFactorLinear) {
+                index.for_each_var(fv[value_ref[f.value_ref]], collect);
+            } else {
+                for (int j = 0; j < f.window_n; ++j)
+                    index.for_each_var(fv[value_ref[f.window_off + j]], collect);
+            }
+            for (int v : vars) {
+                const FonVarIndex::Dof& x = index.var[v];
+                const double dv = grad_fon_factor_deriv(f, fv, value_ref, x.gen, x.g, x.comp,
+                                                        x.width, fons, f_interp, df_interp);
+                if (dv == 0.0) continue;
+                out.var.push_back(v);
+                out.d.push_back(dv);
+            }
+        }
+        out.row_ptr[static_cast<size_t>(a) + 1] = static_cast<int>(out.var.size());
+    }
+}
+
 // Product rule of the n-factor window factor_ref[off..off+n-1] over every variable
 // it reads: acc.out[v] += coeff * d(prod)/dx_v * payload. Factor i contributes
-// d f_i/dx_v * prod_{k != i} f_k for exactly the DOFs its occupation reads select
-// (FonVarIndex::for_each_var), each from grad_fon_factor_deriv; per variable the
-// factor contributions are summed in window order. fac is an optional
-// build_fon_cache result for the factor values; null evaluates each directly.
-template <typename FonsT>
-inline void grad_fon_product_deriv_all(const OccupationFactor* fp, const FonValue* fv,
-                                       const int* factor_ref, const int* value_ref,
-                                       int64_t off, int n, const FonVarIndex& index,
-                                       const FonsT& fons,
-                                       double (*f_interp)(double),
-                                       double (*df_interp)(double),
-                                       const double* fac,
+// d f_i/dx_v * prod_{k != i} f_k for the variables of its FonDerivCache row; per
+// variable the factor contributions are summed in window order. fac is the
+// build_fon_cache values of the same pool.
+inline void grad_fon_product_deriv_all(const int* factor_ref, int64_t off, int n,
+                                       const double* fac, const FonDerivCache& dfac,
                                        double coeff, double payload, FonDerivAcc& acc) {
     ++acc.term_stamp;
     for (int i = 0; i < n; ++i) {
-        const OccupationFactor& fi = fp[factor_ref[off + i]];
-        ++acc.fac_stamp;
-        acc.fac_vars.clear();
-        auto collect = [&](int v) {
-            if (acc.fac_seen[v] == acc.fac_stamp) return;
-            acc.fac_seen[v] = acc.fac_stamp;
-            acc.fac_vars.push_back(v);
-        };
-        if (fi.kind == kFactorLinear) {
-            index.for_each_var(fv[value_ref[fi.value_ref]], collect);
-        } else {
-            for (int j = 0; j < fi.window_n; ++j)
-                index.for_each_var(fv[value_ref[fi.window_off + j]], collect);
-        }
-        bool have_rest = false;
+        const int a = factor_ref[off + i];
+        const int k0 = dfac.row_ptr[a];
+        const int k1 = dfac.row_ptr[a + 1];
+        if (k0 == k1) continue;
         double rest = 1.0;
-        for (int v : acc.fac_vars) {
-            const FonVarIndex::Dof& x = index.var[v];
-            const double d = grad_fon_factor_deriv(fi, fv, value_ref, x.gen, x.g, x.comp,
-                                                   x.width, fons, f_interp, df_interp);
-            if (d == 0.0) continue;
-            if (!have_rest) {
-                for (int k = 0; k < n; ++k) {
-                    if (k == i) continue;
-                    rest *= fac ? fac[factor_ref[off + k]]
-                                : fon_factor_value(fp[factor_ref[off + k]], fv, value_ref,
-                                                   fons, f_interp);
-                }
-                have_rest = true;
-            }
-            acc.tot[v] += d * rest;
+        for (int k = 0; k < n; ++k)
+            if (k != i) rest *= fac[factor_ref[off + k]];
+        for (int k = k0; k < k1; ++k) {
+            const int v = dfac.var[k];
+            acc.tot[v] += dfac.d[k] * rest;
             if (acc.term_seen[v] != acc.term_stamp) {
                 acc.term_seen[v] = acc.term_stamp;
                 acc.term_vars.push_back(v);
@@ -268,13 +293,11 @@ using coupling::load_val;
 /// dW_v[pair] for the variables the lagrangian W[pair] depends on. `win` carries
 /// the pair's value channels. The three-orbital channel contracts against the
 /// active block of the per-microstate Fock spin difference, row fock_aa_row[L]
-/// of fock_aa -- the same rows eval_pair_H reads. A null fon_cache evaluates each
-/// FON factor value directly.
+/// of fock_aa -- the same rows eval_pair_H reads. fon_cache / fon_deriv are the
+/// pool's factor values (build_fon_cache) and derivatives (build_fon_deriv_cache)
+/// at the snapshot.
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
-                         const OccupationFactor* factor,
                          const int* factor_ref,
-                         const FonValue* fon_value,
-                         const int* fon_value_ref,
                          const Coeff* coeff_palette,
                          const coupling::ValueRow* msenergy_value,
                          const coupling::ThreeOrbIndex* threeorb_index,
@@ -284,8 +307,6 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::ValueRow* fourorb_value,
                          const int* fourorb_selector,
                          const coupling::OneOrbRow* oneorb_row,
-                         const FonVarIndex& index,
-                         const FONSnapshot& fons,
                          const std::vector<double>& E_L,
                          const std::vector<int>& fock_aa_row,
                          const std::vector<double>& fock_aa,
@@ -294,20 +315,17 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const std::vector<double>& lagrangians,
                          const LagrangianDerivs& dW,
                          const double* fon_cache,
+                         const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc);
 
 /// d(S_{K_i,K_j})/dx_v for every response variable v, accumulated into acc: the
 /// pair's overlap channel, pure-FON product rule.
 void eval_pair_dS_dn_all(const IntSpan& overlap_ref,
-                         const OccupationFactor* factor,
                          const int* factor_ref,
-                         const FonValue* fon_value,
-                         const int* fon_value_ref,
                          const Coeff* coeff_palette,
                          const coupling::ValueRow* overlap_value,
-                         const FonVarIndex& index,
-                         const FONSnapshot& fons,
                          const double* fon_cache,
+                         const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc);
 
 /// dH_KK/dx_v of config K's diagonal for every response variable v, written to
