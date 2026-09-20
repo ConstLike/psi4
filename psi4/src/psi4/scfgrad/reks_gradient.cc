@@ -225,9 +225,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         if (reks::report::reports(4)) {
             const auto& s = uv_xc->gradient_split();
             outfile->Printf(
-                "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f xc_d1=%.2f xc_d2=%.2f "
+                "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d1=%.2f xc_d2=%.2f "
                 "energy=%.2f response=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
-                s.prologue, s.xc_d1, s.xc_d2, s.energy, s.response, s.contract, s.weights, s.xc_x);
+                s.prologue, s.strings, s.xc_d1, s.xc_d2, s.energy, s.response, s.contract, s.weights, s.xc_x);
         }
         if (own_uv) {
             uv_xc->finalize();

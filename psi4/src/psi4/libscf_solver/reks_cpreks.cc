@@ -1554,21 +1554,21 @@ class GenericRowJK final : public RowJK {
 };
 
 /// RowJK on the fitted tensor of the SCF's MemDFJK. Its DFHelper (STORE, metric
-/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 and DFHelper::transform()
-/// yields C_1^T B^Q C_2 from it directly. In "pQq" order the transformed tensor
-/// of a space C is T[o][Q][p] = (Q|o p) (o over C, p over Ca; Matrix n x
-/// (naux nmo)), so the joint (o, Q) index of a class of window orbitals
-/// [o0, o0 + nk) is one contiguous block of nk naux rows of length nmo. With
-/// the once-per-solve window tensor T (o over Cocc = Ca[:, 0:n_p)) and, per
-/// round, X[c n_p + o][Q][p] = (Q|o~_c p) of the stacked rotated windows
+/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2; the one-index transform
+/// B[m][Q][p] = sum_n B^Q_mn Ca_np (nso x (naux nmo), built once through
+/// DFHelper::transform() with the identity as the left space, after which the AO
+/// tensor is released) is the working tensor: every MO-side tensor is one DGEMM
+/// over m against it, the joint (o, Q) index of a class of window orbitals
+/// [o0, o0 + nk) one contiguous block of nk naux rows of length nmo. With the
+/// once-per-solve window tensor T[o][Q][p] = (Q|o p) (o over Cocc = Ca[:, 0:n_p))
+/// and, per round, X[c n_p + o][Q][p] = (Q|o~_c p) of the stacked rotated windows
 /// [CY_0 | CY_1 | ...] ((Q|o' o~) = X[c n_p + o][Q][o'] by the symmetry of B^Q):
 ///   rows(J[B])    = sum_Q t_Q T[.][Q][.],   t_Q = sum_{o in cls} X[c n_p + o][Q][o]
 ///   rows(K[B])    = sum_{(o,Q) in cls} X[c n_p + o][Q][o'] T[o][Q][p']
 ///   rows(K[B]^T)  = sum_{(o,Q) in cls} T[o][Q][o'] X[c n_p + o][Q][p']
 /// (two DGEMMs of width nk naux per class), and the active pair rows from T
 /// alone: J[E_pq] with t_Q = T[o_p][Q][o_q], K[E_pq] rows = sum_Q T[o_p][Q][o']
-/// T[o_q][Q][p'], K^T with p <-> q. Without exchange the round's X is
-/// transformed against the window only (p over Cocc), the block t_Q reads.
+/// T[o_q][Q][p'], K^T with p <-> q.
 class DfRowJK final : public RowJK {
    public:
     DfRowJK(std::shared_ptr<DFHelper> dfh, const SharedMatrix& Ca, int Ncore,
@@ -1585,9 +1585,9 @@ class DfRowJK final : public RowJK {
                     "REKS cpreks::DfRowJK: the window must be the first Ncore + Na columns "
                     "of Ca (active_mo[i] == Ncore + i).");
         }
-        dfh_->set_MO_core(true);
         Cocc_ = window_columns(Ca, Ncore, active_mo);
-        oQp_ = transform_rows("oQp", Cocc_, Ca_);
+        build_mQp();
+        oQp_ = rows_of_mQp(Cocc_);
     }
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
@@ -1601,10 +1601,9 @@ class DfRowJK final : public RowJK {
             for (int mu = 0; mu < nso_; ++mu)
                 C_DCOPY(n_p_, CYs[c]->pointer(0)[mu], 1, &stack->pointer(0)[mu][c * n_p_], 1);
         }
-        // Without exchange only the window block (Q|o~ o) of X is read.
-        const int nx = do_K_ ? nmo_ : n_p_;
         timer_on("DfRowJK: transform");
-        const SharedMatrix X = transform_rows("cyQp", stack, do_K_ ? Ca_ : Cocc_);
+        if (!X_ || X_->rowspi()[0] < nY * n_p_) X_ = std::make_shared<Matrix>("cyQp", nY * n_p_, naux_ * nmo_);
+        rows_of_mQp(stack, X_->pointer(0)[0]);
         timer_off("DfRowJK: transform");
 
         rows_Ksym.assign(static_cast<size_t>(do_K_ ? nY : 0),
@@ -1616,10 +1615,10 @@ class DfRowJK final : public RowJK {
             for (int k = 0; k < n_cls; ++k) {
                 const int o0 = (k < p_act0) ? 0 : Ncore_ + (k - p_act0);
                 const int nk = (k < p_act0) ? Ncore_ : 1;
-                double* Xc = X->pointer(0)[c * n_p_ + o0];
+                double* Xc = X_->pointer(0)[c * n_p_ + o0];
                 double* Tc = oQp_->pointer(0)[o0];
                 for (int o = 0; o < nk; ++o)
-                    C_DAXPY(naux_, 1.0, Xc + static_cast<size_t>(o) * naux_ * nx + (o0 + o), nx,
+                    C_DAXPY(naux_, 1.0, Xc + static_cast<size_t>(o) * naux_ * nmo_ + (o0 + o), nmo_,
                             Tmat.data() + c * n_cls + k, M);
                 if (do_K_) rows_Ksym[c][k] = exchange_rows(Xc, Tc, nk * naux_);
             }
@@ -1650,16 +1649,43 @@ class DfRowJK final : public RowJK {
     }
 
    private:
-    // (L | Q | R) of the spaces L (nso x n) and R (nso x m) as a Matrix
-    // (n, naux m), in core.
-    SharedMatrix transform_rows(const std::string& name, const SharedMatrix& L, const SharedMatrix& R) {
-        dfh_->add_space("left", L);
-        dfh_->add_space("right", R);
-        dfh_->add_transformation(name, "left", "right", "pQq");
-        dfh_->transform();
-        SharedMatrix out = dfh_->get_tensor(name);
-        dfh_->clear_spaces();
-        dfh_->clear_transformations();
+    // The one-index tensor mQp_[m][Q][p] = sum_n B^Q_mn Ca_np through the helper's
+    // "pQq" transform with blocks of identity columns as the left space (the block's
+    // rows land as [m][Q][p] for m in the block; the helper keeps its own copy of each
+    // block until the next is asked for, so a block and its copy take half of the
+    // helper's memory allowance at most), then the AO tensor is released.
+    void build_mQp() {
+        mQp_ = std::make_shared<Matrix>("mQp", nso_, naux_ * nmo_);
+        dfh_->set_MO_core(true);
+        const size_t row_doubles = static_cast<size_t>(naux_) * nmo_;
+        const size_t fit = dfh_->get_memory() / 4 / row_doubles;
+        const int rows = static_cast<int>(std::max<size_t>(1, std::min<size_t>(nso_, fit)));
+        for (int m0 = 0; m0 < nso_; m0 += rows) {
+            const int nb = std::min(rows, nso_ - m0);
+            auto I = std::make_shared<Matrix>("I", nso_, nb);
+            for (int b = 0; b < nb; ++b) I->pointer(0)[m0 + b][b] = 1.0;
+            dfh_->add_space("left", I);
+            dfh_->add_space("right", Ca_);
+            dfh_->add_transformation("mQp", "left", "right", "pQq");
+            dfh_->transform();
+            const SharedMatrix block = dfh_->get_tensor("mQp");
+            dfh_->clear_spaces();
+            dfh_->clear_transformations();
+            C_DCOPY(static_cast<size_t>(nb) * naux_ * nmo_, block->pointer(0)[0], 1, mQp_->pointer(0)[m0], 1);
+        }
+        dfh_->release_AO_core();
+    }
+
+    // rows[o][Q][p] = sum_m L[m][o] mQp_[m][Q][p] of a space L (nso x n): (n, naux nmo)
+    // into out (row stride naux nmo), or a new Matrix.
+    void rows_of_mQp(const SharedMatrix& L, double* out) const {
+        const int n = L->colspi()[0];
+        C_DGEMM('T', 'N', n, naux_ * nmo_, nso_, 1.0, L->pointer(0)[0], n, mQp_->pointer(0)[0], naux_ * nmo_, 0.0,
+                out, naux_ * nmo_);
+    }
+    SharedMatrix rows_of_mQp(const SharedMatrix& L) const {
+        auto out = std::make_shared<Matrix>("oQp", L->colspi()[0], naux_ * nmo_);
+        rows_of_mQp(L, out->pointer(0)[0]);
         return out;
     }
 
@@ -1727,7 +1753,9 @@ class DfRowJK final : public RowJK {
     int n_active_ = 0;
     int n_p_ = 0;
     int naux_ = 0;
+    SharedMatrix mQp_;   ///< (Q|m p) as B[m][Q][p]: nso x (naux nmo)
     SharedMatrix oQp_;   ///< (Q|o p) as T[o][Q][p]: n_p x (naux nmo)
+    SharedMatrix X_;     ///< the round's (Q|o~ p), rows (c, o), kept across rounds
 };
 
 }  // namespace

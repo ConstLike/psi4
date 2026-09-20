@@ -1784,6 +1784,14 @@ void DFHelper::clear_transformations() {
     transf_core_.clear();
 }
 
+void DFHelper::release_AO_core() {
+    if (!AO_core_) return;
+    Ppq_.reset();
+    wPpq_.reset();
+    m1Ppq_.reset();
+    AO_core_released_ = true;
+}
+
 void DFHelper::clear_all() {
     // invokes destructors, eliminating all files.
     file_streams_.clear();
@@ -1866,6 +1874,7 @@ void DFHelper::print_order() {
 }
 
 void DFHelper::transform() {
+    if (AO_core_released_) throw PSIEXCEPTION("DFHelper::transform: the in-core AO tensor was released.");
     if (debug_) {
         outfile->Printf("Entering DFHelper::transform\n");
     }
@@ -3061,6 +3070,7 @@ void DFHelper::build_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatri
 void DFHelper::compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright,
                           std::vector<SharedMatrix> D, std::vector<SharedMatrix> J, std::vector<SharedMatrix> K,
                           size_t max_nocc, bool do_J, bool do_K, bool do_wK, bool lr_symmetric) {
+    if (AO_core_released_) throw PSIEXCEPTION("DFHelper::compute_JK: the in-core AO tensor was released.");
     // outfile->Printf("\n     ==> DFHelper:--Begin J/K builds <==\n\n");
     // outfile->Printf("\n     ==> Using the %s directive with AO_CORE = %d <==\n\n", method_.c_str(), AO_core_);
 

@@ -315,7 +315,9 @@ std::vector<KeyRef> resolve_keys(const SetView& v, const UV::MicrostateKernelMem
     return key_ref;
 }
 
-/// Basis values of one block: phi and, as far as the sweep asked, its gradient and hessian.
+/// Basis values of one block: phi and, as far as the sweep asked, its gradient and hessian;
+/// the MO values of the occupied window chi = phi Ca[:, 0:n_p) with their gradient (chix,
+/// chiy, chiz null for LDA).
 struct BlockBasis {
     int npoints = 0;
     int nlocal = 0;
@@ -323,15 +325,29 @@ struct BlockBasis {
     double** phi = nullptr;
     double** phi_d[3] = {nullptr, nullptr, nullptr};
     double** phi_dd[3][3] = {{nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr}};
+    double** chi = nullptr;
+    double** chix = nullptr;
+    double** chiy = nullptr;
+    double** chiz = nullptr;
+    /// Seconds the string densities took.
+    double t_strings = 0.0;
+};
+
+/// Where a sweep's chi lands on a block: the thread's own [ng][max_points][n_p] buffer
+/// with its row pointers, or, for a block the UV chi cache covers, the cache slice (read
+/// when the cache is filled, formed into it otherwise).
+struct ChiSlot {
+    double* scratch = nullptr;
+    double** rows = nullptr;
+    UV::MicrostateChiCache* cache = nullptr;
 };
 
 /// Per-block prologue of every microstate sweep: the collocation (from the cache unless
-/// forced; phi_deriv 0 = phi, 1 = with its gradient, 2 = with its hessian), chi = phi Cloc
-/// over the occupied window at the functional's ansatz, and the string densities.
-BlockBasis block_prologue(PointFunctions& pworker, const std::shared_ptr<BlockOPoints>& block, int ansatz,
+/// forced; phi_deriv 0 = phi, 1 = with its gradient, 2 = with its hessian), chi over the
+/// occupied window at the functional's ansatz (slot), and the string densities.
+BlockBasis block_prologue(PointFunctions& pworker, const std::shared_ptr<BlockOPoints>& block, size_t Q, int ansatz,
                           int phi_deriv, bool force_compute, const SetView& v, const std::vector<double>& core_occ,
-                          double** Ca_p, double** Cloc, double** chi, double** chix, double** chiy, double** chiz,
-                          const StringDensities& sd) {
+                          double** Ca_p, double** Cloc, const ChiSlot& slot, const StringDensities& sd) {
     BlockBasis b;
     b.npoints = block->npoints();
     const auto& function_map = block->functions_local_to_global();
@@ -356,10 +372,45 @@ BlockBasis block_prologue(PointFunctions& pworker, const std::shared_ptr<BlockOP
         b.phi_dd[1][0] = phi_xy; b.phi_dd[1][1] = phi_yy; b.phi_dd[1][2] = phi_yz;
         b.phi_dd[2][0] = phi_xz; b.phi_dd[2][1] = phi_yz; b.phi_dd[2][2] = phi_zz;
     }
-    build_microstate_chi(b.npoints, b.nlocal, v.n_p, ansatz, b.coll_funcs, Ca_p, function_map, b.phi, b.phi_d[0],
-                         b.phi_d[1], b.phi_d[2], Cloc, chi, chix, chiy, chiz);
-    block_string_densities(b.npoints, ansatz, v, core_occ, chi, chix, chiy, chiz, sd);
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    double* base = slot.scratch;
+    bool form = true;
+    if (slot.cache && Q < slot.cache->n_blocks) {
+        base = slot.cache->values.data() + slot.cache->block_offset[Q];
+        form = !slot.cache->filled;
+    }
+    double** view[4];
+    chi_rows(base, ng, b.npoints, v.n_p, slot.rows, view);
+    b.chi = view[0];
+    b.chix = view[1];
+    b.chiy = view[2];
+    b.chiz = view[3];
+    // Cloc (the window's local AO rows) is read by the sweeps' own contractions too, so
+    // it is gathered whether or not the cache spares the products.
+    gather_local_rows(b.nlocal, v.n_p, function_map, Ca_p, Cloc, 0);
+    if (form)
+        chi_from_cloc(b.npoints, b.nlocal, v.n_p, ansatz, b.coll_funcs, b.phi, b.phi_d[0], b.phi_d[1], b.phi_d[2],
+                      Cloc, b.chi, b.chix, b.chiy, b.chiz);
+    const auto mark = std::chrono::steady_clock::now();
+    block_string_densities(b.npoints, ansatz, v, core_occ, b.chi, b.chix, b.chiy, b.chiz, sd);
+    b.t_strings = seconds_since(mark);
     return b;
+}
+
+/// lam = phi CY_occ of ncols response columns side by side on a block: column c's CY_occ
+/// (nbf x n_p; null columns are skipped and left as they were, never read) gathered into
+/// columns [c n_p, (c+1) n_p) of ClocY, one product per basis component into lam4
+/// [ng][npoints][ncols n_p] (row pointers rows; view = value, x, y, z as in chi_rows).
+void build_column_lam(int npoints, int nlocal, int n_p, int ansatz, int coll_funcs, int ncols,
+                      double** const* CY_p, const std::vector<int>& function_map, double** phi, double** phix,
+                      double** phiy, double** phiz, double** ClocY, double* lam4, double** rows, double*** view) {
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    const int width = ncols * n_p;
+    for (int c = 0; c < ncols; ++c)
+        if (CY_p[c]) gather_local_rows(nlocal, n_p, function_map, CY_p[c], ClocY, c * n_p);
+    chi_rows(lam4, ng, npoints, width, rows, view);
+    chi_from_cloc(npoints, nlocal, width, ansatz, coll_funcs, phi, phix, phiy, phiz, ClocY, view[0], view[1], view[2],
+                  view[3]);
 }
 
 /// Bins the elementwise contraction of M (npoints x nlocal, row stride ldm) with the basis
@@ -386,6 +437,35 @@ inline void bin_contraction(int npoints, int nlocal, const double* M, int ldm, c
 
 }  // namespace
 
+void UV::reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles) {
+    release_chi_cache();
+    if (!set.Ca || !grid_) return;
+    MicrostateChiCache& c = chi_cache_;
+    c.Ca = set.Ca.get();
+    c.n_p = set.Ncore + set.nact;
+    c.ansatz = functional_->ansatz();
+    const size_t ng = (c.ansatz >= 1) ? 4 : 1;
+    const size_t nblocks = grid_->blocks().size();
+    size_t doubles = 0;
+    c.block_offset.reserve(nblocks);
+    for (size_t Q = 0; Q < nblocks; ++Q) {
+        const size_t slice = ng * grid_->blocks()[Q]->npoints() * c.n_p;
+        if (doubles + slice > budget_doubles) break;
+        c.block_offset.push_back(doubles);
+        doubles += slice;
+    }
+    c.n_blocks = c.block_offset.size();
+    c.values.assign(doubles, 0.0);
+    outfile->Printf("       CP-REKS chi cache: %zu of %zu blocks, %.2f GiB (window %d)\n", c.n_blocks, nblocks,
+                    8.0 * doubles / 1073741824.0, c.n_p);
+}
+
+UV::MicrostateChiCache* UV::chi_cache_for(const MicrostateSet& set, int n_p) {
+    MicrostateChiCache& c = chi_cache_;
+    if (!c.n_blocks || c.Ca != set.Ca.get() || c.n_p != n_p || c.ansatz != functional_->ansatz()) return nullptr;
+    return &c;
+}
+
 void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     ResponseScratch& sc = rx_scratch_;
     if (sc.shape == shape) return;
@@ -397,23 +477,22 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int max_functions = shape.max_functions;
     const int n_p = shape.n_p;
     const int nact = shape.nact;
+    const int Ncore = n_p - nact;
+    const bool shared_core = Ncore >= kSharedCoreRows;
     const int ncols = shape.ncols;
     const int ng = (ansatz >= 1) ? 4 : 1;
     const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
     const int ne = (ansatz >= 1) ? kNumPotentialValues : kNumLdaPotentialValues;
     const bool response = (shape.sweep == 0);
     const int nsd = shape.n_strings + 1;
-    const int gpts = (ansatz >= 1) ? max_points : 1;
     const int gsd = (ansatz >= 1) ? nsd : 1;
     const int nq = ncols * n_p;
     const int n_canon = shape.n_memo + shape.n_eval;
     for (int t = 0; t < shape.num_threads; ++t) {
         auto& ts = sc.threads[t];
         ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-        ts.chi = std::make_shared<Matrix>("chi", max_points, n_p);
-        ts.chix = std::make_shared<Matrix>("chix", gpts, n_p);
-        ts.chiy = std::make_shared<Matrix>("chiy", gpts, n_p);
-        ts.chiz = std::make_shared<Matrix>("chiz", gpts, n_p);
+        ts.chi4.assign((size_t)ng * max_points * n_p, 0.0);
+        ts.chi_rows.assign((size_t)ng * max_points, nullptr);
         ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
         ts.SDgx = std::make_shared<Matrix>("SDgx", gsd, max_points);
         ts.SDgy = std::make_shared<Matrix>("SDgy", gsd, max_points);
@@ -421,15 +500,17 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
         ts.SDgam = std::make_shared<Matrix>("SDgam", gsd, max_points);
         ts.acc.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
         if (response) {
-            ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, nq);
-            ts.phi4 = std::make_shared<Matrix>("phi4", ng * max_points, max_functions);
+            if (shared_core) {
+                ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
+                ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
+                ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
+            }
+            ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, shared_core ? ncols * nact : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
             ts.wrows.assign((size_t)ncols * n_p * shape.nbf, 0.0);
-            ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, n_p);
-            ts.lam = std::make_shared<Matrix>("lam", max_points, n_p);
-            ts.lamx = std::make_shared<Matrix>("lamx", gpts, n_p);
-            ts.lamy = std::make_shared<Matrix>("lamy", gpts, n_p);
-            ts.lamz = std::make_shared<Matrix>("lamz", gpts, n_p);
+            ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
+            ts.lam4.assign((size_t)ng * max_points * nq, 0.0);
+            ts.lam_rows.assign((size_t)ng * max_points, nullptr);
             ts.pieces.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
             ts.dstr.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
             ts.accs.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
@@ -477,8 +558,13 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                 for (auto& m : ts.ao) m = std::make_shared<Matrix>("AO XC", shape.nbf, shape.nbf);
             }
             if (shape.n_rows) {
-                ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, shape.n_rows);
-                ts.phi4 = std::make_shared<Matrix>("phi4", ng * max_points, max_functions);
+                if (shared_core) {
+                    ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
+                    ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
+                    ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
+                } else {
+                    ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, shape.n_rows);
+                }
                 ts.wa = std::make_shared<Matrix>("wa", shape.n_rows, max_functions);
             }
         }
@@ -516,6 +602,7 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     const int Ncore = set.Ncore;
     const int nact = set.nact;
     const int n_p = Ncore + nact;
+    const bool shared_core = Ncore >= kSharedCoreRows;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
     const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
@@ -661,6 +748,7 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
 
     const std::vector<double> core_occ(Ncore, 1.0);
     double** Ca_p = set.Ca->pointer();
+    MicrostateChiCache* chi_cache = chi_cache_for(set, n_p);
     const size_t cls_stride = (size_t)ng * max_points;          // one class's coefficient rows
     const size_t set_stride = (size_t)(1 + nact) * cls_stride;   // one pattern's classes
     // The S rows as one-class coefficient sets, (u, s) at set 2u + s.
@@ -684,10 +772,10 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         for (auto& m : ts.ao) m->zero();
 
         double** Cloc = ts.Cloc->pointer();
-        double** chi = ts.chi->pointer();
-        double** chix = ts.chix->pointer();
-        double** chiy = ts.chiy->pointer();
-        double** chiz = ts.chiz->pointer();
+        ChiSlot chi_slot;
+        chi_slot.scratch = ts.chi4.data();
+        chi_slot.rows = ts.chi_rows.data();
+        chi_slot.cache = chi_cache;
         StringDensities sd;
         sd.rho = ts.SDrho->pointer();
         if (ansatz >= 1) {
@@ -725,15 +813,20 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
             // skips it too, so its slab region is never read.
             if (function_map.empty()) continue;
             auto mark = std::chrono::steady_clock::now();
-            const BlockBasis b = block_prologue(*pworker, block, ansatz, ansatz >= 1 ? 1 : 0, false, v, core_occ,
-                                                Ca_p, Cloc, chi, chix, chiy, chiz, sd);
-            split.prologue += seconds_since(mark);
+            const BlockBasis b = block_prologue(*pworker, block, Q, ansatz, ansatz >= 1 ? 1 : 0, false, v, core_occ,
+                                                Ca_p, Cloc, chi_slot, sd);
+            split.prologue += seconds_since(mark) - b.t_strings;
+            split.strings += b.t_strings;
             const int npoints = b.npoints;
             const int nlocal = b.nlocal;
             double** phi = b.phi;
             double** phix = b.phi_d[0];
             double** phiy = b.phi_d[1];
             double** phiz = b.phi_d[2];
+            double** chi = b.chi;
+            double** chix = b.chix;
+            double** chiy = b.chiy;
+            double** chiz = b.chiz;
             for (size_t m = 0; m < n_memo; ++m) {
                 memo_dst[m] = memo->slabs[m].data() + memo->block_offset[Q];
                 eval_dst_memo[m] = ts.eval_slab.data() + m * ne * npoints;
@@ -779,12 +872,18 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
             // a one-class coefficient set), key_chunk keys per projection.
             if (want_rows) {
                 mark = std::chrono::steady_clock::now();
-                stack_basis_values(npoints, nlocal, ansatz, phi, phix, phiy, phiz, ts.phi4->pointer());
                 for (int u0 = 0; u0 < n_canon; u0 += key_chunk) {
                     const int nk = std::min(key_chunk, n_canon - u0);
-                    project_class_rows(npoints, nlocal, Ncore, Ncore, ansatz, 2 * nk, S + (size_t)2 * u0 * cls_stride,
-                                       key_layout, 0, max_functions, ts.phi4->pointer(), chi, chix, chiy, chiz,
-                                       ts.Q4->pointer(), n_rows, ts.wa->pointer());
+                    if (shared_core)
+                        project_core_rows(npoints, nlocal, Ncore, ansatz, 2 * nk, S + (size_t)2 * u0 * cls_stride,
+                                          key_layout, b.coll_funcs, max_functions, phi, phix, phiy, phiz, chi, chix,
+                                          chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(), ts.Wt->pointer(), Ncore,
+                                          0, ts.wa->pointer());
+                    else
+                        project_class_rows(npoints, nlocal, Ncore, Ncore, ansatz, 2 * nk,
+                                           S + (size_t)2 * u0 * cls_stride, key_layout, 0, b.coll_funcs,
+                                           max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
+                                           ts.Q4->pointer(), n_rows, Ncore, 0, ts.wa->pointer());
                     for (int k = 0; k < nk; ++k) {
                         const int u = u0 + k;
                         std::lock_guard<std::mutex> guard(row_lock[u]);
@@ -846,8 +945,10 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         split.xc_x = kw_x.t_functional;
         split.copy = kw_memo.t_copy + kw_eval.t_copy + kw_x.t_copy;
     }
+    if (chi_cache) chi_cache->filled = true;
     for (const PatternResult::Split& s : split_t) {
         out.split.prologue += s.prologue;
+        out.split.strings += s.strings;
         out.split.xc_d2 += s.xc_d2;
         out.split.xc_d1 += s.xc_d1;
         out.split.xc_x += s.xc_x;
@@ -902,6 +1003,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     const int n_p = set.Ncore + set.nact;
     const int nact = set.nact;
     const int Ncore = set.Ncore;
+    const bool shared_core = Ncore >= kSharedCoreRows;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
     const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
@@ -959,6 +1061,15 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
 
     const std::vector<double> core_occ(Ncore, 1.0);
     double** Ca_p = set.Ca->pointer();
+    MicrostateChiCache* chi_cache = chi_cache_for(set, n_p);
+    // The CY_occ of every column with a rank-structured part, for the joint lam product.
+    std::vector<double**> CY_p(ncols, nullptr);
+    bool any_Z = false;
+    for (int c = 0; c < ncols; ++c) {
+        if (!has_Z[c]) continue;
+        CY_p[c] = cols[c].CY_occ->pointer();
+        any_Z = true;
+    }
     const double cutoff = v2_rho_cutoff_;
     const size_t cls_stride = (size_t)ng * max_points;          // one class's (or string's) coefficient rows
     const size_t col_stride = (size_t)(1 + nact) * cls_stride;   // one column's classes
@@ -983,15 +1094,12 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
         std::fill(ts.wrows.begin(), ts.wrows.end(), 0.0);
 
         double** Cloc = ts.Cloc->pointer();
-        double** chi = ts.chi->pointer();
-        double** chix = ts.chix->pointer();
-        double** chiy = ts.chiy->pointer();
-        double** chiz = ts.chiz->pointer();
+        ChiSlot chi_slot;
+        chi_slot.scratch = ts.chi4.data();
+        chi_slot.rows = ts.chi_rows.data();
+        chi_slot.cache = chi_cache;
         double** ClocY = ts.ClocY->pointer();
-        double** lam = ts.lam->pointer();
-        double** lamx = ts.lamx->pointer();
-        double** lamy = ts.lamy->pointer();
-        double** lamz = ts.lamz->pointer();
+        double** lam_view[4];
         StringDensities sd;
         sd.rho = ts.SDrho->pointer();
         if (ansatz >= 1) {
@@ -1034,30 +1142,36 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             const auto& function_map = block->functions_local_to_global();
             if (function_map.empty()) continue;
             auto mark = std::chrono::steady_clock::now();
-            const BlockBasis b = block_prologue(*pworker, block, ansatz, ansatz >= 1 ? 1 : 0, false, v, core_occ,
-                                                Ca_p, Cloc, chi, chix, chiy, chiz, sd);
-            split.prologue += seconds_since(mark);
+            const BlockBasis b = block_prologue(*pworker, block, Q, ansatz, ansatz >= 1 ? 1 : 0, false, v, core_occ,
+                                                Ca_p, Cloc, chi_slot, sd);
+            split.prologue += seconds_since(mark) - b.t_strings;
+            split.strings += b.t_strings;
             const int npoints = b.npoints;
             const int nlocal = b.nlocal;
             double** phi = b.phi;
             double** phix = b.phi_d[0];
             double** phiy = b.phi_d[1];
             double** phiz = b.phi_d[2];
+            double** chi = b.chi;
+            double** chix = b.chix;
+            double** chiy = b.chiy;
+            double** chiz = b.chiz;
             if (n_eval) {
                 for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)e * nslices * npoints;
                 evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, nullptr);
             }
 
             // Rank-structured part of every column: lam = phi CY_occ over the occupied
-            // window, the class products of response_pieces, and from those the trial
-            // density of every string of the sweep.
+            // window (all columns in one product), the class products of response_pieces,
+            // and from those the trial density of every string of the sweep.
             mark = std::chrono::steady_clock::now();
+            if (any_Z)
+                build_column_lam(npoints, nlocal, n_p, ansatz, b.coll_funcs, ncols, CY_p.data(), function_map, phi,
+                                 phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
             for (int c = 0; c < ncols; ++c) {
                 if (!has_Z[c]) continue;
-                build_microstate_chi(npoints, nlocal, n_p, ansatz, b.coll_funcs, cols[c].CY_occ->pointer(),
-                                     function_map, phi, phix, phiy, phiz, ClocY, lam, lamx, lamy, lamz);
-                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz,
-                                lam, lamx, lamy, lamz, pieces + (size_t)c * col_stride);
+                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
+                                lam_view[1], lam_view[2], lam_view[3], c * n_p, pieces + (size_t)c * col_stride);
                 strings_from_classes(npoints, nact, ng, max_points, v.n_strings, Occ, pieces + (size_t)c * col_stride,
                                      dstr + (size_t)c * str_stride);
             }
@@ -1133,22 +1247,34 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             split.kernel += seconds_since(mark);
             mark = std::chrono::steady_clock::now();
 
-            // Class fold of every column, then the class rows of every column at once.
+            // Class fold of every column, then the class rows of every column: a wide core
+            // through its shared coefficients and the active rows apart, a narrow window as
+            // one set of rows.
             for (int c = 0; c < ncols; ++c)
                 classes_from_strings(npoints, nact, ng, max_points, v.n_strings, Occ, accs + (size_t)c * str_stride,
                                      acc + (size_t)c * col_stride);
-            stack_basis_values(npoints, nlocal, ansatz, phi, phix, phiy, phiz, ts.phi4->pointer());
-            project_class_rows(npoints, nlocal, n_p, Ncore, ansatz, ncols, acc, planar, 0, max_functions,
-                               ts.phi4->pointer(), chi, chix, chiy, chiz, ts.Q4->pointer(), ncols * n_p,
-                               ts.wa->pointer());
+            if (shared_core) {
+                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, b.coll_funcs, max_functions, phi,
+                                  phix, phiy, phiz, chi, chix, chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(),
+                                  ts.Wt->pointer(), n_p, 0, ts.wa->pointer());
+                project_class_rows(npoints, nlocal, nact, 0, ansatz, ncols, acc, planar, Ncore, b.coll_funcs,
+                                   max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
+                                   ts.Q4->pointer(), ncols * nact, n_p, Ncore, ts.wa->pointer());
+            } else {
+                project_class_rows(npoints, nlocal, n_p, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs,
+                                   max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
+                                   ts.Q4->pointer(), ncols * n_p, n_p, 0, ts.wa->pointer());
+            }
             scatter_local_rows(ncols * n_p, nlocal, nbf_, function_map, ts.wa->pointer(), ts.wrows.data());
             split.project += seconds_since(mark);
         }
         split.xc_eval = kw.t_functional + kw.t_copy;
     }
+    if (chi_cache) chi_cache->filled = true;
     ++rx_split_.calls;
     for (const ResponseSplit& s : split_t) {
         rx_split_.prologue += s.prologue;
+        rx_split_.strings += s.strings;
         rx_split_.xc_eval += s.xc_eval;
         rx_split_.pieces += s.pieces;
         rx_split_.kernel += s.kernel;
@@ -1345,28 +1471,18 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         sc.threads.resize(num_threads_);
         sc.shape = shape;
         const int nsd = v.n_strings + 1;
-        const int gpts = (ansatz >= 1) ? max_points : 1;
         const int gsd = (ansatz >= 1) ? nsd : 1;
         const int tsd = (ansatz >= 2) ? nsd : 1;
         const int hpts = (ansatz >= 1) ? 3 * max_points : 1;
         for (int th = 0; th < num_threads_; ++th) {
             auto& ts = sc.threads[th];
             ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-            ts.chi = std::make_shared<Matrix>("chi", max_points, n_p);
-            ts.chix = std::make_shared<Matrix>("chix", gpts, n_p);
-            ts.chiy = std::make_shared<Matrix>("chiy", gpts, n_p);
-            ts.chiz = std::make_shared<Matrix>("chiz", gpts, n_p);
-            ts.ClocY.resize(n_resp);
-            ts.lam.resize(n_resp);
-            ts.lamx.resize(n_resp);
-            ts.lamy.resize(n_resp);
-            ts.lamz.resize(n_resp);
-            for (int r = 0; r < n_resp; ++r) {
-                ts.ClocY[r] = std::make_shared<Matrix>("ClocY", max_functions, n_p);
-                ts.lam[r] = std::make_shared<Matrix>("lam", max_points, n_p);
-                ts.lamx[r] = std::make_shared<Matrix>("lamx", gpts, n_p);
-                ts.lamy[r] = std::make_shared<Matrix>("lamy", gpts, n_p);
-                ts.lamz[r] = std::make_shared<Matrix>("lamz", gpts, n_p);
+            ts.chi4.assign((size_t)ngR * max_points * n_p, 0.0);
+            ts.chi_rows.assign((size_t)ngR * max_points, nullptr);
+            if (n_resp) {
+                ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, n_resp * n_p);
+                ts.lam4.assign((size_t)ngR * max_points * n_resp * n_p, 0.0);
+                ts.lam_rows.assign((size_t)ngR * max_points, nullptr);
             }
             ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
             ts.SDgx = std::make_shared<Matrix>("SDgx", gsd, max_points);
@@ -1427,6 +1543,15 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
 
     const std::vector<double> core_occ(Ncore, 1.0);
     double** Ca_p = set.Ca->pointer();
+    MicrostateChiCache* chi_cache = chi_cache_for(set, n_p);
+    // The CY_occ of every responding target with a rank-structured part, at its lam slot.
+    std::vector<double**> CY_p(n_resp, nullptr);
+    bool any_Z = false;
+    for (int t = 0; t < ntargets; ++t) {
+        if (resp_index[t] < 0 || !has_Z[t]) continue;
+        CY_p[resp_index[t]] = targets[t].resp->CY_occ->pointer();
+        any_Z = true;
+    }
     const double cutoff = v2_rho_cutoff_;
     std::vector<int> center_of(nbf_);
     for (int m = 0; m < nbf_; ++m) center_of[m] = primary_->function_to_center(m);
@@ -1454,10 +1579,12 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         for (int t = 0; t < ntargets; ++t) ts.G[t]->zero();
 
         double** Cloc = ts.Cloc->pointer();
-        double** chi = ts.chi->pointer();
-        double** chix = ts.chix->pointer();
-        double** chiy = ts.chiy->pointer();
-        double** chiz = ts.chiz->pointer();
+        ChiSlot chi_slot;
+        chi_slot.scratch = ts.chi4.data();
+        chi_slot.rows = ts.chi_rows.data();
+        chi_slot.cache = chi_cache;
+        double** ClocY = n_resp ? ts.ClocY->pointer() : nullptr;
+        double** lam_view[4] = {nullptr, nullptr, nullptr, nullptr};
         StringDensities sd;
         sd.rho = ts.SDrho->pointer();
         if (ansatz >= 1) {
@@ -1534,9 +1661,10 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             // Term 1 reads grad phi, term 2 (GGA) the AO hessian; the collocation at that
             // derivative level is not cached.
             auto mark = std::chrono::steady_clock::now();
-            const BlockBasis b = block_prologue(*pworker, block, ansatz, pderiv, true, v, core_occ, Ca_p, Cloc, chi,
-                                                chix, chiy, chiz, sd);
-            split.prologue += seconds_since(mark);
+            const BlockBasis b = block_prologue(*pworker, block, Q_blk, ansatz, pderiv, true, v, core_occ, Ca_p, Cloc,
+                                                chi_slot, sd);
+            split.prologue += seconds_since(mark) - b.t_strings;
+            split.strings += b.t_strings;
             const int npoints = b.npoints;
             const int nlocal = b.nlocal;
             const int coll_funcs = b.coll_funcs;
@@ -1546,6 +1674,10 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             double** phix = (ansatz >= 1) ? phi_d[0] : nullptr;
             double** phiy = (ansatz >= 1) ? phi_d[1] : nullptr;
             double** phiz = (ansatz >= 1) ? phi_d[2] : nullptr;
+            double** chi = b.chi;
+            double** chix = b.chix;
+            double** chiy = b.chiy;
+            double** chiz = b.chiz;
             double** chi_d[3] = {chix, chiy, chiz};
 
             for (int j = 0; j < n_d1; ++j) dst_d1[j] = ts.vals1.data() + (size_t)j * ne1 * npoints;
@@ -1557,20 +1689,19 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             if (n_d1) evaluate_string_pairs(kw_d1, chunk_d1, npoints, ansatz, d1_pairs, sd, routes_d1, xs);
             if (n_d2) evaluate_string_pairs(kw_d2, chunk_d2, npoints, ansatz, d2_pairs, sd, routes_d2, xs);
 
-            // Response columns on the block: lam = phi CY_occ, the class pieces and the
-            // string trial densities of every responding target with a rank-structured part.
+            // Response columns on the block: lam = phi CY_occ (all responding targets in
+            // one product), the class pieces and the string trial densities of every
+            // responding target with a rank-structured part.
             mark = std::chrono::steady_clock::now();
+            if (any_Z)
+                build_column_lam(npoints, nlocal, n_p, ansatz, coll_funcs, n_resp, CY_p.data(), function_map, phi,
+                                 phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
             for (int t = 0; t < ntargets; ++t) {
                 const int r = resp_index[t];
                 if (r < 0 || !has_Z[t]) continue;
                 double* pc = pieces + (size_t)r * tgtR;
-                build_microstate_chi(npoints, nlocal, n_p, ansatz, coll_funcs, targets[t].resp->CY_occ->pointer(),
-                                     function_map, phi, phix, phiy, phiz, ts.ClocY[r]->pointer(),
-                                     ts.lam[r]->pointer(), ts.lamx[r]->pointer(), ts.lamy[r]->pointer(),
-                                     ts.lamz[r]->pointer());
-                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz,
-                                ts.lam[r]->pointer(), ts.lamx[r]->pointer(), ts.lamy[r]->pointer(),
-                                ts.lamz[r]->pointer(), pc);
+                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
+                                lam_view[1], lam_view[2], lam_view[3], r * n_p, pc);
                 strings_from_classes(npoints, nact, ngR, max_points, v.n_strings, Occ, pc, dstr + (size_t)r * strR);
             }
             std::fill(accE, accE + (size_t)ntargets * strD, 0.0);
@@ -1750,9 +1881,12 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
                 const int r = resp_index[t];
                 const bool zpart = (r >= 0) && has_Z[t];
                 const double* aP = zpart ? accP + (size_t)r * tgtP : nullptr;
-                double** lam = zpart ? ts.lam[r]->pointer() : nullptr;
-                double** lam_d[3] = {zpart ? ts.lamx[r]->pointer() : nullptr, zpart ? ts.lamy[r]->pointer() : nullptr,
-                                     zpart ? ts.lamz[r]->pointer() : nullptr};
+                // The target's lam and ClocY columns sit at [l0, l0 + n_p) of the joint tables.
+                const int l0 = zpart ? r * n_p : 0;
+                const int ldy = n_resp * n_p;
+                double** lam = zpart ? lam_view[0] : nullptr;
+                double** lam_d[3] = {zpart ? lam_view[1] : nullptr, zpart ? lam_view[2] : nullptr,
+                                     zpart ? lam_view[3] : nullptr};
                 for (int P = 0; P < npoints; ++P) {
                     const double m2w = -2.0 * w[P];
                     for (int o = 0; o < n_p; ++o) {
@@ -1769,14 +1903,14 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
                         }
                         if (zpart) {
                             const double* b = aP + (size_t)cls * clsP + P;
-                            ta += b[0] * lam[P][o];
+                            ta += b[0] * lam[P][l0 + o];
                             double tc = b[0] * chi[P][o];
                             if (ansatz >= 1) {
                                 for (int d = 0; d < 3; ++d) {
                                     const double bd = b[(size_t)(1 + d) * max_points];
-                                    ta += bd * lam_d[d][P][o];
+                                    ta += bd * lam_d[d][P][l0 + o];
                                     tc += bd * chi_d[d][P][o];
-                                    Q[(size_t)d * npoints + P][o] += m2w * bd * lam[P][o];
+                                    Q[(size_t)d * npoints + P][o] += m2w * bd * lam[P][l0 + o];
                                     Q2[(size_t)d * npoints + P][o] = m2w * bd * chi[P][o];
                                 }
                             }
@@ -1787,8 +1921,8 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
                 }
                 C_DGEMM('N', 'T', npoints, nlocal, n_p, 1.0, TA[0], n_p, Cloc[0], n_p, 0.0, U1[0], max_functions);
                 if (zpart)
-                    C_DGEMM('N', 'T', npoints, nlocal, n_p, 1.0, tC[0], n_p, ts.ClocY[r]->pointer()[0], n_p, 1.0,
-                            U1[0], max_functions);
+                    C_DGEMM('N', 'T', npoints, nlocal, n_p, 1.0, tC[0], n_p, ClocY[0] + l0, ldy, 1.0, U1[0],
+                            max_functions);
                 if (r >= 0)
                     C_DGEMM('N', 'T', npoints, nlocal, nact, 1.0, R + (size_t)r * stride_R, nact, &Cloc[0][Ncore], n_p,
                             1.0, U1[0], max_functions);
@@ -1799,8 +1933,8 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
                 if (ansatz < 1) continue;
                 C_DGEMM('N', 'T', 3 * npoints, nlocal, n_p, 1.0, Q[0], n_p, Cloc[0], n_p, 0.0, T2[0], max_functions);
                 if (zpart)
-                    C_DGEMM('N', 'T', 3 * npoints, nlocal, n_p, 1.0, Q2[0], n_p, ts.ClocY[r]->pointer()[0], n_p, 1.0,
-                            T2[0], max_functions);
+                    C_DGEMM('N', 'T', 3 * npoints, nlocal, n_p, 1.0, Q2[0], n_p, ClocY[0] + l0, ldy, 1.0, T2[0],
+                            max_functions);
                 if (r >= 0)
                     for (int d1 = 0; d1 < 3; ++d1)
                         C_DGEMM('N', 'T', npoints, nlocal, nact, 1.0, R2 + ((size_t)r * 3 + d1) * stride_R, nact,
@@ -1841,10 +1975,12 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         split.xc_d2 = kw_d2.t_functional + kw_d2.t_copy;
         split.xc_x = kw_x.t_functional + kw_x.t_copy;
     }
+    if (chi_cache) chi_cache->filled = true;
 
     gx_split_ = GradientSplit();
     for (const GradientSplit& s : split_t) {
         gx_split_.prologue += s.prologue;
+        gx_split_.strings += s.strings;
         gx_split_.xc_d1 += s.xc_d1;
         gx_split_.xc_d2 += s.xc_d2;
         gx_split_.xc_x += s.xc_x;

@@ -313,14 +313,27 @@ class UV : public VBase {
             }
         };
         struct Thread {
-            SharedMatrix Cloc, chi, chix, chiy, chiz;
-            /// Response sweep: one column's lam = phi CY_occ with its gradient.
-            SharedMatrix ClocY, lam, lamx, lamy, lamz;
+            /// MO values of the occupied window on the block when the chi cache does not
+            /// hold it: chi4 [ng][max_points][n_p] (value, x, y, z), chi_rows its ng
+            /// max_points row pointers, re-pointed per block (vmicro::chi_rows).
+            SharedMatrix Cloc;
+            std::vector<double> chi4;
+            std::vector<double*> chi_rows;
+            /// Response sweep: lam = phi CY_occ of every column with its gradient, the
+            /// columns side by side: ClocY max_functions x (ncols n_p), lam4
+            /// [ng][max_points][ncols n_p] with its row pointers.
+            SharedMatrix ClocY;
+            std::vector<double> lam4;
+            std::vector<double*> lam_rows;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam;
-            /// Stacked class-row projection (project_class_rows): Q4 is (ng max_points) x nq,
-            /// phi4 (ng max_points) x max_functions, wa nq x max_functions, with nq = ncols n_p
-            /// (response sweep) or n_rows (pattern sweep).
-            SharedMatrix Q4, phi4, wa;
+            /// Row projections. A wide core (vmicro::kSharedCoreRows) goes through
+            /// project_core_rows (U max_points x max_functions, Vc max_points x Ncore, Wt
+            /// max_functions x Ncore) and only the active rows of the response sweep through
+            /// project_class_rows (Q4 (ng max_points) x (ncols nact)); a narrow window sends
+            /// every row through project_class_rows (Q4 x (ncols n_p), or x n_rows in the
+            /// pattern sweep). wa collects the rows over the local AO index, ncols n_p
+            /// (response sweep) or n_rows (pattern sweep) of them.
+            SharedMatrix U, Vc, Wt, Q4, wa;
             /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points];
             /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points].
             std::vector<double> pieces, acc;
@@ -392,10 +405,18 @@ class UV : public VBase {
             }
         };
         struct Thread {
-            SharedMatrix Cloc, chi, chix, chiy, chiz;
-            /// Response columns on the block, one per responding target: local CY_occ and
-            /// lam = phi CY_occ with its gradient.
-            std::vector<SharedMatrix> ClocY, lam, lamx, lamy, lamz;
+            /// MO values of the occupied window on the block when the chi cache does not
+            /// hold it: chi4 [ng][max_points][n_p], chi_rows its row pointers (as in
+            /// ResponseScratch::Thread).
+            SharedMatrix Cloc;
+            std::vector<double> chi4;
+            std::vector<double*> chi_rows;
+            /// Response columns on the block, the responding targets side by side: ClocY
+            /// max_functions x (n_resp n_p), lam4 = phi ClocY with its gradient
+            /// [ng][max_points][n_resp n_p] and its row pointers.
+            SharedMatrix ClocY;
+            std::vector<double> lam4;
+            std::vector<double*> lam_rows;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Functional values per canonical pair on the block: vals1 [n_d1][ne1][npoints]
             /// holds the first derivatives of the deriv-1 pairs, vals2 [n_d2][ne1 + nslices]
@@ -574,8 +595,8 @@ class UV : public VBase {
         /// the class-coefficient DGEMM acc = CW S, the full AO class matrices, the core
         /// rows of the keys.
         struct Split {
-            double prologue = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, xc_x = 0.0, copy = 0.0, coef = 0.0, cw = 0.0,
-                   ao = 0.0, rows = 0.0;
+            double prologue = 0.0, strings = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, xc_x = 0.0, copy = 0.0, coef = 0.0,
+                   cw = 0.0, ao = 0.0, rows = 0.0;
         } split;
     };
 
@@ -602,15 +623,36 @@ class UV : public VBase {
         const ResponseColumn* resp = nullptr;
     };
 
+    /// MO values of the occupied window on the grid, chi = phi Ca[:, 0:n_p) with its
+    /// gradient, shared by every microstate sweep over one MO basis (patterns, response
+    /// columns, gradient): block Q < n_blocks holds [ng][npoints][n_p] at values +
+    /// block_offset[Q], ng = 1 (LDA) or 4; the blocks beyond n_blocks (those the budget
+    /// did not cover) are formed per sweep. The first sweep on the basis fills the slices
+    /// as it forms them (filled turns true after it), every later sweep reads them.
+    struct MicrostateChiCache {
+        const Matrix* Ca = nullptr;
+        int n_p = 0;
+        int ansatz = -1;
+        size_t n_blocks = 0;
+        bool filled = false;
+        std::vector<size_t> block_offset;
+        std::vector<double> values;
+    };
+    /// Reserves the chi cache of set's MO basis over the leading grid blocks whose slices
+    /// fit budget_doubles (none when the first does not); a reserved cache of another
+    /// basis or window is dropped. The sweeps fill and read it on their own.
+    void reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles);
+    void release_chi_cache() { chi_cache_ = MicrostateChiCache(); }
+
     /// Wall time of the gradient sweep's block phases summed over threads (seconds):
-    /// the prologue (collocation at hessian level, chi, string densities), the
+    /// the prologue (collocation at hessian level, chi), the string densities, the
     /// functional at first and second derivative level, the exchange part per string
     /// when it is split off, the energy term over the microstates, the response terms
     /// over the responding pairs, the class folds with the per-target contractions and
     /// binning, and the partition-weight response.
     struct GradientSplit {
-        double prologue = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, xc_x = 0.0, energy = 0.0, response = 0.0,
-               contract = 0.0, weights = 0.0;
+        double prologue = 0.0, strings = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, xc_x = 0.0, energy = 0.0,
+               response = 0.0, contract = 0.0, weights = 0.0;
     };
     const GradientSplit& gradient_split() const { return gx_split_; }
 
@@ -627,12 +669,12 @@ class UV : public VBase {
                                                               const MicrostateKernelMemo* memo);
 
     /// Wall time of the response sweep's block phases summed over threads and over every
-    /// call since the last reset (seconds): the prologue (collocation, chi, string
-    /// densities), the on-the-fly functional, the column pieces and string trials, the
-    /// microstate kernel loop, the class folds with the class-row projection; calls counts
-    /// the sweeps.
+    /// call since the last reset (seconds): the prologue (collocation, chi), the string
+    /// densities, the on-the-fly functional, the column pieces and string trials, the
+    /// microstate kernel loop, the class folds with the class-row projection; calls
+    /// counts the sweeps.
     struct ResponseSplit {
-        double prologue = 0.0, xc_eval = 0.0, pieces = 0.0, kernel = 0.0, project = 0.0;
+        double prologue = 0.0, strings = 0.0, xc_eval = 0.0, pieces = 0.0, kernel = 0.0, project = 0.0;
         int calls = 0;
     };
     const ResponseSplit& response_split() const { return rx_split_; }
@@ -662,6 +704,9 @@ class UV : public VBase {
     MoSweepSplit mo_split_;
     GradientSplit gx_split_;
     ResponseSplit rx_split_;
+    MicrostateChiCache chi_cache_;
+    /// The chi cache when it serves set's basis at window n_p, else null.
+    MicrostateChiCache* chi_cache_for(const MicrostateSet& set, int n_p);
 
     /// Exchange and correlation halves of functional_, both null when it does not split or
     /// has no exchange component.

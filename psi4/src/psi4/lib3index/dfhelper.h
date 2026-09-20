@@ -117,6 +117,13 @@ class PSI_API DFHelper {
     /// up memory for storing intermediates during metric contraction.
     void set_release_core_AO_before_metric(bool release) { release_core_AO_before_metric_ = release; }
 
+    /// Frees the in-core AO tensors (the fitted (Q|mn) and its wK companions) for a
+    /// client that has transformed what it needs from them and wants their memory
+    /// back before this object dies; the stored metric powers stay. Every later
+    /// transform() or compute_JK() call is refused. A no-op for out-of-core AOs.
+    void release_AO_core();
+    bool AO_core_released() const { return AO_core_released_; }
+
     ///
     /// Sets the MO integrals to in-core. (Defaults to FALSE)
     /// @param core True to indicate in-core
@@ -355,6 +362,7 @@ class PSI_API DFHelper {
     bool AO_core_ = true;
     bool MO_core_ = false;
     bool release_core_AO_before_metric_ = false;
+    bool AO_core_released_ = false;
     size_t nthreads_ = 1;
     double cutoff_ = 1e-12;
     double condition_ = 1e-12;

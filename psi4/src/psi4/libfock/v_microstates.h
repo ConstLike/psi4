@@ -54,22 +54,50 @@
 namespace psi {
 namespace vmicro {
 
+// The block's local AO rows of the n_p columns of C_subset (nbf x n_p) into columns
+// [c0, c0 + n_p) of Cloc.
+inline void gather_local_rows(int nlocal, int n_p, const std::vector<int>& function_map, double** C_subset_p,
+                              double** Cloc, int c0) {
+    for (int ml = 0; ml < nlocal; ++ml) {
+        const double* src = C_subset_p[function_map[ml]];
+        double* dst = Cloc[ml] + c0;
+        for (int p = 0; p < n_p; ++p) dst[p] = src[p];
+    }
+}
+
+// Row pointers of one [ng][npoints][width] block at base: rows[g npoints + P] is component
+// g at point P, so that rows, rows + npoints, ... are the double** views of the value and
+// the x, y, z gradients (null beyond ng).
+inline void chi_rows(double* base, int ng, int npoints, int width, double** rows, double*** view) {
+    for (int g = 0; g < ng; ++g) {
+        double** r = rows + (size_t)g * npoints;
+        double* b = base + (size_t)g * npoints * width;
+        for (int P = 0; P < npoints; ++P) r[P] = b + (size_t)P * width;
+        view[g] = r;
+    }
+    for (int g = ng; g < 4; ++g) view[g] = nullptr;
+}
+
+// chi = phi @ Cloc over width columns (value, and for ansatz>=1 the three gradient tensors).
+inline void chi_from_cloc(int npoints, int nlocal, int width, int ansatz, int coll_funcs,
+                          double** phi, double** phix, double** phiy, double** phiz,
+                          double** Cloc, double** chi, double** chix, double** chiy, double** chiz) {
+    C_DGEMM('N', 'N', npoints, width, nlocal, 1.0, phi[0], coll_funcs, Cloc[0], width, 0.0, chi[0], width);
+    if (ansatz >= 1) {
+        C_DGEMM('N', 'N', npoints, width, nlocal, 1.0, phix[0], coll_funcs, Cloc[0], width, 0.0, chix[0], width);
+        C_DGEMM('N', 'N', npoints, width, nlocal, 1.0, phiy[0], coll_funcs, Cloc[0], width, 0.0, chiy[0], width);
+        C_DGEMM('N', 'N', npoints, width, nlocal, 1.0, phiz[0], coll_funcs, Cloc[0], width, 0.0, chiz[0], width);
+    }
+}
+
 // Project C_subset onto the block's local AO rows and form chi = phi @ Cloc (value, and for
 // ansatz>=1 the three gradient tensors).
 inline void build_microstate_chi(int npoints, int nlocal, int n_p, int ansatz, int coll_funcs,
                                  double** C_subset_p, const std::vector<int>& function_map,
                                  double** phi, double** phix, double** phiy, double** phiz,
                                  double** Cloc, double** chi, double** chix, double** chiy, double** chiz) {
-    for (int ml = 0; ml < nlocal; ++ml) {
-        const int mg = function_map[ml];
-        for (int p = 0; p < n_p; ++p) Cloc[ml][p] = C_subset_p[mg][p];
-    }
-    C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phi[0], coll_funcs, Cloc[0], n_p, 0.0, chi[0], n_p);
-    if (ansatz >= 1) {
-        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phix[0], coll_funcs, Cloc[0], n_p, 0.0, chix[0], n_p);
-        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phiy[0], coll_funcs, Cloc[0], n_p, 0.0, chiy[0], n_p);
-        C_DGEMM('N', 'N', npoints, n_p, nlocal, 1.0, phiz[0], coll_funcs, Cloc[0], n_p, 0.0, chiz[0], n_p);
-    }
+    gather_local_rows(nlocal, n_p, function_map, C_subset_p, Cloc, 0);
+    chi_from_cloc(npoints, nlocal, n_p, ansatz, coll_funcs, phi, phix, phiy, phiz, Cloc, chi, chix, chiy, chiz);
 }
 
 // One channel's per-point grid sums over the MO columns of a contiguous range: density, its
@@ -683,23 +711,25 @@ inline void stack_basis_values(int npoints, int nlocal, int ansatz, double** phi
         for (int P = 0; P < npoints; ++P) std::copy(src[d][P], src[d][P] + nlocal, phi4[(size_t)d * npoints + P]);
 }
 
-/// MO rows of class potentials on a block, stacked over npat coefficient sets. With
+/// MO rows of class potentials on a block over npat coefficient sets. With
 /// V_cls = phi^T T + T^T phi and T_P = a0 phi_P + a . grad phi_P, row o of C^T V_cls
 /// (built from o's own class coefficients a0_cls, a_cls) is
 ///   sum_P [q0_o(P) phi[P][nu] + q_o(P) . grad phi[P][nu]],
 ///   q0_o = 2 a0_cls chi_o + a_cls . grad chi_o,  q_o = chi_o a_cls,
-/// one DGEMM over the ng*npoints stacked (component, point) pairs serves every set at
-/// once: Q4 row d*npoints + P holds component d of (q0, q_x, q_y, q_z) for every row
-/// (ldq >= npat n_p), phi4 the basis values stacked the same way (stack_basis_values),
-/// and wa (npat n_p x max_functions) receives the rows over the block's local AO index,
-/// row (p, o) at p*n_p + o; scatter_local_rows moves them onto the global AO columns.
-/// The n_p rows of a set are the chi columns [chi0, chi0 + n_p), row o reading class 0
-/// (core) for o < Ncore and class 1 + (o - Ncore) beyond; a set with n_p = Ncore reads
-/// only its core class. acc holds the coefficients in the given layout.
+/// products over the points: Q4 row d*npoints + P holds component d of (q0, q_x, q_y,
+/// q_z) for every row (ldq >= npat n_p), and wa receives the rows over the block's local
+/// AO index, row (p, o) at p*set_rows + row0 + o; scatter_local_rows moves them onto
+/// the global AO columns. With phi4 (the basis values stacked along the points,
+/// stack_basis_values) the ng components go as one product over ng npoints, which pays
+/// for many rows; without it one product per component reads phi, phi_x, phi_y, phi_z
+/// (row stride coll_funcs) directly. The n_p rows of a set are the chi columns [chi0,
+/// chi0 + n_p), row o reading class 0 (core) for o < Ncore and class 1 + (o - Ncore)
+/// beyond. acc holds the coefficients in the given layout.
 inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int ansatz, int npat, const double* acc,
-                               const CoefLayout& lay, int chi0, int max_functions, double** phi4, double** chi,
-                               double** chix, double** chiy, double** chiz, double** Q4, int ldq, double** wa) {
-    const int nq = npat * n_p;
+                               const CoefLayout& lay, int chi0, int coll_funcs, int max_functions, double** phi,
+                               double** phix, double** phiy, double** phiz, double** phi4, double** chi,
+                               double** chix, double** chiy, double** chiz, double** Q4, int ldq, int set_rows,
+                               int row0, double** wa) {
     const int ng = (ansatz >= 1) ? 4 : 1;
     double** Qx = Q4 + npoints;
     double** Qy = Q4 + 2 * npoints;
@@ -727,10 +757,71 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
             }
         }
     }
-    C_DGEMM('T', 'N', nq, nlocal, ng * npoints, 1.0, Q4[0], ldq, phi4[0], max_functions, 0.0, wa[0], max_functions);
+    // Contiguous output rows (a set's rows are all of its wa rows) take one product over
+    // every set; otherwise one per set.
+    double** phi_d[4] = {phi, phix, phiy, phiz};
+    const int nsets = (set_rows == n_p) ? 1 : npat;
+    const int rows = (set_rows == n_p) ? npat * n_p : n_p;
+    for (int p = 0; p < nsets; ++p) {
+        double* out = wa[(size_t)p * set_rows + row0];
+        if (phi4) {
+            C_DGEMM('T', 'N', rows, nlocal, ng * npoints, 1.0, Q4[0] + (size_t)p * n_p, ldq, phi4[0], max_functions,
+                    0.0, out, max_functions);
+            continue;
+        }
+        for (int d = 0; d < ng; ++d)
+            C_DGEMM('T', 'N', rows, nlocal, npoints, 1.0, Q4[(size_t)d * npoints] + (size_t)p * n_p, ldq, phi_d[d][0],
+                    coll_funcs, d ? 1.0 : 0.0, out, max_functions);
+    }
 }
 
-/// Adds nq rows over the block's local AO index (wa, from project_class_rows) onto the
+/// Core rows go through project_core_rows from this many core orbitals on: below it the
+/// per-set U build (7 nlocal per point, vector rate) outweighs the halved products
+/// (measured crossover between Ncore 6 and 47 at 4 threads on Apple AMX).
+constexpr int kSharedCoreRows = 16;
+
+/// The core rows of npat coefficient sets on a block. Every core orbital reads its set's
+/// core class (a0, a), so with
+///   U[P][nu] = 2 a0 phi_nu + a . grad phi_nu,    Vc[P][o] = a . grad chi_o,
+/// the rows are chi_core^T U + Vc^T phi: two products over the points per set, half the
+/// flops of the stacked four-component product of project_class_rows. Each product is
+/// formed transposed, (nlocal x Ncore) with the long side as the DGEMM's m (the narrow
+/// 'T' operand as m runs at less than half the rate), and transposed into wa rows
+/// [p set_rows + row0, + Ncore) over the local AO index. U (max_points x max_functions),
+/// Vc (max_points x Ncore) and Wt (max_functions x Ncore) are work; chi rows have stride
+/// ldchi and phi rows coll_funcs.
+inline void project_core_rows(int npoints, int nlocal, int Ncore, int ansatz, int npat, const double* acc,
+                              const CoefLayout& lay, int coll_funcs, int max_functions, double** phi, double** phix,
+                              double** phiy, double** phiz, double** chi, double** chix, double** chiy,
+                              double** chiz, int ldchi, double** U, double** Vc, double** Wt, int set_rows, int row0,
+                              double** wa) {
+    for (int p = 0; p < npat; ++p) {
+        double** out = wa + (size_t)p * set_rows + row0;
+        for (int P = 0; P < npoints; ++P) {
+            const double* a = acc + (size_t)p * lay.set_stride + (size_t)P * lay.pt_stride;
+            const double a0 = 2.0 * a[0];
+            const double* f = phi[P];
+            double* u = U[P];
+            if (ansatz >= 1) {
+                const double ax = a[lay.comp_stride], ay = a[2 * lay.comp_stride], az = a[3 * lay.comp_stride];
+                const double* fx = phix[P]; const double* fy = phiy[P]; const double* fz = phiz[P];
+                for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k] + ax * fx[k] + ay * fy[k] + az * fz[k];
+                const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
+                double* v = Vc[P];
+                for (int o = 0; o < Ncore; ++o) v[o] = ax * cx[o] + ay * cy[o] + az * cz[o];
+            } else {
+                for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k];
+            }
+        }
+        C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, U[0], max_functions, chi[0], ldchi, 0.0, Wt[0], Ncore);
+        if (ansatz >= 1)
+            C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, phi[0], coll_funcs, Vc[0], Ncore, 1.0, Wt[0], Ncore);
+        for (int k = 0; k < nlocal; ++k)
+            for (int o = 0; o < Ncore; ++o) out[o][k] = Wt[k][o];
+    }
+}
+
+/// Adds nq rows over the block's local AO index (wa, from the row projections) onto the
 /// global AO columns of the rows at wrows ([nq][nbf]).
 inline void scatter_local_rows(int nq, int nlocal, int nbf, const std::vector<int>& function_map, double** wa,
                                double* wrows) {
@@ -743,17 +834,18 @@ inline void scatter_local_rows(int nq, int nlocal, int nbf, const std::vector<in
 /// Rank-structured pieces of one response column on a block: with lam = phi CY_occ the
 /// trial density of a microstate is a sum over its occupied orbitals of
 ///   rho_o = 2 lam_o chi_o,  grad rho_o = 2 (grad lam_o chi_o + lam_o grad chi_o),
-/// summed once over the core class and kept per active orbital. pc holds
-/// [1+nact][ng][max_points] with ng = 1 (LDA) or 4 (value, x, y, z).
+/// summed once over the core class and kept per active orbital. The column's lam sits at
+/// columns [lam0, lam0 + n_p) of the lam rows; pc holds [1+nact][ng][max_points] with
+/// ng = 1 (LDA) or 4 (value, x, y, z).
 inline void response_pieces(int npoints, int Ncore, int nact, int ansatz, int max_points,
                             double** chi, double** chix, double** chiy, double** chiz,
-                            double** lam, double** lamx, double** lamy, double** lamz, double* pc) {
+                            double** lam, double** lamx, double** lamy, double** lamz, int lam0, double* pc) {
     const int ng = (ansatz >= 1) ? 4 : 1;
     const size_t cls_stride = (size_t)ng * max_points;
     std::fill(pc, pc + (size_t)(1 + nact) * cls_stride, 0.0);
     for (int P = 0; P < npoints; ++P) {
         const double* ch = chi[P];
-        const double* lm = lam[P];
+        const double* lm = lam[P] + lam0;
         double* core = pc + P;
         for (int o = 0; o < Ncore; ++o) core[0] += 2.0 * lm[o] * ch[o];
         for (int i = 0; i < nact; ++i) {
@@ -762,7 +854,7 @@ inline void response_pieces(int npoints, int Ncore, int nact, int ansatz, int ma
         }
         if (ansatz >= 1) {
             const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
-            const double* lx = lamx[P]; const double* ly = lamy[P]; const double* lz = lamz[P];
+            const double* lx = lamx[P] + lam0; const double* ly = lamy[P] + lam0; const double* lz = lamz[P] + lam0;
             for (int o = 0; o < Ncore; ++o) {
                 core[max_points] += 2.0 * (lx[o] * ch[o] + lm[o] * cx[o]);
                 core[2 * max_points] += 2.0 * (ly[o] * ch[o] + lm[o] * cy[o]);

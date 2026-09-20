@@ -2666,6 +2666,7 @@ void UV::release_sweep_scratch() {
 void UV::finalize() {
     release_sweep_scratch();
     gx_scratch_ = GradientScratch();
+    release_chi_cache();
     VBase::finalize();
 }
 void UV::xc_split() {
@@ -3615,7 +3616,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                         }
                     } else if (nlocal > 0) {
                         project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout,
-                                           r0, max_functions, phi4, chi, chix, chiy, chiz, Q4, ld_taw, wa);
+                                           r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
+                                           chiy, chiz, Q4, ld_taw, nrow, 0, wa);
                         for (int sj = 0; sj < nw; ++sj) {
                             const int Ls = slice_L[sbase + w0 + sj];
                             double* tgt = (slice_beta[sbase + w0 + sj] ? waB : waA)

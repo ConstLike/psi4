@@ -4550,9 +4550,9 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
-                "  [TIME] pattern sweep (thread-summed s): prologue=%.2f xc_d2=%.2f xc_d1=%.2f "
+                "  [TIME] pattern sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d2=%.2f xc_d1=%.2f "
                 "copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f xc_x=%.2f\n",
-                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.ao, s.rows, s.xc_x);
+                s.prologue, s.strings, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.ao, s.rows, s.xc_x);
         }
         book.ao_xc = std::move(pr.ao[0]);
         kernel_memo_ = pr.memo;
@@ -4564,11 +4564,23 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     }
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
+    // The engine's DF rows replace the SCF's AO tensor by its one-index transform,
+    // so the grid cache below sizes itself after that exchange.
+    const psi::UV::MicrostateSet chi_key{set.Ca, set.Ncore, set.nact, {}, {}};
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
                                   active_mo_indices_, *jk_, functional_->x_alpha(),
                                   uv_potential_, book, cache, std::move(set));
     aeff.set_memo(kernel_memo_);
     aeff.set_stage_bucket(stage_bucket());
+    if (functional_->needs_xc()) {
+        // The window MO values on the grid, shared by every response sweep of the solve
+        // and the gradient's XC sweep (all on this Ca and window): as many blocks as fit
+        // half of the free memory after the memo and the engine, the rest formed per sweep.
+        const uint64_t mem_limit = Process::environment.get_memory();
+        const uint64_t used = reks::rss_now();
+        const size_t chi_budget = (mem_limit > used ? mem_limit - used : 0) / 16;
+        uv_potential_->reserve_chi_cache(chi_key, chi_budget);
+    }
     _ss_gen.release();
     _ss_gfs.release();
 
@@ -4630,9 +4642,9 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     if (reports(4) && uv_potential_) {
         const auto& s = uv_potential_->response_split();
         outfile->Printf(
-            "  [TIME] response sweeps (%d calls, thread-summed s): prologue=%.2f xc_eval=%.2f "
+            "  [TIME] response sweeps (%d calls, thread-summed s): prologue=%.2f strings=%.2f xc_eval=%.2f "
             "pieces=%.2f kernel=%.2f project=%.2f\n",
-            s.calls, s.prologue, s.xc_eval, s.pieces, s.kernel, s.project);
+            s.calls, s.prologue, s.strings, s.xc_eval, s.pieces, s.kernel, s.project);
     }
 
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
