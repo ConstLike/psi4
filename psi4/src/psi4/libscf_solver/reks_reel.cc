@@ -69,6 +69,8 @@ void allocate_reel(Reel& reel,
     // null here.
     reel.Vxc_arows_a_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_arows_b_L.assign(n_micro_total, SharedMatrix{});
+    reel.Vxc_crows_a_L.assign(n_micro_total, SharedMatrix{});
+    reel.Vxc_crows_b_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_diag_a_L .assign(n_micro_total, std::vector<double>{});
     reel.Vxc_diag_b_L .assign(n_micro_total, std::vector<double>{});
     reel.E_xc_L       .assign(n_micro_total, 0.0);
@@ -99,6 +101,8 @@ void release_workspace(Reel& reel) {
 
     reel.Vxc_arows_a_L.clear();
     reel.Vxc_arows_b_L.clear();
+    reel.Vxc_crows_a_L.clear();
+    reel.Vxc_crows_b_L.clear();
     reel.Vxc_diag_a_L.clear();
     reel.Vxc_diag_b_L.clear();
     reel.V_acc_xc_a.reset();

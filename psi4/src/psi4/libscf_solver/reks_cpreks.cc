@@ -1302,6 +1302,53 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
     return book;
 }
 
+std::vector<SharedMatrix> assemble_pattern_rows(const std::vector<std::vector<double>>& W,
+                                                const studio::Cassette& sa_cassette,
+                                                const studio::Reel& reel,
+                                                int Ncore,
+                                                int nmo) {
+    const int npat = static_cast<int>(W.size());
+    const int n_active = sa_cassette.n_active_orbitals();
+    const int n_total = sa_cassette.n_total_microstates();
+    const int n_p = Ncore + n_active;
+    std::vector<SharedMatrix> rows(npat);
+    for (int p = 0; p < npat; ++p) {
+        if ((int)W[p].size() != n_total)
+            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: pattern weights must be one per microstate.");
+        rows[p] = std::make_shared<Matrix>("pattern rows", n_p, nmo);
+    }
+    for (int L = 0; L < n_total; ++L) {
+        bool weighted = false;
+        for (int p = 0; p < npat && !weighted; ++p) weighted = (W[p][L] != 0.0);
+        if (!weighted) continue;
+        const SharedMatrix& ar_a = reel.Vxc_arows_a_L[L];
+        const SharedMatrix& ar_b = reel.Vxc_arows_b_L[L];
+        const SharedMatrix& cr_a = reel.Vxc_crows_a_L[L];
+        const SharedMatrix& cr_b = reel.Vxc_crows_b_L[L];
+        if (!ar_a || !ar_b || ar_a->colspi()[0] != nmo || ar_b->colspi()[0] != nmo)
+            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: microstate " + std::to_string(L) +
+                               " holds no full-width XC active rows.");
+        if (Ncore > 0 && (!cr_a || !cr_b || cr_a->colspi()[0] != nmo || cr_b->colspi()[0] != nmo))
+            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: microstate " + std::to_string(L) +
+                               " holds no full-width XC core rows.");
+        const auto& m = sa_cassette.microstate(L);
+        for (int p = 0; p < npat; ++p) {
+            const double wL = W[p][L];
+            if (wL == 0.0) continue;
+            double** R = rows[p]->pointer();
+            for (int c = 0; c < Ncore; ++c) {
+                C_DAXPY(nmo, wL, cr_a->pointer()[c], 1, R[c], 1);
+                C_DAXPY(nmo, wL, cr_b->pointer()[c], 1, R[c], 1);
+            }
+            for (int i = 0; i < n_active; ++i) {
+                if (m.alpha[i]) C_DAXPY(nmo, wL * m.alpha[i], ar_a->pointer()[i], 1, R[Ncore + i], 1);
+                if (m.beta[i]) C_DAXPY(nmo, wL * m.beta[i], ar_b->pointer()[i], 1, R[Ncore + i], 1);
+            }
+        }
+    }
+    return rows;
+}
+
 FockCacheMO build_fock_cache_mo(const studio::Reel& reel,
                                 const SharedMatrix& H_core,
                                 const scf::FockExchangePolicy& pol,

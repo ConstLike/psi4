@@ -307,9 +307,9 @@ struct XResult {
 /// matrices), [omega[v]] = dC^SA_L/dn_v, [targets[t]] = XResult::W_L of solve-deck
 /// target t plus its relax fold sum_r y1_t[r] dC^{K_prim(r)}_L/dn_r (the class rows
 /// are linear in the weights, so the y1-weighted relax patterns join the target's).
-/// rows[p] / ao_xc are the XC class rows (n_p x nmo) of pattern p and the (1 + Na)
-/// full AO XC class matrices of sa_full that the pattern sweep returns; empty for HF
-/// content.
+/// rows[p] are the XC class rows (n_p x nmo) of pattern p (assemble_pattern_rows) and
+/// ao_xc the (1 + Na) full AO XC class matrices of sa_full that the pattern sweep
+/// returns; empty for HF content.
 struct FockPatternBook {
     std::vector<std::vector<double>> W;
     int sa_full = -1;
@@ -327,6 +327,20 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
                                     const std::vector<FonRhs>& rhs);
+
+/// The XC class rows of every pattern from the stored MO potential rows of its
+/// microstates. With V^s_L the XC potential of microstate L, spin s, the class potential
+/// of pattern p is V_cls^p = sum_{L,s} W_p[L] n^s_{L,cls} V^s_L (n = 1 for the core class,
+/// the active occupation otherwise), and its rows are linear in the microstates':
+///   rows[p][c][:]       = sum_{L,s} W_p[L] (C^T V^s_L C)[c][:]                    c < Ncore
+///   rows[p][Ncore+i][:] = sum_{L,s} W_p[L] n^s_{L,i} (C^T V^s_L C)[Ncore+i][:]
+/// read from reel.Vxc_crows_*_L / Vxc_arows_*_L over the full MO range (nmo columns).
+/// Throws when a weighted microstate holds no such rows.
+std::vector<SharedMatrix> assemble_pattern_rows(const std::vector<std::vector<double>>& W,
+                                                const studio::Cassette& sa_cassette,
+                                                const studio::Reel& reel,
+                                                int Ncore,
+                                                int nmo);
 
 /// The Reel JK cache elements the exchange policy uses, each transformed to the full
 /// MO basis once (nmo x nmo): every weighted Fock of the response is a scalar

@@ -595,6 +595,19 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
         }
     }
 
+    // LibXC reads its inputs interleaved over the spin components and zeroes every output
+    // array it is handed before evaluating, so the buffers below carry no state between
+    // calls except the laplacian input, which stays zero.
+    const size_t n = static_cast<size_t>(npoints);
+    const size_t need = unpolarized_ ? 10 * n : 34 * n;
+    if (work_.size() < need) work_.assign(need, 0.0);
+    size_t used = 0;
+    auto carve = [&](size_t count) {
+        double* p = work_.data() + used;
+        used += count;
+        return p;
+    };
+
     if (unpolarized_) {
         if (deriv == 0) {
             throw PSIEXCEPTION("LibXCFunction deriv=0 is not implemented, call deriv >=1");
@@ -602,41 +615,34 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
 
         // Compute deriv
         if (deriv >= 1) {
-            // Allocate
-            std::vector<double> fv(npoints);
-            std::vector<double> fv_rho(npoints);
-
-            // GGA
-            std::vector<double> fgamma, fv_gamma;
-            if (gga_) {
-                fgamma.resize(npoints);
-                fv_gamma.resize(npoints);
-            }
-
-            // Meta
-            std::vector<double> flapl, fv_lapl, fv_tau;
+            double* fv = carve(n);
+            double* fv_rho = carve(n);
+            double* fv_gamma = gga_ ? carve(n) : nullptr;
+            double* flapl = nullptr;
+            double* fv_lapl = nullptr;
+            double* fv_tau = nullptr;
             if (meta_) {
-                flapl.resize(npoints);
-                fv_lapl.resize(npoints);
-                fv_tau.resize(npoints);
+                flapl = carve(n);
+                fv_lapl = carve(n);
+                fv_tau = carve(n);
+                std::fill(flapl, flapl + n, 0.0);
             }
 
             double* fvp = nullptr;
             if (exc_) {
-                fvp = fv.data();
+                fvp = fv;
             }
 
             // Compute
             if (meta_) {
-                xc_mgga_exc_vxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, flapl.data(), tau_ap, fvp,
-                                fv_rho.data(), fv_gamma.data(), fv_lapl.data(), fv_tau.data());
+                xc_mgga_exc_vxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, flapl, tau_ap, fvp, fv_rho, fv_gamma,
+                                fv_lapl, fv_tau);
             } else if (gga_) {
-                xc_gga_exc_vxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fvp, fv_rho.data(), fv_gamma.data());
+                xc_gga_exc_vxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fvp, fv_rho, fv_gamma);
 
             } else {
-                xc_lda_exc_vxc(xc_functional_.get(), npoints, rho_ap, fvp, fv_rho.data());
+                xc_lda_exc_vxc(xc_functional_.get(), npoints, rho_ap, fvp, fv_rho);
             }
-            // printf("%s | %lf %lf\n", xc_func_name_.c_str(), fv_rho[0], fv_gamma[0]);
 
             // Re-apply
             if (exc_) {
@@ -645,14 +651,14 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
                 }
             }
 
-            C_DAXPY(npoints, alpha_, fv_rho.data(), 1, v_rho_a, 1);
+            C_DAXPY(npoints, alpha_, fv_rho, 1, v_rho_a, 1);
 
             if (gga_) {
-                C_DAXPY(npoints, alpha_, fv_gamma.data(), 1, v_gamma_aa, 1);
+                C_DAXPY(npoints, alpha_, fv_gamma, 1, v_gamma_aa, 1);
             }
 
             if (meta_) {
-                C_DAXPY(npoints, 0.5 * alpha_, fv_tau.data(), 1, v_tau_a, 1);
+                C_DAXPY(npoints, 0.5 * alpha_, fv_tau, 1, v_tau_a, 1);
             }
 
             // Data validation.
@@ -700,23 +706,22 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
                     "available");
 
             } else if (gga_) {
-                std::vector<double> fv2_rho2(npoints);
-                std::vector<double> fv2_rho_gamma(npoints);
-                std::vector<double> fv2_gamma2(npoints);
+                double* fv2_rho2 = carve(n);
+                double* fv2_rho_gamma = carve(n);
+                double* fv2_gamma2 = carve(n);
 
-                xc_gga_fxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fv2_rho2.data(), fv2_rho_gamma.data(),
-                           fv2_gamma2.data());
+                xc_gga_fxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fv2_rho2, fv2_rho_gamma, fv2_gamma2);
 
-                C_DAXPY(npoints, alpha_, fv2_rho2.data(), 1, v_rho_a_rho_a, 1);
-                C_DAXPY(npoints, alpha_, fv2_gamma2.data(), 1, v_gamma_aa_gamma_aa, 1);
-                C_DAXPY(npoints, alpha_, fv2_rho_gamma.data(), 1, v_rho_a_gamma_aa, 1);
+                C_DAXPY(npoints, alpha_, fv2_rho2, 1, v_rho_a_rho_a, 1);
+                C_DAXPY(npoints, alpha_, fv2_gamma2, 1, v_gamma_aa_gamma_aa, 1);
+                C_DAXPY(npoints, alpha_, fv2_rho_gamma, 1, v_rho_a_gamma_aa, 1);
 
             } else {
-                std::vector<double> fv2_rho2(npoints);
+                double* fv2_rho2 = carve(n);
 
-                xc_lda_fxc(xc_functional_.get(), npoints, rho_ap, fv2_rho2.data());
+                xc_lda_fxc(xc_functional_.get(), npoints, rho_ap, fv2_rho2);
 
-                C_DAXPY(npoints, alpha_, fv2_rho2.data(), 1, v_rho_a_rho_a, 1);
+                C_DAXPY(npoints, alpha_, fv2_rho2, 1, v_rho_a_rho_a, 1);
             }
 
             // Data validation.
@@ -751,33 +756,38 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
 
     } else {  // End unpolarized
 
-        // Allocate input data
-        std::vector<double> frho(npoints * 2);
-        std::vector<double> fv(npoints);
-        std::vector<double> fv_rho(npoints * 2);
+        // Inputs interleaved over the spin components.
+        double* frho = carve(2 * n);
+        double* fv = carve(n);
+        double* fv_rho = carve(2 * n);
 
-        C_DCOPY(npoints, rho_ap, 1, frho.data(), 2);
-        C_DCOPY(npoints, rho_bp, 1, (frho.data() + 1), 2);
+        C_DCOPY(npoints, rho_ap, 1, frho, 2);
+        C_DCOPY(npoints, rho_bp, 1, frho + 1, 2);
 
-        std::vector<double> fgamma, fv_gamma;
+        double* fgamma = nullptr;
+        double* fv_gamma = nullptr;
         if (gga_) {
-            fgamma.resize(npoints * 3);
-            fv_gamma.resize(npoints * 3);
+            fgamma = carve(3 * n);
+            fv_gamma = carve(3 * n);
 
-            C_DCOPY(npoints, gamma_aap, 1, fgamma.data(), 3);
-            C_DCOPY(npoints, gamma_abp, 1, (fgamma.data() + 1), 3);
-            C_DCOPY(npoints, gamma_bbp, 1, (fgamma.data() + 2), 3);
+            C_DCOPY(npoints, gamma_aap, 1, fgamma, 3);
+            C_DCOPY(npoints, gamma_abp, 1, fgamma + 1, 3);
+            C_DCOPY(npoints, gamma_bbp, 1, fgamma + 2, 3);
         }
 
-        std::vector<double> ftau, flapl, fv_lapl, fv_tau;
+        double* ftau = nullptr;
+        double* flapl = nullptr;
+        double* fv_lapl = nullptr;
+        double* fv_tau = nullptr;
         if (meta_) {
-            ftau.resize(npoints * 2);
-            flapl.resize(npoints * 2);
-            fv_lapl.resize(npoints * 2);
-            fv_tau.resize(npoints * 2);
+            ftau = carve(2 * n);
+            flapl = carve(2 * n);
+            fv_lapl = carve(2 * n);
+            fv_tau = carve(2 * n);
+            std::fill(flapl, flapl + 2 * n, 0.0);
 
-            C_DCOPY(npoints, tau_ap, 1, ftau.data(), 2);
-            C_DCOPY(npoints, tau_bp, 1, (ftau.data() + 1), 2);
+            C_DCOPY(npoints, tau_ap, 1, ftau, 2);
+            C_DCOPY(npoints, tau_bp, 1, ftau + 1, 2);
         }
 
         // Compute first deriv
@@ -788,21 +798,20 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
             // Special cases
             double* fvp;
             if (exc_) {
-                fvp = fv.data();
+                fvp = fv;
             } else {
                 fvp = nullptr;
             }
 
             if (meta_) {
-                xc_mgga_exc_vxc(xc_functional_.get(), npoints, frho.data(), fgamma.data(), flapl.data(), ftau.data(),
-                                fvp, fv_rho.data(), fv_gamma.data(), fv_lapl.data(), fv_tau.data());
+                xc_mgga_exc_vxc(xc_functional_.get(), npoints, frho, fgamma, flapl, ftau, fvp, fv_rho, fv_gamma,
+                                fv_lapl, fv_tau);
 
             } else if (gga_) {
-                xc_gga_exc_vxc(xc_functional_.get(), npoints, frho.data(), fgamma.data(), fvp, fv_rho.data(),
-                               fv_gamma.data());
+                xc_gga_exc_vxc(xc_functional_.get(), npoints, frho, fgamma, fvp, fv_rho, fv_gamma);
 
             } else {
-                xc_lda_exc_vxc(xc_functional_.get(), npoints, frho.data(), fvp, fv_rho.data());
+                xc_lda_exc_vxc(xc_functional_.get(), npoints, frho, fvp, fv_rho);
             }
 
             // Re-apply
@@ -812,18 +821,18 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
                 }
             }
 
-            C_DAXPY(npoints, alpha_, fv_rho.data(), 2, v_rho_a, 1);
-            C_DAXPY(npoints, alpha_, (fv_rho.data() + 1), 2, v_rho_b, 1);
+            C_DAXPY(npoints, alpha_, fv_rho, 2, v_rho_a, 1);
+            C_DAXPY(npoints, alpha_, fv_rho + 1, 2, v_rho_b, 1);
 
             if (gga_) {
-                C_DAXPY(npoints, alpha_, fv_gamma.data(), 3, v_gamma_aa, 1);
-                C_DAXPY(npoints, alpha_, (fv_gamma.data() + 1), 3, v_gamma_ab, 1);
-                C_DAXPY(npoints, alpha_, (fv_gamma.data() + 2), 3, v_gamma_bb, 1);
+                C_DAXPY(npoints, alpha_, fv_gamma, 3, v_gamma_aa, 1);
+                C_DAXPY(npoints, alpha_, fv_gamma + 1, 3, v_gamma_ab, 1);
+                C_DAXPY(npoints, alpha_, fv_gamma + 2, 3, v_gamma_bb, 1);
             }
 
             if (meta_) {
-                C_DAXPY(npoints, 0.5 * alpha_, fv_tau.data(), 2, v_tau_a, 1);
-                C_DAXPY(npoints, 0.5 * alpha_, (fv_tau.data() + 1), 2, v_tau_b, 1);
+                C_DAXPY(npoints, 0.5 * alpha_, fv_tau, 2, v_tau_a, 1);
+                C_DAXPY(npoints, 0.5 * alpha_, fv_tau + 1, 2, v_tau_b, 1);
             }
 
             // Data validation.
@@ -869,12 +878,11 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
             if (meta_) {
                 throw PSIEXCEPTION("Second derivative for meta functionals is not yet available");
             } else if (gga_) {
-                std::vector<double> fv2_rho2(npoints * 3);
-                std::vector<double> fv2_rhogamma(npoints * 6);
-                std::vector<double> fv2_gamma2(npoints * 6);
+                double* fv2_rho2 = carve(3 * n);
+                double* fv2_rhogamma = carve(6 * n);
+                double* fv2_gamma2 = carve(6 * n);
 
-                xc_gga_fxc(xc_functional_.get(), npoints, frho.data(), fgamma.data(), fv2_rho2.data(),
-                           fv2_rhogamma.data(), fv2_gamma2.data());
+                xc_gga_fxc(xc_functional_.get(), npoints, frho, fgamma, fv2_rho2, fv2_rhogamma, fv2_gamma2);
 
                 for (size_t i = 0; i < npoints; i++) {
                     // v2rho2(3)       = (u_u, u_d, d_d)
@@ -900,9 +908,9 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
                 }
 
             } else {
-                std::vector<double> fv2_rho2(npoints * 3);
+                double* fv2_rho2 = carve(3 * n);
 
-                xc_lda_fxc(xc_functional_.get(), npoints, frho.data(), fv2_rho2.data());
+                xc_lda_fxc(xc_functional_.get(), npoints, frho, fv2_rho2);
 
                 for (size_t i = 0; i < npoints; i++) {
                     // v2rho2(3)       = (u_u, u_d, d_d)

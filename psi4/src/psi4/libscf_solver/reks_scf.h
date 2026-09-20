@@ -132,6 +132,7 @@ void build_jk_cache(
 
 /// Per-L grid-direct microstate XC, without forming a per-L AO V_xc:
 ///   reel.Vxc_arows_a/b_L = active rows of C^T V_xc^L C
+///   reel.Vxc_crows_a/b_L = core rows of C^T V_xc^L C (want_core_rows only)
 ///   reel.Vxc_diag_a/b_L  = MO diagonal (need_diag only)
 ///   reel.tr_D_Vxc_a/b_L  = tr(rho^L_s V_xc^L_s)
 ///   reel.E_xc_L          = grid quadrature XC energy
@@ -153,6 +154,8 @@ void build_jk_cache(
 /// takes the full row (0, nmo), every other pool the active block (Ncore, n_active).
 /// `want_v_acc` writes reel.V_acc_xc_{a,b}; without it the grid sweep drops the whole
 /// C_L-weighted AO back-projection.
+/// `want_core_rows` also fills reel.Vxc_crows_{a,b}_L (the core rows over the same
+/// window) for the listed microstates; it needs a window beyond the active block.
 void build_microstate_xc(
     studio::Reel&                   reel,
     const studio::Cassette&         sa_cassette,
@@ -166,7 +169,8 @@ void build_microstate_xc(
     bool                          need_diag,
     int                           mo_lo,
     int                           mo_width,
-    bool                          want_v_acc);
+    bool                          want_v_acc,
+    bool                          want_core_rows = false);
 
 /// Which exchange terms enter the Fock, and at what scale.
 struct FockExchangePolicy {

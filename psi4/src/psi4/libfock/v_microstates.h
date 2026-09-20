@@ -626,51 +626,81 @@ inline void potential_gradient_vectors(int npoints, const double* v_gaa, const d
     }
 }
 
-/// Occupied MO rows of class potentials on a block, stacked over npat coefficient sets.
-/// With V_cls = phi^T T + T^T phi and T_P = a0 phi_P + a . grad phi_P, row o of C^T V_cls
+/// Where a table of point coefficients keeps the (a0, ax, ay, az) of point P of class cls
+/// of set p: a0 at p*set_stride + cls*cls_stride + P*pt_stride, component d at comp_stride
+/// beyond. The class-row sweeps hold planar tables [set][cls][ng][max_points] (pt_stride
+/// 1, comp_stride max_points); the microstate MO sweep holds one class per slice with the
+/// four components of a point side by side (pt_stride 4, comp_stride 1).
+struct CoefLayout {
+    size_t set_stride = 0;
+    size_t cls_stride = 0;
+    int pt_stride = 1;
+    int comp_stride = 0;
+};
+
+/// The basis values of a block and, for GGA, their gradient stacked along the points:
+/// phi4 row d*npoints + P holds {phi, phi_x, phi_y, phi_z}_d[P][0..nlocal), so that the
+/// four contractions of project_class_rows run as one DGEMM over ng*npoints. Built once
+/// per block; phi4 has at least ng*npoints rows.
+inline void stack_basis_values(int npoints, int nlocal, int ansatz, double** phi, double** phix, double** phiy,
+                               double** phiz, double** phi4) {
+    double** src[4] = {phi, phix, phiy, phiz};
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    for (int d = 0; d < ng; ++d)
+        for (int P = 0; P < npoints; ++P) std::copy(src[d][P], src[d][P] + nlocal, phi4[(size_t)d * npoints + P]);
+}
+
+/// MO rows of class potentials on a block, stacked over npat coefficient sets. With
+/// V_cls = phi^T T + T^T phi and T_P = a0 phi_P + a . grad phi_P, row o of C^T V_cls
 /// (built from o's own class coefficients a0_cls, a_cls) is
 ///   sum_P [q0_o(P) phi[P][nu] + q_o(P) . grad phi[P][nu]],
 ///   q0_o = 2 a0_cls chi_o + a_cls . grad chi_o,  q_o = chi_o a_cls,
-/// four DGEMMs over the points serve every set at once (Q0/Qx/Qy/Qz are npoints x npat n_p,
-/// wa is npat n_p x max_functions), scattered onto the global AO columns of wrows
-/// ([npat][n_p][nbf]). With nact = n_p - Ncore active orbitals, acc holds the class
-/// coefficients [npat][1+nact][ng][max_points], set p at offset p*set_stride, ng = 1 (LDA)
-/// or 4 (value, x, y, z).
-inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int ansatz, int max_points, int npat,
-                               size_t set_stride, int coll_funcs, int max_functions, int nbf,
-                               const std::vector<int>& function_map, double** phi, double** phix, double** phiy,
-                               double** phiz, double** chi, double** chix, double** chiy, double** chiz,
-                               const double* acc, double** Q0, double** Qx, double** Qy, double** Qz, double** wa,
-                               double* wrows) {
-    const int ng = (ansatz >= 1) ? 4 : 1;
-    const size_t cls_stride = (size_t)ng * max_points;
+/// one DGEMM over the ng*npoints stacked (component, point) pairs serves every set at
+/// once: Q4 row d*npoints + P holds component d of (q0, q_x, q_y, q_z) for every row
+/// (ldq >= npat n_p), phi4 the basis values stacked the same way (stack_basis_values),
+/// and wa (npat n_p x max_functions) receives the rows over the block's local AO index,
+/// row (p, o) at p*n_p + o; scatter_local_rows moves them onto the global AO columns.
+/// The n_p rows of a set are the chi columns [chi0, chi0 + n_p), row o reading class 0
+/// (core) for o < Ncore and class 1 + (o - Ncore) beyond; a set with n_p = Ncore reads
+/// only its core class. acc holds the coefficients in the given layout.
+inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int ansatz, int npat, const double* acc,
+                               const CoefLayout& lay, int chi0, int max_functions, double** phi4, double** chi,
+                               double** chix, double** chiy, double** chiz, double** Q4, int ldq, double** wa) {
     const int nq = npat * n_p;
+    const int ng = (ansatz >= 1) ? 4 : 1;
+    double** Qx = Q4 + npoints;
+    double** Qy = Q4 + 2 * npoints;
+    double** Qz = Q4 + 3 * npoints;
     for (int P = 0; P < npoints; ++P) {
-        const double* ch = chi[P];
+        const double* ch = chi[P] + chi0;
+        const double* cx = (ansatz >= 1) ? chix[P] + chi0 : nullptr;
+        const double* cy = (ansatz >= 1) ? chiy[P] + chi0 : nullptr;
+        const double* cz = (ansatz >= 1) ? chiz[P] + chi0 : nullptr;
         for (int p = 0; p < npat; ++p) {
-            const double* ac = acc + (size_t)p * set_stride;
-            double* q0 = Q0[P] + (size_t)p * n_p;
+            const double* ac = acc + (size_t)p * lay.set_stride + (size_t)P * lay.pt_stride;
+            double* q0 = Q4[P] + (size_t)p * n_p;
             for (int o = 0; o < n_p; ++o) {
                 const int cls = (o < Ncore) ? 0 : 1 + (o - Ncore);
-                const double* a = ac + (size_t)cls * cls_stride;
+                const double* a = ac + (size_t)cls * lay.cls_stride;
                 if (ansatz >= 1) {
-                    const double ax = a[max_points + P], ay = a[2 * max_points + P], az = a[3 * max_points + P];
-                    q0[o] = 2.0 * a[P] * ch[o] + ax * chix[P][o] + ay * chiy[P][o] + az * chiz[P][o];
+                    const double ax = a[lay.comp_stride], ay = a[2 * lay.comp_stride], az = a[3 * lay.comp_stride];
+                    q0[o] = 2.0 * a[0] * ch[o] + ax * cx[o] + ay * cy[o] + az * cz[o];
                     Qx[P][(size_t)p * n_p + o] = ax * ch[o];
                     Qy[P][(size_t)p * n_p + o] = ay * ch[o];
                     Qz[P][(size_t)p * n_p + o] = az * ch[o];
                 } else {
-                    q0[o] = 2.0 * a[P] * ch[o];
+                    q0[o] = 2.0 * a[0] * ch[o];
                 }
             }
         }
     }
-    C_DGEMM('T', 'N', nq, nlocal, npoints, 1.0, Q0[0], nq, phi[0], coll_funcs, 0.0, wa[0], max_functions);
-    if (ansatz >= 1) {
-        C_DGEMM('T', 'N', nq, nlocal, npoints, 1.0, Qx[0], nq, phix[0], coll_funcs, 1.0, wa[0], max_functions);
-        C_DGEMM('T', 'N', nq, nlocal, npoints, 1.0, Qy[0], nq, phiy[0], coll_funcs, 1.0, wa[0], max_functions);
-        C_DGEMM('T', 'N', nq, nlocal, npoints, 1.0, Qz[0], nq, phiz[0], coll_funcs, 1.0, wa[0], max_functions);
-    }
+    C_DGEMM('T', 'N', nq, nlocal, ng * npoints, 1.0, Q4[0], ldq, phi4[0], max_functions, 0.0, wa[0], max_functions);
+}
+
+/// Adds nq rows over the block's local AO index (wa, from project_class_rows) onto the
+/// global AO columns of the rows at wrows ([nq][nbf]).
+inline void scatter_local_rows(int nq, int nlocal, int nbf, const std::vector<int>& function_map, double** wa,
+                               double* wrows) {
     for (int r = 0; r < nq; ++r) {
         double* row = wrows + (size_t)r * nbf;
         for (int k = 0; k < nlocal; ++k) row[function_map[k]] += wa[r][k];

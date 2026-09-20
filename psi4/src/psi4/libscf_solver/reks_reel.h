@@ -102,9 +102,15 @@ struct Reel {
     /// Per-microstate XC (grid-direct): MO quantities of C^T V_xc^L C, active rows +
     /// diagonal only; the full AO V_xc^L is never formed. Vxc_arows shares
     /// F_MO_arows' MO column window, sized lazily per-L at first Fock build;
-    /// Vxc_diag stays empty when the full MO diagonal is not wanted.
+    /// Vxc_diag stays empty when the full MO diagonal is not wanted. Vxc_crows are the
+    /// core rows over the same window, held only where the XC class rows of the
+    /// gradient's patterns are assembled from the stored rows (null otherwise): the
+    /// SI-only microstates get them with their active rows in compute_si, the SA ones
+    /// from the gradient's pattern sweep, so that no SCF iteration forms them.
     std::vector<SharedMatrix>        Vxc_arows_a_L;  ///< [L] n_active x mo_width
     std::vector<SharedMatrix>        Vxc_arows_b_L;
+    std::vector<SharedMatrix>        Vxc_crows_a_L;  ///< [L] Ncore x mo_width, or null
+    std::vector<SharedMatrix>        Vxc_crows_b_L;
     std::vector<std::vector<double>> Vxc_diag_a_L;   ///< [L] length nmo, or empty
     std::vector<std::vector<double>> Vxc_diag_b_L;
     std::vector<double>       E_xc_L;

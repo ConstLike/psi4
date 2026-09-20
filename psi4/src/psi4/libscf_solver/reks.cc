@@ -217,6 +217,18 @@ int n_free_fon_dofs(int s, int gen, const reks::studio::Cassette& cass) {
     return static_cast<int>(reks::sector_fon_dofs(s, gen, cass).size());
 }
 
+// Phases of the microstate MO sweeps (UV::compute_V_microstates_mo) run since the last
+// reset, then the counter starts over for the next phase's sweeps.
+void log_mo_sweep_split(psi::UV* uv, const char* label) {
+    if (!uv) return;
+    const psi::UV::MoSweepSplit& s = uv->mo_sweep_split();
+    if (s.calls == 0) return;
+    outfile->Printf("[TIME] %s microstate sweeps (%d calls, thread-summed s): prologue=%.2f xc_x=%.2f "
+                    "xc_d1=%.2f tap=%.2f flush=%.2f meta=%.2f diag=%.2f e1=%.2f | proj wall=%.2f\n",
+                    label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.meta, s.diag, s.e1, s.proj);
+    uv->reset_mo_sweep_split();
+}
+
 }  // anonymous namespace
 
 REKS::REKS(SharedWavefunction ref_wfn, std::shared_ptr<SuperFunctional> func)
@@ -3692,6 +3704,8 @@ void REKS::print_memory_footprint(const std::string& tag) const {
                                + mat_elems(reel_.V_acc_xc_a);
     const std::size_t e_Vxc_b  = vec_elems(reel_.Vxc_arows_b_L) + diag_elems(reel_.Vxc_diag_b_L)
                                + mat_elems(reel_.V_acc_xc_b);
+    const std::size_t e_Vxc_ca = vec_elems(reel_.Vxc_crows_a_L);
+    const std::size_t e_Vxc_cb = vec_elems(reel_.Vxc_crows_b_L);
     const std::size_t e_Dcore  = mat_elems(reel_.D_core);
     const std::size_t e_J_act  = vec_elems(reel_.J_act);
     const std::size_t e_K_act  = vec_elems(reel_.K_act);
@@ -3710,7 +3724,7 @@ void REKS::print_memory_footprint(const std::string& tag) const {
 
     const std::size_t e_total =
         e_F_AO_a + e_F_MO_a + e_F_MO_b + e_F_acc +
-        e_Vxc_a  + e_Vxc_b  +
+        e_Vxc_a  + e_Vxc_b  + e_Vxc_ca + e_Vxc_cb +
         e_Dcore  +
         e_J_act  + e_K_act  + e_wK_act +
         e_J_core + e_K_core + e_wK_core +
@@ -3745,6 +3759,8 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     row_mat("reel_.F_acc_MO",        reel_.F_acc_MO,       e_F_acc);
     row_vec("Vxc_arows_a (MO)",   reel_.Vxc_arows_a_L, e_Vxc_a);
     row_vec("Vxc_arows_b (MO)",   reel_.Vxc_arows_b_L, e_Vxc_b);
+    row_vec("Vxc_crows_a (MO)",   reel_.Vxc_crows_a_L, e_Vxc_ca);
+    row_vec("Vxc_crows_b (MO)",   reel_.Vxc_crows_b_L, e_Vxc_cb);
     row_mat("reel_.D_core",            reel_.D_core, e_Dcore);
     row_vec("reel_.J_act",              reel_.J_act,  e_J_act);
     row_vec("reel_.K_act",              reel_.K_act,  e_K_act);
@@ -3928,7 +3944,9 @@ void REKS::build_sa_focks() {
     // need_diag gates the per-L V_xc MO diagonal and its full-MO projection;
     // only GVB-DIIS needs it, the default path reads only the active rows.
     // The Newton-Krylov gradient probe reads neither (F_gen comes from the
-    // active rows and F_acc_MO).
+    // active rows and F_acc_MO). The SI gradient also reads the core rows of
+    // these microstates; its pattern sweep takes them off the same potentials
+    // after the SCF, so no iteration carries them.
     {
         ScopedStage _ss_uv(reports(4) ? &scf_iter_times_ : nullptr, "xc_compute_sa_uv");
         reks::scf::build_microstate_xc(
@@ -4077,6 +4095,8 @@ void REKS::compute_si() {
             uv_potential_, reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_,
             /*keep_full_mo_rows=*/si_gradient_requested());
     }
+    if (reports(4)) log_mo_sweep_split(uv_potential_.get(), "compute_si");
+
 
     // E_L[L] is FON-independent and L-keyed, so filling it per real cassette
     // is dedup-safe. Driven by the real cassettes only -- the union cassette's
@@ -4475,13 +4495,15 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
     _ss_gfb.release();
 
-    // XC part: ONE grid sweep over the microstates of the global L space
-    // gives every pattern's XC class rows, the (1 + n_active) full AO XC
-    // matrices of the SA pattern, and the f_xc kernel memo of the weighted
-    // SA base densities (as many keys as fit half of the free memory; the
-    // rest stays with the solve workspaces). The sweep reads the SCF
-    // collocation cache (built by the driver, shared RV -> UV), still alive
-    // here.
+    // XC part: every pattern's XC class rows are the W-weighted sums of the stored
+    // MO potential rows of its microstates (SCF and compute_si sweeps, one Fock
+    // snapshot); ONE grid sweep over the SA microstates gives the (1 + n_active)
+    // full AO XC matrices of the SA pattern, the f_xc kernel memo of the weighted
+    // SA base densities (as many keys as fit half of the free memory; the rest
+    // stays with the solve workspaces) and, off the same potentials, the core rows
+    // of the SA microstates, which the SCF does not hold (its iterations keep only
+    // the active rows). The sweep reads the SCF collocation cache (built by the
+    // driver, shared RV -> UV), still alive here.
     psi::UV::MicrostateSet set;
     if (functional_->needs_xc()) {
         if (!uv_potential_)
@@ -4503,27 +4525,32 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
             set.occ_a.push_back(std::move(oa));
             set.occ_b.push_back(std::move(ob));
         }
-        std::vector<psi::UV::FockPattern> patterns(book.W.size());
-        for (size_t p = 0; p < book.W.size(); ++p) patterns[p].W = book.W[p];
-        patterns[book.sa_full].full_ao = true;
-        std::vector<char> memo_key(n_total, 0);
-        for (int L : sa_cassette_.microstates())
+        std::vector<psi::UV::FockPattern> patterns(1);
+        patterns[0].W = book.W[book.sa_full];
+        std::vector<char> memo_key(n_total, 0), core_rows(n_total, 0);
+        for (int L : sa_cassette_.microstates()) {
             if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 1;
+            core_rows[L] = 1;
+        }
         const uint64_t mem_limit = Process::environment.get_memory();
         const uint64_t used = reks::rss_now();
         const size_t budget = (mem_limit > used ? mem_limit - used : 0) / 16;
         psi::UV::PatternResult pr =
-            uv_potential_->compute_V_microstates_patterns(set, patterns, memo_key, budget);
+            uv_potential_->compute_V_microstates_patterns(set, patterns, memo_key, budget, core_rows);
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
                 "  [TIME] pattern sweep (thread-summed s): prologue=%.2f xc_d2=%.2f xc_d1=%.2f "
-                "copy=%.2f coef=%.2f cw=%.2f rows=%.2f ao=%.2f xc_x=%.2f\n",
-                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.rows, s.ao, s.xc_x);
+                "copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f xc_x=%.2f\n",
+                s.prologue, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.ao, s.rows, s.xc_x);
         }
-        book.rows = std::move(pr.rows);
-        book.ao_xc = std::move(pr.ao[book.sa_full]);
+        book.ao_xc = std::move(pr.ao[0]);
         kernel_memo_ = pr.memo;
+        for (int L : sa_cassette_.microstates()) {
+            reel_.Vxc_crows_a_L[L] = pr.crows_a[L];
+            reel_.Vxc_crows_b_L[L] = pr.crows_b[L];
+        }
+        book.rows = reks::cpreks::assemble_pattern_rows(book.W, sa_cassette_, reel_, Ncore_, Ca->colspi()[0]);
     }
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
@@ -8585,6 +8612,7 @@ void REKS::log_scf_summary_() const {
     }
     outfile->Printf("\n");
     log_jk_xc_summary_("SCF SUMMARY", scf_total_times_, scf_total);
+    log_mo_sweep_split(uv_potential_.get(), "SCF SUMMARY");
     outfile->Printf("[MEM] SCF SUMMARY  rss=%.1fMiB  peak=%.1fMiB\n",
                     mib(reks::rss_now()), mib(reks::rss_peak()));
 }

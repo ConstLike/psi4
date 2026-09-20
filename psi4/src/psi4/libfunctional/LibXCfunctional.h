@@ -69,6 +69,10 @@ class LibXCFunctional : public Functional {
     // * Libxc needs all set at once as list c. v5.1.0, but store as richer map anyways
     std::map<std::string, double> user_tweakers_;
 
+    /// Point buffers of compute_functional in LibXC's interleaved layout, kept across calls
+    /// and grown to the largest call seen; a functional object serves one thread.
+    std::vector<double> work_;
+
    public:
     LibXCFunctional(std::string xc_name, bool unpolarized);
     ~LibXCFunctional() override;

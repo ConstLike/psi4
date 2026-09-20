@@ -404,7 +404,8 @@ void build_microstate_xc(
     bool                          need_diag,
     int                           mo_lo,
     int                           mo_width,
-    bool                          want_v_acc) {
+    bool                          want_v_acc,
+    bool                          want_core_rows) {
     timer_on("REKS: build_microstate_xc");
     const int n_active = sa_cassette.n_active_orbitals();
     const int n_L      = static_cast<int>(microstate_Ls.size());
@@ -413,6 +414,8 @@ void build_microstate_xc(
         timer_off("REKS: build_microstate_xc");
         return;
     }
+    // Without core orbitals there are no core rows to hold.
+    want_core_rows = want_core_rows && Ncore > 0;
 
     // Per-L occupations (Ncore doubly + active) and weights, in L-set order.
     const int n_p = Ncore + n_active;
@@ -420,6 +423,11 @@ void build_microstate_xc(
     std::vector<std::vector<double>> occ_b(n_L, std::vector<double>(n_p, 0.0));
     std::vector<double> cl(n_L, 0.0);
     std::vector<SharedMatrix> ar_a(n_L), ar_b(n_L);
+    std::vector<SharedMatrix> cr_a, cr_b;
+    if (want_core_rows) {
+        cr_a.resize(n_L);
+        cr_b.resize(n_L);
+    }
     std::vector<std::vector<double>> di_a(n_L), di_b(n_L);
     std::vector<double> tra(n_L, 0.0), trb(n_L, 0.0), exc(n_L, 0.0);
     for (int idx = 0; idx < n_L; ++idx) {
@@ -431,6 +439,12 @@ void build_microstate_xc(
             reel.Vxc_arows_b_L[L] = std::make_shared<Matrix>(
                 "Vxc_arows_b L=" + std::to_string(L), n_active, mo_width);
         }
+        if (want_core_rows && (!reel.Vxc_crows_a_L[L] || reel.Vxc_crows_a_L[L]->coldim(0) != mo_width)) {
+            reel.Vxc_crows_a_L[L] = std::make_shared<Matrix>(
+                "Vxc_crows_a L=" + std::to_string(L), Ncore, mo_width);
+            reel.Vxc_crows_b_L[L] = std::make_shared<Matrix>(
+                "Vxc_crows_b L=" + std::to_string(L), Ncore, mo_width);
+        }
         const auto& m = sa_cassette.microstate(L);
         for (int i = 0; i < Ncore; ++i) { occ_a[idx][i] = 1.0; occ_b[idx][i] = 1.0; }
         for (int i = 0; i < n_active; ++i) {
@@ -440,12 +454,16 @@ void build_microstate_xc(
         cl[idx]   = C_L[L];
         ar_a[idx] = reel.Vxc_arows_a_L[L];
         ar_b[idx] = reel.Vxc_arows_b_L[L];
+        if (want_core_rows) {
+            cr_a[idx] = reel.Vxc_crows_a_L[L];
+            cr_b[idx] = reel.Vxc_crows_b_L[L];
+        }
     }
 
     // Closed-shell microstates (alpha==beta) go through the same unrestricted call.
     uv_potential->compute_V_microstates_mo(
         Ca_full, Ncore, n_active, active_mo, occ_a, occ_b, cl,
-        ar_a, ar_b, di_a, di_b, tra, trb, exc,
+        ar_a, ar_b, cr_a, cr_b, di_a, di_b, tra, trb, exc,
         want_v_acc ? reel.V_acc_xc_a : nullptr, want_v_acc ? reel.V_acc_xc_b : nullptr, need_diag,
         mo_lo);
 
@@ -754,10 +772,12 @@ void fill_missing_si_focks(
     const int mo_width = keep_full_mo_rows ? Ca_full->colspi()[0] : n_active;
 
     // F_acc is SCF-only, so the AO back-projection is not asked for; the weights
-    // passed are the live reel.C_L (irrelevant to the per-L MO outputs).
+    // passed are the live reel.C_L (irrelevant to the per-L MO outputs). The gradient
+    // assembles the XC class rows of its patterns from the stored rows and needs the
+    // core rows too.
     build_microstate_xc(reel, sa_cassette, L_to_build, Ncore, functional,
                               uv_potential, Ca_full, active_mo, reel.C_L, /*need_diag=*/false,
-                              mo_lo, mo_width, /*want_v_acc=*/false);
+                              mo_lo, mo_width, /*want_v_acc=*/false, /*want_core_rows=*/keep_full_mo_rows);
 
     // Local D_core over Ca_full (not reel.D_core, built from the live Ca_).
     // Stored in temp_buffer; the windowed transform below (need_full_diag=false)
@@ -783,6 +803,8 @@ void fill_missing_si_focks(
         reel.F_MO_arows_b_L[L].reset();
         reel.Vxc_arows_a_L[L].reset();
         reel.Vxc_arows_b_L[L].reset();
+        reel.Vxc_crows_a_L[L].reset();
+        reel.Vxc_crows_b_L[L].reset();
         reel.F_MO_diag_a_L[L] = std::vector<double>{};
         reel.F_MO_diag_b_L[L] = std::vector<double>{};
         reel.Vxc_diag_a_L[L]  = std::vector<double>{};
