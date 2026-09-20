@@ -113,8 +113,7 @@ class REKS : public HF {
     /// over declared sectors). Size = number of declared run sectors.
     std::vector<int> run_to_blob_;
 
-    /// Build fon_blocks_ from the SA cassette and (re)size persistent per-block
-    /// optimizer state (AHC FON smoothing) seeded per (s, gen). Idempotent.
+    /// Build fon_blocks_ from the SA cassette. Idempotent.
     void build_fon_blocks();
 
     /// Run sector ordinal owning global config index K (via the catalog's blob
@@ -416,53 +415,13 @@ class REKS : public HF {
     reks::TRAHState trah_state_;               ///< Trust region persistent state
     bool trah_kappa_disabled_ = false;         ///< Kappa rotations disabled after persistent cycle
 
-    /// AHC (Adaptive Hessian Correction): PI-controller from rho feedback adds
-    /// a diagonal shift to H_oo and to each active generation's H_ff[gen]; one
-    /// EMA fraction per block, kept separate because block scales differ by
-    /// ~O(10) at boundary.
-    double ahc_rho_smooth_ = 1.0;                 ///< EMA of step quality rho
-    double ahc_pred_orb_frac_smooth_ = 0.5;       ///< EMA orbital fraction of pred dE
-    /// EMA FON fraction of pred dE, per FON block (parallel to fon_blocks_). gen-0
-    /// blocks seed at 0.5, higher generations at 0.0 (inactive until they carry
-    /// prediction weight). Sized and seeded in build_fon_blocks.
-    std::vector<double> ahc_pred_fon_frac_smooth_;
-    double ahc_integral_ = 0.0;                   ///< Accumulated I-term for AHC
-    static constexpr double AHC_BETA_ = 0.3;      ///< EMA smoothing coefficient
-    static constexpr double AHC_I_RATE_ = 0.15;   ///< I-term accumulation rate
-    static constexpr double AHC_I_MAX_ = 20.0;    ///< I-term anti-windup cap
-
-    /// KKT-boundary convergence state (PGC) and the previous orbital step.
+    /// KKT-boundary convergence state (PGC).
     bool pgc_boundary_stationary_ = false;      ///< All FON at KKT boundary
     double pgc_gorb_norm_ = 1.0;               ///< ||g_orb|| at boundary
-    double prev_gorb_at_boundary_ = -1.0;      ///< ||g_orb|| at previous boundary iter (-1 = not set)
-    std::vector<double> prev_orb_step_;        ///< previous raw TRS orbital step (Aitken soft-mode extrapolation)
 
     /// READ guess with all FON pinned at boundary -> zero TRAH step (KKT-OK but
     /// wrong basin). On detection, CI-init restarts FON to escape the trap.
     bool read_boundary_trap_ = false;
-
-    /// BFGS H_oo: rank-2 quasi-Newton update with Powell damping (PD-preserving),
-    /// initialized from REKSGradientEngine diagonal.
-    std::vector<double> bfgs_B_;           ///< H_oo Hessian approximation (n_rot*n_rot, row-major)
-    std::vector<double> bfgs_prev_g_;      ///< Previous combined gradient (N)
-    std::vector<double> bfgs_prev_step_;   ///< Previous applied step (N)
-    bool bfgs_initialized_ = false;
-    int bfgs_update_count_ = 0;            ///< Number of successful BFGS updates
-    int consecutive_bad_rho_ = 0;          ///< Consecutive rho < 0 events (triggers BFGS reset at 2)
-
-    /// kDIIS: orbital-gradient DIIS at boundary stagnation (FON locked, kappa
-    /// converging slowly), SO/DIIS kappa-reset variant. Fischer, T. H.; Almlof, J.
-    /// J. Phys. Chem. 1992, 96, 9768.
-    std::vector<std::vector<double>> kdiis_g_history_;  ///< Ring buffer of orbital gradients (each n_rot)
-    int kdiis_count_ = 0;              ///< Stored gradients in ring buffer (up to KDIIS_MAX_VEC)
-    int kdiis_oldest_ = 0;             ///< Index of oldest entry in ring buffer
-    bool kdiis_active_ = false;
-    int kdiis_stag_count_ = 0;         ///< Consecutive boundary stagnation iterations
-    int kdiis_energy_fail_ = 0;        ///< Consecutive energy increases while kDIIS active
-    bool kdiis_used_prev_ = false;
-    static constexpr int KDIIS_MAX_VEC = 6;    ///< Max gradient vectors in ring buffer
-    static constexpr int KDIIS_MIN_VEC = 3;    ///< Min vectors before extrapolation
-    static constexpr int KDIIS_TRIGGER = 3;    ///< Stagnation iterations before kDIIS activates
 
     /// TRAH combined FON+orbital step.
     void combined_step();
@@ -812,6 +771,16 @@ class REKS : public HF {
         const std::vector<std::pair<int,int>>& rank1_pairs,
         reks::StageBucket* stage_bucket);
 
+    /// XC-kernel block of the act-act orbital Hessian, n_rot x n_rot row-major over the
+    /// canonical rotation pairs (i<j), grid-direct through the SA microstate response
+    /// sweep (UV::compute_Vx_microstates_mo): the trial density of rotation (p,q) in
+    /// microstate L, spin s is C_L (n^s_q - n^s_p)(phi_p phi_q + phi_q phi_p), the
+    /// kernel response rows of every rotation are antisymmetrized over (i,j) and
+    ///   H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji),  R = sum_{L,s} n^s_{L,i} (C^T f_xc[rho_L] rho_trial C)_ij,
+    /// the same second-derivative structure as the Coulomb part of A2e. Empty when the
+    /// functional carries no XC. stage_bucket records the sweep under "xc_hessian_aa".
+    [[nodiscard]] std::vector<double> compute_active_xc_hessian(reks::StageBucket* stage_bucket);
+
     /// Two-electron Hessian diagonals gamma_aa and gamma_ca, 2 sum_L C_L A2e(L,pq)
     /// over the pair ERIs (pp|kk) and (pk|pk). Those are the MO diagonals of the
     /// J_act/K_act Fock slots, built this iteration by build_sa_focks_MO and kept on
@@ -968,7 +937,7 @@ class REKS : public HF {
     }
 
     /// Active accelerators this SCF iter for `@REKS iter ...` status string;
-    /// labels in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN","kDIIS"}, empty at iter<=0.
+    /// labels in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN"}, empty at iter<=0.
     [[nodiscard]] std::vector<std::string> get_iter_accel_labels() const;
 
     /// Asymmetric generalized Fock for orbital gradient G[i,a] = 2*(F_gen[i,a]-F_gen[a,i]):

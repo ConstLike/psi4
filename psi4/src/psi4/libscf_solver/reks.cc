@@ -228,6 +228,12 @@ void log_mo_sweep_split(psi::UV* uv, const char* label) {
                     "xc_d1=%.2f tap=%.2f flush=%.2f meta=%.2f diag=%.2f e1=%.2f | proj wall=%.2f\n",
                     label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.meta, s.diag, s.e1, s.proj);
     uv->reset_mo_sweep_split();
+    const psi::UV::ResponseSplit& r = uv->response_split();
+    if (r.calls == 0) return;
+    outfile->Printf("[TIME] %s kernel response sweeps (%d calls, thread-summed s): prologue=%.2f strings=%.2f "
+                    "xc_eval=%.2f xc_copy=%.2f pieces=%.2f kernel=%.2f project=%.2f\n",
+                    label, r.calls, r.prologue, r.strings, r.xc_eval, r.xc_copy, r.pieces, r.kernel, r.project);
+    uv->reset_response_split();
 }
 
 }  // anonymous namespace
@@ -1359,14 +1365,6 @@ void REKS::build_fon_blocks() {
             if (count == 0) continue;
             fon_blocks_.push_back(reks::studio::FonBlock{s, gen, 0, count});
         }
-
-    // ahc_pred_fon_frac_smooth_[b] = 0.5 if fon_blocks_[b].gen == 0 else 0.0.
-    // Seeded once; a re-init with the same block layout keeps the accumulated EMA.
-    if (ahc_pred_fon_frac_smooth_.size() != fon_blocks_.size()) {
-        ahc_pred_fon_frac_smooth_.assign(fon_blocks_.size(), 0.0);
-        for (size_t b = 0; b < fon_blocks_.size(); ++b)
-            ahc_pred_fon_frac_smooth_[b] = (fon_blocks_[b].gen == 0) ? 0.5 : 0.0;
-    }
 }
 
 void REKS::combined_step() {
@@ -1400,8 +1398,8 @@ void REKS::combined_step() {
                           "fon=" + std::to_string(blk.count);
         outfile->Printf("  [COMBINED_STEP] entry iter=%d  n_act=%d n_rot=%d%s n_sa=%d N=%d\n",
                         iteration_, n_act, n_rot, fon_counts.c_str(), n_sa, N);
-        outfile->Printf("  [COMBINED_STEP]   trah_state_.initialized=%d trust_radius=%.6f bfgs_update_count=%d\n",
-                        trah_state_.initialized ? 1 : 0, trah_state_.trust_radius, bfgs_update_count_);
+        outfile->Printf("  [COMBINED_STEP]   trah_state_.initialized=%d trust_radius=%.6f\n",
+                        trah_state_.initialized ? 1 : 0, trah_state_.trust_radius);
         outfile->Printf("  [COMBINED_STEP]   guess_Ca_=%s  kappa_disabled=%d gvb_diis_active=%d\n",
                         guess_Ca_ ? "SET" : "nullptr",
                         trah_kappa_disabled_ ? 1 : 0, ctrl_state_.is_active() ? 1 : 0);
@@ -1435,100 +1433,6 @@ void REKS::combined_step() {
             }
         }
         outfile->Printf("\n");
-    }
-
-    // TR update from PREVIOUS step's prediction. Skip when predicted
-    // decrease is negligible (DIIS dominates energy change -> bogus rho).
-    if (trah_state_.initialized) {
-        double E_SA_actual = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L);
-
-        constexpr double pred_threshold = 1e-10;
-        if (trah_state_.prev_predicted > pred_threshold) {
-            double actual_decrease = trah_state_.prev_energy - E_SA_actual;
-            double rho = actual_decrease / trah_state_.prev_predicted;
-            trah_state_.prev_rho = rho;
-            if (reports(4)) {
-                outfile->Printf("  [TRAH] iter=%d E_prev=%14.8f E_now=%14.8f actual=%12.8f pred=%12.8f rho=%8.4f %s\n",
-                                iteration_, trah_state_.prev_energy, E_SA_actual, actual_decrease,
-                                trah_state_.prev_predicted, rho, (rho < 0.0 ? "E_UP" : "accept"));
-                outfile->Printf("  [TRAH] iter=%d pred_decomp: orb=%+.6f", iteration_,
-                                trah_state_.prev_pred_orb);
-                for (size_t bi = 0; bi < blocks.size() && bi < trah_state_.prev_pred_fon.size(); ++bi) {
-                    const std::string lt = reks::studio::fon_channel_name(blocks[bi].gen, blocks[bi].s);
-                    outfile->Printf(" %sfon=%+.6f cross_%s=%+.6f", lt.c_str(),
-                                    trah_state_.prev_pred_fon[bi], lt.c_str(),
-                                    trah_state_.prev_pred_cross[bi]);
-                }
-                outfile->Printf("\n");
-            }
-            reks::TrustRegionSolver::update_trust_radius(E_SA_actual, trah_state_);
-
-            if (actual_decrease >= 0) {
-                // AHC PI-controller state update from accepted-step feedback:
-                //   EMA s <- (1-AHC_BETA_)*s + AHC_BETA_*x  for rho and the per-block
-                //   prediction fractions frac = |pred_block| / sum_blocks |pred|;
-                //   integral winds up by AHC_I_RATE_*(1-rho_smooth) (capped AHC_I_MAX_)
-                //   when rho_smooth low, decays when rho_smooth high.
-                ahc_rho_smooth_ = (1.0 - AHC_BETA_) * ahc_rho_smooth_ + AHC_BETA_ * rho;
-                double pred_total = std::abs(trah_state_.prev_pred_orb) + 1e-15;
-                for (size_t bi = 0; bi < blocks.size() && bi < trah_state_.prev_pred_fon.size(); ++bi)
-                    pred_total += std::abs(trah_state_.prev_pred_fon[bi]);
-                double orb_frac  = std::abs(trah_state_.prev_pred_orb)  / pred_total;
-                ahc_pred_orb_frac_smooth_  = (1.0 - AHC_BETA_) * ahc_pred_orb_frac_smooth_  + AHC_BETA_ * orb_frac;
-                for (size_t bi = 0; bi < blocks.size(); ++bi) {
-                    double fon_frac = (bi < trah_state_.prev_pred_fon.size())
-                        ? std::abs(trah_state_.prev_pred_fon[bi]) / pred_total : 0.0;
-                    ahc_pred_fon_frac_smooth_[bi] =
-                        (1.0 - AHC_BETA_) * ahc_pred_fon_frac_smooth_[bi] + AHC_BETA_ * fon_frac;
-                }
-                if (ahc_rho_smooth_ < 0.4) {
-                    ahc_integral_ += AHC_I_RATE_ * (1.0 - ahc_rho_smooth_);
-                    ahc_integral_ = std::min(ahc_integral_, AHC_I_MAX_);
-                } else if (ahc_rho_smooth_ > 0.8) {
-                    ahc_integral_ *= 0.7;
-                }
-                consecutive_bad_rho_ = 0;
-            } else {
-                // rho < 0: do not corrupt AHC. 2 consecutive bad -> BFGS reset.
-                consecutive_bad_rho_++;
-                if (consecutive_bad_rho_ >= 2 && bfgs_update_count_ > 0) {
-                    bfgs_initialized_ = false;
-                    bfgs_update_count_ = 0;
-                    bfgs_B_.clear();
-                    bfgs_prev_step_.clear();
-                    consecutive_bad_rho_ = 0;
-                    if (reports(4)) {
-                        outfile->Printf("  [BFGS] iter=%d RESET: 2 consecutive energy increases -> diagonal H_oo\n",
-                                        iteration_);
-                    }
-                }
-            }
-            // 2 consecutive kDIIS energy increases -> reset kDIIS state.
-            if (kdiis_used_prev_) {
-                if (actual_decrease < 0) {
-                    kdiis_energy_fail_++;
-                    if (kdiis_energy_fail_ >= 2) {
-                        kdiis_active_ = false;
-                        kdiis_count_ = 0;
-                        kdiis_oldest_ = 0;
-                        kdiis_stag_count_ = 0;
-                        kdiis_energy_fail_ = 0;
-                        if (reports(4)) {
-                            outfile->Printf("  [kDIIS] iter=%d RESET: 2 consecutive energy increases\n", iteration_);
-                        }
-                    }
-                } else {
-                    kdiis_energy_fail_ = 0;
-                }
-            }
-        } else {
-            if (reports(4)) {
-                outfile->Printf("  [TRAH] iter=%d pred=%.2e < threshold -- skipping TR update (DIIS-dominated)\n",
-                                iteration_, trah_state_.prev_predicted);
-            }
-        }
-
-        trah_state_.prev_energy = E_SA_actual;
     }
 
     // First-call FON seed (gen 0): READ guess kept as-is, else set to the simplex
@@ -1583,11 +1487,10 @@ void REKS::combined_step() {
 
     auto F_gen = build_generalized_fock();
 
-    // Active-MO ERI tiles for all canonical pairs p <= q.
-    // Full JK pass over n_act*(n_act+1)/2 densities every SCF iteration;
-    // gated behind report level 5.
+    // Active-MO ERI tiles for all canonical pairs p <= q: the 2e part of the
+    // act-act orbital Hessian. One J-only pass over n_act^2 rank-1 densities.
     reks::ActiveEriTiles hess_eri;
-    if (reports(5) && n_act >= 2) {
+    if (n_act >= 2) {
         std::vector<std::pair<int, int>> canonical_pairs;
         canonical_pairs.reserve(static_cast<size_t>(n_act) * (n_act + 1) / 2);
         for (int p = 0; p < n_act; ++p)
@@ -1595,13 +1498,15 @@ void REKS::combined_step() {
         hess_eri = compute_active_mo_eri(active_mo_indices_, canonical_pairs,
                                          &scf_iter_times_);
     }
+    // XC-kernel block of the act-act Hessian (empty for HF content).
+    const std::vector<double> hess_xc = compute_active_xc_hessian(&scf_iter_times_);
 
     // Joint gradient + Hessian, one FON block per active (sector, generation).
     auto gh = reks::REKSGradientEngine::compute(F_gen, reel_, sa_cassette_,
                                                 reel_.F_MO_arows_a_L, reel_.F_MO_arows_b_L,
                                                 reel_.E_L, reel_.C_L, active_mo_indices_,
                                                 reports(4), &hess_eri,
-                                                functional_->x_alpha());
+                                                functional_->x_alpha(), &hess_xc);
 
     // Engine and host must agree on the joint-vector length.
     if (gh.N != N)
@@ -1642,287 +1547,6 @@ void REKS::combined_step() {
         }
     }
 
-    // Boundary stagnation detection. Requires ALL FON (every (s, gen) block)
-    // pinned at boundary with gradient pointing further out.
-    bool all_at_boundary = (N > n_rot);
-    bool do_odb = false;
-    {
-        for (size_t bi = 0; bi < blocks.size() && all_at_boundary; ++bi) {
-            const auto& blk = blocks[bi];
-            for (int k = 0; k < blk.count && all_at_boundary; ++k) {
-                int idx = blk.offset + k;
-                double fon = x_current[idx];
-                double g_fon_k = gh.g[idx];
-                bool at_upper = (fon >= upper[idx] - 1e-8) && (g_fon_k < 0);
-                bool at_lower = (fon <= lower[idx] + 1e-8) && (g_fon_k > 0);
-                if (!at_upper && !at_lower) all_at_boundary = false;
-            }
-        }
-
-        if (all_at_boundary) {
-            double g_orb_sq = 0.0;
-            for (int i = 0; i < n_rot; ++i) g_orb_sq += gh.g[i] * gh.g[i];
-            double g_orb_norm = std::sqrt(g_orb_sq);
-
-            if (prev_gorb_at_boundary_ > 0.0) {
-                // Stagnation: orbital gradient norm dropped < 5% since last boundary iter.
-                do_odb = (g_orb_norm >= 0.95 * prev_gorb_at_boundary_);
-            }
-            prev_gorb_at_boundary_ = g_orb_norm;
-        } else {
-            prev_gorb_at_boundary_ = -1.0;
-        }
-    }
-
-    if (do_odb && all_at_boundary) {
-        kdiis_stag_count_++;
-        if (reports(4)) {
-            outfile->Printf("  [kDIIS] iter=%d stag=%d/%d buf=%d/%d\n", iteration_, kdiis_stag_count_, KDIIS_TRIGGER,
-                            kdiis_count_, KDIIS_MAX_VEC);
-        }
-    } else if (!all_at_boundary) {
-        if (kdiis_stag_count_ > 0 && reports(4)) {
-            outfile->Printf("  [kDIIS] iter=%d stag RESET: left boundary (was %d)\n", iteration_, kdiis_stag_count_);
-        }
-        kdiis_stag_count_ = 0;
-        if (kdiis_active_) {
-            kdiis_active_ = false;
-            kdiis_count_ = 0;
-            kdiis_oldest_ = 0;
-            kdiis_energy_fail_ = 0;
-            if (reports(4)) {
-                outfile->Printf("  [kDIIS] iter=%d deactivated: left boundary\n", iteration_);
-            }
-        }
-    } else {
-        if (kdiis_stag_count_ > 0 && reports(4)) {
-            outfile->Printf("  [kDIIS] iter=%d stag RESET: g_orb improved (was %d)\n", iteration_, kdiis_stag_count_);
-        }
-        kdiis_stag_count_ = 0;
-    }
-
-    // AHC: PI-controller diagonal Hessian shift from rho feedback, one lambda
-    // per block (orbital, then per (sector, generation) FON block):
-    //   P = max(0, 1/rho_smooth - 1),  correction = P + I (= ahc_integral_)
-    //   lambda_block = mean(block's H diagonal) * correction * frac_block
-    //   orbital block: signed mean (curvature stays > 0); FON block: abs mean
-    //   (H_ff diagonal can go negative at a saddle)
-    //   H_diag[block] += lambda_block      (applied only when correction > 1e-4)
-    {
-        double ahc_p = std::max(0.0, 1.0 / std::max(ahc_rho_smooth_, 0.01) - 1.0);
-        double ahc_correction = ahc_p + ahc_integral_;
-        if (ahc_correction > 1e-4) {
-            double h_oo_mean = 0.0;
-            for (int i = 0; i < n_rot; ++i) h_oo_mean += gh.H[i * N + i];
-            if (n_rot > 0) h_oo_mean /= n_rot;
-
-            double lambda_orb = h_oo_mean * ahc_correction * ahc_pred_orb_frac_smooth_;
-            for (int i = 0; i < n_rot; ++i) gh.H[i * N + i] += lambda_orb;
-
-            // One lambda per FON block: H_ff diagonal scale differs by ~O(10)
-            // across generations.
-            std::vector<double> lambda_fon(blocks.size(), 0.0);
-            for (size_t bi = 0; bi < blocks.size(); ++bi) {
-                const int nf = blocks[bi].count;
-                if (nf == 0) continue;
-                const int off = blocks[bi].offset;
-                double h_mean = 0.0;
-                for (int k = 0; k < nf; ++k)
-                    h_mean += std::abs(gh.H[(off + k) * N + (off + k)]);
-                h_mean /= nf;
-                lambda_fon[bi] = h_mean * ahc_correction * ahc_pred_fon_frac_smooth_[bi];
-                for (int k = 0; k < nf; ++k)
-                    gh.H[(off + k) * N + (off + k)] += lambda_fon[bi];
-            }
-
-            if (reports(4)) {
-                outfile->Printf(
-                    "  [AHC] iter=%d rho_s=%.4f P=%.4f I=%.4f corr=%.4f lam_orb=%.6f",
-                    iteration_, ahc_rho_smooth_, ahc_p, ahc_integral_, ahc_correction, lambda_orb);
-                for (size_t bi = 0; bi < blocks.size(); ++bi)
-                    outfile->Printf(" lam_%sfon=%.6f",
-                                    reks::studio::fon_channel_name(blocks[bi].gen, blocks[bi].s).c_str(),
-                                    lambda_fon[bi]);
-                outfile->Printf("\n");
-            }
-        }
-    }
-
-    // BFGS quasi-Newton update for H_oo only. Activation max|g_orb| < 0.25
-    // (Chaban, G. et al. Theor. Chem. Acc. 1997, 97, 88.)
-    // Powell-damped rank-2; H_ff / H_of recomputed exactly.
-    {
-        double g_orb_max = 0.0;
-        for (int i = 0; i < n_rot; ++i) g_orb_max = std::max(g_orb_max, std::abs(gh.g[i]));
-        constexpr double BFGS_ACTIVATION_THRESHOLD = 0.25;
-        if (g_orb_max >= BFGS_ACTIVATION_THRESHOLD) {
-            bfgs_initialized_ = false;
-            bfgs_update_count_ = 0;
-            bfgs_B_.clear();
-        }
-    }
-    if (n_rot > 0) {
-        if (bfgs_initialized_ && !bfgs_prev_step_.empty()) {
-            // s = prev kappa step, y = orbital gradient difference.
-            std::vector<double> s_orb(n_rot), y_orb(n_rot);
-            for (int i = 0; i < n_rot; ++i) {
-                s_orb[i] = bfgs_prev_step_[i];
-                y_orb[i] = gh.g[i] - bfgs_prev_g_[i];
-            }
-
-            double s_norm2 = 0.0;
-            for (int i = 0; i < n_rot; ++i) s_norm2 += s_orb[i] * s_orb[i];
-
-            // READ curvature correction: scale B_oo by rho before first update.
-            if (bfgs_update_count_ == 0 && guess_Ca_ && has_read_fon_guess()) {
-                double scale = std::max(trah_state_.prev_rho, 1.0);
-                if (scale > 1.5) {
-                    for (int i = 0; i < n_rot; ++i)
-                        bfgs_B_[i * n_rot + i] *= scale;
-                    if (reports(4)) {
-                        outfile->Printf("  [BFGS] iter=%d pre-update H_oo scaled by rho=%.2f (READ curvature correction)\n",
-                                        iteration_, scale);
-                    }
-                }
-            }
-
-            if (std::sqrt(s_norm2) > 1e-8) {
-                std::vector<double> Bs(n_rot, 0.0);
-                for (int i = 0; i < n_rot; ++i)
-                    for (int j = 0; j < n_rot; ++j) Bs[i] += bfgs_B_[i * n_rot + j] * s_orb[j];
-
-                double sTBs = 0.0, yTs = 0.0;
-                for (int i = 0; i < n_rot; ++i) {
-                    sTBs += s_orb[i] * Bs[i];
-                    yTs += y_orb[i] * s_orb[i];
-                }
-
-                // Powell damping (preserves positive-definiteness).
-                double theta = 1.0;
-                if (sTBs > 1e-15 && yTs < 0.2 * sTBs) {
-                    theta = 0.8 * sTBs / (sTBs - yTs);
-                    for (int i = 0; i < n_rot; ++i) y_orb[i] = theta * y_orb[i] + (1.0 - theta) * Bs[i];
-                    yTs = 0.0;
-                    for (int i = 0; i < n_rot; ++i) yTs += y_orb[i] * s_orb[i];
-                    if (reports(4)) {
-                        outfile->Printf("  [BFGS] iter=%d Powell damping: theta=%.4f yTs_new=%.6f\n", iteration_, theta,
-                                        yTs);
-                    }
-                }
-
-                // B <- B - (Bs)(Bs)^T/(s^TBs) + (y)(y)^T/(y^Ts)
-                if (sTBs > 1e-15 && yTs > 1e-15) {
-                    for (int i = 0; i < n_rot; ++i)
-                        for (int j = 0; j < n_rot; ++j)
-                            bfgs_B_[i * n_rot + j] += -Bs[i] * Bs[j] / sTBs + y_orb[i] * y_orb[j] / yTs;
-                    bfgs_update_count_++;
-
-                    if (reports(4)) {
-                        outfile->Printf("  [BFGS] iter=%d update #%d: sTBs=%.6f yTs=%.6f theta=%.4f B_oo_diag=[",
-                                        iteration_, bfgs_update_count_, sTBs, yTs, theta);
-                        for (int i = 0; i < n_rot; ++i) outfile->Printf(" %.4f", bfgs_B_[i * n_rot + i]);
-                        outfile->Printf(" ]\n");
-                    }
-                } else if (reports(4)) {
-                    outfile->Printf("  [BFGS] iter=%d update SKIPPED: sTBs=%.2e yTs=%.2e\n", iteration_, sTBs, yTs);
-                }
-            } else if (reports(4)) {
-                outfile->Printf("  [BFGS] iter=%d update SKIPPED: ||s_orb||=%.2e < 1e-8\n", iteration_,
-                                std::sqrt(s_norm2));
-            }
-
-            // Use BFGS H_oo only after at least one successful update.
-            if (bfgs_update_count_ > 0) {
-                for (int i = 0; i < n_rot; ++i)
-                    for (int j = 0; j < n_rot; ++j) gh.H[i * N + j] = bfgs_B_[i * n_rot + j];
-            } else {
-                for (int i = 0; i < n_rot; ++i)
-                    for (int j = 0; j < n_rot; ++j) bfgs_B_[i * n_rot + j] = gh.H[i * N + j];
-                constexpr double RHO_SCALE_THRESHOLD_SYNC = 2.0;
-                if (guess_Ca_ && has_read_fon_guess() && trah_state_.prev_rho > RHO_SCALE_THRESHOLD_SYNC) {
-                    double scale = trah_state_.prev_rho;
-                    for (int i = 0; i < n_rot; ++i) {
-                        bfgs_B_[i * n_rot + i] *= scale;
-                        gh.H[i * N + i] *= scale;
-                    }
-                    if (reports(4)) {
-                        outfile->Printf("  [BFGS] iter=%d re-sync H_oo scaled by rho=%.2f (READ curvature correction)\n",
-                                        iteration_, scale);
-                    }
-                }
-            }
-        } else if (!bfgs_initialized_) {
-            // Initialize B_oo from current H_oo. READ guess: scale by prev_rho
-            // to compensate frozen-Fock H^{1e} curvature underestimate.
-            bfgs_B_.resize(n_rot * n_rot);
-            for (int i = 0; i < n_rot; ++i)
-                for (int j = 0; j < n_rot; ++j) bfgs_B_[i * n_rot + j] = gh.H[i * N + j];
-
-            constexpr double RHO_SCALE_THRESHOLD = 2.0;
-            if (guess_Ca_ && has_read_fon_guess() && trah_state_.prev_rho > RHO_SCALE_THRESHOLD) {
-                double scale = trah_state_.prev_rho;
-                for (int i = 0; i < n_rot; ++i) {
-                    bfgs_B_[i * n_rot + i] *= scale;
-                    gh.H[i * N + i] *= scale;
-                }
-                if (reports(4)) {
-                    outfile->Printf("  [BFGS] iter=%d initialized B_oo(%dx%d), H_oo scaled by rho=%.2f (READ curvature correction)\n",
-                                    iteration_, n_rot, n_rot, scale);
-                }
-            } else if (reports(4)) {
-                outfile->Printf("  [BFGS] iter=%d initialized B_oo(%dx%d) from diagonal Hessian\n", iteration_, n_rot,
-                                n_rot);
-            }
-            bfgs_initialized_ = true;
-        }
-    }
-
-    // Snapshot gradient BEFORE KKT elimination zeroes locked entries.
-    bfgs_prev_g_.assign(gh.g.begin(), gh.g.end());
-
-    // kDIIS ring-buffer for orbital gradient (unaffected by KKT on FON).
-    if (all_at_boundary && n_rot > 0) {
-        if (static_cast<int>(kdiis_g_history_.size()) < KDIIS_MAX_VEC) {
-            kdiis_g_history_.resize(KDIIS_MAX_VEC);
-        }
-        int write_idx;
-        if (kdiis_count_ < KDIIS_MAX_VEC) {
-            write_idx = kdiis_count_;
-            kdiis_count_++;
-        } else {
-            write_idx = kdiis_oldest_;
-            kdiis_oldest_ = (kdiis_oldest_ + 1) % KDIIS_MAX_VEC;
-        }
-        kdiis_g_history_[write_idx].assign(gh.g.begin(), gh.g.begin() + n_rot);
-        if (reports(5)) {
-            double gn = 0;
-            for (int r = 0; r < n_rot; ++r) gn += gh.g[r] * gh.g[r];
-            outfile->Printf("  [kDIIS] iter=%d stored g_orb ||g||=%.6e buf=%d/%d\n", iteration_, std::sqrt(gn),
-                            kdiis_count_, KDIIS_MAX_VEC);
-        }
-    }
-
-    // Boundary ODB: zero all orbital x FON cross-coupling on the BFGS Hessian
-    // (every FON column block, all generations).
-    const int n_fon_total = N - n_rot;
-    if (do_odb && all_at_boundary && n_fon_total > 0) {
-        for (int i = 0; i < n_rot; ++i) {
-            for (int c = n_rot; c < N; ++c) {
-                gh.H[i * N + c] = 0.0;
-                gh.H[c * N + i] = 0.0;
-            }
-        }
-        if (reports(4)) {
-            double g_orb_sq = 0.0;
-            for (int i = 0; i < n_rot; ++i) g_orb_sq += gh.g[i] * gh.g[i];
-            double g_fon_sq = 0.0;
-            for (int c = n_rot; c < N; ++c) g_fon_sq += gh.g[c] * gh.g[c];
-            outfile->Printf("  [AUTOPILOT] iter=%d BOUNDARY ODB: ||g_orb||=%.4e ||g_fon||=%.4e"
-                            " (zeroed orbital-FON cross-coupling, all generations)\n",
-                            iteration_, std::sqrt(g_orb_sq), std::sqrt(g_fon_sq));
-        }
-    }
-
     // KKT elimination: zero gradient/row/col for boundary-locked FON;
     // prevents phantom leakage through H_of into other variables. Each
     // generation honours its own lower bound (e.g. the REKS_M_FON floor on m).
@@ -1946,6 +1570,63 @@ void REKS::combined_step() {
                                     iteration_, chan.c_str(), k, fon_k, g_fon_k);
                 }
             }
+        }
+    }
+
+    // Two kinds of variables share the joint step. A geminal's own degrees of freedom
+    // -- its intra-pair rotation and its occupations -- are minimized (the pair
+    // function is variational), while the inter-pair rotations seek a stationary
+    // point: the symmetry-adapted ensemble is a saddle along them. The block of the
+    // minimization set is rebuilt from |lambda| of its own spectrum, so a concave
+    // direction there (the cold-start centroid n = 1 sits on a maximum of E(n), the
+    // bonding/antibonding rotation far from the pair's optimum) is walked down, and
+    // the joint solve follows only the inter-pair modes to their stationary value.
+    {
+        std::vector<int> unit_of(n_act, -1);
+        const auto& gem0 = sa_cassette_.geminals_active_gen(0);
+        for (int u = 0; u < static_cast<int>(gem0.size()); ++u)
+            for (int orb : sa_cassette_.geminal_orbital_span(gem0[u])) unit_of[orb] = u;
+        std::vector<int> min_set;
+        {
+            int r = 0;
+            for (int i = 0; i < n_act; ++i)
+                for (int j = i + 1; j < n_act; ++j, ++r)
+                    if (unit_of[i] >= 0 && unit_of[i] == unit_of[j]) min_set.push_back(r);
+        }
+        for (int i = n_rot; i < N; ++i) min_set.push_back(i);
+        const int nm = static_cast<int>(min_set.size());
+        if (nm > 0) {
+            std::vector<double> Hmm(static_cast<size_t>(nm) * nm), evals, evecs;
+            for (int a = 0; a < nm; ++a)
+                for (int b = 0; b < nm; ++b) Hmm[a * nm + b] = gh.H[min_set[a] * N + min_set[b]];
+            reks::lapack_diagonalize(Hmm.data(), nm, evals, evecs);
+            if (evals.front() < 0.0) {
+                // Hmm' = V |Lambda| V^T; V[k*nm + i] = k-th component of eigenvector i.
+                for (int a = 0; a < nm; ++a)
+                    for (int b = 0; b < nm; ++b) {
+                        double h = 0.0;
+                        for (int i = 0; i < nm; ++i)
+                            h += evecs[a * nm + i] * std::abs(evals[i]) * evecs[b * nm + i];
+                        gh.H[min_set[a] * N + min_set[b]] = h;
+                    }
+                if (reports(4)) {
+                    outfile->Printf("  [TRAH] iter=%d minimization block concave, |H| applied; evals:", iteration_);
+                    for (double ev : evals) outfile->Printf(" %+.4e", ev);
+                    outfile->Printf("\n");
+                }
+            }
+        }
+    }
+
+    // Trust radius from the previous step's residual prediction: the KKT-reduced
+    // gradient is the residual the step solver drives to zero.
+    const double gnorm_sq = C_DDOT(N, gh.g.data(), 1, gh.g.data(), 1);
+    if (trah_state_.initialized) {
+        reks::TrustRegionSolver::update_trust_radius(gnorm_sq, trah_state_);
+        if (reports(4)) {
+            outfile->Printf("  [TRAH] iter=%d |g|^2 prev=%.3e pred=%.3e now=%.3e rho=%8.4f TR=%.4f\n",
+                            iteration_, trah_state_.prev_gnorm_sq, trah_state_.prev_pred_gnorm_sq,
+                            gnorm_sq, trah_state_.prev_rho, trah_state_.trust_radius);
         }
     }
 
@@ -1974,171 +1655,6 @@ void REKS::combined_step() {
         outfile->Printf(" orb_frac=%.4f\n", s_total > 1e-15 ? std::sqrt(s_orb_sq) / s_total : 0.0);
     }
 
-    // kDIIS: orbital-gradient DIIS on kappa only at boundary stagnation
-    // (Fischer, T. H.; Almlof, J. J. Phys. Chem. 1992, 96, 9768. SO/DIIS, simplified for
-    // kappa-reset basis.)
-    bool kdiis_used = false;
-    bool aitken_fired_step = false;
-    if (kdiis_stag_count_ >= KDIIS_TRIGGER && kdiis_count_ >= KDIIS_MIN_VEC && n_rot > 0 && !trah_kappa_disabled_) {
-        kdiis_active_ = true;
-        int m = kdiis_count_;
-
-        // Error-Gram B_ij = g_i^T g_j (m x m, symmetric).
-        std::vector<double> B_diis(m * m, 0.0);
-        for (int i = 0; i < m; ++i) {
-            const int ii = (kdiis_oldest_ + i) % KDIIS_MAX_VEC;
-            for (int j = i; j < m; ++j) {
-                const int jj = (kdiis_oldest_ + j) % KDIIS_MAX_VEC;
-                const double dot = C_DDOT(n_rot, kdiis_g_history_[ii].data(), 1,
-                                          kdiis_g_history_[jj].data(), 1);
-                B_diis[i * m + j] = dot;
-                B_diis[j * m + i] = dot;
-            }
-        }
-
-        // Bordered Pulay system, solved by C_DGESV. The repo convention carries the
-        // opposite sign on the Lagrange multiplier; the coefficients are the same.
-        std::vector<double> diis_c;
-        double c_norm_sq = 0.0;
-        bool solve_ok = reks::diis_bordered_coefficients(B_diis.data(), m, diis_c, c_norm_sq);
-
-        // Coefficient guard local to kDIIS: DiisCore's |c|^2 bound is a different rule.
-        if (solve_ok) {
-            for (int i = 0; i < m; ++i) {
-                if (std::abs(diis_c[i]) > 10.0) {
-                    solve_ok = false;
-                    break;
-                }
-            }
-        }
-
-        if (solve_ok) {
-            // Extrapolated orbital gradient g_interp = sum_i c_i g_i.
-            std::vector<double> g_interp(n_rot, 0.0);
-            for (int i = 0; i < m; ++i) {
-                int ii = (kdiis_oldest_ + i) % KDIIS_MAX_VEC;
-                for (int r = 0; r < n_rot; ++r) {
-                    g_interp[r] += diis_c[i] * kdiis_g_history_[ii][r];
-                }
-            }
-
-            // H_oo kappa = -g_interp by Cholesky on the BFGS H_oo, diagonal fallback
-            // when it is not positive definite.
-            std::vector<double> kappa_diis(n_rot, 0.0);
-            if (bfgs_update_count_ > 0) {
-                // C_DPOSV overwrites both arguments and gh.H is reused below, so
-                // the leading block is copied out first. The copy is row-major and
-                // C_DPOSV is a column-major passthrough, so uplo='U' addresses the
-                // lower triangle of gh.H.
-                std::vector<double> A_oo(static_cast<size_t>(n_rot) * n_rot);
-                for (int i = 0; i < n_rot; ++i)
-                    C_DCOPY(n_rot, &gh.H[static_cast<size_t>(i) * N], 1,
-                            &A_oo[static_cast<size_t>(i) * n_rot], 1);
-                for (int i = 0; i < n_rot; ++i) kappa_diis[i] = -g_interp[i];
-
-                const int info = C_DPOSV('U', n_rot, 1, A_oo.data(), n_rot,
-                                         kappa_diis.data(), n_rot);
-                if (info < 0)
-                    throw PSIEXCEPTION("combined_step: C_DPOSV illegal argument, info=" +
-                                       std::to_string(info));
-                if (info > 0) {
-                    // Not positive definite: same verdict as the leading-minor test.
-                    for (int i = 0; i < n_rot; ++i) {
-                        double h_ii = gh.H[i * N + i];
-                        kappa_diis[i] = (std::abs(h_ii) > 1e-10) ? -g_interp[i] / h_ii : 0.0;
-                    }
-                }
-            } else {
-                for (int i = 0; i < n_rot; ++i) {
-                    double h_ii = gh.H[i * N + i];
-                    kappa_diis[i] = (std::abs(h_ii) > 1e-10) ? -g_interp[i] / h_ii : 0.0;
-                }
-            }
-
-            for (int i = 0; i < n_rot; ++i) {
-                kappa_diis[i] = std::max(-max_kappa, std::min(max_kappa, kappa_diis[i]));
-            }
-
-            double trs_kappa_norm = 0.0;
-            for (int i = 0; i < n_rot; ++i) trs_kappa_norm += step_result.step[i] * step_result.step[i];
-            trs_kappa_norm = std::sqrt(trs_kappa_norm);
-            double trs_pred = step_result.predicted_decrease;
-
-            for (int i = 0; i < n_rot; ++i) {
-                step_result.step[i] = kappa_diis[i];
-            }
-
-            step_result.predicted_decrease =
-                reks::TrustRegionSolver::predicted_decrease(gh.g.data(), gh.H.data(), step_result.step.data(), N);
-
-            kdiis_used = true;
-
-            if (reports(4)) {
-                double kdiis_norm = 0.0;
-                for (int i = 0; i < n_rot; ++i) kdiis_norm += kappa_diis[i] * kappa_diis[i];
-                kdiis_norm = std::sqrt(kdiis_norm);
-                double g_interp_norm = 0.0, g_orb_norm = 0.0;
-                for (int i = 0; i < n_rot; ++i) {
-                    g_interp_norm += g_interp[i] * g_interp[i];
-                    g_orb_norm += gh.g[i] * gh.g[i];
-                }
-                g_interp_norm = std::sqrt(g_interp_norm);
-                g_orb_norm = std::sqrt(g_orb_norm);
-                outfile->Printf("  [kDIIS] iter=%d active: m=%d c=[", iteration_, m);
-                for (int i = 0; i < m; ++i) outfile->Printf(" %.3f", diis_c[i]);
-                outfile->Printf(" ]\n");
-                outfile->Printf("  [kDIIS] iter=%d ||g_interp||=%.6e ||g_orb||=%.6e ratio=%.4f\n", iteration_,
-                                g_interp_norm, g_orb_norm, g_orb_norm > 1e-15 ? g_interp_norm / g_orb_norm : 0.0);
-                outfile->Printf(
-                    "  [kDIIS] iter=%d ||kappa_diis||=%.6f ||kappa_trs||=%.6f "
-                    "pred_diis=%.8f pred_trs=%.8f\n",
-                    iteration_, kdiis_norm, trs_kappa_norm, step_result.predicted_decrease, trs_pred);
-            }
-        } else {
-            if (reports(4)) {
-                outfile->Printf("  [kDIIS] iter=%d solve FAILED (m=%d) -- using TRS step\n", iteration_, m);
-            }
-        }
-    }
-
-    // Aitken/secant extrapolation of the orbital step along a single soft mode.
-    // When the TRS step under-shoots one near-degenerate rotation the raw step
-    // sequence is ~collinear and geometric (kappa_n ~ rho*kappa_{n-1}); sum the
-    // remaining geometric series: kappa_inf = kappa_n / (1 - rho).
-    // rho = dot(s_n, s_{n-1}) / |s_{n-1}|^2; gated on tight collinearity
-    // (cosang > 0.99) so it only completes a step to the same stationary point.
-    std::vector<double> cur_raw_orb;
-    if (n_rot > 0) cur_raw_orb.assign(step_result.step.begin(), step_result.step.begin() + n_rot);
-    if (!kdiis_used && !trah_kappa_disabled_ && n_rot > 0 &&
-        static_cast<int>(prev_orb_step_.size()) == n_rot) {
-        double dot = 0.0, np2 = 0.0, nn2 = 0.0;
-        for (int i = 0; i < n_rot; ++i) {
-            dot += cur_raw_orb[i] * prev_orb_step_[i];
-            np2 += prev_orb_step_[i] * prev_orb_step_[i];
-            nn2 += cur_raw_orb[i] * cur_raw_orb[i];
-        }
-        if (np2 > 1e-20 && nn2 > 1e-20) {
-            double rho = dot / np2;
-            double cosang = dot / std::sqrt(nn2 * np2);
-            if (cosang > 0.99 && rho > 0.6 && rho < 0.999) {
-                double factor = std::min(1.0 / (1.0 - rho), 50.0);
-                for (int i = 0; i < n_rot; ++i) step_result.step[i] *= factor;
-                aitken_fired_step = true;
-                if (reports(4)) {
-                    outfile->Printf("  [AITKEN] iter=%d cos=%.4f rho=%.4f factor=%.2f soft-mode step extrapolation\n",
-                                    iteration_, cosang, rho, factor);
-                }
-            }
-        }
-    }
-    // Store the RAW (pre-extrapolation) orbital step. Reset when
-    // kDIIS/DIIS-takeover broke the natural step sequence.
-    if (kdiis_used || trah_kappa_disabled_) {
-        prev_orb_step_.clear();
-    } else if (n_rot > 0) {
-        prev_orb_step_ = cur_raw_orb;
-    }
-
     // trah_kappa_disabled (DIIS takeover): kappa zeroed, FON-only step.
     if (trah_kappa_disabled_) {
         for (int k = 0; k < n_rot; ++k) {
@@ -2146,53 +1662,8 @@ void REKS::combined_step() {
         }
         step_result.predicted_decrease =
             reks::TrustRegionSolver::predicted_decrease(gh.g.data(), gh.H.data(), step_result.step.data(), N);
-    }
-
-    // Damp intra-pair orbital rotations near degeneracy: damp = gap/THR.
-    // Suppresses spontaneous localization at flat-surface directions.
-    {
-        constexpr double GAP_THRESHOLD = 0.1;
-        double* eps = epsilon_a_->pointer(0);
-        bool any_damped = false;
-
-        std::vector<int> mo_to_unit(n_act, -1);
-        for (int u = 0; u < static_cast<int>(sa_cassette_.geminals_active_gen(0).size()); ++u) {
-            int g = sa_cassette_.geminals_active_gen(0)[u];
-            for (int orb : sa_cassette_.geminal_orbital_span(g)) mo_to_unit[orb] = u;
-        }
-
-        int idx = 0;
-        for (int i = 0; i < n_act; ++i) {
-            for (int j = i + 1; j < n_act; ++j) {
-                bool is_intra = (mo_to_unit[i] >= 0 && mo_to_unit[i] == mo_to_unit[j]);
-                if (is_intra) {
-                    int mo_i = active_mo_indices_[i];
-                    int mo_j = active_mo_indices_[j];
-                    double gap = std::abs(eps[mo_i] - eps[mo_j]);
-
-                    if (gap < GAP_THRESHOLD) {
-                        double damp = gap / GAP_THRESHOLD;
-                        double kappa_before = step_result.step[idx];
-                        step_result.step[idx] *= damp;
-                        any_damped = true;
-
-                        if (reports(4)) {
-                            outfile->Printf(
-                                "  [DELOC] iter=%d damp pair(%d,%d) gap=%.6f damp=%.4f "
-                                "kappa=%.6f->%.6f\n",
-                                iteration_, mo_i, mo_j, gap, damp,
-                                kappa_before, step_result.step[idx]);
-                        }
-                    }
-                }
-                ++idx;
-            }
-        }
-
-        if (any_damped) {
-            step_result.predicted_decrease =
-                reks::TrustRegionSolver::predicted_decrease(gh.g.data(), gh.H.data(), step_result.step.data(), N);
-        }
+        step_result.pred_gnorm_sq =
+            reks::TrustRegionSolver::predicted_gnorm_sq(gh.g.data(), gh.H.data(), step_result.step.data(), N);
     }
 
     // READ boundary trap: zero step + all-FON KKT-locked = wrong basin.
@@ -2202,7 +1673,6 @@ void REKS::combined_step() {
         step_norm_trap = std::sqrt(step_norm_trap);
         if (step_norm_trap < 1e-10) {
             read_boundary_trap_ = true;
-            trah_state_.prev_energy = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L);
             // Do NOT mark initialized; CI-init must re-run.
             if (reports(4)) {
                 outfile->Printf(
@@ -2215,15 +1685,10 @@ void REKS::combined_step() {
         }
     }
 
-    // First call: seed trah_state_ with the current SA energy baseline.
-    if (!trah_state_.initialized) {
-        trah_state_.prev_energy = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L);
-        trah_state_.initialized = true;
-    }
-    // Aitken-extrapolated step is off the quadratic model; zero predicted decrease
-    // so next iter skips the TR/AHC update (rho from an off-model step is bogus).
-    if (aitken_fired_step) step_result.predicted_decrease = 0.0;
-    trah_state_.prev_predicted = step_result.predicted_decrease;
+    // Residual bookkeeping for the next iteration's trust-radius update.
+    trah_state_.initialized = true;
+    trah_state_.prev_gnorm_sq = gnorm_sq;
+    trah_state_.prev_pred_gnorm_sq = step_result.pred_gnorm_sq;
 
     // Decompose the quadratic model -dE = -(g^T s + 0.5 s^T H s) by subspace block:
     // orb (rotation block), one FON term per (sector, generation) block (its own
@@ -2356,26 +1821,10 @@ void REKS::combined_step() {
         }
     }
 
-    {
-        bfgs_prev_step_.resize(N);
-        for (int i = 0; i < n_rot; ++i) bfgs_prev_step_[i] = step_result.step[i];
-        for (size_t bi = 0; bi < blocks.size(); ++bi)
-            for (int k = 0; k < blocks[bi].count; ++k)
-                bfgs_prev_step_[blocks[bi].offset + k] = fon_post[bi][k] - fon_pre[bi][k];
-    }
-
-    kdiis_used_prev_ = kdiis_used;
-
     if (reports(4)) {
         int it = iteration_;
 
-        outfile->Printf("  [TRAH] iter=%d", it);
-        if (trah_kappa_disabled_) outfile->Printf(" (kappa disabled)");
-        if (kdiis_used)
-            outfile->Printf(" kDIIS=ON(stag=%d,buf=%d)", kdiis_stag_count_, kdiis_count_);
-        else if (kdiis_stag_count_ > 0)
-            outfile->Printf(" kDIIS=arming(%d/%d)", kdiis_stag_count_, KDIIS_TRIGGER);
-        outfile->Printf("\n");
+        outfile->Printf("  [TRAH] iter=%d%s\n", it, trah_kappa_disabled_ ? " (kappa disabled)" : "");
 
         double g_norm = 0.0;
         for (int i = 0; i < N; ++i) g_norm += gh.g[i] * gh.g[i];
@@ -2477,24 +1926,15 @@ void REKS::combined_step() {
         }
         outfile->Printf("\n");
 
-        if (bfgs_initialized_ && n_rot > 1) {
-            outfile->Printf("  [BFGS_DIAG] iter=%d B_oo off-diag per row:", it);
-            for (int i = 0; i < n_rot; ++i) {
-                double max_off = 0.0;
-                for (int j = 0; j < n_rot; ++j)
-                    if (i != j) max_off = std::max(max_off, std::abs(bfgs_B_[i * n_rot + j]));
-                outfile->Printf(" r%d=%.4f", i, max_off);
-            }
-            outfile->Printf("\n");
-
-            outfile->Printf("  [BFGS_DIAG] iter=%d step_diag_only = [", it);
+        if (n_rot > 1) {
+            outfile->Printf("  [TRAH] iter=%d step_diag_only = [", it);
             for (int i = 0; i < n_rot; ++i) {
                 double hii = gh.H[i * N + i];
                 double s_diag = (std::abs(hii) > 1e-15) ? -gh.g[i] / hii : 0.0;
                 outfile->Printf(" %+.6f", s_diag);
             }
             outfile->Printf(" ]\n");
-            outfile->Printf("  [BFGS_DIAG] iter=%d step_actual   = [", it);
+            outfile->Printf("  [TRAH] iter=%d step_actual   = [", it);
             for (int i = 0; i < n_rot; ++i) {
                 outfile->Printf(" %+.6f", step_result.step[i]);
             }
@@ -4643,8 +4083,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         const auto& s = uv_potential_->response_split();
         outfile->Printf(
             "  [TIME] response sweeps (%d calls, thread-summed s): prologue=%.2f strings=%.2f xc_eval=%.2f "
-            "pieces=%.2f kernel=%.2f project=%.2f\n",
-            s.calls, s.prologue, s.strings, s.xc_eval, s.pieces, s.kernel, s.project);
+            "xc_copy=%.2f pieces=%.2f kernel=%.2f project=%.2f\n",
+            s.calls, s.prologue, s.strings, s.xc_eval, s.xc_copy, s.pieces, s.kernel, s.project);
     }
 
     // Residual-NAC sweep inputs per coupling pair: FON-response weights,
@@ -4940,6 +4380,104 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     timer_off("REKS: compute_active_mo_eri");
 
     return result;
+}
+
+std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_bucket) {
+    const int n_act = static_cast<int>(active_mo_indices_.size());
+    const int n_rot = n_act * (n_act - 1) / 2;
+    if (!functional_->needs_xc() || n_rot == 0) return {};
+    if (!uv_potential_)
+        throw PSIEXCEPTION(
+            "compute_active_xc_hessian: the functional carries XC but no UV potential is alive.");
+    if (functional_->needs_vv10())
+        throw PSIEXCEPTION(
+            "REKS TRAH: the act-act orbital Hessian needs the XC kernel of the active rotations, "
+            "which the microstate kernel sweep provides for local functionals only (no VV10). "
+            "Run this functional with REKS_USE_TRAH false (GVB-DIIS).");
+    for (int i = 0; i < n_act; ++i)
+        if (active_mo_indices_[i] != Ncore_ + i)
+            throw PSIEXCEPTION(
+                "compute_active_xc_hessian: active MOs must be contiguous after the core "
+                "(active_mo[" + std::to_string(i) + "]=" + std::to_string(active_mo_indices_[i]) +
+                ", expected " + std::to_string(Ncore_ + i) + ").");
+    timer_on("REKS: compute_active_xc_hessian");
+    ScopedStage _ss(stage_bucket, "xc_hessian_aa");
+
+    // Same MOs used to build F_MO and the ERI tiles.
+    const SharedMatrix Ca = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
+    const int nso = Ca->rowspi()[0];
+    const int nmo = Ca->colspi()[0];
+    const int n_p = Ncore_ + n_act;
+    double** Cp = Ca->pointer(0);
+
+    // The SA microstates as the kernel's base densities; every other global L has
+    // weight zero and is never visited.
+    const int n_total = sa_cassette_.n_total_microstates();
+    psi::UV::MicrostateSet set;
+    set.Ca = Ca;
+    set.Ncore = Ncore_;
+    set.nact = n_act;
+    set.occ_a.reserve(n_total);
+    set.occ_b.reserve(n_total);
+    for (int L = 0; L < n_total; ++L) {
+        const auto& m = sa_cassette_.microstate(L);
+        set.occ_a.emplace_back(m.alpha.begin(), m.alpha.begin() + n_act);
+        set.occ_b.emplace_back(m.beta.begin(), m.beta.begin() + n_act);
+    }
+    std::vector<double> w(n_total, 0.0);
+    for (int L : sa_cassette_.microstates()) w[L] = reel_.C_L[L];
+
+    // One response column per rotation (p,q): CY = Ca K_pq over the occupied window,
+    // K_pq[ap][aq] = +1, so column ap = -phi_q and column aq = +phi_p; the sweep forms
+    // the (L, s) trial densities C_L (CY N^s_L Ca_occ^T + transpose).
+    std::vector<psi::UV::ResponseColumn> cols(n_rot);
+    {
+        int r = 0;
+        for (int p = 0; p < n_act; ++p) {
+            for (int q = p + 1; q < n_act; ++q, ++r) {
+                cols[r].w = w;
+                cols[r].CY_occ = std::make_shared<Matrix>("CY", nso, n_p);
+                double** CY = cols[r].CY_occ->pointer(0);
+                const int ap = active_mo_indices_[p];
+                const int aq = active_mo_indices_[q];
+                for (int mu = 0; mu < nso; ++mu) {
+                    CY[mu][Ncore_ + p] = -Cp[mu][aq];
+                    CY[mu][Ncore_ + q] = Cp[mu][ap];
+                }
+            }
+        }
+    }
+    std::vector<SharedMatrix> rows;
+    uv_potential_->compute_Vx_microstates_mo(set, cols, nullptr, rows);
+
+    // H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji) with R the occupation-weighted
+    // active rows of the kernel response, then symmetrized over the two rotations.
+    std::vector<double> H(static_cast<size_t>(n_rot) * n_rot, 0.0);
+    {
+        int r2 = 0;
+        for (int p = 0; p < n_act; ++p) {
+            for (int q = p + 1; q < n_act; ++q, ++r2) {
+                double** R = rows[r2]->pointer(0);
+                int r1 = 0;
+                for (int i = 0; i < n_act; ++i) {
+                    for (int j = i + 1; j < n_act; ++j, ++r1) {
+                        const double Rij = R[Ncore_ + i][active_mo_indices_[j]];
+                        const double Rji = R[Ncore_ + j][active_mo_indices_[i]];
+                        H[static_cast<size_t>(r1) * n_rot + r2] = -2.0 * (Rij - Rji);
+                    }
+                }
+            }
+        }
+    }
+    for (int r1 = 0; r1 < n_rot; ++r1)
+        for (int r2 = r1 + 1; r2 < n_rot; ++r2) {
+            const double s = 0.5 * (H[static_cast<size_t>(r1) * n_rot + r2] + H[static_cast<size_t>(r2) * n_rot + r1]);
+            H[static_cast<size_t>(r1) * n_rot + r2] = s;
+            H[static_cast<size_t>(r2) * n_rot + r1] = s;
+        }
+
+    timer_off("REKS: compute_active_xc_hessian");
+    return H;
 }
 
 void REKS::compute_gamma_vectors(std::vector<double>& gamma_aa,
@@ -8547,7 +8085,7 @@ const char* const kScfStageOrder[] = {
     "form_D",       "build_base_densities",
     "gvb_fon_step",
     "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri",
-    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad",
+    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa",
 };
 
 const char* const kPostScfStageOrder[] = {
@@ -8572,7 +8110,7 @@ const char* const kJkSubstages[] = {
     "grad_cg_jk", "grad_jk_gradient",
 };
 const char* const kXcSubstages[] = {
-    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_compute_si",
+    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa", "xc_compute_si",
     "grad_xc_patterns", "grad_rhs_xc", "grad_cg_xc", "grad_xc_gradient",
 };
 
@@ -8716,9 +8254,6 @@ std::vector<std::string> REKS::get_iter_accel_labels() const {
         labels.emplace_back("TRAH");
     } else if (use_plain_) {
         labels.emplace_back("PLAIN");
-    }
-    if (kdiis_active_) {
-        labels.emplace_back("kDIIS");
     }
     return labels;
 }

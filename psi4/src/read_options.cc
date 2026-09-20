@@ -1966,11 +1966,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             and SI matrices wider than 150 configs, 5 = matrices over the config,
             microstate and orbital axes. Default 2. -*/
         options.add_int("REKS_REPORT_LEVEL", 2);
-        /*- Enable the Trust-Region Augmented Hessian solver, which optimizes orbital rotations
-            and FONs jointly by a trust-region step. Alone (REKS_GVB_DIIS off) it runs the whole
-            SCF; with REKS_GVB_DIIS also on (its default), TRAH is the warmup and the SCF
-            switches to GVB-DIIS once REKS_GVB_DIIS_START and the formulation's activation gate
-            are met. Default false. -*/
+        /*- Enable the TRAH solver, a trust-region Newton step on the joint active-active
+            rotation and FON space with the analytic orbital Hessian (1e + 2e + XC kernel):
+            each geminal's own rotation and occupations are minimized, the inter-pair
+            rotations are driven to their stationary point (the symmetry-adapted ensemble is
+            a saddle along them). Alone (REKS_GVB_DIIS off) it runs the whole SCF; with
+            REKS_GVB_DIIS also on (its default), TRAH is the warmup and the SCF switches to
+            GVB-DIIS once REKS_GVB_DIIS_START and the formulation's activation gate are met.
+            Default false. -*/
         options.add_bool("REKS_USE_TRAH", false);
         /*- Use the GVB-DIIS accelerator for REKS orbital optimization, in the formulation
             selected by REKS_DIIS_FORMULATION. Default true. -*/

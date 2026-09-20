@@ -147,11 +147,10 @@ SetView view_set(const UV::MicrostateSet& set, int nbf, const std::vector<char>*
     return v;
 }
 
-/// Preconditions of every microstate sweep: C1 symmetry (no AO2USO), no VV10, no MGGA.
+/// Preconditions of every microstate sweep: C1 symmetry (no AO2USO), no VV10.
 void check_functional(const SuperFunctional& functional, const SharedMatrix& AO2USO, const char* who) {
     if (AO2USO) throw PSIEXCEPTION(std::string(who) + ": symmetry (AO2USO_) not supported; REKS runs C1.");
     if (functional.needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
-    if (functional.ansatz() >= 2) throw PSIEXCEPTION(std::string(who) + ": MGGA not supported.");
 }
 
 /// A memo handed to a sweep must have been built on this grid and functional.
@@ -478,26 +477,29 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int n_p = shape.n_p;
     const int nact = shape.nact;
     const int Ncore = n_p - nact;
-    const bool shared_core = Ncore >= kSharedCoreRows;
+    const bool shared_core = shared_core_rows(Ncore, ansatz);
     const int ncols = shape.ncols;
-    const int ng = (ansatz >= 1) ? 4 : 1;
-    const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
+    const int nb = basis_channel_count(ansatz);
+    const int ng = coef_channel_count(ansatz);
+    const int nslices = kernel_slice_count(ansatz);
     const int ne = (ansatz >= 1) ? kNumPotentialValues : kNumLdaPotentialValues;
     const bool response = (shape.sweep == 0);
     const int nsd = shape.n_strings + 1;
     const int gsd = (ansatz >= 1) ? nsd : 1;
+    const int tsd = (ansatz >= 2) ? nsd : 1;
     const int nq = ncols * n_p;
     const int n_canon = shape.n_memo + shape.n_eval;
     for (int t = 0; t < shape.num_threads; ++t) {
         auto& ts = sc.threads[t];
         ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-        ts.chi4.assign((size_t)ng * max_points * n_p, 0.0);
-        ts.chi_rows.assign((size_t)ng * max_points, nullptr);
+        ts.chi4.assign((size_t)nb * max_points * n_p, 0.0);
+        ts.chi_rows.assign((size_t)nb * max_points, nullptr);
         ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
         ts.SDgx = std::make_shared<Matrix>("SDgx", gsd, max_points);
         ts.SDgy = std::make_shared<Matrix>("SDgy", gsd, max_points);
         ts.SDgz = std::make_shared<Matrix>("SDgz", gsd, max_points);
         ts.SDgam = std::make_shared<Matrix>("SDgam", gsd, max_points);
+        ts.SDtau = std::make_shared<Matrix>("SDtau", tsd, max_points);
         ts.acc.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
         if (response) {
             if (shared_core) {
@@ -505,18 +507,18 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                 ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
                 ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
             }
-            ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, shared_core ? ncols * nact : nq);
+            ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * nact : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
             ts.wrows.assign((size_t)ncols * n_p * shape.nbf, 0.0);
             ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
-            ts.lam4.assign((size_t)ng * max_points * nq, 0.0);
-            ts.lam_rows.assign((size_t)ng * max_points, nullptr);
+            ts.lam4.assign((size_t)nb * max_points * nq, 0.0);
+            ts.lam_rows.assign((size_t)nb * max_points, nullptr);
             ts.pieces.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
             ts.dstr.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
             ts.accs.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
-            ts.trial.assign((size_t)8 * max_points, 0.0);
+            ts.trial.assign((size_t)2 * ng * max_points, 0.0);
             ts.w_eff.assign((size_t)max_points, 0.0);
-            ts.ucar.assign((size_t)ng * max_points * shape.n_slots * nact, 0.0);
+            ts.ucar.assign((size_t)nb * max_points * shape.n_slots * nact, 0.0);
             ts.eval_slab.assign((size_t)shape.n_eval * nslices * max_points, 0.0);
             if (shape.n_eval) {
                 KernelWorker kw;
@@ -563,12 +565,40 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                     ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
                     ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
                 } else {
-                    ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, shape.n_rows);
+                    ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shape.n_rows);
                 }
                 ts.wa = std::make_shared<Matrix>("wa", shape.n_rows, max_functions);
             }
         }
     }
+
+    // Footprint of one thread's scratch, by group: the per-block point tables (chi, string
+    // densities, class coefficients, trials, carrier factors, projection work), the
+    // functional slabs and workers (inputs, outputs, exchange table), and the AO-sized
+    // accumulators (weighted rows, pattern matrices).
+    const auto& t0 = sc.threads[0];
+    auto mat = [](const SharedMatrix& m) { return m ? (size_t)m->rowspi()[0] * m->colspi()[0] : (size_t)0; };
+    auto vec = [](const std::vector<double>& v) { return v.size(); };
+    auto bin = [](const std::map<std::string, SharedVector>& b) {
+        size_t n = 0;
+        for (const auto& kv : b) n += (size_t)kv.second->dimpi()[0];
+        return n;
+    };
+    auto worker = [&](const std::shared_ptr<SuperFunctional>& w) { return w ? bin(w->values()) : (size_t)0; };
+    const size_t points = mat(t0.Cloc) + vec(t0.chi4) + mat(t0.ClocY) + vec(t0.lam4) + mat(t0.SDrho) + mat(t0.SDgx) +
+                          mat(t0.SDgy) + mat(t0.SDgz) + mat(t0.SDgam) + mat(t0.SDtau) + mat(t0.U) + mat(t0.Vc) +
+                          mat(t0.Wt) + mat(t0.Q4) + mat(t0.wa) + vec(t0.pieces) + vec(t0.acc) + vec(t0.dstr) +
+                          vec(t0.accs) + vec(t0.trial) + vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) +
+                          mat(t0.Vloc);
+    const size_t xc = vec(t0.eval_slab) + bin(t0.bin) + worker(t0.bworker) + bin(t0.bin_memo) + worker(t0.bworker_memo) +
+                      bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
+    size_t ao = vec(t0.wrows);
+    for (const auto& m : t0.ao) ao += mat(m);
+    const double mib = 8.0 / 1048576.0;
+    outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f, AO %.1f); "
+                    "%d kernel slices, %d coefficient channels\n",
+                    response ? "response" : "pattern", shape.num_threads, mib * (points + xc + ao), mib * points,
+                    mib * xc, mib * ao, nslices, ng);
 }
 
 int UV::MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
@@ -595,6 +625,7 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                                                      const std::vector<char>& core_rows_of_L) {
     const char* who = "UV::compute_V_microstates_patterns";
     check_functional(*functional_, AO2USO_, who);
+    if (functional_->ansatz() >= 2) throw PSIEXCEPTION(std::string(who) + ": MGGA not supported.");
     xc_split();
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int npat = static_cast<int>(patterns.size());
@@ -602,12 +633,12 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     const int Ncore = set.Ncore;
     const int nact = set.nact;
     const int n_p = Ncore + nact;
-    const bool shared_core = Ncore >= kSharedCoreRows;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
-    const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
+    const bool shared_core = shared_core_rows(Ncore, ansatz);
+    const int nslices = kernel_slice_count(ansatz);
     const int ne = (ansatz >= 1) ? kNumPotentialValues : kNumLdaPotentialValues;
-    const int ng = (ansatz >= 1) ? 4 : 1;
+    const int ng = coef_channel_count(ansatz);
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
     const size_t nblocks = grid_->blocks().size();
@@ -1003,14 +1034,15 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     const int n_p = set.Ncore + set.nact;
     const int nact = set.nact;
     const int Ncore = set.Ncore;
-    const bool shared_core = Ncore >= kSharedCoreRows;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
-    const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
+    const bool shared_core = shared_core_rows(Ncore, ansatz);
+    const int nslices = kernel_slice_count(ansatz);
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
     const size_t nblocks = grid_->blocks().size();
-    const int ng = (ansatz >= 1) ? 4 : 1;  // point coefficients per class: a0 (+ ax, ay, az)
+    const int nb = basis_channel_count(ansatz);  // basis channels: phi (+ grad phi)
+    const int ng = coef_channel_count(ansatz);   // point coefficients per class: a0 (+ ax, ay, az) (+ a_t)
 
     rows.assign(ncols, nullptr);
     for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", n_p, nmo);
@@ -1106,24 +1138,26 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             sd.gx = ts.SDgx->pointer(); sd.gy = ts.SDgy->pointer(); sd.gz = ts.SDgz->pointer();
             sd.gam = ts.SDgam->pointer();
         }
+        if (ansatz >= 2) sd.tau = ts.SDtau->pointer();
         double* pieces = ts.pieces.data();
         double* acc = ts.acc.data();
         double* dstr = ts.dstr.data();
         double* accs = ts.accs.data();
-        // Trial densities of one (L, column) pair with a carrier: alpha (rho, gx, gy, gz),
-        // then beta.
+        // Trial densities of one (L, column) pair with a carrier: alpha (rho, gx, gy, gz,
+        // t), then beta.
         double* trial = ts.trial.data();
         double* w_eff = ts.w_eff.data();
-        // Carrier factors of the current microstate range: ng channels of
+        // Carrier factors of the current microstate range: nb channels of
         // [max_points][n_slots x nact], the columns' carriers at consecutive slots.
         const int ldu = n_slots * nact;
         const size_t ucar_channel = (size_t)max_points * ldu;
         double* ucar[4] = {ts.ucar.data(), nullptr, nullptr, nullptr};
-        for (int g = 1; g < ng; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
+        for (int g = 1; g < nb; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
         auto spin_values = [&](const double* base) {
             SpinPointValues sv;
             sv.rho = base;
             if (ansatz >= 1) { sv.gx = base + max_points; sv.gy = base + 2 * max_points; sv.gz = base + 3 * max_points; }
+            if (ansatz >= 2) sv.t = base + 4 * max_points;
             return sv;
         };
         const double* Occ = v.occ_matrix.data();
@@ -1231,10 +1265,10 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
                                 cr.ldu = ldu;
                             }
                             assemble_trial_density(npoints, Ncore, nact, ansatz, max_points, wl, s ? dsb : dsa, cr,
-                                                   chi, chix, chiy, chiz, trial + (size_t)4 * s * max_points);
+                                                   chi, chix, chiy, chiz, trial + (size_t)s * cls_stride);
                         }
                         dsa = trial;
-                        dsb = trial + (size_t)4 * max_points;
+                        dsb = trial + cls_stride;
                         scale = 1.0;
                     }
                     double* ac = accs + (size_t)c * str_stride;
@@ -1268,7 +1302,8 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             scatter_local_rows(ncols * n_p, nlocal, nbf_, function_map, ts.wa->pointer(), ts.wrows.data());
             split.project += seconds_since(mark);
         }
-        split.xc_eval = kw.t_functional + kw.t_copy;
+        split.xc_eval = kw.t_functional;
+        split.xc_copy = kw.t_copy;
     }
     if (chi_cache) chi_cache->filled = true;
     ++rx_split_.calls;
@@ -1276,6 +1311,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
         rx_split_.prologue += s.prologue;
         rx_split_.strings += s.strings;
         rx_split_.xc_eval += s.xc_eval;
+        rx_split_.xc_copy += s.xc_copy;
         rx_split_.pieces += s.pieces;
         rx_split_.kernel += s.kernel;
         rx_split_.project += s.project;
@@ -1376,7 +1412,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     if (ansatz >= 1) names.insert(names.end(), {"V_GAMMA_AA", "V_GAMMA_AB", "V_GAMMA_BB"});
     if (ansatz >= 2) names.insert(names.end(), {"V_TAU_A", "V_TAU_B"});
     const int ne1 = static_cast<int>(names.size());
-    const int nslices = (ansatz >= 1) ? kNumKernelSlices : kNumLdaKernelSlices;
+    const int nslices = kernel_slice_count(ansatz);
     const int nval = ne1 + nslices;
     check_memo(memo, nblocks, nslices, who);
 

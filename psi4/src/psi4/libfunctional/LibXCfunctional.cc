@@ -574,7 +574,7 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
     // array it is handed before evaluating, so the buffers below carry no state between
     // calls except the laplacian input, which stays zero.
     const size_t n = static_cast<size_t>(npoints);
-    const size_t need = unpolarized_ ? 10 * n : 34 * n;
+    const size_t need = unpolarized_ ? 12 * n : 47 * n;
     if (work_.size() < need) work_.assign(need, 0.0);
     size_t used = 0;
     auto carve = [&](size_t count) {
@@ -588,19 +588,22 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
             throw PSIEXCEPTION("LibXCFunction deriv=0 is not implemented, call deriv >=1");
         }
 
+        double* flapl = nullptr;
+        if (meta_) {
+            flapl = carve(n);
+            std::fill(flapl, flapl + n, 0.0);
+        }
+
         // Compute deriv
         if (deriv >= 1) {
             double* fv = carve(n);
             double* fv_rho = carve(n);
             double* fv_gamma = gga_ ? carve(n) : nullptr;
-            double* flapl = nullptr;
             double* fv_lapl = nullptr;
             double* fv_tau = nullptr;
             if (meta_) {
-                flapl = carve(n);
                 fv_lapl = carve(n);
                 fv_tau = carve(n);
-                std::fill(flapl, flapl + n, 0.0);
             }
 
             double* fvp = nullptr;
@@ -675,21 +678,37 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
 
         // Compute second derivative
         if (deriv >= 2) {
-            if (meta_) {
-                throw PSIEXCEPTION(
-                    "Second derivative for meta functionals is not yet "
-                    "available");
-
-            } else if (gga_) {
+            if (gga_) {
                 double* fv2_rho2 = carve(n);
                 double* fv2_rho_gamma = carve(n);
                 double* fv2_gamma2 = carve(n);
+                double* fv2_rho_tau = nullptr;
+                double* fv2_gamma_tau = nullptr;
+                double* fv2_tau2 = nullptr;
 
-                xc_gga_fxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fv2_rho2, fv2_rho_gamma, fv2_gamma2);
+                if (meta_) {
+                    // The laplacian second derivatives are not wanted (null outputs).
+                    fv2_rho_tau = carve(n);
+                    fv2_gamma_tau = carve(n);
+                    fv2_tau2 = carve(n);
+                    xc_mgga_fxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, flapl, tau_ap, fv2_rho2,
+                                fv2_rho_gamma, nullptr, fv2_rho_tau, fv2_gamma2, nullptr, fv2_gamma_tau, nullptr,
+                                nullptr, fv2_tau2);
+                } else {
+                    xc_gga_fxc(xc_functional_.get(), npoints, rho_ap, gamma_aap, fv2_rho2, fv2_rho_gamma, fv2_gamma2);
+                }
 
                 C_DAXPY(npoints, alpha_, fv2_rho2, 1, v_rho_a_rho_a, 1);
                 C_DAXPY(npoints, alpha_, fv2_gamma2, 1, v_gamma_aa_gamma_aa, 1);
                 C_DAXPY(npoints, alpha_, fv2_rho_gamma, 1, v_rho_a_gamma_aa, 1);
+
+                // The tau outputs are derivatives in t = 2 tau (V_TAU above is 0.5 x LibXC's),
+                // so every tau index of a second derivative carries the same 0.5.
+                if (meta_) {
+                    C_DAXPY(npoints, 0.5 * alpha_, fv2_rho_tau, 1, v_rho_a_tau_a, 1);
+                    C_DAXPY(npoints, 0.5 * alpha_, fv2_gamma_tau, 1, v_gamma_aa_tau_a, 1);
+                    C_DAXPY(npoints, 0.25 * alpha_, fv2_tau2, 1, v_tau_a_tau_a, 1);
+                }
 
             } else {
                 double* fv2_rho2 = carve(n);
@@ -703,7 +722,16 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
             // parallel_timer_on("DFT NaN Check", rank);
             bool found_nan = false;
             if (meta_) {
-                throw PSIEXCEPTION("Second derivative for meta functionals not yet available.");
+                for (int i = 0; i < npoints; i++) {
+                    if (std::isnan(v_rho_a_rho_a[i]) || std::isnan(v_gamma_aa_gamma_aa[i]) ||
+                        std::isnan(v_rho_a_gamma_aa[i]) || std::isnan(v_rho_a_tau_a[i]) ||
+                        std::isnan(v_gamma_aa_tau_a[i]) || std::isnan(v_tau_a_tau_a[i])) {
+                        outfile->Printf("NaN detected: %.6e %.6e %.6e %.6e %.6e 0 0 %.6e %.6e\n", rho_ap[i] / 2,
+                                        rho_ap[i] / 2, gamma_aap[i] / 4, gamma_aap[i] / 4, gamma_aap[i] / 4,
+                                        tau_ap[i] / 2, tau_ap[i] / 2);
+                        found_nan = true;
+                    }
+                }
             } else if (gga_) {
                 for (int i = 0; i < npoints; i++) {
                     if (std::isnan(v_rho_a_rho_a[i]) || std::isnan(v_gamma_aa_gamma_aa[i]) ||
@@ -850,14 +878,24 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
 
         // Compute second deriv
         if (deriv >= 2) {
-            if (meta_) {
-                throw PSIEXCEPTION("Second derivative for meta functionals is not yet available");
-            } else if (gga_) {
+            if (gga_) {
                 double* fv2_rho2 = carve(3 * n);
                 double* fv2_rhogamma = carve(6 * n);
                 double* fv2_gamma2 = carve(6 * n);
+                double* fv2_rhotau = nullptr;
+                double* fv2_gammatau = nullptr;
+                double* fv2_tau2 = nullptr;
 
-                xc_gga_fxc(xc_functional_.get(), npoints, frho, fgamma, fv2_rho2, fv2_rhogamma, fv2_gamma2);
+                if (meta_) {
+                    // The laplacian second derivatives are not wanted (null outputs).
+                    fv2_rhotau = carve(4 * n);
+                    fv2_gammatau = carve(6 * n);
+                    fv2_tau2 = carve(3 * n);
+                    xc_mgga_fxc(xc_functional_.get(), npoints, frho, fgamma, flapl, ftau, fv2_rho2, fv2_rhogamma,
+                                nullptr, fv2_rhotau, fv2_gamma2, nullptr, fv2_gammatau, nullptr, nullptr, fv2_tau2);
+                } else {
+                    xc_gga_fxc(xc_functional_.get(), npoints, frho, fgamma, fv2_rho2, fv2_rhogamma, fv2_gamma2);
+                }
 
                 for (size_t i = 0; i < npoints; i++) {
                     // v2rho2(3)       = (u_u, u_d, d_d)
@@ -882,6 +920,33 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
                     v_rho_b_gamma_bb[i] += alpha_ * fv2_rhogamma[6 * i + 5];
                 }
 
+                // The tau outputs are derivatives in t = 2 tau (V_TAU above is 0.5 x LibXC's),
+                // so every tau index of a second derivative carries the same 0.5.
+                if (meta_) {
+                    const double half = 0.5 * alpha_;
+                    const double quarter = 0.25 * alpha_;
+                    for (size_t i = 0; i < npoints; i++) {
+                        // v2rhotau(4)     = (u_u, u_d, d_u, d_d)
+                        v_rho_a_tau_a[i] += half * fv2_rhotau[4 * i];
+                        v_rho_a_tau_b[i] += half * fv2_rhotau[4 * i + 1];
+                        v_rho_b_tau_a[i] += half * fv2_rhotau[4 * i + 2];
+                        v_rho_b_tau_b[i] += half * fv2_rhotau[4 * i + 3];
+
+                        // v2sigmatau(6)   = (uu_u, uu_d, ud_u, ud_d, dd_u, dd_d)
+                        v_gamma_aa_tau_a[i] += half * fv2_gammatau[6 * i];
+                        v_gamma_aa_tau_b[i] += half * fv2_gammatau[6 * i + 1];
+                        v_gamma_ab_tau_a[i] += half * fv2_gammatau[6 * i + 2];
+                        v_gamma_ab_tau_b[i] += half * fv2_gammatau[6 * i + 3];
+                        v_gamma_bb_tau_a[i] += half * fv2_gammatau[6 * i + 4];
+                        v_gamma_bb_tau_b[i] += half * fv2_gammatau[6 * i + 5];
+
+                        // v2tau2(3)       = (u_u, u_d, d_d)
+                        v_tau_a_tau_a[i] += quarter * fv2_tau2[3 * i];
+                        v_tau_a_tau_b[i] += quarter * fv2_tau2[3 * i + 1];
+                        v_tau_b_tau_b[i] += quarter * fv2_tau2[3 * i + 2];
+                    }
+                }
+
             } else {
                 double* fv2_rho2 = carve(3 * n);
 
@@ -899,7 +964,25 @@ void LibXCFunctional::compute_functional(const std::map<std::string, SharedVecto
             // parallel_timer_on("DFT NaN Check", rank);
             bool found_nan = false;
             if (meta_) {
-                throw PSIEXCEPTION("Second derivative for meta functionals not yet available.");
+                for (int i = 0; i < npoints; i++) {
+                    if (std::isnan(v_rho_a_rho_a[i]) || std::isnan(v_rho_a_rho_b[i]) || std::isnan(v_rho_b_rho_b[i]) ||
+                        std::isnan(v_gamma_aa_gamma_aa[i]) || std::isnan(v_gamma_aa_gamma_ab[i]) ||
+                        std::isnan(v_gamma_aa_gamma_bb[i]) || std::isnan(v_gamma_ab_gamma_ab[i]) ||
+                        std::isnan(v_gamma_ab_gamma_bb[i]) || std::isnan(v_gamma_bb_gamma_bb[i]) ||
+                        std::isnan(v_rho_a_gamma_aa[i]) || std::isnan(v_rho_a_gamma_ab[i]) ||
+                        std::isnan(v_rho_a_gamma_bb[i]) || std::isnan(v_rho_b_gamma_aa[i]) ||
+                        std::isnan(v_rho_b_gamma_ab[i]) || std::isnan(v_rho_b_gamma_bb[i]) ||
+                        std::isnan(v_rho_a_tau_a[i]) || std::isnan(v_rho_a_tau_b[i]) ||
+                        std::isnan(v_rho_b_tau_a[i]) || std::isnan(v_rho_b_tau_b[i]) ||
+                        std::isnan(v_gamma_aa_tau_a[i]) || std::isnan(v_gamma_aa_tau_b[i]) ||
+                        std::isnan(v_gamma_ab_tau_a[i]) || std::isnan(v_gamma_ab_tau_b[i]) ||
+                        std::isnan(v_gamma_bb_tau_a[i]) || std::isnan(v_gamma_bb_tau_b[i]) ||
+                        std::isnan(v_tau_a_tau_a[i]) || std::isnan(v_tau_a_tau_b[i]) || std::isnan(v_tau_b_tau_b[i])) {
+                        outfile->Printf("NaN detected: %.6e %.6e %.6e %.6e %.6e 0 0 %.6e %.6e\n", rho_ap[i], rho_bp[i],
+                                        gamma_aap[i], gamma_abp[i], gamma_bbp[i], tau_ap[i], tau_bp[i]);
+                        found_nan = true;
+                    }
+                }
             } else if (gga_) {
                 for (int i = 0; i < npoints; i++) {
                     if (std::isnan(v_rho_a_rho_a[i]) || std::isnan(v_rho_a_rho_b[i]) || std::isnan(v_rho_b_rho_b[i]) ||

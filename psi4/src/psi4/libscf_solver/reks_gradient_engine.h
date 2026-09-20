@@ -328,8 +328,9 @@ class REKSGradientEngine {
     /// A1e/A2e are built non-symmetric, then symmetrized (the energy Hessian needs the
     /// symmetric part). x_alpha is the hybrid exact-exchange coefficient (1 for HF): the
     /// microstate Fock scales K by it, so the A2e exchange kernel does too; Coulomb is
-    /// unscaled. The DFT XC-kernel density response (f_xc) is omitted -- the Hessian is
-    /// approximate for DFT, the gradient stays exact.
+    /// unscaled. The XC-kernel density response of a density functional enters through
+    /// hoo_xc, the n_rot x n_rot block REKS::compute_active_xc_hessian builds grid-direct
+    /// (null for HF or a functional without XC).
     ///
     /// @param eri Active-MO ERI tiles; must cover every canonical pair (k<=l) over the
     ///            active orbitals, n_act*(n_act+1)/2 tiles.
@@ -341,7 +342,8 @@ class REKSGradientEngine {
         const ActiveEriTiles& eri,
         const studio::Cassette& sa_cassette,
         const std::vector<int>& active,
-        double x_alpha) {
+        double x_alpha,
+        const std::vector<double>* hoo_xc = nullptr) {
 
         const int n_act = static_cast<int>(active.size());
         const int n_rot = n_act * (n_act - 1) / 2;
@@ -428,6 +430,11 @@ class REKSGradientEngine {
                 const double a2_sym = 0.5 * (A2e[r1 * n_rot + r2] + A2e[r2 * n_rot + r1]);
                 H_oo[r1 * n_rot + r2] = -2.0 * a1_sym + 4.0 * a2_sym;
             }
+        }
+        if (hoo_xc && !hoo_xc->empty()) {
+            if (static_cast<int>(hoo_xc->size()) != n_rot * n_rot)
+                throw std::runtime_error("compute_orbital_hessian_exact: XC kernel block size mismatch.");
+            for (int k = 0; k < n_rot * n_rot; ++k) H_oo[k] += (*hoo_xc)[k];
         }
         return H_oo;
     }
@@ -521,10 +528,12 @@ class REKSGradientEngine {
     /// @param active            Active MO indices (absolute, 0-based)
     /// @param want_diagnostics  Fill the raw Hessian arrays (hoo_evals_raw and the
     ///                          per-block fon_hess_evals/fon_hess_block).
-    /// @param active_eri        Active-MO ERI tiles over every canonical pair (k<=l),
-    ///                          needed for the diagnostic H_oo 2e response; null or
-    ///                          empty leaves hoo_evals_raw empty.
+    /// @param active_eri        Active-MO ERI tiles over every canonical pair (k<=l):
+    ///                          H_oo is the 1e + 2e orbital Hessian; with null or empty
+    ///                          tiles H_oo is the frozen-Fock 1e diagonal.
     /// @param x_alpha           Hybrid exact-exchange coefficient.
+    /// @param hoo_xc            XC-kernel block of H_oo (n_rot x n_rot), null or empty
+    ///                          for HF content.
     static CombinedGradient compute(SharedMatrix                       F_gen,
                                     studio::Reel&                        reel,
                                     const studio::Cassette&              sa_cassette,
@@ -535,7 +544,8 @@ class REKSGradientEngine {
                                     const std::vector<int>&            active,
                                     bool                               want_diagnostics,
                                     const ActiveEriTiles*              active_eri,
-                                    double                             x_alpha) {
+                                    double                             x_alpha,
+                                    const std::vector<double>*         hoo_xc = nullptr) {
         const int n_act  = static_cast<int>(active.size());
         const int n_rot  = n_act * (n_act - 1) / 2;
 
@@ -563,24 +573,29 @@ class REKSGradientEngine {
         auto g_orb = extract_orbital_gradient(F_gen, active);
         for (int i = 0; i < n_rot; ++i) result.g[i] = g_orb[i];
 
-        // H_oo diagonal: max(|h|, H_oo_min) over the frozen-Fock 1e diagonal. |h|
-        // makes the solver diagonal positive whatever the curvature sign; the floor
-        // bounds its magnitude below.
-        auto H_oo_diag = compute_orbital_hessian_diag(F_MO_arows_a_L, F_MO_arows_b_L,
-                                                      C_L, sa_cassette, active);
-        constexpr double H_oo_min = 0.1;
-        for (int i = 0; i < n_rot; ++i) {
-            const double h = H_oo_diag[i];
-            result.H[i * N + i] = std::max(std::abs(h), H_oo_min);
-        }
-        // Spectrum of the unregularized orbital Hessian (1e + 2e) for diagnostics.
-        if (want_diagnostics && n_rot > 0 && active_eri && !active_eri->empty()) {
+        // H_oo: the 1e + 2e active-active orbital Hessian when the ERI tiles are given
+        // (indefinite where the ensemble energy is a saddle -- the step solver follows
+        // every mode to its own stationary value); otherwise the frozen-Fock 1e diagonal,
+        // |h| floored at H_oo_min.
+        if (n_rot > 0 && active_eri && !active_eri->empty()) {
             auto H_oo_exact = compute_orbital_hessian_exact(F_MO_arows_a_L, F_MO_arows_b_L,
                                                             C_L, *active_eri, sa_cassette,
-                                                            active, x_alpha);
-            std::vector<double> evals, evecs;
-            lapack_diagonalize(H_oo_exact.data(), n_rot, evals, evecs);
-            result.hoo_evals_raw = std::move(evals);
+                                                            active, x_alpha, hoo_xc);
+            for (int i = 0; i < n_rot; ++i)
+                for (int j = 0; j < n_rot; ++j) result.H[i * N + j] = H_oo_exact[i * n_rot + j];
+            if (want_diagnostics) {
+                std::vector<double> evals, evecs;
+                lapack_diagonalize(H_oo_exact.data(), n_rot, evals, evecs);
+                result.hoo_evals_raw = std::move(evals);
+            }
+        } else {
+            auto H_oo_diag = compute_orbital_hessian_diag(F_MO_arows_a_L, F_MO_arows_b_L,
+                                                          C_L, sa_cassette, active);
+            constexpr double H_oo_min = 0.1;
+            for (int i = 0; i < n_rot; ++i) {
+                const double h = H_oo_diag[i];
+                result.H[i * N + i] = std::max(std::abs(h), H_oo_min);
+            }
         }
 
         // Per-block FON contributions: g_fon(b), H_ff(b) diagonal block, H_of(b)

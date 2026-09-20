@@ -314,34 +314,36 @@ class UV : public VBase {
         };
         struct Thread {
             /// MO values of the occupied window on the block when the chi cache does not
-            /// hold it: chi4 [ng][max_points][n_p] (value, x, y, z), chi_rows its ng
-            /// max_points row pointers, re-pointed per block (vmicro::chi_rows).
+            /// hold it: chi4 [nb][max_points][n_p] (value, x, y, z), chi_rows its nb
+            /// max_points row pointers, re-pointed per block (vmicro::chi_rows); nb the
+            /// basis channels (1 or 4).
             SharedMatrix Cloc;
             std::vector<double> chi4;
             std::vector<double*> chi_rows;
             /// Response sweep: lam = phi CY_occ of every column with its gradient, the
             /// columns side by side: ClocY max_functions x (ncols n_p), lam4
-            /// [ng][max_points][ncols n_p] with its row pointers.
+            /// [nb][max_points][ncols n_p] with its row pointers.
             SharedMatrix ClocY;
             std::vector<double> lam4;
             std::vector<double*> lam_rows;
-            SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam;
-            /// Row projections. A wide core (vmicro::kSharedCoreRows) goes through
+            SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
+            /// Row projections. A wide LDA/GGA core (vmicro::shared_core_rows) goes through
             /// project_core_rows (U max_points x max_functions, Vc max_points x Ncore, Wt
             /// max_functions x Ncore) and only the active rows of the response sweep through
-            /// project_class_rows (Q4 (ng max_points) x (ncols nact)); a narrow window sends
+            /// project_class_rows (Q4 (nb max_points) x (ncols nact)); a narrow window sends
             /// every row through project_class_rows (Q4 x (ncols n_p), or x n_rows in the
             /// pattern sweep). wa collects the rows over the local AO index, ncols n_p
             /// (response sweep) or n_rows (pattern sweep) of them.
             SharedMatrix U, Vc, Wt, Q4, wa;
             /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points];
-            /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points].
+            /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points], ng the
+            /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
             std::vector<double> pieces, acc;
             /// Response sweep: string trial densities per column [ncols][n_strings][ng]
             /// [max_points], the string coefficient accumulators of the same shape, one
-            /// (L, column) pair's carrier-bearing trial densities [8][max_points], the
+            /// (L, column) pair's carrier-bearing trial densities [2][ng][max_points], the
             /// quadrature weight screened for one microstate [max_points], and the carrier
-            /// factors of one microstate range [ng][max_points][n_slots x nact].
+            /// factors of one microstate range [nb][max_points][n_slots x nact].
             std::vector<double> dstr, accs, trial, w_eff, ucar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
@@ -670,11 +672,12 @@ class UV : public VBase {
 
     /// Wall time of the response sweep's block phases summed over threads and over every
     /// call since the last reset (seconds): the prologue (collocation, chi), the string
-    /// densities, the on-the-fly functional, the column pieces and string trials, the
-    /// microstate kernel loop, the class folds with the class-row projection; calls
-    /// counts the sweeps.
+    /// densities, the on-the-fly functional (the LibXC call, then the copy of its output
+    /// slices), the column pieces and string trials, the microstate kernel loop, the class
+    /// folds with the class-row projection; calls counts the sweeps.
     struct ResponseSplit {
-        double prologue = 0.0, strings = 0.0, xc_eval = 0.0, pieces = 0.0, kernel = 0.0, project = 0.0;
+        double prologue = 0.0, strings = 0.0, xc_eval = 0.0, xc_copy = 0.0, pieces = 0.0, kernel = 0.0,
+               project = 0.0;
         int calls = 0;
     };
     const ResponseSplit& response_split() const { return rx_split_; }
@@ -685,7 +688,7 @@ class UV : public VBase {
     ///   rows[c][u][:]       = (Ca^T sum_L (V^{c,a}_L + V^{c,b}_L) Ca)[u][:]              u < Ncore
     ///   rows[c][Ncore+i][:] = (Ca^T sum_L (N^a_{L,i} V^{c,a}_L + N^b_{L,i} V^{c,b}_L) Ca)[Ncore+i][:]
     /// rows[c] is allocated n_p x nmo. Kernel slices come from memo (may be null or
-    /// partial); the rest are evaluated per block. LDA/GGA; throws for MGGA and VV10.
+    /// partial); the rest are evaluated per block. LDA/GGA/MGGA; throws for VV10.
     /// Adds its phases to response_split().
     void compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows);

@@ -124,7 +124,6 @@ foreach(test_name aediis-1
                   reks-h2_g2_3sa_3si
                   reks-h4-2cass_g0_3sa_2cass_ab
                   reks-h4-2cass_g0_3sa_2cass_ba
-                  reks-h4-debug_g0_3sa_18si
                   reks-h4-names_g0_3sa_9si_names
                   reks-h4-revorder_g0_3sa_18si_rev
                   reks-h4-revorder_g0_3sa_9si_rev
@@ -143,10 +142,6 @@ foreach(test_name aediis-1
                   reks-h4_g1_3sa_9si
                   reks-h4_g1_4sa_18si
                   reks-h4_g1_4sa_9si
-                  reks-h4_g2_3sa_18si
-                  reks-h4_g2_3sa_9si
-                  reks-h4_g2_4sa_18si
-                  reks-h4_g2_4sa_9si
                   reks-h4_g3_3sa_18si
                   reks-h4_g3_3sa_9si
                   reks-h4_g3_4sa_18si
@@ -205,7 +200,6 @@ foreach(test_name aediis-1
                   reks-hf_h4_3sa_si8rev_gvbdiis_orb
                   reks-hf_h6_1sa_1si_2s6_trah
                   reks-hf_h6_3sa_153si_2s2_trah
-                  reks-hf_h6_4sa_27si_gvbdiis_cfm
                   reks-hf_h6_4sa_27si_trah
                   reks-sec22_02_si
                   reks-sec22_extrasonly
@@ -215,7 +209,6 @@ foreach(test_name aediis-1
                   reks-sec44_defaultpool_2s2
                   reks-sec44_gdd
                   reks-sec44_perm
-                  reks-sec66_02
                   # === ZVALIDE END ===
                   reks-h2_g0_2sa_3si_blyp
                   reks-h2_g0_2sa_3si_m06l

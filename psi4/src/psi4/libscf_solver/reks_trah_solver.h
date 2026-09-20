@@ -30,34 +30,38 @@
 #define REKS_TRAH_SOLVER_H
 
 /// @file reks_trah_solver.h
-/// @brief Trust-Region solver via level-shift on H eigendecomposition -- pure math
+/// @brief Trust-region Newton step to a stationary point of the joint (kappa, FON)
+///        SA-REKS energy -- pure math.
 ///
-/// Solves the box-constrained trust-region subproblem:
+/// The target is the stationary point g = 0 of E_SA(kappa, n), not its minimum: the
+/// symmetry-adapted (delocalized) SA-REKS solution is a saddle of E_SA along the
+/// inter-pair active rotations, so every Hessian mode is followed to its own
+/// stationary value (eigenvector following with the mode set read off the current
+/// Hessian signature). Solves the box-constrained damped Newton step
 ///
-///     min_s   g^T s + 0.5 s^T H s
+///     s(mu) = -sum_i  V_i  (V_i^T g) / (lambda_i + sgn(lambda_i) mu),   mu >= 0
 ///     s.t.    ||s|| <= trust_radius
 ///             lower <= x + s <= upper
 ///
-/// Algorithm:
-///   1. Eigendecompose H = V diag(lambda) V^T
-///   2. If H is positive definite and Newton step fits: use Newton (mu = 0)
-///   3. Otherwise: bisect on level shift mu < min(lambda) such that
-///      ||s(mu)|| = trust_radius, where s(mu) = -(H - mu*I)^{-1} g
+/// with H = V diag(lambda) V^T. mu = 0 is the pure Newton step; ||s(mu)|| decreases
+/// monotonically in mu, so a bisection on mu lands the step on the trust radius when
+/// the Newton step overshoots it. Near-singular modes (|lambda| ~ 0) carry a
+/// gradient component only through the damping, so a redundant rotation never
+/// produces a runaway step.
 ///
-/// The step s(mu) is ALWAYS a descent direction (g^T s < 0) because
-/// (H - mu*I) is positive definite for mu < min(lambda).
-/// ||s(mu)|| is monotonically increasing in mu (as mu -> min(lambda)),
-/// guaranteeing bisection convergence.
+/// Box constraints handled by single-pass active-set: fix violated variables at
+/// their bounds, fold their coupling into the gradient, re-solve the reduced step.
 ///
-/// Box constraints handled by single-pass active-set: fix violated variables
-/// at their bounds, adjust effective gradient for coupling, re-solve reduced TRS.
+/// The trust radius is driven by the residual, not the energy: rho compares the
+/// achieved reduction of ||g||^2 with the reduction the linear model g + H s
+/// predicted for the step (the energy can rise on the way to a saddle).
 ///
 /// References:
 ///   Nocedal, J.; Wright, S. J. Numerical Optimization, 2nd ed.; Springer: New York, 2006;
-///     Ch. 4 (trust region)
-///   More, J. J.; Sorensen, D. C. SIAM J. Sci. Stat. Comput. 1983, 4, 553 (level shift for TRS)
+///     Ch. 4 (trust region), Ch. 11 (trust region for nonlinear equations)
+///   Baker, J. J. Comput. Chem. 1986, 7, 385 (eigenvector following)
+///   Cerjan, C. J.; Miller, W. H. J. Chem. Phys. 1981, 75, 2800
 ///   Helmich-Paris, B. J. Chem. Phys. 2021, 154, 164104
-///   Helmich-Paris, B. J. Chem. Phys. 2022, 156, 204104
 
 #include <vector>
 #include <cmath>
@@ -70,17 +74,19 @@ namespace reks {
 
 /// Result of a single TRAH step computation.
 ///
-/// predicted_decrease = pred_orb + sum_b pred_fon[b] + sum_b pred_cross[b].
-/// Block-diagonal Hessian (FON blocks decouple) gives zero FON x FON cross
-/// terms. pred_fon/pred_cross indexed by FON block b, parallel to
-/// CombinedGradient::fon_blocks.
+/// predicted_decrease = pred_orb + sum_b pred_fon[b] + sum_b pred_cross[b] is the
+/// quadratic-model energy change -(g^T s + 0.5 s^T H s); it is negative for a step
+/// climbing to a saddle and is reported for diagnostics only. Block-diagonal Hessian
+/// (FON blocks decouple) gives zero FON x FON cross terms. pred_fon/pred_cross
+/// indexed by FON block b, parallel to CombinedGradient::fon_blocks.
 struct TRAHResult {
     std::vector<double> step;       ///< Step vector (size N)
-    double predicted_decrease;      ///< Predicted energy decrease (positive = good)
+    double predicted_decrease;      ///< Quadratic-model energy decrease (positive = down)
     double pred_orb = 0.0;          ///< Orbital subspace contribution
     std::vector<double> pred_fon;     ///< FON subspace contribution, per FON block
     std::vector<double> pred_cross;   ///< Orbital x FON cross contribution, per FON block
-    double mu;                      ///< AH eigenvalue (level shift)
+    double mu;                      ///< Damping shift (0 = pure Newton step)
+    double pred_gnorm_sq;           ///< ||g + H s||^2 predicted by the linear residual model
     int n_active_bounds;            ///< Number of variables fixed at bounds
     bool step_on_boundary;          ///< Step reached trust region boundary
 };
@@ -88,24 +94,24 @@ struct TRAHResult {
 /// Persistent state across macro-iterations for trust-radius management
 struct TRAHState {
     double trust_radius = 0.4;     ///< Current trust radius
-    double prev_energy = 0.0;      ///< E_SA from previous macro-iteration
-    double prev_predicted = 0.0;   ///< Predicted decrease from previous step
+    double prev_gnorm_sq = 0.0;    ///< ||g||^2 the previous step started from
+    double prev_pred_gnorm_sq = 0.0;  ///< ||g + H s||^2 the previous step predicted
     double prev_pred_orb = 0.0;        ///< Previous pred: orbital contribution
     std::vector<double> prev_pred_fon;     ///< Previous pred: FON per FON block
     std::vector<double> prev_pred_cross;   ///< Previous pred: orbital x FON cross per FON block
-    bool initialized = false;      ///< Has prev_energy been set?
-    double prev_rho = 1.0;         ///< rho from previous step (actual/predicted)
+    bool initialized = false;      ///< Has a step been taken?
+    double prev_rho = 1.0;         ///< rho from previous step (actual/predicted residual reduction)
     bool prev_step_on_boundary = false;  ///< Whether previous step hit TR boundary
 
     static constexpr double TR_MIN = 0.01;  ///< Minimum trust radius
     static constexpr double TR_MAX = 2.0;   ///< Maximum trust radius
 };
 
-/// Pure-math trust-region augmented Hessian solver.
+/// Pure-math trust-region Newton solver for the joint stationary point.
 /// All methods are static. Cost: O(N^3) for the eigendecomposition.
 class TrustRegionSolver {
    public:
-    /// Compute trust-region step with box constraints.
+    /// Compute the damped Newton step with box constraints.
     ///
     /// @param g       Gradient vector (size N)
     /// @param H       Hessian matrix (N*N, row-major)
@@ -113,7 +119,7 @@ class TrustRegionSolver {
     /// @param upper   Upper bounds on x (size N; use +1e30 for unconstrained)
     /// @param x       Current point (size N)
     /// @param state   Trust region state (read-only: uses trust_radius)
-    /// @return        TRAHResult with step, predicted decrease, diagnostics
+    /// @return        TRAHResult with step, predicted quantities, diagnostics
     static TRAHResult compute_step(const std::vector<double>& g, const std::vector<double>& H,
                                    const std::vector<double>& lower, const std::vector<double>& upper,
                                    const std::vector<double>& x, const TRAHState& state) {
@@ -123,14 +129,15 @@ class TrustRegionSolver {
         result.step.assign(N, 0.0);
         result.predicted_decrease = 0.0;
         result.mu = 0.0;
+        result.pred_gnorm_sq = 0.0;
         result.n_active_bounds = 0;
         result.step_on_boundary = false;
 
         if (N == 0 || state.trust_radius < 1e-14) return result;
 
-        // Unconstrained TRS solve over all N variables.
+        // Unconstrained damped Newton step over all N variables.
         double mu_val = 0.0;
-        solve_ah(g.data(), H.data(), N, state.trust_radius, result.step.data(), mu_val);
+        solve_damped_newton(g.data(), H.data(), N, state.trust_radius, result.step.data(), mu_val);
         result.mu = mu_val;
 
         // Box-constraint check: clamp steps that exit [lower, upper].
@@ -189,7 +196,7 @@ class TrustRegionSolver {
                 double h_eff = std::sqrt(h_sq);
                 std::vector<double> s_red(M, 0.0);
                 double mu2 = 0.0;
-                solve_ah(g_eff.data(), H_red.data(), M, h_eff, s_red.data(), mu2);
+                solve_damped_newton(g_eff.data(), H_red.data(), M, h_eff, s_red.data(), mu2);
                 for (int a = 0; a < M; ++a) {
                     result.step[free_idx[a]] = s_red[a];
                 }
@@ -200,13 +207,16 @@ class TrustRegionSolver {
         for (int i = 0; i < N; ++i) step_norm_sq += result.step[i] * result.step[i];
         result.step_on_boundary = (std::sqrt(step_norm_sq) >= 0.99 * state.trust_radius);
 
-        // Predicted decrease on the actual (post-clamp) step, so rho stays meaningful.
+        // Model quantities on the actual (post-clamp) step.
         result.predicted_decrease = predicted_decrease(g.data(), H.data(), result.step.data(), N);
+        result.pred_gnorm_sq = predicted_gnorm_sq(g.data(), H.data(), result.step.data(), N);
 
         return result;
     }
 
-    /// Update trust radius after observing actual energy.
+    /// Update trust radius from the observed residual reduction.
+    ///
+    ///   rho = (||g_prev||^2 - ||g_now||^2) / (||g_prev||^2 - ||g_prev + H s||^2)
     ///
     /// Schedule (Nocedal-Wright with boundary-aware expansion):
     ///   rho > 0.75 AND step on boundary :  TR *= 2.0  (model accurate, TR was binding)
@@ -216,40 +226,33 @@ class TrustRegionSolver {
     ///   rho < 0                          :  TR *= 0.5, step always accepted (no-reject policy)
     ///
     /// No-reject: a rejected step wastes an SCF iteration; TR shrinkage alone is
-    /// sufficient safety.
+    /// sufficient safety. A vanishing predicted reduction (converged residual) leaves
+    /// the radius unchanged.
     ///
-    /// @param actual_energy  Current E_SA = sum(C_L * E_L)
-    /// @param state          Modified: trust_radius updated, prev_energy stored
-    static void update_trust_radius(double actual_energy, TRAHState& state) {
-        if (!state.initialized) {
-            state.prev_energy = actual_energy;
-            state.initialized = true;
-            return;
+    /// @param gnorm_sq  ||g||^2 at the point the previous step arrived at
+    /// @param state     Modified: trust_radius and prev_rho updated
+    static void update_trust_radius(double gnorm_sq, TRAHState& state) {
+        const double pred_reduction = state.prev_gnorm_sq - state.prev_pred_gnorm_sq;
+        if (pred_reduction <= 1e-24) return;
+
+        const double rho = (state.prev_gnorm_sq - gnorm_sq) / pred_reduction;
+        state.prev_rho = rho;
+
+        if (rho > 0.75) {
+            state.trust_radius *= state.prev_step_on_boundary ? 2.0 : 1.2;
+        } else if (rho > 0.25) {
+            state.trust_radius *= 1.05;
+        } else if (rho >= 0.0) {
+            state.trust_radius *= 0.7;
+        } else {
+            state.trust_radius *= 0.5;
         }
-
-        double actual_decrease = state.prev_energy - actual_energy;
-
-        if (state.prev_predicted > 1e-14) {
-            double rho = actual_decrease / state.prev_predicted;
-
-            if (rho > 0.75) {
-                state.trust_radius *= state.prev_step_on_boundary ? 2.0 : 1.2;
-            } else if (rho > 0.25) {
-                state.trust_radius *= 1.05;
-            } else if (rho >= 0.0) {
-                state.trust_radius *= 0.7;
-            } else {
-                state.trust_radius *= 0.5;
-            }
-        }
-        // If prev_predicted ~ 0: gradient was negligible (converged), no TR change
 
         state.trust_radius = std::clamp(state.trust_radius, TRAHState::TR_MIN, TRAHState::TR_MAX);
-        state.prev_energy = actual_energy;
     }
 
-    /// Compute predicted energy decrease for a given step.
-    /// pred = -(g^T s + 0.5 s^T H s).  Positive if step decreases energy.
+    /// Quadratic-model energy decrease for a given step.
+    /// pred = -(g^T s + 0.5 s^T H s).  Positive if the model energy goes down.
     static double predicted_decrease(const double* g, const double* H, const double* step, int N) {
         if (N == 0) return 0.0;
         // C_DGEMV, not C_DSYMV: H is only symmetric up to rounding and the full
@@ -262,16 +265,26 @@ class TrustRegionSolver {
         return -(gs + 0.5 * sHs);
     }
 
+    /// ||g + H s||^2: the residual the linear model predicts after the step.
+    static double predicted_gnorm_sq(const double* g, const double* H, const double* step, int N) {
+        if (N == 0) return 0.0;
+        std::vector<double> r(g, g + N);
+        C_DGEMV('N', N, N, 1.0, const_cast<double*>(H), N, const_cast<double*>(step), 1, 1.0,
+                r.data(), 1);
+        return C_DDOT(N, r.data(), 1, r.data(), 1);
+    }
+
    private:
-    /// Level-shift solve of the unconstrained TRS (file-level algorithm above).
+    /// Damped Newton step to the stationary point (file-level algorithm above).
     ///
     /// @param g     Gradient (size N)
     /// @param H     Hessian (NxN row-major)
     /// @param N     Problem dimension
     /// @param h     Trust radius
     /// @param step  Output: step vector (size N, caller-allocated)
-    /// @param mu    Output: level shift (mu=0 for Newton, else mu < lambda_min(H))
-    static void solve_ah(const double* g, const double* H, int N, double h, double* step, double& mu) {
+    /// @param mu    Output: damping shift (mu = 0 for the pure Newton step)
+    static void solve_damped_newton(const double* g, const double* H, int N, double h, double* step,
+                                    double& mu) {
         double g_norm_sq = 0.0;
         for (int i = 0; i < N; ++i) g_norm_sq += g[i] * g[i];
         if (g_norm_sq < 1e-28) {
@@ -290,80 +303,61 @@ class TrustRegionSolver {
         std::vector<double> gt(N, 0.0);
         C_DGEMV('T', N, N, 1.0, V.data(), N, const_cast<double*>(g), 1, 0.0, gt.data(), 1);
 
-        double lambda_min = lambda[0];
-
-        // Newton step (mu=0) if H is PD and fits: ||s||^2 = sum_i gt[i]^2/lambda[i]^2 <= h^2
-        if (lambda_min > 1e-10) {
-            double newton_norm_sq = 0.0;
-            for (int i = 0; i < N; ++i) {
-                newton_norm_sq += gt[i] * gt[i] / (lambda[i] * lambda[i]);
-            }
-            if (std::sqrt(newton_norm_sq) <= h) {
-                mu = 0.0;
-                build_step_from_eigdecomp(gt, lambda, V, N, 0.0, step);
-                return;
-            }
-        }
-
-        // Level-shift bisection to find ||s(mu)|| = h
-        //
-        // ||s(mu)||^2 = sum_i gt[i]^2 / (lambda[i] - mu)^2
-        // is monotonically increasing as mu -> lambda_min from below.
-        // At mu = -inf: ||s|| -> 0.  At mu -> lambda_min^-: ||s|| -> inf.
-
+        // ||s(mu)||^2 = sum_i gt[i]^2 / (|lambda[i]| + mu)^2, decreasing in mu >= 0.
         auto step_norm_at = [&](double trial_mu) -> double {
             double norm_sq = 0.0;
             for (int i = 0; i < N; ++i) {
-                double d = lambda[i] - trial_mu;
-                norm_sq += gt[i] * gt[i] / (d * d);
+                const double d = std::abs(lambda[i]) + trial_mu;
+                norm_sq += (d > 0.0) ? gt[i] * gt[i] / (d * d) : 0.0;
             }
             return std::sqrt(norm_sq);
         };
 
-        double mu_hi = lambda_min - 1e-8;  // Just below lambda_min: large step
-        double mu_lo = lambda_min - 10.0;  // Far below: small step
-
-        // Ensure mu_lo gives step norm < h
-        for (int i = 0; i < 30 && step_norm_at(mu_lo) > h; ++i) {
-            mu_lo = 2.0 * mu_lo - lambda_min;
-        }
-
-        // Handle hard case: even near lambda_min, step is small
-        // (gradient orthogonal to eigenvector of lambda_min)
-        if (step_norm_at(mu_hi) <= h) {
-            mu = mu_hi;
-            build_step_from_eigdecomp(gt, lambda, V, N, mu, step);
+        // Pure Newton step when every mode is resolved and the step fits.
+        constexpr double lambda_singular = 1e-10;
+        bool singular = false;
+        for (int i = 0; i < N; ++i)
+            if (std::abs(lambda[i]) <= lambda_singular && std::abs(gt[i]) > 1e-14) singular = true;
+        if (!singular && step_norm_at(0.0) <= h) {
+            mu = 0.0;
+            build_step_from_eigdecomp(gt, lambda, V, N, 0.0, step);
             return;
         }
 
-        mu = mu_lo;
-        static constexpr int MAX_BISECT = 50;
-
+        // Bisection on mu in [0, mu_hi], mu_hi = ||g|| / h bounding ||s(mu_hi)|| <= h.
+        double mu_lo = 0.0;
+        double mu_hi = std::sqrt(g_norm_sq) / h;
+        static constexpr int MAX_BISECT = 60;
+        mu = mu_hi;
         for (int iter = 0; iter < MAX_BISECT; ++iter) {
-            double mu_mid = 0.5 * (mu_lo + mu_hi);
-            double sn = step_norm_at(mu_mid);
-
+            const double mu_mid = 0.5 * (mu_lo + mu_hi);
+            const double sn = step_norm_at(mu_mid);
             if (sn > h) {
-                mu_hi = mu_mid;  // Step too large: shift further from lambda_min
+                mu_lo = mu_mid;  // Step too large: damp harder
             } else {
-                mu_lo = mu_mid;  // Step too small: shift closer to lambda_min
+                mu_hi = mu_mid;  // Step fits: damp less
+                mu = mu_mid;
             }
-
-            mu = mu_mid;
-
             // Converged: step norm within 0.1% of trust radius
-            if (std::abs(sn / h - 1.0) < 1e-3) break;
+            if (std::abs(sn / h - 1.0) < 1e-3) {
+                mu = mu_mid;
+                break;
+            }
         }
 
         build_step_from_eigdecomp(gt, lambda, V, N, mu, step);
     }
 
-    /// Compute step from H eigendecomposition and level shift:
-    ///   s = -sum_i (gt[i] / (lambda[i] - mu)) * V[:,i]
+    /// Compute step from H eigendecomposition and damping shift:
+    ///   s = -sum_i gt[i] / (lambda[i] + sgn(lambda[i]) mu) * V[:,i]
     static void build_step_from_eigdecomp(const std::vector<double>& gt, const std::vector<double>& lambda,
                                           const std::vector<double>& V, int N, double mu, double* step) {
         std::vector<double> coeff(N);
-        for (int i = 0; i < N; ++i) coeff[i] = -gt[i] / (lambda[i] - mu);
+        for (int i = 0; i < N; ++i) {
+            const double sgn = (lambda[i] < 0.0) ? -1.0 : 1.0;
+            const double d = lambda[i] + sgn * mu;
+            coeff[i] = (d != 0.0) ? -gt[i] / d : 0.0;
+        }
         // s = V coeff; transa='N' since eigenvector i is column i of row-major V.
         // beta = 0 overwrites every entry of step.
         C_DGEMV('N', N, N, 1.0, const_cast<double*>(V.data()), N, coeff.data(), 1, 0.0, step, 1);

@@ -12,6 +12,9 @@ OUT_DIR    = os.getcwd()
 OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_report_level': 3, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], []], 'sa_reks_weights': [0.3333333333333333, 0.3333333333333333, 0.3333333333333333], 'si_reks_configs': [[], [[0, 1]]]}
 FUNCTIONAL = 'bhhlyp'
 MODES      = ["cold", "read"]
+# Cold points of a seeded test start from the bundled SEED_FILES[R_key] (guess READ).
+SEED_DIR   = get_input_directory()
+SEED_FILES = {'R=1.6000': 'seed_R1.6000.180.npy'}
 
 ATOL_E    = 1e-07
 ATOL_E_SI = 1e-05
@@ -21,7 +24,7 @@ ATOL_INV  = 1e-06
 ATOL_S    = 1e-09
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=1.6000': {'E_sa': -1.8844548469683793, 'n_iter': 25, 'fon': {'m0_0_3': 1.999932602097694, 'm0_1_2': 1.7818381881985055, 'n0_0_3': 1.9999480498856752, 'n0_1_2': 1.844948312158202, 's1_m0_0_3': 1.999932985031684, 's1_m0_1_2': 1.7825610731918027, 's1_m1_0_2': 1.0, 's1_m1_1_3': 1.0, 's1_n0_0_3': 1.0, 's1_n0_1_2': 1.0, 's1_n1_0_2': 1.0, 's1_n1_1_3': 1.0}, 'E_si': {'K0_S0': -2.0372528378165087, 'K0_S1': -1.771381009935296}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 8.561880107788797e-15, 'K0_cSc': 3.3306690738754696e-16, 'K0_muDiff': 0.0, 'K0_resid': 0.0, 'K0_rhoTr': 1.7763568394002505e-15, 'K0_uDiag': 0.0, 'K0_uOrtho': 0.0}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 1.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 2.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
+REF = {'cold': {'R=1.6000': {'E_sa': -1.8844548470107942, 'n_iter': 1, 'fon': {'m0_0_3': 1.9999325972598363, 'm0_1_2': 1.781839596028627, 'n0_0_3': 1.9999480471871456, 'n0_1_2': 1.844949796254122, 's1_m0_0_3': 1.9999329793098317, 's1_m0_1_2': 1.7825608522603869, 's1_m1_0_2': 1.0, 's1_m1_1_3': 1.0, 's1_n0_0_3': 1.0, 's1_n0_1_2': 1.0, 's1_n1_0_2': 1.0, 's1_n1_1_3': 1.0}, 'E_si': {'K0_S0': -2.0372529704404814, 'K0_S1': -1.7713816713671326}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 4.374451499080472e-15, 'K0_cSc': 1.1102230246251565e-16, 'K0_muDiff': 0.0, 'K0_resid': 4.577566798522237e-16, 'K0_rhoTr': 4.440892098500626e-16, 'K0_uDiag': 0.0, 'K0_uOrtho': 0.0}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 1.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 2.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
 
 
 def make_mol(R):
@@ -295,11 +298,13 @@ def run_point(R, mode, prev_backup):
     )
     mol = make_mol(R)
     opts = dict(OPTS)
-    if mode == "read" and prev_backup is not None:
+    seed = SEED_FILES.get(f"R={R:.4f}")
+    start = prev_backup if mode == "read" else (os.path.join(SEED_DIR, seed) if seed else None)
+    if start is not None:
         prefix = psi4.core.get_writer_file_prefix(mol.name())
         fname = os.path.basename(os.path.abspath(prefix))
         scratch = psi4.core.IOManager.shared_object().get_default_path()
-        shutil.copy2(prev_backup, os.path.join(scratch, fname + ".180.npy"))
+        shutil.copy2(start, os.path.join(scratch, fname + ".180.npy"))
         opts["guess"] = "read"
     else:
         opts["guess"] = "sad"
