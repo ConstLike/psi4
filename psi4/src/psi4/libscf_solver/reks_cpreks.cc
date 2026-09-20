@@ -35,6 +35,7 @@
 #include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/process.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -1554,21 +1555,25 @@ class GenericRowJK final : public RowJK {
 };
 
 /// RowJK on the fitted tensor of the SCF's MemDFJK. Its DFHelper (STORE, metric
-/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2; the one-index transform
-/// B[m][Q][p] = sum_n B^Q_mn Ca_np (nso x (naux nmo), built once through
-/// DFHelper::transform() with the identity as the left space, after which the AO
-/// tensor is released) is the working tensor: every MO-side tensor is one DGEMM
-/// over m against it, the joint (o, Q) index of a class of window orbitals
-/// [o0, o0 + nk) one contiguous block of nk naux rows of length nmo. With the
-/// once-per-solve window tensor T[o][Q][p] = (Q|o p) (o over Cocc = Ca[:, 0:n_p))
-/// and, per round, X[c n_p + o][Q][p] = (Q|o~_c p) of the stacked rotated windows
+/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 and DFHelper::transform()
+/// yields C_1^T B^Q C_2 from it. In "pQq" order the transformed tensor of a space
+/// C is T[o][Q][p] = (Q|o p) (o over C, p over the right space; Matrix n x
+/// (naux nmo)), so the joint (o, Q) index of a class of window orbitals [o0, o0 +
+/// nk) is one contiguous block of nk naux rows of length nmo. When the one-index
+/// transform B[m][Q][p] = sum_n B^Q_mn Ca_np (nso x (naux nmo)) fits the free
+/// memory it is built once, the AO tensor is released and every MO-side tensor is
+/// one DGEMM over m against it (half the per-round flops of the two helper
+/// contractions); otherwise the helper transforms from the AO tensor per round.
+/// With the once-per-solve window tensor T (o over Cocc = Ca[:, 0:n_p)) and, per
+/// round, X[c n_p + o][Q][p] = (Q|o~_c p) of the stacked rotated windows
 /// [CY_0 | CY_1 | ...] ((Q|o' o~) = X[c n_p + o][Q][o'] by the symmetry of B^Q):
 ///   rows(J[B])    = sum_Q t_Q T[.][Q][.],   t_Q = sum_{o in cls} X[c n_p + o][Q][o]
 ///   rows(K[B])    = sum_{(o,Q) in cls} X[c n_p + o][Q][o'] T[o][Q][p']
 ///   rows(K[B]^T)  = sum_{(o,Q) in cls} T[o][Q][o'] X[c n_p + o][Q][p']
 /// (two DGEMMs of width nk naux per class), and the active pair rows from T
 /// alone: J[E_pq] with t_Q = T[o_p][Q][o_q], K[E_pq] rows = sum_Q T[o_p][Q][o']
-/// T[o_q][Q][p'], K^T with p <-> q.
+/// T[o_q][Q][p'], K^T with p <-> q. Without exchange the per-round helper
+/// transform reads the window only (p over Cocc), the block t_Q reads.
 class DfRowJK final : public RowJK {
    public:
     DfRowJK(std::shared_ptr<DFHelper> dfh, const SharedMatrix& Ca, int Ncore,
@@ -1586,8 +1591,28 @@ class DfRowJK final : public RowJK {
                     "of Ca (active_mo[i] == Ncore + i).");
         }
         Cocc_ = window_columns(Ca, Ncore, active_mo);
-        build_mQp();
-        oQp_ = rows_of_mQp(Cocc_);
+        dfh_->set_MO_core(true);
+        // The one-index tensor and the transient of its build (a block and the helper's
+        // copy of it) must fit beside the AO tensor, which goes only afterwards.
+        const size_t row_doubles = static_cast<size_t>(naux_) * nmo_;
+        const uint64_t mem_limit = Process::environment.get_memory();
+        const uint64_t used = rss_now();
+        const size_t free_doubles = (mem_limit > used ? mem_limit - used : 0) / sizeof(double);
+        const int rows = block_rows(row_doubles);
+        const size_t need = (static_cast<size_t>(nso_) + 2 * static_cast<size_t>(rows)) * row_doubles;
+        if (need <= free_doubles) {
+            nx_ = nmo_;
+            build_mQp(rows);
+            oQp_ = rows_of_mQp(Cocc_);
+            outfile->Printf("       CP-REKS DF rows: one-index tensor (Q|m p), %.2f GiB, AO tensor released\n",
+                            8.0 * nso_ * row_doubles / 1073741824.0);
+        } else {
+            nx_ = do_K_ ? nmo_ : n_p_;
+            oQp_ = transform_rows("oQp", Cocc_, Ca_);
+            outfile->Printf("       CP-REKS DF rows: per-round transform from the AO tensor "
+                            "(one-index tensor needs %.2f GiB, %.2f GiB free)\n",
+                            8.0 * need / 1073741824.0, 8.0 * free_doubles / 1073741824.0);
+        }
     }
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
@@ -1602,8 +1627,12 @@ class DfRowJK final : public RowJK {
                 C_DCOPY(n_p_, CYs[c]->pointer(0)[mu], 1, &stack->pointer(0)[mu][c * n_p_], 1);
         }
         timer_on("DfRowJK: transform");
-        if (!X_ || X_->rowspi()[0] < nY * n_p_) X_ = std::make_shared<Matrix>("cyQp", nY * n_p_, naux_ * nmo_);
-        rows_of_mQp(stack, X_->pointer(0)[0]);
+        if (mQp_) {
+            if (!X_ || X_->rowspi()[0] < nY * n_p_) X_ = std::make_shared<Matrix>("cyQp", nY * n_p_, naux_ * nmo_);
+            rows_of_mQp(stack, X_->pointer(0)[0]);
+        } else {
+            X_ = transform_rows("cyQp", stack, do_K_ ? Ca_ : Cocc_);
+        }
         timer_off("DfRowJK: transform");
 
         rows_Ksym.assign(static_cast<size_t>(do_K_ ? nY : 0),
@@ -1618,7 +1647,7 @@ class DfRowJK final : public RowJK {
                 double* Xc = X_->pointer(0)[c * n_p_ + o0];
                 double* Tc = oQp_->pointer(0)[o0];
                 for (int o = 0; o < nk; ++o)
-                    C_DAXPY(naux_, 1.0, Xc + static_cast<size_t>(o) * naux_ * nmo_ + (o0 + o), nmo_,
+                    C_DAXPY(naux_, 1.0, Xc + static_cast<size_t>(o) * naux_ * nx_ + (o0 + o), nx_,
                             Tmat.data() + c * n_cls + k, M);
                 if (do_K_) rows_Ksym[c][k] = exchange_rows(Xc, Tc, nk * naux_);
             }
@@ -1649,28 +1678,37 @@ class DfRowJK final : public RowJK {
     }
 
    private:
-    // The one-index tensor mQp_[m][Q][p] = sum_n B^Q_mn Ca_np through the helper's
-    // "pQq" transform with blocks of identity columns as the left space (the block's
-    // rows land as [m][Q][p] for m in the block; the helper keeps its own copy of each
-    // block until the next is asked for, so a block and its copy take half of the
-    // helper's memory allowance at most), then the AO tensor is released.
-    void build_mQp() {
-        mQp_ = std::make_shared<Matrix>("mQp", nso_, naux_ * nmo_);
-        dfh_->set_MO_core(true);
-        const size_t row_doubles = static_cast<size_t>(naux_) * nmo_;
+    // (L | Q | R) of the spaces L (nso x n) and R (nso x m) as a Matrix (n, naux m)
+    // through the helper, in core.
+    SharedMatrix transform_rows(const std::string& name, const SharedMatrix& L, const SharedMatrix& R) {
+        dfh_->add_space("left", L);
+        dfh_->add_space("right", R);
+        dfh_->add_transformation(name, "left", "right", "pQq");
+        dfh_->transform();
+        SharedMatrix out = dfh_->get_tensor(name);
+        dfh_->clear_spaces();
+        dfh_->clear_transformations();
+        return out;
+    }
+
+    // AO rows per block of the one-index build: a block and the helper's copy of it
+    // take at most half of the helper's memory allowance.
+    int block_rows(size_t row_doubles) const {
         const size_t fit = dfh_->get_memory() / 4 / row_doubles;
-        const int rows = static_cast<int>(std::max<size_t>(1, std::min<size_t>(nso_, fit)));
+        return static_cast<int>(std::max<size_t>(1, std::min<size_t>(nso_, fit)));
+    }
+
+    // The one-index tensor mQp_[m][Q][p] = sum_n B^Q_mn Ca_np through the helper's
+    // "pQq" transform with blocks of rows identity columns as the left space (the
+    // block's rows land as [m][Q][p] for m in the block; the helper keeps its own copy
+    // of each block until the next is asked for), then the AO tensor is released.
+    void build_mQp(int rows) {
+        mQp_ = std::make_shared<Matrix>("mQp", nso_, naux_ * nmo_);
         for (int m0 = 0; m0 < nso_; m0 += rows) {
             const int nb = std::min(rows, nso_ - m0);
             auto I = std::make_shared<Matrix>("I", nso_, nb);
             for (int b = 0; b < nb; ++b) I->pointer(0)[m0 + b][b] = 1.0;
-            dfh_->add_space("left", I);
-            dfh_->add_space("right", Ca_);
-            dfh_->add_transformation("mQp", "left", "right", "pQq");
-            dfh_->transform();
-            const SharedMatrix block = dfh_->get_tensor("mQp");
-            dfh_->clear_spaces();
-            dfh_->clear_transformations();
+            const SharedMatrix block = transform_rows("mQp", I, Ca_);
             C_DCOPY(static_cast<size_t>(nb) * naux_ * nmo_, block->pointer(0)[0], 1, mQp_->pointer(0)[m0], 1);
         }
         dfh_->release_AO_core();
@@ -1753,7 +1791,8 @@ class DfRowJK final : public RowJK {
     int n_active_ = 0;
     int n_p_ = 0;
     int naux_ = 0;
-    SharedMatrix mQp_;   ///< (Q|m p) as B[m][Q][p]: nso x (naux nmo)
+    int nx_ = 0;         ///< width of the p index of X: nmo, or n_p per-round without exchange
+    SharedMatrix mQp_;   ///< (Q|m p) as B[m][Q][p]: nso x (naux nmo); null on the per-round path
     SharedMatrix oQp_;   ///< (Q|o p) as T[o][Q][p]: n_p x (naux nmo)
     SharedMatrix X_;     ///< the round's (Q|o~ p), rows (c, o), kept across rounds
 };
