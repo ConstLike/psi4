@@ -3023,36 +3023,39 @@ BeckeWeightDerivatives::BeckeWeightDerivatives(std::shared_ptr<Molecule> molecul
     }
 }
 
-void BeckeWeightDerivatives::cell_function(int i, int j, double mu, double* s, double* ds_dmu) const {
+void BeckeWeightDerivatives::cell_function(int i, int j, double mu, double* s_ij, double* s_ji,
+                                           double* ds_dmu) const {
+    // With a_ji = -a_ij and mu_ji = -mu_ij, nu_ji = -nu_ij and dnu_ji/dmu_ji = dnu_ij/dmu_ij; the
+    // step polynomial z is odd, so s_ji = (1 + z)/2 and d s_ji/d mu_ji = d s_ij/d mu_ij.
     int natom = molecule_->natom();
     double a = amatrix_[i * natom + j];
     double nu = mu + a * (1.0 - mu * mu);
     double dnu_dmu = 1.0 - 2.0 * a * mu;
+    double z, dz_dnu;
     if (scheme_ == STRATMANN) {
         const double aS = 0.64;
         if (nu <= -aS) {
-            *s = 1.0;
-            *ds_dmu = 0.0;
+            z = -1.0;
+            dz_dnu = 0.0;
         } else if (nu >= aS) {
-            *s = 0.0;
-            *ds_dmu = 0.0;
+            z = 1.0;
+            dz_dnu = 0.0;
         } else {
             double x = nu / aS;
             double x2 = x * x;
-            double zf = x * (35 + x2 * (-35 + x2 * (21 + x2 * -5))) / 16;
-            *s = (1.0 - zf) / 2.0;
+            z = x * (35 + x2 * (-35 + x2 * (21 + x2 * -5))) / 16;
             double omx2 = 1.0 - x2;
-            double dz_dx = 35.0 * omx2 * omx2 * omx2 / 16.0;
-            *ds_dmu = -0.5 * (dz_dx / aS) * dnu_dmu;
+            dz_dnu = 35.0 * omx2 * omx2 * omx2 / 16.0 / aS;
         }
     } else {
         double f1 = nu * (3 - nu * nu) / 2;
         double f2 = f1 * (3 - f1 * f1) / 2;
-        double f3 = f2 * (3 - f2 * f2) / 2;
-        *s = (1.0 - f3) / 2.0;
-        double dp = 1.5 * (1 - nu * nu) * 1.5 * (1 - f1 * f1) * 1.5 * (1 - f2 * f2);
-        *ds_dmu = -0.5 * dp * dnu_dmu;
+        z = f2 * (3 - f2 * f2) / 2;
+        dz_dnu = 1.5 * (1 - nu * nu) * 1.5 * (1 - f1 * f1) * 1.5 * (1 - f2 * f2);
     }
+    *s_ij = (1.0 - z) / 2.0;
+    *s_ji = (1.0 + z) / 2.0;
+    *ds_dmu = -0.5 * dz_dnu * dnu_dmu;
 }
 
 double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, int A, double* dw,
@@ -3074,8 +3077,9 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
         uvec[3 * l + 2] = dz * invr;
     }
 
-    // Pair pass, for every ordered pair (i,j): mu_ij = rdiff*g, rdiff = dist_i - dist_j,
-    // g = 1/R_ij (SBECKE clamps g >= invRCut and mu in [-1,1], zeroing ds_ij/dmu at the clamp).
+    // Pair pass over the unordered pairs i > j: mu_ij = rdiff*g, rdiff = dist_i - dist_j,
+    // g = 1/R_ij (SBECKE clamps g >= invRCut and mu in [-1,1], zeroing ds/dmu at the clamp);
+    // the cell function gives both orientations s_ij, s_ji (ds_ji/dmu_ji = ds_ij/dmu_ij).
     // nzero_i/jzero_i track zero s_ij factors in row i, used by the N_i product below.
     std::vector<double>& smat = scratch.smat;
     std::vector<double>& dsmat = scratch.dsmat;   // ds_ij/dmu
@@ -3086,9 +3090,16 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
     std::fill(nzero.begin(), nzero.end(), 0);
     std::fill(jzero.begin(), jzero.end(), -1);
     const double invRCut = 1.0 / 5.0;
+    auto factor = [&](int i, int j, double s) {
+        if (s == 0.0) {
+            nzero[i]++;
+            jzero[i] = j;
+        } else {
+            prodnz[i] *= s;
+        }
+    };
     for (int i = 0; i < natom; i++) {
-        for (int j = 0; j < natom; j++) {
-            if (i == j) continue;
+        for (int j = 0; j < i; j++) {
             double g = inv_dist_[i * natom + j];
             if (scheme_ == SBECKE && g < invRCut) g = invRCut;
             double mu = (dist[i] - dist[j]) * g;
@@ -3097,16 +3108,15 @@ double BeckeWeightDerivatives::weight_derivative(double x, double y, double z, i
                 mu = (mu < 0) ? -1.0 : 1.0;
                 clipped = true;
             }
-            double s, ds_dmu;
-            cell_function(i, j, mu, &s, &ds_dmu);
-            smat[i * natom + j] = s;
-            dsmat[i * natom + j] = clipped ? 0.0 : ds_dmu;
-            if (s == 0.0) {
-                nzero[i]++;
-                jzero[i] = j;
-            } else {
-                prodnz[i] *= s;
-            }
+            double s_ij, s_ji, ds_dmu;
+            cell_function(i, j, mu, &s_ij, &s_ji, &ds_dmu);
+            if (clipped) ds_dmu = 0.0;
+            smat[i * natom + j] = s_ij;
+            smat[j * natom + i] = s_ji;
+            dsmat[i * natom + j] = ds_dmu;
+            dsmat[j * natom + i] = ds_dmu;
+            factor(i, j, s_ij);
+            factor(j, i, s_ji);
         }
     }
 

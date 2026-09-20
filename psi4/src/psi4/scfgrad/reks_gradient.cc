@@ -250,6 +250,13 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     jk->set_do_wK(is_lrc);
     if (is_lrc) jk->set_omega(functional->x_omega());
 
+    // (A|B)^-1/2 of the DF gradient's fits: the SCF's, when the energy phase fitted with
+    // MemDFJK over this auxiliary basis (REKS::finalize keeps it), else the engine's own.
+    if (auto* dfjk = dynamic_cast<DFJKGrad*>(jk.get())) {
+        SharedMatrix Jh = wfn->take_df_metric_half_inverse();
+        if (Jh && Jh->rowspi()[0] == mints->get_basisset("DF_BASIS_SCF")->nbf()) dfjk->set_metric_half_inverse(Jh);
+    }
+
     JKGradWindowFamily fam;
     fam.C_win = std::make_shared<Matrix>("C_win", nso, n_p);
     {

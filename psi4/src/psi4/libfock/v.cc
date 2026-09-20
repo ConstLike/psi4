@@ -101,19 +101,16 @@ using vmicro::CoefLayout;
 using vmicro::ExchangeStrings;
 using vmicro::KernelWorker;
 using vmicro::MicrostateChannelSums;
-using vmicro::OutputRoute;
 using vmicro::StringDensities;
 using vmicro::seconds_since;
 using vmicro::accumulate_microstate_rho_channel;
 using vmicro::batch_chunk;
 using vmicro::build_microstate_chi;
-using vmicro::evaluate_string_pairs;
-using vmicro::exchange_routes;
+using vmicro::evaluate_strings;
 using vmicro::intern_strings;
 using vmicro::pack_string_point_values;
 using vmicro::project_class_rows;
 using vmicro::stack_basis_values;
-using vmicro::string_pairs;
 
 namespace {
 /// Largest local basis (grid max_functions) for which compute_V_microstates_mo forms its
@@ -2685,7 +2682,10 @@ void UV::xc_split() {
         xc_split_description_ = "functional evaluated per key (no exchange component)";
         return;
     }
-    x_functional_ = x;
+    // Exchange is evaluated per spin string at its symmetric point, where the polarized
+    // functional at (rho_s, rho_s) equals the unpolarized one at 2 rho_s (the spin-scaling
+    // identity of exchange) at half the LibXC cost; ExchangeStrings maps the derivatives.
+    x_functional_ = x->build_unpolarized();
     c_functional_ = c;
 
     // "{LDA_X x 0.08 + GGA_X_B88 x 0.72}": the LibXC names upper-cased without psi4's XC_
@@ -3167,7 +3167,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     // its symmetric point, chunk_x strings per call, and added into the microstate outputs
     // through the spin-scaling map of ExchangeStrings.
     const int chunk_x = split_exchange() ? batch_chunk(n_strings, max_points) : 0;
-    const std::vector<std::pair<int, int>> xpairs = string_pairs(split_exchange() ? n_strings : 0);
 
     // Zero outputs and E1 accumulators.
     for (int L = 0; L < n_micro; ++L) {
@@ -3420,15 +3419,14 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         sd.gx = SDgx; sd.gy = SDgy; sd.gz = SDgz; sd.gam = SDgam;
         sd.tau = SDtau;
         const MicrostateChannelSums core_sums = sd.row(n_strings, ansatz);
-        // Exchange per string: the worker, the table, its routes, and the add-ins of every
-        // output the microstate loop reads (V from both strings at weight 0.5, the alpha
-        // names from the alpha string, the beta names from the beta string; V_GAMMA_AB has
-        // no exchange part and is left out). Empty when the functional is evaluated whole.
+        // Exchange per string: the worker, the table, and the add-ins of every output the
+        // microstate loop reads (V from both strings at weight 0.5, the alpha names from the
+        // alpha string, the beta names from the beta string; V_GAMMA_AB has no exchange part
+        // and is left out). Empty when the functional is evaluated whole.
         KernelWorker kw_x;
         kw_x.bin = ts.bin_x;
         kw_x.worker = ts.bworker_x;
         ExchangeStrings* xs = ts.xstrings.get();
-        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
         std::vector<std::pair<const char*, ExchangeStrings::AddIn>> xadd;
         if (xs) {
             std::vector<const char*> names = {"V", "V_RHO_A", "V_RHO_B"};
@@ -3486,7 +3484,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             if (xs) {
                 mark = std::chrono::steady_clock::now();
                 xs->set_block(npoints);
-                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
+                evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
                 split.xc_x += seconds_since(mark);
             }
 

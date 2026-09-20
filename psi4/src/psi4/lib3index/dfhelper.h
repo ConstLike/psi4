@@ -135,6 +135,11 @@ class PSI_API DFHelper {
     void set_metric_pow(double m_pow) { mpower_ = m_pow; }
     double get_metric_pow() { return mpower_; }
 
+    /// The fitting metric (Q|R)^m_pow as an naux x naux matrix, after initialize(): the
+    /// power the AO build formed (kept on disk or in core for the object's lifetime), or
+    /// a new one from the stored metric with this object's fitting condition.
+    SharedMatrix metric_power_matrix(double m_pow);
+
     /// fitting metric power for w integrals (defaults to -1.0) to use in
     /// wK_{m n} = C_{l a}(m l|Q)(Q|P)^-1(P|w|n s)C_{s a}
     void set_wmetric_pow(double wm_pow) { wmpower_ = wm_pow; }
@@ -153,7 +158,7 @@ class PSI_API DFHelper {
     /// @param condition: tolerrence for metric^pow
     ///
     void set_fitting_condition(double condition) { condition_ = condition; }
-    bool get_fitting_condition() { return condition_; }
+    double get_fitting_condition() { return condition_; }
 
 
     ///

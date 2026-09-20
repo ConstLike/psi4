@@ -1081,20 +1081,41 @@ void DFJKGrad::build_AB_inv_terms() {
 
     int naux = auxiliary_->nbf();
 
-    // => Fitting Metric Full Inverse <= //
-
-    auto metric = std::make_shared<FittingMetric>(auxiliary_, true);
-    metric->form_full_eig_inverse(condition_);
-    SharedMatrix J = metric->get_metric();
-    double** Jp = J->pointer();
-
     // => Window: W = (A|B)^-1 (B|IJ), Y_t = (A|B)^-1 (B|I~J) (and the erf pair) <= //
+    //
+    // Applied as two products with (A|B)^-1/2 (the caller's, e.g. the SCF's fitting factor, or
+    // formed here at condition_), never through an explicit (A|B)^-1: its elements are
+    // ~1/lambda_min and their rounding, ~naux lambda_min^-1 eps, enters the O(1) fitted
+    // quantities as a relative error eps ||J^-1|| ||T|| / ||W|| -- seven digits lost at a
+    // condition number of 5e7 -- while the gradient is first order in that error.
     if (family_) {
+        timer_on("JKGrad: AB metric inverse");
+        SharedMatrix Jh = metric_half_inverse_;
+        if (Jh) {
+            if (Jh->rowspi()[0] != naux || Jh->colspi()[0] != naux)
+                throw PSIEXCEPTION("DFJKGrad: the supplied metric factor does not match the auxiliary basis.");
+        } else {
+            auto metric = std::make_shared<FittingMetric>(auxiliary_, true);
+            metric->form_fitting_metric();
+            Jh = metric->get_metric();
+            Jh->power(-0.5, condition_);
+        }
+        double** Jhp = Jh->pointer();
+        timer_off("JKGrad: AB metric inverse");
+
+        timer_on("JKGrad: AB window fits");
+        // Debug: the fit residual ||(A|B) W - T|| / ||T|| of the window tensor, for this route
+        // and for the explicit eigen-inverse, measures the digits each keeps at this metric's
+        // condition number.
+        SharedMatrix W_raw = (debug_ >= 1 && win_W_) ? win_W_->clone() : nullptr;
         auto fit = [&](SharedMatrix& T) {
             if (!T) return;
             const size_t cols = T->colspi()[0];
+            auto half = std::make_shared<Matrix>(T->name(), naux, cols);
             auto out = std::make_shared<Matrix>(T->name(), naux, cols);
-            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jp[0], naux, T->pointer()[0], cols, 0.0,
+            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jhp[0], naux, T->pointer()[0], cols, 0.0,
+                    half->pointer()[0], cols);
+            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jhp[0], naux, half->pointer()[0], cols, 0.0,
                     out->pointer()[0], cols);
             T = out;
         };
@@ -1102,8 +1123,36 @@ void DFJKGrad::build_AB_inv_terms() {
         fit(win_Ww_);
         for (auto& Y : win_Y_) fit(Y);
         for (auto& Y : win_Yw_) fit(Y);
+        if (W_raw) {
+            const size_t cols = W_raw->colspi()[0];
+            auto metric = std::make_shared<FittingMetric>(auxiliary_, true);
+            metric->form_fitting_metric();
+            SharedMatrix Jraw = metric->get_metric();
+            auto Jinv = Jraw->clone();
+            Jinv->power(-1.0, condition_);
+            auto W_inv = std::make_shared<Matrix>("W_inv", naux, cols);
+            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jinv->pointer()[0], naux, W_raw->pointer()[0], cols, 0.0,
+                    W_inv->pointer()[0], cols);
+            auto residual = [&](const SharedMatrix& W) {
+                auto R = std::make_shared<Matrix>("R", naux, cols);
+                C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jraw->pointer()[0], naux, W->pointer()[0], cols, 0.0,
+                        R->pointer()[0], cols);
+                R->subtract(W_raw);
+                return R->rms() / W_raw->rms();
+            };
+            outfile->Printf("  [JKGrad] window fit residual ||J W - T||/||T||: J^-1/2 twice %.3e, explicit J^-1 %.3e\n",
+                            residual(win_W_), residual(W_inv));
+        }
+        timer_off("JKGrad: AB window fits");
         return;
     }
+
+    // => Fitting Metric Full Inverse <= //
+
+    auto metric = std::make_shared<FittingMetric>(auxiliary_, true);
+    metric->form_full_eig_inverse(condition_);
+    SharedMatrix J = metric->get_metric();
+    double** Jp = J->pointer();
 
     // => Single-density path: d_A = (A|B)^{-1} c_B in place; the Coulomb aux density d d^T <= //
     if (do_J_) {
@@ -1589,6 +1638,10 @@ void DFJKGrad::build_Amn_x_terms() {
         if (row_cost == 0L) row_cost = nso * (size_t)nso;
         size_t rows = block_memory() / row_cost;
         rows = (rows > naux ? naux : rows);
+        // Window path: no stripes are re-read per block, so beyond a few hundred aux rows a
+        // larger block only grows the (rows x nso^2) slot buffers; the block DGEMMs are
+        // already long at this size.
+        if (window) rows = std::min(rows, (size_t)256);
         rows = (rows < maxP ? maxP : rows);
         max_rows = (int)rows;
     }
@@ -1707,6 +1760,7 @@ void DFJKGrad::build_Amn_x_terms() {
         // per aux row, then one block-wide DGEMM against F_t^T = [C_win | CY]^T
         // (C_win M^A and C_win alone without a response).
         if (window) {
+            timer_on("JKGrad: Amnx window form");
             auto form = [&](const SharedMatrix& M, const SharedMatrix& N, int slot, double** out) {
                 double** Mp = M->pointer();
                 double** Np = (N ? N->pointer() : nullptr);
@@ -1730,6 +1784,7 @@ void DFJKGrad::build_Amn_x_terms() {
             for (int a = 0; a < nJ; a++) form(win_MJ_[j_slots[a]], win_NJ_[j_slots[a]], j_slots[a], Jmnp[a]);
             for (int a = 0; a < nK; a++) form(win_MK_[k_slots[a]], win_NK_[k_slots[a]], k_slots[a], Kmnp[a]);
             for (int a = 0; a < nW; a++) form(win_MwK_[w_slots[a]], win_NwK_[w_slots[a]], w_slots[a], wKmnp[a]);
+            timer_off("JKGrad: Amnx window form");
         }
 
         // Single-density path: Jmn^A = d_A Dt_mn; Kmn^A / wKmn^A from the fitted
@@ -1762,6 +1817,7 @@ void DFJKGrad::build_Amn_x_terms() {
             }
         }
         // > Integrals < //
+        timer_on("JKGrad: Amnx integrals");
         int nthread_df = df_ints_num_threads_;
 #pragma omp parallel for schedule(dynamic) num_threads(nthread_df)
         for (long int PMN = 0L; PMN < static_cast<long>(NP) * npairs; PMN++) {
@@ -1913,6 +1969,7 @@ void DFJKGrad::build_Amn_x_terms() {
                 }
             }
         }
+        timer_off("JKGrad: Amnx integrals");
     }
 
     // => Temporary Gradient Reduction <= //

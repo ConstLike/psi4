@@ -152,6 +152,9 @@ class SuperFunctional {
     // Check if we can edit this Superfunctional
     void can_edit();
 
+    // A complete copy at the given polarization: the body of build_polarized / build_unpolarized.
+    std::shared_ptr<SuperFunctional> clone(bool unpolarized);
+
    public:
     // => Constructors (Use the factory constructor, or really know what's up) <= //
 
@@ -165,6 +168,9 @@ class SuperFunctional {
     // Clones a *polarized*, complete superfunctional. Used, e.g., in spin-symmetry-
     // breaking eigenvectors of the MO hessian or linear response eigenproblem.
     std::shared_ptr<SuperFunctional> build_polarized();
+    // Clones an *unpolarized*, complete superfunctional: the same functional evaluated at
+    // the total density of a spin-symmetric point (rho_a = rho_b = rho / 2).
+    std::shared_ptr<SuperFunctional> build_unpolarized();
     // Builds a worker version of the superfunctional
     std::shared_ptr<SuperFunctional> build_worker();
 

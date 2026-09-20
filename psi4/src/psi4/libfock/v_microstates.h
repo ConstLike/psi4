@@ -38,6 +38,7 @@
 
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/vector.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -196,16 +197,21 @@ inline void pack_string_point_values(int npoints, int ansatz, size_t off, int sa
 /// Exchange outputs of every spin string on one block and the spin-scaling map that adds
 /// them into the outputs of a key. Exchange is spin-separable, E_x[rho_a, rho_b] = g[rho_a]
 /// + g[rho_b], so at the symmetric point of string s, (rho_s, rho_s, gamma_ss, gamma_ss,
-/// gamma_ss[, tau_s, tau_s]), the polarized exchange worker returns V = 2 g[rho_s] and
-/// V_RHO_A = g'[rho_s] (and likewise every other alpha derivative); for the key (str_a,
-/// str_b) the same-spin outputs read those alpha columns off the string of that spin (the
-/// beta name reads the alpha column of str_b); a pair gets 0.5 V from each string, so
-/// 0.5 V_a + 0.5 V_b = g[rho_a] + g[rho_b], and every alpha/beta cross derivative
-/// (V_GAMMA_AB, V_RHO_A_RHO_B, the mixed gamma-gamma and rho-gamma ones) is zero.
-/// The table holds, per string, the columns the worker provides among the candidates of
-/// its derivative level: V, V_RHO_A, V_GAMMA_AA, V_TAU_A at deriv 1, plus V_RHO_A_RHO_A,
-/// V_RHO_A_GAMMA_AA, V_GAMMA_AA_GAMMA_AA at deriv 2; row[s] is string s's region on the
-/// current block, [ncol][npoints].
+/// gamma_ss[, tau_s, tau_s]), the polarized functional returns V = 2 g[rho_s] and every
+/// alpha derivative of g, and the unpolarized worker at the total density (2 rho_s,
+/// 4 gamma_ss[, 2 tau_s]) returns the same V and the total-density derivatives of
+/// E^u[rho] = 2 g[rho / 2]: d/drho = g', d/dsigma = g_gamma / 2, d2/drho2 = g'' / 2,
+/// d2/drho dsigma = g_{rho gamma} / 4, d2/dsigma2 = g_{gamma gamma} / 8, and d/dtau = g_tau
+/// (psi4's V_TAU carries the same 1/2 in both polarizations). The strings are evaluated
+/// with that worker at half the LibXC cost and the columns carry the inverse factors: for
+/// the key (str_a, str_b) the same-spin outputs read the columns off the string of that
+/// spin (the beta name reads the column of str_b) with the column weight; a pair gets
+/// 0.5 V from each string, so 0.5 V_a + 0.5 V_b = g[rho_a] + g[rho_b], and every
+/// alpha/beta cross derivative (V_GAMMA_AB, V_RHO_A_RHO_B, the mixed gamma-gamma and
+/// rho-gamma ones) is zero. The table holds, per string, the columns the worker provides
+/// among the candidates of its derivative level: V, V_RHO_A, V_GAMMA_AA, V_TAU_A at
+/// deriv 1, plus V_RHO_A_RHO_A, V_RHO_A_GAMMA_AA, V_GAMMA_AA_GAMMA_AA at deriv 2; row[s] is
+/// string s's region on the current block, [ncol][npoints].
 struct ExchangeStrings {
     /// One table column: the worker output stored, the beta-string name it also serves,
     /// and the weight of its add-in.
@@ -219,14 +225,16 @@ struct ExchangeStrings {
     std::vector<double*> row;
 
     void build(SuperFunctional& worker, int n_strings, int max_points) {
+        if (!worker.is_unpolarized())
+            throw PSIEXCEPTION("ExchangeStrings: the exchange worker must be unpolarized.");
         static const Column candidates[] = {
             {"V", "V", 0.5},
             {"V_RHO_A", "V_RHO_B", 1.0},
-            {"V_GAMMA_AA", "V_GAMMA_BB", 1.0},
+            {"V_GAMMA_AA", "V_GAMMA_BB", 2.0},
             {"V_TAU_A", "V_TAU_B", 1.0},
-            {"V_RHO_A_RHO_A", "V_RHO_B_RHO_B", 1.0},
-            {"V_RHO_A_GAMMA_AA", "V_RHO_B_GAMMA_BB", 1.0},
-            {"V_GAMMA_AA_GAMMA_AA", "V_GAMMA_BB_GAMMA_BB", 1.0}};
+            {"V_RHO_A_RHO_A", "V_RHO_B_RHO_B", 2.0},
+            {"V_RHO_A_GAMMA_AA", "V_RHO_B_GAMMA_BB", 4.0},
+            {"V_GAMMA_AA_GAMMA_AA", "V_GAMMA_BB_GAMMA_BB", 8.0}};
         columns.clear();
         for (const Column& c : candidates)
             if (worker.values().count(c.name)) columns.push_back(c);
@@ -361,23 +369,27 @@ inline int kernel_chunk(int max_points) {
 inline int batch_chunk(int n, int max_points) { return n ? std::min(n, kernel_chunk(max_points)) : 0; }
 
 /// Batched functional inputs and the worker of one thread at derivative level deriv;
-/// the clock accumulates the wall time of its functional calls and output copies.
+/// the clock accumulates the wall time of its functional calls and output copies. An
+/// unpolarized functional reads the total-density inputs RHO_A, GAMMA_AA, TAU_A only.
 struct KernelWorker {
     std::map<std::string, SharedVector> bin;
     std::shared_ptr<SuperFunctional> worker;
     double t_functional = 0.0;
     double t_copy = 0.0;
     void build(SuperFunctional& functional, int ansatz, int deriv, int bpts) {
+        const bool polar = !functional.is_unpolarized();
         bin["RHO_A"] = std::make_shared<Vector>("RHO_A", bpts);
-        bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
+        if (polar) bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
         if (ansatz >= 1) {
             bin["GAMMA_AA"] = std::make_shared<Vector>("GAMMA_AA", bpts);
-            bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
-            bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
+            if (polar) {
+                bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
+                bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
+            }
         }
         if (ansatz >= 2) {
             bin["TAU_A"] = std::make_shared<Vector>("TAU_A", bpts);
-            bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
+            if (polar) bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
         }
         worker = functional.build_worker();
         worker->set_deriv(deriv);
@@ -466,18 +478,39 @@ inline void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int 
     }
 }
 
-/// The exchange of every string of the view at its symmetric point, the pairs (s, s).
-inline std::vector<std::pair<int, int>> string_pairs(int n_strings) {
-    std::vector<std::pair<int, int>> pairs(n_strings);
-    for (int s = 0; s < n_strings; ++s) pairs[s] = {s, s};
-    return pairs;
-}
-
-/// Routes of the exchange columns into the string rows of the table.
-inline std::vector<OutputRoute> exchange_routes(const ExchangeStrings& xs) {
-    std::vector<OutputRoute> routes(xs.ncol());
-    for (int c = 0; c < xs.ncol(); ++c) routes[c] = {xs.columns[c].name, c, &xs.row};
-    return routes;
+/// The exchange of every string on one block into the table rows of xs (set_block done):
+/// the unpolarized worker kw evaluated at the strings' total densities (2 rho_s, 4 gamma_ss,
+/// 2 tau_s), chunk strings per call, its outputs copied into the table columns.
+inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansatz, const StringDensities& sd,
+                             ExchangeStrings& xs) {
+    auto& bin = kw.bin;
+    double* brho = bin.at("RHO_A")->pointer();
+    double* bgam = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
+    double* btau = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
+    const int n = static_cast<int>(xs.row.size());
+    const int ncol = xs.ncol();
+    for (int c0 = 0; c0 < n; c0 += chunk) {
+        const int nc = std::min(chunk, n - c0);
+        for (int j = 0; j < nc; ++j) {
+            const int s = c0 + j;
+            const size_t off = (size_t)j * npoints;
+            for (int P = 0; P < npoints; ++P) brho[off + P] = 2.0 * sd.rho[s][P];
+            if (ansatz >= 1)
+                for (int P = 0; P < npoints; ++P) bgam[off + P] = 4.0 * sd.gam[s][P];
+            if (ansatz >= 2)
+                for (int P = 0; P < npoints; ++P) btau[off + P] = 2.0 * sd.tau[s][P];
+        }
+        auto mark = std::chrono::steady_clock::now();
+        auto& vals = kw.worker->compute_functional(bin, nc * npoints);
+        kw.t_functional += seconds_since(mark);
+        mark = std::chrono::steady_clock::now();
+        for (int c = 0; c < ncol; ++c) {
+            double* src = vals.at(xs.columns[c].name)->pointer();
+            for (int j = 0; j < nc; ++j)
+                C_DCOPY(npoints, src + (size_t)j * npoints, 1, xs.row[c0 + j] + (size_t)c * npoints, 1);
+        }
+        kw.t_copy += seconds_since(mark);
+    }
 }
 
 /// Pointwise f_xc response kernel of one (alpha, beta) trial density pair at one base

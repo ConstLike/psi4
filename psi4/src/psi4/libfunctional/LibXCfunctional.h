@@ -73,6 +73,10 @@ class LibXCFunctional : public Functional {
     /// and grown to the largest call seen; a functional object serves one thread.
     std::vector<double> work_;
 
+    /// A copy of this functional at the given polarization with every parameter carried
+    /// over (omega, tweakers, alpha, cutoffs, names): the body of the three clone builders.
+    std::shared_ptr<LibXCFunctional> clone(bool unpolarized) const;
+
    public:
     LibXCFunctional(std::string xc_name, bool unpolarized);
     ~LibXCFunctional() override;
@@ -83,6 +87,8 @@ class LibXCFunctional : public Functional {
     // Clones a *polarized*, complete functional. Used, e.g., in spin-symmetry-
     // breaking eigenvectors of the MO hessian or linear response eigenproblem.
     std::shared_ptr<Functional> build_polarized() override;
+    // Clones an *unpolarized*, complete functional (see Functional::build_unpolarized).
+    std::shared_ptr<Functional> build_unpolarized() override;
     // Clones a *worker* for the functional. This is not a complete functional
     std::shared_ptr<Functional> build_worker() override;
 

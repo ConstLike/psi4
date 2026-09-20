@@ -113,16 +113,20 @@ std::shared_ptr<SuperFunctional> SuperFunctional::XC_build(std::string name, boo
 
     return sup;
 }
-std::shared_ptr<SuperFunctional> SuperFunctional::build_polarized() {
-    // Build the superfunctional
+std::shared_ptr<SuperFunctional> SuperFunctional::build_polarized() { return clone(false); }
+std::shared_ptr<SuperFunctional> SuperFunctional::build_unpolarized() { return clone(true); }
+std::shared_ptr<SuperFunctional> SuperFunctional::clone(bool unpolarized) {
+    auto part = [unpolarized](const std::shared_ptr<Functional>& f) {
+        return unpolarized ? f->build_unpolarized() : f->build_polarized();
+    };
     auto sup = std::make_shared<SuperFunctional>();
 
     // Clone over parts
     for (int i = 0; i < x_functionals_.size(); i++) {
-        sup->add_x_functional(x_functionals_[i]->build_polarized());
+        sup->add_x_functional(part(x_functionals_[i]));
     }
     for (int i = 0; i < c_functionals_.size(); i++) {
-        sup->add_c_functional(c_functionals_[i]->build_polarized());
+        sup->add_c_functional(part(c_functionals_[i]));
     }
 
     sup->deriv_ = deriv_;
@@ -139,8 +143,8 @@ std::shared_ptr<SuperFunctional> SuperFunctional::build_polarized() {
         sup->grac_shift_ = grac_shift_;
         sup->grac_alpha_ = grac_alpha_;
         sup->grac_beta_ = grac_beta_;
-        sup->set_grac_x_functional(grac_x_functional_->build_polarized());
-        sup->set_grac_c_functional(grac_c_functional_->build_polarized());
+        sup->set_grac_x_functional(part(grac_x_functional_));
+        sup->set_grac_c_functional(part(grac_c_functional_));
     }
     sup->name_ = name_;
     sup->description_ = description_;

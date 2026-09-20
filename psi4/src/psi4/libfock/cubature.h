@@ -505,8 +505,10 @@ class BeckeWeightDerivatives {
     /// Atomic-size adjustment a_ij of the cell function argument
     std::vector<double> amatrix_;
 
-    /// Cell-function value s(nu_ij) and its derivative d s / d mu for one atom pair
-    void cell_function(int i, int j, double mu, double* s, double* ds_dmu) const;
+    /// Cell functions of one atom pair from mu_ij: s_ij = s(nu_ij) and its derivative
+    /// d s_ij / d mu_ij, and the reverse orientation s_ji, d s_ji / d mu_ji (nu_ji = -nu_ij and
+    /// the step function is odd about 1/2, so s_ji = 1 - s_ij and the derivatives coincide).
+    void cell_function(int i, int j, double mu, double* s_ij, double* s_ji, double* ds_dmu) const;
 
    public:
     BeckeWeightDerivatives(std::shared_ptr<Molecule> molecule, int scheme);

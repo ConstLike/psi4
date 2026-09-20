@@ -46,6 +46,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace psi {
 namespace reks {
 namespace cpreks {
@@ -1599,12 +1603,15 @@ class DfRowJK final : public RowJK {
         }
         // Without exchange only the window block (Q|o~ o) of X is read.
         const int nx = do_K_ ? nmo_ : n_p_;
+        timer_on("DfRowJK: transform");
         const SharedMatrix X = transform_rows("cyQp", stack, do_K_ ? Ca_ : Cocc_);
+        timer_off("DfRowJK: transform");
 
         rows_Ksym.assign(static_cast<size_t>(do_K_ ? nY : 0),
                          std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
         const int M = nY * n_cls;
         std::vector<double> Tmat(static_cast<size_t>(naux_) * M, 0.0);
+        timer_on("DfRowJK: exchange rows");
         for (int c = 0; c < nY; ++c) {
             for (int k = 0; k < n_cls; ++k) {
                 const int o0 = (k < p_act0) ? 0 : Ncore_ + (k - p_act0);
@@ -1617,7 +1624,10 @@ class DfRowJK final : public RowJK {
                 if (do_K_) rows_Ksym[c][k] = exchange_rows(Xc, Tc, nk * naux_);
             }
         }
+        timer_off("DfRowJK: exchange rows");
+        timer_on("DfRowJK: coulomb rows");
         std::vector<SharedMatrix> J = coulomb_rows(Tmat, M);
+        timer_off("DfRowJK: coulomb rows");
         rows_J.assign(static_cast<size_t>(nY), std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
         for (int c = 0; c < nY; ++c)
             for (int k = 0; k < n_cls; ++k) rows_J[c][k] = J[c * n_cls + k];
@@ -1671,11 +1681,39 @@ class DfRowJK final : public RowJK {
 
     // rows = A^T B + B^T A over a joint index of the given width, A and B
     // (width x nmo, leading dimension nmo) read on their first n_p columns for
-    // the transposed factor.
+    // the transposed factor. The joint index is split across the threads, each
+    // summing its range into its own rows (a serial tall-k DGEMM leaves the
+    // reduction to the BLAS threads, which run far below the per-core rate), and
+    // each product is formed transposed, (B^T A_w)(p, o), with the long nmo side
+    // as the DGEMM's m: the n_p-wide 'T' operand as m runs at less than half the
+    // rate on Accelerate.
     SharedMatrix exchange_rows(double* A, double* B, int width) const {
         auto rows = std::make_shared<Matrix>("Krows", n_p_, nmo_);
-        C_DGEMM('T', 'N', n_p_, nmo_, width, 1.0, A, nmo_, B, nmo_, 0.0, rows->pointer(0)[0], nmo_);
-        C_DGEMM('T', 'N', n_p_, nmo_, width, 1.0, B, nmo_, A, nmo_, 1.0, rows->pointer(0)[0], nmo_);
+        double* R = rows->pointer(0)[0];
+        const size_t n_out = static_cast<size_t>(n_p_) * nmo_;
+#pragma omp parallel
+        {
+            int nth = 1, rank = 0;
+#ifdef _OPENMP
+            nth = omp_get_num_threads();
+            rank = omp_get_thread_num();
+#endif
+            const int k0 = static_cast<int>(static_cast<long long>(width) * rank / nth);
+            const int k1 = static_cast<int>(static_cast<long long>(width) * (rank + 1) / nth);
+            if (k1 > k0) {
+                std::vector<double> part_t(n_out, 0.0);
+                std::vector<double> part(n_out, 0.0);
+                double* a = A + static_cast<size_t>(k0) * nmo_;
+                double* b = B + static_cast<size_t>(k0) * nmo_;
+                C_DGEMM('T', 'N', nmo_, n_p_, k1 - k0, 1.0, b, nmo_, a, nmo_, 0.0, part_t.data(), n_p_);
+                C_DGEMM('T', 'N', nmo_, n_p_, k1 - k0, 1.0, a, nmo_, b, nmo_, 1.0, part_t.data(), n_p_);
+                for (int p = 0; p < nmo_; ++p)
+                    for (int o = 0; o < n_p_; ++o)
+                        part[static_cast<size_t>(o) * nmo_ + p] = part_t[static_cast<size_t>(p) * n_p_ + o];
+#pragma omp critical
+                C_DAXPY(n_out, 1.0, part.data(), 1, R, 1);
+            }
+        }
         return rows;
     }
 

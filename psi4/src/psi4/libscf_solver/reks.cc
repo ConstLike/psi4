@@ -46,6 +46,7 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/vector.h"
 #include "psi4/libmints/factory.h"
+#include "psi4/lib3index/dfhelper.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libfunctional/superfunctional.h"
@@ -879,6 +880,15 @@ void REKS::finalize() {
     if (si_gradient_follows) {
         sweep_targets_ = build_si_gradient_data();
         if (reports(4)) log_post_scf_summary("response");
+        // The gradient's DF engine fits with (A|B)^-1/2 applied twice, at the SCF's fitting
+        // condition over the same auxiliary basis: MemDFJK's stored factor is exactly that,
+        // sparing a second naux^3 eigendecomposition.
+        if (auto* mem_df = dynamic_cast<MemDFJK*>(jk_.get())) {
+            std::shared_ptr<DFHelper> dfh = mem_df->dfh();
+            if (std::fabs(dfh->get_metric_pow() + 0.5) < 1e-13 &&
+                std::fabs(dfh->get_fitting_condition() - options_.get_double("DF_FITTING_CONDITION")) < 1e-30)
+                df_metric_half_inverse_ = dfh->metric_power_matrix(-0.5);
+        }
     }
 
     // SCF workspace and engines are released; state the gradient phase and

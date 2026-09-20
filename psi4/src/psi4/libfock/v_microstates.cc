@@ -599,7 +599,6 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     const int chunk = batch_chunk(n_eval, max_points);
     const int chunk_memo = batch_chunk(static_cast<int>(n_memo), max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);
-    const std::vector<std::pair<int, int>> xpairs = string_pairs(v.n_strings);
 
     // Class weights CW[(p, cls)][(u, s)] of pattern p, class cls (0 core, 1+i active i),
     // canonical pair u and spin s of its potential; a microstate whose key is the mirror
@@ -707,7 +706,6 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         kw_x.bin = ts.bin_x;
         kw_x.worker = ts.bworker_x;
         ExchangeStrings* xs = ts.xstrings.get();
-        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
         // The memo keys write their kernel slices into the slab and their first
         // derivatives into the eval slab; the on-the-fly keys only the latter.
         std::vector<double*> memo_dst(n_memo), eval_dst_memo(n_memo), eval_dst(n_eval);
@@ -743,7 +741,7 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
             for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (n_memo + e) * ne * npoints;
             if (xs) {
                 xs->set_block(npoints);
-                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
+                evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
             }
             if (n_memo) evaluate_string_pairs(kw_memo, chunk_memo, npoints, ansatz, canon, sd, memo_routes, xs);
             if (n_eval) evaluate_string_pairs(kw_eval, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
@@ -1314,7 +1312,6 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);
-    const std::vector<std::pair<int, int>> xpairs = string_pairs(v.n_strings);
     const int ngD = (ansatz >= 2) ? 5 : ((ansatz >= 1) ? 4 : 1);   // S, Vx, Vy, Vz, Tau
     const int ngP = (ansatz >= 1) ? 4 : 1;
     const int ngR = (ansatz >= 1) ? 4 : 1;                          // response pieces per class
@@ -1507,7 +1504,6 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
         kw_x.bin = ts.bin_x;
         kw_x.worker = ts.bworker_x;
         ExchangeStrings* xs = ts.xstrings.get();
-        const std::vector<OutputRoute> xroutes = xs ? exchange_routes(*xs) : std::vector<OutputRoute>();
         std::vector<double*> dst_d1(n_d1), dst_d2(n_d2);
         std::vector<OutputRoute> routes_d1(ne1), routes_d2(ne1);
         for (int r = 0; r < ne1; ++r) {
@@ -1556,7 +1552,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             for (int j = 0; j < n_d2; ++j) dst_d2[j] = ts.vals2.data() + (size_t)j * nval * npoints;
             if (xs) {
                 xs->set_block(npoints);
-                evaluate_string_pairs(kw_x, chunk_x, npoints, ansatz, xpairs, sd, xroutes, nullptr);
+                evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
             }
             if (n_d1) evaluate_string_pairs(kw_d1, chunk_d1, npoints, ansatz, d1_pairs, sd, routes_d1, xs);
             if (n_d2) evaluate_string_pairs(kw_d2, chunk_d2, npoints, ansatz, d2_pairs, sd, routes_d2, xs);

@@ -322,6 +322,9 @@ protected:
     int df_ints_num_threads_;
     /// Condition cutoff in fitting metric, defaults to 1.0E-12
     double condition_;
+    /// Fitting metric factor (A|B)^-1/2 supplied by the caller (set_metric_half_inverse) for
+    /// the window path; null when this object forms its own at condition_.
+    SharedMatrix metric_half_inverse_;
 
     void common_init();
 
@@ -382,6 +385,12 @@ public:
      *        defaults to 1.0E-12
      */
     void set_condition(double condition) { condition_ = condition; }
+    /**
+     * Window path: fit with this (A|B)^-1/2 (naux x naux) applied twice instead of forming
+     * the factor here; it must be the pseudo-inverse square root at this object's
+     * condition over the same auxiliary basis (e.g. the SCF's DF fitting factor).
+     */
+    void set_metric_half_inverse(SharedMatrix Jh) { metric_half_inverse_ = std::move(Jh); }
     /**
      * Which file number should the Alpha (Q|mn) integrals go in
      * @param unit Unit number

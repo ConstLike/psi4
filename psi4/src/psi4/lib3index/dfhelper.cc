@@ -1474,6 +1474,19 @@ void DFHelper::prepare_metric() {
     std::string putf = std::get<0>(files_[filename]);
     put_tensor(putf, Mp, 0, naux_ - 1, 0, naux_ - 1, "wb");
 }
+SharedMatrix DFHelper::metric_power_matrix(double m_pow) {
+    auto out = std::make_shared<Matrix>("metric^" + std::to_string(m_pow), naux_, naux_);
+    if (hold_met_) {
+        // The AO build releases the in-core metrics; the stored power is rebuilt from J.
+        if (!metrics_.count(1.0)) prepare_metric_core();
+        out->copy(metrics_[1.0]);
+        if (std::fabs(m_pow - 1.0) > 1e-13) out->power(m_pow, condition_);
+        return out;
+    }
+    std::string filename = return_metfile(m_pow);
+    get_tensor_(std::get<0>(files_[filename]), out->pointer()[0], 0, naux_ - 1, 0, naux_ - 1);
+    return out;
+}
 std::string DFHelper::return_metfile(double m_pow) {
     bool on = 0;
     std::string key;

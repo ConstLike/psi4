@@ -283,6 +283,11 @@ class REKS : public HF {
     /// or without XC content.
     std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo_;
 
+    /// (A|B)^-1/2 of the SCF's DF fitting (MemDFJK's factor over its auxiliary basis and
+    /// fitting condition), kept for the SI gradient's DF engine when it follows; null
+    /// otherwise.
+    SharedMatrix df_metric_half_inverse_;
+
     /// RKS XC for the closed-shell SCF density Da_ (Db_ aliases Da_).
     std::shared_ptr<psi::RV> rv_potential_;
 
@@ -1008,6 +1013,10 @@ class REKS : public HF {
     [[nodiscard]] std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo() const {
         return kernel_memo_;
     }
+
+    /// Hands the SCF's DF (A|B)^-1/2 to the gradient phase (null when the energy phase
+    /// did not fit with MemDFJK or no SI gradient follows); the wavefunction drops it.
+    [[nodiscard]] SharedMatrix take_df_metric_half_inverse() { return std::move(df_metric_half_inverse_); }
 
     /// Drops the f_xc memo and finalizes and releases the UV potential: at the end of
     /// the energy phase when no gradient sweep follows, else right after that sweep.
