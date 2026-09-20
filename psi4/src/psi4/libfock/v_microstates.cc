@@ -907,9 +907,9 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                     const int nk = std::min(key_chunk, n_canon - u0);
                     if (shared_core)
                         project_core_rows(npoints, nlocal, Ncore, ansatz, 2 * nk, S + (size_t)2 * u0 * cls_stride,
-                                          key_layout, b.coll_funcs, max_functions, phi, phix, phiy, phiz, chi, chix,
-                                          chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(), ts.Wt->pointer(), Ncore,
-                                          0, ts.wa->pointer());
+                                          key_layout, 0, b.coll_funcs, max_functions, phi, phix, phiy, phiz, chi,
+                                          chix, chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(), ts.Wt->pointer(),
+                                          Ncore, 0, ts.wa->pointer());
                     else
                         project_class_rows(npoints, nlocal, Ncore, Ncore, ansatz, 2 * nk,
                                            S + (size_t)2 * u0 * cls_stride, key_layout, 0, b.coll_funcs,
@@ -1288,9 +1288,9 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
                 classes_from_strings(npoints, nact, ng, max_points, v.n_strings, Occ, accs + (size_t)c * str_stride,
                                      acc + (size_t)c * col_stride);
             if (shared_core) {
-                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, b.coll_funcs, max_functions, phi,
-                                  phix, phiy, phiz, chi, chix, chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(),
-                                  ts.Wt->pointer(), n_p, 0, ts.wa->pointer());
+                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs, max_functions,
+                                  phi, phix, phiy, phiz, chi, chix, chiy, chiz, n_p, ts.U->pointer(),
+                                  ts.Vc->pointer(), ts.Wt->pointer(), n_p, 0, ts.wa->pointer());
                 project_class_rows(npoints, nlocal, nact, 0, ansatz, ncols, acc, planar, Ncore, b.coll_funcs,
                                    max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
                                    ts.Q4->pointer(), ncols * nact, n_p, Ncore, ts.wa->pointer());

@@ -254,11 +254,12 @@ class UV : public VBase {
             SharedMatrix Sd, TapAcc_a, TapAcc_b, Vloc, MbpT;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row staging: TAwide/M1w inside the active block, TapWide/TAwide/M1w/M2S on
-            /// the Tap path, Q4/phi4/wa on the coefficient path (project_class_rows); M3 the
-            /// meta-GGA tau rows, Vcof the point coefficients of every slice, E1cof the
-            /// C_L-weighted point coefficient sums of the two spins that the E1
-            /// back-projection reads.
-            SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, wa, M3, Vcof, E1cof;
+            /// the Tap path, wa with Q4/phi4 (project_class_rows) or U/Vc/Wt (a wide row
+            /// window, project_core_rows: every row of a slice reads the slice's one
+            /// coefficient set) on the coefficient path; M3 the meta-GGA tau rows, Vcof the
+            /// point coefficients of every slice, E1cof the C_L-weighted point coefficient
+            /// sums of the two spins that the E1 back-projection reads.
+            SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, U, Vc, Wt, wa, M3, Vcof, E1cof;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
             /// With the exchange split off (UV::split_exchange): the exchange worker of the

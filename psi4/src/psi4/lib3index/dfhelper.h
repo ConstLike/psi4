@@ -33,6 +33,7 @@
 #include <psi4/libmints/typedefs.h>
 #include "psi4/libpsi4util/exception.h"
 
+#include <functional>
 #include <map>
 #include <list>
 #include <vector>
@@ -116,13 +117,6 @@ class PSI_API DFHelper {
     /// metric contraction step, like SAPT(DFT), can call this to free
     /// up memory for storing intermediates during metric contraction.
     void set_release_core_AO_before_metric(bool release) { release_core_AO_before_metric_ = release; }
-
-    /// Frees the in-core AO tensors (the fitted (Q|mn) and its wK companions) for a
-    /// client that has transformed what it needs from them and wants their memory
-    /// back before this object dies; the stored metric powers stay. Every later
-    /// transform() or compute_JK() call is refused. A no-op for out-of-core AOs.
-    void release_AO_core();
-    bool AO_core_released() const { return AO_core_released_; }
 
     ///
     /// Sets the MO integrals to in-core. (Defaults to FALSE)
@@ -244,6 +238,16 @@ class PSI_API DFHelper {
     /// invoke transformations
     void transform();
 
+    /// Half transform of the STORE tensor streamed over blocks of the auxiliary index:
+    /// for every block [Q0, Q0 + nQ) the sink receives H[o][q][n] = sum_m L[m][o]
+    /// B^{Q0+q}_mn of the space L (nbf x n_o), n_o x nQ x nbf doubles in the caller's
+    /// buffer H of H_size doubles, the metric of the stored tensor folded in. The
+    /// blocks are as large as the buffer holds (with the AOs beside it when they come
+    /// from disk); the tensor is read once per call and nothing stays in this object.
+    /// Refused for the direct builds.
+    void transform_half(const SharedMatrix& L, double* H, size_t H_size,
+                        const std::function<void(size_t, size_t, double*)>& sink);
+
     // => Tensor IO <=
     // many ways to access the 3-index tensors.
 
@@ -362,7 +366,6 @@ class PSI_API DFHelper {
     bool AO_core_ = true;
     bool MO_core_ = false;
     bool release_core_AO_before_metric_ = false;
-    bool AO_core_released_ = false;
     size_t nthreads_ = 1;
     double cutoff_ = 1e-12;
     double condition_ = 1e-12;

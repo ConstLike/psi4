@@ -1784,14 +1784,6 @@ void DFHelper::clear_transformations() {
     transf_core_.clear();
 }
 
-void DFHelper::release_AO_core() {
-    if (!AO_core_) return;
-    Ppq_.reset();
-    wPpq_.reset();
-    m1Ppq_.reset();
-    AO_core_released_ = true;
-}
-
 void DFHelper::clear_all() {
     // invokes destructors, eliminating all files.
     file_streams_.clear();
@@ -1874,7 +1866,6 @@ void DFHelper::print_order() {
 }
 
 void DFHelper::transform() {
-    if (AO_core_released_) throw PSIEXCEPTION("DFHelper::transform: the in-core AO tensor was released.");
     if (debug_) {
         outfile->Printf("Entering DFHelper::transform\n");
     }
@@ -2183,6 +2174,84 @@ void DFHelper::transform() {
     if (debug_) {
         outfile->Printf("Exiting DFHelper::transform\n");
     }
+}
+
+void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
+                              const std::function<void(size_t, size_t, double*)>& sink) {
+    if (direct_ || direct_iaQ_)
+        throw PSIEXCEPTION("DFHelper::transform_half: only the STORE tensor can be half transformed.");
+    if (static_cast<size_t>(L->rowspi()[0]) != nbf_)
+        throw PSIEXCEPTION("DFHelper::transform_half: the space must have nbf rows.");
+    const size_t n_o = L->colspi()[0];
+    timer_on("DFH: transform_half");
+    if (!AO_core_) stream_check(AO_names_[1], "rb");
+
+    // Blocks: H (n_o nbf per Q) within the buffer, beside the whole in-core tensor or
+    // the block's rows from disk.
+    std::vector<std::pair<size_t, size_t>> Qsteps;
+    const size_t mem = (AO_core_ ? big_skips_[nbf_] : 0) + H_size + (hold_met_ ? naux_ * naux_ : 0);
+    const std::pair<size_t, size_t> Qlargest = Qshell_blocks_for_transform(mem, n_o, 0, Qsteps);
+    const size_t max_block = std::get<1>(Qlargest);
+    // Per thread: the space's rows of one AO row's sparse partners, and the tile of AO
+    // rows' contractions [k][q][o] before their scatter into H[o][q][k].
+    const size_t tile = 8;
+    std::vector<std::vector<double>> C_buffers(nthreads_, std::vector<double>(nbf_ * n_o));
+    std::vector<std::vector<double>> slabs(nthreads_, std::vector<double>(tile * max_block * n_o));
+    std::unique_ptr<double[]> M;
+    double* Mp = Ppq_.get();
+    if (!AO_core_) {
+        M = std::unique_ptr<double[]>(new double[std::get<0>(Qlargest)]);
+        Mp = M.get();
+    }
+    double* Bp = L->pointer()[0];
+
+    for (size_t j = 0, bcount = 0, block_size; j < Qsteps.size(); j++, bcount += block_size) {
+        const size_t start = std::get<0>(Qsteps[j]);
+        const size_t stop = std::get<1>(Qsteps[j]);
+        const size_t begin = Qshell_aggs_[start];
+        block_size = Qshell_aggs_[stop + 1] - begin;
+        if (!AO_core_) {
+            timer_on("DFH: Grabbing AOs");
+            grab_AO(start, stop, Mp);
+            timer_off("DFH: Grabbing AOs");
+        }
+        timer_on("DFH: half contraction");
+#pragma omp parallel for schedule(guided) num_threads(nthreads_)
+        for (size_t k0 = 0; k0 < nbf_; k0 += tile) {
+            int rank = 0;
+#ifdef _OPENMP
+            rank = omp_get_thread_num();
+#endif
+            double* cbuf = C_buffers[rank].data();
+            double* slab = slabs[rank].data();
+            const size_t k1 = std::min(nbf_, k0 + tile);
+            for (size_t k = k0; k < k1; k++) {
+                const size_t sp_size = small_skips_[k];
+                const size_t jump = (AO_core_ ? big_skips_[k] + bcount * sp_size : (big_skips_[k] * block_size) / naux_);
+                for (size_t m = 0, sp_count = 0; m < nbf_; m++) {
+                    if (schwarz_fun_index_[k * nbf_ + m]) {
+                        C_DCOPY(n_o, &Bp[m * n_o], 1, &cbuf[sp_count * n_o], 1);
+                        sp_count++;
+                    }
+                }
+                // (q m)(m o) -> (q o)
+                C_DGEMM('N', 'N', block_size, n_o, sp_size, 1.0, &Mp[jump], sp_size, cbuf, n_o, 0.0,
+                        &slab[(k - k0) * block_size * n_o], n_o);
+            }
+            // slab[k - k0][q][o] -> H[o][q][k]: the tile's rows of one (q, o) land as one
+            // run along k; consecutive o read the same cache lines of the slab.
+            for (size_t q = 0; q < block_size; q++) {
+                for (size_t o = 0; o < n_o; o++) {
+                    double* dst = &H[(o * block_size + q) * nbf_ + k0];
+                    const double* src = &slab[q * n_o + o];
+                    for (size_t k = k0; k < k1; k++) dst[k - k0] = src[(k - k0) * block_size * n_o];
+                }
+            }
+        }
+        timer_off("DFH: half contraction");
+        sink(begin, block_size, H);
+    }
+    timer_off("DFH: transform_half");
 }
 
 void DFHelper::first_transform_pQq(size_t bsize, size_t bcount, size_t block_size, double* Mp, double* Tp, double* Bp,
@@ -3070,7 +3139,6 @@ void DFHelper::build_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatri
 void DFHelper::compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright,
                           std::vector<SharedMatrix> D, std::vector<SharedMatrix> J, std::vector<SharedMatrix> K,
                           size_t max_nocc, bool do_J, bool do_K, bool do_wK, bool lr_symmetric) {
-    if (AO_core_released_) throw PSIEXCEPTION("DFHelper::compute_JK: the in-core AO tensor was released.");
     // outfile->Printf("\n     ==> DFHelper:--Begin J/K builds <==\n\n");
     // outfile->Printf("\n     ==> Using the %s directive with AO_CORE = %d <==\n\n", method_.c_str(), AO_core_);
 

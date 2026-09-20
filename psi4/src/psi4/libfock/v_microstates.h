@@ -894,28 +894,31 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
     }
 }
 
-/// Core rows go through project_core_rows from this many core orbitals on: below it the
-/// per-set U build (7 nlocal per point, vector rate) outweighs the halved products. A
-/// meta-GGA core stays on project_class_rows: its tau term a_t grad chi_o . grad phi
-/// would need three more products per set than the stacked four-component one.
+/// Rows that share one coefficient set go through project_core_rows from this many rows
+/// on: below it the per-set U build (7 nlocal per point, vector rate) outweighs the
+/// halved products. Meta-GGA rows stay on project_class_rows: their tau term a_t grad
+/// chi_o . grad phi would need three more products per set than the stacked
+/// four-component one.
 constexpr int kSharedCoreRows = 16;
 inline bool shared_core_rows(int Ncore, int ansatz) { return ansatz < 2 && Ncore >= kSharedCoreRows; }
 
-/// The core rows of npat coefficient sets on a block. Every core orbital reads its set's
-/// core class (a0, a), so with
+/// The rows of npat coefficient sets on a block when all of a set's rows read the same
+/// class (a0, a): the core rows of the class potentials (the core class), or every row
+/// of a microstate potential. With
 ///   U[P][nu] = 2 a0 phi_nu + a . grad phi_nu,    Vc[P][o] = a . grad chi_o,
-/// the rows are chi_core^T U + Vc^T phi: two products over the points per set, half the
+/// the rows are chi_rows^T U + Vc^T phi: two products over the points per set, half the
 /// flops of the stacked four-component product of project_class_rows. Each product is
 /// formed transposed, (nlocal x Ncore) with the long side as the DGEMM's m (the narrow
 /// 'T' operand as m runs at less than half the rate), and transposed into wa rows
-/// [p set_rows + row0, + Ncore) over the local AO index. U (max_points x max_functions),
-/// Vc (max_points x Ncore) and Wt (max_functions x Ncore) are work; chi rows have stride
-/// ldchi and phi rows coll_funcs.
+/// [p set_rows + row0, + Ncore) over the local AO index. The Ncore rows read the chi
+/// columns [chi0, chi0 + Ncore). U (max_points x max_functions), Vc (max_points x Ncore)
+/// and Wt (max_functions x Ncore) are work; chi rows have stride ldchi and phi rows
+/// coll_funcs.
 inline void project_core_rows(int npoints, int nlocal, int Ncore, int ansatz, int npat, const double* acc,
-                              const CoefLayout& lay, int coll_funcs, int max_functions, double** phi, double** phix,
-                              double** phiy, double** phiz, double** chi, double** chix, double** chiy,
-                              double** chiz, int ldchi, double** U, double** Vc, double** Wt, int set_rows, int row0,
-                              double** wa) {
+                              const CoefLayout& lay, int chi0, int coll_funcs, int max_functions, double** phi,
+                              double** phix, double** phiy, double** phiz, double** chi, double** chix,
+                              double** chiy, double** chiz, int ldchi, double** U, double** Vc, double** Wt,
+                              int set_rows, int row0, double** wa) {
     for (int p = 0; p < npat; ++p) {
         double** out = wa + (size_t)p * set_rows + row0;
         for (int P = 0; P < npoints; ++P) {
@@ -927,14 +930,14 @@ inline void project_core_rows(int npoints, int nlocal, int Ncore, int ansatz, in
                 const double ax = a[lay.comp_stride], ay = a[2 * lay.comp_stride], az = a[3 * lay.comp_stride];
                 const double* fx = phix[P]; const double* fy = phiy[P]; const double* fz = phiz[P];
                 for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k] + ax * fx[k] + ay * fy[k] + az * fz[k];
-                const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
+                const double* cx = chix[P] + chi0; const double* cy = chiy[P] + chi0; const double* cz = chiz[P] + chi0;
                 double* v = Vc[P];
                 for (int o = 0; o < Ncore; ++o) v[o] = ax * cx[o] + ay * cy[o] + az * cz[o];
             } else {
                 for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k];
             }
         }
-        C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, U[0], max_functions, chi[0], ldchi, 0.0, Wt[0], Ncore);
+        C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, U[0], max_functions, chi[0] + chi0, ldchi, 0.0, Wt[0], Ncore);
         if (ansatz >= 1)
             C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, phi[0], coll_funcs, Vc[0], Ncore, 1.0, Wt[0], Ncore);
         for (int k = 0; k < nlocal; ++k)

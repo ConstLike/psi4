@@ -3955,12 +3955,25 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // the active rows). The sweep reads the SCF collocation cache (built by the
     // driver, shared RV -> UV), still alive here.
     psi::UV::MicrostateSet set;
+    const psi::UV::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
     if (functional_->needs_xc()) {
         if (!uv_potential_)
             throw PSIEXCEPTION(
                 "REKS::build_si_gradient_data: XC content needs the UV potential "
                 "of the energy phase for the pattern sweep (none alive).");
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
+        // The window MO values on the grid, shared by this sweep (which fills it), every
+        // response sweep of the solve and the gradient's XC sweep (all on this Ca and
+        // window): as many blocks as fit half of the free memory, the rest formed per
+        // sweep. It comes before the kernel memo: a stored MO value saves a DGEMM row of
+        // 2 nlocal flops per sweep, a stored kernel value a share of one functional
+        // evaluation, so its worth per byte is the higher one on any real basis.
+        {
+            const uint64_t mem_limit = Process::environment.get_memory();
+            const uint64_t used = reks::rss_now();
+            const size_t chi_budget = (mem_limit > used ? mem_limit - used : 0) / 16;
+            uv_potential_->reserve_chi_cache(chi_key, chi_budget);
+        }
         const int n_total = sa_cassette_.n_total_microstates();
         set.Ca = Ca;
         set.Ncore = Ncore_;
@@ -4004,23 +4017,11 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     }
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
-    // The engine's DF rows replace the SCF's AO tensor by its one-index transform,
-    // so the grid cache below sizes itself after that exchange.
-    const psi::UV::MicrostateSet chi_key{set.Ca, set.Ncore, set.nact, {}, {}};
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
                                   active_mo_indices_, *jk_, functional_->x_alpha(),
                                   uv_potential_, book, cache, std::move(set));
     aeff.set_memo(kernel_memo_);
     aeff.set_stage_bucket(stage_bucket());
-    if (functional_->needs_xc()) {
-        // The window MO values on the grid, shared by every response sweep of the solve
-        // and the gradient's XC sweep (all on this Ca and window): as many blocks as fit
-        // half of the free memory after the memo and the engine, the rest formed per sweep.
-        const uint64_t mem_limit = Process::environment.get_memory();
-        const uint64_t used = reks::rss_now();
-        const size_t chi_budget = (mem_limit > used ? mem_limit - used : 0) / 16;
-        uv_potential_->reserve_chi_cache(chi_key, chi_budget);
-    }
     _ss_gen.release();
     _ss_gfs.release();
 

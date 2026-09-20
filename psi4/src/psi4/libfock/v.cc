@@ -110,6 +110,7 @@ using vmicro::evaluate_strings;
 using vmicro::intern_strings;
 using vmicro::pack_string_point_values;
 using vmicro::project_class_rows;
+using vmicro::project_core_rows;
 using vmicro::stack_basis_values;
 
 namespace {
@@ -3104,6 +3105,9 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     const bool want_crows = !crows_a.empty();
     const int r0 = want_crows ? 0 : Ncore;
     const int nrow = n_p - r0;
+    // On the coefficient path every row of a slice reads the slice's one (a0, a): a wide
+    // row window takes the two-product form of project_core_rows.
+    const bool shared_rows = !project_in_block && !tap_rows && vmicro::shared_core_rows(nrow, ansatz);
     if (want_crows && (crows_a.size() != (size_t)n_micro || crows_b.size() != (size_t)n_micro))
         throw PSIEXCEPTION("UV::compute_V_microstates_mo: crows must hold one matrix per microstate.");
     if (want_crows && project_in_block)
@@ -3265,10 +3269,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             // holds the staged slices' weighted AO potentials side by side in local AO
             // (slice j at column offset j*nlocal), TAwide the same slices projected onto the
             // row window, M1w/M2S the two row GEMMs. Otherwise the rows stop at the local AO
-            // index through project_class_rows (Q4 per stacked point and component, phi4
-            // the basis values stacked alike, wa per staged row). Outside the active block
-            // the rows are scattered into the global-AO wa_s(L), which is projected to MO
-            // (multiplied by Ca) after the block loop.
+            // index (wa per staged row): a wide row window through project_core_rows (U,
+            // Vc, Wt work; every row of a slice reads the slice's one coefficient set), a
+            // narrow one through project_class_rows (Q4 per stacked point and component,
+            // phi4 the basis values stacked alike). Outside the active block the rows are
+            // scattered into the global-AO wa_s(L), which is projected to MO (multiplied
+            // by Ca) after the block loop.
             if (project_in_block) {
                 ts.TAwide = std::make_shared<Matrix>("TAwide", max_points, nrow * stage);
                 ts.M1w = std::make_shared<Matrix>("M1w", nrow, nact * stage);
@@ -3277,6 +3283,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 ts.TAwide = std::make_shared<Matrix>("TAwide", max_points, nrow * stage);
                 ts.M1w = std::make_shared<Matrix>("M1w", nrow, max_functions * stage);
                 ts.M2S = std::make_shared<Matrix>("M2S", nrow * stage, max_functions);
+            } else if (shared_rows) {
+                ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
+                ts.Vc = std::make_shared<Matrix>("Vc", max_points, nrow);
+                ts.Wt = std::make_shared<Matrix>("Wt", max_functions, nrow);
+                ts.wa = std::make_shared<Matrix>("wa", nrow * stage, max_functions);
             } else {
                 const int ng = (ansatz >= 1) ? 4 : 1;
                 ts.Q4 = std::make_shared<Matrix>("Q4", ng * max_points, nrow * stage);
@@ -3376,8 +3387,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         double** TAwide = coef_rows ? nullptr : ts.TAwide->pointer();
         double** M1w  = coef_rows ? nullptr : ts.M1w->pointer();
         double** M2S  = tap_rows ? ts.M2S->pointer() : nullptr;
-        double** Q4   = coef_rows ? ts.Q4->pointer() : nullptr;
-        double** phi4 = coef_rows ? ts.phi4->pointer() : nullptr;
+        double** Q4   = (coef_rows && !shared_rows) ? ts.Q4->pointer() : nullptr;
+        double** phi4 = (coef_rows && !shared_rows) ? ts.phi4->pointer() : nullptr;
+        double** U    = shared_rows ? ts.U->pointer() : nullptr;
+        double** Vc   = shared_rows ? ts.Vc->pointer() : nullptr;
+        double** Wt   = shared_rows ? ts.Wt->pointer() : nullptr;
         double** wa   = coef_rows ? ts.wa->pointer() : nullptr;
         double** M3   = (ansatz >= 2) ? ts.M3->pointer() : nullptr;
         const int ld_tw  = max_functions * stage;
@@ -3461,7 +3475,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             // chi = phi @ Cloc over the first nchi MO columns (Cloc = local AO rows of Ca_full).
             build_microstate_chi(npoints, nlocal, nchi, ansatz, coll_funcs, Ca_p, function_map,
                                  phi, phix, phiy, phiz, Cloc, chi, chix, chiy, chiz);
-            if (coef_rows) stack_basis_values(npoints, nlocal, ansatz, phi, phix, phiy, phiz, phi4);
+            if (phi4) stack_basis_values(npoints, nlocal, ansatz, phi, phix, phiy, phiz, phi4);
 
             // Per-block E1 coefficient sums (reset).
             if (want_e1) {
@@ -3543,9 +3557,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 // on the Tap path (T staged per slice in TapWide, two GEMMs), or
                 //   wa_s(L)[i][nu] = sum_P [q0_i(P) phi[P][nu] + q_i(P) . grad phi[P][nu]],
                 //   q0_i = 2 a0 chi_q + a . grad chi_q,  q_i = chi_q a,
-                // on the coefficient path (project_class_rows, no AO row per slice). Both
-                // carry a local AO index nu, scattered into wa_s(L) at global AO column
-                // function_map[nu].
+                // on the coefficient path (no AO row per slice): project_class_rows over the
+                // stacked components, or for a wide row window project_core_rows, which
+                // folds the slice's one (a0, a) into U = 2 a0 phi + a . grad phi and Vc = a
+                // . grad chi (two products, half the flops). Both carry a local AO index
+                // nu, scattered into wa_s(L) at global AO column function_map[nu].
                 //
                 // Projected onto MO column Ncore+j the two Tap terms collapse onto quantities
                 // this loop already holds: sum_nu T[P][nu] Ca[nu][Ncore+j] is TAwide[P][sj,j]
@@ -3615,9 +3631,14 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                             wa_unset(Ls);
                         }
                     } else if (nlocal > 0) {
-                        project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout,
-                                           r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
-                                           chiy, chiz, Q4, ld_taw, nrow, 0, wa);
+                        if (shared_rows)
+                            project_core_rows(npoints, nlocal, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout, r0,
+                                              coll_funcs, max_functions, phi, phix, phiy, phiz, chi, chix, chiy, chiz,
+                                              nchi, U, Vc, Wt, nrow, 0, wa);
+                        else
+                            project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout,
+                                               r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
+                                               chiy, chiz, Q4, ld_taw, nrow, 0, wa);
                         for (int sj = 0; sj < nw; ++sj) {
                             const int Ls = slice_L[sbase + w0 + sj];
                             double* tgt = (slice_beta[sbase + w0 + sj] ? waB : waA)
