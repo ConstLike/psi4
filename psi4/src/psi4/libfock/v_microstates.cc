@@ -396,17 +396,18 @@ BlockBasis block_prologue(PointFunctions& pworker, const std::shared_ptr<BlockOP
     return b;
 }
 
-/// lam = phi CY_occ of ncols response columns side by side on a block: column c's CY_occ
-/// (nbf x n_p; null columns are skipped and left as they were, never read) gathered into
-/// columns [c n_p, (c+1) n_p) of ClocY, one product per basis component into lam4
-/// [ng][npoints][ncols n_p] (row pointers rows; view = value, x, y, z as in chi_rows).
-void build_column_lam(int npoints, int nlocal, int n_p, int ansatz, int coll_funcs, int ncols,
+/// lam = phi CY_occ of ncols response columns side by side on a block over the occupied
+/// window [lo, lo + n): column c's CY_occ columns of the window (null columns are skipped
+/// and left as they were, never read) gathered into columns [c n, (c+1) n) of ClocY, one
+/// product per basis component into lam4 [ng][npoints][ncols n] (row pointers rows;
+/// view = value, x, y, z as in chi_rows).
+void build_column_lam(int npoints, int nlocal, int lo, int n, int ansatz, int coll_funcs, int ncols,
                       double** const* CY_p, const std::vector<int>& function_map, double** phi, double** phix,
                       double** phiy, double** phiz, double** ClocY, double* lam4, double** rows, double*** view) {
     const int ng = (ansatz >= 1) ? 4 : 1;
-    const int width = ncols * n_p;
+    const int width = ncols * n;
     for (int c = 0; c < ncols; ++c)
-        if (CY_p[c]) gather_local_rows(nlocal, n_p, function_map, CY_p[c], ClocY, c * n_p);
+        if (CY_p[c]) gather_local_rows(nlocal, n, function_map, CY_p[c], ClocY, c * n, lo);
     chi_rows(lam4, ng, npoints, width, rows, view);
     chi_from_cloc(npoints, nlocal, width, ansatz, coll_funcs, phi, phix, phiy, phiz, ClocY, view[0], view[1], view[2],
                   view[3]);
@@ -477,7 +478,6 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int n_p = shape.n_p;
     const int nact = shape.nact;
     const int Ncore = n_p - nact;
-    const bool shared_core = shared_core_rows(Ncore, ansatz);
     const int ncols = shape.ncols;
     const int nb = basis_channel_count(ansatz);
     const int ng = coef_channel_count(ansatz);
@@ -487,7 +487,12 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int nsd = shape.n_strings + 1;
     const int gsd = (ansatz >= 1) ? nsd : 1;
     const int tsd = (ansatz >= 2) ? nsd : 1;
-    const int nq = ncols * n_p;
+    // Response sweep: the occupied window sizes the lam columns and the projected rows;
+    // its core rows decide the shared-core projection. The pattern sweep spans n_p.
+    const int win_n = response ? shape.win_n : n_p;
+    const int win_core = response ? std::max(0, std::min(Ncore, shape.win_lo + win_n) - shape.win_lo) : Ncore;
+    const bool shared_core = shared_core_rows(win_core, ansatz);
+    const int nq = ncols * win_n;
     const int n_canon = shape.n_memo + shape.n_eval;
     for (int t = 0; t < shape.num_threads; ++t) {
         auto& ts = sc.threads[t];
@@ -504,11 +509,11 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
         if (response) {
             if (shared_core) {
                 ts.core_work = std::make_shared<CoreRowWork>();
-                ts.core_work->allocate(max_points, max_functions, Ncore);
+                ts.core_work->allocate(max_points, max_functions, win_core);
             }
-            ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * nact : nq);
+            ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * (win_n - win_core) : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
-            ts.wrows.assign((size_t)ncols * n_p * shape.nbf, 0.0);
+            ts.wrows.assign((size_t)nq * shape.nbf, 0.0);
             ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
             ts.lam4.assign((size_t)nb * max_points * nq, 0.0);
             ts.lam_rows.assign((size_t)nb * max_points, nullptr);
@@ -520,10 +525,17 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
             ts.ucar.assign((size_t)nb * max_points * shape.n_slots * nact, 0.0);
             ts.eval_slab.assign((size_t)shape.n_eval * nslices * max_points, 0.0);
             if (shape.n_eval) {
+                // With the exchange split off, the key worker evaluates the correlation
+                // part and the exchange worker every string, both at deriv 2. Meta-GGA
+                // keys stay whole: ExchangeStrings carries no tau second derivatives.
+                const bool split = split_exchange() && ansatz < 2;
                 KernelWorker kw;
-                kw.build(*functional_, ansatz, 2, shape.chunk * max_points);
+                kw.build(split ? *c_functional_ : *functional_, ansatz, 2, shape.chunk * max_points);
                 ts.bin = std::move(kw.bin);
                 ts.bworker = std::move(kw.worker);
+                if (split)
+                    build_exchange_strings(*x_functional_, ansatz, 2, shape.n_strings, max_points, ts.bin_x,
+                                           ts.bworker_x, ts.xstrings);
             }
         } else {
             ts.eval_slab.assign((size_t)n_canon * ne * max_points, 0.0);
@@ -543,15 +555,9 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                 ts.bin_memo = std::move(kw.bin);
                 ts.bworker_memo = std::move(kw.worker);
             }
-            if (split_exchange()) {
-                KernelWorker kw;
-                kw.build(*x_functional_, ansatz, shape.n_memo ? 2 : 1,
-                         batch_chunk(shape.n_strings, max_points) * max_points);
-                ts.bin_x = std::move(kw.bin);
-                ts.bworker_x = std::move(kw.worker);
-                ts.xstrings = std::make_shared<ExchangeStrings>();
-                ts.xstrings->build(*ts.bworker_x, shape.n_strings, max_points);
-            }
+            if (split_exchange())
+                build_exchange_strings(*x_functional_, ansatz, shape.n_memo ? 2 : 1, shape.n_strings, max_points,
+                                       ts.bin_x, ts.bworker_x, ts.xstrings);
             if (shape.n_ao) {
                 ts.T = std::make_shared<Matrix>("T", max_points, max_functions);
                 ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
@@ -1026,9 +1032,11 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
 }
 
 void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
-                                   const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows) {
+                                   const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
+                                   OccupiedWindow window) {
     const char* who = "UV::compute_Vx_microstates_mo";
     check_functional(*functional_, AO2USO_, who);
+    xc_split();
     const int ncols = static_cast<int>(cols.size());
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int nmo = set.Ca->colspi()[0];
@@ -1037,7 +1045,18 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     const int Ncore = set.Ncore;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
-    const bool shared_core = shared_core_rows(Ncore, ansatz);
+    // Occupied window: lam columns read, rows produced, and the core rows among them.
+    const int win_lo = window.lo;
+    const int win_n = (window.n < 0) ? n_p - win_lo : window.n;
+    // The row projection numbers the active classes from the first active row of the
+    // window, so a window starts in the core or at the first active MO.
+    if (win_lo < 0 || win_n < 0 || win_lo + win_n > n_p || win_lo > Ncore)
+        throw PSIEXCEPTION(std::string(who) + ": occupied window [" + std::to_string(win_lo) + ", " +
+                           std::to_string(win_lo + win_n) + ") must lie within the n_p = " + std::to_string(n_p) +
+                           " occupied MOs and start at or before the first active MO " + std::to_string(Ncore) +
+                           ".");
+    const int win_core = std::max(0, std::min(Ncore, win_lo + win_n) - win_lo);
+    const bool shared_core = shared_core_rows(win_core, ansatz);
     const int nslices = kernel_slice_count(ansatz);
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
@@ -1046,7 +1065,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     const int ng = coef_channel_count(ansatz);   // point coefficients per class: a0 (+ ax, ay, az) (+ a_t)
 
     rows.assign(ncols, nullptr);
-    for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", n_p, nmo);
+    for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", win_n, nmo);
     if (ncols == 0 || n_micro == 0) return;
     check_memo(memo, nblocks, nslices, who);
 
@@ -1069,6 +1088,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
     const int n_eval = static_cast<int>(eval_pairs.size());
     const int chunk = batch_chunk(n_eval, max_points);
+    const int chunk_x = batch_chunk(v.n_strings, max_points);
 
     ResponseScratch::Shape shape;
     shape.sweep = 0;
@@ -1085,6 +1105,8 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     shape.chunk_memo = 0;
     shape.n_ao = 0;
     shape.n_slots = n_slots;
+    shape.win_lo = win_lo;
+    shape.win_n = win_n;
     shape.max_points = max_points;
     shape.max_functions = max_functions;
     shape.ansatz = ansatz;
@@ -1165,6 +1187,12 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
         KernelWorker kw;
         kw.bin = ts.bin;
         kw.worker = ts.bworker;
+        // Exchange per string when the split is on (null otherwise): the key worker then
+        // holds the correlation part and the string columns are added into its slices.
+        KernelWorker kw_x;
+        kw_x.bin = ts.bin_x;
+        kw_x.worker = ts.bworker_x;
+        ExchangeStrings* xs = ts.xstrings.get();
         std::vector<double*> eval_dst(n_eval);
         const std::vector<OutputRoute> eval_routes = kernel_slice_routes(nslices, eval_dst);
         const double* kslice[kNumKernelSlices] = {nullptr};
@@ -1193,7 +1221,11 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             double** chiz = b.chiz;
             if (n_eval) {
                 for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)e * nslices * npoints;
-                evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, nullptr);
+                if (xs) {
+                    xs->set_block(npoints);
+                    evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
+                }
+                evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
             }
 
             // Rank-structured part of every column: lam = phi CY_occ over the occupied
@@ -1201,12 +1233,14 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             // and from those the trial density of every string of the sweep.
             mark = std::chrono::steady_clock::now();
             if (any_Z)
-                build_column_lam(npoints, nlocal, n_p, ansatz, b.coll_funcs, ncols, CY_p.data(), function_map, phi,
-                                 phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
+                build_column_lam(npoints, nlocal, win_lo, win_n, ansatz, b.coll_funcs, ncols, CY_p.data(),
+                                 function_map, phi, phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(),
+                                 lam_view);
             for (int c = 0; c < ncols; ++c) {
                 if (!has_Z[c]) continue;
-                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
-                                lam_view[1], lam_view[2], lam_view[3], c * n_p, pieces + (size_t)c * col_stride);
+                response_pieces(npoints, Ncore, nact, win_lo, win_n, ansatz, max_points, chi, chix, chiy, chiz,
+                                lam_view[0], lam_view[1], lam_view[2], lam_view[3], c * win_n,
+                                pieces + (size_t)c * col_stride);
                 strings_from_classes(npoints, nact, ng, max_points, v.n_strings, Occ, pieces + (size_t)c * col_stride,
                                      dstr + (size_t)c * str_stride);
             }
@@ -1283,27 +1317,29 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
             mark = std::chrono::steady_clock::now();
 
             // Class fold of every column, then the class rows of every column: a wide core
-            // through its shared coefficients and the active rows apart, a narrow window as
-            // one set of rows.
+            // projects through its shared coefficients with the active rows apart; a narrow
+            // window otherwise projects as one set of rows.
             for (int c = 0; c < ncols; ++c)
                 classes_from_strings(npoints, nact, ng, max_points, v.n_strings, Occ, accs + (size_t)c * str_stride,
                                      acc + (size_t)c * col_stride);
             if (shared_core) {
-                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs, phi, phix, phiy,
-                                  phiz, chi, chix, chiy, chiz, n_p, *ts.core_work, n_p, 0, ts.wa->pointer());
-                project_class_rows(npoints, nlocal, nact, 0, ansatz, ncols, acc, planar, Ncore, b.coll_funcs,
-                                   max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
-                                   ts.Q4->pointer(), ncols * nact, n_p, Ncore, ts.wa->pointer());
+                const int win_act = win_n - win_core;
+                project_core_rows(npoints, nlocal, win_core, ansatz, ncols, acc, planar, win_lo, b.coll_funcs, phi,
+                                  phix, phiy, phiz, chi, chix, chiy, chiz, n_p, *ts.core_work, win_n, 0,
+                                  ts.wa->pointer());
+                project_class_rows(npoints, nlocal, win_act, 0, ansatz, ncols, acc, planar, win_lo + win_core,
+                                   b.coll_funcs, max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
+                                   ts.Q4->pointer(), ncols * win_act, win_n, win_core, ts.wa->pointer());
             } else {
-                project_class_rows(npoints, nlocal, n_p, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs,
+                project_class_rows(npoints, nlocal, win_n, win_core, ansatz, ncols, acc, planar, win_lo, b.coll_funcs,
                                    max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
-                                   ts.Q4->pointer(), ncols * n_p, n_p, 0, ts.wa->pointer());
+                                   ts.Q4->pointer(), ncols * win_n, win_n, 0, ts.wa->pointer());
             }
-            scatter_local_rows(ncols * n_p, nlocal, nbf_, function_map, ts.wa->pointer(), ts.wrows.data());
+            scatter_local_rows(ncols * win_n, nlocal, nbf_, function_map, ts.wa->pointer(), ts.wrows.data());
             split.project += seconds_since(mark);
         }
-        split.xc_eval = kw.t_functional;
-        split.xc_copy = kw.t_copy;
+        split.xc_eval = kw.t_functional + kw_x.t_functional;
+        split.xc_copy = kw.t_copy + kw_x.t_copy;
     }
     if (chi_cache) chi_cache->filled = true;
     ++rx_split_.calls;
@@ -1322,7 +1358,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     for (int t = 1; t < num_threads_; ++t)
         C_DAXPY(W.size(), 1.0, sc.threads[t].wrows.data(), 1, W.data(), 1);
     for (int c = 0; c < ncols; ++c)
-        C_DGEMM('N', 'N', n_p, nmo, nbf_, 1.0, W.data() + (size_t)c * n_p * nbf_, nbf_, Ca_p[0], nmo, 0.0,
+        C_DGEMM('N', 'N', win_n, nmo, nbf_, 1.0, W.data() + (size_t)c * win_n * nbf_, nbf_, Ca_p[0], nmo, 0.0,
                 rows[c]->pointer()[0], nmo);
     timer_off("UV: Form Vx mo");
 }
@@ -1566,14 +1602,9 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
                 ts.bin_d2 = std::move(kw.bin);
                 ts.bworker_d2 = std::move(kw.worker);
             }
-            if (split_exchange()) {
-                KernelWorker kw;
-                kw.build(*x_functional_, ansatz, n_d2 ? 2 : 1, chunk_x * max_points);
-                ts.bin_x = std::move(kw.bin);
-                ts.bworker_x = std::move(kw.worker);
-                ts.xstrings = std::make_shared<ExchangeStrings>();
-                ts.xstrings->build(*ts.bworker_x, v.n_strings, max_points);
-            }
+            if (split_exchange())
+                build_exchange_strings(*x_functional_, ansatz, n_d2 ? 2 : 1, v.n_strings, max_points, ts.bin_x,
+                                       ts.bworker_x, ts.xstrings);
         }
     }
 
@@ -1730,13 +1761,13 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
             // responding target with a rank-structured part.
             mark = std::chrono::steady_clock::now();
             if (any_Z)
-                build_column_lam(npoints, nlocal, n_p, ansatz, coll_funcs, n_resp, CY_p.data(), function_map, phi,
+                build_column_lam(npoints, nlocal, 0, n_p, ansatz, coll_funcs, n_resp, CY_p.data(), function_map, phi,
                                  phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
             for (int t = 0; t < ntargets; ++t) {
                 const int r = resp_index[t];
                 if (r < 0 || !has_Z[t]) continue;
                 double* pc = pieces + (size_t)r * tgtR;
-                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
+                response_pieces(npoints, Ncore, nact, 0, n_p, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
                                 lam_view[1], lam_view[2], lam_view[3], r * n_p, pc);
                 strings_from_classes(npoints, nact, ngR, max_points, v.n_strings, Occ, pc, dstr + (size_t)r * strR);
             }

@@ -2009,7 +2009,7 @@ void REKS::combined_step() {
             }
         }
 
-        if (N <= 25) {
+        if (N <= reks::report::kTrahHessianReportDim) {
             outfile->Printf("  [TRAH] iter=%d H: %*s", it, lw, "");
             for (int j = 0; j < N; ++j) {
                 outfile->Printf(" %*s", lw, labels[j].c_str());
@@ -2018,7 +2018,7 @@ void REKS::combined_step() {
             for (int i = 0; i < N; ++i) {
                 outfile->Printf("  [TRAH] iter=%d H: %*s", it, lw, labels[i].c_str());
                 for (int j = 0; j < N; ++j) {
-                    outfile->Printf(" %*.6f", lw, gh.H[i * N + j]);
+                    outfile->Printf(" %.16e", gh.H[i * N + j]);
                 }
                 outfile->Printf("\n");
             }
@@ -4312,11 +4312,13 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
         }
     }
 
-    // Pair-driven active-space MO ERI build. For each canonical pair (k<=l):
-    //   k == l : 1 density (c_k)
-    //   k <  l : 2 densities, u_+ = (c_k+c_l)/sqrt(2), u_- = (c_l-c_k)/sqrt(2)
-    // All densities for all pairs batch into one jk_->compute() call.
-    // R(u) = C_active^T J(u) C_active; tile(k,l) = R(u) if k==l, else (R(u_+) - R(u_-))/2.
+    // Active-space MO ERI tiles tile(k,l)[i][j] = (ij|kl). With the SCF's in-core DF
+    // tensor: B^Q_ab = sum_mn C_ma C_nb B^Q_mn from one streamed half transform over the N
+    // active columns (the fitting metric is folded into the stored tensor), then
+    // (ij|kl) = sum_Q B^Q_ij B^Q_kl. Otherwise a pair-driven J pass: for each canonical
+    // pair (k<=l) the rank-1 densities c_k (k == l) or u_+ = (c_k+c_l)/sqrt(2),
+    // u_- = (c_l-c_k)/sqrt(2) (k < l), all pairs in one jk_->compute() call, with
+    // R(u) = C_active^T J(u) C_active and tile(k,l) = R(u) if k==l, else (R(u_+) - R(u_-))/2.
     timer_on("REKS: compute_active_mo_eri");
     reks::ActiveEriTiles result(N, rank1_pairs);
 
@@ -4332,6 +4334,39 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
         }
     }
     double** Ca = C_active->pointer();
+
+    // A wK-combined helper holds no plain tensor, and the other backends (disk DF, PK,
+    // direct, CD) expose none: they take the J pass.
+    if (auto* mem_df = dynamic_cast<MemDFJK*>(jk_.get()); mem_df && !mem_df->dfh()->get_do_wK()) {
+        timer_on("REKS: jk_compute (active_eri)");
+        ScopedStage _ss_df(reports(4) ? stage_bucket : nullptr, "jk_compute_active_eri");
+        std::shared_ptr<DFHelper> dfh = mem_df->dfh();
+        const size_t naux = dfh->get_naux();
+        const size_t NN = static_cast<size_t>(N) * N;
+        std::vector<double> Bab(naux * NN, 0.0);
+        // transform_half streams over Q blocks sized to fit this buffer: the whole
+        // N x naux x nso slab when it is within 2^24 doubles (128 MiB), else that cap;
+        // a block always holds at least one auxiliary shell (32 functions of N columns).
+        const size_t slab = static_cast<size_t>(N) * naux * nso;
+        std::vector<double> H(std::min(slab, std::max<size_t>(1ull << 24, static_cast<size_t>(N) * nso * 32)));
+        dfh->transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
+            // Block rows H[a][q][n] -> B^{Q0+q}_ab in place, row stride N*N.
+            for (int a = 0; a < N; ++a)
+                C_DGEMM('N', 'N', static_cast<int>(nQ), N, nso, 1.0, Hb + static_cast<size_t>(a) * nQ * nso, nso,
+                        Ca[0], N, 0.0, Bab.data() + Q0 * NN + static_cast<size_t>(a) * N, static_cast<int>(NN));
+        });
+        std::vector<double> G(NN * NN, 0.0);
+        C_DGEMM('T', 'N', static_cast<int>(NN), static_cast<int>(NN), static_cast<int>(naux), 1.0, Bab.data(),
+                static_cast<int>(NN), Bab.data(), static_cast<int>(NN), 0.0, G.data(), static_cast<int>(NN));
+        for (const auto& kv : rank1_pairs) {
+            double* tile = result.tile_data(kv.first, kv.second);
+            const size_t kl = static_cast<size_t>(kv.first) * N + kv.second;
+            for (size_t ij = 0; ij < NN; ++ij) tile[ij] = G[ij * NN + kl];
+        }
+        timer_off("REKS: jk_compute (active_eri)");
+        timer_off("REKS: compute_active_mo_eri");
+        return result;
+    }
 
     // slot_meta tags each column's role (diag/plus/minus) for the tile-fill step below.
     enum SlotKind { Diag, Plus, Minus };
@@ -4452,7 +4487,6 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     // Same MOs used to build F_MO and the ERI tiles.
     const SharedMatrix Ca = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
     const int nso = Ca->rowspi()[0];
-    const int nmo = Ca->colspi()[0];
     const int n_p = Ncore_ + n_act;
     double** Cp = Ca->pointer(0);
 
@@ -4493,8 +4527,10 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
             }
         }
     }
+    // Windowed to {Ncore_, n_act}: CY_occ's core columns are zero and only active
+    // rows are read below, so rows[c] row i is active MO i (no core row offset).
     std::vector<SharedMatrix> rows;
-    uv_potential_->compute_Vx_microstates_mo(set, cols, nullptr, rows);
+    uv_potential_->compute_Vx_microstates_mo(set, cols, nullptr, rows, {Ncore_, n_act});
 
     // H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji) with R the occupation-weighted
     // active rows of the kernel response, then symmetrized over the two rotations.
@@ -4507,12 +4543,28 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
                 int r1 = 0;
                 for (int i = 0; i < n_act; ++i) {
                     for (int j = i + 1; j < n_act; ++j, ++r1) {
-                        const double Rij = R[Ncore_ + i][active_mo_indices_[j]];
-                        const double Rji = R[Ncore_ + j][active_mo_indices_[i]];
+                        const double Rij = R[i][active_mo_indices_[j]];
+                        const double Rji = R[j][active_mo_indices_[i]];
                         H[static_cast<size_t>(r1) * n_rot + r2] = -2.0 * (Rij - Rji);
                     }
                 }
             }
+        }
+    }
+    // The raw block is symmetric when the kernel response is variationally
+    // consistent; its asymmetry localizes a defective kernel term.
+    if (reports(4) && n_rot <= reks::report::kTrahHessianReportDim) {
+        double asym = 0.0;
+        for (int r1 = 0; r1 < n_rot; ++r1)
+            for (int r2 = r1 + 1; r2 < n_rot; ++r2)
+                asym = std::max(asym, std::abs(H[static_cast<size_t>(r1) * n_rot + r2] -
+                                               H[static_cast<size_t>(r2) * n_rot + r1]));
+        outfile->Printf("  [TRAH] iter=%d H_xc raw: max|H - H^T| = %.3e\n", iteration_, asym);
+        for (int r1 = 0; r1 < n_rot; ++r1) {
+            outfile->Printf("  [TRAH] iter=%d H_xc raw:", iteration_);
+            for (int r2 = 0; r2 < n_rot; ++r2)
+                outfile->Printf(" %.16e", H[static_cast<size_t>(r1) * n_rot + r2]);
+            outfile->Printf("\n");
         }
     }
     for (int r1 = 0; r1 < n_rot; ++r1)

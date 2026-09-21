@@ -47,6 +47,9 @@ inline constexpr int kMicrostateReportRows = 15;
 /// matrix costs ceil(nsi/kSIBlockColumns) * (nsi+1) lines.
 inline constexpr int kSIMatrixReportDim = 150;
 
+/// Largest TRAH Hessian block (joint, and the raw XC act-act block) printed at level 4.
+inline constexpr int kTrahHessianReportDim = 25;
+
 /// REKS input templates for the Python API and the PSithon (.dat) front-ends.
 std::string input_usage_examples();
 

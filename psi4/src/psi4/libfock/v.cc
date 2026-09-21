@@ -3306,14 +3306,9 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 ts.bin = std::move(kw.bin);
                 ts.bworker = std::move(kw.worker);
             }
-            if (split_exchange()) {
-                KernelWorker kw;
-                kw.build(*x_functional_, ansatz, functional_->deriv(), chunk_x * max_points);
-                ts.bin_x = std::move(kw.bin);
-                ts.bworker_x = std::move(kw.worker);
-                ts.xstrings = std::make_shared<ExchangeStrings>();
-                ts.xstrings->build(*ts.bworker_x, n_strings, max_points);
-            }
+            if (split_exchange())
+                build_exchange_strings(*x_functional_, ansatz, functional_->deriv(), n_strings, max_points, ts.bin_x,
+                                       ts.bworker_x, ts.xstrings);
             // Per-L MO diagonal (flat, n_micro*nmo), unallocated when no diagonal is wanted.
             if (need_diag) {
                 ts.diA.resize((size_t)n_micro * nmo);
