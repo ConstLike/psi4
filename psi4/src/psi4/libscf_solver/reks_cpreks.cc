@@ -1664,14 +1664,22 @@ class DfRowJK final : public RowJK {
             // block's joint (o in class, q) index; the rows fold once after the blocks.
             // The work items of a block are the (c, k) pairs, a wide class (the core) cut
             // into as many width slices as threads with a partial accumulator per slice,
-            // so that every thread has a share of the heavy pairs.
+            // so that every thread has a share of the heavy pairs. A (c, k) pair owns the
+            // slots [slot0[ck], slot0[ck + 1]): as many as its slices, one for a rank-1
+            // class, so the partials take nY (nth + nact) rows-sized sets, not M nth.
             int nth = 1;
 #ifdef _OPENMP
             nth = omp_get_max_threads();
 #endif
+            std::vector<int> slot0(static_cast<size_t>(M) + 1, 0);
+            for (int ck = 0; ck < M; ++ck) {
+                int o0, nk;
+                class_of(ck % n_cls, o0, nk);
+                slot0[ck + 1] = slot0[ck] + ((nk > 1) ? nth : 1);
+            }
             const size_t n_lo = static_cast<size_t>(nmo_) * n_p_, n_hi = static_cast<size_t>(nso_) * n_p_;
-            std::vector<double> lo_t(static_cast<size_t>(M) * nth * n_lo, 0.0);
-            std::vector<double> hi_t(static_cast<size_t>(M) * nth * n_hi, 0.0);
+            std::vector<double> lo_t(static_cast<size_t>(slot0[M]) * n_lo, 0.0);
+            std::vector<double> hi_t(static_cast<size_t>(slot0[M]) * n_hi, 0.0);
             struct Item {
                 int ck, slot;
                 size_t w0, w1;
@@ -1705,10 +1713,10 @@ class DfRowJK final : public RowJK {
                         C_DAXPY(static_cast<int>(nQ), 1.0,
                                 Xw_.data() + (static_cast<size_t>(c * n_p_ + o0 + o) * nQ) * n_p_ + (o0 + o), n_p_, t, M);
                     const size_t width = static_cast<size_t>(nk) * nQ;
-                    const int slices = (nk > 1) ? nth : 1;
+                    const int slices = slot0[ck + 1] - slot0[ck];
                     for (int s = 0; s < slices; ++s) {
                         const size_t w0 = width * s / slices, w1 = width * (s + 1) / slices;
-                        if (w1 > w0) items.push_back({ck, ck * nth + s, w0, w1});
+                        if (w1 > w0) items.push_back({ck, slot0[ck] + s, w0, w1});
                     }
                 }
 #pragma omp parallel for schedule(dynamic)
@@ -1727,9 +1735,9 @@ class DfRowJK final : public RowJK {
             });
             timer_off("DfRowJK: half transform");
             for (int ck = 0; ck < M; ++ck) {
-                double* lo = lo_t.data() + static_cast<size_t>(ck) * nth * n_lo;
-                double* hi = hi_t.data() + static_cast<size_t>(ck) * nth * n_hi;
-                for (int s = 1; s < nth; ++s) {
+                double* lo = lo_t.data() + static_cast<size_t>(slot0[ck]) * n_lo;
+                double* hi = hi_t.data() + static_cast<size_t>(slot0[ck]) * n_hi;
+                for (int s = 1; s < slot0[ck + 1] - slot0[ck]; ++s) {
                     C_DAXPY(n_lo, 1.0, lo + s * n_lo, 1, lo, 1);
                     C_DAXPY(n_hi, 1.0, hi + s * n_hi, 1, hi, 1);
                 }
@@ -2757,7 +2765,7 @@ std::vector<TargetSolution> solve_targets(
     std::vector<XResult> xrs,
     std::vector<FonRhs> rhs,
     const FockPatternBook& book,
-    const FockCacheMO& cache,
+    FockCacheMO cache,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
     const scf::FockExchangePolicy& pol,
@@ -2812,6 +2820,9 @@ std::vector<TargetSolution> solve_targets(
                                      xc_rows ? book.rows[p] : SharedMatrix{}));
         sols[t].M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
     }
+    // The MO Fock cache has no reader past the fold: the rounds work off the
+    // row JK and the XC response sweep. Released here, not after the solve.
+    cache = FockCacheMO();
 
     // Carrier kernel: ONE JK serves every target's carrier aggregates.
     {

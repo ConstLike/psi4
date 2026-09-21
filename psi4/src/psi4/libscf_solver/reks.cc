@@ -676,6 +676,7 @@ void REKS::form_V() {
 
 void REKS::finalize() {
     begin_post_scf_();
+    if (reports(4)) print_memory_footprint("converged SCF");
 
     // Re-anchor the base densities on the Fock-snapshot orbitals. The SCF loop
     // applies the solver's orbital step (form_C) and rebuilds densities
@@ -3186,9 +3187,10 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     const std::size_t e_F_MO_b = vec_elems(reel_.F_MO_arows_b_L)
                                + diag_elems(reel_.F_MO_diag_b_L);
     const std::size_t e_F_acc  = mat_elems(reel_.F_acc_AO) + mat_elems(reel_.F_acc_MO);
-    const std::size_t e_Vxc_a  = vec_elems(reel_.Vxc_arows_a_L) + mat_elems(reel_.V_acc_xc)
-                               + vec_elems(reel_.Vxc_R);
+    const std::size_t e_Vxc_a  = vec_elems(reel_.Vxc_arows_a_L);
     const std::size_t e_Vxc_b  = vec_elems(reel_.Vxc_arows_b_L);
+    const std::size_t e_Vacc   = mat_elems(reel_.V_acc_xc);
+    const std::size_t e_Vxc_R  = vec_elems(reel_.Vxc_R);
     const std::size_t e_Vxc_ca = vec_elems(reel_.Vxc_crows_a_L);
     const std::size_t e_Vxc_cb = vec_elems(reel_.Vxc_crows_b_L);
     const std::size_t e_Dcore  = mat_elems(reel_.D_core);
@@ -3198,23 +3200,37 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     const std::size_t e_J_core = mat_elems(reel_.J_core);
     const std::size_t e_K_core = mat_elems(reel_.K_core);
     const std::size_t e_wK_core= mat_elems(reel_.wK_core);
-    const std::size_t e_Freks  = mat_elems(reel_.F_reks);
+    const std::size_t e_Freks  = mat_elems(reel_.F_reks) + mat_elems(reel_.F_reks_MO);
     const std::size_t e_Twork  = mat_elems(reel_.temp_buffer);
+    const std::size_t e_curv   = mat_elems(reel_.curv_AO_buffer);
+    const std::size_t e_Cfock  = mat_elems(reel_.Ca_fock_transform);
     const std::size_t e_Ca     = mat_elems(Ca_);
     const std::size_t e_Cb     = mat_elems(Cb_);
     const std::size_t e_Da     = mat_elems(Da_);
     const std::size_t e_Db     = mat_elems(Db_);
     const std::size_t e_H      = mat_elems(H_);
     const std::size_t e_S      = mat_elems(S_);
+    // The HF base's working set: Fock, potential, guess-path G/J/K/wK, the DIIS
+    // density of record and the orthogonalizer.
+    const std::vector<std::pair<const char*, SharedMatrix>> hf_base = {
+        {"Fa_", Fa_},   {"Fb_", Fb_},   {"Va_", Va_},   {"Vb_", Vb_},   {"G_", G_},
+        {"J_", J_},     {"K_", K_},     {"wK_", wK_},   {"Dold_", Dold_}, {"X_", X_},
+        {"T_", T_},     {"V_", V_},     {"Lagrangian_", Lagrangian_}, {"S_half_", S_half_}};
+    std::size_t e_hf = 0;
+    for (const auto& kv : hf_base) e_hf += mat_elems(kv.second);
+    // The JK object's own densities and results, one N^2 each per pushed density.
+    const std::size_t e_jk = jk_ ? vec_elems(jk_->D()) + vec_elems(jk_->J()) + vec_elems(jk_->K()) +
+                                       vec_elems(jk_->wK())
+                                 : 0;
 
     const std::size_t e_total =
         e_F_AO_a + e_F_MO_a + e_F_MO_b + e_F_acc +
-        e_Vxc_a  + e_Vxc_b  + e_Vxc_ca + e_Vxc_cb +
+        e_Vxc_a  + e_Vxc_b  + e_Vxc_ca + e_Vxc_cb + e_Vacc + e_Vxc_R +
         e_Dcore  +
         e_J_act  + e_K_act  + e_wK_act +
         e_J_core + e_K_core + e_wK_core +
-        e_Freks  + e_Twork  +
-        e_Ca + e_Cb + e_Da + e_Db + e_H + e_S;
+        e_Freks  + e_Twork  + e_curv + e_Cfock +
+        e_Ca + e_Cb + e_Da + e_Db + e_H + e_S + e_hf + e_jk;
 
     outfile->Printf("\n  ==> REKS Memory Footprint (%s) <==\n\n", tag.c_str());
     outfile->Printf("    Dimensions: nso=%d  Ncore=%d  n_active=%d  n_sa=%d  n_micro=%d  n_base=%d\n",
@@ -3246,6 +3262,8 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     row_vec("Vxc_arows_b (MO)",   reel_.Vxc_arows_b_L, e_Vxc_b);
     row_vec("Vxc_crows_a (MO)",   reel_.Vxc_crows_a_L, e_Vxc_ca);
     row_vec("Vxc_crows_b (MO)",   reel_.Vxc_crows_b_L, e_Vxc_cb);
+    row_mat("reel_.V_acc_xc",          reel_.V_acc_xc, e_Vacc);
+    row_vec("reel_.Vxc_R",             reel_.Vxc_R,    e_Vxc_R);
     row_mat("reel_.D_core",            reel_.D_core, e_Dcore);
     row_vec("reel_.J_act",              reel_.J_act,  e_J_act);
     row_vec("reel_.K_act",              reel_.K_act,  e_K_act);
@@ -3253,17 +3271,27 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     row_mat("reel_.J_core",             reel_.J_core,  e_J_core);
     row_mat("reel_.K_core",             reel_.K_core,  e_K_core);
     row_mat("reel_.wK_core",            reel_.wK_core, e_wK_core);
-    row_mat("reel_.F_reks",             reel_.F_reks,  e_Freks);
+    row_mat("reel_.F_reks (+MO)",       reel_.F_reks,  e_Freks);
     row_mat("reel_.temp_buffer",          reel_.temp_buffer, e_Twork);
+    row_mat("reel_.curv_AO_buffer",     reel_.curv_AO_buffer, e_curv);
+    row_mat("reel_.Ca_fock_transform",  reel_.Ca_fock_transform, e_Cfock);
     row_mat("Ca_",                 Ca_, e_Ca);
     row_mat("Cb_",                 Cb_, e_Cb);
     row_mat("Da_",                 Da_, e_Da);
     row_mat("Db_",                 Db_, e_Db);
     row_mat("H_",                  H_,  e_H);
     row_mat("S_",                  S_,  e_S);
+    for (const auto& kv : hf_base) row_mat(kv.first, kv.second, mat_elems(kv.second));
+    if (jk_) {
+        row_vec("jk_->D()",  jk_->D(),  vec_elems(jk_->D()));
+        row_vec("jk_->J()",  jk_->J(),  vec_elems(jk_->J()));
+        row_vec("jk_->K()",  jk_->K(),  vec_elems(jk_->K()));
+        row_vec("jk_->wK()", jk_->wK(), vec_elems(jk_->wK()));
+    }
     outfile->Printf("    ---------------------------------------------------------------------\n");
     outfile->Printf("    %-22s  %6s  %20s  %12.2f\n", "TOTAL", "", "", elems_to_mib(e_total));
-    outfile->Printf("\n");
+    outfile->Printf("    [MEM] rss=%.1fMiB  peak=%.1fMiB\n\n", reks::rss_now() / 1048576.0,
+                    reks::rss_peak() / 1048576.0);
 }
 
 // The occupied MO block is [0, nalphapi_[0]); its first Ncore_ columns already sit
@@ -3988,8 +4016,11 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
         fsys, sa_cassette_, union_cassette, reel_, xrs, fon_rhs);
-    const reks::cpreks::FockCacheMO cache =
+    reks::cpreks::FockCacheMO cache =
         reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
+    // The MO Fock cache is the response's only view of the SCF's JK and XC
+    // matrices; the AO Fock-build workspace behind it is dead from here on.
+    reks::studio::release_fock_workspace(reel_);
     _ss_gfb.release();
 
     // XC part: every pattern's XC class rows are the W-weighted sums of the stored
@@ -4069,6 +4100,11 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
                                   std::move(set));
     aeff.set_memo(kernel_memo_);
     aeff.set_stage_bucket(stage_bucket());
+    // The engine holds the SA pattern's XC matrices in MO form and the book its
+    // class rows; the AO matrices and the key core rows they came from are done.
+    book.ao_xc.clear();
+    reel_.Vxc_crows_a_L.clear();
+    reel_.Vxc_crows_b_L.clear();
     _ss_gen.release();
     _ss_gfs.release();
 
@@ -4122,7 +4158,7 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
     if (uv_potential_) uv_potential_->reset_response_split();
     const auto sols = reks::cpreks::solve_targets(
-        rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, cache,
+        rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, std::move(cache),
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
         pair_w, &pair_resids, 1e-9, 200, options_.get_int("PRINT"),
         reports(4) ? 1 : 0);

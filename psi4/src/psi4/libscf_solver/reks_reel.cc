@@ -93,7 +93,7 @@ void allocate_reel(Reel& reel,
     reel.temp_buffer = std::make_shared<Matrix>("temp_buffer", nso, nso);
 }
 
-void release_workspace(Reel& reel) {
+void release_fock_workspace(Reel& reel) {
     reel.J_core.reset();
     reel.K_core.reset();
     reel.wK_core.reset();
@@ -101,18 +101,8 @@ void release_workspace(Reel& reel) {
     reel.K_act.clear();
     reel.wK_act.clear();
 
-    reel.Vxc_arows_a_L.clear();
-    reel.Vxc_arows_b_L.clear();
-    reel.Vxc_crows_a_L.clear();
-    reel.Vxc_crows_b_L.clear();
     reel.V_acc_xc.reset();
     reel.Vxc_R.clear();
-
-    reel.F_MO_diag_a_L.clear();
-    reel.F_MO_diag_b_L.clear();
-    reel.slot_diag.clear();
-    reel.pair_k.clear();
-    reel.curv_diag.clear();
     reel.F_acc_AO.reset();
     reel.F_alpha_AO_buffer.reset();
     reel.curv_AO_buffer.reset();
@@ -126,6 +116,21 @@ void release_workspace(Reel& reel) {
     reel.trah_K.reset();
     reel.trah_Ca_act.reset();
     reel.trah_Ca_act_rot.reset();
+}
+
+void release_workspace(Reel& reel) {
+    release_fock_workspace(reel);
+
+    reel.Vxc_arows_a_L.clear();
+    reel.Vxc_arows_b_L.clear();
+    reel.Vxc_crows_a_L.clear();
+    reel.Vxc_crows_b_L.clear();
+
+    reel.F_MO_diag_a_L.clear();
+    reel.F_MO_diag_b_L.clear();
+    reel.slot_diag.clear();
+    reel.pair_k.clear();
+    reel.curv_diag.clear();
 }
 
 }  // namespace studio

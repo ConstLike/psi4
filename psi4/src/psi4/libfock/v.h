@@ -299,7 +299,7 @@ class UV : public VBase {
             int chunk = -1;      ///< keys per batched call of the on-the-fly worker; 0 when n_eval == 0
             int n_memo = -1;     ///< pattern sweep: memo keys evaluated at deriv 2 per block
             int chunk_memo = -1; ///< keys per batched call of the memo worker; 0 when n_memo == 0
-            int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices
+            int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices (sizes the projection work)
             int n_slots = -1;    ///< response sweep: carrier factor slots of one microstate range
             int n_rows = -1;     ///< pattern sweep: key core rows per projection call; 0 when none are asked
             int win_lo = -1;     ///< response sweep: first occupied MO of the window (OccupiedWindow)
@@ -360,8 +360,9 @@ class UV : public VBase {
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
             /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
-            /// table S [(key, spin)][ng][max_points], the AO projection work (T npoints x
-            /// nlocal, Vloc nlocal x nlocal) and the full AO accumulators [n_ao][1+nact].
+            /// table S [(key, spin)][ng][max_points] and the AO projection work (T npoints x
+            /// nlocal, Vloc nlocal x nlocal); the full AO class matrices are the result's,
+            /// shared by the threads under one lock per matrix.
             std::map<std::string, SharedVector> bin_memo;
             std::shared_ptr<SuperFunctional> bworker_memo;
             /// Pattern sweep with the exchange split off (UV::split_exchange): the exchange
@@ -372,9 +373,6 @@ class UV : public VBase {
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
             std::vector<double> S;
             SharedMatrix T, Vloc;
-            std::vector<SharedMatrix> ao;
-            /// Weighted-AO occupied rows per column over the window: [ncols][win_n][nbf].
-            std::vector<double> wrows;
         };
         Shape shape;
         std::vector<Thread> threads;

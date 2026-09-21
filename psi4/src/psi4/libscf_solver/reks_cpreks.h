@@ -632,7 +632,8 @@ struct PairResidual {
 ///   ONE block-CG solves all targets (one A_eff application per round); per
 ///   target: back-substitution y = -H_nn^{-1} (Y' + Omega^T Z).
 /// xrs / rhs are the deck targets' assemble_X and assemble_fon_rhs results
-/// (consumed); the class rows of the target patterns come from book / cache.
+/// (consumed); the class rows of the target patterns come from book / cache,
+/// and cache (consumed) is released once they are folded, before the rounds.
 /// Returns one TargetSolution per deck target, deck order.
 ///
 /// pair_M_active / pair_w (parallel, one entry per adiabatic coupling pair)
@@ -647,7 +648,7 @@ std::vector<TargetSolution> solve_targets(
     std::vector<XResult> xrs,
     std::vector<FonRhs> rhs,
     const FockPatternBook& book,
-    const FockCacheMO& cache,
+    FockCacheMO cache,
     const studio::Cassette& sa_cassette,
     const studio::Reel& reel,
     const scf::FockExchangePolicy& pol,

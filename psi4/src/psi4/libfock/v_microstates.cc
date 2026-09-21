@@ -513,7 +513,6 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
             }
             ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * (win_n - win_core) : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
-            ts.wrows.assign((size_t)nq * shape.nbf, 0.0);
             ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
             ts.lam4.assign((size_t)nb * max_points * nq, 0.0);
             ts.lam_rows.assign((size_t)nb * max_points, nullptr);
@@ -561,8 +560,6 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
             if (shape.n_ao) {
                 ts.T = std::make_shared<Matrix>("T", max_points, max_functions);
                 ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
-                ts.ao.resize((size_t)shape.n_ao * (1 + nact));
-                for (auto& m : ts.ao) m = std::make_shared<Matrix>("AO XC", shape.nbf, shape.nbf);
             }
             if (shape.n_rows) {
                 if (shared_core) {
@@ -577,9 +574,9 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     }
 
     // Footprint of one thread's scratch, by group: the per-block point tables (chi, string
-    // densities, class coefficients, trials, carrier factors, projection work), the
-    // functional slabs and workers (inputs, outputs, exchange table), and the AO-sized
-    // accumulators (weighted rows, pattern matrices).
+    // densities, class coefficients, trials, carrier factors, projection work) and the
+    // functional slabs and workers (inputs, outputs, exchange table). Nothing AO-sized is
+    // per thread: both sweeps scatter into shared accumulators under locks.
     const auto& t0 = sc.threads[0];
     auto mat = [](const SharedMatrix& m) { return m ? (size_t)m->rowspi()[0] * m->colspi()[0] : (size_t)0; };
     auto vec = [](const std::vector<double>& v) { return v.size(); };
@@ -596,13 +593,11 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                           vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) + mat(t0.Vloc);
     const size_t xc = vec(t0.eval_slab) + bin(t0.bin) + worker(t0.bworker) + bin(t0.bin_memo) + worker(t0.bworker_memo) +
                       bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
-    size_t ao = vec(t0.wrows);
-    for (const auto& m : t0.ao) ao += mat(m);
     const double mib = 8.0 / 1048576.0;
-    outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f, AO %.1f); "
+    outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
                     "%d kernel slices, %d coefficient channels\n",
-                    response ? "response" : "pattern", shape.num_threads, mib * (points + xc + ao), mib * points,
-                    mib * xc, mib * ao, nslices, ng);
+                    response ? "response" : "pattern", shape.num_threads, mib * (points + xc), mib * points,
+                    mib * xc, nslices, ng);
 }
 
 int UV::MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
@@ -797,6 +792,15 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     key_layout.pt_stride = 1;
     key_layout.comp_stride = max_points;
 
+    // The AO class matrices are shared by the threads: a block's contribution is
+    // scattered straight into out.ao under one lock per matrix, so only same-matrix
+    // scatters collide (the scatter is nlocal^2 against the nlocal^2 npoints of the
+    // DSYR2K that precedes it). std::mutex rather than omp_lock_t, as in the SCF sweep.
+    std::vector<std::mutex> ao_lock((size_t)npat * (1 + nact));
+    std::vector<double**> ao_p(ao_lock.size());
+    for (int p = 0; p < npat; ++p)
+        for (int cls = 0; cls <= nact; ++cls) ao_p[(size_t)p * (1 + nact) + cls] = out.ao[p][cls]->pointer();
+
     timer_on("UV: pattern sweep");
     std::vector<PatternResult::Split> split_t(num_threads_);
 #pragma omp parallel num_threads(num_threads_)
@@ -808,7 +812,6 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         auto pworker = point_workers_[rank];
         auto& ts = sc.threads[rank];
         PatternResult::Split& split = split_t[rank];
-        for (auto& m : ts.ao) m->zero();
 
         double** Cloc = ts.Cloc->pointer();
         ChiSlot chi_slot;
@@ -964,7 +967,9 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                     }
                     C_DSYR2K('U', 'T', nlocal, npoints, 1.0, phi[0], b.coll_funcs, T[0], max_functions, 0.0, Vl[0],
                              max_functions);
-                    double** Vf = ts.ao[(size_t)p * (1 + nact) + cls]->pointer();
+                    const size_t m = (size_t)p * (1 + nact) + cls;
+                    double** Vf = ao_p[m];
+                    std::lock_guard<std::mutex> guard(ao_lock[m]);
                     for (int ml = 0; ml < nlocal; ++ml) {
                         const int mg = function_map[ml];
                         Vf[mg][mg] += Vl[ml][ml];
@@ -996,12 +1001,6 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         out.split.ao += s.ao;
         out.split.rows += s.rows;
     }
-
-    // Thread reduction of the AO class matrices.
-    for (int p = 0; p < npat; ++p)
-        for (int cls = 0; cls <= nact; ++cls)
-            for (int t = 0; t < num_threads_; ++t)
-                out.ao[p][cls]->add(sc.threads[t].ao[(size_t)p * (1 + nact) + cls]);
 
     // MO projection of the key core rows, then every flagged microstate reads its key's
     // two spin rows, exchanged when it is the mirror of the canonical orientation.
@@ -1135,6 +1134,13 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     planar.pt_stride = 1;
     planar.comp_stride = max_points;
 
+    // Weighted-AO occupied rows of every column over the window, [ncols][win_n][nbf],
+    // shared by the threads: a block's rows are scattered in under one lock per column,
+    // so only same-column scatters collide (the scatter is win_n nlocal adds against the
+    // win_n nlocal npoints of the projection before it).
+    std::vector<double> wrows((size_t)ncols * win_n * nbf_, 0.0);
+    std::vector<std::mutex> col_lock(ncols);
+
     std::vector<ResponseSplit> split_t(num_threads_);
     timer_on("UV: Form Vx mo");
 #pragma omp parallel num_threads(num_threads_)
@@ -1146,7 +1152,6 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
         auto pworker = point_workers_[rank];
         auto& ts = sc.threads[rank];
         ResponseSplit& split = split_t[rank];
-        std::fill(ts.wrows.begin(), ts.wrows.end(), 0.0);
 
         double** Cloc = ts.Cloc->pointer();
         ChiSlot chi_slot;
@@ -1335,7 +1340,11 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
                                    max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
                                    ts.Q4->pointer(), ncols * win_n, win_n, 0, ts.wa->pointer());
             }
-            scatter_local_rows(ncols * win_n, nlocal, nbf_, function_map, ts.wa->pointer(), ts.wrows.data());
+            for (int c = 0; c < ncols; ++c) {
+                std::lock_guard<std::mutex> guard(col_lock[c]);
+                scatter_local_rows(win_n, nlocal, nbf_, function_map, ts.wa->pointer() + (size_t)c * win_n,
+                                   wrows.data() + (size_t)c * win_n * nbf_);
+            }
             split.project += seconds_since(mark);
         }
         split.xc_eval = kw.t_functional + kw_x.t_functional;
@@ -1353,12 +1362,9 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
         rx_split_.project += s.project;
     }
 
-    // Thread reduction and the MO projection rows[c] = W_c Ca.
-    std::vector<double>& W = sc.threads[0].wrows;
-    for (int t = 1; t < num_threads_; ++t)
-        C_DAXPY(W.size(), 1.0, sc.threads[t].wrows.data(), 1, W.data(), 1);
+    // The MO projection rows[c] = W_c Ca.
     for (int c = 0; c < ncols; ++c)
-        C_DGEMM('N', 'N', win_n, nmo, nbf_, 1.0, W.data() + (size_t)c * win_n * nbf_, nbf_, Ca_p[0], nmo, 0.0,
+        C_DGEMM('N', 'N', win_n, nmo, nbf_, 1.0, wrows.data() + (size_t)c * win_n * nbf_, nbf_, Ca_p[0], nmo, 0.0,
                 rows[c]->pointer()[0], nmo);
     timer_off("UV: Form Vx mo");
 }
