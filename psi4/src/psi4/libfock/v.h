@@ -234,33 +234,32 @@ class UV : public VBase {
             int chunk = -1;
             int ansatz = -1;
             int num_threads = -1;
-            int need_diag = -1;
             int nrow = -1;       ///< MO rows formed per microstate and spin: nact, or n_p with core rows
             int acc_w = -1;      ///< second axis of the weighted row accumulator
             int project_in_block = -1;  ///< 1 when MO window == active block
             int tap_rows = -1;   ///< 1 when the rows go through the per-slice weighted AO potential
-            int want_e1 = -1;    ///< 1 when the C_L-weighted AO back-projection is accumulated
+            int n_acc = -1;      ///< AO back-projections accumulated (0 drops the E1 chain)
             bool operator==(const Shape& o) const {
                 return nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
                        n_micro == o.n_micro && n_strings == o.n_strings && max_points == o.max_points &&
                        max_functions == o.max_functions && chunk == o.chunk && ansatz == o.ansatz &&
-                       num_threads == o.num_threads && need_diag == o.need_diag && nrow == o.nrow &&
+                       num_threads == o.num_threads && nrow == o.nrow &&
                        acc_w == o.acc_w && project_in_block == o.project_in_block && tap_rows == o.tap_rows &&
-                       want_e1 == o.want_e1;
+                       n_acc == o.n_acc;
             }
         };
         /// One thread's buffers.
         struct Thread {
             SharedMatrix Cloc, chi, chix, chiy, chiz;
-            SharedMatrix Sd, TapAcc_a, TapAcc_b, Vloc, MbpT;
+            SharedMatrix Sd, TapAcc, Vloc, MbpT;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row staging: TAwide/M1w inside the active block, TapWide/TAwide/M1w/M2S on
             /// the Tap path, wa with Q4/phi4 (project_class_rows) or core_work (a wide row
             /// window, project_core_rows: every row of a slice reads the slice's one
             /// coefficient set, the staged slices in one batch) on the coefficient path;
             /// M3 the meta-GGA tau rows, Vcof the point coefficients of every slice, E1cof
-            /// the C_L-weighted point coefficient sums of the two spins that the E1
-            /// back-projection reads.
+            /// the weighted point coefficient sums of every accumulator (ncof rows each)
+            /// that the E1 back-projection reads.
             SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, wa, M3, Vcof, E1cof;
             std::shared_ptr<vmicro::CoreRowWork> core_work;
             std::map<std::string, SharedVector> bin;
@@ -271,9 +270,9 @@ class UV : public VBase {
             std::map<std::string, SharedVector> bin_x;
             std::shared_ptr<SuperFunctional> bworker_x;
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
-            std::vector<double> diA, diB, trA, trB, exc, stauA, stauB;
-            /// MO-diagonal staging: point-local products, and the per-slice diagonal.
-            std::vector<double> Zd, Dd;
+            /// Per-microstate scalars, and per accumulator the weighted meta-GGA v_tau w
+            /// of the block (n_acc rows of max_points).
+            std::vector<double> trA, trB, exc, stau;
         };
         Shape shape;
         std::vector<Thread> threads;
@@ -538,6 +537,13 @@ class UV : public VBase {
     SharedMatrix compute_gradient() override;
     SharedMatrix compute_hessian() override;
 
+    /// One AO back-projection of the microstate sweep: V = sum_L (W_a[L] V_xc^L_alpha +
+    /// W_b[L] V_xc^L_beta) over the sweep's microstates (weights in sweep order).
+    struct MicrostateAccumulator {
+        std::vector<double> W_a, W_b;
+        SharedMatrix V;
+    };
+
     /// Grid-direct microstate XC. For K microstates sharing the MO basis Ca_full
     /// (all nmo columns), computes WITHOUT materializing a per-microstate AO V_xc:
     ///   - E_xc[L], tr_a[L]=tr(rho^L_a V_xc^L_a), tr_b[L]   (self-trace, grid form);
@@ -546,10 +552,9 @@ class UV : public VBase {
     ///   - crows_{a,b}[L] [Ncore x mo_width]: the core MO rows over the same window, only
     ///     when the crows vectors are given (one matrix per microstate); requires the
     ///     window to reach beyond the active block;
-    ///   - diag_{a,b}[L]  [nmo]: diagonal of C^T V_xc^L C, only when need_diag; left
-    ///     empty otherwise;
-    ///   - V_acc_{a,b} [nbf x nbf]: ONE C_L-weighted AO back-projection sum_L C_L V_xc^L_{a,b},
-    ///     skipped entirely when the pair is null;
+    ///   - acc[p].V [nbf x nbf]: the AO back-projection sum_L (W_a[L] V_xc^L_alpha +
+    ///     W_b[L] V_xc^L_beta) of every accumulator, zeroed here; an empty list drops the
+    ///     chain;
     ///   - quad_values_["RHO_A"/"RHO_B"] = quadrature integral of the C_L-weighted
     ///     total density (grid-electron diagnostic, closed-shell RHO convention).
     /// occ over the first n_p = Ncore+n_active columns (active contiguous: active_mo[i]=Ncore+i).
@@ -564,14 +569,10 @@ class UV : public VBase {
                                   std::vector<SharedMatrix>& arows_b,
                                   std::vector<SharedMatrix>& crows_a,
                                   std::vector<SharedMatrix>& crows_b,
-                                  std::vector<std::vector<double>>& diag_a,
-                                  std::vector<std::vector<double>>& diag_b,
                                   std::vector<double>& tr_a,
                                   std::vector<double>& tr_b,
                                   std::vector<double>& E_xc,
-                                  SharedMatrix V_acc_a,
-                                  SharedMatrix V_acc_b,
-                                  bool need_diag,
+                                  std::vector<MicrostateAccumulator>& acc,
                                   int mo_lo = 0);
 
     /// Wall time of the microstate MO sweep's block phases summed over threads and over
@@ -581,11 +582,11 @@ class UV : public VBase {
     /// the weighted-AO potential of every channel slice with its point coefficients and
     /// the E1 accumulation), the row GEMMs with their scatter (flush; scatter is the part
     /// of it that adds the rows onto the global-AO accumulators under the microstate
-    /// locks), the meta-GGA tau rows, the full MO diagonal, the E1 back-projection; proj
+    /// locks), the meta-GGA tau rows, the E1 back-projection of the accumulators; proj
     /// is the wall time of the MO projection after the sweep, and calls counts the sweeps.
     struct MoSweepSplit {
         double prologue = 0.0, xc_x = 0.0, xc_d1 = 0.0, tap = 0.0, flush = 0.0, scatter = 0.0, meta = 0.0,
-               diag = 0.0, e1 = 0.0, proj = 0.0;
+               e1 = 0.0, proj = 0.0;
         int calls = 0;
     };
     const MoSweepSplit& mo_sweep_split() const { return mo_split_; }

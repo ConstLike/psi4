@@ -65,18 +65,20 @@ void allocate_reel(Reel& reel,
     reel.tr_D_Vxc_a_L.assign(n_micro_total, 0.0);
     reel.tr_D_Vxc_b_L.assign(n_micro_total, 0.0);
 
-    // Per-microstate XC: outer global-L vectors only; per-L MO arows/diag stay
-    // null here.
+    // Per-microstate XC: outer global-L vectors only; per-L MO arows stay null here.
     reel.Vxc_arows_a_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_arows_b_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_crows_a_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_crows_b_L.assign(n_micro_total, SharedMatrix{});
-    reel.Vxc_diag_a_L .assign(n_micro_total, std::vector<double>{});
-    reel.Vxc_diag_b_L .assign(n_micro_total, std::vector<double>{});
     reel.E_xc_L       .assign(n_micro_total, 0.0);
-    // Weighted-AO accumulators: single matrices, not per-L.
-    reel.V_acc_xc_a = std::make_shared<Matrix>("V_acc_xc_a", nsopi, nsopi);
-    reel.V_acc_xc_b = std::make_shared<Matrix>("V_acc_xc_b", nsopi, nsopi);
+    // Weighted-AO accumulators: single matrices, not per-L; the curvature ones are
+    // sized at the first Fock build that asks for them.
+    reel.V_acc_xc = std::make_shared<Matrix>("V_acc_xc", nsopi, nsopi);
+    reel.Vxc_R.clear();
+    reel.pair_k.clear();
+    reel.pair_k_stride = 0;
+    reel.curv_diag.clear();
+    reel.curv_diag_stride = 0;
 
     reel.F_reks = std::make_shared<Matrix>("F_REKS (coupling)", nsopi, nsopi);
 
@@ -103,16 +105,17 @@ void release_workspace(Reel& reel) {
     reel.Vxc_arows_b_L.clear();
     reel.Vxc_crows_a_L.clear();
     reel.Vxc_crows_b_L.clear();
-    reel.Vxc_diag_a_L.clear();
-    reel.Vxc_diag_b_L.clear();
-    reel.V_acc_xc_a.reset();
-    reel.V_acc_xc_b.reset();
+    reel.V_acc_xc.reset();
+    reel.Vxc_R.clear();
 
     reel.F_MO_diag_a_L.clear();
     reel.F_MO_diag_b_L.clear();
     reel.slot_diag.clear();
+    reel.pair_k.clear();
+    reel.curv_diag.clear();
     reel.F_acc_AO.reset();
     reel.F_alpha_AO_buffer.reset();
+    reel.curv_AO_buffer.reset();
     reel.F_reks.reset();
     reel.F_reks_MO.reset();
     reel.D_core.reset();

@@ -57,6 +57,14 @@ constexpr double FON_THRESHOLD = 1e-10;
 
 /// FON box-constraint slack: FON clamped to [eps, 2-eps]. 0.0 = full [0,2] box.
 constexpr double FON_BOUNDARY_EPS = 0.0;
+
+/// Null-space threshold on the SI overlap eigenvalues, shared by the SI eigensolver
+/// (truncation + sentinel) and the CP-REKS pseudoinverse of S. Kept at the numerical
+/// rank so that every representable direction of the configuration space stays
+/// variational: a nearly dependent direction (s ~ 1e-7) lowers the physical roots by
+/// a stable second-order amount while its own root, ~ c^T H c / s, is a ghost whose
+/// value moves with the FON/orbital convergence.
+constexpr double SI_OVERLAP_SIGMA = 1e-10;
 }  // namespace constants
 
 /// Interpolant f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1].

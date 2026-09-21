@@ -3045,14 +3045,10 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                   std::vector<SharedMatrix>& arows_b,
                                   std::vector<SharedMatrix>& crows_a,
                                   std::vector<SharedMatrix>& crows_b,
-                                  std::vector<std::vector<double>>& diag_a,
-                                  std::vector<std::vector<double>>& diag_b,
                                   std::vector<double>& tr_a,
                                   std::vector<double>& tr_b,
                                   std::vector<double>& E_xc,
-                                  SharedMatrix V_acc_a,
-                                  SharedMatrix V_acc_b,
-                                  bool need_diag,
+                                  std::vector<MicrostateAccumulator>& acc,
                                   int mo_lo) {
     timer_on("UV: Form V mo");
 
@@ -3070,24 +3066,22 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     const int max_points = grid_->max_points();
     if (Ca_full->rowspi()[0] != nbf_)
         throw PSIEXCEPTION("UV::compute_V_microstates_mo: Ca_full row count must equal nbf.");
-    // V_acc_a/V_acc_b are shared nbf x nbf AO back-projection accumulators; a null pair
-    // drops the whole E1 chain.
-    const bool want_e1 = (V_acc_a != nullptr);
-    if ((V_acc_a == nullptr) != (V_acc_b == nullptr))
-        throw PSIEXCEPTION("UV::compute_V_microstates_mo: V_acc_a and V_acc_b must both be "
-                           "given or both be null.");
-    if (want_e1 && (V_acc_a->rowspi()[0] != nbf_ || V_acc_a->colspi()[0] != nbf_ ||
-                    V_acc_b->rowspi()[0] != nbf_ || V_acc_b->colspi()[0] != nbf_))
-        throw PSIEXCEPTION("UV::compute_V_microstates_mo: V_acc must be nbf x nbf.");
+    // The accumulators are shared nbf x nbf AO back-projections; an empty list drops the
+    // whole E1 chain.
+    const int n_acc = static_cast<int>(acc.size());
+    const bool want_e1 = n_acc > 0;
+    for (const MicrostateAccumulator& a : acc) {
+        if (!a.V || a.V->rowspi()[0] != nbf_ || a.V->colspi()[0] != nbf_)
+            throw PSIEXCEPTION("UV::compute_V_microstates_mo: every accumulator needs an nbf x nbf matrix.");
+        if ((int)a.W_a.size() != n_micro || (int)a.W_b.size() != n_micro)
+            throw PSIEXCEPTION("UV::compute_V_microstates_mo: accumulator weights must be one per microstate.");
+    }
     // Projection window: the arows carry MO columns [mo_lo, mo_lo + mo_width).
     const int mo_width = n_micro > 0 ? arows_a[0]->colspi()[0] : 0;
     if (mo_lo < 0 || mo_width < 0 || mo_lo + mo_width > nmo)
         throw PSIEXCEPTION("UV::compute_V_microstates_mo: MO window [" + std::to_string(mo_lo) +
                            ", " + std::to_string(mo_lo + mo_width) + ") outside [0, " +
                            std::to_string(nmo) + ").");
-    if (need_diag && mo_width != nmo)
-        throw PSIEXCEPTION("UV::compute_V_microstates_mo: the MO diagonal is defined over all "
-                           "nmo columns, so need_diag requires the full-row window.");
     // project_in_block: the MO window equals the active block, so the weighted-AO rows
     // accumulate directly in the nact-wide active basis instead of the nbf_-wide AO buffer.
     const bool project_in_block = (mo_lo == Ncore && mo_width == nact);
@@ -3148,7 +3142,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     const std::vector<double> core_occ(Ncore, 1.0);
 
     // Closed-shell microstate (occ_alpha==occ_beta): beta XC channel equals alpha. Compute alpha
-    // only and mirror beta; skips the redundant beta Tap build, arows GEMMs, and diagonal.
+    // only and mirror beta; skips the redundant beta Tap build and arows GEMMs.
     std::vector<char> closed_ms(n_micro);
     for (int L = 0; L < n_micro; ++L) closed_ms[L] = (str_a[L] == str_b[L]) ? 1 : 0;
 
@@ -3177,12 +3171,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     const int chunk_x = split_exchange() ? batch_chunk(n_strings, max_points) : 0;
 
     // Zero outputs and E1 accumulators.
-    for (int L = 0; L < n_micro; ++L) {
-        diag_a[L].assign(need_diag ? nmo : 0, 0.0);
-        diag_b[L].assign(need_diag ? nmo : 0, 0.0);
-        tr_a[L] = tr_b[L] = E_xc[L] = 0.0;
-    }
-    if (want_e1) { V_acc_a->zero(); V_acc_b->zero(); }
+    for (int L = 0; L < n_micro; ++L) tr_a[L] = tr_b[L] = E_xc[L] = 0.0;
+    for (MicrostateAccumulator& a : acc) a.V->zero();
 
     // Weighted-AO rows (already the active MO block when project_in_block), reduced over
     // threads and moved into arows / crows once after the sweep.
@@ -3191,14 +3181,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     std::vector<double>& wa_a_all = ms_scratch_.wa_a_all;
     std::vector<double>& wa_b_all = ms_scratch_.wa_b_all;
 
-    // MO columns the chi tensor carries: the full MO range only when the MO diagonal is wanted,
-    // otherwise the core+active window [0, n_p) that feeds rho and the active rows.
-    const int nchi = need_diag ? nmo : n_p;
+    // MO columns the chi tensor carries: the core+active window [0, n_p) that feeds rho
+    // and the active rows.
+    const int nchi = n_p;
     const int bpts = chunk * max_points;
     // Tap coefficients per point: the phi multiplier and the three gradient multipliers.
     const int ncof = 4;
-    // Points staged at a time when forming the MO diagonal.
-    constexpr int kZChunk = 64;
 
     MicrostateScratch::Shape shape;
     shape.nbf = nbf_;
@@ -3212,12 +3200,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     shape.chunk = chunk;
     shape.ansatz = ansatz;
     shape.num_threads = num_threads_;
-    shape.need_diag = need_diag ? 1 : 0;
     shape.nrow = nrow;
     shape.acc_w = acc_w;
     shape.project_in_block = project_in_block ? 1 : 0;
     shape.tap_rows = tap_rows ? 1 : 0;
-    shape.want_e1 = want_e1 ? 1 : 0;
+    shape.n_acc = n_acc;
 
     // Thread scratch, rebuilt only when the shape changes. The per-call zeroing of the
     // accumulators happens inside the parallel region, each thread on its own buffers.
@@ -3230,13 +3217,12 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             auto& ts = sc.threads[t];
             ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, nchi);
             ts.chi = std::make_shared<Matrix>("chi", max_points, nchi);
-            // E1 back-projection: the C_L-weighted point coefficient sums of the two spins
-            // (rows 0..3 alpha, 4..7 beta), the weighted AO potential they give once per
+            // E1 back-projection: the weighted point coefficient sums of every accumulator
+            // (rows ncof*p .. ncof*p+3), the weighted AO potential of one accumulator per
             // block, and its local AO block.
             if (want_e1) {
-                ts.E1cof = std::make_shared<Matrix>("E1cof", 2 * ncof, max_points);
-                ts.TapAcc_a = std::make_shared<Matrix>("TapAcc_a", max_points, max_functions);
-                ts.TapAcc_b = std::make_shared<Matrix>("TapAcc_b", max_points, max_functions);
+                ts.E1cof = std::make_shared<Matrix>("E1cof", n_acc * ncof, max_points);
+                ts.TapAcc = std::make_shared<Matrix>("TapAcc", max_points, max_functions);
                 ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
                 if (ansatz >= 2) ts.MbpT = std::make_shared<Matrix>("MbpT", max_points, max_functions);
             }
@@ -3261,11 +3247,9 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 ts.SDgam = std::make_shared<Matrix>("SDgam", nsd, max_points);
             }
             if (ansatz >= 2) ts.SDtau = std::make_shared<Matrix>("SDtau", nsd, max_points);
-            // Row per channel slice: the four Tap coefficients (a0, ax, ay, az) of each point.
-            // Vcof rows: chunk-wide (max_slices), or block-wide (2*n_micro) for the MO
-            // diagonal, which re-reads every slice of the block in one GEMM.
-            ts.Vcof = std::make_shared<Matrix>("Vcof", need_diag ? 2 * n_micro : max_slices,
-                                               ncof * max_points);
+            // Row per channel slice of the chunk: the four Tap coefficients (a0, ax, ay, az)
+            // of each point.
+            ts.Vcof = std::make_shared<Matrix>("Vcof", max_slices, ncof * max_points);
             // Staging scratch, stage slices wide. project_in_block: TAwide holds the staged
             // slices projected onto the active MO basis (slice j at column offset j*nact) and
             // M1w the active block of each from one GEMM against chi_act. tap_rows: TapWide
@@ -3309,39 +3293,30 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             if (split_exchange())
                 build_exchange_strings(*x_functional_, ansatz, functional_->deriv(), n_strings, max_points, ts.bin_x,
                                        ts.bworker_x, ts.xstrings);
-            // Per-L MO diagonal (flat, n_micro*nmo), unallocated when no diagonal is wanted.
-            if (need_diag) {
-                ts.diA.resize((size_t)n_micro * nmo);
-                ts.diB.resize((size_t)n_micro * nmo);
-            }
             ts.trA.resize(n_micro);
             ts.trB.resize(n_micro);
             ts.exc.resize(n_micro);
-            if (need_diag) {
-                ts.Zd.assign((size_t)ncof * kZChunk * nmo, 0.0);
-                ts.Dd.resize((size_t)2 * n_micro * nmo);
-            }
-            if (ansatz >= 2) { ts.stauA.resize(max_points); ts.stauB.resize(max_points); }  // meta E1 per-point
+            // meta E1 per point, one row per accumulator
+            if (ansatz >= 2 && want_e1) ts.stau.resize((size_t)n_acc * max_points);
         }
     }
     std::vector<double> nqT(num_threads_, 0.0);  // C_L-weighted quadrature electron count
 
     double** Ca_p = Ca_full->pointer();
-    double** V_acc_a_p = want_e1 ? V_acc_a->pointer() : nullptr;
-    double** V_acc_b_p = want_e1 ? V_acc_b->pointer() : nullptr;
+    std::vector<double**> acc_p(n_acc);
+    for (int p = 0; p < n_acc; ++p) acc_p[p] = acc[p].V->pointer();
 
     // One lock per microstate: threads scatter their block contributions straight into the
-    // shared weighted-AO rows, and only same-microstate writes collide. std::mutex rather
-    // than omp_lock_t: omp_lock_t is an opaque struct whose size must match the OpenMP
-    // runtime that is linked, and an include path may hand this file a foreign omp.h.
+    // shared weighted-AO rows, and only same-microstate writes collide; likewise one lock
+    // per accumulator for the E1 back-projection. std::mutex rather than omp_lock_t:
+    // omp_lock_t is an opaque struct whose size must match the OpenMP runtime that is
+    // linked, and an include path may hand this file a foreign omp.h.
     std::vector<std::mutex> wa_lock(n_micro);
     auto wa_set = [&wa_lock](int L) { wa_lock[L].lock(); };
     auto wa_unset = [&wa_lock](int L) { wa_lock[L].unlock(); };
+    std::vector<std::mutex> acc_lock(n_acc);
 
-    const char* t_grid = need_diag ? "REKS: xc_grid[full]" : "REKS: xc_grid[probe]";
-    const char* t_proj = need_diag ? "REKS: xc_proj[full]" : "REKS: xc_proj[probe]";
-
-    timer_on(t_grid);
+    timer_on("REKS: xc_grid");
     std::vector<MoSweepSplit> split_t(num_threads_);
 #pragma omp parallel num_threads(num_threads_)
     {
@@ -3355,8 +3330,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
 
         // Per-call reset of this thread's accumulators. Every other buffer is written in full
         // before it is read, either by a beta=0 GEMM or by an explicit per-block fill.
-        std::fill(ts.diA.begin(), ts.diA.end(), 0.0);
-        std::fill(ts.diB.begin(), ts.diB.end(), 0.0);
         std::fill(ts.trA.begin(), ts.trA.end(), 0.0);
         std::fill(ts.trB.begin(), ts.trB.end(), 0.0);
         std::fill(ts.exc.begin(), ts.exc.end(), 0.0);
@@ -3369,8 +3342,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         double** chiz = (ansatz >= 1) ? ts.chiz->pointer() : nullptr;
         double** Sd   = (ansatz >= 2) ? ts.Sd->pointer() : nullptr;
         double** E1cof    = want_e1 ? ts.E1cof->pointer() : nullptr;
-        double** TapAcc_a = want_e1 ? ts.TapAcc_a->pointer() : nullptr;
-        double** TapAcc_b = want_e1 ? ts.TapAcc_b->pointer() : nullptr;
+        double** TapAcc   = want_e1 ? ts.TapAcc->pointer() : nullptr;
         double** Vloc_p   = want_e1 ? ts.Vloc->pointer() : nullptr;
         double** MbpT     = (want_e1 && ansatz >= 2) ? ts.MbpT->pointer() : nullptr;
         double** SDrho = ts.SDrho->pointer();
@@ -3402,18 +3374,16 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         slice_layout.comp_stride = 1;
         double* waA = wa_a_all.data();
         double* waB = wa_b_all.data();
-        double* diA = need_diag ? ts.diA.data() : nullptr;
-        double* diB = need_diag ? ts.diB.data() : nullptr;
-        // MO-diagonal staging: Zd holds kZChunk points' worth of point-local products, Dd the
-        // per-slice diagonal before it is scattered onto the microstates. Rows 1..3 of each
-        // point stay zero for LSDA, where the Tap gradient coefficients are zero.
-        std::vector<double>& Zd = ts.Zd;
-        std::vector<double>& Dd = ts.Dd;
         double* trAr = ts.trA.data();
         double* trBr = ts.trB.data();
         double* excr = ts.exc.data();
-        double* stauA = (ansatz >= 2) ? ts.stauA.data() : nullptr;
-        double* stauB = (ansatz >= 2) ? ts.stauB.data() : nullptr;
+        double* stau = (ansatz >= 2 && want_e1) ? ts.stau.data() : nullptr;
+        // Accumulator weights of a slice: alpha reads W_a, beta W_b, and the single slice of
+        // a closed microstate stands for both spins.
+        auto acc_weight = [&](int p, int L, bool beta, bool closed) {
+            if (beta) return acc[p].W_b[L];
+            return closed ? acc[p].W_a[L] + acc[p].W_b[L] : acc[p].W_a[L];
+        };
         auto& bin = ts.bin;
         double* brho_a = bin.at("RHO_A")->pointer();
         double* brho_b = bin.at("RHO_B")->pointer();
@@ -3474,8 +3444,10 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
 
             // Per-block E1 coefficient sums (reset).
             if (want_e1) {
-                for (int r = 0; r < 2 * ncof; ++r) std::fill(E1cof[r], E1cof[r] + npoints, 0.0);
-                if (ansatz >= 2) { std::fill(stauA, stauA + npoints, 0.0); std::fill(stauB, stauB + npoints, 0.0); }
+                for (int r = 0; r < n_acc * ncof; ++r) std::fill(E1cof[r], E1cof[r] + npoints, 0.0);
+                if (ansatz >= 2)
+                    for (int p = 0; p < n_acc; ++p)
+                        std::fill(stau + (size_t)p * max_points, stau + (size_t)p * max_points + npoints, 0.0);
             }
 
             // Core partial sums over columns [0, Ncore), once per block, and the distinct-string
@@ -3501,9 +3473,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             int sbase = 0;  // slices staged so far in this block
             for (int c0 = 0; c0 < n_micro; c0 += chunk) {
                 const int nc = std::min(chunk, n_micro - c0);
-                // vbase: Vcof rows are addressed block-wide (offset sbase) only for the MO
-                // diagonal; otherwise rows are chunk-local (offset 0).
-                const int vbase = need_diag ? sbase : 0;
 
                 // Pack stacked functional inputs (slot j = microstate c0+j).
                 mark = std::chrono::steady_clock::now();
@@ -3571,7 +3540,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                         const double* cz = (ansatz >= 1) ? chiz[P] : nullptr;
                         double* taw = TAwide[P];
                         for (int sj = 0; sj < nw; ++sj) {
-                            const double* cf = Vcof[vbase + w0 + sj] + (size_t)ncof*P;
+                            const double* cf = Vcof[w0 + sj] + (size_t)ncof*P;
                             double* t = taw + (size_t)sj*nrow;
                             const double a0 = cf[0];
                             if (ansatz >= 1) {
@@ -3627,11 +3596,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                         }
                     } else if (nlocal > 0) {
                         if (shared_rows)
-                            project_core_rows(npoints, nlocal, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout, r0,
+                            project_core_rows(npoints, nlocal, nrow, ansatz, nw, Vcof[w0], slice_layout, r0,
                                               coll_funcs, phi, phix, phiy, phiz, chi, chix, chiy, chiz, nchi,
                                               *ts.core_work, nrow, 0, wa);
                         else
-                            project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout,
+                            project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[w0], slice_layout,
                                                r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
                                                chiy, chiz, Q4, ld_taw, nrow, 0, wa);
                         const auto scatter_mark = std::chrono::steady_clock::now();
@@ -3640,11 +3609,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                             double* tgt = (slice_beta[sbase + w0 + sj] ? waB : waA)
                                         + (size_t)Ls*nrow*nbf_;
                             wa_set(Ls);
-                            for (int i = 0; i < nrow; ++i) {
-                                const double* r1 = wa[(size_t)sj*nrow + i];
-                                double* trow = tgt + (size_t)i*nbf_;
-                                for (int k = 0; k < nlocal; ++k) trow[function_map[k]] += r1[k];
-                            }
+                            vmicro::scatter_local_rows(nrow, nlocal, nbf_, function_map, wa + (size_t)sj*nrow, tgt);
                             wa_unset(Ls);
                         }
                         split.scatter += seconds_since(scatter_mark);
@@ -3715,75 +3680,58 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                     for (int P = 0; P < npoints; ++P) nq += w[P]*(ra[P] + rb[P]);
                     nqT[rank] += cl * nq;
 
-                    // Per channel slice, the four point coefficients of its weighted AO potential
+                    // Per channel slice s (same-spin density gradient gs, opposite-spin go), the
+                    // four point coefficients of its weighted AO potential
                     //   Tap[P][k] = 0.5 v_rho w phi_k + [w(2 v_gamma_ss grad rho_s + v_gamma_os grad rho_os)].grad phi_k
-                    // into the slice's Vcof row and, C_L-weighted, into the E1 sums of its spin
-                    // (both spins for a closed microstate); Tap itself is formed only on the Tap
-                    // path, into the slice's TapWide column block.
+                    // into the slice's Vcof row and, at its accumulator weight, into the E1 sums
+                    // of every accumulator; Tap itself is formed only on the Tap path, into the
+                    // slice's TapWide column block.
                     const double* gax = (ansatz >= 1) ? SDgx[str_a[L]] : nullptr;
                     const double* gay = (ansatz >= 1) ? SDgy[str_a[L]] : nullptr;
                     const double* gaz = (ansatz >= 1) ? SDgz[str_a[L]] : nullptr;
                     const double* gbx = (ansatz >= 1) ? SDgx[str_b[L]] : nullptr;
                     const double* gby = (ansatz >= 1) ? SDgy[str_b[L]] : nullptr;
                     const double* gbz = (ansatz >= 1) ? SDgz[str_b[L]] : nullptr;
-
-                    {  // alpha slice
+                    auto emit_slice = [&](bool beta, const double* vr, const double* vgss,
+                                          const double* gsx, const double* gsy, const double* gsz,
+                                          const double* gox, const double* goy, const double* goz) {
                         if (nw == stage) flush_stage();
-                        double* cof = Vcof[vbase + ns];
+                        double* cof = Vcof[ns];
                         const size_t scol = (size_t)nw * nlocal;
-                        slice_L[sbase + ns] = L; slice_beta[sbase + ns] = 0; ++ns; ++nw;
+                        slice_L[sbase + ns] = L; slice_beta[sbase + ns] = beta ? 1 : 0; ++ns; ++nw;
                         for (int P = 0; P < npoints; ++P) {
-                            const double a0 = 0.5 * vra[P] * w[P];
+                            const double a0 = 0.5 * vr[P] * w[P];
                             double ax = 0.0, ay = 0.0, az = 0.0;
                             if (ansatz >= 1) {
-                                ax = w[P]*(2.0*vgaa[P]*gax[P] + vgab[P]*gbx[P]);
-                                ay = w[P]*(2.0*vgaa[P]*gay[P] + vgab[P]*gby[P]);
-                                az = w[P]*(2.0*vgaa[P]*gaz[P] + vgab[P]*gbz[P]);
+                                ax = w[P]*(2.0*vgss[P]*gsx[P] + vgab[P]*gox[P]);
+                                ay = w[P]*(2.0*vgss[P]*gsy[P] + vgab[P]*goy[P]);
+                                az = w[P]*(2.0*vgss[P]*gsz[P] + vgab[P]*goz[P]);
                             }
                             double* cf = cof + (size_t)ncof*P;
                             cf[0] = a0; cf[1] = ax; cf[2] = ay; cf[3] = az;
                         }
                         if (tap_rows) tap_slice(cof, scol);
-                        if (want_e1) {
-                            for (int d = 0; d < ncof; ++d) {
-                                C_DAXPY(npoints, cl, cof + d, ncof, E1cof[d], 1);
-                                if (closed) C_DAXPY(npoints, cl, cof + d, ncof, E1cof[ncof + d], 1);
-                            }
+                        if (!want_e1) return;
+                        for (int p = 0; p < n_acc; ++p) {
+                            const double wp = acc_weight(p, L, beta, closed);
+                            if (wp == 0.0) continue;
+                            for (int d = 0; d < ncof; ++d)
+                                C_DAXPY(npoints, wp, cof + d, ncof, E1cof[ncof * p + d], 1);
                         }
-                    }
-                    if (!closed) {  // beta slice
-                        if (nw == stage) flush_stage();
-                        double* cof = Vcof[vbase + ns];
-                        const size_t scol = (size_t)nw * nlocal;
-                        slice_L[sbase + ns] = L; slice_beta[sbase + ns] = 1; ++ns; ++nw;
-                        for (int P = 0; P < npoints; ++P) {
-                            const double b0 = 0.5 * vrb[P] * w[P];
-                            double bx = 0.0, by = 0.0, bz = 0.0;
-                            if (ansatz >= 1) {
-                                bx = w[P]*(2.0*vgbb[P]*gbx[P] + vgab[P]*gax[P]);
-                                by = w[P]*(2.0*vgbb[P]*gby[P] + vgab[P]*gay[P]);
-                                bz = w[P]*(2.0*vgbb[P]*gbz[P] + vgab[P]*gaz[P]);
-                            }
-                            double* cf = cof + (size_t)ncof*P;
-                            cf[0] = b0; cf[1] = bx; cf[2] = by; cf[3] = bz;
-                        }
-                        if (tap_rows) tap_slice(cof, scol);
-                        if (want_e1)
-                            for (int d = 0; d < ncof; ++d) C_DAXPY(npoints, cl, cof + d, ncof, E1cof[ncof + d], 1);
-                    }
+                    };
+                    emit_slice(false, vra, vgaa, gax, gay, gaz, gbx, gby, gbz);
+                    if (!closed) emit_slice(true, vrb, vgbb, gbx, gby, gbz, gax, gay, gaz);
                 }  // end microstates in chunk
                 split.tap += seconds_since(mark) - (split.flush - flush_before);
 
                 // meta contribution: sum_d (v_tau w) chi_d_i chi_d_q, d = x,y,z.
                 // Sd[P][i] = (v_tau w) chi_d[P][Ncore+i] carries the point weight on the active
                 // side; the active-row GEMM contracts Sd against phi_d (chid_act in the projected
-                // block) into waL. The diagonal (need_diag only) adds the per-point term
-                // (v_tau w) chi_d[P][q]^2 directly, no GEMM.
+                // block) into waL.
                 if (ansatz >= 2) {
                     mark = std::chrono::steady_clock::now();
                     for (int j = 0; j < nc; ++j) {
                         const int L = c0 + j;
-                        const double cl = C_L[L];
                         const bool closed = closed_ms[L];
                         const size_t off = (size_t)j * npoints;
                         const double* vta = v_tau_a + off;
@@ -3792,11 +3740,10 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                         double* waBL = waB + (size_t)L*nrow*acc_w;
                         double** chid_arr[3] = {chix, chiy, chiz};
                         double** phid_arr[3] = {phix, phiy, phiz};
-                        double* diAL = need_diag ? (diA + (size_t)L*nmo) : nullptr;
                         // The three directions accumulate into M3 before the single locked
                         // scatter below.
                         const int m3w = project_in_block ? nact : nlocal;
-                        auto meta_dir = [&](const double* vt, double* waL, double* diL) {
+                        auto meta_dir = [&](const double* vt, double* waL) {
                             for (int i = 0; i < nrow; ++i) std::fill(M3[i], M3[i] + m3w, 0.0);
                             for (int d = 0; d < 3; ++d) {
                                 double** chid = chid_arr[d];
@@ -3806,9 +3753,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                     const double* cd = chid[P];
                                     double* sd = Sd[P];
                                     for (int i = 0; i < nrow; ++i) sd[i] = s*cd[r0 + i];
-                                    if (diL) {
-                                        for (int q = 0; q < nmo; ++q) diL[q] += cd[q]*(s*cd[q]);
-                                    }
                                 }
                                 if (project_in_block) {
                                     // sum_nu phid[P][nu] Ca[nu][Ncore+j] is chid[P][Ncore+j],
@@ -3828,23 +3772,21 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                                     for (int j = 0; j < nact; ++j) trow[j] += r[j];
                                 }
                             } else {
-                                for (int i = 0; i < nrow; ++i) {
-                                    const double* r = M3[i];
-                                    double* trow = waL + (size_t)i*nbf_;
-                                    for (int k = 0; k < nlocal; ++k) trow[function_map[k]] += r[k];
-                                }
+                                vmicro::scatter_local_rows(nrow, nlocal, nbf_, function_map, M3, waL);
                             }
                             wa_unset(L);
                         };
-                        meta_dir(vta, waAL, diAL);
-                        if (!closed) {
-                            double* diBL = need_diag ? (diB + (size_t)L*nmo) : nullptr;
-                            meta_dir(vtb, waBL, diBL);
-                        }
-                        // E1 meta: STau += C_L v_tau w (beta == alpha for closed).
-                        if (want_e1) for (int P = 0; P < npoints; ++P) {
-                            stauA[P] += cl*vta[P]*w[P];
-                            stauB[P] += cl*(closed ? vta[P] : vtb[P])*w[P];
+                        meta_dir(vta, waAL);
+                        if (!closed) meta_dir(vtb, waBL);
+                        // E1 meta: STau[p] += W v_tau w at the accumulator weights of the
+                        // slices (the closed microstate's alpha slice stands for both spins).
+                        if (want_e1) for (int p = 0; p < n_acc; ++p) {
+                            double* st = stau + (size_t)p * max_points;
+                            const double wa_p = acc_weight(p, L, false, closed);
+                            if (wa_p != 0.0) for (int P = 0; P < npoints; ++P) st[P] += wa_p*vta[P]*w[P];
+                            if (closed) continue;
+                            const double wb_p = acc_weight(p, L, true, closed);
+                            if (wb_p != 0.0) for (int P = 0; P < npoints; ++P) st[P] += wb_p*vtb[P]*w[P];
                         }
                     }
                     split.meta += seconds_since(mark);
@@ -3854,57 +3796,18 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 sbase += ns;
             }  // end chunks
 
-            // Full-MO diagonal of every slice staged in this block. The point-local products
-            //   Z[ncof*P + d][q] = chi[P][q] * {chi, chix, chiy, chiz}_d[P][q]
-            // depend on the point alone, so they are formed once for the block and the sum
-            // over slices is one GEMM against the Tap coefficients:
-            //   V_qq(slice) = 2 sum_{P,d} Vcof[slice][ncof*P + d] Z[ncof*P + d][q].
-            // Z is staged in point chunks; Dd accumulates them before the scatter, which adds
-            // so that slices sharing one (L, spin) target sum.
-            if (need_diag && sbase > 0) {
-                mark = std::chrono::steady_clock::now();
-                std::fill(Dd.begin(), Dd.begin() + (size_t)sbase*nmo, 0.0);
-                for (int P0 = 0; P0 < npoints; P0 += kZChunk) {
-                    const int np = std::min(kZChunk, npoints - P0);
-                    for (int p = 0; p < np; ++p) {
-                        const double* ch = chi[P0 + p];
-                        double* z0 = Zd.data() + (size_t)(ncof*p + 0)*nmo;
-                        for (int q = 0; q < nmo; ++q) z0[q] = ch[q]*ch[q];
-                        if (ansatz >= 1) {
-                            const double* cx = chix[P0 + p];
-                            const double* cy = chiy[P0 + p];
-                            const double* cz = chiz[P0 + p];
-                            double* z1 = Zd.data() + (size_t)(ncof*p + 1)*nmo;
-                            double* z2 = Zd.data() + (size_t)(ncof*p + 2)*nmo;
-                            double* z3 = Zd.data() + (size_t)(ncof*p + 3)*nmo;
-                            for (int q = 0; q < nmo; ++q) z1[q] = ch[q]*cx[q];
-                            for (int q = 0; q < nmo; ++q) z2[q] = ch[q]*cy[q];
-                            for (int q = 0; q < nmo; ++q) z3[q] = ch[q]*cz[q];
-                        }
-                    }
-                    C_DGEMM('N','N', sbase, nmo, ncof*np, 2.0, &Vcof[0][(size_t)ncof*P0],
-                            ncof*max_points, Zd.data(), nmo, 1.0, Dd.data(), nmo);
-                }
-                for (int sj = 0; sj < sbase; ++sj) {
-                    double* diL = (slice_beta[sj] ? diB : diA) + (size_t)slice_L[sj]*nmo;
-                    C_DAXPY(nmo, 1.0, Dd.data() + (size_t)sj*nmo, 1, diL, 1);
-                }
-                split.diag += seconds_since(mark);
-            }
-
-            // E1 back-projection of the C_L-weighted AO potential (ONE per block): the
-            // weighted AO potential of the spin from its coefficient sums,
-            //   TapAcc[P][k] = A0[P] phi_k + A[P] . grad phi_k,  A = sum_slices C_L (a0, a),
+            // E1 back-projection of the weighted AO potential (ONE per accumulator and
+            // block) from the accumulator's coefficient sums,
+            //   TapAcc[P][k] = A0[P] phi_k + A[P] . grad phi_k,  A = sum_slices W (a0, a),
             // formed once per block instead of per slice.
             if (want_e1) mark = std::chrono::steady_clock::now();
-            for (int sp = 0; want_e1 && sp < 2; ++sp) {
-                double** TapAcc = (sp == 0) ? TapAcc_a : TapAcc_b;
-                double** Vp = (sp == 0) ? V_acc_a_p : V_acc_b_p;
-                double* stau = (sp == 0) ? stauA : stauB;
-                const double* A0 = E1cof[sp * ncof];
-                const double* Ax = E1cof[sp * ncof + 1];
-                const double* Ay = E1cof[sp * ncof + 2];
-                const double* Az = E1cof[sp * ncof + 3];
+            for (int p = 0; want_e1 && p < n_acc; ++p) {
+                double** Vp = acc_p[p];
+                const double* st = (ansatz >= 2) ? stau + (size_t)p * max_points : nullptr;
+                const double* A0 = E1cof[p * ncof];
+                const double* Ax = E1cof[p * ncof + 1];
+                const double* Ay = E1cof[p * ncof + 2];
+                const double* Az = E1cof[p * ncof + 3];
                 for (int P = 0; P < npoints; ++P) {
                     double* tap = TapAcc[P];
                     const double* ph = phi[P];
@@ -3916,45 +3819,46 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                         for (int k = 0; k < nlocal; ++k) tap[k] = A0[P]*ph[k];
                     }
                 }
-                // V_loc = sym(phi^T TapAcc) (LSDA+GGA) + sum_d phid^T diag(STau) phid (meta).
-                C_DGEMM('T','N', nlocal, nlocal, npoints, 1.0, phi[0], coll_funcs, TapAcc[0], max_functions, 0.0, Vloc_p[0], max_functions);
-                for (int m = 0; m < nlocal; ++m)
-                    for (int n = 0; n <= m; ++n) { Vloc_p[m][n] = Vloc_p[n][m] = Vloc_p[m][n] + Vloc_p[n][m]; }
+                // V_loc = phi^T TapAcc + TapAcc^T phi (LSDA+GGA), upper triangle, plus the
+                // symmetric sum_d phid^T diag(STau) phid (meta) over the whole square.
+                C_DSYR2K('U', 'T', nlocal, npoints, 1.0, phi[0], coll_funcs, TapAcc[0], max_functions, 0.0,
+                         Vloc_p[0], max_functions);
                 if (ansatz >= 2) {
                     double** phid_arr[3] = {phix, phiy, phiz};
                     for (int d = 0; d < 3; ++d) {
                         double** phid = phid_arr[d];
                         for (int P = 0; P < npoints; ++P)
-                            for (int ml = 0; ml < nlocal; ++ml) MbpT[P][ml] = stau[P]*phid[P][ml];
+                            for (int ml = 0; ml < nlocal; ++ml) MbpT[P][ml] = st[P]*phid[P][ml];
                         C_DGEMM('T','N', nlocal, nlocal, npoints, 1.0, phid[0], coll_funcs, MbpT[0], max_functions, 1.0, Vloc_p[0], max_functions);
                     }
                 }
-                // The AO accumulator is shared; only the scatter of this block is serialized.
-#pragma omp critical(reks_vacc)
-                {
-                    for (int ml = 0; ml < nlocal; ++ml) {
-                        const int mg = function_map[ml];
-                        for (int nl = 0; nl < nlocal; ++nl) Vp[mg][function_map[nl]] += Vloc_p[ml][nl];
+                // The accumulator is shared; only the scatter of this block into it is
+                // serialized, and only against the same accumulator.
+                acc_lock[p].lock();
+                for (int ml = 0; ml < nlocal; ++ml) {
+                    const int mg = function_map[ml];
+                    Vp[mg][mg] += Vloc_p[ml][ml];
+                    for (int nl = ml + 1; nl < nlocal; ++nl) {
+                        const double val = Vloc_p[ml][nl];
+                        Vp[mg][function_map[nl]] += val;
+                        Vp[function_map[nl]][mg] += val;
                     }
                 }
+                acc_lock[p].unlock();
             }
             if (want_e1) split.e1 += seconds_since(mark);
         }  // end blocks
 
 #pragma omp critical
         {
-            // Per-L scalars and, when it is wanted, the MO diagonal; the weighted-AO rows and
-            // the AO accumulator were already scattered into their shared buffers.
+            // Per-L scalars; the weighted-AO rows and the accumulators were already
+            // scattered into their shared buffers.
             for (int L = 0; L < n_micro; ++L) {
                 E_xc[L] += excr[L]; tr_a[L] += trAr[L]; tr_b[L] += trBr[L];
-                if (need_diag) {
-                    C_DAXPY(nmo, 1.0, diA + (size_t)L*nmo, 1, diag_a[L].data(), 1);
-                    C_DAXPY(nmo, 1.0, diB + (size_t)L*nmo, 1, diag_b[L].data(), 1);
-                }
             }
         }
     }  // end omp parallel
-    timer_off(t_grid);
+    timer_off("REKS: xc_grid");
     ++mo_split_.calls;
     for (const MoSweepSplit& s : split_t) {
         mo_split_.prologue += s.prologue;
@@ -3964,11 +3868,10 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         mo_split_.flush += s.flush;
         mo_split_.scatter += s.scatter;
         mo_split_.meta += s.meta;
-        mo_split_.diag += s.diag;
         mo_split_.e1 += s.e1;
     }
 
-    timer_on(t_proj);
+    timer_on("REKS: xc_proj");
     const auto proj_mark = std::chrono::steady_clock::now();
     // MO projection of the weighted-AO rows: rows = wa Ca. wa_*_all is (n_micro*nrow) x
     // acc_w; project_in_block copies it straight into arows (already the active block),
@@ -4010,12 +3913,11 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     quad_values_["RHO_A"] = nq_total;
     quad_values_["RHO_B"] = nq_total;
 
-    // Closed-shell microstates: mirror beta rows = alpha (and the full MO diagonal when need_diag).
+    // Closed-shell microstates: mirror beta rows = alpha.
     for (int L = 0; L < n_micro; ++L) {
         if (!closed_ms[L]) continue;
         arows_b[L]->copy(arows_a[L]);
         if (want_crows) crows_b[L]->copy(crows_a[L]);
-        if (need_diag) diag_b[L] = diag_a[L];
     }
 
     for (int L = 0; L < n_micro; ++L)
@@ -4023,7 +3925,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             throw PSIEXCEPTION("UV::compute_V_microstates_mo: XC energy NaN.");
 
     mo_split_.proj += seconds_since(proj_mark);
-    timer_off(t_proj);
+    timer_off("REKS: xc_proj");
     timer_off("UV: Form V mo");
 }
 

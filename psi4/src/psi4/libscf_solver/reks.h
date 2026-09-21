@@ -576,9 +576,10 @@ class REKS : public HF {
     double compute_full_gradient_norm(SharedMatrix F_gen,
                                       reks::GradientBlocks* blocks = nullptr) const;
 
-    /// Extent of the per-microstate MO Fock diagonal: true = all nmo (GVB-DIIS Newton
-    /// denominators), false = the active window [Ncore, Ncore + n_active) alone.
-    bool need_full_mo_diag() const { return use_gvb_diis_; }
+    /// Whether the SCF Fock build also forms the GVB-DIIS curvature inputs: the pair
+    /// ERIs of the gamma correction (reel_.slot_diag / pair_k) and the T / R_k
+    /// diagonals of the Newton denominators over all nmo MOs (reel_.curv_diag).
+    bool want_curvature_diagonals() const { return use_gvb_diis_; }
 
     /// FON Newton solve with trust region + boundary guard (GVB-DIIS mode).
     void gvb_fon_step();
@@ -785,7 +786,8 @@ class REKS : public HF {
     /// Two-electron Hessian diagonals gamma_aa and gamma_ca, 2 sum_L C_L A2e(L,pq)
     /// over the pair ERIs (pp|kk) and (pk|pk). Those are the MO diagonals of the
     /// J_act/K_act Fock slots, built this iteration by build_sa_focks_MO and kept on
-    /// reel_.slot_diag; a wcombine JK leaves no plain K to read and throws.
+    /// reel_.slot_diag, or (pk|pk) off the DF tensor (reel_.pair_k) when no K slot
+    /// exists; a wcombine JK leaves no plain K to read and throws.
     void compute_gamma_vectors(
         std::vector<double>& gamma_aa,
         std::vector<double>& gamma_ca) const;

@@ -169,10 +169,7 @@ class OrbitalDIISEngine {
     /// Layout matches unpack_kappa_to_K().
     ///
     /// @param F_gen           Asymmetric generalized Fock (nmo x nmo, MO basis)
-    /// @param F_MO_diag_a_L  Per-microstate alpha MO Fock diagonal, [global L][nmo]
-    /// @param F_MO_diag_b_L  Per-microstate beta  MO Fock diagonal, [global L][nmo]
-    /// @param C_L         SA microstate weights, indexed by global L
-    /// @param sa_cassette  Active pool (microstate occupations, iterates microstates_active)
+    /// @param curv_diag       Curvature diagonals T (row 0) and R_k (row 1 + k), nmo each
     /// @param gamma_aa        Two-electron Hessian correction, active-active pairs
     /// @param gamma_ca        Two-electron Hessian correction, core-active pairs
     /// @param iteration       Iter number for tagging output
@@ -180,10 +177,7 @@ class OrbitalDIISEngine {
     ///                        zero-filled when IPR is off.
     std::vector<double> compute_newton_rotation(
         SharedMatrix F_gen,
-        const std::vector<std::vector<double>>& F_MO_diag_a_L,
-        const std::vector<std::vector<double>>& F_MO_diag_b_L,
-        const std::vector<double>& C_L,
-        const studio::Cassette& sa_cassette,
+        const std::vector<double>& curv_diag,
         const std::vector<int>& active_mo_indices,
         int Ncore, int nmo,
         const std::vector<double>& gamma_aa = {},
@@ -200,10 +194,7 @@ class OrbitalDIISEngine {
         double** Fgen = F_gen->pointer(0);
 
         CurvatureInputs cin;
-        cin.F_MO_diag_a_L = &F_MO_diag_a_L;
-        cin.F_MO_diag_b_L = &F_MO_diag_b_L;
-        cin.C_L = &C_L;
-        cin.sa_cassette = &sa_cassette;
+        cin.curv_diag = &curv_diag;
         cin.active_mo_indices = &active_mo_indices;
         cin.Ncore = Ncore;
         cin.nmo = nmo;

@@ -56,10 +56,7 @@ struct StepContext {
 
     // Shared build inputs (F^g / Newton step).
     SharedMatrix F_gen;                                         ///< generalized Fock (nmo x nmo, MO)
-    const std::vector<std::vector<double>>* F_MO_diag_a_L = nullptr;
-    const std::vector<std::vector<double>>* F_MO_diag_b_L = nullptr;
-    const std::vector<double>*              C_L = nullptr;
-    const studio::Cassette*                 sa_cassette = nullptr;
+    const std::vector<double>*              curv_diag = nullptr;  ///< T / R_k rows (reks_reel.h)
     const std::vector<int>*                 active_mo_indices = nullptr;
     int Ncore = 0;
     int nmo = 0;
@@ -149,9 +146,8 @@ class CfmAdapter final : public IEngineAdapter {
     StepResult run_step(const StepContext& ctx) override {
         const int nmo = ctx.nmo;
         auto F_g_MO = engine_->build_multishell_fock(
-            ctx.F_gen, *ctx.F_MO_diag_a_L, *ctx.F_MO_diag_b_L, *ctx.C_L, *ctx.sa_cassette,
-            *ctx.active_mo_indices, ctx.Ncore, nmo, deref(ctx.gamma_aa), deref(ctx.gamma_ca),
-            ctx.iteration, deref(ctx.ipr_diag_aa));
+            ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, nmo,
+            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration, deref(ctx.ipr_diag_aa));
 
         // DIIS error = F^g masked to the occupied rows (core + active), taken to AO. The mask
         // drops the diagonal (artificial: F^g[i,i] = i*level_shift) and the virt-virt block:
@@ -350,9 +346,8 @@ class OrbAdapter final : public IEngineAdapter {
     /// commit the cumulative kappa. Sets the SCF placeholder Fock; rotates nothing.
     StepResult run_step(const StepContext& ctx) override {
         auto error = engine_->compute_newton_rotation(
-            ctx.F_gen, *ctx.F_MO_diag_a_L, *ctx.F_MO_diag_b_L, *ctx.C_L, *ctx.sa_cassette,
-            *ctx.active_mo_indices, ctx.Ncore, ctx.nmo, deref(ctx.gamma_aa), deref(ctx.gamma_ca),
-            ctx.iteration, deref(ctx.ipr_diag_aa));
+            ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, ctx.nmo,
+            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration, deref(ctx.ipr_diag_aa));
 
         // r-GDIIS: cum_trial = previous cumulative + Newton (zeroed if the frame resized).
         std::vector<double> cum_trial = *ctx.cum_kappa;

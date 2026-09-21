@@ -244,8 +244,10 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
         lapack_diagonalize_blocked(S, s_evals, s_evecs);
         timer_off("REKS: si_diagonalize_overlap");
 
-        constexpr double sigma = 1e-10;
-        constexpr double mu    = 10.0;
+        // Directions below the overlap threshold (reks_math.h, SI_OVERLAP_SIGMA) are
+        // truncated and marked by the sentinel energy mu/sigma = 1e11.
+        constexpr double sigma = constants::SI_OVERLAP_SIGMA;
+        constexpr double mu    = 1e11 * sigma;
         double s_min = *std::min_element(s_evals.begin(), s_evals.end());
         double s_max = *std::max_element(s_evals.begin(), s_evals.end());
         int n_near_null = 0;

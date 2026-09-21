@@ -29,11 +29,11 @@
 #ifndef REKS_DIIS_STEP_H
 #define REKS_DIIS_STEP_H
 
-#include "reks_cassette.h"
 #include "reks_diis_config.h"
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 namespace psi {
@@ -53,17 +53,14 @@ namespace reks {
 ///   CA  c*n_act + k
 ///   CV  c*n_virt + (v - first_virt)
 ///   AV  k*n_virt + (v - first_virt)
-/// Occupations index LOCAL active slots (m.alpha[i]); Fock diagonals index
-/// GLOBAL MOs (Fdiag_a[ai], Fdiag_b[ai]).
+/// Active slots are LOCAL (k < n_act); the curvature diagonals index GLOBAL MOs.
 enum class Block { AA, CA, CV, AV };
 
 /// Pure-curvature inputs: excludes the additive corrections (gamma, ipr)
-/// added in assemble_B.
+/// added in assemble_B. curv_diag holds T (row 0) and R_k (row 1 + k), each over
+/// nmo global MOs (reks_reel.h).
 struct CurvatureInputs {
-    const std::vector<std::vector<double>>* F_MO_diag_a_L = nullptr;
-    const std::vector<std::vector<double>>* F_MO_diag_b_L = nullptr;
-    const std::vector<double>* C_L = nullptr;
-    const studio::Cassette* sa_cassette = nullptr;
+    const std::vector<double>* curv_diag = nullptr;
     const std::vector<int>* active_mo_indices = nullptr;
     int Ncore = 0;
     int nmo = 0;
@@ -90,20 +87,13 @@ class CurvatureProvider {
     std::vector<double> h_aa_, h_ca_, h_cv_, h_av_;
 };
 
-/// Composite one-electron curvature: the SA-weighted microstate Fock-diagonal
-/// model, tabulated in the negated convention h_ii = -H_ii.
-///
-///   h_aa[idx]  = 2 sum_L C_L [ (na_i-na_j)(Fa[ai]-Fa[aj]) + (nb_i-nb_j)(Fb[ai]-Fb[aj]) ]
-///   h_ca[idx]  = 2 sum_L C_L [ (1-na_k)(Fa[c]-Fa[a])      + (1-nb_k)(Fb[c]-Fb[a])      ]
-///   h_cv[idx]  = 2 sum_L C_L [ (Fa[c]-Fa[v])              + (Fb[c]-Fb[v])              ]
-///   h_av[idx]  = 2 sum_L C_L [ na_k(Fa[a]-Fa[v])          + nb_k(Fb[a]-Fb[v])          ]
-///
-///   T[p]    = sum_L 2 C_L ( Fa_L[p] + Fb_L[p] )                 -> h_cv[c,v] = T[c] - T[v]
-///   Q_k[p]  = sum_L 2 C_L ( (1-na_k) Fa_L[p] + (1-nb_k) Fb_L[p] )
-///                                                               -> h_ca[c,k] = Q_k[c] - Q_k[a_k]
-///   R_k[p]  = sum_L 2 C_L ( na_k Fa_L[p] + nb_k Fb_L[p] )       -> h_av[k,v] = R_k[a_k] - R_k[v]
-///
-/// Q_k[p] + R_k[p] = T[p].
+/// Composite one-electron curvature: SA-weighted Fock-diagonal model, tabulated
+/// in the negated convention h_ii = -H_ii, from T and R_k (CurvatureInputs::curv_diag,
+/// defined in reks_reel.h). With a_k = active_mo_indices[k]:
+///   h_cv[c,v]  = T[c] - T[v]
+///   h_av[k,v]  = R_k[a_k] - R_k[v]
+///   h_ca[c,k]  = (T[c]-R_k[c]) - (T[a_k]-R_k[a_k])
+///   h_aa[i<j]  = (R_i-R_j)[a_i] - (R_i-R_j)[a_j]
 class Composite1eProvider final : public CurvatureProvider {
    public:
     void prepare(const CurvatureInputs& in) override {
@@ -112,77 +102,32 @@ class Composite1eProvider final : public CurvatureProvider {
         const int nmo = in.nmo;
         const int first_virt = in.first_virt;
         const int n_virt = in.n_virt;
-        const auto& C_L = *in.C_L;
-        const auto& sa_cassette = *in.sa_cassette;
         const auto& active_mo_indices = *in.active_mo_indices;
+        if (in.curv_diag->size() < static_cast<size_t>(1 + n_act) * nmo)
+            throw std::runtime_error("Composite1eProvider: curvature diagonals were not formed "
+                                     "for this Fock build (want_curvature).");
+        const double* T = in.curv_diag->data();
+        auto R = [&](int k) { return T + static_cast<size_t>(1 + k) * nmo; };
 
         h_aa_.assign(n_act * (n_act - 1) / 2, 0.0);
         h_ca_.assign(Ncore * n_act, 0.0);
         h_cv_.assign(Ncore * n_virt, 0.0);
         h_av_.assign(n_act * n_virt, 0.0);
 
-        // T over all MOs; Q_k and R_k over the MOs their block reads (core + its own active
-        // orbital for Q, virtuals + its own active orbital for R).
-        const bool need_T = (Ncore > 0 && n_virt > 0);
-        const bool need_Q = (Ncore > 0 && n_act > 0);
-        const bool need_R = (n_virt > 0 && n_act > 0);
-        std::vector<double> T(need_T ? nmo : 0, 0.0);
-        std::vector<double> Q(need_Q ? static_cast<size_t>(n_act) * nmo : 0, 0.0);
-        std::vector<double> R(need_R ? static_cast<size_t>(n_act) * nmo : 0, 0.0);
-
-        for (int L : sa_cassette.microstates_active) {
-            if (std::abs(C_L[L]) < 1e-14) continue;
-            const double* Fdiag_a = (*in.F_MO_diag_a_L)[L].data();
-            const double* Fdiag_b = (*in.F_MO_diag_b_L)[L].data();
-            const auto& m = sa_cassette.microstate(L);
-            const double w = 2.0 * C_L[L];
-
-            int idx_aa = 0;
-            for (int i = 0; i < n_act; ++i) {
-                for (int j = i + 1; j < n_act; ++j) {
-                    int ai = active_mo_indices[i];
-                    int aj = active_mo_indices[j];
-                    double d_na = m.alpha[i] - m.alpha[j];
-                    double d_nb = m.beta[i] - m.beta[j];
-                    double d_ea = Fdiag_a[ai] - Fdiag_a[aj];
-                    double d_eb = Fdiag_b[ai] - Fdiag_b[aj];
-                    h_aa_[idx_aa] += w * (d_na * d_ea + d_nb * d_eb);
-                    ++idx_aa;
-                }
-            }
-
-            // core (na=nb=1) minus virtual (na=nb=0) occupation diff is 1 on both spins,
-            // absorbed into w.
-            if (need_T)
-                for (int p = 0; p < nmo; ++p) T[p] += w * (Fdiag_a[p] + Fdiag_b[p]);
-
-            for (int k = 0; k < n_act; ++k) {
-                const double na_k = m.alpha[k];
-                const double nb_k = m.beta[k];
-                if (need_Q) {
-                    double* Qk = Q.data() + static_cast<size_t>(k) * nmo;
-                    const double qa = w * (1.0 - na_k);
-                    const double qb = w * (1.0 - nb_k);
-                    for (int c = 0; c < Ncore; ++c) Qk[c] += qa * Fdiag_a[c] + qb * Fdiag_b[c];
-                    const int a = active_mo_indices[k];
-                    Qk[a] += qa * Fdiag_a[a] + qb * Fdiag_b[a];
-                }
-                if (need_R) {
-                    double* Rk = R.data() + static_cast<size_t>(k) * nmo;
-                    const double ra = w * na_k;
-                    const double rb = w * nb_k;
-                    for (int v = first_virt; v < nmo; ++v)
-                        Rk[v] += ra * Fdiag_a[v] + rb * Fdiag_b[v];
-                    const int a = active_mo_indices[k];
-                    Rk[a] += ra * Fdiag_a[a] + rb * Fdiag_b[a];
-                }
+        int idx_aa = 0;
+        for (int i = 0; i < n_act; ++i) {
+            const int ai = active_mo_indices[i];
+            for (int j = i + 1; j < n_act; ++j) {
+                const int aj = active_mo_indices[j];
+                h_aa_[idx_aa] = (R(i)[ai] - R(j)[ai]) - (R(i)[aj] - R(j)[aj]);
+                ++idx_aa;
             }
         }
 
         for (int c = 0; c < Ncore; ++c)
             for (int k = 0; k < n_act; ++k) {
-                const double* Qk = Q.data() + static_cast<size_t>(k) * nmo;
-                h_ca_[c * n_act + k] = Qk[c] - Qk[active_mo_indices[k]];
+                const int a = active_mo_indices[k];
+                h_ca_[c * n_act + k] = (T[c] - R(k)[c]) - (T[a] - R(k)[a]);
             }
 
         for (int c = 0; c < Ncore; ++c)
@@ -190,7 +135,7 @@ class Composite1eProvider final : public CurvatureProvider {
                 h_cv_[c * n_virt + (v - first_virt)] = T[c] - T[v];
 
         for (int k = 0; k < n_act; ++k) {
-            const double* Rk = R.data() + static_cast<size_t>(k) * nmo;
+            const double* Rk = R(k);
             const double Ra = Rk[active_mo_indices[k]];
             for (int v = first_virt; v < nmo; ++v)
                 h_av_[k * n_virt + (v - first_virt)] = Ra - Rk[v];

@@ -584,12 +584,12 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 for (int r = 0; r < bd; ++r) rn[idx[r]] -= E_m[t] * y_blk[r];
             }
         }
-        // p = S^+ c (pseudoinverse drops the rank-deficient null space); the
-        // eigenvectors of S live inside its blocks.
+        // p = S^+ c (pseudoinverse drops the null space the SI eigensolver truncated,
+        // same threshold); the eigenvectors of S live inside its blocks.
         std::vector<double> s_evals;
         BlockedEigenvectors s_evecs;
         lapack_diagonalize_blocked(S_si, s_evals, s_evecs);
-        constexpr double sigma = 1e-10;
+        constexpr double sigma = constants::SI_OVERLAP_SIGMA;
         for (int k = 0; k < n; ++k) {
             if (s_evals[k] <= sigma) continue;
             const int b = s_evecs.block_of[k];

@@ -225,8 +225,8 @@ void log_mo_sweep_split(psi::UV* uv, const char* label) {
     const psi::UV::MoSweepSplit& s = uv->mo_sweep_split();
     if (s.calls == 0) return;
     outfile->Printf("[TIME] %s microstate sweeps (%d calls, thread-summed s): prologue=%.2f xc_x=%.2f "
-                    "xc_d1=%.2f tap=%.2f flush=%.2f (scatter %.2f) meta=%.2f diag=%.2f e1=%.2f | proj wall=%.2f\n",
-                    label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.scatter, s.meta, s.diag, s.e1,
+                    "xc_d1=%.2f tap=%.2f flush=%.2f (scatter %.2f) meta=%.2f e1=%.2f | proj wall=%.2f\n",
+                    label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.scatter, s.meta, s.e1,
                     s.proj);
     uv->reset_mo_sweep_split();
     const psi::UV::ResponseSplit& r = uv->response_split();
@@ -1092,10 +1092,9 @@ void REKS::build_F_acc_MO() {
     reks::scf::add_coulomb_pattern(F_acc_AO, reel_, Ncore_, n_active, 4.0 * sumC, wJ2.data());
     reks::scf::add_exchange_pattern(F_acc_AO, reel_, Ncore_, n_active, pol, 2.0 * sumC, wJ.data());
     if (needs_xc) {
-        // reel_.V_acc_xc_{a,b} already hold Sum_L C_L V_xc_{a,b}^L as a single AO
+        // reel_.V_acc_xc already holds Sum_L C_L (V_xc_a^L + V_xc_b^L) as a single AO
         // back-projection; no per-L AO V_xc to sum here.
-        F_acc_AO->add(reel_.V_acc_xc_a);
-        F_acc_AO->add(reel_.V_acc_xc_b);
+        F_acc_AO->add(reel_.V_acc_xc);
     }
 
     // AO -> MO: F_acc_MO = C^T F_acc_AO C (single transform, both spins folded in).
@@ -3187,10 +3186,9 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     const std::size_t e_F_MO_b = vec_elems(reel_.F_MO_arows_b_L)
                                + diag_elems(reel_.F_MO_diag_b_L);
     const std::size_t e_F_acc  = mat_elems(reel_.F_acc_AO) + mat_elems(reel_.F_acc_MO);
-    const std::size_t e_Vxc_a  = vec_elems(reel_.Vxc_arows_a_L) + diag_elems(reel_.Vxc_diag_a_L)
-                               + mat_elems(reel_.V_acc_xc_a);
-    const std::size_t e_Vxc_b  = vec_elems(reel_.Vxc_arows_b_L) + diag_elems(reel_.Vxc_diag_b_L)
-                               + mat_elems(reel_.V_acc_xc_b);
+    const std::size_t e_Vxc_a  = vec_elems(reel_.Vxc_arows_a_L) + mat_elems(reel_.V_acc_xc)
+                               + vec_elems(reel_.Vxc_R);
+    const std::size_t e_Vxc_b  = vec_elems(reel_.Vxc_arows_b_L);
     const std::size_t e_Vxc_ca = vec_elems(reel_.Vxc_crows_a_L);
     const std::size_t e_Vxc_cb = vec_elems(reel_.Vxc_crows_b_L);
     const std::size_t e_Dcore  = mat_elems(reel_.D_core);
@@ -3423,7 +3421,7 @@ void REKS::build_sa_focks() {
         ScopedStage _ss_jk(reports(4) ? &scf_iter_times_ : nullptr, "jk_compute_sa");
         reks::scf::build_jk_cache(
             sa_cassette_, reel_, Ncore_, active_mo_indices_, Ca_, C_occ_cache_,
-            *jk_, *functional_, J_, K_, wK_, G_, need_full_mo_diag());
+            *jk_, *functional_, J_, K_, wK_, G_, want_curvature_diagonals());
     }
 
     // Closed-shell RV grid sweep: needed for the pure-GGA virt-virt XC block
@@ -3452,20 +3450,19 @@ void REKS::build_sa_focks() {
         reel_.Ca_fock_transform->copy(Ca_);
     }
 
-    // need_diag gates the per-L V_xc MO diagonal and its full-MO projection;
-    // only GVB-DIIS needs it, the default path reads only the active rows.
-    // The Newton-Krylov gradient probe reads neither (F_gen comes from the
-    // active rows and F_acc_MO). The SI gradient also reads the core rows of
-    // these microstates; its pattern sweep takes them off the same potentials
-    // after the SCF, so no iteration carries them.
+    // The sweep reads the active rows of every microstate and back-projects the
+    // C_L-weighted potential; GVB-DIIS also asks for the curvature back-projections
+    // Vxc_R of its Newton denominators. The Newton-Krylov gradient probe reads neither
+    // (F_gen comes from the active rows and F_acc_MO). The SI gradient also reads the
+    // core rows of these microstates; its pattern sweep takes them off the same
+    // potentials after the SCF, so no iteration carries them.
     {
         ScopedStage _ss_uv(reports(4) ? &scf_iter_times_ : nullptr, "xc_compute_sa_uv");
         reks::scf::build_microstate_xc(
             reel_, sa_cassette_, sa_cassette_.microstates(), Ncore_, *functional_,
             uv_potential_, reel_.Ca_fock_transform, active_mo_indices_, reel_.C_L,
-            /*need_diag=*/need_full_mo_diag(),
             /*mo_lo=*/0, /*mo_width=*/reel_.Ca_fock_transform->colspi()[0],
-            /*want_v_acc=*/true);
+            /*want_v_acc=*/true, /*want_R_acc=*/want_curvature_diagonals());
     }
 
     // Copies UV's converged RHO_A/RHO_B into RV's quadrature_values, since
@@ -3487,7 +3484,7 @@ void REKS::build_sa_focks() {
         // transform basis.
         reks::scf::build_sa_focks_MO(
             reel_, sa_cassette_, sa_cassette_.microstates(), Ncore_, *functional_, *jk_, H_,
-            reel_.D_core, /*need_full_diag=*/need_full_mo_diag(),
+            reel_.D_core, /*want_curvature=*/want_curvature_diagonals(),
             /*mo_lo=*/0, /*mo_width=*/reel_.Ca_fock_transform->colspi()[0]);
     }
 
@@ -4581,23 +4578,27 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
 void REKS::compute_gamma_vectors(std::vector<double>& gamma_aa,
                                  std::vector<double>& gamma_ca) const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
-    const int Mn = reel_.slot_diag_stride;
+    const int n_p = reel_.slot_diag_stride;
 
-    // J(p,k) = (pp|kk), K(p,k) = (pk|pk): MO-diagonal slices of the J_act/K_act
-    // Fock slots (reks_reel.h), over MO index p and active index k.
-    if (reel_.slot_diag_K < 0)
+    // J(p,k) = (pp|kk), K(p,k) = (pk|pk) over the core+active MOs p and the active k:
+    // MO-diagonal slices of the J_act/K_act Fock slots (reks_reel.h), or, for a
+    // functional without exact exchange on the in-core DF tensor, the pair exchange
+    // read straight off that tensor (reel_.pair_k).
+    const bool pair_from_slots = reel_.slot_diag_K >= 0;
+    if (!pair_from_slots && reel_.pair_k.empty())
         throw PSIEXCEPTION(
             "compute_gamma_vectors: no plain (pk|pk) available. A wcombine JK folds "
             "exact exchange into wK, leaving no K to read; set WCOMBINE false.");
-    if (Mn != Ca_->colspi()[0])
+    if (n_p != Ncore_ + n_act)
         throw PSIEXCEPTION(
-            "compute_gamma_vectors: the SA Fock MO transform ran windowed this iteration, "
-            "so the slot diagonals cover no full MO extent.");
+            "compute_gamma_vectors: the SA Fock MO transform formed no curvature this "
+            "iteration, so no slot diagonals cover the core+active MOs.");
     auto J_pk = [&](int p, int k) {
-        return reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_J + k) * Mn + p];
+        return reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_J + k) * n_p + p];
     };
     auto K_pk = [&](int p, int k) {
-        return reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_K + k) * Mn + p];
+        return pair_from_slots ? reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_K + k) * n_p + p]
+                               : reel_.pair_k[static_cast<size_t>(k) * reel_.pair_k_stride + p];
     };
 
     // loc < Ncore -> core (1,1); else active occupations.
@@ -5963,10 +5964,7 @@ void REKS::form_F() {
             if (reports(4) && !orbital_runtime_active_) fon_dbg = n_fon_vector();
 
             ctx.F_gen             = F_gen_;
-            ctx.F_MO_diag_a_L     = &reel_.F_MO_diag_a_L;
-            ctx.F_MO_diag_b_L     = &reel_.F_MO_diag_b_L;
-            ctx.C_L               = &reel_.C_L;
-            ctx.sa_cassette       = &sa_cassette_;
+            ctx.curv_diag         = &reel_.curv_diag;
             ctx.active_mo_indices = &active_mo_indices_;
             ctx.Ncore             = Ncore_;
             ctx.nmo               = nmo;

@@ -71,14 +71,11 @@ class GVBDIISEngine {
     ///   B_ij     = B^{1e}_ij                         core-virtual, active-virtual
     ///   denom_ij = -max(|B_ij|, B_floor)
     ///   gap_ij   = (j - i) * level_shift
-    /// B^{1e} = -H_diag/2, H_diag from the per-microstate Fock diagonals throughout;
+    /// B^{1e} = -H_diag/2, H_diag from the curvature diagonals T / R_k throughout;
     /// ipr_ij = -ipr_diag_aa/2 (same -H/2 convention); gamma_ij = gamma_aa / gamma_ca as passed.
     ///
     /// @param F_gen           Asymmetric generalized Fock (nmo x nmo)
-    /// @param F_MO_diag_a_L   Per-microstate alpha MO Fock diagonal, [global L][nmo]
-    /// @param F_MO_diag_b_L   Per-microstate beta  MO Fock diagonal, [global L][nmo]
-    /// @param C_L             SA microstate weights, indexed by global L
-    /// @param sa_cassette     Supplies the microstate work list and their occupations
+    /// @param curv_diag       Curvature diagonals T (row 0) and R_k (row 1 + k), nmo each
     /// @param gamma_aa        Two-electron gamma, active-active (empty = off); i<j pair index
     /// @param gamma_ca        Two-electron gamma, core-active (empty = off); [c*n_act + k]
     /// @param iteration       SCF iteration number for tagging output
@@ -87,10 +84,7 @@ class GVBDIISEngine {
     /// @return F^g in MO basis (nmo x nmo, symmetric)
     SharedMatrix build_multishell_fock(
         SharedMatrix F_gen,
-        const std::vector<std::vector<double>>& F_MO_diag_a_L,
-        const std::vector<std::vector<double>>& F_MO_diag_b_L,
-        const std::vector<double>& C_L,
-        const studio::Cassette& sa_cassette,
+        const std::vector<double>& curv_diag,
         const std::vector<int>& active_mo_indices,
         int Ncore, int nmo,
         const std::vector<double>& gamma_aa = {},
@@ -113,10 +107,7 @@ class GVBDIISEngine {
         int n_virt = nmo - first_virt;
 
         CurvatureInputs cin;
-        cin.F_MO_diag_a_L = &F_MO_diag_a_L;
-        cin.F_MO_diag_b_L = &F_MO_diag_b_L;
-        cin.C_L = &C_L;
-        cin.sa_cassette = &sa_cassette;
+        cin.curv_diag = &curv_diag;
         cin.active_mo_indices = &active_mo_indices;
         cin.Ncore = Ncore;
         cin.nmo = nmo;

@@ -56,11 +56,13 @@ struct Reel {
     std::vector<double>       C_L;
 
     /// Per-microstate MO Fock, stored as diagonal + active rows over the MO column
-    /// window the microstate's pool needs. Sized lazily per-L at first Fock build.
-    ///   F_MO_diag_*_L[L]  : length mo_width (diagonal over the window).
+    /// window [mo_lo, mo_lo + mo_width) the microstate's pool needs. Sized lazily
+    /// per-L at first Fock build.
+    ///   F_MO_diag_*_L[L]  : length mo_width, zero outside the active block
+    ///                       [Ncore - mo_lo, Ncore - mo_lo + n_active).
     ///   F_MO_arows_*_L[L] : n_active x mo_width (active rows over the window).
-    /// SA pool: mo_lo = 0, mo_width = nmo (full row). Every other microstate:
-    /// mo_lo = Ncore, mo_width = n_active (active block only).
+    /// SA pool: mo_lo = 0, mo_width = nmo (arows hold the full row). Every other
+    /// microstate: mo_lo = Ncore, mo_width = n_active (window = active block).
     std::vector<std::vector<double>> F_MO_diag_a_L;
     std::vector<std::vector<double>> F_MO_diag_b_L;
     std::vector<SharedMatrix>        F_MO_arows_a_L;
@@ -73,16 +75,33 @@ struct Reel {
     std::vector<int>    fock_aa_row;
     std::vector<double> fock_aa;
 
-    /// MO diagonal of each Fock slot, [slot * slot_diag_stride + q] over q < nmo,
-    /// from the last full-diagonal AO->MO transform. Slot J_act[k] holds
-    /// diag_q = (qq|kk), slot K_act[k] holds (qk|qk).
-    ///   slot_diag_stride : nmo, or 0 when the last transform was windowed.
-    ///   slot_diag_J/_K   : first J / first K slot; slot_diag_K < 0 when the
-    ///                      functional applies no exact exchange.
+    /// Pair ERIs of the GVB-DIIS gamma correction over the core+active MOs q < n_p,
+    /// [row * slot_diag_stride + q], from the last curvature AO->MO transform: row
+    /// slot_diag_J + k holds (qq|kk) (the MO diagonal of J_act[k]), row slot_diag_K + k
+    /// holds (qk|qk) (that of K_act[k]).
+    ///   slot_diag_stride : n_p = Ncore + n_active, or 0 when the last transform formed
+    ///                      no curvature.
+    ///   slot_diag_J/_K   : first J / first K row; slot_diag_K < 0 when no K slot
+    ///                      exists (the pair exchange then sits in pair_k, or is
+    ///                      unavailable under a wcombine JK).
     std::vector<double> slot_diag;
     int                 slot_diag_stride = 0;
     int                 slot_diag_J = -1;
     int                 slot_diag_K = -1;
+
+    /// Pair exchange (pk|pk) of the GVB-DIIS gamma correction over the core+active MOs
+    /// p and the active k, [k * pair_k_stride + p], read straight off the DF tensor when
+    /// no K slot carries it (a functional without exact exchange); empty otherwise.
+    std::vector<double> pair_k;
+    int                 pair_k_stride = 0;
+
+    /// GVB-DIIS curvature diagonals, [row * curv_diag_stride + q] over q < nmo:
+    ///   row 0     T[q]   = sum_L 2 C_L (Fa_L[q] + Fb_L[q])
+    ///   row 1 + k R_k[q] = sum_L 2 C_L (na_k(L) Fa_L[q] + nb_k(L) Fb_L[q]),  k < n_active
+    /// with the XC part read off V_acc_xc for T and Vxc_R[k] for R_k. Empty when no
+    /// curvature was asked for.
+    std::vector<double> curv_diag;
+    int                 curv_diag_stride = 0;
 
     /// C_L-weighted accumulated AO Fock, Sum_L C_L (Fa_AO_L + Fb_AO_L).
     SharedMatrix F_acc_AO;   ///< AO accumulator (nso x nso)
@@ -90,6 +109,9 @@ struct Reel {
 
     /// AO Fock buffer, reused each L.
     SharedMatrix F_alpha_AO_buffer;
+    /// AO matrix of one curvature row before its MO transform (nso x nso; sized at the
+    /// first curvature build).
+    SharedMatrix curv_AO_buffer;
 
     /// Cached per-L scalars.
     ///   E_Fa_L/E_Fb_L    : tr(D_a.F_a) / tr(D_b.F_b), incl. tr(D.Vxc) when XC is active.
@@ -99,25 +121,22 @@ struct Reel {
     std::vector<double> tr_D_Vxc_a_L;
     std::vector<double> tr_D_Vxc_b_L;
 
-    /// Per-microstate XC (grid-direct): MO quantities of C^T V_xc^L C, active rows +
-    /// diagonal only; the full AO V_xc^L is never formed. Vxc_arows shares
-    /// F_MO_arows' MO column window, sized lazily per-L at first Fock build;
-    /// Vxc_diag stays empty when the full MO diagonal is not wanted. Vxc_crows are the
-    /// core rows over the same window, held only where the XC class rows of the
-    /// gradient's patterns are assembled from the stored rows (null otherwise): the
-    /// SI-only microstates get them with their active rows in compute_si, the SA ones
-    /// from the gradient's pattern sweep, so that no SCF iteration forms them.
+    /// Per-microstate XC (grid-direct): MO quantities of C^T V_xc^L C, active rows
+    /// only; the full AO V_xc^L is never formed. Vxc_arows shares F_MO_arows' MO
+    /// column window, sized lazily per-L at first Fock build. Vxc_crows are the core
+    /// rows over the same window, filled only when requested (want_core_rows);
+    /// null otherwise.
     std::vector<SharedMatrix>        Vxc_arows_a_L;  ///< [L] n_active x mo_width
     std::vector<SharedMatrix>        Vxc_arows_b_L;
     std::vector<SharedMatrix>        Vxc_crows_a_L;  ///< [L] Ncore x mo_width, or null
     std::vector<SharedMatrix>        Vxc_crows_b_L;
-    std::vector<std::vector<double>> Vxc_diag_a_L;   ///< [L] length nmo, or empty
-    std::vector<std::vector<double>> Vxc_diag_b_L;
     std::vector<double>       E_xc_L;
 
-    /// C_L-weighted AO back-projection Sum_L C_L V_xc^L_{a,b}.
-    SharedMatrix V_acc_xc_a;  ///< nso x nso
-    SharedMatrix V_acc_xc_b;
+    /// C_L-weighted, spin-summed AO back-projection Sum_L C_L (V_xc^L_a + V_xc^L_b).
+    SharedMatrix V_acc_xc;  ///< nso x nso
+    /// Curvature back-projections Sum_L C_L (na_k(L) V_xc^L_a + nb_k(L) V_xc^L_b), one
+    /// per active orbital k (nso x nso); empty when no curvature is asked for.
+    std::vector<SharedMatrix> Vxc_R;
 
     /// Coupling Fock.
     SharedMatrix F_reks;      ///< AO (nso x nso)
@@ -158,7 +177,7 @@ struct Reel {
 
 /// n_extra extends every per-L array to n_microstates + n_extra; L >= n_microstates
 /// are the runtime SA extra determinants. Catalog-derived sizes (base_density_e1,
-/// lagrangians) are unchanged. MO-sized objects (F_MO_diag/arows, Vxc_arows/diag,
+/// lagrangians) are unchanged. MO-sized objects (F_MO_diag/arows, Vxc_arows/crows,
 /// F_acc_MO, F_reks_MO) are sized lazily at first Fock build, since nmo is set
 /// only after form_Shalf.
 void allocate_reel(Reel& reel,

@@ -102,8 +102,10 @@ void build_base_densities(const studio::Cassette&   cassette,
 /// Clones JK output into reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act;
 /// aliases (not clones) the closed-shell HF slot J_at_c_occ/K_at_c_occ/wK_at_c_occ.
 ///
-/// `pair_k_demand` requests reel.K_act irrespective of the functional: a build
-/// without exact exchange then pays one extra J-off pass over the n_active columns.
+/// `pair_k_demand` requests the pair exchange (pk|pk) irrespective of the functional:
+/// a build without exact exchange then reads it off the in-core DF tensor into
+/// reel.pair_k (MemDFJK without wK), or else pays one extra J-off pass over the
+/// n_active columns that fills reel.K_act.
 ///
 /// Pre:
 ///   C_occ_cache: SO-basis occupied orbital block.
@@ -133,13 +135,13 @@ void build_jk_cache(
 /// Per-L grid-direct microstate XC, without forming a per-L AO V_xc:
 ///   reel.Vxc_arows_a/b_L = active rows of C^T V_xc^L C
 ///   reel.Vxc_crows_a/b_L = core rows of C^T V_xc^L C (want_core_rows only)
-///   reel.Vxc_diag_a/b_L  = MO diagonal (need_diag only)
 ///   reel.tr_D_Vxc_a/b_L  = tr(rho^L_s V_xc^L_s)
 ///   reel.E_xc_L          = grid quadrature XC energy
-/// Accumulates the C_L-weighted AO back-projection Sum_L C_L V_xc^L into
-/// reel.V_acc_xc_a/b.
+/// Accumulates the C_L-weighted AO back-projection Sum_L C_L (V_xc^L_a + V_xc^L_b) into
+/// reel.V_acc_xc (want_v_acc) and the curvature back-projections
+/// Sum_L C_L (na_k V_xc^L_a + nb_k V_xc^L_b) into reel.Vxc_R[k] (want_R_acc).
 ///
-/// Allocations of reel.Vxc_arows_*_L/Vxc_diag_*_L/E_xc_L/tr_D_Vxc_*_L stay sized to
+/// Allocations of reel.Vxc_arows_*_L/E_xc_L/tr_D_Vxc_*_L stay sized to
 /// n_total_microstates; only the cassette-listed slots are filled per call.
 ///
 /// Pre:
@@ -152,8 +154,8 @@ void build_jk_cache(
 ///     density integral (grid-electron diagnostic).
 /// `mo_lo` / `mo_width` select the MO column window the active rows carry; the SA pool
 /// takes the full row (0, nmo), every other pool the active block (Ncore, n_active).
-/// `want_v_acc` writes reel.V_acc_xc_{a,b}; without it the grid sweep drops the whole
-/// C_L-weighted AO back-projection.
+/// `want_v_acc` writes reel.V_acc_xc, `want_R_acc` reel.Vxc_R; without both the
+/// grid sweep drops the whole AO back-projection.
 /// `want_core_rows` also fills reel.Vxc_crows_{a,b}_L (the core rows over the same
 /// window) for the listed microstates; it needs a window beyond the active block.
 void build_microstate_xc(
@@ -166,10 +168,10 @@ void build_microstate_xc(
     const SharedMatrix&           Ca_full,
     const std::vector<int>&       active_mo,
     const std::vector<double>&    C_L,
-    bool                          need_diag,
     int                           mo_lo,
     int                           mo_width,
     bool                          want_v_acc,
+    bool                          want_R_acc,
     bool                          want_core_rows = false);
 
 /// Which exchange terms enter the Fock, and at what scale.
@@ -204,32 +206,35 @@ void add_exchange_pattern(SharedMatrix out, const studio::Reel& reel,
 ///   - caches reel.E_Fa/Fb_L[L] = D_a/b . F_AO (+ tr(D.V_xc) when needs_xc)
 ///   - extracts the MO Fock (diagonal + active rows) into
 ///     reel.F_MO_diag_*_L[L] / reel.F_MO_arows_*_L[L].
-/// Only the diagonal and active rows of F_MO are formed; the off-diagonal
+/// Only the active diagonal and active rows of F_MO are formed; the off-diagonal
 /// (uniform-weight) bulk is never materialized here.
 /// `microstate_Ls`: work set in the run-wide (global) L numbering.
-/// `need_full_diag` selects the diagonal extent: true builds it over all nmo,
-/// false over the active window [Ncore, Ncore + n_active) only. The energy trace
-/// is exact either way. Pass the same value as build_microstate_xc's `need_diag`.
+/// `want_curvature` also forms the GVB-DIIS curvature inputs: reel.slot_diag (the
+/// pair ERIs (qq|kk), (qk|qk) of the gamma correction over the core+active MOs) and
+/// reel.curv_diag (T and R_k over all nmo MOs, see reks_reel.h), whose XC part is
+/// read off reel.V_acc_xc and reel.Vxc_R. Pass it together with build_microstate_xc's
+/// `want_R_acc`.
 ///
 /// Pre:
 ///   reel.Ca_fock_transform = clone of the Fock-basis Ca (set by caller).
 ///   reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act populated by
 ///     scf::build_jk_cache.
-///   reel.Vxc_arows_a/b_L / Vxc_diag_a/b_L populated for those L's by
-///     build_microstate_xc when functional.needs_xc().
+///   reel.Vxc_arows_a/b_L populated for those L's by build_microstate_xc when
+///     functional.needs_xc(); with want_curvature also reel.V_acc_xc and reel.Vxc_R.
 ///   D_core = C_core C_core^T over the FIRST Ncore columns of
-///     reel.Ca_fock_transform. Read only when !need_full_diag && Ncore > 0; may
-///     be null otherwise.
+///     reel.Ca_fock_transform. Read when Ncore > 0; may be null otherwise.
 /// `mo_lo` / `mo_width` select the MO column window every per-L row carries, and must
 /// match the window build_microstate_xc was given for the same L's. The window has to
 /// cover the active block, so mo_lo <= Ncore and mo_lo + mo_width >= Ncore + n_active.
 /// Post:
 ///   reel.E_Fa_L[L] / reel.E_Fb_L[L] populated for the L's.
 ///   reel.F_MO_arows_*_L[L] populated for the L's, n_active x mo_width.
-///   reel.F_MO_diag_*_L[L] sized mo_width for the L's, valid over the extent
-///     `need_full_diag` selects and zero outside it.
+///   reel.F_MO_diag_*_L[L] sized mo_width for the L's, valid over the active window
+///     [Ncore, Ncore + n_active) and zero outside it.
 ///   reel.fock_aa_row[L] / reel.fock_aa carry the active block of F_MO_a - F_MO_b.
-///   reel.temp_buffer clobbered when need_full_diag.
+///   reel.slot_diag (stride Ncore + n_active) / reel.curv_diag (stride nmo) filled when
+///     want_curvature, their strides zero otherwise; reel.temp_buffer and
+///     reel.curv_AO_buffer clobbered when want_curvature.
 void build_sa_focks_MO(
     studio::Reel&                        reel,
     const studio::Cassette&              sa_cassette,
@@ -239,7 +244,7 @@ void build_sa_focks_MO(
     psi::JK&                           jk,
     const SharedMatrix&                H,
     const SharedMatrix&                D_core,
-    bool                               need_full_diag,
+    bool                               want_curvature,
     int                                mo_lo,
     int                                mo_width);
 
