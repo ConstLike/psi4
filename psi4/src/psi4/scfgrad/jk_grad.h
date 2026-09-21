@@ -297,12 +297,12 @@ public:
 };
 
 /// Three-index intermediates of the single-density DF gradient
-/// (set_Ca..set_Dt path): one entry per K stream ((A|ij), and (A|w|ij)
-/// under LRC), each naux x cols row-major,
-/// identified by (PSIO unit, name). Held in core when every declared entry
-/// fits the budget, else striped on the PSIO units; consumers address row
-/// blocks through write_rows() / rows() and transform through
-/// metric_transform() without seeing the backend.
+/// (set_Ca..set_Dt path: one entry per K stream, (A|ij) and (A|w|ij) under
+/// LRC) and of the window path (W, Ww, Y_t, Yw_t), each naux x cols row-major,
+/// identified by (PSIO unit, name). Each entry is held in core while it fits
+/// what is left of the budget, in declaration order, else striped on its PSIO
+/// unit; consumers address row blocks through write_rows() / rows() and
+/// transform through metric_transform() without seeing the backend.
 class DFJKGradStripes;
 
 /// Density-fitted J/K/wK gradient engine. Single-density path (set_Ca..set_Dt,
@@ -321,9 +321,38 @@ protected:
 
     std::shared_ptr<PSIO> psio_;
 
-    /// Single-density path: the (A|ij)-type intermediates of the current call.
+    /// The three-index intermediates of the current call: the (A|ij)-type
+    /// stripes of the single-density path, the window tensors of the window path.
     std::unique_ptr<DFJKGradStripes> stripes_;
-    /// Doubles of memory_ left for block buffers after the in-core stripes.
+    /// One window tensor on stripes_: "W" / "Ww" (slot -1) and "Y <t>" / "Yw <t>"
+    /// per response slot, plain or erf, each on its own PSIO unit unit_a_ + k
+    /// (k = declaration order): psio grows only the last entry of a unit and the
+    /// sweep writes the tensors block by block, interleaved. Over the occupied
+    /// window C_win (n_p = Ncore + nact columns), naux x n_p^2 row-major per aux
+    /// row:
+    ///   W^A_IJ = (A|B)^-1 C_win^T (B|mn) C_win,  Y^A_t,IJ = (A|B)^-1 CY_t^T (B|mn) C_win
+    /// (raw in build_Amn_terms, fitted in build_AB_inv_terms); Ww / Yw the same
+    /// with the erf integrals under do_wK. Entries exist only when some slot has
+    /// exchange content (one Y_t/Yw_t per slot with a response); a Coulomb-only
+    /// slot needs just the small columns of WindowSmall below.
+    struct WindowEntry {
+        std::string name;
+        size_t unit;
+        int slot;
+        bool erf;
+    };
+    std::vector<WindowEntry> window_entries_;
+    /// The in-core matrix of a declared window tensor, null when undeclared or
+    /// on disk.
+    SharedMatrix window_tensor(const std::string& name) const;
+    /// Doubles of the small window matrices (win_small_ and the per-slot
+    /// Coulomb factors).
+    size_t window_small_doubles() const;
+    /// Doubles of memory_ held by the intermediates of the current call: the
+    /// in-core stripes and, on the window path, the per-slot aux-space
+    /// densities with the metric factor and the small matrices.
+    size_t held_doubles() const;
+    /// Doubles of memory_ left for block buffers.
     size_t block_memory() const;
 
     /// Number of threads for DF integrals
@@ -336,17 +365,19 @@ protected:
 
     void common_init();
 
-    void build_Amn_terms();
-    void build_Amn_lr_terms();
+    /// One sweep of the three-index integrals, regular (erf = false) or erf
+    /// (erf = true, under do_wK): the stripes of the single-density path, the
+    /// window tensors of the window path.
+    void build_Amn_terms(bool erf);
     void build_AB_inv_terms();
     void build_UV_terms();
     void build_window_terms();
     void build_AB_x_terms();
     void build_Amn_x_terms();
 
-    /// File number for Alpha (Q|mn) tensor
+    /// PSIO unit of the alpha (A|ij) stripes; base unit of the window tensors.
     size_t unit_a_;
-    /// File number for Beta (Q|mn) tensor
+    /// PSIO unit of the beta (A|ij) stripes.
     size_t unit_b_;
 
     /// Single-density path: the fitting vector c_A = (A|mn) Dt_mn of
@@ -354,23 +385,61 @@ protected:
     /// in build_AB_inv_terms.
     SharedVector dvec_;
 
-    /// Window path. Fitted window tensors over the occupied window C_win
-    /// (n_p = Ncore + nact columns), naux x n_p^2 row-major per aux row:
-    ///   W^A_IJ = (A|B)^-1 C_win^T (B|mn) C_win,  Y^A_t,IJ = (A|B)^-1 CY_t^T (B|mn) C_win
-    /// (raw in build_Amn_terms, fitted in build_AB_inv_terms); Ww / Yw the
-    /// same with the erf integrals (build_Amn_lr_terms) under do_wK. Y_t is
-    /// null for a slot without a response.
-    SharedMatrix win_W_, win_Ww_;
-    std::vector<SharedMatrix> win_Y_, win_Yw_;
+    /// Window path: the diagonal and active-block columns of the raw window
+    /// tensors, gathered in the sweep and fitted like them:
+    ///   Wd[A][I] = W^A_II (naux x n_p),  Wact[A][ij] = W^A_(Ncore+i)(Ncore+j) (naux x nact^2),
+    ///   Yd[t][A][I] = Y_t^A_II (naux x n_p, per slot with a response).
+    struct WindowSmall {
+        SharedMatrix Wd, Wact;
+        std::vector<SharedMatrix> Yd;
+    };
+    WindowSmall win_small_;
 
-    /// Window path, per slot (null = no content), naux x n_p^2: the
-    /// window-basis factors of the slot's scaled three-index stripe
+    /// Window path, per slot: its content and the small factors of
+    /// build_window_terms that form_window_rows expands per aux block. hasK:
+    /// exchange content under do_K / do_wK (the band factors from W, Y_t);
+    /// active: contributes at all. OmK, OmZ (n_p^2) and T3 (nact^2 x n_p) are
+    /// the occupation-weight tables of the exchange band; MJd, NJd (naux x
+    /// n_p) the diagonals and MJc (naux x nact^2) the active block of the
+    /// Coulomb factors.
+    struct WindowSlotFactors {
+        bool active = false;
+        bool hasK = false;
+        bool has_z = false;
+        bool has_car = false;
+        bool has_tile = false;
+        std::vector<double> OmK, OmZ, T3;
+        SharedMatrix MJd, MJc, NJd;
+    };
+    std::vector<WindowSlotFactors> win_slots_;
+
+    /// Sets the per-slot content flags of the window family; returns whether
+    /// any slot has exchange content (the window tensors are needed).
+    bool stage_window_slots();
+
+    /// The buffers of one aux block of the window path, rows x n_p^2 each:
+    /// the outputs M, N (with a response), Mw, Nw (under do_wK) of one slot,
+    /// the band work buffers a, b, c, e of the exchange factors, and ybuf
+    /// for the rows of a disk-backed Y_t.
+    struct WindowRows {
+        double** M = nullptr;
+        double** N = nullptr;
+        double** Mw = nullptr;
+        double** Nw = nullptr;
+        double** a = nullptr;
+        double** b = nullptr;
+        double** c = nullptr;
+        double** e = nullptr;
+        double** ybuf = nullptr;
+    };
+    /// Rows [p0, p0 + np) of slot t's window-basis factors of its scaled
+    /// three-index stripe
     ///   Xmn^A = [C_win | CY] [[M^A, N^A],[N^A, 0]] [C_win | CY]^T
     ///         = Jmn^A + k_scale Kmn^A + 0.5 wk_scale wKmn^A
-    /// contracted with (A|mn)^x, and under do_wK of Xwmn^A = 0.5 wk_scale
-    /// Kmn^A contracted with (A|w|mn)^x (build_window_terms). N is null for
-    /// a slot without a response.
-    std::vector<SharedMatrix> win_M_, win_N_, win_Mw_, win_Nw_;
+    /// (against (A|mn)^x) and, under do_wK, of Xwmn^A = 0.5 wk_scale Kmn^A
+    /// (against (A|w|mn)^x), from the tensor rows and the slot's small
+    /// factors; adds the rows of the slot's raw aux-space density to ab_jk_[t].
+    void form_window_rows(int t, int p0, int np, const WindowRows& r);
 
     /// Per-slot aux-space densities of the metric-derivative term
     /// (naux x naux, symmetric, null = no content). Single-density path

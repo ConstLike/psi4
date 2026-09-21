@@ -140,31 +140,68 @@ SharedMatrix tile_pair_density(const JKGradActiveTile& tile, int x, int y) {
     return D;
 }
 
+/// In place on the row-major naux x cols block T, per column chunk of at most
+/// chunk_cols: T[:, chunk] <- F_k ... F_1 T[:, chunk] for the naux x naux
+/// factors F_1..F_k, through naux x chunk work buffers (the first product
+/// reads the strided view of T, the last one writes it back directly when the
+/// chain has at least two factors and by a row copy otherwise).
+void fit_columns_in_place(const std::vector<double**>& factors, int naux, double** T, size_t cols,
+                          size_t chunk_cols) {
+    const size_t nf = factors.size();
+    if (nf == 0 || cols == 0) return;
+    const size_t ncols_max = std::max((size_t)1, std::min(chunk_cols, cols));
+    auto A = std::make_shared<Matrix>("fit work A", naux, ncols_max);
+    const SharedMatrix B = (nf >= 3 ? std::make_shared<Matrix>("fit work B", naux, ncols_max) : nullptr);
+    double** work[2] = {A->pointer(), (B ? B->pointer() : nullptr)};
+    for (size_t ij = 0; ij < cols; ij += ncols_max) {
+        const size_t n = std::min(ncols_max, cols - ij);
+        double* view = &T[0][ij];
+        int src = -1;
+        for (size_t f = 0; f < nf; f++) {
+            double* in = (src < 0 ? view : work[src][0]);
+            const size_t ldin = (src < 0 ? cols : ncols_max);
+            const bool last = (f + 1 == nf);
+            double* out = (last && f > 0 ? view : work[(src + 1) % 2][0]);
+            const size_t ldout = (last && f > 0 ? cols : ncols_max);
+            C_DGEMM('N', 'N', naux, n, naux, 1.0, factors[f][0], naux, in, ldin, 0.0, out, ldout);
+            src = (src + 1) % 2;
+        }
+        if (nf == 1)
+            for (int Q = 0; Q < naux; Q++) C_DCOPY(n, work[0][Q], 1, &T[Q][ij], 1);
+    }
+}
+
 }  // namespace
 
-/// Named naux x cols three-index stripes, held in core when the declared
-/// total fits the memory budget and disk-backed (via psio, row-blocked)
-/// otherwise; callers read/write by (unit, name) without knowing which.
+/// Named naux x cols three-index stripes, each held in core or disk-backed
+/// (via psio, row-blocked) as the memory budget allows, decided per entry in
+/// declaration order; callers read/write by (unit, name) without knowing
+/// which. psio grows only the last entry of a unit, so entries that share a
+/// unit are written one after another.
 class DFJKGradStripes {
    public:
     DFJKGradStripes(std::shared_ptr<PSIO> psio, int naux) : psio_(psio), naux_(naux) {}
 
     /// Declares one entry of `cols` columns (naux rows).
     void declare(size_t unit, const std::string& name, size_t cols) {
-        entries_[key(unit, name)] = {unit, name, cols, nullptr};
+        index_[key(unit, name)] = entries_.size();
+        entries_.push_back({unit, name, cols, nullptr});
     }
-    /// Chooses the backend: in core when the declared total fits the budget.
+    /// Chooses the backend per entry, in declaration order: in core while it
+    /// fits what is left of the budget, on disk otherwise.
     void allocate(size_t budget_doubles) {
-        size_t total = 0;
-        for (const auto& kv : entries_) total += naux_ * kv.second.cols;
         in_core_doubles_ = 0;
-        if (total > budget_doubles) return;
-        for (auto& kv : entries_) {
-            kv.second.core = std::make_shared<Matrix>(kv.second.name, naux_, kv.second.cols);
+        for (auto& e : entries_) {
+            const size_t n = naux_ * e.cols;
+            if (in_core_doubles_ + n > budget_doubles) continue;
+            e.core = std::make_shared<Matrix>(e.name, naux_, e.cols);
+            in_core_doubles_ += n;
         }
-        in_core_doubles_ = total;
     }
     size_t in_core_doubles() const { return in_core_doubles_; }
+    bool in_core(size_t unit, const std::string& name) const { return static_cast<bool>(at(unit, name).core); }
+    /// The whole in-core matrix of an entry, null on the disk backend.
+    SharedMatrix core(size_t unit, const std::string& name) const { return at(unit, name).core; }
 
     /// Rows [row0, row0 + nrows) of the entry from src (row-major, cols wide).
     void write_rows(size_t unit, const std::string& name, int row0, int nrows, double* src) {
@@ -187,47 +224,49 @@ class DFJKGradStripes {
         psio_->read(e.unit, e.name.c_str(), (char*)buf, sizeof(double) * nrows * e.cols, addr, &addr);
         return buf;
     }
-    /// In place: entry <- J entry, J naux x naux; the disk backend works in
-    /// column chunks of at most chunk_cols.
-    void metric_transform(size_t unit, const std::string& name, double** Jp, size_t chunk_cols) {
+    /// In place: entry <- F_k ... F_1 entry for the naux x naux factors, in
+    /// column chunks of at most chunk_cols on both backends (the disk one
+    /// reads and writes each chunk once).
+    void metric_transform(size_t unit, const std::string& name, const std::vector<double**>& factors,
+                          size_t chunk_cols) {
         Entry& e = at(unit, name);
         const size_t cols = e.cols;
         if (e.core) {
-            auto out = std::make_shared<Matrix>(e.name, naux_, cols);
-            C_DGEMM('N', 'N', naux_, cols, naux_, 1.0, Jp[0], naux_, e.core->pointer()[0], cols, 0.0,
-                    out->pointer()[0], cols);
-            e.core = out;
+            fit_columns_in_place(factors, naux_, e.core->pointer(), cols, chunk_cols);
             return;
         }
-        const size_t ncols_max = std::min(chunk_cols, cols);
+        const size_t ncols_max = std::max((size_t)1, std::min(chunk_cols, cols));
         auto Aij = std::make_shared<Matrix>("Aij", naux_, ncols_max);
         auto Bij = std::make_shared<Matrix>("Bij", naux_, ncols_max);
-        double** Aijp = Aij->pointer();
-        double** Bijp = Bij->pointer();
+        double** work[2] = {Aij->pointer(), Bij->pointer()};
+        auto chunk_io = [&](bool write, double** buf, size_t ij, size_t ncols) {
+            if (ncols == cols) {
+                psio_address addr = PSIO_ZERO;
+                const size_t bytes = sizeof(double) * naux_ * cols;
+                if (write)
+                    psio_->write(e.unit, e.name.c_str(), (char*)buf[0], bytes, addr, &addr);
+                else
+                    psio_->read(e.unit, e.name.c_str(), (char*)buf[0], bytes, addr, &addr);
+                return;
+            }
+            for (int Q = 0; Q < naux_; Q++) {
+                psio_address addr = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * cols + ij));
+                if (write)
+                    psio_->write(e.unit, e.name.c_str(), (char*)buf[Q], sizeof(double) * ncols, addr, &addr);
+                else
+                    psio_->read(e.unit, e.name.c_str(), (char*)buf[Q], sizeof(double) * ncols, addr, &addr);
+            }
+        };
         for (size_t ij = 0; ij < cols; ij += ncols_max) {
             const size_t ncols = std::min(ncols_max, cols - ij);
-            if (ncols == cols) {
-                psio_address addr = PSIO_ZERO;
-                psio_->read(e.unit, e.name.c_str(), (char*)Aijp[0], sizeof(double) * naux_ * cols, addr,
-                            &addr);
-            } else {
-                for (int Q = 0; Q < naux_; Q++) {
-                    psio_address addr = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * cols + ij));
-                    psio_->read(e.unit, e.name.c_str(), (char*)Aijp[Q], sizeof(double) * ncols, addr, &addr);
-                }
+            chunk_io(false, work[0], ij, ncols);
+            int src = 0;
+            for (double** F : factors) {
+                C_DGEMM('N', 'N', naux_, ncols, naux_, 1.0, F[0], naux_, work[src][0], ncols_max, 0.0,
+                        work[1 - src][0], ncols_max);
+                src = 1 - src;
             }
-            C_DGEMM('N', 'N', naux_, ncols, naux_, 1.0, Jp[0], naux_, Aijp[0], ncols_max, 0.0, Bijp[0],
-                    ncols_max);
-            if (ncols == cols) {
-                psio_address addr = PSIO_ZERO;
-                psio_->write(e.unit, e.name.c_str(), (char*)Bijp[0], sizeof(double) * naux_ * cols, addr,
-                             &addr);
-            } else {
-                for (int Q = 0; Q < naux_; Q++) {
-                    psio_address addr = psio_get_address(PSIO_ZERO, sizeof(double) * (Q * cols + ij));
-                    psio_->write(e.unit, e.name.c_str(), (char*)Bijp[Q], sizeof(double) * ncols, addr, &addr);
-                }
-            }
+            chunk_io(true, work[src], ij, ncols);
         }
     }
 
@@ -241,15 +280,19 @@ class DFJKGradStripes {
     static std::string key(size_t unit, const std::string& name) {
         return std::to_string(unit) + ":" + name;
     }
-    Entry& at(size_t unit, const std::string& name) {
-        auto it = entries_.find(key(unit, name));
-        if (it == entries_.end())
+    const Entry& at(size_t unit, const std::string& name) const {
+        auto it = index_.find(key(unit, name));
+        if (it == index_.end())
             throw PSIEXCEPTION("DFJKGradStripes: undeclared entry " + name);
-        return it->second;
+        return entries_[it->second];
+    }
+    Entry& at(size_t unit, const std::string& name) {
+        return const_cast<Entry&>(static_cast<const DFJKGradStripes&>(*this).at(unit, name));
     }
     std::shared_ptr<PSIO> psio_;
     int naux_;
-    std::map<std::string, Entry> entries_;
+    std::vector<Entry> entries_;
+    std::map<std::string, size_t> index_;
     size_t in_core_doubles_ = 0;
 };
 
@@ -576,20 +619,73 @@ void DFJKGrad::compute_gradient() {
     }
 #endif
 
+    const int naux = auxiliary_->nbf();
+    stripes_ = std::make_unique<DFJKGradStripes>(psio_, naux);
     if (!window) {
         // => Open temp files <= //
         psio_->open(unit_a_, PSIO_OPEN_NEW);
         psio_->open(unit_b_, PSIO_OPEN_NEW);
 
-        // => Three-index intermediates: in core when they fit half the budget <= //
-        stripes_ = std::make_unique<DFJKGradStripes>(psio_, auxiliary_->nbf());
+        // => Three-index intermediates: in core while they fit half the budget
+        // (debug >= 2: all on disk) <= //
         if (do_K_ || do_wK_) {
             for (const auto& s : k_streams(Ca_, Cb_, unit_a_, unit_b_)) {
                 stripes_->declare(s.unit, s.entry, s.nmo * (size_t)s.nmo);
                 if (do_wK_) stripes_->declare(s.unit, s.entry_w, s.nmo * (size_t)s.nmo);
             }
         }
-        stripes_->allocate(memory_ / 2);
+        stripes_->allocate(debug_ >= 2 ? 0 : memory_ / 2);
+    } else {
+        // => Window path: the small columns of the window tensors always; the
+        // tensors themselves (W and Ww first, then Y_t / Yw_t per response slot,
+        // each on its own unit) only with exchange content, in core by what
+        // the budget leaves after the smallest derivative-integral block, the
+        // aux-space densities and the small matrices <= //
+        const int nso = primary_->nbf();
+        const int n_p = family_->Ncore + family_->nact;
+        const int nact = family_->nact;
+        const size_t np2 = n_p * (size_t)n_p;
+        const bool need_K = stage_window_slots();
+        win_small_.Wd = std::make_shared<Matrix>("Wd", naux, n_p);
+        win_small_.Wact = std::make_shared<Matrix>("Wact", naux, nact * (size_t)nact);
+        win_small_.Yd.assign(n_slots_, nullptr);
+        for (int t = 0; t < n_slots_; t++)
+            if (family_->slots[t].CY) win_small_.Yd[t] = std::make_shared<Matrix>("Yd", naux, n_p);
+        window_entries_.clear();
+        auto declare = [&](const std::string& name, int slot, bool erf) {
+            const size_t unit = unit_a_ + window_entries_.size();
+            stripes_->declare(unit, name, np2);
+            window_entries_.push_back({name, unit, slot, erf});
+        };
+        if (need_K) {
+            declare("W", -1, false);
+            if (do_wK_) declare("Ww", -1, true);
+            for (int t = 0; t < n_slots_; t++)
+                if (family_->slots[t].CY) declare("Y " + std::to_string(t), t, false);
+            if (do_wK_)
+                for (int t = 0; t < n_slots_; t++)
+                    if (family_->slots[t].CY) declare("Yw " + std::to_string(t), t, true);
+        }
+
+        const size_t row_cost = n_slots_ * (size_t)(1 + (do_wK_ ? 1 : 0)) * nso * nso + 2 * nso * (size_t)n_p + 9 * np2;
+        const size_t reserve = auxiliary_->max_function_per_shell() * row_cost + window_small_doubles() +
+                               (n_slots_ + 1) * naux * (size_t)naux;
+        size_t budget = (memory_ > reserve ? memory_ - reserve : 0);
+        // Debug: the tensors that must stay in core and nothing else, so that
+        // every Y_t goes to disk.
+        if (debug_ >= 2) budget = (need_K ? (1 + (do_wK_ ? 1 : 0)) * naux * np2 : 0);
+        stripes_->allocate(budget);
+        for (const auto& e : window_entries_) {
+            const bool core = stripes_->in_core(e.unit, e.name);
+            if (e.slot < 0 && !core)
+                throw PSIEXCEPTION("DFJKGrad: the fitted window tensor " + e.name + " (naux x n_p^2 = " +
+                                   std::to_string(naux) + " x " + std::to_string(np2) +
+                                   " doubles) does not fit the memory budget of the DF gradient.");
+            if (!core) psio_->open(e.unit, PSIO_OPEN_NEW);
+            if (debug_ >= 1)
+                outfile->Printf("  [JKGrad] window tensor %-6s %s (%zu x %zu doubles, unit %zu)\n", e.name.c_str(),
+                                (core ? "in core" : "on disk"), (size_t)naux, np2, e.unit);
+        }
     }
 
     // => Gradient Construction <= //
@@ -617,13 +713,15 @@ void DFJKGrad::compute_gradient() {
     // c_B = (B|pq) D_pq
     // (B|ij) = (B|pq) C_pi C_qi
     timer_on("JKGrad: Amn");
-    build_Amn_terms();
+    build_Amn_terms(false);
     timer_off("JKGrad: Amn");
 
     // (B|w|ij) = (B|w|pq) C_pi C_qi
-    timer_on("JKGrad: Awmn");
-    build_Amn_lr_terms();
-    timer_off("JKGrad: Awmn");
+    if (do_wK_) {
+        timer_on("JKGrad: Awmn");
+        build_Amn_terms(true);
+        timer_off("JKGrad: Awmn");
+    }
 
     // c_A = (A|B)^-1 c_B
     // (A|ij) = (A|B)^-1 (B|ij)
@@ -634,8 +732,9 @@ void DFJKGrad::compute_gradient() {
 
     // W_AB = (A|ij) (B|ij)
     // V_AB = 0.5 * [(A|w|ij) (B|ij) + (A|ij) (B|w|ij)]
-    // Window path: the per-slot window factors MJ/NJ/MK/NK (/MwK/NwK) and
-    // the per-slot aux-space densities from the fitted window tensors.
+    // Window path: the per-slot small factors of the window stripes and the
+    // Coulomb part of the per-slot aux-space densities; the exchange part
+    // accumulates per aux block in the derivative sweep below.
     timer_on("JKGrad: UV");
     if (window)
         build_window_terms();
@@ -643,24 +742,30 @@ void DFJKGrad::compute_gradient() {
         build_UV_terms();
     timer_off("JKGrad: UV");
 
-    //  J^x = 0.5 * (A|B)^x c_B c_A
-    //  K^x = 0.5 * (A|B)^x W_AB
-    // wK^x = 0.5 * (A|B)^x V_AB
-    timer_on("JKGrad: ABx");
-    build_AB_x_terms();
-    timer_off("JKGrad: ABx");
-
     //  (A|pq)   = (A|ij) C_ip C_iq
     //  (A|w|pq) = (A|w|ij) C_ip C_iq
     //  J^x = (A|pq)^x d_A Dt_pq
     //  K^x = (A|pq)^x (A|pq)
     // wK^x = 0.5 * (A|pq)^x (A|w|pq)
     // wK^x = 0.5 * (A|w|pq)^x (A|pq)
-    // Window path: per slot the one scaled stripe against (A|pq)^x and the
-    // exchange stripe against (A|w|pq)^x.
+    // Window path: per active slot the scaled stripe against (A|pq)^x and
+    // the exchange stripe against (A|w|pq)^x, formed per aux block from
+    // the window tensor rows while updating the slot's aux-space density
+    // in place.
     timer_on("JKGrad: Amnx");
     build_Amn_x_terms();
     timer_off("JKGrad: Amnx");
+
+    //  J^x = 0.5 * (A|B)^x c_B c_A
+    //  K^x = 0.5 * (A|B)^x W_AB
+    // wK^x = 0.5 * (A|B)^x V_AB
+    // Window path: V = herm of the accumulated per-slot density.
+    if (window)
+        for (int s = 0; s < n_slots_; s++)
+            if (ab_jk_[s]) ab_jk_[s]->hermitivitize();
+    timer_on("JKGrad: ABx");
+    build_AB_x_terms();
+    timer_off("JKGrad: ABx");
 
     //  J^x  = 0.5 * (C|D)^x [(C|B)^-1 (B|pq) D_tpq] [(D|A)^-1 (A|rs) Dt_rs]
     //  J^x += (A|pq)^x D_pq  [(A|B)^-1 (B|rs) Dt_rs]
@@ -675,30 +780,73 @@ void DFJKGrad::compute_gradient() {
     gradients_ = slot_gradients_[0];
 
     // => Release the intermediates <= //
-    win_W_.reset();
-    win_Ww_.reset();
-    win_Y_.clear();
-    win_Yw_.clear();
-    win_M_.clear();
-    win_N_.clear();
-    win_Mw_.clear();
-    win_Nw_.clear();
     ab_J_.clear();
     ab_K_.clear();
     ab_wK_.clear();
     ab_jk_.clear();
     dvec_.reset();
-    if (!window) {
-        stripes_.reset();
+    if (window) {
+        for (const auto& e : window_entries_)
+            if (!stripes_->in_core(e.unit, e.name)) psio_->close(e.unit, 0);
+        window_entries_.clear();
+        win_small_ = WindowSmall();
+        win_slots_.clear();
+    } else {
         psio_->close(unit_a_, 0);
         psio_->close(unit_b_, 0);
     }
+    stripes_.reset();
+}
+bool DFJKGrad::stage_window_slots() {
+    // A slot's exchange content (its energy weights, response or carriers)
+    // takes the band factors of the window tensors under do_K / do_wK; its
+    // Coulomb content (the same or a tile) the small factors under do_J.
+    const JKGradWindowFamily& fam = *family_;
+    const int nL = static_cast<int>(fam.occ_a.size());
+    win_slots_.assign(n_slots_, WindowSlotFactors());
+    bool need_K = false;
+    for (int t = 0; t < n_slots_; t++) {
+        const auto& sl = fam.slots[t];
+        auto& f = win_slots_[t];
+        bool has_c = false;
+        for (int L = 0; L < nL; L++) has_c = has_c || (sl.C_eff[L] != 0.0);
+        f.has_z = static_cast<bool>(sl.CY);
+        f.has_car = !sl.carriers.empty();
+        f.has_tile = static_cast<bool>(sl.tile);
+        const bool exchange = has_c || f.has_z || f.has_car;
+        f.hasK = (do_K_ || do_wK_) && exchange;
+        f.active = f.hasK || (do_J_ && (exchange || f.has_tile));
+        need_K = need_K || f.hasK;
+    }
+    return need_K;
+}
+SharedMatrix DFJKGrad::window_tensor(const std::string& name) const {
+    for (const auto& e : window_entries_)
+        if (e.name == name) return stripes_->core(e.unit, e.name);
+    return nullptr;
+}
+size_t DFJKGrad::window_small_doubles() const {
+    const size_t naux = auxiliary_->nbf();
+    const size_t n_p = family_->Ncore + family_->nact;
+    const size_t na2 = family_->nact * (size_t)family_->nact;
+    size_t nY = 0;
+    for (const auto& sl : family_->slots) nY += (sl.CY ? 1 : 0);
+    // naux x [n_p (Wd) + nY*n_p (Yd) + na2 (Wact) + n_slots_*(2*n_p + na2) (MJd/NJd/MJc)]
+    return naux * (n_p * (1 + nY) + na2 + n_slots_ * (2 * n_p + na2));
+}
+size_t DFJKGrad::held_doubles() const {
+    size_t held = (stripes_ ? stripes_->in_core_doubles() : 0);
+    if (family_) {
+        const size_t naux = auxiliary_->nbf();
+        held += (n_slots_ + 1) * naux * naux + window_small_doubles();
+    }
+    return held;
 }
 size_t DFJKGrad::block_memory() const {
-    const size_t held = (stripes_ ? stripes_->in_core_doubles() : 0);
+    const size_t held = held_doubles();
     return (memory_ > held ? memory_ - held : 0);
 }
-void DFJKGrad::build_Amn_terms() {
+void DFJKGrad::build_Amn_terms(bool erf) {
     // => Sizing <= //
 
     int nso = primary_->nbf();
@@ -711,27 +859,16 @@ void DFJKGrad::build_Amn_terms() {
     int na_max = 0;
     for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
 
-    // Window path: the raw window tensors, (A|mJ) block-local.
+    // Window path: the raw window tensors of this integral kind, (A|mJ) block-local.
     const int n_p = (window ? family_->Ncore + family_->nact : 0);
     const size_t np2 = n_p * (size_t)n_p;
-    double** Cwp = nullptr;
-    std::vector<double**> Yp(n_slots_, nullptr);
-    if (window) {
-        Cwp = family_->C_win->pointer();
-        win_W_ = std::make_shared<Matrix>("(A|IJ)", naux, np2);
-        win_Y_.assign(n_slots_, nullptr);
-        for (int t = 0; t < n_slots_; t++) {
-            if (!family_->slots[t].CY) continue;
-            win_Y_[t] = std::make_shared<Matrix>("(A|I~J)", naux, np2);
-            Yp[t] = win_Y_[t]->pointer();
-        }
-    }
+    double** Cwp = (window ? family_->C_win->pointer() : nullptr);
 
     // => Integrals <= //
 
     auto rifactory = std::make_shared<IntegralFactory>(auxiliary_, BasisSet::zero_ao_basis_set(), primary_, primary_);
     std::vector<std::shared_ptr<TwoBodyAOInt>> eri(df_ints_num_threads_);
-    eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->eri());
+    eri[0] = std::shared_ptr<TwoBodyAOInt>(erf ? rifactory->erf_eri(omega_) : rifactory->eri());
     for (int t = 1; t < df_ints_num_threads_; t++) {
         eri[t] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
     }
@@ -750,6 +887,8 @@ void DFJKGrad::build_Amn_terms() {
         row_cost += na_max * (size_t)na_max;
     }
     row_cost += nso * (size_t)n_p;
+    const bool window_rows = window && !window_entries_.empty();
+    if (window_rows) row_cost += np2;
     size_t rows = block_memory() / row_cost;
     rows = (rows > naux ? naux : rows);
     rows = (rows < maxP ? maxP : rows);
@@ -772,18 +911,22 @@ void DFJKGrad::build_Amn_terms() {
 
     // => Temporary Buffers <= //
 
-    dvec_.reset();
-    if (do_J_ && !window) dvec_ = std::make_shared<Vector>("c", naux);
+    if (!erf) {
+        dvec_.reset();
+        if (do_J_ && !window) dvec_ = std::make_shared<Vector>("c", naux);
+    }
 
     SharedMatrix Amn;
     SharedMatrix Ami;
     SharedMatrix Aij;
     SharedMatrix AmJ;
+    SharedMatrix rowbuf;
 
     double** Amnp;
     double** Amip = nullptr;
     double** Aijp = nullptr;
     double** AmJp = nullptr;
+    double** rowbufp = nullptr;
 
     Amn = std::make_shared<Matrix>("Amn", max_rows, nso * (size_t)nso);
     Amnp = Amn->pointer();
@@ -793,10 +936,15 @@ void DFJKGrad::build_Amn_terms() {
         Amip = Ami->pointer();
         Aijp = Aij->pointer();
     }
-    // Window half-transform (A|mJ) = (A|mn) C_win, block-local.
+    // Window half-transform (A|mJ) = (A|mn) C_win and the rows of one window
+    // tensor, block-local.
     if (window) {
         AmJ = std::make_shared<Matrix>("AmJ", max_rows, nso * (size_t)n_p);
         AmJp = AmJ->pointer();
+    }
+    if (window_rows) {
+        rowbuf = std::make_shared<Matrix>("window rows", max_rows, np2);
+        rowbufp = rowbuf->pointer();
     }
 
     // => Master Loop <= //
@@ -851,25 +999,54 @@ void DFJKGrad::build_Amn_terms() {
             }
         }
 
-        // > Window: (A|IJ) = C_win^T (A|mJ), (A|I~J) = CY_t^T (A|mJ) per slot < //
+        // > Window: (A|mJ) = (A|mn) C_win; from it the small columns of the
+        // W tensors, W^A_II = C_win[:, I] . (A|mI), the active block
+        // C_act^T (A|m,act) and Y_t^A_II = CY_t[:, I] . (A|mI); then the whole
+        // rows (A|IJ) = C_win^T (A|mJ), (A|I~J) = CY_t^T (A|mJ) of each declared
+        // tensor onto its stripes entry < //
         if (window) {
-            double** Wp = win_W_->pointer();
             C_DGEMM('N', 'N', np * (size_t)nso, n_p, nso, 1.0, Amnp[0], nso, Cwp[0], n_p, 0.0,
                     AmJp[0], n_p);
+            if (!erf) {
+                const int Ncore = family_->Ncore;
+                const int nact = family_->nact;
+                double** Wdp = win_small_.Wd->pointer();
+                double** Wap = win_small_.Wact->pointer();
+                // Diagonal of L^T (A|mJ) for L = C_win, CY_t: one pass over the
+                // row (A|mJ), contiguous in both operands.
+                auto diagonal = [&](double** Lp, const double* amj, double* out) {
+                    ::memset(out, 0, sizeof(double) * n_p);
+                    for (int m = 0; m < nso; m++) {
+                        const double* l = Lp[m];
+                        const double* a = amj + m * (size_t)n_p;
+                        for (int I = 0; I < n_p; I++) out[I] += l[I] * a[I];
+                    }
+                };
 #pragma omp parallel for
-            for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', n_p, n_p, nso, 1.0, Cwp[0], n_p, AmJp[p], n_p, 0.0,
-                        Wp[pstart + p], n_p);
-                for (int t = 0; t < n_slots_; t++) {
-                    if (!Yp[t]) continue;
-                    C_DGEMM('T', 'N', n_p, n_p, nso, 1.0, family_->slots[t].CY->pointer()[0], n_p,
-                            AmJp[p], n_p, 0.0, Yp[t][pstart + p], n_p);
+                for (int p = 0; p < np; p++) {
+                    double* amj = AmJp[p];
+                    diagonal(Cwp, amj, Wdp[pstart + p]);
+                    C_DGEMM('T', 'N', nact, nact, nso, 1.0, &Cwp[0][Ncore], n_p, amj + Ncore, n_p, 0.0,
+                            Wap[pstart + p], nact);
+                    for (int t = 0; t < n_slots_; t++) {
+                        if (!win_small_.Yd[t]) continue;
+                        diagonal(family_->slots[t].CY->pointer(), amj, win_small_.Yd[t]->pointer()[pstart + p]);
+                    }
                 }
+            }
+            for (const auto& e : window_entries_) {
+                if (e.erf != erf) continue;
+                double** Lp = (e.slot < 0 ? Cwp : family_->slots[e.slot].CY->pointer());
+#pragma omp parallel for
+                for (int p = 0; p < np; p++) {
+                    C_DGEMM('T', 'N', n_p, n_p, nso, 1.0, Lp[0], n_p, AmJp[p], n_p, 0.0, rowbufp[p], n_p);
+                }
+                stripes_->write_rows(e.unit, e.name, pstart, np, rowbufp[0]);
             }
         }
 
         // > Single-density path: (A|mn) Dt_mn -> c_A < //
-        if (do_J_ && !window) {
+        if (do_J_ && !window && !erf) {
             C_DGEMV('N', np, nso * (size_t)nso, 1.0, Amnp[0], nso * (size_t)nso, Dt_->pointer()[0],
                     1, 0.0, &dvec_->pointer()[pstart], 1);
         }
@@ -892,194 +1069,8 @@ void DFJKGrad::build_Amn_terms() {
                 }
 
                 // > Stripe < //
-                stripes_->write_rows(s.unit, s.entry, pstart, np, Aijp[0]);
+                stripes_->write_rows(s.unit, (erf ? s.entry_w : s.entry), pstart, np, Aijp[0]);
             }
-        }
-    }
-}
-void DFJKGrad::build_Amn_lr_terms() {
-    if (!do_wK_) return;
-
-    // => Sizing <= //
-
-    int nso = primary_->nbf();
-    int naux = auxiliary_->nbf();
-    const bool window = static_cast<bool>(family_);
-
-    // Single-density path: one K stream per spin.
-    const std::vector<KStream> streams =
-        (window ? std::vector<KStream>() : k_streams(Ca_, Cb_, unit_a_, unit_b_));
-    int na_max = 0;
-    for (const auto& s : streams) na_max = std::max(na_max, s.nmo);
-
-    // Window path: the raw erf window tensors, (A|w|mJ) block-local.
-    const int n_p = (window ? family_->Ncore + family_->nact : 0);
-    const size_t np2 = n_p * (size_t)n_p;
-    double** Cwp = nullptr;
-    std::vector<double**> Yp(n_slots_, nullptr);
-    if (window) {
-        Cwp = family_->C_win->pointer();
-        win_Ww_ = std::make_shared<Matrix>("(A|w|IJ)", naux, np2);
-        win_Yw_.assign(n_slots_, nullptr);
-        for (int t = 0; t < n_slots_; t++) {
-            if (!family_->slots[t].CY) continue;
-            win_Yw_[t] = std::make_shared<Matrix>("(A|w|I~J)", naux, np2);
-            Yp[t] = win_Yw_[t]->pointer();
-        }
-    }
-
-    // => Integrals <= //
-
-    auto rifactory = std::make_shared<IntegralFactory>(auxiliary_, BasisSet::zero_ao_basis_set(), primary_, primary_);
-    std::vector<std::shared_ptr<TwoBodyAOInt>> eri;
-    for (int t = 0; t < df_ints_num_threads_; t++) {
-        eri.push_back(std::shared_ptr<TwoBodyAOInt>(rifactory->erf_eri(omega_)));
-    }
-
-    const std::vector<std::pair<int, int>>& shell_pairs = eri[0]->shell_pairs();
-    int npairs = shell_pairs.size();
-
-    // => Memory Constraints <= //
-
-    int max_rows;
-    int maxP = auxiliary_->max_function_per_shell();
-    size_t row_cost = 0L;
-    row_cost += nso * (size_t)nso;
-    row_cost += nso * (size_t)na_max;
-    row_cost += na_max * (size_t)na_max;
-    row_cost += nso * (size_t)n_p;
-    size_t rows = block_memory() / row_cost;
-    rows = (rows > naux ? naux : rows);
-    rows = (rows < maxP ? maxP : rows);
-    max_rows = (int)rows;
-
-    // => Block Sizing <= //
-
-    std::vector<int> Pstarts;
-    int counter = 0;
-    Pstarts.push_back(0);
-    for (int P = 0; P < auxiliary_->nshell(); P++) {
-        int nP = auxiliary_->shell(P).nfunction();
-        if (counter + nP > max_rows) {
-            counter = 0;
-            Pstarts.push_back(P);
-        }
-        counter += nP;
-    }
-    Pstarts.push_back(auxiliary_->nshell());
-
-    // => Temporary Buffers <= //
-
-    SharedMatrix Amn;
-    SharedMatrix Ami;
-    SharedMatrix Aij;
-    SharedMatrix AmJ;
-
-    double** Amnp;
-    double** Amip = nullptr;
-    double** Aijp = nullptr;
-    double** AmJp = nullptr;
-
-    Amn = std::make_shared<Matrix>("Amn", max_rows, nso * (size_t)nso);
-    Amnp = Amn->pointer();
-    if (na_max > 0) {
-        Ami = std::make_shared<Matrix>("Ami", max_rows, nso * (size_t)na_max);
-        Aij = std::make_shared<Matrix>("Aij", max_rows, na_max * (size_t)na_max);
-        Amip = Ami->pointer();
-        Aijp = Aij->pointer();
-    }
-    if (window) {
-        AmJ = std::make_shared<Matrix>("AmJ", max_rows, nso * (size_t)n_p);
-        AmJp = AmJ->pointer();
-    }
-
-    // => Master Loop <= //
-
-    for (int block = 0; block < Pstarts.size() - 1; block++) {
-        // > Sizing < //
-
-        int Pstart = Pstarts[block];
-        int Pstop = Pstarts[block + 1];
-        int NP = Pstop - Pstart;
-
-        int pstart = auxiliary_->shell(Pstart).function_index();
-        int pstop = (Pstop == auxiliary_->nshell() ? naux : auxiliary_->shell(Pstop).function_index());
-        int np = pstop - pstart;
-
-        // > Clear Integrals Register < //
-        ::memset((void*)Amnp[0], '\0', sizeof(double) * np * nso * nso);
-
-        // > Integrals < //
-        int nthread_df = df_ints_num_threads_;
-#pragma omp parallel for schedule(dynamic) num_threads(nthread_df)
-        for (long int PMN = 0L; PMN < static_cast<long>(NP) * npairs; PMN++) {
-            int thread = 0;
-#ifdef _OPENMP
-            thread = omp_get_thread_num();
-#endif
-
-            int P = PMN / npairs + Pstart;
-            int MN = PMN % npairs;
-            int M = shell_pairs[MN].first;
-            int N = shell_pairs[MN].second;
-
-            eri[thread]->compute_shell(P, 0, M, N);
-
-            const double* buffer = eri[thread]->buffer();
-
-            int nP = auxiliary_->shell(P).nfunction();
-            int oP = auxiliary_->shell(P).function_index() - pstart;
-
-            int nM = primary_->shell(M).nfunction();
-            int oM = primary_->shell(M).function_index();
-
-            int nN = primary_->shell(N).nfunction();
-            int oN = primary_->shell(N).function_index();
-
-            for (int p = 0; p < nP; p++) {
-                for (int m = 0; m < nM; m++) {
-                    for (int n = 0; n < nN; n++) {
-                        Amnp[p + oP][(m + oM) * nso + (n + oN)] = Amnp[p + oP][(n + oN) * nso + (m + oM)] = *buffer++;
-                    }
-                }
-            }
-        }
-
-        // > Window: (A|w|IJ) = C_win^T (A|w|mJ), (A|w|I~J) = CY_t^T (A|w|mJ) per slot < //
-        if (window) {
-            double** Wp = win_Ww_->pointer();
-            C_DGEMM('N', 'N', np * (size_t)nso, n_p, nso, 1.0, Amnp[0], nso, Cwp[0], n_p, 0.0,
-                    AmJp[0], n_p);
-#pragma omp parallel for
-            for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', n_p, n_p, nso, 1.0, Cwp[0], n_p, AmJp[p], n_p, 0.0,
-                        Wp[pstart + p], n_p);
-                for (int t = 0; t < n_slots_; t++) {
-                    if (!Yp[t]) continue;
-                    C_DGEMM('T', 'N', n_p, n_p, nso, 1.0, family_->slots[t].CY->pointer()[0], n_p,
-                            AmJp[p], n_p, 0.0, Yp[t][pstart + p], n_p);
-                }
-            }
-        }
-
-        // > Single-density path: (A|w|ij) per K stream < //
-        for (const auto& s : streams) {
-            const int nmo = s.nmo;
-            double** Cp = s.C->pointer();
-
-            // > (A|mn) C_ni -> (A|mi) < //
-            C_DGEMM('N', 'N', np * (size_t)nso, nmo, nso, 1.0, Amnp[0], nso, Cp[0], nmo, 0.0,
-                    Amip[0], na_max);
-
-            // > (A|mi) C_mj -> (A|ij) < //
-#pragma omp parallel for
-            for (int p = 0; p < np; p++) {
-                C_DGEMM('T', 'N', nmo, nmo, nso, 1.0, Amip[p], na_max, Cp[0], nmo, 0.0,
-                        &Aijp[0][p * (size_t)nmo * nmo], nmo);
-            }
-
-            // > Stripe < //
-            stripes_->write_rows(s.unit, s.entry_w, pstart, np, Aijp[0]);
         }
     }
 }
@@ -1113,23 +1104,20 @@ void DFJKGrad::build_AB_inv_terms() {
         timer_on("JKGrad: AB window fits");
         // Debug: the fit residual ||(A|B) W - T|| / ||T|| of the window tensor, for this route
         // and for the explicit eigen-inverse, measures the digits each keeps at this metric's
-        // condition number.
-        SharedMatrix W_raw = (debug_ >= 1 && win_W_) ? win_W_->clone() : nullptr;
-        auto fit = [&](SharedMatrix& T) {
-            if (!T) return;
-            const size_t cols = T->colspi()[0];
-            auto half = std::make_shared<Matrix>(T->name(), naux, cols);
-            auto out = std::make_shared<Matrix>(T->name(), naux, cols);
-            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jhp[0], naux, T->pointer()[0], cols, 0.0,
-                    half->pointer()[0], cols);
-            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jhp[0], naux, half->pointer()[0], cols, 0.0,
-                    out->pointer()[0], cols);
-            T = out;
+        // condition number (a small-size diagnostic: three more full tensors).
+        const SharedMatrix W_in = window_tensor("W");
+        SharedMatrix W_raw = (debug_ >= 1 && W_in) ? W_in->clone() : nullptr;
+        // Each tensor in place, in column chunks of what the block budget
+        // allows; the small columns the same way.
+        const std::vector<double**> factors{Jhp, Jhp};
+        const size_t chunk_cols = std::max((size_t)1, block_memory() / (2L * naux));
+        for (const auto& e : window_entries_) stripes_->metric_transform(e.unit, e.name, factors, chunk_cols);
+        auto fit_small = [&](const SharedMatrix& S) {
+            if (S) fit_columns_in_place(factors, naux, S->pointer(), S->colspi()[0], chunk_cols);
         };
-        fit(win_W_);
-        fit(win_Ww_);
-        for (auto& Y : win_Y_) fit(Y);
-        for (auto& Y : win_Yw_) fit(Y);
+        fit_small(win_small_.Wd);
+        fit_small(win_small_.Wact);
+        for (const auto& Yd : win_small_.Yd) fit_small(Yd);
         if (W_raw) {
             const size_t cols = W_raw->colspi()[0];
             auto metric = std::make_shared<FittingMetric>(auxiliary_, true);
@@ -1148,7 +1136,7 @@ void DFJKGrad::build_AB_inv_terms() {
                 return R->rms() / W_raw->rms();
             };
             outfile->Printf("  [JKGrad] window fit residual ||J W - T||/||T||: J^-1/2 twice %.3e, explicit J^-1 %.3e\n",
-                            residual(win_W_), residual(W_inv));
+                            residual(W_in), residual(W_inv));
         }
         timer_off("JKGrad: AB window fits");
         return;
@@ -1180,9 +1168,10 @@ void DFJKGrad::build_AB_inv_terms() {
     const size_t effective_memory = block_memory() - std::min(block_memory(), (size_t)naux * naux);
     const size_t chunk_cols = std::max((size_t)1, effective_memory / (2L * naux));
 
+    const std::vector<double**> factors{Jp};
     for (const auto& s : k_streams(Ca_, Cb_, unit_a_, unit_b_)) {
-        stripes_->metric_transform(s.unit, s.entry, Jp, chunk_cols);
-        if (do_wK_) stripes_->metric_transform(s.unit, s.entry_w, Jp, chunk_cols);
+        stripes_->metric_transform(s.unit, s.entry, factors, chunk_cols);
+        if (do_wK_) stripes_->metric_transform(s.unit, s.entry_w, factors, chunk_cols);
     }
 }
 void DFJKGrad::build_UV_terms() {
@@ -1283,10 +1272,13 @@ void DFJKGrad::build_window_terms() {
     // comes from the two orderings of CY and C_win in R^s_L; the carrier
     // block has one).
     // The slot's kinds share the factor stack [C_win | CY] and the derivative
-    // integrals, so they are summed here with the family's exchange fractions:
+    // integrals, so they are summed with the family's exchange fractions:
     //   M = MJ + k_scale MK + 0.5 wk_scale MwK      (N likewise; stripe against (A|mn)^x)
     //   Mw = 0.5 wk_scale MK                        (Nw likewise; stripe against (A|w|mn)^x)
     //   V = V^J + k_scale V^K + wk_scale V^wK       (metric-derivative density)
+    // Here: the occupation-weight tables, the Coulomb factors MJd / MJc / NJd
+    // (all from the small columns Wd, Wact, Yd) and V^J, unsymmetrized; the
+    // exchange factors and V^K / V^wK follow per aux block in form_window_rows.
     const JKGradWindowFamily& fam = *family_;
     const int naux = auxiliary_->nbf();
     const int Ncore = fam.Ncore;
@@ -1295,14 +1287,6 @@ void DFJKGrad::build_window_terms() {
     const size_t np2 = n_p * (size_t)n_p;
     const size_t na2 = nact * (size_t)nact;
     const int nL = static_cast<int>(fam.occ_a.size());
-    const bool need_K = do_K_ || do_wK_;
-    const double k_scale = fam.k_scale;
-    const double wk_scale = fam.wk_scale;
-
-    win_M_.assign(n_slots_, nullptr);
-    win_N_.assign(n_slots_, nullptr);
-    win_Mw_.assign(n_slots_, nullptr);
-    win_Nw_.assign(n_slots_, nullptr);
 
     // Window masks per microstate.
     std::vector<std::vector<double>> ma(nL, std::vector<double>(n_p, 1.0));
@@ -1315,59 +1299,16 @@ void DFJKGrad::build_window_terms() {
             nn[L][Ncore + i] = fam.occ_a[L][i] + fam.occ_b[L][i];
         }
 
-    // naux x n_p^2 tensor helpers.
-    auto diag_of = [&](const SharedMatrix& T) {
-        auto out = std::make_shared<Matrix>("diag", naux, n_p);
-        double** Tp = T->pointer();
-        double** Op = out->pointer();
-        for (int A = 0; A < naux; A++)
-            for (int I = 0; I < n_p; I++) Op[A][I] = Tp[A][I * (size_t)n_p + I];
-        return out;
-    };
-    auto active_of = [&](const SharedMatrix& T) {
-        auto out = std::make_shared<Matrix>("active", naux, na2);
-        double** Tp = T->pointer();
-        double** Op = out->pointer();
-        for (int A = 0; A < naux; A++)
-            for (int i = 0; i < nact; i++)
-                for (int j = 0; j < nact; j++)
-                    Op[A][i * (size_t)nact + j] = Tp[A][(Ncore + i) * (size_t)n_p + Ncore + j];
-        return out;
-    };
-    auto hadamard = [&](const SharedMatrix& T, const std::vector<double>& Om) {
-        auto out = std::make_shared<Matrix>("T o Om", naux, np2);
-        double** Tp = T->pointer();
-        double** Op = out->pointer();
-        for (int A = 0; A < naux; A++)
-            for (size_t IJ = 0; IJ < np2; IJ++) Op[A][IJ] = Tp[A][IJ] * Om[IJ];
-        return out;
-    };
-    // X^A <- X^A + (X^A)^T per aux row.
-    auto add_transposed = [&](const SharedMatrix& X) {
-        double** Xp = X->pointer();
-        for (int A = 0; A < naux; A++)
-            for (int I = 0; I < n_p; I++)
-                for (int J = I; J < n_p; J++) {
-                    const double s = Xp[A][I * (size_t)n_p + J] + Xp[A][J * (size_t)n_p + I];
-                    Xp[A][I * (size_t)n_p + J] = s;
-                    Xp[A][J * (size_t)n_p + I] = s;
-                }
-    };
-    const SharedMatrix W = win_W_;
-    const SharedMatrix Wd = diag_of(W);
-    const SharedMatrix Wact = active_of(W);
+    const SharedMatrix Wd = win_small_.Wd;
+    const SharedMatrix Wact = win_small_.Wact;
 
     for (int t = 0; t < n_slots_; t++) {
         const auto& sl = fam.slots[t];
-        const SharedMatrix Y = win_Y_[t];
-        const SharedMatrix Yw = (do_wK_ ? win_Yw_[t] : nullptr);
-        const bool has_z = static_cast<bool>(Y);
-        const bool has_car = !sl.carriers.empty();
-        const bool has_tile = static_cast<bool>(sl.tile);
-        bool has_c = false;
-        for (int L = 0; L < nL; L++) has_c = has_c || (sl.C_eff[L] != 0.0);
-        const bool hasK = has_c || has_z || has_car;
-        if (!(hasK || has_tile)) continue;
+        auto& f = win_slots_[t];
+        if (!f.active) continue;
+        const bool has_z = f.has_z;
+        const bool has_car = f.has_car;
+        const bool has_tile = f.has_tile;
 
         // => Occupation-weight tables <= //
         std::vector<double> OmJ(np2, 0.0), OmK(np2, 0.0), OmZ(np2, 0.0), T1(np2, 0.0);
@@ -1398,14 +1339,11 @@ void DFJKGrad::build_window_terms() {
             }
         }
 
-        const SharedMatrix Yd = (has_z ? diag_of(Y) : nullptr);
+        const SharedMatrix Yd = (has_z ? win_small_.Yd[t] : nullptr);
 
-        // The slot's summed factors and density; N only with a response.
-        auto M = std::make_shared<Matrix>("M", naux, np2);
-        const SharedMatrix N = (has_z ? std::make_shared<Matrix>("N", naux, np2) : nullptr);
         auto V = std::make_shared<Matrix>("JK", naux, naux);
 
-        // => Coulomb: MJ, NJ and V^J <= //
+        // => Coulomb: the diagonals MJd, NJd and the active block MJc of MJ / NJ, and V^J <= //
         if (do_J_) {
             auto Zt = std::make_shared<Matrix>("Zt", naux, n_p);
             if (has_z)
@@ -1432,26 +1370,11 @@ void DFJKGrad::build_window_terms() {
                     MJc->add(G);
                 }
             }
-            {
-                double** Mp = M->pointer();
-                double** dp = MJd->pointer();
-                for (int A = 0; A < naux; A++) {
-                    for (int I = 0; I < n_p; I++) Mp[A][I * (size_t)n_p + I] = dp[A][I];
-                    if (!MJc) continue;
-                    double** cp = MJc->pointer();
-                    for (int i = 0; i < nact; i++)
-                        for (int j = 0; j < nact; j++)
-                            Mp[A][(Ncore + i) * (size_t)n_p + Ncore + j] += cp[A][i * (size_t)nact + j];
-                }
-            }
+            SharedMatrix NJd;
             if (has_z) {
-                auto NJd = std::make_shared<Matrix>("NJd", naux, n_p);
+                NJd = std::make_shared<Matrix>("NJd", naux, n_p);
                 C_DGEMM('N', 'N', naux, n_p, n_p, 1.0, Wd->pointer()[0], n_p, T1.data(), n_p, 0.0,
                         NJd->pointer()[0], n_p);
-                double** Np = N->pointer();
-                double** dp = NJd->pointer();
-                for (int A = 0; A < naux; A++)
-                    for (int I = 0; I < n_p; I++) Np[A][I * (size_t)n_p + I] = dp[A][I];
             }
             C_DGEMM('N', 'T', naux, naux, n_p, 1.0, MJd->pointer()[0], n_p, Wd->pointer()[0], n_p,
                     0.0, V->pointer()[0], naux);
@@ -1461,99 +1384,182 @@ void DFJKGrad::build_window_terms() {
             if (has_tile)
                 C_DGEMM('N', 'T', naux, naux, na2, 1.0, G->pointer()[0], na2, Wact->pointer()[0],
                         na2, 1.0, V->pointer()[0], naux);
-            V->hermitivitize();
+            f.MJd = MJd;
+            f.MJc = MJc;
+            f.NJd = NJd;
         }
+        ab_jk_[t] = V;
 
-        if (!(need_K && hasK)) {
-            if (do_J_) {
-                win_M_[t] = M;
-                win_N_[t] = N;
-                ab_jk_[t] = V;
+        // => Exchange: the tables of the band factors <= //
+        if (f.hasK) {
+            f.OmK = std::move(OmK);
+            f.OmZ = std::move(OmZ);
+            f.T3 = std::move(T3);
+        }
+    }
+}
+void DFJKGrad::form_window_rows(int t, int p0, int np, const WindowRows& r) {
+    // The band [p0, p0 + np) of the slot's factors, as build_window_terms
+    // states them, from the rows of W, Y_t (and Ww, Yw_t) and the small
+    // factors; the aux-space density takes the products of the band against
+    // the whole fitted tensors, V = herm[ ... ] once after the sweep:
+    //   plain kind (W, Y):  c = OmK o W + Q2            -> P += wk_scale c Ww^T   (do_wK)
+    //                       c = OmK o W + 2 Q2 = L1     -> P += k_scale c W^T     (do_K)
+    //   erf kind (Ww, Yw):  c = Q2w                     -> P += wk_scale c W^T
+    // The four work buffers a, b, c, e hold OmK o Wk (then Mk), Q1, c and Yz
+    // (then Nk) of one kind at a time; every step writes its buffer whole
+    // before it is read.
+    const JKGradWindowFamily& fam = *family_;
+    const WindowSlotFactors& f = win_slots_[t];
+    const int naux = auxiliary_->nbf();
+    const int Ncore = fam.Ncore;
+    const int nact = fam.nact;
+    const int n_p = Ncore + nact;
+    const size_t np2 = n_p * (size_t)n_p;
+    const double k_scale = fam.k_scale;
+    const double wk_scale = fam.wk_scale;
+    const bool has_q = f.has_z || f.has_car;
+
+    // => Coulomb rows: diag(MJd), the active block of MJc, diag(NJd) <= //
+    ::memset(r.M[0], 0, sizeof(double) * np * np2);
+    if (f.has_z) ::memset(r.N[0], 0, sizeof(double) * np * np2);
+    if (do_J_) {
+        double** MJd = f.MJd->pointer();
+        double** MJc = (f.MJc ? f.MJc->pointer() : nullptr);
+        double** NJd = (f.NJd ? f.NJd->pointer() : nullptr);
+#pragma omp parallel for
+        for (int p = 0; p < np; p++) {
+            for (int I = 0; I < n_p; I++) r.M[p][I * (size_t)n_p + I] = MJd[p0 + p][I];
+            if (MJc)
+                for (int i = 0; i < nact; i++)
+                    for (int j = 0; j < nact; j++)
+                        r.M[p][(Ncore + i) * (size_t)n_p + Ncore + j] += MJc[p0 + p][i * (size_t)nact + j];
+            if (NJd)
+                for (int I = 0; I < n_p; I++) r.N[p][I * (size_t)n_p + I] = NJd[p0 + p][I];
+        }
+    }
+    if (!f.hasK) return;
+
+    // => Exchange band of one integral kind <= //
+    const double* OmK = f.OmK.data();
+    const double* OmZ = f.OmZ.data();
+    const double* T3 = f.T3.data();
+    // Opening a kind: a = OmK o Wk, e = Yz = OmZ o Yk, b = Q1 = Yz + MKc(Wk)
+    // (MKc on the active rows only, so b starts from Yz or zero).
+    auto kind_open = [&](const double* Wk, const double* Yk) {
+#pragma omp parallel for
+        for (int p = 0; p < np; p++) {
+            const double* w = Wk + p * np2;
+            for (size_t IJ = 0; IJ < np2; IJ++) r.a[p][IJ] = OmK[IJ] * w[IJ];
+            if (f.has_z) {
+                const double* y = Yk + p * np2;
+                for (size_t IJ = 0; IJ < np2; IJ++) r.e[p][IJ] = OmZ[IJ] * y[IJ];
             }
-            continue;
-        }
-
-        // => Exchange factors of one integral kind (plain or erf) <= //
-        struct KindFactors {
-            SharedMatrix M, N, Q2;
-        };
-        auto MKc_of = [&](const SharedMatrix& Wk) {
-            auto out = std::make_shared<Matrix>("MKc", naux, np2);
-            double** Wp = Wk->pointer();
-            double** Op = out->pointer();
-            for (int A = 0; A < naux; A++)
+            if (!has_q) continue;
+            if (f.has_z)
+                ::memcpy(r.b[p], r.e[p], sizeof(double) * np2);
+            else
+                ::memset(r.b[p], 0, sizeof(double) * np2);
+            if (f.has_car)
                 for (int i = 0; i < nact; i++)
                     for (int J = 0; J < n_p; J++) {
                         double s = 0.0;
                         for (int k = 0; k < nact; k++)
-                            s += T3[(i * (size_t)nact + k) * n_p + J] * Wp[A][(Ncore + k) * (size_t)n_p + J];
-                        Op[A][(Ncore + i) * (size_t)n_p + J] = s;
+                            s += T3[(i * (size_t)nact + k) * n_p + J] * w[(Ncore + k) * (size_t)n_p + J];
+                        r.b[p][(Ncore + i) * (size_t)n_p + J] += s;
                     }
-            return out;
-        };
-        auto kind = [&](const SharedMatrix& Wk, const SharedMatrix& Yk) {
-            KindFactors f;
-            f.M = hadamard(Wk, OmK);
-            if (has_z || has_car) {
-                const SharedMatrix Yz = (has_z ? hadamard(Yk, OmZ) : nullptr);
-                auto Q1 = std::make_shared<Matrix>("Q1", naux, np2);
-                if (Yz) Q1->add(Yz);
-                if (has_car) Q1->add(MKc_of(Wk));
-                f.Q2 = Q1->clone();
-                if (Yz) f.Q2->add(Yz);
-                add_transposed(Q1);
-                f.M->add(Q1);
-            }
-            if (has_z) f.N = hadamard(Wk, OmZ);
-            return f;
-        };
-        KindFactors k = kind(W, Y);
-        if (do_K_) {
-            M->axpy(k_scale, k.M);
-            if (has_z) N->axpy(k_scale, k.N);
-            // V^K = herm[ (OmK o W + Q2) W^T + W Q2^T ] is the symmetric rank-2k update
-            // 0.5 [ (OmK o W + 2 Q2) W^T + W (OmK o W + 2 Q2)^T ].
-            auto L1 = hadamard(W, OmK);
-            if (k.Q2) L1->axpy(2.0, k.Q2);
-            auto VK = std::make_shared<Matrix>("Exchange", naux, naux);
-            C_DSYR2K('U', 'N', naux, np2, 0.5, L1->pointer()[0], np2, W->pointer()[0], np2, 0.0,
-                     VK->pointer()[0], naux);
-            VK->copy_upper_to_lower();
-            V->axpy(k_scale, VK);
         }
-        if (do_wK_) {
-            // V^wK = herm[ (OmK o W + Q2) Ww^T + W Q2w^T ].
-            KindFactors kw = kind(win_Ww_, Yw);
-            M->axpy(0.5 * wk_scale, kw.M);
-            if (has_z) N->axpy(0.5 * wk_scale, kw.N);
-            k.M->scale(0.5 * wk_scale);
-            win_Mw_[t] = k.M;
-            if (has_z) {
-                k.N->scale(0.5 * wk_scale);
-                win_Nw_[t] = k.N;
+    };
+    // Closing a kind: a += b + b^T (Mk = OmK o Wk + Q1 + Q1^T); e = Nk = OmZ o Wk.
+    auto kind_close = [&](const double* Wk) {
+#pragma omp parallel for
+        for (int p = 0; p < np; p++) {
+            if (has_q) {
+                const double* b = r.b[p];
+                for (int I = 0; I < n_p; I++)
+                    for (int J = 0; J < n_p; J++)
+                        r.a[p][I * (size_t)n_p + J] += b[I * (size_t)n_p + J] + b[J * (size_t)n_p + I];
             }
-            auto L1 = hadamard(W, OmK);
-            if (k.Q2) L1->add(k.Q2);
-            auto VwK = std::make_shared<Matrix>("Exchange,LR", naux, naux);
-            C_DGEMM('N', 'T', naux, naux, np2, 1.0, L1->pointer()[0], np2, win_Ww_->pointer()[0], np2,
-                    0.0, VwK->pointer()[0], naux);
-            if (kw.Q2)
-                C_DGEMM('N', 'T', naux, naux, np2, 1.0, W->pointer()[0], np2, kw.Q2->pointer()[0],
-                        np2, 1.0, VwK->pointer()[0], naux);
-            VwK->hermitivitize();
-            V->axpy(wk_scale, VwK);
+            if (f.has_z) {
+                const double* w = Wk + p * np2;
+                for (size_t IJ = 0; IJ < np2; IJ++) r.e[p][IJ] = OmZ[IJ] * w[IJ];
+            }
         }
-        win_M_[t] = M;
-        win_N_[t] = N;
-        ab_jk_[t] = V;
+    };
+    // c = a + b [+ e] (the Q2 combination of the kind).
+    auto combine = [&](bool with_a) {
+#pragma omp parallel for
+        for (int p = 0; p < np; p++)
+            for (size_t IJ = 0; IJ < np2; IJ++)
+                r.c[p][IJ] = (with_a ? r.a[p][IJ] : 0.0) + r.b[p][IJ] + (f.has_z ? r.e[p][IJ] : 0.0);
+    };
+    // c += b [+ e]: OmK o W + Q2 -> OmK o W + 2 Q2 = L1.
+    auto to_L1 = [&]() {
+#pragma omp parallel for
+        for (int p = 0; p < np; p++)
+            for (size_t IJ = 0; IJ < np2; IJ++) r.c[p][IJ] += r.b[p][IJ] + (f.has_z ? r.e[p][IJ] : 0.0);
+    };
+    double** Pp = ab_jk_[t]->pointer();
+    // P[p0+p][A] += scale * sum_IJ L[p][IJ] Wfull[A][IJ] (dot over the flattened n_p^2 index).
+    auto product = [&](double scale, double** L, double* Wfull) {
+        C_DGEMM('N', 'T', np, naux, np2, scale, L[0], np2, Wfull, np2, 1.0, Pp[p0], naux);
+    };
+    auto accumulate = [&](double scale, double** out, double** in, bool assign) {
+#pragma omp parallel for
+        for (int p = 0; p < np; p++)
+            for (size_t IJ = 0; IJ < np2; IJ++)
+                out[p][IJ] = (assign ? 0.0 : out[p][IJ]) + scale * in[p][IJ];
+    };
+
+    const std::string Yname = "Y " + std::to_string(t);
+    const std::string Ywname = "Yw " + std::to_string(t);
+    auto unit_of = [&](const std::string& name) {
+        for (const auto& e : window_entries_)
+            if (e.name == name) return e.unit;
+        throw PSIEXCEPTION("DFJKGrad::form_window_rows: undeclared window tensor " + name);
+    };
+    double* ybuf = (r.ybuf ? r.ybuf[0] : nullptr);
+    double* Wfull = window_tensor("W")->pointer()[0];
+    const double* Wrows = Wfull + p0 * np2;
+    const double* Yrows = (f.has_z ? stripes_->rows(unit_of(Yname), Yname, p0, np, ybuf) : nullptr);
+
+    // => Plain kind: V^K and V^wK's first term; Mk, Nk into M, N and Mw, Nw <= //
+    kind_open(Wrows, Yrows);
+    if (has_q) combine(true);
+    double** L = (has_q ? r.c : r.a);
+    if (do_wK_) product(wk_scale, L, window_tensor("Ww")->pointer()[0]);
+    if (has_q) to_L1();
+    if (do_K_) product(k_scale, L, Wfull);
+    kind_close(Wrows);
+    if (do_K_) {
+        accumulate(k_scale, r.M, r.a, false);
+        if (f.has_z) accumulate(k_scale, r.N, r.e, false);
     }
+    if (do_wK_) {
+        accumulate(0.5 * wk_scale, r.Mw, r.a, true);
+        if (f.has_z) accumulate(0.5 * wk_scale, r.Nw, r.e, true);
+    }
+    if (!do_wK_) return;
+
+    // => Erf kind: V^wK's second term; Mk_w, Nk_w into M, N <= //
+    double* Wwfull = window_tensor("Ww")->pointer()[0];
+    const double* Wwrows = Wwfull + p0 * np2;
+    const double* Ywrows = (f.has_z ? stripes_->rows(unit_of(Ywname), Ywname, p0, np, ybuf) : nullptr);
+    kind_open(Wwrows, Ywrows);
+    if (has_q) {
+        combine(false);
+        product(wk_scale, r.c, Wfull);
+    }
+    kind_close(Wwrows);
+    accumulate(0.5 * wk_scale, r.M, r.a, false);
+    if (f.has_z) accumulate(0.5 * wk_scale, r.N, r.e, false);
 }
 
 void DFJKGrad::build_AB_x_terms()
 {
     // One metric-derivative sweep over every slot's aux-space densities,
-    // keyed "<kind> <slot>"; replaces slot_gradients_[slot][kind] (keeping
-    // its display name). Slots without content keep their zero matrices.
+    // keyed "<kind> <slot>", added onto slot_gradients_[slot][kind]. Slots
+    // without content keep their zero matrices.
     using Kind = std::pair<const char*, const std::vector<SharedMatrix>*>;
     const std::vector<Kind> kinds =
         (family_ ? std::vector<Kind>{{"JK", &ab_jk_}}
@@ -1573,8 +1579,7 @@ void DFJKGrad::build_AB_x_terms()
         for (const auto& kind : kinds) {
             auto it = results.find(kind.first + tag);
             if (it == results.end()) continue;
-            it->second->set_name(slot_gradients_[slot].at(kind.first)->name());
-            slot_gradients_[slot][kind.first] = it->second;
+            slot_gradients_[slot].at(kind.first)->add(it->second);
         }
     }
 }
@@ -1599,12 +1604,13 @@ void DFJKGrad::build_Amn_x_terms() {
     // integrals at a scale into one output gradient. Single-density path:
     // Jmn^A, Kmn^A, wKmn^A with J^x = (A|pq)^x Jmn^A, K^x = (A|pq)^x Kmn^A,
     // wK^x = 0.5 (A|pq)^x wKmn^A + 0.5 (A|w|pq)^x Kmn^A into "Coulomb" /
-    // "Exchange" / "Exchange,LR". Window path: per slot the scaled stripe of
-    // (win_M_, win_N_) against (A|pq)^x and, under do_wK, of (win_Mw_, win_Nw_)
-    // against (A|w|pq)^x, both into the slot's "JK".
+    // "Exchange" / "Exchange,LR". Window path: per active slot the scaled
+    // stripe of (M, N) against (A|pq)^x and, with exchange content under
+    // do_wK, of (Mw, Nw) against (A|w|pq)^x, both into the slot's "JK"; the
+    // factors are formed per block (form_window_rows).
     struct WindowStripe {
         int slot;
-        SharedMatrix M, N;
+        bool erf;
     };
     struct Entry {
         int stripe;
@@ -1617,17 +1623,22 @@ void DFJKGrad::build_Amn_x_terms() {
     std::vector<std::pair<int, std::string>> outputs;
     int j_stripe = -1, k_stripe = -1, w_stripe = -1;
     int n_stripes = 0;
+    bool any_z = false, any_K = false, any_disk = false;
     if (window) {
         for (int s = 0; s < n_slots_; s++) {
-            if (!win_M_[s]) continue;
+            const auto& f = win_slots_[s];
+            if (!f.active) continue;
+            any_z = any_z || f.has_z;
+            any_K = any_K || f.hasK;
             const int out = static_cast<int>(outputs.size());
             outputs.emplace_back(s, "JK");
-            win_stripes.push_back({s, win_M_[s], win_N_[s]});
+            win_stripes.push_back({s, false});
             entries.push_back({n_stripes++, false, 1.0, out});
-            if (!win_Mw_[s]) continue;
-            win_stripes.push_back({s, win_Mw_[s], win_Nw_[s]});
+            if (!(f.hasK && do_wK_)) continue;
+            win_stripes.push_back({s, true});
             entries.push_back({n_stripes++, true, 1.0, out});
         }
+        for (const auto& e : window_entries_) any_disk = any_disk || !stripes_->in_core(e.unit, e.name);
     } else {
         const bool k_content = (do_K_ || do_wK_) && !streams.empty();
         if (do_J_) {
@@ -1705,11 +1716,18 @@ void DFJKGrad::build_Amn_x_terms() {
             row_cost += na_max * (size_t)na_max;
         }
         row_cost += nso * (size_t)(2 * n_p);
+        // Window path: per-row buffers M, N (if any_z), Mw/Nw (if do_wK_ and
+        // any_K), the exchange band a/b/c/e (if any_K), and the disk-row
+        // buffer for an off-core Y_t (if any_disk).
+        if (window) {
+            const size_t np2 = n_p * (size_t)n_p;
+            row_cost += np2 * (1 + (any_z ? 1 : 0) + (do_wK_ && any_K ? 2 : 0) + (any_K ? 4 : 0) + (any_disk ? 1 : 0));
+        }
         if (row_cost == 0L) row_cost = nso * (size_t)nso;
         size_t rows = block_memory() / row_cost;
         rows = (rows > naux ? naux : rows);
         // Window path: no stripes are re-read per block, so beyond a few hundred aux rows a
-        // larger block only grows the (rows x nso^2) slot buffers; the block DGEMMs are
+        // larger block only grows the (rows x nso^2) stripe buffers; the block DGEMMs are
         // already long at this size.
         if (window) rows = std::min(rows, (size_t)256);
         rows = (rows < maxP ? maxP : rows);
@@ -1749,12 +1767,33 @@ void DFJKGrad::build_Amn_x_terms() {
         Amip = Ami->pointer();
         Aijp = Aij->pointer();
     }
-    // Window path: the stacked rows T^A = F B^A of a block, (np nso) x width.
+    // Window path: the stacked rows T^A = F B^A of a block, (np nso) x width,
+    // and the block buffers of one slot's factors and exchange band.
     SharedMatrix Tst;
     double** Tstp = nullptr;
+    std::vector<SharedMatrix> win_bufs;
+    WindowRows wrows;
     if (window) {
         Tst = std::make_shared<Matrix>("T", max_rows, nso * (size_t)(2 * n_p));
         Tstp = Tst->pointer();
+        const size_t np2 = n_p * (size_t)n_p;
+        auto buffer = [&](const char* name) {
+            win_bufs.push_back(std::make_shared<Matrix>(name, max_rows, np2));
+            return win_bufs.back()->pointer();
+        };
+        wrows.M = buffer("M rows");
+        if (any_z) wrows.N = buffer("N rows");
+        if (do_wK_ && any_K) {
+            wrows.Mw = buffer("Mw rows");
+            if (any_z) wrows.Nw = buffer("Nw rows");
+        }
+        if (any_K) {
+            wrows.a = buffer("band a");
+            wrows.b = buffer("band b");
+            wrows.c = buffer("band c");
+            wrows.e = buffer("band e");
+        }
+        if (any_disk) wrows.ybuf = buffer("Y rows");
     }
 
     // => Temporary Gradients (per thread, per output) <= //
@@ -1849,28 +1888,28 @@ void DFJKGrad::build_Amn_x_terms() {
 
         // => Stripes of the block <= //
 
-        // Window path: per stripe, T^A = [C_win M^A + CY N^A | C_win N^{A T}]
-        // per aux row, then one block-wide DGEMM against F_t^T = [C_win | CY]^T
-        // (C_win M^A and C_win alone without a response).
+        // Window path: per slot the block rows of its factors, then per stripe
+        // T^A = [C_win M^A + CY N^A | C_win N^{A T}] per aux row and one
+        // block-wide DGEMM against F_t^T = [C_win | CY]^T (C_win M^A and C_win
+        // alone without a response).
         if (window) {
             timer_on("JKGrad: Amnx window form");
             for (int s = 0; s < n_stripes; s++) {
                 const WindowStripe& ws = win_stripes[s];
-                double** Mp = ws.M->pointer();
-                double** Np = (ws.N ? ws.N->pointer() : nullptr);
-                double** CYp = (ws.N ? family_->slots[ws.slot].CY->pointer() : nullptr);
-                double** Fp = (ws.N ? Fst[ws.slot]->pointer() : Cwp);
-                const int width = (ws.N ? 2 * n_p : n_p);
+                const bool has_z = win_slots_[ws.slot].has_z;
+                if (!ws.erf) form_window_rows(ws.slot, pstart, np, wrows);
+                double** Mp = (ws.erf ? wrows.Mw : wrows.M);
+                double** Np = (has_z ? (ws.erf ? wrows.Nw : wrows.N) : nullptr);
+                double** CYp = (has_z ? family_->slots[ws.slot].CY->pointer() : nullptr);
+                double** Fp = (has_z ? Fst[ws.slot]->pointer() : Cwp);
+                const int width = (has_z ? 2 * n_p : n_p);
 #pragma omp parallel for
                 for (int p = 0; p < np; p++) {
                     double* Tp = Tstp[0] + p * (size_t)nso * width;
-                    C_DGEMM('N', 'N', nso, n_p, n_p, 1.0, Cwp[0], n_p, Mp[pstart + p], n_p, 0.0,
-                            Tp, width);
+                    C_DGEMM('N', 'N', nso, n_p, n_p, 1.0, Cwp[0], n_p, Mp[p], n_p, 0.0, Tp, width);
                     if (!Np) continue;
-                    C_DGEMM('N', 'N', nso, n_p, n_p, 1.0, CYp[0], n_p, Np[pstart + p], n_p, 1.0,
-                            Tp, width);
-                    C_DGEMM('N', 'T', nso, n_p, n_p, 1.0, Cwp[0], n_p, Np[pstart + p], n_p, 0.0,
-                            Tp + n_p, width);
+                    C_DGEMM('N', 'N', nso, n_p, n_p, 1.0, CYp[0], n_p, Np[p], n_p, 1.0, Tp, width);
+                    C_DGEMM('N', 'T', nso, n_p, n_p, 1.0, Cwp[0], n_p, Np[p], n_p, 0.0, Tp + n_p, width);
                 }
                 C_DGEMM('N', 'T', np * (size_t)nso, nso, width, 1.0, Tstp[0], width, Fp[0], width,
                         0.0, stripes[s][0], nso);
@@ -1960,8 +1999,7 @@ void DFJKGrad::build_Amn_x_terms() {
     }
 
     // => Temporary Gradient Reduction <= //
-    // Adds the per-thread partials onto slot_gradients_, which already holds
-    // the metric-derivative term.
+    // Adds the per-thread partials onto slot_gradients_.
 
     for (int t = 0; t < df_ints_num_threads_; t++)
         for (int o = 0; o < n_outputs; o++)
