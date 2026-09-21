@@ -40,10 +40,6 @@ namespace psi {
 namespace reks {
 namespace response {
 
-namespace {
-
-// SA-ensemble orbital occupations f^SA over the MO space: core 1, active =
-// SA-ensemble occupation / 2, virtual 0.
 std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
                                           const studio::FONSnapshot& fons,
                                           const std::vector<int>& active_mo_indices,
@@ -74,8 +70,6 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
     }
     return f_sa;
 }
-
-}  // namespace
 
 TargetDensities build_target_densities(
     const cpreks::RotationSpace& rot,

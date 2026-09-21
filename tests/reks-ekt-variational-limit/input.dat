@@ -1,0 +1,59 @@
+#! EKT variational limit (JCTC 2020, p. 10): for a variational target the
+#! relaxed pair of the SI gradient reduces to the SA generalized Fock and the
+#! FON density (Z = 0). Single-state REKS(2,2) (SA weights (1, 0)) on stretched
+#! LiH with a one-configuration SI cassette [[PPS1]]: the EKT of SI root 0
+#! published by gradient() equals the ensemble EKT published by energy() with
+#! no SI cassette, IPs and poles to 1e-8 at d_convergence 1e-10.
+
+import numpy as np
+
+molecule lih {
+0 1
+Li 0.0 0.0 0.0
+H  0.0 0.0 3.8
+symmetry c1
+}
+
+base = {
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-11,
+    "d_convergence": 1e-10,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    # TRAH: GVB-DIIS enters a limit cycle on this single-state ensemble.
+    "reks_use_trah": True,
+    "reks_gvb_diis": False,
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [1.0, 0.0],
+    "reks_ekt": True,
+}
+
+# SI path: one-configuration cassette, root 0 ordered for the gradient.
+psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_grad=[[0]]))
+g, wfn_si = gradient("hf", dertype=1, return_wfn=True)
+ip_si = np.asarray(wfn_si.array_variable("SSR EKT IONIZATION ENERGIES ROOT 0 CASSETTE 0")).flatten()
+pole_si = np.asarray(wfn_si.array_variable("SSR EKT POLE STRENGTHS ROOT 0 CASSETTE 0")).flatten()
+occ_si = np.asarray(wfn_si.array_variable("SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0")).flatten()
+
+# Ensemble path: no SI cassette, energy only.
+psi4.core.clean_options()
+psi4.set_options(dict(base, si_reks_configs=[[]]))
+e, wfn_sa = energy("hf", return_wfn=True)
+ip_sa = np.asarray(wfn_sa.array_variable("REKS EKT IONIZATION ENERGIES")).flatten()
+pole_sa = np.asarray(wfn_sa.array_variable("REKS EKT POLE STRENGTHS")).flatten()
+occ_sa = np.asarray(wfn_sa.array_variable("REKS EKT NATURAL OCCUPATIONS")).flatten()
+
+compare_integers(ip_sa.size, ip_si.size, "same number of poles")  #TEST
+compare_values(0.0, float(np.max(np.abs(ip_si - ip_sa))), 1.0e-8, "SI-root EKT IPs = ensemble EKT IPs")  #TEST
+compare_values(0.0, float(np.max(np.abs(pole_si - pole_sa))), 1.0e-8, "SI-root poles = ensemble poles")  #TEST
+compare_values(0.0, float(np.max(np.abs(occ_si - occ_sa))), 1.0e-8, "relaxed NO occupations = FON density")  #TEST
+# A fractional FON: the ensemble is not a closed shell here.
+compare_integers(1, int(occ_sa.size >= 3 and occ_sa[-1] < 1.9), "fractional occupation exercised")  #TEST

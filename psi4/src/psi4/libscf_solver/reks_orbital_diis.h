@@ -395,35 +395,11 @@ class OrbitalDIISEngine {
         unpack_kappa_to_K(kappa, K, active_mo_indices, Ncore, nmo);
         double** Kp = K->pointer(0);
 
-        // Qb = orthonormal basis of range(B^T), B = K[0:no, no:nmo] (B^T is nv x no).
-        // Column-pivoted Householder QR: |R_kk| descending sets rank m via a relative
-        // tolerance. Q is column-major, nv x no, ld = nv.
-        std::vector<double> Q(static_cast<size_t>(nv) * no);
-        for (int o = 0; o < no; ++o)
-            for (int v = 0; v < nv; ++v) Q[static_cast<size_t>(o) * nv + v] = Kp[o][no + v];
-
-        int m = 0;
-        {
-            std::vector<int> jpvt(no, 0);
-            std::vector<double> tau(std::min(nv, no));
-            double wkopt = 0.0;
-            C_DGEQP3(nv, no, Q.data(), nv, jpvt.data(), tau.data(), &wkopt, -1);
-            int lwork = std::max(1, static_cast<int>(wkopt));
-            std::vector<double> work(lwork);
-            C_DGEQP3(nv, no, Q.data(), nv, jpvt.data(), tau.data(), work.data(), lwork);
-
-            const int kmax = std::min(nv, no);
-            const double r00 = (kmax > 0) ? std::abs(Q[0]) : 0.0;
-            const double tol = std::max(1e-12, 1e-12 * r00 * std::sqrt(static_cast<double>(nv)));
-            while (m < kmax && std::abs(Q[static_cast<size_t>(m) * nv + m]) > tol) ++m;
-
-            if (m > 0) {
-                C_DORGQR(nv, m, m, Q.data(), nv, tau.data(), &wkopt, -1);
-                lwork = std::max(1, static_cast<int>(wkopt));
-                work.resize(lwork);
-                C_DORGQR(nv, m, m, Q.data(), nv, tau.data(), work.data(), lwork);
-            }
-        }
+        // Qb = orthonormal basis of range(B^T), B = K[0:no, no:nmo]; Q is column-major,
+        // nv x no, ld = nv, basis in the leading m columns.
+        OvRangeBasis ov = ov_range_basis(Kp, no, nv);
+        std::vector<double>& Q = ov.Q;
+        const int m = ov.m;
 
         const int r = no + m;
 

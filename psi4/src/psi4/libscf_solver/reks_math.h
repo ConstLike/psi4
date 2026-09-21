@@ -141,6 +141,45 @@ inline void lapack_diagonalize(const double* A, int n,
                                std::vector<double>& eigenvalues,
                                std::vector<double>& eigenvectors);
 
+/// Orthonormal basis of range(B^T) for the occupied-virtual block B = M[0:no, no:no+nv]
+/// of a row-major matrix with row pointers Mp: column-pivoted Householder QR of B^T
+/// (nv x no), the rank m read off |R_kk| against a relative tolerance. Q is column-major
+/// nv x no (ld = nv) holding the basis in its leading m columns.
+struct OvRangeBasis {
+    std::vector<double> Q;
+    int m = 0;
+};
+
+inline OvRangeBasis ov_range_basis(const double* const* Mp, int no, int nv) {
+    OvRangeBasis out;
+    out.Q.resize(static_cast<size_t>(nv) * no);
+    for (int o = 0; o < no; ++o)
+        for (int v = 0; v < nv; ++v) out.Q[static_cast<size_t>(o) * nv + v] = Mp[o][no + v];
+    const int kmax = std::min(nv, no);
+    if (kmax == 0) return out;
+
+    std::vector<int> jpvt(no, 0);
+    std::vector<double> tau(kmax);
+    double wkopt = 0.0;
+    C_DGEQP3(nv, no, out.Q.data(), nv, jpvt.data(), tau.data(), &wkopt, -1);
+    int lwork = std::max(1, static_cast<int>(wkopt));
+    std::vector<double> work(lwork);
+    C_DGEQP3(nv, no, out.Q.data(), nv, jpvt.data(), tau.data(), work.data(), lwork);
+
+    const double r00 = std::abs(out.Q[0]);
+    const double tol = std::max(1e-12, 1e-12 * r00 * std::sqrt(static_cast<double>(nv)));
+    while (out.m < kmax && std::abs(out.Q[static_cast<size_t>(out.m) * nv + out.m]) > tol)
+        ++out.m;
+
+    if (out.m > 0) {
+        C_DORGQR(nv, out.m, out.m, out.Q.data(), nv, tau.data(), &wkopt, -1);
+        lwork = std::max(1, static_cast<int>(wkopt));
+        work.resize(lwork);
+        C_DORGQR(nv, out.m, out.m, out.Q.data(), nv, tau.data(), work.data(), lwork);
+    }
+    return out;
+}
+
 /// Eigenvectors of a block-diagonal matrix, kept one block at a time: component c owns
 /// `data[off[c] .. off[c+1])` as a b_c x b_c row-major matrix, and global eigenvector j is
 /// its column `local_col[j]`, nonzero only on the rows comps[block_of[j]]. Dense storage

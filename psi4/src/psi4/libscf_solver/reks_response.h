@@ -56,6 +56,14 @@ struct ResidualDensities {
     SharedMatrix W_resid;        ///< nmo x nmo MO energy-weighted (Pulay) density
 };
 
+/// SA-ensemble orbital occupations f^SA over the MO space: core 1, active =
+/// SA-ensemble occupation / 2, virtual 0. fons is the SA cassette's sector
+/// snapshot (reel.fon_state[sa_cassette.sector()]).
+std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
+                                          const studio::FONSnapshot& fons,
+                                          const std::vector<int>& active_mo_indices,
+                                          int Ncore, int nmo);
+
 /// Residual analog of build_target_densities, driven by the pair multiplier
 /// z_M and back-substituted FON adjoint zeta_n (cpreks::PairResidual).
 /// W_resid = sym(B(z_M) + [z_M,B0]) + sym(occupation Fock rows of C_eff).

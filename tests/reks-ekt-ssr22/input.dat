@@ -1,0 +1,126 @@
+#! EKT-SSR of SI-REKS(2,2) roots (Filatov, Lee, Choi, JCTC 2020, Eq. 15-16):
+#! the EKT of each gradient-deck root from its relaxed pair (W~, D), published
+#! by the analytic gradient. Three regimes in one input: planar ethylene
+#! (closed-shell-like, a_0 a_1 = 0 by symmetry), 90-degree twisted ethylene
+#! (diradical, n_r = n_s = 1) and stretched LiH (genuine PPS/OSS mixing; the
+#! input gates itself on |H_01| and |a_0 a_1| of the SI solve). Invariants per
+#! state: pole sum = tr(D_kept)/2, poles in (0, 1.1], IPs finite and ascending,
+#! tr(P_relax S) = N, Dyson AO = C Dyson MO with S-norms = poles; the first IPs
+#! and poles of S0/S1 are pinned.
+
+import numpy as np
+
+psi4.set_options({
+    "basis": "6-31g(d)",
+    "scf_type": "df",
+    "dft_grid_name": "SG1",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+    # default SI cassette: the full (2,2) block PPS1, OSS1, DES1; S0 and S1 ordered
+    "si_reks_grad": [[0, 1]],
+    "reks_ekt": True,
+    # level 3 exports the SI Hamiltonian and coefficients (the mixing gate).
+    "reks_report_level": 3,
+})
+
+
+def check_state(wfn, root, n_elec, label):
+    tag = f"ROOT {root} CASSETTE 0"
+    ip = np.asarray(wfn.array_variable(f"SSR EKT IONIZATION ENERGIES {tag}")).flatten()
+    pole = np.asarray(wfn.array_variable(f"SSR EKT POLE STRENGTHS {tag}")).flatten()
+    occ = np.asarray(wfn.array_variable(f"SSR EKT NATURAL OCCUPATIONS {tag}")).flatten()
+    d_ao = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS AO {tag}"))
+    d_mo = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS MO {tag}"))
+    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"))
+    S = np.asarray(wfn.S())
+    # The MO basis of the exports is the REKS Fock-snapshot orbital set.
+    C = np.asarray(wfn.array_variable("REKS C PATH B"))
+
+    compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
+    compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
+    compare_integers(1, int(np.all(pole > 0.0) and np.all(pole <= 1.1)), f"{label}: poles in (0, 1.1]")  #TEST
+    compare_values(0.5 * float(occ.sum()), float(pole.sum()), 1.0e-10, f"{label}: pole sum = tr(D_kept)/2")  #TEST
+    compare_values(float(n_elec), float(np.einsum("mn,mn", P, S)), 1.0e-8, f"{label}: tr(P_relax S) = N")  #TEST
+    compare_values(0.0, float(np.max(np.abs(d_ao - C @ d_mo))), 1.0e-9, f"{label}: Dyson AO = Ca Dyson MO")  #TEST
+    norms = np.einsum("mk,mn,nk->k", d_ao, S, d_ao)
+    compare_values(0.0, float(np.max(np.abs(norms - pole))), 1.0e-8, f"{label}: Dyson S-norms = poles")  #TEST
+    return ip, pole
+
+
+def si_mixing(wfn):
+    H = np.asarray(wfn.array_variable("SSR HAMILTONIAN K=0"))
+    a = np.asarray(wfn.array_variable("SSR COEFFICIENTS K=0"))
+    return abs(H[0, 1]), abs(a[0, 0] * a[0, 1])
+
+
+# (i) planar ethylene
+c2h4_planar = psi4.geometry("""
+0 1
+C  0.0000  0.0000  0.6695
+C  0.0000  0.0000 -0.6695
+H  0.9289  0.0000  1.2321
+H -0.9289  0.0000  1.2321
+H  0.9289  0.0000 -1.2321
+H -0.9289  0.0000 -1.2321
+symmetry c1
+""")
+g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_planar)
+ip0, pole0 = check_state(wfn, 0, 16, "planar S0")
+ip1, pole1 = check_state(wfn, 1, 16, "planar S1")
+REF_PLANAR = {"ip0": 0.3098683901, "pole0": 0.9985897158, "ip1": 0.0179753916, "pole1": 0.4998971033}
+compare_values(REF_PLANAR["ip0"], ip0[0], 1.0e-5, "planar S0: first IP")  #TEST
+compare_values(REF_PLANAR["pole0"], pole0[0], 1.0e-5, "planar S0: first pole")  #TEST
+compare_values(REF_PLANAR["ip1"], ip1[0], 1.0e-5, "planar S1: first IP")  #TEST
+compare_values(REF_PLANAR["pole1"], pole1[0], 1.0e-5, "planar S1: first pole")  #TEST
+
+# (ii) 90-degree twisted ethylene
+c2h4_twist = psi4.geometry("""
+0 1
+C  0.0000  0.0000  0.6695
+C  0.0000  0.0000 -0.6695
+H  0.9289  0.0000  1.2321
+H -0.9289  0.0000  1.2321
+H  0.0000  0.9289 -1.2321
+H  0.0000 -0.9289 -1.2321
+symmetry c1
+""")
+g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_twist)
+ip0, pole0 = check_state(wfn, 0, 16, "twisted S0")
+ip1, pole1 = check_state(wfn, 1, 16, "twisted S1")
+REF_TWIST = {"ip0": 0.2318596394, "pole0": 0.5027461964, "ip1": -0.1189847573, "pole1": 0.0110554688}
+compare_values(REF_TWIST["ip0"], ip0[0], 1.0e-5, "twisted S0: first IP")  #TEST
+compare_values(REF_TWIST["pole0"], pole0[0], 1.0e-5, "twisted S0: first pole")  #TEST
+compare_values(REF_TWIST["ip1"], ip1[0], 1.0e-5, "twisted S1: first IP")  #TEST
+compare_values(REF_TWIST["pole1"], pole1[0], 1.0e-5, "twisted S1: first pole")  #TEST
+
+# (iii) stretched LiH: PPS/OSS mixing
+lih = psi4.geometry("""
+0 1
+Li 0.0 0.0 0.0
+H  0.0 0.0 3.8
+symmetry c1
+""")
+g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=lih)
+h01, a01 = si_mixing(wfn)
+compare_integers(1, int(h01 > 1.0e-3 and a01 > 0.05), "LiH: SI mixing exercised (|H_01| > 1e-3, |a_0 a_1| > 0.05)")  #TEST
+ip0, pole0 = check_state(wfn, 0, 4, "LiH S0")
+ip1, pole1 = check_state(wfn, 1, 4, "LiH S1")
+REF_LIH = {"ip0": 0.1429272526, "pole0": 0.5480341973, "ip1": 0.0872208257, "pole1": 0.6827510468}
+compare_values(REF_LIH["ip0"], ip0[0], 1.0e-5, "LiH S0: first IP")  #TEST
+compare_values(REF_LIH["pole0"], pole0[0], 1.0e-5, "LiH S0: first pole")  #TEST
+compare_values(REF_LIH["ip1"], ip1[0], 1.0e-5, "LiH S1: first IP")  #TEST
+compare_values(REF_LIH["pole1"], pole1[0], 1.0e-5, "LiH S1: first pole")  #TEST

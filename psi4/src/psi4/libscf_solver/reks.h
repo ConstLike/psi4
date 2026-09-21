@@ -59,6 +59,7 @@
 #include <utility>
 #include <array>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -750,6 +751,20 @@ class REKS : public HF {
         int K, int s,
         const reks::StateNaturalOrbitals& nos,
         bool primary_alias);
+
+    /// Extended Koopmans' theorem of one state from its energy-derivative pair
+    /// (W, D) in the reel_.Ca_fock_transform MO basis (reks_ekt.h): solve at
+    /// REKS_EKT_OCC_TOL, print the table, and export the arrays named by
+    /// name_of("EKT IONIZATION ENERGIES" | "EKT POLE STRENGTHS" |
+    /// "EKT NATURAL OCCUPATIONS" | "DYSON ORBITALS MO" | "DYSON ORBITALS AO").
+    /// sector selects the spin manifold of the table header.
+    void publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
+                     const std::string& state_label, const std::string& method_label,
+                     const std::function<std::string(const std::string&)>& name_of);
+
+    /// EKT of the SA-REKS ensemble (REKS_EKT without an SI gradient deck): the
+    /// Z = 0 limit of the SI-state pair, W = sym(generalized Fock), D = 2 f^SA.
+    void publish_ensemble_ekt();
 
     void setup_potential() override;  ///< Create UV potential instead of RV
     void save_density_and_energy() override;

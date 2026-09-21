@@ -15,6 +15,7 @@ list(APPEND sources
   reks_grad_arch.cc
   reks_cpreks.cc
   reks_response.cc
+  reks_ekt.cc
   reks_reel.cc
   reks_fon_relax.cc
   reks_si_types.cc

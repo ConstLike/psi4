@@ -33,6 +33,7 @@
 #include "reks_diis_step.h"
 #include "reks_objectives.h"
 #include "reks_response.h"
+#include "reks_ekt.h"
 #include "reks_simplex.h"
 #include "reks_si.h"
 #include "reks_rdm.h"
@@ -874,6 +875,19 @@ void REKS::finalize() {
             print_state_natural(nos, si_cassette_pos, cassette, sir, rho_diab);
             register_natural_wfn_variables(si_cassette_pos, cassette.sector(), nos,
                                            /*primary_alias=*/ i == 0);
+        }
+    }
+
+    // EKT: with an SI gradient deck the roots' relaxed pairs exist only inside
+    // the response below (build_si_gradient_data publishes them); without one
+    // the SA-REKS ensemble is the target.
+    if (options_.get_bool("REKS_EKT")) {
+        if (!grad_deck_built_) {
+            publish_ensemble_ekt();
+        } else if (!response_ordered() && reports(2)) {
+            outfile->Printf(
+                "\n  REKS_EKT: SI_REKS_GRAD roots ordered; their EKT is a product of the "
+                "analytic gradient (gradient('reks')) and is not computed by energy().\n");
         }
     }
 
@@ -4250,6 +4264,20 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ao->set_name("SI W_ew AO");
 
+        // EKT-SSR: the state's own energy-derivative pair (W~, D), Eq. 15-16 of
+        // Filatov, M.; Lee, S.; Choi, C. H. J. Chem. Theory Comput. 2020, 16,
+        // 4276; read as built, nothing here feeds back into the gradient.
+        if (options_.get_bool("REKS_EKT")) {
+            const std::string tail =
+                " ROOT " + std::to_string(tg.root) + " CASSETTE " + std::to_string(tg.cassette);
+            publish_ekt(dens.W_ew, dens.P_relax, si_cassettes_[tg.cassette].sector(),
+                        "SSR State S" + std::to_string(tg.root) + " of cassette " +
+                            std::to_string(tg.cassette) + " (relaxed gradient pair)",
+                        reks::report::method_label(sa_cassette_,
+                                                   si_cassettes_[tg.cassette].n_configs()),
+                        [&](const std::string& what) { return "SSR " + what + tail; });
+        }
+
         if (reports(4)) {
             double z2 = 0.0;
             for (double z : sol.Z) z2 += z * z;
@@ -7575,6 +7603,59 @@ void REKS::register_natural_wfn_variables(
         C_NO_k->gemm(false, false, 1.0, C_active, Uk, 0.0);
         record("SSR NATURAL ORBITALS AO" + suf_S, C_NO_k);
     }
+}
+
+void REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
+                       const std::string& state_label, const std::string& method_label,
+                       const std::function<std::string(const std::string&)>& name_of) {
+    ScopedTimer _st_ekt("REKS: ekt");
+    // Occupied space = core + active window (contiguous, active_mo_indices_[i] = Ncore_ + i).
+    const int n_occ = active_mo_indices_.empty() ? Ncore_ : active_mo_indices_.back() + 1;
+    const reks::ekt::EktResult res =
+        reks::ekt::solve(W_mo, D_mo, n_occ, options_.get_double("REKS_EKT_OCC_TOL"));
+    const int spin2 = catalog_.sector_entry(run_to_blob_[sector]).spin2;
+    reks::ekt::print_table(res, state_label, method_label, spin2 != 0);
+
+    auto row = [&](const std::string& what, const std::vector<double>& v) {
+        const std::string name = name_of(what);
+        auto M = std::make_shared<Matrix>(name, 1, static_cast<int>(v.size()));
+        for (size_t i = 0; i < v.size(); ++i) M->set(0, 0, static_cast<int>(i), v[i]);
+        set_array_variable(name, M);
+    };
+    row("EKT IONIZATION ENERGIES", res.ip);
+    row("EKT POLE STRENGTHS", res.pole);
+    row("EKT NATURAL OCCUPATIONS", res.nat_occ);
+    set_array_variable(name_of("DYSON ORBITALS MO"), res.dyson_mo);
+    auto dyson_ao = linalg::doublet(reel_.Ca_fock_transform, res.dyson_mo);
+    dyson_ao->set_name("EKT Dyson orbitals (AO)");
+    set_array_variable(name_of("DYSON ORBITALS AO"), dyson_ao);
+}
+
+void REKS::publish_ensemble_ekt() {
+    if (!catalog_.data || !reel_.Ca_fock_transform)
+        throw PSIEXCEPTION("REKS_EKT: no converged REKS ensemble to take the EKT of.");
+    const int nmo = reel_.Ca_fock_transform->colspi()[0];
+
+    // W = sym(F_gen): the antisymmetric part is the SA orbital gradient, zero at
+    // convergence up to the SCF tolerance. The returned workspace is cloned at once.
+    SharedMatrix W = build_generalized_fock()->clone();
+    const double asym = reks::ekt::max_asymmetry(*W);
+    W->hermitivitize();
+    if (asym > 1e-8 && reports(2))
+        outfile->Printf("\n  REKS EKT: generalized Fock symmetrized, max |F - F^T| = %.3e "
+                        "(SA orbital gradient)\n", asym);
+
+    // D = 2 f^SA, the FON density of the ensemble.
+    const std::vector<double> f_sa = reks::response::sa_active_occupations(
+        sa_cassette_, reel_.fon_state[sa_sector()], active_mo_indices_, Ncore_, nmo);
+    auto D = std::make_shared<Matrix>("REKS FON density", nmo, nmo);
+    for (int p = 0; p < nmo; ++p) D->set(0, p, p, 2.0 * f_sa[p]);
+
+    publish_ekt(W, D, sa_sector(), "SA-REKS ensemble (generalized Fock, FON density)",
+                reks::report::method_label(sa_cassette_, 0),
+                [&](const std::string& what) {
+                    return sector_psivar_name(sa_sector(), "REKS " + what);
+                });
 }
 
 void REKS::print_mo_consistency() const {

@@ -1882,6 +1882,29 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             |E_J - E_I| exceeds this threshold; the numerator and the gap are
             published regardless. -*/
         options.add_double("REKS_NAC_GAP_TOL", 1e-8);
+        /*- Extended Koopmans' theorem ionization energies, pole strengths and
+            Dyson orbitals (EKT-SSR, Filatov, Lee, Choi, J. Chem. Theory Comput.
+            2020, 16, 4276, Eq. 15-16), from the energy-derivative pair of the
+            analytic gradient: the energy-weighted density W and the relaxed
+            density D of each root ordered in SI_REKS_GRAD, computed by
+            gradient() (an energy() run with a gradient deck computes nothing).
+            Without an SI gradient deck the target is the SA-REKS ensemble
+            (the single-state REKS ground state for weights (1, 0)) from the
+            generalized Fock and the FON density, computed by energy(). Each
+            state publishes
+            "<P> EKT IONIZATION ENERGIES<S>" (Hartree, ascending), "<P> EKT
+            POLE STRENGTHS<S>" (per spin), "<P> EKT NATURAL OCCUPATIONS<S>"
+            (kept eigenvalues of D) and the Dyson orbitals "<P> DYSON ORBITALS
+            MO<S>" (in the REKS Fock-snapshot orbitals, "REKS C PATH B") /
+            "<P> DYSON ORBITALS AO<S>" (one column per pole, norm squared =
+            pole), with <P> = SSR and <S> = " ROOT r CASSETTE e" for
+            an SI root, <P> = REKS and no suffix for the ensemble. One table per
+            state at REKS_REPORT_LEVEL 2; level 3 adds the dropped eigenvalues
+            and the Dyson MO block. -*/
+        options.add_bool("REKS_EKT", false);
+        /*- Eigenvalues of the (relaxed) density at or below this are dropped
+            from the EKT metric, negative ones included (the paper's threshold). -*/
+        options.add_double("REKS_EKT_OCC_TOL", 1e-6);
         /*- SA-REKS extra determinants: list-of-lists. Each inner list is one
             Slater determinant's occupation vector [alpha(M) | beta(M)] of length
             2*M (M = active orbitals), entries 0 or 1, summing to the active

@@ -229,6 +229,11 @@ foreach(test_name aediis-1
                   reks-hf_h4_44_nac
                   reks-c2h4-22-mtdm
                   reks-hf_h4_44_ff_dipole
+                  reks-ekt-rks-limit
+                  reks-ekt-ssr22
+                  reks-ekt-variational-limit
+                  reks-ekt-gradient-untouched
+                  reks-ekt-variants
                   reks-inputval
                   reks-lindep-nmo
                   reks-diis-gate-units
