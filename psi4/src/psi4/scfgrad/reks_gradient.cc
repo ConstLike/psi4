@@ -116,9 +116,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     const bool is_hybrid = functional->is_x_hybrid();
     const bool is_lrc = functional->is_x_lrc();
     const bool needs_xc = functional->needs_xc();
-    const size_t jk_memory =
-        static_cast<size_t>(options.get_double("SCF_MEM_SAFETY_FACTOR") *
-                            Process::environment.get_memory() / 8L);
 
     outfile->Printf("\n");
     outfile->Printf("         ------------------------------------------------------------\n");
@@ -241,10 +238,18 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     // One JKGrad slot per target t over the occupied window C_win = Ca[:, 0:n_p]:
     // the microstate weights C_eff[t] (channel C), the response column (CY, w,
     // carriers) of channels (D)/(E) and the (F) active tile. slot_gradients(t)
-    // is the target's whole two-electron derivative.
+    // ["JK"] is the target's whole two-electron derivative
+    // J^x - x_alpha K^x - x_beta wK^x.
     reks::ScopedStage _ss_slots(stages, "grad_jk_slots");
     auto jk = JKGrad::build_JKGrad(1, mints);
-    jk->set_memory(jk_memory);
+    // The engine blocks its stripes by what is free now (the SCF's DF tensor
+    // and the post-SCF caches stay resident), never by the whole limit.
+    {
+        const double limit = options.get_double("SCF_MEM_SAFETY_FACTOR") *
+                             static_cast<double>(Process::environment.get_memory());
+        const double used = static_cast<double>(reks::rss_now());
+        jk->set_memory(static_cast<size_t>(std::max(0.0, limit - used) / 8.0));
+    }
     jk->set_do_J(true);
     jk->set_do_K(is_hybrid);
     jk->set_do_wK(is_lrc);
@@ -269,6 +274,8 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     fam.nact = n_active;
     fam.occ_a = set.occ_a;
     fam.occ_b = set.occ_b;
+    fam.k_scale = (is_hybrid ? -g_hf : 0.0);
+    fam.wk_scale = (is_lrc ? -g_hf_lr : 0.0);
     std::vector<bool> slot_used(targets.size(), false);
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
@@ -326,9 +333,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         }
 
         // Report-only channel copies (max|grad| table); total sums independently.
-        auto g_coul = std::make_shared<Matrix>("Coulomb", natom, 3);
-        auto g_exch = std::make_shared<Matrix>("Exchange", natom, 3);
-        auto g_lr = std::make_shared<Matrix>("Exchange,LR", natom, 3);
+        auto g_jk = std::make_shared<Matrix>("JK", natom, 3);
         auto g_xc_r = std::make_shared<Matrix>("XC", natom, 3);
 
         // Channel (A) + external potential.
@@ -347,17 +352,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
 
         // Channels (C) + (D)/(E)/(F) JK: this target's slot.
         if (slot_used[t]) {
-            auto& gt = jk->slot_gradients(static_cast<int>(t));
-            total->add(gt.at("Coulomb"));
-            g_coul->add(gt.at("Coulomb"));
-            if (is_hybrid) {
-                total->axpy(-g_hf, gt.at("Exchange"));
-                g_exch->axpy(-g_hf, gt.at("Exchange"));
-            }
-            if (is_lrc) {
-                total->axpy(-g_hf_lr, gt.at("Exchange,LR"));
-                g_lr->axpy(-g_hf_lr, gt.at("Exchange,LR"));
-            }
+            const auto& g_slot = jk->slot_gradients(static_cast<int>(t)).at("JK");
+            total->add(g_slot);
+            g_jk->add(g_slot);
         }
         // Channels (C) + (D)/(E) XC: the microstate-weighted energy gradient and
         // the response of the target's trial densities.
@@ -393,9 +390,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         chans.emplace_back("Core (1e)", g_core);
         if (g_ext) chans.emplace_back("External", g_ext);
         chans.emplace_back("Overlap (Pulay)", g_ov);
-        chans.emplace_back("Coulomb", g_coul);
-        if (is_hybrid) chans.emplace_back("Exchange", g_exch);
-        if (is_lrc) chans.emplace_back("Exchange,LR", g_lr);
+        chans.emplace_back(std::string("JK (J") + (is_hybrid ? ",K" : "") + (is_lrc ? ",wK" : "") + ")", g_jk);
         if (needs_xc) chans.emplace_back("XC", g_xc_r);
         if (g_anti) chans.emplace_back("W_anti.dS", g_anti);
 

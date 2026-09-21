@@ -902,46 +902,92 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
 constexpr int kSharedCoreRows = 16;
 inline bool shared_core_rows(int Ncore, int ansatz) { return ansatz < 2 && Ncore >= kSharedCoreRows; }
 
+/// Work of project_core_rows for up to cap coefficient sets at once on a block of
+/// max_points points and max_functions local functions, Ncore rows per set: U
+/// [max_points][cap nlocal], Vc [max_points][cap Ncore], W [Ncore][cap nlocal] and Y [cap
+/// Ncore][nlocal], packed to the block's nlocal. cap is what the budget holds, at least
+/// one set; project_core_rows runs its sets in batches of cap. The budget keeps a
+/// batch's operands in the thread's share of the L2 (the products are shallow, k =
+/// npoints): a 64 MiB batch ran the flush of a (6,6) SI set 5 % slower than the
+/// per-set form, 4 MiB 15 % faster.
+struct CoreRowWork {
+    static constexpr size_t kBudgetBytes = (size_t)4 << 20;
+    int cap = 0;
+    std::vector<double> U, Vc, W, Y;
+    /// Sets the budget holds for this block shape, at least one.
+    static int sets_within(int max_points, int max_functions, int Ncore, size_t budget_bytes = kBudgetBytes) {
+        const size_t per_set = (size_t)max_points * (max_functions + Ncore) + (size_t)2 * max_functions * Ncore;
+        return std::max<int>(1, static_cast<int>(budget_bytes / (sizeof(double) * per_set)));
+    }
+    void allocate(int max_points, int max_functions, int Ncore, size_t budget_bytes = kBudgetBytes) {
+        cap = sets_within(max_points, max_functions, Ncore, budget_bytes);
+        U.assign((size_t)max_points * cap * max_functions, 0.0);
+        Vc.assign((size_t)max_points * cap * Ncore, 0.0);
+        W.assign((size_t)Ncore * cap * max_functions, 0.0);
+        Y.assign((size_t)cap * Ncore * max_functions, 0.0);
+    }
+    size_t doubles() const { return U.size() + Vc.size() + W.size() + Y.size(); }
+};
+
 /// The rows of npat coefficient sets on a block when all of a set's rows read the same
 /// class (a0, a): the core rows of the class potentials (the core class), or every row
 /// of a microstate potential. With
-///   U[P][nu] = 2 a0 phi_nu + a . grad phi_nu,    Vc[P][o] = a . grad chi_o,
-/// the rows are chi_rows^T U + Vc^T phi: two products over the points per set, half the
-/// flops of the stacked four-component product of project_class_rows. Each product is
-/// formed transposed, (nlocal x Ncore) with the long side as the DGEMM's m (the narrow
-/// 'T' operand as m runs at less than half the rate), and transposed into wa rows
-/// [p set_rows + row0, + Ncore) over the local AO index. The Ncore rows read the chi
-/// columns [chi0, chi0 + Ncore). U (max_points x max_functions), Vc (max_points x Ncore)
-/// and Wt (max_functions x Ncore) are work; chi rows have stride ldchi and phi rows
-/// coll_funcs.
+///   U[P][p nlocal + nu] = 2 a0_p phi_nu + a_p . grad phi_nu,    Vc[P][p Ncore + o] = a_p . grad chi_o,
+/// the rows of every set come from two products over the points,
+///   W = chi_rows^T U  (Ncore x (npat nlocal)),    Y = Vc^T phi  ((npat Ncore) x nlocal),
+///   wa[p set_rows + row0 + o][nu] = W[o][p nlocal + nu] + Y[p Ncore + o][nu],
+/// half the flops of the stacked four-component product of project_class_rows, both
+/// slices contiguous in nu. The sets are batched so that the long side of each product
+/// is npat times a set's (a per-set product runs at about half the rate; with the
+/// batch the narrow chi^T operand as m costs nothing). The Ncore rows read the chi
+/// columns [chi0, chi0 + Ncore); chi rows have stride ldchi and phi rows coll_funcs.
+/// Sets beyond work.cap go in further batches.
 inline void project_core_rows(int npoints, int nlocal, int Ncore, int ansatz, int npat, const double* acc,
-                              const CoefLayout& lay, int chi0, int coll_funcs, int max_functions, double** phi,
-                              double** phix, double** phiy, double** phiz, double** chi, double** chix,
-                              double** chiy, double** chiz, int ldchi, double** U, double** Vc, double** Wt,
-                              int set_rows, int row0, double** wa) {
-    for (int p = 0; p < npat; ++p) {
-        double** out = wa + (size_t)p * set_rows + row0;
+                              const CoefLayout& lay, int chi0, int coll_funcs, double** phi, double** phix,
+                              double** phiy, double** phiz, double** chi, double** chix, double** chiy,
+                              double** chiz, int ldchi, CoreRowWork& work, int set_rows, int row0, double** wa) {
+    for (int p0 = 0; p0 < npat; p0 += work.cap) {
+        const int nb = std::min(work.cap, npat - p0);
+        const size_t ldu = (size_t)nb * nlocal;
+        const size_t ldv = (size_t)nb * Ncore;
+        double* U = work.U.data();
+        double* Vc = work.Vc.data();
+        double* W = work.W.data();
+        double* Y = work.Y.data();
         for (int P = 0; P < npoints; ++P) {
-            const double* a = acc + (size_t)p * lay.set_stride + (size_t)P * lay.pt_stride;
-            const double a0 = 2.0 * a[0];
             const double* f = phi[P];
-            double* u = U[P];
-            if (ansatz >= 1) {
-                const double ax = a[lay.comp_stride], ay = a[2 * lay.comp_stride], az = a[3 * lay.comp_stride];
-                const double* fx = phix[P]; const double* fy = phiy[P]; const double* fz = phiz[P];
-                for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k] + ax * fx[k] + ay * fy[k] + az * fz[k];
-                const double* cx = chix[P] + chi0; const double* cy = chiy[P] + chi0; const double* cz = chiz[P] + chi0;
-                double* v = Vc[P];
-                for (int o = 0; o < Ncore; ++o) v[o] = ax * cx[o] + ay * cy[o] + az * cz[o];
-            } else {
-                for (int k = 0; k < nlocal; ++k) u[k] = a0 * f[k];
+            double* u = U + (size_t)P * ldu;
+            for (int p = 0; p < nb; ++p) {
+                const double* a = acc + (size_t)(p0 + p) * lay.set_stride + (size_t)P * lay.pt_stride;
+                const double a0 = 2.0 * a[0];
+                double* up = u + (size_t)p * nlocal;
+                if (ansatz >= 1) {
+                    const double ax = a[lay.comp_stride], ay = a[2 * lay.comp_stride], az = a[3 * lay.comp_stride];
+                    const double* fx = phix[P]; const double* fy = phiy[P]; const double* fz = phiz[P];
+                    for (int k = 0; k < nlocal; ++k) up[k] = a0 * f[k] + ax * fx[k] + ay * fy[k] + az * fz[k];
+                    const double* cx = chix[P] + chi0; const double* cy = chiy[P] + chi0; const double* cz = chiz[P] + chi0;
+                    double* vp = Vc + (size_t)P * ldv + (size_t)p * Ncore;
+                    for (int o = 0; o < Ncore; ++o) vp[o] = ax * cx[o] + ay * cy[o] + az * cz[o];
+                } else {
+                    for (int k = 0; k < nlocal; ++k) up[k] = a0 * f[k];
+                }
             }
         }
-        C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, U[0], max_functions, chi[0] + chi0, ldchi, 0.0, Wt[0], Ncore);
-        if (ansatz >= 1)
-            C_DGEMM('T', 'N', nlocal, Ncore, npoints, 1.0, phi[0], coll_funcs, Vc[0], Ncore, 1.0, Wt[0], Ncore);
-        for (int k = 0; k < nlocal; ++k)
-            for (int o = 0; o < Ncore; ++o) out[o][k] = Wt[k][o];
+        C_DGEMM('T', 'N', Ncore, nb * nlocal, npoints, 1.0, chi[0] + chi0, ldchi, U, ldu, 0.0, W, ldu);
+        if (ansatz >= 1) C_DGEMM('T', 'N', nb * Ncore, nlocal, npoints, 1.0, Vc, ldv, phi[0], coll_funcs, 0.0, Y, nlocal);
+        for (int p = 0; p < nb; ++p) {
+            double** out = wa + (size_t)(p0 + p) * set_rows + row0;
+            for (int o = 0; o < Ncore; ++o) {
+                double* row = out[o];
+                const double* w = W + (size_t)o * ldu + (size_t)p * nlocal;
+                if (ansatz >= 1) {
+                    const double* y = Y + ((size_t)p * Ncore + o) * nlocal;
+                    for (int k = 0; k < nlocal; ++k) row[k] = w[k] + y[k];
+                } else {
+                    std::copy(w, w + nlocal, row);
+                }
+            }
+        }
     }
 }
 

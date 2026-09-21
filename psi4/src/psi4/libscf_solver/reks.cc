@@ -225,8 +225,9 @@ void log_mo_sweep_split(psi::UV* uv, const char* label) {
     const psi::UV::MoSweepSplit& s = uv->mo_sweep_split();
     if (s.calls == 0) return;
     outfile->Printf("[TIME] %s microstate sweeps (%d calls, thread-summed s): prologue=%.2f xc_x=%.2f "
-                    "xc_d1=%.2f tap=%.2f flush=%.2f meta=%.2f diag=%.2f e1=%.2f | proj wall=%.2f\n",
-                    label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.meta, s.diag, s.e1, s.proj);
+                    "xc_d1=%.2f tap=%.2f flush=%.2f (scatter %.2f) meta=%.2f diag=%.2f e1=%.2f | proj wall=%.2f\n",
+                    label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.scatter, s.meta, s.diag, s.e1,
+                    s.proj);
     uv->reset_mo_sweep_split();
     const psi::UV::ResponseSplit& r = uv->response_split();
     if (r.calls == 0) return;

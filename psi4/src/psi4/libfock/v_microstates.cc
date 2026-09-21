@@ -503,9 +503,8 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
         ts.acc.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
         if (response) {
             if (shared_core) {
-                ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
-                ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
-                ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
+                ts.core_work = std::make_shared<CoreRowWork>();
+                ts.core_work->allocate(max_points, max_functions, Ncore);
             }
             ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * nact : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
@@ -561,9 +560,8 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
             }
             if (shape.n_rows) {
                 if (shared_core) {
-                    ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
-                    ts.Vc = std::make_shared<Matrix>("Vc", max_points, Ncore);
-                    ts.Wt = std::make_shared<Matrix>("Wt", max_functions, Ncore);
+                    ts.core_work = std::make_shared<CoreRowWork>();
+                    ts.core_work->allocate(max_points, max_functions, Ncore);
                 } else {
                     ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shape.n_rows);
                 }
@@ -586,10 +584,10 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     };
     auto worker = [&](const std::shared_ptr<SuperFunctional>& w) { return w ? bin(w->values()) : (size_t)0; };
     const size_t points = mat(t0.Cloc) + vec(t0.chi4) + mat(t0.ClocY) + vec(t0.lam4) + mat(t0.SDrho) + mat(t0.SDgx) +
-                          mat(t0.SDgy) + mat(t0.SDgz) + mat(t0.SDgam) + mat(t0.SDtau) + mat(t0.U) + mat(t0.Vc) +
-                          mat(t0.Wt) + mat(t0.Q4) + mat(t0.wa) + vec(t0.pieces) + vec(t0.acc) + vec(t0.dstr) +
-                          vec(t0.accs) + vec(t0.trial) + vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) +
-                          mat(t0.Vloc);
+                          mat(t0.SDgy) + mat(t0.SDgz) + mat(t0.SDgam) + mat(t0.SDtau) +
+                          (t0.core_work ? t0.core_work->doubles() : (size_t)0) + mat(t0.Q4) + mat(t0.wa) +
+                          vec(t0.pieces) + vec(t0.acc) + vec(t0.dstr) + vec(t0.accs) + vec(t0.trial) +
+                          vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) + mat(t0.Vloc);
     const size_t xc = vec(t0.eval_slab) + bin(t0.bin) + worker(t0.bworker) + bin(t0.bin_memo) + worker(t0.bworker_memo) +
                       bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
     size_t ao = vec(t0.wrows);
@@ -745,11 +743,15 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     }
 
     // Core rows of every key and spin, (u, s) at rows [(2u+s) Ncore, (2u+s+1) Ncore), formed
-    // per block from the S rows through project_class_rows in runs of key_chunk keys (at
-    // most kRowCap rows per run, which bounds the per-thread Q tables), and accumulated
-    // over the global AO index in one shared table under one lock per key.
+    // per block from the S rows in runs of key_chunk keys and accumulated over the global
+    // AO index in one shared table under one lock per key. A wide core batches the keys of
+    // a run through project_core_rows (as many sets as its work holds: the longer the
+    // batch, the longer the products' long side); a narrow one goes through
+    // project_class_rows at most kRowCap rows per run, which bounds the per-thread Q tables.
     constexpr int kRowCap = 512;
-    const int key_chunk = want_rows ? std::max(1, std::min(n_canon, kRowCap / (2 * Ncore))) : 0;
+    const int key_cap = shared_core ? std::max(1, CoreRowWork::sets_within(max_points, max_functions, Ncore) / 2)
+                                    : kRowCap / (2 * Ncore);
+    const int key_chunk = want_rows ? std::max(1, std::min(n_canon, key_cap)) : 0;
     const int n_rows = 2 * key_chunk * Ncore;
     std::vector<double> rows_ao(want_rows ? (size_t)2 * n_canon * Ncore * nbf_ : 0, 0.0);
     std::vector<std::mutex> row_lock(want_rows ? n_canon : 0);
@@ -907,9 +909,8 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                     const int nk = std::min(key_chunk, n_canon - u0);
                     if (shared_core)
                         project_core_rows(npoints, nlocal, Ncore, ansatz, 2 * nk, S + (size_t)2 * u0 * cls_stride,
-                                          key_layout, 0, b.coll_funcs, max_functions, phi, phix, phiy, phiz, chi,
-                                          chix, chiy, chiz, n_p, ts.U->pointer(), ts.Vc->pointer(), ts.Wt->pointer(),
-                                          Ncore, 0, ts.wa->pointer());
+                                          key_layout, 0, b.coll_funcs, phi, phix, phiy, phiz, chi, chix, chiy, chiz,
+                                          n_p, *ts.core_work, Ncore, 0, ts.wa->pointer());
                     else
                         project_class_rows(npoints, nlocal, Ncore, Ncore, ansatz, 2 * nk,
                                            S + (size_t)2 * u0 * cls_stride, key_layout, 0, b.coll_funcs,
@@ -1288,9 +1289,8 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
                 classes_from_strings(npoints, nact, ng, max_points, v.n_strings, Occ, accs + (size_t)c * str_stride,
                                      acc + (size_t)c * col_stride);
             if (shared_core) {
-                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs, max_functions,
-                                  phi, phix, phiy, phiz, chi, chix, chiy, chiz, n_p, ts.U->pointer(),
-                                  ts.Vc->pointer(), ts.Wt->pointer(), n_p, 0, ts.wa->pointer());
+                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs, phi, phix, phiy,
+                                  phiz, chi, chix, chiy, chiz, n_p, *ts.core_work, n_p, 0, ts.wa->pointer());
                 project_class_rows(npoints, nlocal, nact, 0, ansatz, ncols, acc, planar, Ncore, b.coll_funcs,
                                    max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
                                    ts.Q4->pointer(), ncols * nact, n_p, Ncore, ts.wa->pointer());

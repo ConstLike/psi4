@@ -44,6 +44,7 @@ class SuperFunctional;
 class BlockOPoints;
 namespace vmicro {
 struct ExchangeStrings;
+struct CoreRowWork;
 }
 
 // => BASE CLASS <= //
@@ -254,12 +255,14 @@ class UV : public VBase {
             SharedMatrix Sd, TapAcc_a, TapAcc_b, Vloc, MbpT;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row staging: TAwide/M1w inside the active block, TapWide/TAwide/M1w/M2S on
-            /// the Tap path, wa with Q4/phi4 (project_class_rows) or U/Vc/Wt (a wide row
+            /// the Tap path, wa with Q4/phi4 (project_class_rows) or core_work (a wide row
             /// window, project_core_rows: every row of a slice reads the slice's one
-            /// coefficient set) on the coefficient path; M3 the meta-GGA tau rows, Vcof the
-            /// point coefficients of every slice, E1cof the C_L-weighted point coefficient
-            /// sums of the two spins that the E1 back-projection reads.
-            SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, U, Vc, Wt, wa, M3, Vcof, E1cof;
+            /// coefficient set, the staged slices in one batch) on the coefficient path;
+            /// M3 the meta-GGA tau rows, Vcof the point coefficients of every slice, E1cof
+            /// the C_L-weighted point coefficient sums of the two spins that the E1
+            /// back-projection reads.
+            SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, wa, M3, Vcof, E1cof;
+            std::shared_ptr<vmicro::CoreRowWork> core_work;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
             /// With the exchange split off (UV::split_exchange): the exchange worker of the
@@ -329,13 +332,14 @@ class UV : public VBase {
             std::vector<double*> lam_rows;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row projections. A wide LDA/GGA core (vmicro::shared_core_rows) goes through
-            /// project_core_rows (U max_points x max_functions, Vc max_points x Ncore, Wt
-            /// max_functions x Ncore) and only the active rows of the response sweep through
-            /// project_class_rows (Q4 (nb max_points) x (ncols nact)); a narrow window sends
-            /// every row through project_class_rows (Q4 x (ncols n_p), or x n_rows in the
-            /// pattern sweep). wa collects the rows over the local AO index, ncols n_p
-            /// (response sweep) or n_rows (pattern sweep) of them.
-            SharedMatrix U, Vc, Wt, Q4, wa;
+            /// project_core_rows (core_work: the sets of a call in one batch) and only the
+            /// active rows of the response sweep through project_class_rows (Q4 (nb
+            /// max_points) x (ncols nact)); a narrow window sends every row through
+            /// project_class_rows (Q4 x (ncols n_p), or x n_rows in the pattern sweep). wa
+            /// collects the rows over the local AO index, ncols n_p (response sweep) or
+            /// n_rows (pattern sweep) of them.
+            std::shared_ptr<vmicro::CoreRowWork> core_work;
+            SharedMatrix Q4, wa;
             /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points];
             /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points], ng the
             /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
@@ -564,12 +568,13 @@ class UV : public VBase {
     /// densities), the exchange per string when it is split off, the functional per
     /// microstate chunk (inputs packed, exchange added in), the microstate loop (traces,
     /// the weighted-AO potential of every channel slice with its point coefficients and
-    /// the E1 accumulation), the row GEMMs with their scatter (flush), the meta-GGA tau
-    /// rows, the full MO diagonal, the E1 back-projection; proj is the wall time of the
-    /// MO projection after the sweep, and calls counts the sweeps.
+    /// the E1 accumulation), the row GEMMs with their scatter (flush; scatter is the part
+    /// of it that adds the rows onto the global-AO accumulators under the microstate
+    /// locks), the meta-GGA tau rows, the full MO diagonal, the E1 back-projection; proj
+    /// is the wall time of the MO projection after the sweep, and calls counts the sweeps.
     struct MoSweepSplit {
-        double prologue = 0.0, xc_x = 0.0, xc_d1 = 0.0, tap = 0.0, flush = 0.0, meta = 0.0, diag = 0.0, e1 = 0.0,
-               proj = 0.0;
+        double prologue = 0.0, xc_x = 0.0, xc_d1 = 0.0, tap = 0.0, flush = 0.0, scatter = 0.0, meta = 0.0,
+               diag = 0.0, e1 = 0.0, proj = 0.0;
         int calls = 0;
     };
     const MoSweepSplit& mo_sweep_split() const { return mo_split_; }

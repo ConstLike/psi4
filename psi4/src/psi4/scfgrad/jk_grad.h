@@ -131,6 +131,12 @@ struct JKGradWindowFamily {
         SharedMatrix tile;
     };
     std::vector<Slot> slots;
+    /// Exchange fractions of the slot gradients: slot t publishes the one
+    /// matrix slot_gradients(t)["JK"] = J^x + k_scale K^x + wk_scale wK^x
+    /// (the consumer passes -x_alpha / -x_beta of its functional; each
+    /// must be nonzero under do_K / do_wK).
+    double k_scale = 0.0;
+    double wk_scale = 0.0;
 };
 
 /// Base J/K/wK nuclear-gradient engine: the single density set via
@@ -183,7 +189,8 @@ protected:
     /// Slot count staged for this call.
     int n_slots_ = 1;
 
-    /// Per-slot gradient maps ("Coulomb"/"Exchange"/"Exchange,LR");
+    /// Per-slot gradient maps: "Coulomb"/"Exchange"/"Exchange,LR" on the
+    /// single-density path, the one scaled sum "JK" per window slot;
     /// gradients_ aliases slot 0 after compute_gradient.
     std::vector<std::map<std::string, SharedMatrix>> slot_gradients_;
 
@@ -302,9 +309,10 @@ class DFJKGradStripes;
 /// Psi4's RHF/UHF gradient): the occupied-orbital stripes (A|ij) of each
 /// spin (DFJKGradStripes) contracted through the fitting metric. Window path
 /// (set_window_family): the fitted window tensors W^A_IJ / Y^A_t,IJ over the
-/// occupied window and per slot the window factors of Jmn^A / Kmn^A and the
-/// aux-space densities, with no per-microstate three-index work; the
-/// integral sweeps and the derivative contractions are shared.
+/// occupied window and per slot the window factors of the scaled stripe
+/// Jmn^A + k_scale Kmn^A (+ wK) and its aux-space density, with no
+/// per-microstate three-index work; the integral sweeps and the derivative
+/// contractions are shared.
 class DFJKGrad : public JKGrad {
 
 protected:
@@ -356,17 +364,20 @@ protected:
     std::vector<SharedMatrix> win_Y_, win_Yw_;
 
     /// Window path, per slot (null = no content), naux x n_p^2: the
-    /// window-basis factors of the slot's three-index stripes,
-    ///   Jmn^A  = [C_win | CY] [[MJ^A, NJ^A],[NJ^A, 0]] [C_win | CY]^T,
-    /// Kmn^A likewise with MK / NK and wKmn^A with MwK / NwK (build_window_terms).
-    std::vector<SharedMatrix> win_MJ_, win_NJ_, win_MK_, win_NK_, win_MwK_, win_NwK_;
+    /// window-basis factors of the slot's scaled three-index stripe
+    ///   Xmn^A = [C_win | CY] [[M^A, N^A],[N^A, 0]] [C_win | CY]^T
+    ///         = Jmn^A + k_scale Kmn^A + 0.5 wk_scale wKmn^A
+    /// contracted with (A|mn)^x, and under do_wK of Xwmn^A = 0.5 wk_scale
+    /// Kmn^A contracted with (A|w|mn)^x (build_window_terms). N is null for
+    /// a slot without a response.
+    std::vector<SharedMatrix> win_M_, win_N_, win_Mw_, win_Nw_;
 
     /// Per-slot aux-space densities of the metric-derivative term
-    /// (naux x naux, symmetric, null = no content): Coulomb d d^T-type,
-    /// exchange V_AB and long-range exchange W_AB; window path per slot,
-    /// the single-density path (set_Ca/set_Cb/set_Da/set_Db/set_Dt +
-    /// gradients()) of Psi4's RHF/UHF gradients uses slot 0.
-    std::vector<SharedMatrix> ab_J_, ab_K_, ab_wK_;
+    /// (naux x naux, symmetric, null = no content). Single-density path
+    /// (set_Ca/set_Cb/set_Da/set_Db/set_Dt + gradients()) of Psi4's RHF/UHF
+    /// gradients, slot 0: Coulomb d d^T-type, exchange V_AB and long-range
+    /// exchange W_AB; window path per slot: their scaled sum.
+    std::vector<SharedMatrix> ab_J_, ab_K_, ab_wK_, ab_jk_;
 
 public:
     DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints);

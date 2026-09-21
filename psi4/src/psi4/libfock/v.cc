@@ -3162,10 +3162,13 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
     // functional call, whose buffers scale with the point count alone; the staging
     // buffers carry nrow entries per point per slice (four of them for GGA on the
     // coefficient path), a local AO row per staged MO row and, on the Tap path, a local
-    // AO row per point per slice, so their width takes its own budget.
+    // AO row per point per slice, so their width takes its own budget. A wide row window
+    // holds as many slices as the work of project_core_rows batches (the longer the
+    // batch, the longer its products' long side), up to the chunk's slices.
     const size_t slice_doubles = (size_t)nrow * ((size_t)(ansatz >= 1 && !tap_rows ? 4 : 1) * max_points + max_functions)
                                + (tap_rows ? (size_t)max_points * max_functions : 0);
-    int stage = static_cast<int>((2ull << 20) / (slice_doubles * 8));
+    int stage = shared_rows ? vmicro::CoreRowWork::sets_within(max_points, max_functions, nrow)
+                            : static_cast<int>((2ull << 20) / (slice_doubles * 8));
     stage = std::max(2, std::min(stage, max_slices));
     // With the exchange split off, the functional worker of the microstates holds the
     // correlation part and the exchange of every string is evaluated once per block at
@@ -3269,9 +3272,10 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
             // holds the staged slices' weighted AO potentials side by side in local AO
             // (slice j at column offset j*nlocal), TAwide the same slices projected onto the
             // row window, M1w/M2S the two row GEMMs. Otherwise the rows stop at the local AO
-            // index (wa per staged row): a wide row window through project_core_rows (U,
-            // Vc, Wt work; every row of a slice reads the slice's one coefficient set), a
-            // narrow one through project_class_rows (Q4 per stacked point and component,
+            // index (wa per staged row): a wide row window through project_core_rows
+            // (core_work; every row of a slice reads the slice's one coefficient set, the
+            // staged slices in one batch), a narrow one through project_class_rows (Q4 per
+            // stacked point and component,
             // phi4 the basis values stacked alike). Outside the active block the rows are
             // scattered into the global-AO wa_s(L), which is projected to MO (multiplied
             // by Ca) after the block loop.
@@ -3284,9 +3288,8 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                 ts.M1w = std::make_shared<Matrix>("M1w", nrow, max_functions * stage);
                 ts.M2S = std::make_shared<Matrix>("M2S", nrow * stage, max_functions);
             } else if (shared_rows) {
-                ts.U = std::make_shared<Matrix>("U", max_points, max_functions);
-                ts.Vc = std::make_shared<Matrix>("Vc", max_points, nrow);
-                ts.Wt = std::make_shared<Matrix>("Wt", max_functions, nrow);
+                ts.core_work = std::make_shared<vmicro::CoreRowWork>();
+                ts.core_work->allocate(max_points, max_functions, nrow);
                 ts.wa = std::make_shared<Matrix>("wa", nrow * stage, max_functions);
             } else {
                 const int ng = (ansatz >= 1) ? 4 : 1;
@@ -3389,9 +3392,6 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         double** M2S  = tap_rows ? ts.M2S->pointer() : nullptr;
         double** Q4   = (coef_rows && !shared_rows) ? ts.Q4->pointer() : nullptr;
         double** phi4 = (coef_rows && !shared_rows) ? ts.phi4->pointer() : nullptr;
-        double** U    = shared_rows ? ts.U->pointer() : nullptr;
-        double** Vc   = shared_rows ? ts.Vc->pointer() : nullptr;
-        double** Wt   = shared_rows ? ts.Wt->pointer() : nullptr;
         double** wa   = coef_rows ? ts.wa->pointer() : nullptr;
         double** M3   = (ansatz >= 2) ? ts.M3->pointer() : nullptr;
         const int ld_tw  = max_functions * stage;
@@ -3633,12 +3633,13 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                     } else if (nlocal > 0) {
                         if (shared_rows)
                             project_core_rows(npoints, nlocal, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout, r0,
-                                              coll_funcs, max_functions, phi, phix, phiy, phiz, chi, chix, chiy, chiz,
-                                              nchi, U, Vc, Wt, nrow, 0, wa);
+                                              coll_funcs, phi, phix, phiy, phiz, chi, chix, chiy, chiz, nchi,
+                                              *ts.core_work, nrow, 0, wa);
                         else
                             project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[vbase + w0], slice_layout,
                                                r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
                                                chiy, chiz, Q4, ld_taw, nrow, 0, wa);
+                        const auto scatter_mark = std::chrono::steady_clock::now();
                         for (int sj = 0; sj < nw; ++sj) {
                             const int Ls = slice_L[sbase + w0 + sj];
                             double* tgt = (slice_beta[sbase + w0 + sj] ? waB : waA)
@@ -3651,6 +3652,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
                             }
                             wa_unset(Ls);
                         }
+                        split.scatter += seconds_since(scatter_mark);
                     }
                     w0 += nw;
                     nw = 0;
@@ -3965,6 +3967,7 @@ void UV::compute_V_microstates_mo(SharedMatrix Ca_full,
         mo_split_.xc_d1 += s.xc_d1;
         mo_split_.tap += s.tap;
         mo_split_.flush += s.flush;
+        mo_split_.scatter += s.scatter;
         mo_split_.meta += s.meta;
         mo_split_.diag += s.diag;
         mo_split_.e1 += s.e1;
