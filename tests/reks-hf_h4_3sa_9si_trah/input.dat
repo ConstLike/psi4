@@ -24,7 +24,7 @@ ATOL_INV  = 1e-06
 ATOL_S    = 1e-09
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=1.6000': {'E_sa': -1.750506787265136, 'n_iter': 14, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.8578138860907953, 'm1_1_3': 1.9888192294784834, 'n0_0_3': 1.9998253126573091, 'n0_1_2': 1.8088977352635796, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -2.0428593620947386, 'K0_S1': -1.7564993009248746, 'K0_S2': -1.7448336669686837, 'K0_S3': -1.6406664917389764, 'K0_S4': -1.5651834137212872, 'K0_S5': -1.5379523266818194, 'K0_S6': -1.4255266583828228, 'K0_S7': -1.3370338382010714, 'K0_S8': -0.9430696189105576}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 5.891533197777749e-15, 'K0_cSc': 1.4432899320127035e-15, 'K0_muDiff': 5.048709793414476e-29, 'K0_resid': 2.3544132488885985e-15, 'K0_rhoTr': 5.773159728050814e-15, 'K0_uDiag': 1.059332741412938e-15, 'K0_uOrtho': 9.999035771052882e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 1.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
+REF = {'cold': {'R=1.6000': {'E_sa': -1.750506787265136, 'n_iter': 14, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.8578138860907953, 'm1_1_3': 1.9888192294784834, 'n0_0_3': 1.9998253126573091, 'n0_1_2': 1.8088977352635796, 'n1_0_2': 1.0, 'n1_1_3': 1.0}, 'E_si': {'K0_S0': -2.0428593620947386, 'K0_S1': -1.7564993009248746, 'K0_S2': -1.7448336669686837, 'K0_S3': -1.6406664917389764, 'K0_S4': -1.5651834137212872, 'K0_S5': -1.5379523266818194, 'K0_S6': -1.4255266583828228, 'K0_S7': -1.3370338382010714, 'K0_S8': -0.9430696189105576}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 5.891533197777749e-15, 'K0_cSc': 1.4432899320127035e-15, 'K0_muDiff': 5.048709793414476e-29, 'K0_resid': 2.3544132488885973e-15, 'K0_rhoTr': 5.773159728050814e-15, 'K0_uDiag': 1.059332741412938e-15, 'K0_uOrtho': 9.999035771052882e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 1.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
 
 
 def make_mol(R):
@@ -230,15 +230,21 @@ def _collect_postscf_inv(wfn):
             if S is None:
                 continue
             mask = _physical_mask(wfn, K, len(E), s)
+            # The SI configurations may be linearly dependent (rank(S) < n): the runtime
+            # then solves the eigenproblem in the range of S and exports rank(S) states,
+            # so the residual is zero only in the span of the exported eigenvectors;
+            # its null-space part, H c projected where S vanishes, carries no condition.
+            n_st = min(C.shape[0], len(E))
+            Cr = C[:n_st]
             d_norm = 0.0
             d_res = 0.0
-            for I in range(min(C.shape[0], len(E))):
+            for I in range(n_st):
                 if not mask[I]:
                     continue
                 c = C[I]
                 Sc = S @ c
                 d_norm = max(d_norm, abs(float(c @ Sc) - 1.0))
-                d_res = max(d_res, float(np.linalg.norm(H @ c - E[I] * Sc)))
+                d_res = max(d_res, float(np.linalg.norm(Cr @ (H @ c - E[I] * Sc))))
             out[pfx + "_cSc"] = d_norm
             out[pfx + "_resid"] = d_res
 

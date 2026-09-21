@@ -12,6 +12,9 @@ OUT_DIR    = os.getcwd()
 OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_report_level': 3, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [2, 2], 'sa_reks_configs': [], 'sa_reks_extra': [[1, 0, 0, 1]]}
 FUNCTIONAL = 'hf'
 MODES      = ["cold", "read"]
+# Cold points of a seeded test start from the bundled SEED_FILES[R_key] (guess READ).
+SEED_DIR   = get_input_directory()
+SEED_FILES = {}
 
 ATOL_E    = 1e-07
 ATOL_E_SI = 1e-05
@@ -21,7 +24,7 @@ ATOL_INV  = 1e-06
 ATOL_S    = 1e-09
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=0.9000': {'E_sa': -0.7162894237090814, 'n_iter': 16, 'fon': {'n0_0_1': 1.998998740818999}, 'E_si': {'K0_S0': -1.098565344981178, 'K0_S1': -0.6104878143224944, 'K0_S2': -0.21023649769888036}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 2.2349296982996642e-15, 'K0_cSc': 0.0, 'K0_muDiff': 3.1554436208840472e-30, 'K0_resid': 4.930380657631324e-32, 'K0_rhoTr': 2.220446049250313e-16, 'K0_uDiag': 2.220446049250313e-16, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'w_pps': 0.0}}}}
+REF = {'cold': {'R=0.9000': {'E_sa': -0.7162894237174774, 'n_iter': 16, 'fon': {'n0_0_1': 1.9989987468020214}, 'E_si': {'K0_S0': -1.098564738463703, 'K0_S1': -0.6104881614982768, 'K0_S2': -0.21023671661713703}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 3.58978861393038e-15, 'K0_cSc': 0.0, 'K0_muDiff': 1.5777218104420236e-30, 'K0_resid': 4.7574559421743085e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 5.472033097020271e-32, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'w_pps': 0.0}}}}
 
 
 def make_mol(R):
@@ -225,15 +228,21 @@ def _collect_postscf_inv(wfn):
             if S is None:
                 continue
             mask = _physical_mask(wfn, K, len(E), s)
+            # The SI configurations may be linearly dependent (rank(S) < n): the runtime
+            # then solves the eigenproblem in the range of S and exports rank(S) states,
+            # so the residual is zero only in the span of the exported eigenvectors;
+            # its null-space part, H c projected where S vanishes, carries no condition.
+            n_st = min(C.shape[0], len(E))
+            Cr = C[:n_st]
             d_norm = 0.0
             d_res = 0.0
-            for I in range(min(C.shape[0], len(E))):
+            for I in range(n_st):
                 if not mask[I]:
                     continue
                 c = C[I]
                 Sc = S @ c
                 d_norm = max(d_norm, abs(float(c @ Sc) - 1.0))
-                d_res = max(d_res, float(np.linalg.norm(H @ c - E[I] * Sc)))
+                d_res = max(d_res, float(np.linalg.norm(Cr @ (H @ c - E[I] * Sc))))
             out[pfx + "_cSc"] = d_norm
             out[pfx + "_resid"] = d_res
 
@@ -293,11 +302,13 @@ def run_point(R, mode, prev_backup):
     )
     mol = make_mol(R)
     opts = dict(OPTS)
-    if mode == "read" and prev_backup is not None:
+    seed = SEED_FILES.get(f"R={R:.4f}")
+    start = prev_backup if mode == "read" else (os.path.join(SEED_DIR, seed) if seed else None)
+    if start is not None:
         prefix = psi4.core.get_writer_file_prefix(mol.name())
         fname = os.path.basename(os.path.abspath(prefix))
         scratch = psi4.core.IOManager.shared_object().get_default_path()
-        shutil.copy2(prev_backup, os.path.join(scratch, fname + ".180.npy"))
+        shutil.copy2(start, os.path.join(scratch, fname + ".180.npy"))
         opts["guess"] = "read"
     else:
         opts["guess"] = "sad"

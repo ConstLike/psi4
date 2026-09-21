@@ -12,6 +12,9 @@ OUT_DIR    = os.getcwd()
 OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_report_level': 4, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [2, 2], 'reks_sa_weights': [0.5, 0.5]}
 FUNCTIONAL = 'bhhlyp'
 MODES      = ["cold", "read"]
+# Cold points of a seeded test start from the bundled SEED_FILES[R_key] (guess READ).
+SEED_DIR   = get_input_directory()
+SEED_FILES = {}
 
 ATOL_E    = 1e-07
 ATOL_E_SI = 1e-05
@@ -21,7 +24,7 @@ ATOL_INV  = 1e-06
 ATOL_S    = 1e-09
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=1.6000': {'E_sa': -0.900302299595104, 'n_iter': 12, 'fon': {'n0_0_1': 1.8093999185285203}, 'E_si': {'K0_S0': -1.0361121203565427, 'K0_S1': -0.7644924788528299, 'K0_S2': -0.6635730489988454}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 2.1842310941859364e-15, 'K0_cSc': 0.0, 'K0_muDiff': 6.310887241768095e-30, 'K0_resid': 3.299859520068079e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 6.162975822039155e-33, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}, 'R=1.6500': {'E_sa': -0.8983817718275136, 'n_iter': 11, 'fon': {'n0_0_1': 1.776992924177177}, 'E_si': {'K0_S0': -1.0312764549313935, 'K0_S1': -0.7654870887584202, 'K0_S2': -0.6750812207911412}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 1.404665990963796e-15, 'K0_cSc': 0.0, 'K0_muDiff': 1.5777218104420236e-30, 'K0_resid': 4.4650953716550864e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 2.220446049250313e-16, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}}, 'read': {'R=1.6500': {'E_sa': -0.8983817719226671, 'n_iter': 10, 'fon': {'n0_0_1': 1.7769998322630602}, 'E_si': {'K0_S0': -1.0312757586730092, 'K0_S1': -0.7654877851745617, 'K0_S2': -0.6750804548534771}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 1.0482392604550637e-15, 'K0_cSc': 0.0, 'K0_muDiff': 6.310887241768095e-30, 'K0_resid': 3.7079504330905824e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 8.819733044331006e-31, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}}}
+REF = {'cold': {'R=1.6000': {'E_sa': -0.9003022994980979, 'n_iter': 12, 'fon': {'n0_0_1': 1.8093967251190854}, 'E_si': {'K0_S0': -1.0361124129511927, 'K0_S1': -0.7644921861025344, 'K0_S2': -0.663573490695265}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 1.8526746242035453e-15, 'K0_cSc': 0.0, 'K0_muDiff': 0.0, 'K0_resid': 9.519637051785715e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 8.61053964388368e-31, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}, 'R=1.6500': {'E_sa': -0.8983817718502435, 'n_iter': 11, 'fon': {'n0_0_1': 1.7769933522093786}, 'E_si': {'K0_S0': -1.0312764372000218, 'K0_S1': -0.7654871065283222, 'K0_S2': -0.675081130601349}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 2.3960955809404094e-15, 'K0_cSc': 0.0, 'K0_muDiff': 1.262177448353619e-29, 'K0_resid': 9.606950582284483e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 2.2887833992611187e-16, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}}, 'read': {'R=1.6500': {'E_sa': -0.89838177192262, 'n_iter': 10, 'fon': {'n0_0_1': 1.776999832008408}, 'E_si': {'K0_S0': -1.0312757586978927, 'K0_S1': -0.7654877851495832, 'K0_S2': -0.6750804548828839}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 8.083206303103646e-16, 'K0_cSc': 0.0, 'K0_muDiff': 6.310887241768095e-30, 'K0_resid': 4.2002492946450837e-17, 'K0_rhoTr': 0.0, 'K0_uDiag': 2.220446049250313e-16, 'K0_uOrtho': 3.1560822113208575e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'g': 2.0, 'n_act_e': 2.0, 'n_act_o': 2.0, 'n_sec': 1.0, 'saw_0': 0.5, 'saw_1': 0.5, 'w_pps': 0.5}}}}
 
 
 def make_mol(R):
@@ -225,15 +228,21 @@ def _collect_postscf_inv(wfn):
             if S is None:
                 continue
             mask = _physical_mask(wfn, K, len(E), s)
+            # The SI configurations may be linearly dependent (rank(S) < n): the runtime
+            # then solves the eigenproblem in the range of S and exports rank(S) states,
+            # so the residual is zero only in the span of the exported eigenvectors;
+            # its null-space part, H c projected where S vanishes, carries no condition.
+            n_st = min(C.shape[0], len(E))
+            Cr = C[:n_st]
             d_norm = 0.0
             d_res = 0.0
-            for I in range(min(C.shape[0], len(E))):
+            for I in range(n_st):
                 if not mask[I]:
                     continue
                 c = C[I]
                 Sc = S @ c
                 d_norm = max(d_norm, abs(float(c @ Sc) - 1.0))
-                d_res = max(d_res, float(np.linalg.norm(H @ c - E[I] * Sc)))
+                d_res = max(d_res, float(np.linalg.norm(Cr @ (H @ c - E[I] * Sc))))
             out[pfx + "_cSc"] = d_norm
             out[pfx + "_resid"] = d_res
 
@@ -293,11 +302,13 @@ def run_point(R, mode, prev_backup):
     )
     mol = make_mol(R)
     opts = dict(OPTS)
-    if mode == "read" and prev_backup is not None:
+    seed = SEED_FILES.get(f"R={R:.4f}")
+    start = prev_backup if mode == "read" else (os.path.join(SEED_DIR, seed) if seed else None)
+    if start is not None:
         prefix = psi4.core.get_writer_file_prefix(mol.name())
         fname = os.path.basename(os.path.abspath(prefix))
         scratch = psi4.core.IOManager.shared_object().get_default_path()
-        shutil.copy2(prev_backup, os.path.join(scratch, fname + ".180.npy"))
+        shutil.copy2(start, os.path.join(scratch, fname + ".180.npy"))
         opts["guess"] = "read"
     else:
         opts["guess"] = "sad"

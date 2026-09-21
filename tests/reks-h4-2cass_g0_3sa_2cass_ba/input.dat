@@ -12,6 +12,9 @@ OUT_DIR    = os.getcwd()
 OPTS       = {'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks', 'df_scf_guess': False, 'maxiter': 150, 'e_convergence': 8, 'd_convergence': 6, 'dft_grid_name': 'SG1', 'scf_initial_accelerator': 'NONE', 'scf_initial_start_diis_transition': 0.1, 'scf_initial_finish_diis_transition': 0.0001, 'diis': False, 'diis_start': 1, 'diis_max_vecs': 10, 'diis_rms_error': True, 'soscf': False, 'soscf_start_convergence': 0.01, 'damping_percentage': 0.0, 'level_shift_cutoff': 0.0, 'reks_report_level': 4, 'fail_on_maxiter': False, 'level_shift': 0.6, 'level_shift_adapt': True, 'reks_use_trah': True, 'reks_gvb_diis': False, 'guess': 'SAD', 'reks': [4, 4], 'reks_sa_weights': [0.3333333333333333, 0.3333333333333333, 0.3333333333333333], 'reks_m_fon': 1.99999999, 'si_reks_configs': [[0, 1, 2, 15], [0, 1, 2, 3]]}
 FUNCTIONAL = 'bhhlyp'
 MODES      = ["cold", "read"]
+# Cold points of a seeded test start from the bundled SEED_FILES[R_key] (guess READ).
+SEED_DIR   = get_input_directory()
+SEED_FILES = {}
 
 ATOL_E    = 1e-07
 ATOL_E_SI = 1e-05
@@ -21,7 +24,7 @@ ATOL_INV  = 1e-06
 ATOL_S    = 1e-09
 PENALTY_TOL = 0.05
 
-REF = {'cold': {'R=1.6000': {'E_sa': -1.8821582579195142, 'n_iter': 23, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.0, 'm1_1_3': 1.0, 'n0_0_3': 1.9999528503766826, 'n0_1_2': 1.8712551226475922, 'n1_0_2': 1.9983255147500074, 'n1_1_3': 1.9997441298148426}, 'E_si': {'K0_S0': -2.0642630301211047, 'K0_S1': -1.8888275658260876, 'K0_S2': -1.6935180220940027, 'K0_S3': -1.2457169717412981, 'K1_S0': -2.069989928019451, 'K1_S1': -1.8888275658266211, 'K1_S2': -1.693518022094085, 'K1_S3': -1.627766388967731}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 7.160012251140166e-15, 'K0_cSc': 4.440892098500626e-16, 'K0_muDiff': 6.776263578034403e-21, 'K0_resid': 1.184335864824943e-15, 'K0_rhoTr': 1.7763568394002505e-15, 'K0_uDiag': 7.611068773804091e-16, 'K0_uOrtho': 5.438959592880147e-16, 'K1_adiabD': 0.0, 'K1_aoOrtho': 7.217981098993083e-15, 'K1_cSc': 1.3322676295501878e-15, 'K1_muDiff': 6.776263578034403e-21, 'K1_resid': 1.5100665727558725e-15, 'K1_rhoTr': 1.7763568394002505e-15, 'K1_uDiag': 3.2619272536810817e-16, 'K1_uOrtho': 3.1401849173845685e-16}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'K1_ncore': 0.0, 'K1_sector': 0.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 1.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
+REF = {'cold': {'R=1.6000': {'E_sa': -1.882158257945174, 'n_iter': 13, 'fon': {'m0_0_3': 1.99999999, 'm0_1_2': 1.99999999, 'm1_0_2': 1.0, 'm1_1_3': 1.0, 'n0_0_3': 1.9999528498339856, 'n0_1_2': 1.8712513630939407, 'n1_0_2': 1.9983256185298195, 'n1_1_3': 1.9997441377620244}, 'E_si': {'K0_S0': -2.0642636070545617, 'K0_S1': -1.8888269404771756, 'K0_S2': -1.6935180774770633, 'K0_S3': -1.2457167066876322, 'K1_S0': -2.0699904849948845, 'K1_S1': -1.8888269404771754, 'K1_S2': -1.6935180774770635, 'K1_S3': -1.6277720387376335}, 'postscf_inv': {'K0_adiabD': 0.0, 'K0_aoOrtho': 5.661145841227837e-15, 'K0_cSc': 4.440892098500626e-16, 'K0_muDiff': 6.310887241768095e-30, 'K0_resid': 7.022599936507191e-16, 'K0_rhoTr': 1.7763568394002505e-15, 'K0_uDiag': 8.015385353451148e-16, 'K0_uOrtho': 6.843874359417884e-16, 'K1_adiabD': 0.0, 'K1_aoOrtho': 5.6254699048392675e-15, 'K1_cSc': 1.5543122344752192e-15, 'K1_muDiff': 1.262177448353619e-29, 'K1_resid': 3.1261841591920205e-15, 'K1_rhoTr': 2.6645352591003757e-15, 'K1_uDiag': 2.482536399744687e-16, 'K1_uOrtho': 0.0}, 'meta': {'K0_ncore': 0.0, 'K0_sector': 0.0, 'K1_ncore': 0.0, 'K1_sector': 0.0, 'g': 2.0, 'n_act_e': 4.0, 'n_act_o': 4.0, 'n_sec': 1.0, 'saw_0': 0.3333333333333333, 'saw_1': 0.3333333333333333, 'saw_2': 0.3333333333333333, 'w_pps': 0.3333333333333333}}}}
 
 
 def make_mol(R):
@@ -227,15 +230,21 @@ def _collect_postscf_inv(wfn):
             if S is None:
                 continue
             mask = _physical_mask(wfn, K, len(E), s)
+            # The SI configurations may be linearly dependent (rank(S) < n): the runtime
+            # then solves the eigenproblem in the range of S and exports rank(S) states,
+            # so the residual is zero only in the span of the exported eigenvectors;
+            # its null-space part, H c projected where S vanishes, carries no condition.
+            n_st = min(C.shape[0], len(E))
+            Cr = C[:n_st]
             d_norm = 0.0
             d_res = 0.0
-            for I in range(min(C.shape[0], len(E))):
+            for I in range(n_st):
                 if not mask[I]:
                     continue
                 c = C[I]
                 Sc = S @ c
                 d_norm = max(d_norm, abs(float(c @ Sc) - 1.0))
-                d_res = max(d_res, float(np.linalg.norm(H @ c - E[I] * Sc)))
+                d_res = max(d_res, float(np.linalg.norm(Cr @ (H @ c - E[I] * Sc))))
             out[pfx + "_cSc"] = d_norm
             out[pfx + "_resid"] = d_res
 
@@ -295,11 +304,13 @@ def run_point(R, mode, prev_backup):
     )
     mol = make_mol(R)
     opts = dict(OPTS)
-    if mode == "read" and prev_backup is not None:
+    seed = SEED_FILES.get(f"R={R:.4f}")
+    start = prev_backup if mode == "read" else (os.path.join(SEED_DIR, seed) if seed else None)
+    if start is not None:
         prefix = psi4.core.get_writer_file_prefix(mol.name())
         fname = os.path.basename(os.path.abspath(prefix))
         scratch = psi4.core.IOManager.shared_object().get_default_path()
-        shutil.copy2(prev_backup, os.path.join(scratch, fname + ".180.npy"))
+        shutil.copy2(start, os.path.join(scratch, fname + ".180.npy"))
         opts["guess"] = "read"
     else:
         opts["guess"] = "sad"

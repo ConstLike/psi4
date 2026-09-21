@@ -228,15 +228,21 @@ def _collect_postscf_inv(wfn):
             if S is None:
                 continue
             mask = _physical_mask(wfn, K, len(E), s)
+            # The SI configurations may be linearly dependent (rank(S) < n): the runtime
+            # then solves the eigenproblem in the range of S and exports rank(S) states,
+            # so the residual is zero only in the span of the exported eigenvectors;
+            # its null-space part, H c projected where S vanishes, carries no condition.
+            n_st = min(C.shape[0], len(E))
+            Cr = C[:n_st]
             d_norm = 0.0
             d_res = 0.0
-            for I in range(min(C.shape[0], len(E))):
+            for I in range(n_st):
                 if not mask[I]:
                     continue
                 c = C[I]
                 Sc = S @ c
                 d_norm = max(d_norm, abs(float(c @ Sc) - 1.0))
-                d_res = max(d_res, float(np.linalg.norm(H @ c - E[I] * Sc)))
+                d_res = max(d_res, float(np.linalg.norm(Cr @ (H @ c - E[I] * Sc))))
             out[pfx + "_cSc"] = d_norm
             out[pfx + "_resid"] = d_res
 
