@@ -183,7 +183,7 @@ protected:
 
     /// Fills the expanded lists and sizes slot_gradients_: one slot per
     /// family entry, else the single Da_/Db_/Dt_ set. Throws when that set
-    /// is incomplete, and on cross sets under do_wK.
+    /// is incomplete.
     void stage_densities();
 
     /// Slot count staged for this call.

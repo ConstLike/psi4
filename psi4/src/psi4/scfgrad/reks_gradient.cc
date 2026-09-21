@@ -83,17 +83,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     if (targets.empty()) throw PSIEXCEPTION("reks_gradient: empty target set");
     const bool sa_only = !wfn->has_si_gradient_deck();
 
-    if (functional->needs_vv10())
-        throw PSIEXCEPTION("reks_gradient: VV10 contributes to the energy but not to "
-                           "the analytic gradient; use dertype=0.");
-    if (!sa_only && functional->needs_xc()) {
-        if (functional->ansatz() >= 2)
-            throw PSIEXCEPTION("reks_gradient: no analytic SI gradient for MGGA "
-                               "functionals; use dertype=0.");
-        if (functional->is_x_lrc())
-            throw PSIEXCEPTION("reks_gradient: no analytic SI gradient for LRC "
-                               "functionals; use dertype=0.");
-    }
+    if (!sa_only && functional->needs_xc() && functional->ansatz() >= 2)
+        throw PSIEXCEPTION("reks_gradient: no analytic SI gradient for MGGA "
+                           "functionals; use dertype=0.");
 
     // Engine whitelist; keep in sync with the REKS gate in driver.py
     // gradient(). build_JKGrad's substring dispatch would mis-route composite
@@ -125,6 +117,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     outfile->Printf("    SCF_TYPE = %s   hybrid = %s   x_alpha = %.4f   needs_xc = %s\n",
                     scf_type.c_str(), (is_hybrid ? "yes" : "no"), g_hf,
                     (needs_xc ? "yes" : "no"));
+    if (is_lrc)
+        outfile->Printf("    range-separated: x_beta = %.4f   omega = %.4f\n", g_hf_lr,
+                        functional->x_omega());
     outfile->Printf("    sweep targets = %zu\n", targets.size());
     if (sa_only) {
         const auto& sa = targets.front();

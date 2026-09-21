@@ -146,6 +146,10 @@ class REKS : public HF {
     /// Requires reel_.D_core current for the same Ca_.
     void form_Da_from_core();
 
+    /// Da_ (= Db_) = half the SA-ensemble density on Ca_ (core at 1, active i at
+    /// (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i})); the density of record after the SCF.
+    void form_sa_densities();
+
     /// Build the SA per-L Focks (AO + MO) for the SA cassette's active microstate set.
     /// SI-only L's outside that set are left unfilled until post-SCF.
     void build_sa_focks();
@@ -252,8 +256,8 @@ class REKS : public HF {
 
     /// Run the CP-REKS response for every ordered target of the gradient deck
     /// and package the nuclear-sweep targets (AO). Needs the deck, the SCF JK
-    /// and XC engines and the collocation cache alive; throws for MGGA / VV10 /
-    /// LRC functionals (no analytic SI gradient there).
+    /// and XC engines and the collocation cache alive; throws for MGGA
+    /// functionals (no analytic SI gradient there).
     std::vector<SweepTarget> build_si_gradient_data();
 
     /// Packed by the response run; a deck always carries at least one target,
@@ -289,8 +293,6 @@ class REKS : public HF {
 
     /// RKS XC for the closed-shell SCF density Da_ (Db_ aliases Da_).
     std::shared_ptr<psi::RV> rv_potential_;
-
-    double vv10_E_rv_ = 0.0;  ///< VV10 nonlocal correlation energy (RV functional), added to E_total
 
     /// Polarized (spin-unrestricted) version of the functional.
     std::shared_ptr<SuperFunctional> polarized_functional_;
@@ -734,7 +736,6 @@ class REKS : public HF {
     void setup_potential() override;  ///< Create UV potential instead of RV
     void save_density_and_energy() override;
     double compute_initial_E() override;
-    void damping_update(double damp) override;
     /// REKS-specific guess: READ propagates full Ca (incl. active virtuals)
     /// without touching nalphapi_/nalpha_; all other types delegate to HF::guess().
     void guess() override;

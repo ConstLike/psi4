@@ -496,8 +496,6 @@ void JKGrad::stage_densities() {
         dens_.push_back({Da_, Db_, Dt_, {{0, 1.0, 1.0}}});
         n_slots_ = 1;
     }
-    if (do_wK_ && !cross_.empty())
-        throw PSIEXCEPTION("JKGrad: cross sets have no wK (LRC) path");
     slot_gradients_.assign(n_slots_, {});
 }
 DFJKGrad::DFJKGrad(int deriv, std::shared_ptr<MintsHelper> mints) :

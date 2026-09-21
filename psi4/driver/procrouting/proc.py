@@ -1853,6 +1853,15 @@ def scf_helper(name, post_scf=True, **kwargs):
         elif p4util.no.match(str(cast)):
             cast = False
 
+    if cast and core.get_option('SCF', 'REFERENCE') == 'REKS':
+        # The castup projects the small-basis occupied orbitals only: REKS::form_C
+        # keeps a supplied guess frozen, so the active virtuals would stay zero
+        # columns. The REKS READ path projects a whole orbital set block-wise.
+        raise ValidationError(
+            "BASIS_GUESS is not available with REKS. Converge REKS in the smaller basis "
+            "and read its orbitals (GUESS READ / restart_file): they are projected onto "
+            "the target basis pair by pair.")
+
     if cast:
 
         # A user can set "BASIS_GUESS" to True and we default to 3-21G

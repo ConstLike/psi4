@@ -224,6 +224,8 @@ foreach(test_name aediis-1
                   reks-c2h4-44-grad-df-r2320
                   reks-c2h4-44-grad-df-r3200
                   reks-c2h4-44-sigrad-r2320
+                  reks-c2h4-44-sigrad-lrc-df
+                  reks-c2h4-44-sigrad-lrc-pk
                   reks-hf_h4_44_nac
                   reks-inputval
                   reks-lindep-nmo

@@ -1450,12 +1450,20 @@ SharedMatrix window_columns(const SharedMatrix& Ca, int Ncore, const std::vector
 
 /// RowJK on jk.compute(): the class and pair densities go through the SCF's
 /// JK object as C_left / C_right factor pairs (C_left != C_right, no
-/// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T (K + K^T) Ca.
+/// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T X Ca with
+/// X = k_scale (K + K^T) + wk_scale (wK + wK^T) over the policy's terms (the
+/// JK object computes wK at the functional's omega, as it did for the SCF).
 class GenericRowJK final : public RowJK {
    public:
     GenericRowJK(psi::JK& jk, const SharedMatrix& Ca, int Ncore,
-                 const std::vector<int>& active_mo, bool do_K)
-        : jk_(jk), Ca_(Ca), Ncore_(Ncore), active_mo_(active_mo), do_K_(do_K) {
+                 const std::vector<int>& active_mo, const scf::FockExchangePolicy& pol)
+        : jk_(jk), Ca_(Ca), Ncore_(Ncore), active_mo_(active_mo),
+          k_scale_(pol.apply_K ? pol.k_scale : 0.0), wk_scale_(pol.apply_wK ? pol.wk_scale : 0.0),
+          do_K_(pol.apply_K), do_wK_(pol.apply_wK) {
+        if (do_K_ && !jk_.get_do_K())
+            throw std::runtime_error("REKS cpreks::GenericRowJK: the policy applies K but the JK object has no K.");
+        if (do_wK_ && !jk_.get_do_wK())
+            throw std::runtime_error("REKS cpreks::GenericRowJK: the policy applies wK but the JK object has no wK.");
         nso_ = Ca->rowspi()[0];
         n_active_ = static_cast<int>(active_mo.size());
         // The column CY blocks are the window [0, Ncore + n_active): active i is column Ncore + i.
@@ -1473,7 +1481,7 @@ class GenericRowJK final : public RowJK {
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
                      std::vector<std::vector<SharedMatrix>>& rows_J,
-                     std::vector<std::vector<SharedMatrix>>& rows_Ksym) override {
+                     std::vector<std::vector<SharedMatrix>>& rows_X) override {
         const int nY = static_cast<int>(CYs.size());
         const int n_cls = (Ncore_ > 0 ? 1 : 0) + n_active_;
         auto& C_left = jk_.C_left();
@@ -1491,12 +1499,12 @@ class GenericRowJK final : public RowJK {
             }
         }
         jk_.compute();
-        rows_of(jk_.J(), jk_.K(), nY, n_cls, rows_J, rows_Ksym);
+        rows_of(nY, n_cls, rows_J, rows_X);
         C_left.clear();
         C_right.clear();
     }
 
-    void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Krows) override {
+    void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Xrows) override {
         const int P = n_active_ * (n_active_ + 1) / 2;
         auto& C_left = jk_.C_left();
         auto& C_right = jk_.C_right();
@@ -1509,35 +1517,45 @@ class GenericRowJK final : public RowJK {
             }
         }
         jk_.compute();
-        std::vector<std::vector<SharedMatrix>> J1, K1;
-        rows_of(jk_.J(), jk_.K(), 1, P, J1, K1);
+        std::vector<std::vector<SharedMatrix>> J1, X1;
+        rows_of(1, P, J1, X1);
         Jrows = std::move(J1[0]);
-        Krows = do_K_ ? std::move(K1[0]) : std::vector<SharedMatrix>{};
+        Xrows = X1.empty() ? std::vector<SharedMatrix>{} : std::move(X1[0]);
         C_left.clear();
         C_right.clear();
     }
 
    private:
     // Rows of the densities laid out column-major over (c, k): rows[c][k] from
-    // slot c * n_k + k of the JK result lists.
-    void rows_of(const std::vector<SharedMatrix>& Js, const std::vector<SharedMatrix>& Ks,
-                 int n_c, int n_k,
+    // slot c * n_k + k of the JK result lists; the exchange rows from the
+    // symmetrized K and wK of the slot at the policy's scales.
+    void rows_of(int n_c, int n_k,
                  std::vector<std::vector<SharedMatrix>>& rows_J,
-                 std::vector<std::vector<SharedMatrix>>& rows_Ksym) const {
+                 std::vector<std::vector<SharedMatrix>>& rows_X) const {
+        const bool use_x = do_K_ || do_wK_;
+        const std::vector<SharedMatrix>& Js = jk_.J();
         rows_J.assign(static_cast<size_t>(n_c), std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
-        rows_Ksym.assign(static_cast<size_t>(do_K_ ? n_c : 0),
-                         std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
-        auto Ksym = std::make_shared<Matrix>("Ksym", nso_, nso_);
+        rows_X.assign(static_cast<size_t>(use_x ? n_c : 0),
+                      std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
+        auto X = std::make_shared<Matrix>("X", nso_, nso_);
+        auto sym = std::make_shared<Matrix>("sym", nso_, nso_);
         for (int c = 0; c < n_c; ++c) {
             for (int k = 0; k < n_k; ++k) {
                 const size_t slot = static_cast<size_t>(c) * n_k + k;
                 rows_J[c][k] = linalg::triplet(Cocc_, Js[slot], Ca_, true, false, false);
+                if (!use_x) continue;
+                X->zero();
                 if (do_K_) {
-                    Ksym->copy(Ks[slot]);
-                    Ksym->hermitivitize();
-                    Ksym->scale(2.0);
-                    rows_Ksym[c][k] = linalg::triplet(Cocc_, Ksym, Ca_, true, false, false);
+                    sym->copy(jk_.K()[slot]);
+                    sym->hermitivitize();
+                    X->axpy(2.0 * k_scale_, sym);
                 }
+                if (do_wK_) {
+                    sym->copy(jk_.wK()[slot]);
+                    sym->hermitivitize();
+                    X->axpy(2.0 * wk_scale_, sym);
+                }
+                rows_X[c][k] = linalg::triplet(Cocc_, X, Ca_, true, false, false);
             }
         }
     }
@@ -1547,7 +1565,10 @@ class GenericRowJK final : public RowJK {
     SharedMatrix Cocc_;
     int Ncore_;
     std::vector<int> active_mo_;
+    double k_scale_;
+    double wk_scale_;
     bool do_K_;
+    bool do_wK_;
     int nso_ = 0;
     int n_active_ = 0;
     SharedMatrix cr_core_;
@@ -1579,8 +1600,10 @@ class GenericRowJK final : public RowJK {
 class DfRowJK final : public RowJK {
    public:
     DfRowJK(std::shared_ptr<DFHelper> dfh, const SharedMatrix& Ca, int Ncore,
-            const std::vector<int>& active_mo, bool do_K)
-        : dfh_(std::move(dfh)), Ca_(Ca), Ncore_(Ncore), do_K_(do_K) {
+            const std::vector<int>& active_mo, const scf::FockExchangePolicy& pol)
+        : dfh_(std::move(dfh)), Ca_(Ca), Ncore_(Ncore), do_K_(pol.apply_K), k_scale_(pol.k_scale) {
+        if (pol.apply_wK)
+            throw std::runtime_error("REKS cpreks::DfRowJK: no range-separated exchange on the fitted tensor.");
         nso_ = Ca->rowspi()[0];
         nmo_ = Ca->colspi()[0];
         n_active_ = static_cast<int>(active_mo.size());
@@ -1803,20 +1826,22 @@ class DfRowJK final : public RowJK {
         C_DGEMM('T', 'N', n_hi, n_p_, width, 1.0, A_hi, n_hi, B, nmo_, 1.0, hi_t, n_p_);
     }
 
-    // rows = lo_t^T + hi_t^T R of the accumulated partials, R (n_hi x nmo) or null for
-    // n_hi = nmo and R = 1: A_lo^T B + (B^T A_hi) R over the joint index.
+    // rows = k_scale (lo_t^T + hi_t^T R) of the accumulated partials, R (n_hi x nmo)
+    // or null for n_hi = nmo and R = 1: A_lo^T B + (B^T A_hi) R over the joint index
+    // at the policy's exact-exchange scale.
     SharedMatrix fold_rows(const double* lo_t, double* hi_t, int n_hi, double* R) const {
         auto rows = std::make_shared<Matrix>("Krows", n_p_, nmo_);
         double* out = rows->pointer(0)[0];
         if (R) {
-            C_DGEMM('T', 'N', n_p_, nmo_, n_hi, 1.0, hi_t, n_p_, R, nmo_, 0.0, out, nmo_);
+            C_DGEMM('T', 'N', n_p_, nmo_, n_hi, k_scale_, hi_t, n_p_, R, nmo_, 0.0, out, nmo_);
             for (int p = 0; p < nmo_; ++p)
-                for (int o = 0; o < n_p_; ++o) out[static_cast<size_t>(o) * nmo_ + p] += lo_t[static_cast<size_t>(p) * n_p_ + o];
+                for (int o = 0; o < n_p_; ++o)
+                    out[static_cast<size_t>(o) * nmo_ + p] += k_scale_ * lo_t[static_cast<size_t>(p) * n_p_ + o];
         } else {
             for (int p = 0; p < nmo_; ++p)
                 for (int o = 0; o < n_p_; ++o)
                     out[static_cast<size_t>(o) * nmo_ + p] =
-                        lo_t[static_cast<size_t>(p) * n_p_ + o] + hi_t[static_cast<size_t>(p) * n_p_ + o];
+                        k_scale_ * (lo_t[static_cast<size_t>(p) * n_p_ + o] + hi_t[static_cast<size_t>(p) * n_p_ + o]);
         }
         return rows;
     }
@@ -1826,6 +1851,7 @@ class DfRowJK final : public RowJK {
     SharedMatrix Cocc_;
     int Ncore_;
     bool do_K_;
+    double k_scale_;
     int nso_ = 0;
     int nmo_ = 0;
     int n_active_ = 0;
@@ -1844,14 +1870,15 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const SharedMatrix& Ca,
                                    int Ncore,
                                    const std::vector<int>& active_mo_indices,
-                                   bool do_K) {
+                                   const scf::FockExchangePolicy& pol) {
     // The DF backend needs the helper's plain fitted tensor: with wK the STORE
     // helper carries a half-metric tensor instead (and none under wcombine).
     if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
         std::shared_ptr<DFHelper> dfh = mem_df->dfh();
-        if (!dfh->get_do_wK()) return std::make_unique<DfRowJK>(dfh, Ca, Ncore, active_mo_indices, do_K);
+        if (!pol.apply_wK && !dfh->get_do_wK())
+            return std::make_unique<DfRowJK>(dfh, Ca, Ncore, active_mo_indices, pol);
     }
-    return std::make_unique<GenericRowJK>(jk, Ca, Ncore, active_mo_indices, do_K);
+    return std::make_unique<GenericRowJK>(jk, Ca, Ncore, active_mo_indices, pol);
 }
 
 AEffEngine::AEffEngine(const RotationSpace& rot,
@@ -1862,15 +1889,14 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                        int Ncore,
                        const std::vector<int>& active_mo_indices,
                        psi::JK& jk,
-                       double x_alpha,
                        std::shared_ptr<psi::UV> uv_potential,
                        const FockPatternBook& book,
                        const FockCacheMO& cache,
                        psi::UV::MicrostateSet set)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
       pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
-      row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, x_alpha != 0.0)),
-      x_alpha_(x_alpha), uv_(std::move(uv_potential)),
+      row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, pol)),
+      use_x_(pol.apply_K || pol.apply_wK), uv_(std::move(uv_potential)),
       kernel_xc_(!book.rows.empty()), set_(std::move(set)) {
     nmo_ = reel.Ca_fock_transform->colspi()[0];
     nso_ = reel.Ca_fock_transform->rowspi()[0];
@@ -2085,21 +2111,22 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
     // W^{Y,s}_L = Ca Yt N^s_L Ca^T = B_core + sum_i n^s_{L,i} B_i with
     // B_core = (Ca Yt)[:,core] Ca[:,core]^T and B_i = (Ca Yt)[:,a_i] Ca[:,a_i]^T,
     // since every microstate occupation is 0/1 over the same orbital set. J and
-    // K are linear, so ONE RowJK round over the (1 + Na) class densities per
-    // column serves every (L, spin); the microstate weights fold the occupied
-    // rows after (g = x_alpha_, the HF-exchange fraction):
+    // the exchange are linear, so ONE RowJK round over the (1 + Na) class
+    // densities per column serves every (L, spin); the microstate weights fold
+    // the occupied rows after:
     //   I_tot    = 8 S0 J[B_core] + 4 sum_i S1_i J[B_i]
-    //              - g (2 S0 Ks[B_core] + sum_i S1_i Ks[B_i])      (core rows)
+    //              - (2 S0 X[B_core] + sum_i S1_i X[B_i])          (core rows)
     //   I_act[i] = 4 S1_i J[B_core] + 2 sum_j S2_ij J[B_j]
-    //              - g (S1_i Ks[B_core] + sum_j T2_ij Ks[B_j])     (row Ncore + i)
-    //   S0, S1, S2, T2 the pattern sums of the SA ensemble (members),
-    //   Ks[B] = K[B] + K[B]^T, J of the symmetric part R = B + B^T is 2 J[B].
+    //              - (S1_i X[B_core] + sum_j T2_ij X[B_j])         (row Ncore + i)
+    //   S0, S1, S2, T2 the pattern sums of the SA ensemble (members), X[B] the
+    //   exchange rows at the policy's fractions (RowJK), J of the symmetric
+    //   part R = B + B^T is 2 J[B].
     // The f_xc kernel differs per L; its trial densities C_L (R_core + sum_i
     // n^s_{L,i} R_i) are never formed in the AO basis: one grid sweep over the
     // MO values of (Ca Yt)[:, occ] returns the class-weighted MO rows directly.
     {
         const SharedMatrix& Ca = reel_.Ca_fock_transform;
-        const bool use_k = (x_alpha_ != 0.0);
+        const bool use_k = use_x_;
         const bool has_core = Ncore_ > 0;
         const int p_act0 = has_core ? 1 : 0;    // class index of active 0
         const double S0 = S0_;
@@ -2164,17 +2191,17 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
             if (has_core) {
                 for (int i = 0; i < n_active_; ++i) {
                     wJ[i] = 4.0 * S1[i];
-                    wK[i] = -x_alpha_ * S1[i];
+                    wK[i] = -S1[i];
                 }
-                fold(0, 8.0 * S0, -2.0 * x_alpha_ * S0, wJ, wK);
+                fold(0, 8.0 * S0, -2.0 * S0, wJ, wK);
             }
             for (int j = 0; j < n_active_; ++j) {
                 for (int i = 0; i < n_active_; ++i) {
                     const size_t ij = static_cast<size_t>(i) * n_active_ + j;
                     wJ[i] = 2.0 * S2[ij];
-                    wK[i] = -x_alpha_ * T2[ij];
+                    wK[i] = -T2[ij];
                 }
-                fold(p_act0 + j, 4.0 * S1[j], -x_alpha_ * S1[j], wJ, wK);
+                fold(p_act0 + j, 4.0 * S1[j], -S1[j], wJ, wK);
             }
             // f_xc kernel rows: already class-weighted MO rows (core: both spins;
             // active row i: spin-resolved occupation).
@@ -2260,16 +2287,17 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     }
     if (!any) return;
 
-    const bool use_k = (x_alpha_ != 0.0);   // x_alpha == 0: no exchange rows
+    const bool use_k = use_x_;   // no exchange term in the policy: no exchange rows
 
     // Every carrier density is a combination of the active pair densities
     // E_pq = C_p C_q^T: a Fock slot (L, s) aggregates to D^{(L,s)} =
     // sum_terms w C_s C_r^T = sum_pq A_pq E_pq, and an ERI weight reads
-    // J(E_rs). J and K are linear, so ONE RowJK pair round over the
+    // J(E_rs). J and the exchange are linear, so ONE RowJK pair round over the
     // P = Na (Na + 1) / 2 canonical pairs (p <= q; J(E_qp) = J(E_pq),
     // K(E_qp) = K(E_pq)^T) serves every target, and the consumers below read
     // only occupied MO rows:
-    //   Jrows[k] = Cocc^T J(E_k) Ca,   Krows[k] = Cocc^T (K(E_k) + K(E_k)^T) Ca.
+    //   Jrows[k] = Cocc^T J(E_k) Ca,   Krows[k] = Cocc^T X(E_k) Ca,
+    // X the symmetrized exchange at the policy's fractions.
     const int P = n_active_ * (n_active_ + 1) / 2;
     auto pair_index = [&](int p, int q) {
         if (p > q) std::swap(p, q);
@@ -2309,10 +2337,10 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
         std::vector<double>& X = xrs[t].X;
         const SharedMatrix& M_out = M_outs[t];
 
-        // Fock-carrier channel: per slot (L, s), I = 4 J(D) - g Ksym(D)
-        // (g = x_alpha_) on the core rows and 2 (na_i + nb_i) J(D) - g n^s_i
-        // Ksym(D) on active row i, with J(D) = sum_k w_k J(E_k), Ksym(D) =
-        // sum_k w_k Ksym(E_k), w_k = A_pq (p < q), A_pp / 2. The pair weights
+        // Fock-carrier channel: per slot (L, s), I = 4 J(D) - X(D) on the core
+        // rows and 2 (na_i + nb_i) J(D) - n^s_i X(D) on active row i, with
+        // J(D) = sum_k w_k J(E_k), X(D) = sum_k w_k X(E_k) (the exchange rows
+        // at the policy's fractions), w_k = A_pq (p < q), A_pp / 2. The pair weights
         // are summed over the target's slots first; the rows follow as one
         // DAXPY sweep over the stored pair rows. The lagrangian channel's slots
         // are every (L, s) with C^SA_L n^s_{L,from} = 1 at the weight
@@ -2368,11 +2396,11 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
                 double** Kr = use_k ? Krows[k]->pointer(0) : nullptr;
                 for (int u = 0; u < Ncore_; ++u) {
                     C_DAXPY(nmo_, wJ_core[k], Jr[u], 1, core_rows->pointer(0)[u], 1);
-                    if (use_k) C_DAXPY(nmo_, -x_alpha_ * wK_core[k], Kr[u], 1, core_rows->pointer(0)[u], 1);
+                    if (use_k) C_DAXPY(nmo_, -wK_core[k], Kr[u], 1, core_rows->pointer(0)[u], 1);
                 }
                 for (int i = 0; i < n_active_; ++i) {
                     C_DAXPY(nmo_, wJ_act[i][k], Jr[Ncore_ + i], 1, act_rows[i].data(), 1);
-                    if (use_k) C_DAXPY(nmo_, -x_alpha_ * wK_act[i][k], Kr[Ncore_ + i], 1, act_rows[i].data(), 1);
+                    if (use_k) C_DAXPY(nmo_, -wK_act[i][k], Kr[Ncore_ + i], 1, act_rows[i].data(), 1);
                 }
             }
             // f_xc kernel of the carrier densities at each carrier's own

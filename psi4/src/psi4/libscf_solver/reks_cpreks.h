@@ -396,39 +396,44 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
 /// (core block then the active orbitals). Every consumer reads n_p x nmo rows
-///   rows(J[B]) = Cocc^T J[B] Ca,   rows(Ksym[B]) = Cocc^T (K[B] + K[B]^T) Ca
+///   rows(J[B]) = Cocc^T J[B] Ca,
+///   rows(X[B]) = Cocc^T (k_scale (K[B] + K[B]^T) + wk_scale (wK[B] + wK[B]^T)) Ca
 /// of the one-sided class densities B = CY[:, cls] Cocc[:, cls]^T of a rotated
 /// column CY = Ca Yt (cls = the core block, then each active orbital) and of the
-/// canonical active pair densities E_pq = C_p C_q^T (p <= q). Two integral
-/// backends behind one interface, chosen by the SCF JK type: the fitted (Q|mn)
-/// tensor of a MemDFJK (DFHelper transforms, rows as BLAS-3 over the auxiliary
-/// index) or jk.compute() on the densities plus row transforms (exact integrals
-/// for PK / DIRECT / OOC / CD / DiskDF).
+/// canonical active pair densities E_pq = C_p C_q^T (p <= q). The exchange rows
+/// carry the Fock's exchange policy (the exact and the range-separated term at
+/// the functional's fractions; wcombine folds both into wK at scale 1). Two
+/// integral backends behind one interface, chosen by the SCF JK type: the fitted
+/// (Q|mn) tensor of a MemDFJK (DFHelper transforms, rows as BLAS-3 over the
+/// auxiliary index; exact exchange only) or jk.compute() on the densities plus
+/// row transforms (exact integrals for PK / DIRECT / OOC / CD / DiskDF, and every
+/// range-separated case).
 class RowJK {
    public:
     virtual ~RowJK() = default;
 
-    /// rows_J[c][k], rows_Ksym[c][k] (n_p x nmo) for column c of CYs (nso x n_p,
+    /// rows_J[c][k], rows_X[c][k] (n_p x nmo) for column c of CYs (nso x n_p,
     /// the window columns of Ca Yt) and class k (the core block when Ncore > 0,
-    /// then active i). rows_Ksym stays empty without exchange.
+    /// then active i). rows_X stays empty without exchange.
     virtual void column_rows(const std::vector<SharedMatrix>& CYs,
                              std::vector<std::vector<SharedMatrix>>& rows_J,
-                             std::vector<std::vector<SharedMatrix>>& rows_Ksym) = 0;
+                             std::vector<std::vector<SharedMatrix>>& rows_X) = 0;
 
-    /// Jrows[k], Krows[k] (n_p x nmo) of the active pairs p <= q in the order
-    /// p outer, q from p (k = p Na - p (p - 1) / 2 + q - p); Krows stays empty
+    /// Jrows[k], Xrows[k] (n_p x nmo) of the active pairs p <= q in the order
+    /// p outer, q from p (k = p Na - p (p - 1) / 2 + q - p); Xrows stays empty
     /// without exchange.
     virtual void pair_rows(std::vector<SharedMatrix>& Jrows,
-                           std::vector<SharedMatrix>& Krows) = 0;
+                           std::vector<SharedMatrix>& Xrows) = 0;
 };
 
 /// The RowJK backend of the SCF's JK object: DF rows on a MemDFJK without
-/// range-separated exchange, generic rows otherwise.
+/// range-separated exchange, generic rows otherwise. The exchange rows follow
+/// the policy's terms and scales.
 std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const SharedMatrix& Ca,
                                    int Ncore,
                                    const std::vector<int>& active_mo_indices,
-                                   bool do_K);
+                                   const scf::FockExchangePolicy& pol);
 
 /// Matrix-free SA response operator A_eff = A - Omega H_nn^{-1} Omega^T
 /// over the full rotation space, absolute convention, plus the
@@ -451,7 +456,6 @@ class AEffEngine {
                int Ncore,
                const std::vector<int>& active_mo_indices,
                psi::JK& jk,
-               double x_alpha,
                std::shared_ptr<psi::UV> uv_potential,
                const FockPatternBook& book,
                const FockCacheMO& cache,
@@ -531,7 +535,7 @@ class AEffEngine {
     int Ncore_;
     std::vector<int> active_mo_;
     std::unique_ptr<RowJK> row_jk_;        ///< occupied JK rows of the 2e channels
-    double x_alpha_;
+    bool use_x_ = false;                   ///< the policy carries an exchange term
     std::shared_ptr<psi::UV> uv_;          ///< f_xc kernel; null = HF content
     bool kernel_xc_ = false;               ///< the book carries XC pattern rows
 

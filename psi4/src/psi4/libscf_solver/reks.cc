@@ -261,6 +261,21 @@ REKS::~REKS() {
 
 void REKS::setup_potential() {
     if (functional_->needs_xc()) {
+        // The microstate XC sweeps evaluate the semilocal functional at each
+        // microstate density. GRAC reshapes the potential after this clone is
+        // taken (HF::subclass_init sets the shift on the RV potential only), and
+        // VV10 is a nonlocal functional of one density with no per-microstate
+        // energy or potential here: both would be silently dropped from the
+        // ensemble energy and Focks.
+        if (options_.get_double("DFT_GRAC_SHIFT") != 0.0)
+            reks::report::input_error(
+                "DFT_GRAC_SHIFT is not available with REKS: the asymptotic correction "
+                "enters no microstate XC potential.", false);
+        if (functional_->needs_vv10())
+            reks::report::input_error(
+                "VV10 nonlocal correlation (" + functional_->name() + ") is not available "
+                "with REKS: no per-microstate VV10 energy or potential; choose a "
+                "functional without the -V/NL term.", false);
         polarized_functional_ = functional_->build_polarized();
         uv_potential_ = std::make_shared<psi::UV>(polarized_functional_, basisset_, options_);
         uv_potential_->initialize();
@@ -296,11 +311,6 @@ void REKS::release_uv_potential() {
 void REKS::save_density_and_energy() { Dold_->copy(Da_); }
 
 double REKS::compute_initial_E() { return nuclearrep_ + Da_->vector_dot(H_); }
-
-void REKS::damping_update(double damp) {
-    Da_->scale(1.0 - damp);
-    Da_->axpy(damp, Dold_);
-}
 
 int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
                                   int n_loaded, int h) {
@@ -698,7 +708,7 @@ void REKS::finalize() {
             e_extra.push_back(reel_.E_L[sa_cassette_.n_catalog_microstates() + e]);
         reks::report::print_sa_energy_decomposition(
             sa_cassette_, e_config, e_extra,
-            energies_["REKS SA"], energies_["IPR Penalty"], energies_["VV10"]);
+            energies_["REKS SA"], energies_["IPR Penalty"]);
     }
 
     print_ipr_final_diagnostic();
@@ -897,6 +907,13 @@ void REKS::finalize() {
                 df_metric_half_inverse_ = dfh->metric_power_matrix(-0.5);
         }
     }
+
+    // The density of record for the driver's properties (oeprop, Da()/Db()):
+    // half the SA-ensemble density (1/2) sum_L C_L (D^a_L + D^b_L) on the
+    // orbitals the driver reads back (Ca_). The SCF loop leaves Da_ at the
+    // aufbau occupation of the active window, which is not the ensemble
+    // density once a FON leaves 2.
+    if (catalog_.data && !sa_cassette_.microstates().empty()) form_sa_densities();
 
     // SCF workspace and engines are released; state the gradient phase and
     // the driver still need stays untouched.
@@ -2114,6 +2131,25 @@ void REKS::reks_common_init() {
             "REKS requires C1 symmetry, but the molecule has " + std::to_string(nirrep_) +
             " irreps. Add 'symmetry c1' to the molecule.", false);
 
+    // Stock SCF features that act on the aufbau density or the single-determinant
+    // occupation, which the ensemble Fock build never reads: the SCF iterator adds
+    // the PCM/DDX/PE reaction-field potential to external_potentials_ (folded into
+    // the Fock by RHF/UHF only) from Da_, and MOM/FRAC reorder or fractionalize the
+    // aufbau occupation of Ca_.
+    for (const char* opt : {"PCM", "DDX", "PE"})
+        if (options_.get_bool(opt))
+            reks::report::input_error(
+                std::string(opt) + " is not available with REKS: the reaction-field potential "
+                "enters no microstate Fock and its energy would read the aufbau density.", false);
+    if (options_.get_int("MOM_START") != 0)
+        reks::report::input_error(
+            "MOM_START is not available with REKS: the ensemble has no single-determinant "
+            "occupation to follow.", false);
+    if (options_.get_int("FRAC_START") != 0)
+        reks::report::input_error(
+            "FRAC_START is not available with REKS: fractional occupations are the "
+            "ensemble's own FONs.", false);
+
     lambda_ipr_ = options_.get_double("REKS_DELOC_IPR_PENALTY");
     ipr_method_ = options_.get_str   ("REKS_DELOC_IPR_METHOD");
     if (lambda_ipr_ < 0.0)
@@ -3249,6 +3285,36 @@ void REKS::form_Da_from_core() {
                 1.0, Dp[0], nso);
 }
 
+// Da_ (= Db_) <- half the SA-ensemble density on Ca_: the core columns at
+// occupation 1 plus every active orbital at half its ensemble occupation
+// (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i}) over the SA pool, the FON of
+// compute_all_f_eff. The pool folds each spin-mirror pair into one stored
+// microstate at twice the weight, so only the spin-summed occupation is
+// physical; the restricted aliasing Db_ = Da_ stays.
+void REKS::form_sa_densities() {
+    const int nso = Ca_->rowspi()[0];
+    const int n_active = sa_cassette_.n_active_orbitals();
+    const int n_p = Ncore_ + n_active;
+    std::vector<double> occ(static_cast<size_t>(n_active), 0.0);
+    for (int L : sa_cassette_.microstates()) {
+        const double c = reel_.C_L[L];
+        if (c == 0.0) continue;
+        const auto& m = sa_cassette_.microstate(L);
+        for (int i = 0; i < n_active; ++i) occ[i] += 0.5 * c * (m.alpha[i] + m.beta[i]);
+    }
+    // The window C_win = [core | active] of Ca_ and its occupation-weighted copy.
+    auto C_win = std::make_shared<Matrix>("C_win", nso, n_p);
+    double** Cp = Ca_->pointer(0);
+    for (int mu = 0; mu < nso; ++mu) {
+        for (int u = 0; u < Ncore_; ++u) C_win->pointer(0)[mu][u] = Cp[mu][u];
+        for (int i = 0; i < n_active; ++i) C_win->pointer(0)[mu][Ncore_ + i] = Cp[mu][active_mo_indices_[i]];
+    }
+    auto W_win = C_win->clone();
+    for (int i = 0; i < n_active; ++i) W_win->scale_column(0, Ncore_ + i, occ[i]);
+    C_DGEMM('N', 'T', nso, nso, n_p, 1.0, W_win->pointer(0)[0], n_p, C_win->pointer(0)[0], n_p, 0.0,
+            Da_->pointer(0)[0], nso);
+}
+
 void REKS::build_base_densities() {
     timer_on("REKS: build_base_densities");
     ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr,
@@ -3360,24 +3426,18 @@ void REKS::build_sa_focks() {
             *jk_, *functional_, J_, K_, wK_, G_, need_full_mo_diag());
     }
 
-    // Closed-shell RV grid sweep: needed for pure-GGA virt-virt XC (folds Va_
-    // into G_, x_alpha < 0.01) or the VV10 nonlocal energy vv10_E_rv_. A
-    // hybrid without VV10 reads neither, so the sweep is skipped.
-    const bool rv_G_gga = functional_->is_gga() && functional_->x_alpha() < 0.01;
-    const bool rv_xc_live = functional_->needs_xc() && rv_potential_ &&
-        (rv_G_gga || functional_->needs_vv10());
-    if (rv_xc_live) {
+    // Closed-shell RV grid sweep: needed for the pure-GGA virt-virt XC block
+    // only (folds Va_ into G_, x_alpha < 0.01); a hybrid skips the sweep.
+    const bool rv_G_gga = functional_->needs_xc() && rv_potential_ && functional_->is_gga() &&
+                          functional_->x_alpha() < 0.01;
+    if (rv_G_gga) {
         timer_on("REKS: xc_compute (sa rv)");
         ScopedStage _ss_rv(reports(4) ? &scf_iter_times_ : nullptr, "xc_compute_sa_rv");
         rv_potential_->set_D({Da_});
         rv_potential_->compute_V({Va_});
-        vv10_E_rv_ = functional_->needs_vv10()
-                         ? rv_potential_->quadrature_values()["VV10"]
-                         : 0.0;
-        if (rv_G_gga) G_->add(Va_);
+        G_->add(Va_);
         timer_off("REKS: xc_compute (sa rv)");
     } else {
-        vv10_E_rv_ = 0.0;
         // This functional never sweeps RV; its point workers rebuild lazily if one is asked for.
         if (rv_potential_) rv_potential_->release_point_workers();
     }
@@ -3844,21 +3904,10 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         throw PSIEXCEPTION(
             "REKS::build_si_gradient_data: no gradient deck (set SI_REKS_GRAD).");
     }
-    if (functional_->needs_xc()) {
-        if (functional_->ansatz() >= 2)
-            throw PSIEXCEPTION(
-                "REKS::build_si_gradient_data: no analytic SI gradient for "
-                "MGGA functionals; use dertype=0.");
-        if (functional_->needs_vv10())
-            throw PSIEXCEPTION(
-                "REKS::build_si_gradient_data: no analytic SI gradient for "
-                "VV10 functionals; use dertype=0.");
-        if (functional_->is_x_lrc())
-            throw PSIEXCEPTION(
-                "REKS::build_si_gradient_data: no analytic SI gradient for "
-                "LRC functionals (trial-wK kernel not implemented); use "
-                "dertype=0.");
-    }
+    if (functional_->needs_xc() && functional_->ansatz() >= 2)
+        throw PSIEXCEPTION(
+            "REKS::build_si_gradient_data: no analytic SI gradient for "
+            "MGGA functionals; use dertype=0.");
     ScopedStage _ss_grd(stage_bucket(), "grad_response_data");
 
     outfile->Printf("\n");
@@ -4019,8 +4068,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
-                                  active_mo_indices_, *jk_, functional_->x_alpha(),
-                                  uv_potential_, book, cache, std::move(set));
+                                  active_mo_indices_, *jk_, uv_potential_, book, cache,
+                                  std::move(set));
     aeff.set_memo(kernel_memo_);
     aeff.set_stage_bucket(stage_bucket());
     _ss_gen.release();
@@ -4391,11 +4440,6 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     if (!uv_potential_)
         throw PSIEXCEPTION(
             "compute_active_xc_hessian: the functional carries XC but no UV potential is alive.");
-    if (functional_->needs_vv10())
-        throw PSIEXCEPTION(
-            "REKS TRAH: the act-act orbital Hessian needs the XC kernel of the active rotations, "
-            "which the microstate kernel sweep provides for local functionals only (no VV10). "
-            "Run this functional with REKS_USE_TRAH false (GVB-DIIS).");
     for (int i = 0; i < n_act; ++i)
         if (active_mo_indices_[i] != Ncore_ + i)
             throw PSIEXCEPTION(
@@ -6424,7 +6468,7 @@ void REKS::form_C_read_guess_update() {
 }
 
 // SAD-guess branch returns the RHF-style component energy of Da_; the converged
-// branch returns the SA total E_total = E_SA + E_pen + vv10 (E_SA = sum_L C_L E_L),
+// branch returns the SA total E_total = E_SA + E_pen (E_SA = sum_L C_L E_L),
 // or the stand-on-best override when armed.
 double REKS::compute_E() {
     if (sad_ && iteration_ <= 0) {
@@ -6433,12 +6477,8 @@ double REKS::compute_E() {
         double coulomb_E = 2.0 * Da_->vector_dot(J_);
 
         double XC_E = 0.0;
-        double VV10_E = 0.0;
         if (functional_->needs_xc() && rv_potential_) {
             XC_E = rv_potential_->quadrature_values()["FUNCTIONAL"];
-        }
-        if (functional_->needs_vv10() && rv_potential_) {
-            VV10_E = rv_potential_->quadrature_values()["VV10"];
         }
 
         double exchange_E = 0.0;
@@ -6463,10 +6503,9 @@ double REKS::compute_E() {
         energies_["One-Electron"] = one_electron_E;
         energies_["Two-Electron"] = coulomb_E + exchange_E;
         energies_["XC"] = XC_E;
-        energies_["VV10"] = VV10_E;
         energies_["-D"] = dashD_E;
 
-        return nuclearrep_ + one_electron_E + coulomb_E + exchange_E + XC_E + VV10_E + dashD_E;
+        return nuclearrep_ + one_electron_E + coulomb_E + exchange_E + XC_E + dashD_E;
     }
 
     double kinetic_E = 2.0 * Da_->vector_dot(T_);
@@ -6509,7 +6548,7 @@ double REKS::compute_E() {
 
     double dashD_E = scalar_variable("-D Energy");
     double E_pen   = compute_ipr_penalty_energy();
-    double E_total = E_SA + E_pen + vv10_E_rv_ + dashD_E;
+    double E_total = E_SA + E_pen + dashD_E;
 
     energies_["Nuclear"]      = nuclearrep_;
     energies_["One-Electron"] = one_electron_E;
@@ -6518,7 +6557,6 @@ double REKS::compute_E() {
     energies_["-D"]           = dashD_E;
     energies_["REKS SA"]      = E_SA;
     energies_["IPR Penalty"]  = E_pen;
-    energies_["VV10"]         = vv10_E_rv_;
     energies_["Total Energy"] = E_total;
 
     if (reports(5)) {

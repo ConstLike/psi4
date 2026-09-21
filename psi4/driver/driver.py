@@ -683,17 +683,12 @@ def gradient(name, **kwargs):
         _reks_analytic_eri = _reks_scf_type in ('PK', 'DIRECT', 'OUT_OF_CORE',
                                                 'DF', 'MEM_DF', 'DISK_DF')
         _reks_ipr = core.get_option('SCF', 'REKS_DELOC_IPR_PENALTY') != 0.0
-        from psi4.driver.procrouting.dft import functionals as _dft_functionals
-        _reks_disp = (_dft_functionals.get(lowername) or {}).get("dispersion") or {}
-        _reks_vv10 = (core.has_option_changed("SCF", "DFT_VV10_B")
-                      or _reks_disp.get("type") == "nl"
-                      or bool(_reks_disp.get("nlc", False)))
         if not _reks_is_sa:
-            # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid)
-            # functional (MGGA and LRC have no f_xc kernel in the response
-            # solve), a JK-derivative engine, an emitted gradient catalog for
-            # the variant, and an SI pool to target. Any number of ordered
-            # roots; the followed (first-listed) target's gradient is
+            # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid,
+            # range-separated) functional (MGGA has no f_xc kernel in the
+            # response solve), a JK-derivative engine, an emitted gradient
+            # catalog for the variant, and an SI pool to target. Any number of
+            # ordered roots; the followed (first-listed) target's gradient is
             # returned, every order is published.
             _reks_orders = (core.get_option('SCF', 'SI_REKS_GRAD')
                             if core.has_option_changed('SCF', 'SI_REKS_GRAD') else [])
@@ -731,14 +726,10 @@ def gradient(name, **kwargs):
                 _reks_sup = _reks_build_sup(lowername, restricted=False)[0]
                 if _reks_sup.is_meta():
                     _reks_si_why.append(f"functional {lowername} (MGGA)")
-                if _reks_sup.is_x_lrc():
-                    _reks_si_why.append(f"functional {lowername} (LRC)")
             if not _reks_analytic_eri:
                 _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
             if _reks_ipr:
                 _reks_si_why.append("REKS_DELOC_IPR_PENALTY != 0")
-            if _reks_vv10:
-                _reks_si_why.append("VV10")
             if not _reks_catalog:
                 _reks_si_why.append("no gradient catalog for this REKS variant")
             if not _reks_si_pool:
@@ -766,13 +757,9 @@ def gradient(name, **kwargs):
             raise ValidationError(
                 f"gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the SA-REKS energy "
                 f"but not to the analytic gradient. Use 'dertype=0' (finite differences).")
-        elif _reks_dt == 1 and _reks_vv10:
-            raise ValidationError(
-                f"gradient: VV10 contributes to the SA-REKS energy but not to the "
-                f"analytic gradient. Use 'dertype=0' (finite differences).")
-        elif _reks_dt is None and (not _reks_analytic_eri or _reks_ipr or _reks_vv10):
+        elif _reks_dt is None and (not _reks_analytic_eri or _reks_ipr):
             _reks_why = (f"SCF_TYPE {_reks_scf_type}" if not _reks_analytic_eri
-                         else ("REKS_DELOC_IPR_PENALTY != 0" if _reks_ipr else "VV10"))
+                         else "REKS_DELOC_IPR_PENALTY != 0")
             raise ValidationError(
                 f"gradient: the analytic SA-REKS gradient is unavailable with "
                 f"{_reks_why}. Use 'dertype=0' (finite differences):\n"
