@@ -37,6 +37,14 @@
 #include <malloc.h>
 #include <unistd.h>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
+// mallinfo2() carries size_t fields; before glibc 2.33 only the int-field mallinfo() exists.
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+#define REKS_HAVE_MALLINFO2 1
+#else
+#define REKS_HAVE_MALLINFO2 0
+#endif
 #endif
 
 namespace psi {
@@ -51,6 +59,46 @@ bool task_footprint(task_vm_info_data_t& info) {
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     return task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info),
                      &count) == KERN_SUCCESS;
+}
+}  // namespace
+#elif !REKS_HAVE_MALLINFO2
+namespace {
+// The process-wide totals close the malloc_info() document: the arena memory
+// obtained from the system, the free chunks in the bins (fast and rest) and the
+// mmap'd blocks, all as size_t. The last occurrence of a tag is that summary.
+std::uint64_t last_size(const std::string& doc, const char* tag) {
+    const std::string::size_type at = doc.rfind(tag);
+    if (at == std::string::npos) return 0;
+    const std::string::size_type size = doc.find("size=\"", at);
+    if (size == std::string::npos) return 0;
+    return std::strtoull(doc.c_str() + size + 6, nullptr, 10);
+}
+
+// Arena bytes in use, exact on a glibc whose mallinfo() still carries int fields.
+// mallinfo() gives uordblks modulo 2^32; malloc_info() gives the 64-bit arena size
+// minus the binned free chunks, which exceeds uordblks by the top chunk of each
+// arena only. The top chunk is trimmed above M_TRIM_THRESHOLD and so stays far
+// below 2^32, which fixes the multiple of 2^32 that mallinfo() lost.
+bool arena_in_use(std::uint64_t& arena, std::uint64_t& mmapped) {
+    char* buf = nullptr;
+    size_t len = 0;
+    FILE* f = open_memstream(&buf, &len);
+    if (f == nullptr) return false;
+    const int rc = malloc_info(0, f);
+    std::fclose(f);
+    if (rc != 0 || buf == nullptr) {
+        std::free(buf);
+        return false;
+    }
+    const std::string doc(buf, len);
+    std::free(buf);
+    const std::uint64_t upper = last_size(doc, "<system type=\"current\"") -
+                                last_size(doc, "<total type=\"fast\"") -
+                                last_size(doc, "<total type=\"rest\"");
+    const std::uint64_t residue = static_cast<unsigned int>(mallinfo().uordblks);
+    arena = upper - ((upper - residue) & 0xFFFFFFFFu);
+    mmapped = last_size(doc, "<total type=\"mmap\"");
+    return true;
 }
 }  // namespace
 #endif
@@ -92,8 +140,14 @@ std::uint64_t heap_in_use() {
     return static_cast<std::uint64_t>(st.size_in_use);
 #else
     // uordblks: bytes in the malloc arena; hblkhd: bytes in mmap'd blocks bypassing it.
+#if REKS_HAVE_MALLINFO2
     const struct mallinfo2 mi = mallinfo2();
     return static_cast<std::uint64_t>(mi.uordblks) + static_cast<std::uint64_t>(mi.hblkhd);
+#else
+    std::uint64_t arena = 0, mmapped = 0;
+    if (!arena_in_use(arena, mmapped)) return 0;
+    return arena + mmapped;
+#endif
 #endif
 }
 

@@ -107,7 +107,8 @@ def _clear_guess_mo_swaps(caller):
 
     Both are one-time permutations applied on GUESS=READ; left set, they
     re-permute already-ordered orbitals and flip-flop the active space at
-    every findif point.
+    every findif point. A single analytic computation reads the restart file
+    once and keeps them.
     """
     if core.get_global_option('GUESS_MO_SWAPS').strip():
         core.print_out(f"  {caller}: clearing SCF GUESS_MO_SWAPS "
@@ -773,7 +774,6 @@ def gradient(name, **kwargs):
         if core.get_global_option('WRITER_FILE_LABEL') == '':
             core.set_global_option('WRITER_FILE_LABEL', molecule.name() or 'gradient')
         _stage_restart_npy(molecule, kwargs['restart_file'], 'gradient')
-        _clear_guess_mo_swaps('gradient')
 
     # Are we planning?
     plan = task_planner.task_planner("gradient", lowername, molecule, **kwargs)
@@ -785,7 +785,10 @@ def gradient(name, **kwargs):
         return plan
 
     elif not isinstance(plan, AtomicComputer):
-        # Advanced "Computer" active
+        # Advanced "Computer" active: many points read the staged checkpoint in turn,
+        # so the one-time READ-guess reorderings are dropped before the first.
+        if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
+            _clear_guess_mo_swaps('gradient')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
@@ -1642,7 +1645,6 @@ def hessian(name, **kwargs):
         if core.get_global_option('WRITER_FILE_LABEL') == '':
             core.set_global_option('WRITER_FILE_LABEL', molecule.name() or 'hessian')
         _stage_restart_npy(molecule, kwargs['restart_file'], 'hessian')
-        _clear_guess_mo_swaps('hessian')
 
     # Are we planning?
     plan = task_planner.task_planner("hessian", lowername, molecule, **kwargs)
@@ -1654,7 +1656,10 @@ def hessian(name, **kwargs):
         return plan
 
     elif not isinstance(plan, AtomicComputer):
-        # Advanced "Computer" active
+        # Advanced "Computer" active: many points read the staged checkpoint in turn,
+        # so the one-time READ-guess reorderings are dropped before the first.
+        if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
+            _clear_guess_mo_swaps('hessian')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
