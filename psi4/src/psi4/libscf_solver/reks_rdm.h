@@ -40,9 +40,13 @@ namespace rdm {
 
 /// Diabatic 1-RDM in the active orbital basis, CSR over the configuration rows of
 /// si_cassette.K_indices. Row K lists the cells the catalog declares for that row,
-/// ascending in (L, pq) with pq = p*n_active + q. Blocks the catalog does not
-/// declare are identically zero and carry no entry; a declared cell is kept even
-/// when its value vanishes at the current FONs.
+/// ascending in (L, pq) with pq = p*n_active + q. Off-diagonal blocks are ORDERED:
+///   rho^(KL)_{pq} = gamma^{K,L}_{pq} = <K|E_pq|L>,   rho^(LK) = (rho^(KL))^T,
+/// no symmetrization; a symmetric operator reads their symmetric part 0.5(G + G^T)
+/// through the elementwise contraction sum_pq rho_pq O_pq, an antisymmetric one
+/// (angular momentum, nabla, derivative coupling) their antisymmetric part. Blocks
+/// the catalog does not declare are identically zero and carry no entry; a declared
+/// cell is kept even when its value vanishes at the current FONs.
 /// Diagonal blocks hold p == q only:
 ///   rho^(KK)_{pp} = sum_M C_M^(K)(fons) * (alpha[p] + beta[p]),
 /// p != q inside K = L being identically zero in REKS.
@@ -62,23 +66,13 @@ struct DiabaticRdm {
 DiabaticRdm diabatic(const studio::Reel&      reel,
                      const studio::Cassette&  si_cassette);
 
-/// Signed/ordered variant of diabatic(): same CSR layout and diagonal blocks, but
-/// off-diagonal blocks are the ordered transition RDM gamma^{K_i,K_j}_{p,q}
-/// (compute_RDM_block_signed, no symmetrization). Its antisymmetric part is the
-/// orbital derivative-coupling density; its symmetric part equals the diabatic()
-/// block. Every ordered off-diagonal block is emitted whole rather than only the
-/// cells the symmetric table declares: a pair whose symmetric part vanishes can
-/// still carry an antisymmetric part, which is the content this build exists for.
-DiabaticRdm diabatic_signed(const studio::Reel&      reel,
-                            const studio::Cassette&  si_cassette);
-
-/// Antisymmetric active block of the signed adiabatic transition RDM for state
-/// pair (I, J): M[p*N_act + q] = gamma^IJ[p][q] - gamma^IJ[q][p], sliced from
-/// rho_adiab_signed (adiabatic() of diabatic_signed()) with block layout
-/// rho_adiab[((I*n_si + J)*N_act + p)*N_act + q].
+/// Antisymmetric active block of the adiabatic transition RDM for state pair
+/// (I, J): M[p*N_act + q] = gamma^IJ[p][q] - gamma^IJ[q][p], the orbital
+/// derivative-coupling density, sliced from adiabatic()'s output with block layout
+/// rho_adiab[((I*stride + J)*N_act + p)*N_act + q], stride = sir.n_report().
 std::vector<double> residual_antisym_block(
-    const std::vector<double>& rho_adiab_signed,
-    int I, int J, int n_si, int N_act);
+    const std::vector<double>& rho_adiab,
+    int I, int J, int stride, int N_act);
 
 /// Adiabatic cross-state 1-RDM tensor in the active orbital basis. Layout
 ///   rho_adiab[((I*n_rep + J)*n_active + p)*n_active + q]

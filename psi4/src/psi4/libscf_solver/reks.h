@@ -648,36 +648,52 @@ class REKS : public HF {
     /// si_results_. No-op if already run (si_computed_).
     void compute_si();
 
-    /// Result of state-property computation: permanent/transition dipoles + osc strengths.
+    /// Result of state-property computation, all in atomic units. Transition
+    /// quantities are packed over pairs I < J (si_pair_index) and read the ordered
+    /// block <I|E_pq|J> with I the lower state: the electric moment is even under
+    /// I <-> J, the magnetic and velocity moments and the rotatory strengths odd.
     struct SIProperties {
         /// Every member is sized over the reported states n_rep = SIResult::n_report():
         /// n_pairs = n_rep*(n_rep-1)/2, and si_pair_index takes n_rep as its bound.
-        std::vector<std::array<double, 3>> perm_dipole;   ///< [n_rep], atomic units
-        std::vector<std::array<double, 3>> trans_dipole;  ///< [n_pairs], atomic units
-        std::vector<double> osc_str;                      ///< [n_pairs]
+        std::vector<std::array<double, 3>> perm_dipole;   ///< [n_rep]
+        std::vector<std::array<double, 3>> trans_dipole;  ///< [n_pairs] <I|mu|J>, mu = -r
+        std::vector<std::array<double, 3>> vel_dipole;    ///< [n_pairs] <I|nabla|J>
+        /// [n_pairs] m_IJ = 0.5 <I|-(r x nabla)|J>, the real vector Im<J|m|I> of the
+        /// magnetic moment m = -L/2 (unit e hbar/m_e = 2 mu_B); origin of the frame.
+        std::vector<std::array<double, 3>> mag_dipole;
+        std::vector<double> osc_str;    ///< [n_pairs] f = 2/3 dE |mu|^2
+        std::vector<double> osc_vel;    ///< [n_pairs] f = 2/(3 dE) |<nabla>|^2
+        std::vector<double> rot_len;    ///< [n_pairs] R = mu . m
+        std::vector<double> rot_vel;    ///< [n_pairs] R = -(<nabla> . m)/dE
         /// Adiabatic 1-RDM tensor, block-row stride n_rep: block [I*n_rep+J]*N_act^2.
-        /// Diagonal (I=J) = permanent state density; off-diagonal (I!=J) = transition
-        /// 1-RDM. Empty when no diabatic RDM.
+        /// Diagonal (I=J) = permanent state density; off-diagonal (I!=J) = ordered
+        /// transition 1-RDM <I|E_pq|J>. Empty when no diabatic RDM.
         std::vector<double> rho_adiab;
     };
 
-    /// Cassette-independent dipole data: nuclear + core dipole and the active-block
-    /// MO dipole over the frozen orbitals (Ca_fock_transform).
-    struct DipoleIntegralCache {
+    /// Cassette-independent one-electron property integrals over the frozen orbitals
+    /// (Ca_fock_transform): nuclear + core dipole and the active blocks of the dipole
+    /// (electron charge included), of -(r x nabla) as libmints stores it, and of
+    /// nabla; the two derivative operators are antisymmetric, so only their active
+    /// blocks carry cross-state content. Origin (0,0,0) of the frame throughout.
+    struct PropertyIntegralCache {
         std::array<double, 3> mu_nuc  = {0.0, 0.0, 0.0};
         std::array<double, 3> mu_core = {0.0, 0.0, 0.0};
-        std::array<std::vector<double>, 3> d_act;   ///< [axis][p*N_act+q]
+        std::array<std::vector<double>, 3> d_act;   ///< [axis][p*N_act+q] dipole
+        std::array<std::vector<double>, 3> l_act;   ///< [axis][p*N_act+q] -(r x nabla)
+        std::array<std::vector<double>, 3> n_act;   ///< [axis][p*N_act+q] nabla
     };
 
-    /// Build the cassette-independent dipole integrals.
-    DipoleIntegralCache build_dipole_integral_cache() const;
+    /// Build the cassette-independent property integrals.
+    PropertyIntegralCache build_property_integral_cache() const;
 
-    /// Pure: permanent + transition dipoles + oscillator strengths for the given
-    /// SI cassette and its diagonalized result.
+    /// Pure: permanent dipoles, electric/velocity/magnetic transition moments,
+    /// oscillator and rotatory strengths for the given SI cassette and its
+    /// diagonalized result.
     SIProperties compute_state_properties(const reks::studio::Cassette& cassette,
                                           const reks::SIResult& sir,
                                           const reks::rdm::DiabaticRdm& rho_diab,
-                                          const DipoleIntegralCache& dip) const;
+                                          const PropertyIntegralCache& ints) const;
 
     /// Always-on MO-consistency block (Ca vs Ca_fock_transform; window around active).
     void print_mo_consistency() const;
@@ -698,7 +714,8 @@ class REKS : public HF {
     /// generation, scheme) the cassette populates, labelled by generation_letter.
     void print_fon_table(const reks::studio::Cassette& cassette) const;
 
-    /// Trans dipoles + oscillator strengths (K labels module).
+    /// Permanent dipoles, transition moments (electric, magnetic, velocity),
+    /// oscillator and rotatory strengths (K labels module).
     void print_state_dipoles(const SIProperties& props, int K,
                              const reks::SIResult& sir) const;
 

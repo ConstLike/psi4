@@ -810,12 +810,12 @@ void REKS::finalize() {
         si_computed_ = false;
         compute_si();
 
-        // Cassette-independent dipole integrals, built once (frozen orbitals).
-        DipoleIntegralCache dip_cache;
+        // Cassette-independent property integrals, built once (frozen orbitals).
+        PropertyIntegralCache prop_ints;
         if (reks::studio::has_diabatic_rdm(catalog_)) {
-            timer_on("REKS: dipole_mo_cache");
-            dip_cache = build_dipole_integral_cache();
-            timer_off("REKS: dipole_mo_cache");
+            timer_on("REKS: property_mo_cache");
+            prop_ints = build_property_integral_cache();
+            timer_off("REKS: property_mo_cache");
         }
 
         bool mo_consistency_printed = false;
@@ -840,7 +840,7 @@ void REKS::finalize() {
                 timer_off("REKS: build_diabatic_rdm");
             }
 
-            SIProperties props = compute_state_properties(cassette, sir, rho_diab, dip_cache);
+            SIProperties props = compute_state_properties(cassette, sir, rho_diab, prop_ints);
 
             const auto& sa_micro = sa_cassette_.microstates();
             if (!sa_micro.empty() &&
@@ -4121,31 +4121,29 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // SA-ensemble weights C_sa[L] over the global L space (extras included).
     const std::vector<double>& C_sa = book.W[book.sa_full];
 
-    // Residual-NAC ingredients per coupling pair: the signed adiabatic
-    // transition-RDM antisymmetric block M (orbital channel) and the sa-space
-    // FON weight w (FON channel).
+    // Residual-NAC ingredients per coupling pair: the antisymmetric block M of the
+    // ordered adiabatic transition RDM (orbital channel) and the sa-space FON
+    // weight w (FON channel).
     std::vector<std::vector<double>> pair_M_active;
     std::vector<std::vector<double>> pair_w;
     pair_M_active.reserve(grad_deck_.nac_pairs.size());
     pair_w.reserve(grad_deck_.nac_pairs.size());
     if (!grad_deck_.nac_pairs.empty()) {
         ScopedStage _ss_grf(stage_bucket(), "grad_residual_fon");
-        std::vector<reks::rdm::DiabaticRdm> diab_signed(si_cassettes_.size());
-        std::vector<std::vector<double>>    adiab_signed(si_cassettes_.size());
+        std::vector<std::vector<double>> adiab(si_cassettes_.size());
         std::vector<char> built(si_cassettes_.size(), 0);
         for (const auto& pr : grad_deck_.nac_pairs) {
             const int ce = pr.cassette;
             const auto& cassette = si_cassettes_[ce];
             const auto& sir = si_results_[ce];
             if (!built[ce]) {
-                diab_signed[ce] = reks::rdm::diabatic_signed(reel_, cassette);
-                adiab_signed[ce] =
-                    reks::rdm::adiabatic(diab_signed[ce], cassette, sir);
+                adiab[ce] = reks::rdm::adiabatic(reks::rdm::diabatic(reel_, cassette),
+                                                 cassette, sir);
                 built[ce] = 1;
             }
             // adiabatic() blocks its output at the report stride, not at n_states.
             pair_M_active.push_back(reks::rdm::residual_antisym_block(
-                adiab_signed[ce], pr.I, pr.J, sir.n_report(),
+                adiab[ce], pr.I, pr.J, sir.n_report(),
                 cassette.n_active_orbitals()));
             pair_w.push_back(reks::cpreks::residual_fon_weight(
                 cassette, sir, reel_.fon_state[cassette.sector()], pr.I, pr.J,
@@ -6799,55 +6797,52 @@ SharedMatrix REKS::SI_overlap() const {
     return S;
 }
 
-REKS::DipoleIntegralCache REKS::build_dipole_integral_cache() const {
-    DipoleIntegralCache dip;
+REKS::PropertyIntegralCache REKS::build_property_integral_cache() const {
+    PropertyIntegralCache ints;
     const int N_act  = sa_cassette_.n_active_orbitals();
     const size_t N2  = static_cast<size_t>(N_act) * N_act;
 
-    // AO dipole integrals + nuclear dipole.
     auto mints = std::make_shared<MintsHelper>(basisset_);
-    std::vector<SharedMatrix> ao_dip = mints->ao_dipole();  // [0]=x, [1]=y, [2]=z
+    const Vector3 mu_nuc = molecule_->nuclear_dipole();
+    for (int axis = 0; axis < 3; ++axis) ints.mu_nuc[axis] = mu_nuc[axis];
 
-    for (int A = 0; A < molecule_->natom(); ++A) {
-        double Z = molecule_->Z(A);
-        dip.mu_nuc[0] += Z * molecule_->x(A);
-        dip.mu_nuc[1] += Z * molecule_->y(A);
-        dip.mu_nuc[2] += Z * molecule_->z(A);
-    }
-
-    // AO -> MO dipole. Must use reel_.Ca_fock_transform (same MOs as F_MO / active_mo_indices_).
+    // AO -> MO. Must use reel_.Ca_fock_transform (same MOs as F_MO / active_mo_indices_).
     auto C = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
     int nso = C->rowspi()[0];
     int nmo = C->colspi()[0];
 
-    // Each axis is half-transformed onto the core+active columns of C (contiguous
-    // prefix [0, n_occ)) and contracted back over those columns only; the full MO
-    // dipole is never formed.
+    // Each AO operator is half-transformed onto the core+active columns of C
+    // (contiguous prefix [0, n_occ)) and contracted back over those columns only;
+    // the full MO matrix is never formed. One operator lives at a time.
     const int n_occ = active_mo_indices_.empty() ? Ncore_ : active_mo_indices_.back() + 1;
     double** Cp_d = C->pointer(0);
     std::vector<double> T(static_cast<size_t>(nso) * n_occ);
-    for (int axis = 0; axis < 3; ++axis) {
-        // T = D_ao C_occ   (nso x n_occ)
-        C_DGEMM('N', 'N', nso, n_occ, nso, 1.0, ao_dip[axis]->pointer(0)[0], nso, Cp_d[0], nmo,
-                0.0, T.data(), n_occ);
-        // Core contribution: 2 * sum_{p<Ncore_} d_pp.
-        for (int p = 0; p < Ncore_; ++p)
-            dip.mu_core[axis] +=
-                2.0 * C_DDOT(nso, &Cp_d[0][p], nmo, T.data() + p, n_occ);
-        // d_act[axis][p*N_act+q] = c_{a_p} . (D_ao c_{a_q}).
-        dip.d_act[axis].resize(N2);
-        for (int p = 0; p < N_act; ++p)
-            for (int q = 0; q < N_act; ++q)
-                dip.d_act[axis][p * N_act + q] =
-                    C_DDOT(nso, &Cp_d[0][active_mo_indices_[p]], nmo,
-                           T.data() + active_mo_indices_[q], n_occ);
-    }
-    return dip;
+    auto active_blocks = [&](const std::vector<SharedMatrix>& ao,
+                             std::array<std::vector<double>, 3>& act, double* core) {
+        for (int axis = 0; axis < 3; ++axis) {
+            // T = O_ao C_occ   (nso x n_occ)
+            C_DGEMM('N', 'N', nso, n_occ, nso, 1.0, ao[axis]->pointer(0)[0], nso, Cp_d[0], nmo,
+                    0.0, T.data(), n_occ);
+            // Core contribution of a symmetric operator: 2 * sum_{p<Ncore_} O_pp.
+            if (core)
+                for (int p = 0; p < Ncore_; ++p)
+                    core[axis] += 2.0 * C_DDOT(nso, &Cp_d[0][p], nmo, T.data() + p, n_occ);
+            // act[axis][p*N_act+q] = c_{a_p} . (O_ao c_{a_q}) over the contiguous
+            // active columns [a_0, a_0 + N_act).
+            act[axis].resize(N2);
+            C_DGEMM('T', 'N', N_act, N_act, nso, 1.0, &Cp_d[0][Ncore_], nmo, T.data() + Ncore_, n_occ,
+                    0.0, act[axis].data(), N_act);
+        }
+    };
+    active_blocks(mints->ao_dipole(), ints.d_act, ints.mu_core.data());
+    active_blocks(mints->ao_angular_momentum(), ints.l_act, nullptr);
+    active_blocks(mints->ao_nabla(), ints.n_act, nullptr);
+    return ints;
 }
 
 REKS::SIProperties REKS::compute_state_properties(
     const reks::studio::Cassette& cassette, const reks::SIResult& sir,
-    const reks::rdm::DiabaticRdm& rho_diab, const DipoleIntegralCache& dip) const {
+    const reks::rdm::DiabaticRdm& rho_diab, const PropertyIntegralCache& ints) const {
     timer_on("REKS: compute_state_properties");
     ScopedStage _ss_csp(reports(4) ? &post_scf_times_ : nullptr, "state_properties");
     SIProperties out;
@@ -6868,40 +6863,62 @@ REKS::SIProperties REKS::compute_state_properties(
     const int n_pairs = n_rep * (n_rep - 1) / 2;
     const size_t N2   = static_cast<size_t>(N_act) * N_act;
 
-    // Adiabatic 1-RDM rho^(IJ)_adiab = sum_{K,L} c_I^K c_J^L rho^(KL)_diab.
+    // Ordered adiabatic 1-RDM rho^(IJ) = sum_{K,L} c_I^K c_J^L rho^(KL), bra I.
     std::vector<double> rho_adiab =
         reks::rdm::adiabatic(rho_diab, cassette, sir);
 
     out.perm_dipole.assign(n_rep, {0.0, 0.0, 0.0});
     out.trans_dipole.assign(n_pairs, {0.0, 0.0, 0.0});
+    out.vel_dipole.assign(n_pairs, {0.0, 0.0, 0.0});
+    out.mag_dipole.assign(n_pairs, {0.0, 0.0, 0.0});
     out.osc_str.assign(n_pairs, 0.0);
+    out.osc_vel.assign(n_pairs, 0.0);
+    out.rot_len.assign(n_pairs, 0.0);
+    out.rot_vel.assign(n_pairs, 0.0);
 
-    // mu_IJ[axis] = Tr[rho^(IJ)_adiab d_act[axis]] = sum_pq rho^(IJ)_pq d_pq.
-    auto contract_axis = [&](int I, int J, int axis) -> double {
+    // <I|O|J> = sum_pq rho^(IJ)_pq O_pq, elementwise: a symmetric O reads the
+    // symmetric part of the block, an antisymmetric one (nabla, r x nabla) its
+    // antisymmetric part, so the same ordered block serves every operator.
+    auto contract = [&](int I, int J, const std::array<std::vector<double>, 3>& op,
+                        double scale) -> std::array<double, 3> {
         const double* blk = &rho_adiab[(static_cast<size_t>(I) * n_rep + J) * N2];
-        double s = 0.0;
-        for (size_t pq = 0; pq < N2; ++pq) s += blk[pq] * dip.d_act[axis][pq];
-        return s;
+        std::array<double, 3> v = {0.0, 0.0, 0.0};
+        for (int axis = 0; axis < 3; ++axis) {
+            double s = 0.0;
+            for (size_t pq = 0; pq < N2; ++pq) s += blk[pq] * op[axis][pq];
+            v[axis] = scale * s;
+        }
+        return v;
+    };
+    auto dot = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     };
 
-    // Permanent dipoles: mu_nuc + mu_core + Tr[rho^(II) d_active].
-    for (int I = 0; I < n_rep; ++I)
+    for (int I = 0; I < n_rep; ++I) {
+        const auto mu_act = contract(I, I, ints.d_act, 1.0);
         for (int axis = 0; axis < 3; ++axis)
-            out.perm_dipole[I][axis] =
-                dip.mu_nuc[axis] + dip.mu_core[axis] + contract_axis(I, I, axis);
+            out.perm_dipole[I][axis] = ints.mu_nuc[axis] + ints.mu_core[axis] + mu_act[axis];
+    }
 
-    // Transition dipoles mu_IJ; oscillator strength f = (2/3) dE |mu_IJ|^2.
-    int idx = 0;
+    // Transition moments of the pair (I, J), I the lower state, as TDSCF defines
+    // them (scf_response.py): mu = <I|mu|J>, p = <I|nabla|J>, m = 0.5 <I|-(r x nabla)|J>
+    // with 0.5 the Bohr magneton; f_len = 2/3 dE |mu|^2, f_vel = 2/(3 dE) |p|^2,
+    // R_len = mu . m, R_vel = -(p . m)/dE. A degenerate pair has no velocity-gauge
+    // strengths (division by dE = 0 is left to speak for itself).
     for (int I = 0; I < n_rep; ++I) {
         for (int J = I + 1; J < n_rep; ++J) {
-            for (int axis = 0; axis < 3; ++axis)
-                out.trans_dipole[idx][axis] = contract_axis(I, J, axis);
-            double dE  = sir.energies[J] - sir.energies[I];
-            double mu2 = 0.0;
-            for (int a = 0; a < 3; ++a)
-                mu2 += out.trans_dipole[idx][a] * out.trans_dipole[idx][a];
-            out.osc_str[idx] = (2.0 / 3.0) * dE * mu2;
-            ++idx;
+            const int idx = reks::si_pair_index(I, J, n_rep);
+            const auto mu = contract(I, J, ints.d_act, 1.0);
+            const auto p  = contract(I, J, ints.n_act, 1.0);
+            const auto m  = contract(I, J, ints.l_act, 0.5);
+            const double dE = sir.energies[J] - sir.energies[I];
+            out.trans_dipole[idx] = mu;
+            out.vel_dipole[idx]   = p;
+            out.mag_dipole[idx]   = m;
+            out.osc_str[idx] = (2.0 / 3.0) * dE * dot(mu, mu);
+            out.osc_vel[idx] = 2.0 / (3.0 * dE) * dot(p, p);
+            out.rot_len[idx] = dot(mu, m);
+            out.rot_vel[idx] = -dot(p, m) / dE;
         }
     }
 
@@ -6933,21 +6950,40 @@ void REKS::print_state_dipoles(const SIProperties& props, int K,
     // props is already sized to the reported states.
     const int n_rep = static_cast<int>(props.perm_dipole.size());
     if (n_rep < 1) return;
-    const int n_pairs = n_rep * (n_rep - 1) / 2;
-    if (n_pairs <= 0) return;
 
     // PsiOutStream::Printf flushes the stream on every call, so lines are batched
     // into one call per kFlushBytes of text.
     constexpr size_t kFlushBytes = 64u << 10;
     std::string buf;
     buf.reserve(kFlushBytes + 128);
-    char cell[128];
+    char cell[192];
     auto emit = [&](bool force) {
         if (buf.size() >= kFlushBytes || (force && !buf.empty())) {
             outfile->Printf(buf);
             buf.clear();
         }
     };
+    auto norm = [](const std::array<double, 3>& v) {
+        return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    };
+
+    outfile->Printf("\n    %s Permanent Dipole Moments (a.u.)\n",
+                    reks::report::next_table_tag().c_str());
+    outfile->Printf("    -------------------------------\n");
+    outfile->Printf("      %-12s %12s %12s %12s %12s\n", "State", "mu_x", "mu_y", "mu_z", "|mu|");
+    for (int I = 0; I < n_rep; I++) {
+        const auto& mu = props.perm_dipole[I];
+        snprintf(cell, sizeof(cell), "      S%-11d %12.6f %12.6f %12.6f %12.6f\n",
+                 I, mu[0], mu[1], mu[2], norm(mu));
+        buf.append(cell);
+        emit(false);
+    }
+    emit(true);
+    outfile->Printf("    -------------------------------\n");
+    if (n_rep < 2) {
+        outfile->Printf("\n");
+        return;
+    }
 
     outfile->Printf("\n    %s Transition Dipole Moments (a.u.)\n",
                     reks::report::next_table_tag().c_str());
@@ -6955,13 +6991,9 @@ void REKS::print_state_dipoles(const SIProperties& props, int K,
     outfile->Printf("      %-12s %12s %12s %12s %12s\n", "Pair", "mu_x", "mu_y", "mu_z", "|mu|");
     for (int I = 0; I < n_rep; I++) {
         for (int J = I + 1; J < n_rep; J++) {
-            const int idx = reks::si_pair_index(I, J, n_rep);
-            double mx = props.trans_dipole[idx][0];
-            double my = props.trans_dipole[idx][1];
-            double mz = props.trans_dipole[idx][2];
-            double mag = std::sqrt(mx * mx + my * my + mz * mz);
+            const auto& mu = props.trans_dipole[reks::si_pair_index(I, J, n_rep)];
             snprintf(cell, sizeof(cell), "      S%d -> S%-6d %12.6f %12.6f %12.6f %12.6f\n",
-                     I, J, mx, my, mz, mag);
+                     I, J, mu[0], mu[1], mu[2], norm(mu));
             buf.append(cell);
             emit(false);
         }
@@ -6969,20 +7001,46 @@ void REKS::print_state_dipoles(const SIProperties& props, int K,
     emit(true);
     outfile->Printf("    --------------------------------\n");
 
-    outfile->Printf("\n    %s Oscillator Strengths\n", reks::report::next_table_tag().c_str());
-    outfile->Printf("    --------------------\n");
-    outfile->Printf("      %-12s %12s %12s\n", "Pair", "f", "dE (eV)");
+    // m = 0.5 <I|-(r x nabla)|J> (unit 2 mu_B), p = <I|nabla|J>; both about the
+    // frame origin, so m of a pair with a nonzero electric moment moves with it.
+    outfile->Printf("\n    %s Magnetic and Velocity Transition Dipole Moments (a.u., origin 0)\n",
+                    reks::report::next_table_tag().c_str());
+    outfile->Printf("    ----------------------------------------------------------------\n");
+    outfile->Printf("      %-12s %12s %12s %12s %12s %12s %12s %12s %12s\n", "Pair",
+                    "m_x", "m_y", "m_z", "|m|", "p_x", "p_y", "p_z", "|p|");
     for (int I = 0; I < n_rep; I++) {
         for (int J = I + 1; J < n_rep; J++) {
-            double dE = sir.energies[J] - sir.energies[I];
-            snprintf(cell, sizeof(cell), "      S%d -> S%-6d %12.5f %12.4f\n",
-                     I, J, props.osc_str[reks::si_pair_index(I, J, n_rep)], dE * pc_hartree2ev);
+            const int idx = reks::si_pair_index(I, J, n_rep);
+            const auto& m = props.mag_dipole[idx];
+            const auto& p = props.vel_dipole[idx];
+            snprintf(cell, sizeof(cell),
+                     "      S%d -> S%-6d %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f\n",
+                     I, J, m[0], m[1], m[2], norm(m), p[0], p[1], p[2], norm(p));
             buf.append(cell);
             emit(false);
         }
     }
     emit(true);
-    outfile->Printf("    --------------------\n");
+    outfile->Printf("    ----------------------------------------------------------------\n");
+
+    outfile->Printf("\n    %s Oscillator and Rotatory Strengths (a.u.; R_len origin-dependent)\n",
+                    reks::report::next_table_tag().c_str());
+    outfile->Printf("    ----------------------------------------------------------------\n");
+    outfile->Printf("      %-12s %12s %12s %12s %12s %12s\n", "Pair", "f_len", "f_vel", "R_len",
+                    "R_vel", "dE (eV)");
+    for (int I = 0; I < n_rep; I++) {
+        for (int J = I + 1; J < n_rep; J++) {
+            const int idx = reks::si_pair_index(I, J, n_rep);
+            const double dE = sir.energies[J] - sir.energies[I];
+            snprintf(cell, sizeof(cell), "      S%d -> S%-6d %12.5f %12.5f %12.6f %12.6f %12.4f\n",
+                     I, J, props.osc_str[idx], props.osc_vel[idx], props.rot_len[idx],
+                     props.rot_vel[idx], dE * pc_hartree2ev);
+            buf.append(cell);
+            emit(false);
+        }
+    }
+    emit(true);
+    outfile->Printf("    ----------------------------------------------------------------\n");
     outfile->Printf("\n");
 }
 
@@ -7058,26 +7116,32 @@ void REKS::register_si_wfn_variables(int K, int s,
         record_k_only("SSR OVERLAP SPARSE", S_sp);  // pre-diagonalization
     }
 
-    // State properties (physical states only); empty for catalogs without a diabatic RDM.
+    // State properties (physical states only), atomic units throughout; empty for
+    // catalogs without a diabatic RDM.
     const bool have_props = !props.perm_dipole.empty();
     if (have_props) {
         auto pdm = std::make_shared<Matrix>("SSR PERMANENT DIPOLES" + suf, n_rep, 3);
         for (int I = 0; I < n_rep; ++I)
             for (int a = 0; a < 3; ++a)
-                pdm->set(0, I, a, props.perm_dipole[I][a] * pc_dipmom_au2debye);
+                pdm->set(0, I, a, props.perm_dipole[I][a]);
         record("SSR PERMANENT DIPOLES", pdm);
     }
 
-    // props.trans_dipole / props.osc_str are packed upper-triangular over n_rep.
+    // Pair arrays are packed upper-triangular over n_rep (si_pair_index), the pair
+    // (I, J) read with I the lower state as bra: the electric moment is even under
+    // I <-> J, the magnetic/velocity moments and the rotatory strengths odd.
     const int n_pairs = n_rep * (n_rep - 1) / 2;
     if (have_props && n_pairs > 0) {
-        auto tdm = std::make_shared<Matrix>("SSR TRANSITION DIPOLES" + suf, n_pairs, 3);
-        for (int I = 0; I < n_rep; ++I)
-            for (int J = I + 1; J < n_rep; ++J) {
-                const int idx = reks::si_pair_index(I, J, n_rep);
-                for (int a = 0; a < 3; ++a) tdm->set(0, idx, a, props.trans_dipole[idx][a]);
-            }
-        record("SSR TRANSITION DIPOLES", tdm);
+        auto pair_vectors = [&](const std::string& base,
+                                const std::vector<std::array<double, 3>>& v) {
+            auto M = std::make_shared<Matrix>(base + suf, n_pairs, 3);
+            for (int idx = 0; idx < n_pairs; ++idx)
+                for (int a = 0; a < 3; ++a) M->set(0, idx, a, v[idx][a]);
+            record(base, M);
+        };
+        pair_vectors("SSR TRANSITION DIPOLES", props.trans_dipole);
+        pair_vectors("SSR MAGNETIC TRANSITION DIPOLES", props.mag_dipole);
+        pair_vectors("SSR VELOCITY TRANSITION DIPOLES", props.vel_dipole);
 
         auto osc = std::make_shared<Matrix>("SSR OSCILLATOR STRENGTHS" + suf, n_rep, n_rep);
         for (int I = 0; I < n_rep; ++I)
@@ -7087,18 +7151,28 @@ void REKS::register_si_wfn_variables(int K, int s,
                 osc->set(0, J, I, f);
             }
         record("SSR OSCILLATOR STRENGTHS", osc);
+
+        auto osc_vel = std::make_shared<Matrix>("SSR OSCILLATOR STRENGTHS VELOCITY" + suf, n_pairs, 1);
+        auto rot = std::make_shared<Matrix>("SSR ROTATORY STRENGTHS" + suf, n_pairs, 2);
+        for (int idx = 0; idx < n_pairs; ++idx) {
+            osc_vel->set(0, idx, 0, props.osc_vel[idx]);
+            rot->set(0, idx, 0, props.rot_len[idx]);
+            rot->set(0, idx, 1, props.rot_vel[idx]);
+        }
+        record("SSR OSCILLATOR STRENGTHS VELOCITY", osc_vel);
+        record("SSR ROTATORY STRENGTHS", rot);
     }
 
     if (have_props && n_rep > 1) {
         auto ddm = std::make_shared<Matrix>("SSR DIFFERENCE DIPOLES" + suf, n_rep - 1, 3);
         for (int I = 1; I < n_rep; ++I)
             for (int a = 0; a < 3; ++a)
-                ddm->set(0, I - 1, a,
-                        (props.perm_dipole[I][a] - props.perm_dipole[0][a]) * pc_dipmom_au2debye);
+                ddm->set(0, I - 1, a, props.perm_dipole[I][a] - props.perm_dipole[0][a]);
         record("SSR DIFFERENCE DIPOLES", ddm);
     }
 
-    // Cross-state diabatic 1-RDM rho^(KL), K/L over config space. Row j is
+    // Cross-state diabatic 1-RDM rho^(KL) = <K|E_pq|L>, ordered (K != L blocks are not
+    // symmetrized; (L,K) is the transpose), K/L over config space. Row j is
     // [flat index (K*n + L)*N_act^2 + p*N_act + q, value], exact in double up to 2^53
     // (far above n^2*N_act^2). Exported nonzeros only; the catalog's declared cells can
     // vanish exactly at a given FON snapshot.
@@ -7126,8 +7200,9 @@ void REKS::register_si_wfn_variables(int K, int s,
         }
     }
 
-    // Adiabatic 1-RDM rho^(IJ): rows I*n_rep+J, cols p*N_act+q. rdm::adiabatic stores
-    // the blocks at the same stride.
+    // Adiabatic 1-RDM rho^(IJ) = <I|E_pq|J> (bra I; the (J,I) block is the transpose,
+    // off-diagonal blocks are not symmetrized): rows I*n_rep+J, cols p*N_act+q.
+    // rdm::adiabatic stores the blocks at the same stride.
     if (reks::studio::has_diabatic_rdm(catalog_) && !props.rho_adiab.empty()) {
         const int N_act = sa_cassette_.n_active_orbitals();
         const size_t N2 = static_cast<size_t>(N_act) * N_act;

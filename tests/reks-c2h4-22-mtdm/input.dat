@@ -1,0 +1,215 @@
+#! SI-REKS(2,2) magnetic and velocity transition dipoles, rotatory strengths.
+#! Ethylene twisted by 30 deg about the C=C axis (D2, chiral), BHHLYP/6-31G(d),
+#! 2SA/3SI. Three gates on one molecule:
+#!   (a) closed-form (2,2) oracle, catalog-independent: the ordered transition
+#!       RDMs of the PPS/OSS/DES configurations from Slater rules, contracted with
+#!       the active-block dipole, angular-momentum and nabla integrals of the
+#!       published orbitals, reproduce every SSR property array (bra = lower state);
+#!   (b) translation: the molecule displaced by T gives the same energies, FONs,
+#!       |p|, f_vel, R_vel, and m' = m - 0.5 T x p (origin at the frame origin);
+#!   (c) sign of the velocity-gauge rotatory strength of S0 -> S1 agrees with
+#!       TDA/BHHLYP for the same HOMO -> LUMO (pi -> pi*) transition.
+
+import numpy as np
+
+psi4.set_memory("2 GB")
+
+# Rigid CH2 fragments (HCH = 117.6 deg, R_CH = 1.086 A), C=C = 1.34 A along z; the
+# CH2 at -z is rotated by 30 deg about z.
+R_CC = 1.34
+TWIST = np.radians(30.0)
+dx = 1.086 * np.sin(np.radians(58.8))
+dz = 1.086 * np.cos(np.radians(58.8))
+zc = R_CC / 2.0
+ATOMS = [
+    ("C", 0.0, 0.0, +zc),
+    ("C", 0.0, 0.0, -zc),
+    ("H", +dx, 0.0, +zc + dz),
+    ("H", -dx, 0.0, +zc + dz),
+    ("H", +dx * np.cos(TWIST), +dx * np.sin(TWIST), -zc - dz),
+    ("H", -dx * np.cos(TWIST), -dx * np.sin(TWIST), -zc - dz),
+]
+
+
+def make_mol(shift=(0.0, 0.0, 0.0)):
+    lines = ["0 1"]
+    for sym, x, y, z in ATOMS:
+        lines.append(f"{sym} {x + shift[0]:.10f} {y + shift[1]:.10f} {z + shift[2]:.10f}")
+    lines += ["symmetry c1", "no_reorient", "no_com"]
+    return psi4.geometry("\n".join(lines))
+
+
+OPTS = {
+    "basis": "6-31G(d)",
+    "scf_type": "pk",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 300,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "dft_grid_name": "SG1",
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+    "si_reks_configs": [[0, 1, 2]],
+    "reks_report_level": 3,
+    "fail_on_maxiter": True,
+}
+
+PAIRS = [(0, 1), (0, 2), (1, 2)]   # si_pair_index order for three states
+
+
+def ssr_run(shift):
+    psi4.core.clean()
+    psi4.core.clean_options()
+    mol = make_mol(shift)
+    psi4.set_options(OPTS)
+    e, wfn = psi4.energy("bhhlyp", return_wfn=True)
+    arr = lambda name: np.asarray(wfn.array_variable(name))
+    out = {
+        "E": arr("SSR ENERGIES").ravel()[:3],
+        "C": arr("REKS C PATH B"),
+        "ncore": int(round(arr("REKS NCORE")[0, 0])),
+        "n_a": float(arr("REKS FON")[0, 0]),
+        "coef": arr("SSR COEFFICIENTS K=0")[:3, :3],
+        "perm": arr("SSR PERMANENT DIPOLES K=0"),
+        "mu": arr("SSR TRANSITION DIPOLES K=0"),
+        "m": arr("SSR MAGNETIC TRANSITION DIPOLES K=0"),
+        "p": arr("SSR VELOCITY TRANSITION DIPOLES K=0"),
+        "f": arr("SSR OSCILLATOR STRENGTHS K=0"),
+        "f_vel": arr("SSR OSCILLATOR STRENGTHS VELOCITY K=0").ravel(),
+        "R": arr("SSR ROTATORY STRENGTHS K=0"),
+        "rho": arr("SSR 1-RDM ADIABATIC K=0"),
+    }
+    mints = psi4.core.MintsHelper(wfn.basisset())
+    out["ao"] = {
+        "d": [np.asarray(M) for M in mints.ao_dipole()],
+        "A": [np.asarray(M) for M in mints.ao_angular_momentum()],
+        "N": [np.asarray(M) for M in mints.ao_nabla()],
+    }
+    nuc = mol.nuclear_dipole()
+    out["mu_nuc"] = np.array([nuc[0], nuc[1], nuc[2]])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# (a) closed-form (2,2) oracle
+# ---------------------------------------------------------------------------
+ref = ssr_run((0.0, 0.0, 0.0))
+n_a = ref["n_a"]
+n_b = 2.0 - n_a
+sa, sb = np.sqrt(n_a), np.sqrt(n_b)
+
+# Ordered configuration blocks gamma^{K,L}_pq = <K|E_pq|L>, K,L in (PPS, OSS, DES),
+# active orbitals (a, b) = (0, 1); Slater rules on
+#   PPS = sqrt(n_a/2)|a abar| - sqrt(n_b/2)|b bbar|,  OSS = (|a bbar| + |b abar|)/sqrt2,
+#   DES = sqrt(n_b/2)|a abar| + sqrt(n_a/2)|b bbar|.
+G = np.zeros((3, 3, 2, 2))
+G[0, 0] = np.diag([n_a, n_b])
+G[1, 1] = np.diag([1.0, 1.0])
+G[2, 2] = np.diag([n_b, n_a])
+G[0, 1] = np.array([[0.0, sa], [-sb, 0.0]])          # <PPS|E_ab|OSS> = +sqrt n_a, _ba = -sqrt n_b
+G[1, 2] = np.array([[0.0, sa], [sb, 0.0]])           # <OSS|E_ab|DES> = +sqrt n_a, _ba = +sqrt n_b
+G[0, 2] = np.diag([sa * sb, -sa * sb])               # <PPS|E_aa|DES> = +sqrt(n_a n_b), _bb = -
+for K in range(3):
+    for L in range(K + 1, 3):
+        G[L, K] = G[K, L].T
+
+C = ref["C"]
+nc = ref["ncore"]
+C_act = C[:, nc:nc + 2]
+C_core = C[:, :nc]
+act = {k: [C_act.T @ M @ C_act for M in v] for k, v in ref["ao"].items()}
+core_dip = np.array([2.0 * np.trace(C_core.T @ M @ C_core) for M in ref["ao"]["d"]])
+
+c = ref["coef"]                       # c[I, K]
+gamma = np.einsum("ik,jl,klpq->ijpq", c, c, G)   # gamma^{IJ}_pq = <I|E_pq|J>
+
+
+def contract(blk, ops):
+    return np.array([np.sum(blk * O) for O in ops])
+
+
+# Permanent dipoles and the antisymmetric part of the diagonal blocks.
+for I in range(3):
+    mu_I = ref["mu_nuc"] + core_dip + contract(gamma[I, I], act["d"])
+    for k in range(3):
+        compare_values(mu_I[k], ref["perm"][I, k], 8, f"oracle permanent dipole S{I} axis {k}")  #TEST
+    blk = ref["rho"][I * 3 + I].reshape(2, 2)
+    compare_values(0.0, float(np.abs(blk - blk.T).max()), 10, f"state density S{I} symmetric")  #TEST
+
+# Transition properties, pair-packed I < J, bra = lower state.
+for idx, (I, J) in enumerate(PAIRS):
+    dE = ref["E"][J] - ref["E"][I]
+    mu = contract(gamma[I, J], act["d"])
+    p = contract(gamma[I, J], act["N"])
+    m = 0.5 * contract(gamma[I, J], act["A"])
+    for k in range(3):
+        compare_values(mu[k], ref["mu"][idx, k], 8, f"oracle mu S{I}->S{J} axis {k}")  #TEST
+        compare_values(p[k], ref["p"][idx, k], 8, f"oracle p S{I}->S{J} axis {k}")     #TEST
+        compare_values(m[k], ref["m"][idx, k], 8, f"oracle m S{I}->S{J} axis {k}")     #TEST
+    compare_values(2.0 / 3.0 * dE * mu @ mu, ref["f"][I, J], 8, f"oracle f_len S{I}->S{J}")        #TEST
+    compare_values(2.0 / (3.0 * dE) * p @ p, ref["f_vel"][idx], 8, f"oracle f_vel S{I}->S{J}")     #TEST
+    compare_values(mu @ m, ref["R"][idx, 0], 8, f"oracle R_len S{I}->S{J}")                        #TEST
+    compare_values(-(p @ m) / dE, ref["R"][idx, 1], 8, f"oracle R_vel S{I}->S{J}")                 #TEST
+
+# The S0 -> S1 (pi -> pi*) pair carries both moments in the twisted molecule.
+compare_values(1.0, float(np.linalg.norm(ref["m"][0]) > 1.0e-2), 1.0e-12, "m(S0->S1) nonzero")  #TEST
+compare_values(1.0, float(np.linalg.norm(ref["mu"][0]) > 1.0e-2), 1.0e-12, "mu(S0->S1) nonzero")  #TEST
+
+# ---------------------------------------------------------------------------
+# (b) translation
+# ---------------------------------------------------------------------------
+T_ANG = np.array([0.9, -0.6, 1.3])
+sh = ssr_run(tuple(T_ANG))
+T = T_ANG / psi4.constants.bohr2angstroms
+for I in range(3):
+    compare_values(ref["E"][I], sh["E"][I], 8, f"translated energy S{I}")  #TEST
+compare_values(n_a, sh["n_a"], 6, "translated FON")  #TEST
+for idx, (I, J) in enumerate(PAIRS):
+    p0, p1 = ref["p"][idx], sh["p"][idx]
+    s = 1.0 if p0 @ p1 >= 0.0 else -1.0          # SI eigenvector phases are arbitrary per run
+    m_expect = ref["m"][idx] - 0.5 * np.cross(T, p0)
+    for k in range(3):
+        compare_values(m_expect[k], s * sh["m"][idx, k], 6, f"translated m S{I}->S{J} axis {k}")  #TEST
+        compare_values(p0[k], s * p1[k], 6, f"translated p S{I}->S{J} axis {k}")                  #TEST
+        compare_values(ref["mu"][idx, k], s * sh["mu"][idx, k], 6, f"translated mu S{I}->S{J} axis {k}")  #TEST
+    compare_values(ref["f_vel"][idx], sh["f_vel"][idx], 6, f"translated f_vel S{I}->S{J}")  #TEST
+    compare_values(ref["R"][idx, 1], sh["R"][idx, 1], 6, f"translated R_vel S{I}->S{J}")    #TEST
+    R_len_expect = ref["R"][idx, 0] - 0.5 * ref["mu"][idx] @ np.cross(T, p0)
+    compare_values(R_len_expect, sh["R"][idx, 0], 6, f"translated R_len S{I}->S{J}")        #TEST
+
+# ---------------------------------------------------------------------------
+# (c) sign of R_vel(S0 -> S1) against TDA/BHHLYP
+# ---------------------------------------------------------------------------
+psi4.core.clean()
+psi4.core.clean_options()
+make_mol()
+psi4.set_options({
+    "basis": "6-31G(d)",
+    "scf_type": "pk",
+    "reference": "rhf",
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "dft_grid_name": "SG1",
+    "tdscf_states": 3,
+    "tdscf_tda": True,
+})
+_, wfn_td = psi4.energy("td-bhhlyp", return_wfn=True)
+X = np.asarray(wfn_td.array_variable("TD-DFT ROOT 0 -> ROOT 1 RIGHT EIGENVECTOR ALPHA"))
+i_max, a_max = np.unravel_index(np.argmax(np.abs(X)), X.shape)
+compare_integers(X.shape[0] - 1, int(i_max), "TDA S1 dominant hole = HOMO")      #TEST
+compare_integers(0, int(a_max), "TDA S1 dominant particle = LUMO")               #TEST
+R_tda_vel = float(wfn_td.variable("TD-DFT ROOT 0 -> ROOT 1 ROTATORY STRENGTH (VEL)"))
+R_tda_len = float(wfn_td.variable("TD-DFT ROOT 0 -> ROOT 1 ROTATORY STRENGTH (LEN)"))
+psi4.core.print_out(f"\n  R(S0->S1) a.u.   SSR: len {ref['R'][0, 0]:+.6f}  vel {ref['R'][0, 1]:+.6f}"
+                    f"   TDA: len {R_tda_len:+.6f}  vel {R_tda_vel:+.6f}\n")
+compare_values(np.sign(R_tda_vel), np.sign(ref["R"][0, 1]), 12, "sign R_vel(S0->S1) SSR == TDA")  #TEST

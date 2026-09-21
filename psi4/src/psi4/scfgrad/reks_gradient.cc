@@ -318,6 +318,18 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     // applies the target's scale (NacModel), and names the publication.
     SharedMatrix followed_total;
     reks::ScopedStage _ss_asm(stages, "grad_assemble");
+
+    // Relaxed dipole of each SI state: mu = mu_nuc + sum_{mu nu} P^r D, reusing P^r
+    // from the one-electron gradient terms above. AO dipole integrals carry the
+    // electron charge; origin at (0,0,0).
+    std::vector<SharedMatrix> ao_dipole;
+    Vector3 mu_nuc;
+    if (std::any_of(targets.begin(), targets.end(),
+                    [](const SweepTarget& s) { return s.kind == SweepKind::State; })) {
+        ao_dipole = mints->ao_dipole();
+        mu_nuc = molecule->nuclear_dipole();
+    }
+
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
         const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
@@ -426,18 +438,26 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         const std::string pair_tag = std::to_string(d.I) + " " + std::to_string(d.J) +
                                      " CASSETTE " + std::to_string(d.cassette);
         switch (d.kind) {
-            case SweepKind::State:
+            case SweepKind::State: {
+                auto root_name = [&](const std::string& what) {
+                    return "SSR ROOT " + std::to_string(d.root) + " " + what + " CASSETTE " +
+                           std::to_string(d.cassette);
+                };
                 total->set_name("SI Total Gradient");
-                wfn->set_array_variable("SSR ROOT " + std::to_string(d.root) +
-                                            " GRADIENT CASSETTE " + std::to_string(d.cassette),
-                                        total);
-                // Relaxed density P^r of the target (AO, symmetric); published
-                // on the analytic path only (FD routing has no P^r).
-                wfn->set_array_variable("SSR ROOT " + std::to_string(d.root) +
-                                            " RELAXED DENSITY CASSETTE " +
-                                            std::to_string(d.cassette),
-                                        d.P_ao);
+                wfn->set_array_variable(root_name("GRADIENT"), total);
+                // Relaxed density P^r of the target (AO, symmetric) and its dipole;
+                // published on the analytic path only (FD routing has no P^r).
+                wfn->set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
+                auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
+                for (int k = 0; k < 3; ++k)
+                    mu->set(0, 0, k, mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]));
+                const double* m = mu->pointer(0)[0];
+                outfile->Printf("    relaxed dipole (a.u.): %14.8f %14.8f %14.8f   |mu| = %12.8f\n",
+                                m[0], m[1], m[2],
+                                std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]));
+                wfn->set_array_variable(root_name("RELAXED DIPOLE"), mu);
                 break;
+            }
             case SweepKind::SA:
                 total->set_name("Total Gradient");
                 break;

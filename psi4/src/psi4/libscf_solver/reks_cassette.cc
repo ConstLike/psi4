@@ -85,23 +85,6 @@ long long find_pair_index(const Catalog& cat, int K_i, int K_j) {
     return (lo < end && key_j[lo] == K_j) ? lo : -1;
 }
 
-// Ordered (signed) transition-RDM block of the pair (K_i < K_j), null when absent. The
-// table is CSR over key_i with key_j ascending inside a row.
-const GammaBlock* rdm_row(const Catalog& cat, const uint8_t* base, int K_i, int K_j) {
-    const int*        row_ptr = cat.gamma_row_ptr(base);
-    const GammaBlock* rows    = cat.gamma_block(base);
-    if (row_ptr == nullptr || rows == nullptr) return nullptr;
-    if (K_i < 0 || K_i >= cat.data->n_configs) return nullptr;
-    const int end = row_ptr[K_i + 1];
-    int lo = row_ptr[K_i], hi = end;
-    while (lo < hi) {
-        const int mid = lo + (hi - lo) / 2;
-        if (rows[mid].key_j < K_j) lo = mid + 1;
-        else hi = mid;
-    }
-    return (lo < end && rows[lo].key_j == K_j) ? &rows[lo] : nullptr;
-}
-
 }  // namespace
 
 // Dependency closure of K_indices: diagonal H[K,K] deps for every K, plus
@@ -315,10 +298,11 @@ void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
 }
 
 int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons,
-                                int N_active, RdmCell* out, const double* fon_cache) const {
+                                int N_active, bool transpose, RdmCell* out,
+                                const double* fon_cache) const {
     const BlockPools bp = catalog_.block_pools(catalog_.base);
     EvalCtx ctx{ ::psi::reks::f_interp, fon_cache };
-    return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, out);
+    return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, transpose, out);
 }
 
 int Cassette::count_RDM_cells(int cell_off, int cell_n, int N_active, unsigned char* seen) const {
@@ -343,22 +327,6 @@ double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) co
                                  catalog_.fon_value_ref(catalog_.base),
                                  catalog_.coeff_palette(catalog_.base),
                                  catalog_.overlap_value(catalog_.base), fons, nullptr);
-}
-
-void Cassette::compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fons,
-                                        double* block_out, int N_active) const {
-    for (int i = 0; i < N_active * N_active; ++i) block_out[i] = 0.0;
-    int a = K_i, b = K_j;
-    // Blocks are stored for a < b as gamma^{a,b}; the reverse direction is the
-    // transpose (real configurations). Diagonal has no block: zero-fill stands.
-    const bool transpose = a > b;
-    if (transpose) std::swap(a, b);
-    const uint8_t* base = catalog_.base;
-    const GammaBlock* r = rdm_row(catalog_, base, a, b);
-    if (!r) return;
-    const BlockPools bp = catalog_.block_pools(base);
-    EvalCtx ctx{ ::psi::reks::f_interp, nullptr };
-    eval_rdm_block_signed(bp, r->cell_off, r->cell_n, fons, ctx, block_out, N_active, transpose);
 }
 
 int Cassette::n_shared_det_rows() const { return static_cast<int>(catalog_.data->n_shared_det_rows); }

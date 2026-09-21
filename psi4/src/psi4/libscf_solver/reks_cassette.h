@@ -130,11 +130,6 @@ struct Cassette {
 
     /// SI per-pair formulas. Valid for any (K_i, K_j).
     double compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const;
-    /// Ordered SIGNED transition-RDM block gamma^{K_i,K_j}_{p,q} (no
-    /// symmetrization; gamma^{K_j,K_i} is its transpose). Off-diagonal pairs
-    /// only: K_i == K_j zero-fills (the diagonal density is the weight path).
-    void   compute_RDM_block_signed(int K_i, int K_j, const FONSnapshot& fons,
-                                    double* block_out, int N_active) const;
 
     /// Shared determinants, held by determinant: row d spans
     /// [shared_det_row_ptr()[d], shared_det_row_ptr()[d+1]) of shared_det_holder, and a
@@ -219,13 +214,16 @@ struct Cassette {
     /// symmetric reading.
     const GammaBlock* gamma_block()   const { return catalog_.gamma_block(catalog_.base); }
     const int*        gamma_row_ptr() const { return catalog_.gamma_row_ptr(catalog_.base); }
-    /// Evaluate one gamma block's cells into positions p*N_active + q and the
-    /// p != q mirrors; `out` must hold 2 * cell_n. Returns how many were written.
-    /// A null fon_cache evaluates each FON factor directly.
+    /// Evaluate one gamma block's cells, gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>, into
+    /// positions p*N_active + q (transpose=false, the row K_i) or q*N_active + p
+    /// (transpose=true, the partner row K_j holding the transposed block); `out` must
+    /// hold cell_n. Returns how many were written. A null fon_cache evaluates each FON
+    /// factor directly.
     int compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons, int N_active,
-                          RdmCell* out, const double* fon_cache = nullptr) const;
-    /// Number of distinct positions compute_RDM_cells writes for the same window,
-    /// without evaluating a term. `seen` is N_active^2 scratch, zero on entry and on return.
+                          bool transpose, RdmCell* out, const double* fon_cache = nullptr) const;
+    /// Number of distinct positions compute_RDM_cells writes for the same window (either
+    /// direction), without evaluating a term. `seen` is N_active^2 scratch, zero on entry
+    /// and on return.
     int count_RDM_cells(int cell_off, int cell_n, int N_active, unsigned char* seen) const;
 
     int sector() const { return run_sector; }

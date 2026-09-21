@@ -182,10 +182,13 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                     diagonal_done = true;
                 }
                 const studio::GammaBlock& br = rdm_rows[r];
-                if (cells.size() < static_cast<size_t>(2 * br.cell_n))
-                    cells.resize(static_cast<size_t>(2 * br.cell_n));
+                // The catalog stores the block under its lower key with the partner as
+                // key_j; a row reached through the partner end holds the transpose.
+                const bool transpose = br.key_j != si_cassette.K_indices[L];
+                if (cells.size() < static_cast<size_t>(br.cell_n))
+                    cells.resize(static_cast<size_t>(br.cell_n));
                 const int n_cells = si_cassette.compute_RDM_cells(br.cell_off, br.cell_n, fons,
-                                                                 N_act, cells.data(),
+                                                                 N_act, transpose, cells.data(),
                                                                  fon_cache.data());
                 std::sort(cells.begin(), cells.begin() + n_cells);
                 // Cells sharing a position are summed into one entry.
@@ -214,82 +217,12 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     return out;
 }
 
-DiabaticRdm diabatic_signed(const studio::Reel&      reel,
-                            const studio::Cassette&  si_cassette) {
-    DiabaticRdm out;
-    out.n_si     = static_cast<int>(si_cassette.K_indices.size());
-    out.n_active = si_cassette.n_active_orbitals();
-    if (out.n_si < 1) return out;
-
-    const int    n_si  = out.n_si;
-    const int    N_act = out.n_active;
-    const int    n_mic = si_cassette.n_catalog_microstates();
-    const size_t N2    = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
-
-    const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
-
-    // Every ordered off-diagonal block is emitted whole: the antisymmetric part is
-    // what the derivative coupling reads, and a pair whose SYMMETRIC part vanishes
-    // can still carry it, so the symmetric table's declared-cell set would drop
-    // exactly the content this build exists for. Row i therefore holds N_act cells
-    // for L == i and N2 cells for every other L, ascending in (L, pq).
-    const size_t row_cells = static_cast<size_t>(n_si - 1) * N2 + static_cast<size_t>(N_act);
-    out.row_ptr.assign(static_cast<size_t>(n_si) + 1, 0);
-    for (int i = 0; i < n_si; ++i) out.row_ptr[i + 1] = out.row_ptr[i] + row_cells;
-
-    const size_t nnz = out.row_ptr[n_si];
-    out.col_L.assign(nnz, 0);
-    out.col_pq.assign(nnz, 0);
-    out.val.assign(nnz, 0.0);
-
-    // Off-diagonal blocks (K_i != K_j), ordered: block (i, j) is gamma^{K_i,K_j},
-    // block (j, i) its transpose; neither is symmetrized.
-    std::vector<double> block(N2, 0.0);
-    std::vector<double> C_K(static_cast<size_t>(n_mic));
-    for (int i = 0; i < n_si; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        size_t    at  = out.row_ptr[i];
-
-        // Diagonal cells of row i: only p == p is nonzero in REKS, and the M sum
-        // runs over config_microstate_writes(K_i), not all catalog microstates.
-        si_cassette.compute_C_L(K_i, fons, C_K);
-
-        for (int j = 0; j < n_si; ++j) {
-            if (j == i) {
-                for (int p = 0; p < N_act; ++p) {
-                    double n_p = 0.0;
-                    for (int M : si_cassette.config_microstate_writes(K_i)) {
-                        const auto& m = si_cassette.microstate(M);
-                        n_p += C_K[M] * static_cast<double>(m.alpha[p] + m.beta[p]);
-                    }
-                    out.col_L[at]  = i;
-                    out.col_pq[at] = p * N_act + p;
-                    out.val[at]    = n_p;
-                    ++at;
-                }
-                continue;
-            }
-            std::fill(block.begin(), block.end(), 0.0);
-            si_cassette.compute_RDM_block_signed(
-                K_i, si_cassette.K_indices[j], fons, block.data(), N_act);
-            for (size_t pq = 0; pq < N2; ++pq) {
-                out.col_L[at]  = j;
-                out.col_pq[at] = static_cast<int>(pq);
-                out.val[at]    = block[pq];
-                ++at;
-            }
-        }
-    }
-
-    return out;
-}
-
 std::vector<double> residual_antisym_block(
-    const std::vector<double>& rho_adiab_signed,
-    int I, int J, int n_si, int N_act) {
+    const std::vector<double>& rho_adiab,
+    int I, int J, int stride, int N_act) {
     const size_t  N2  = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
     const double* blk =
-        &rho_adiab_signed[(static_cast<size_t>(I) * n_si + J) * N2];
+        &rho_adiab[(static_cast<size_t>(I) * stride + J) * N2];
     std::vector<double> M(N2, 0.0);
     for (int p = 0; p < N_act; ++p) {
         for (int q = 0; q < N_act; ++q) {
@@ -330,11 +263,6 @@ std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
             ", coeffs=" + std::to_string(sir.coeffs.size()) + ")");
     }
 
-    // Factors the two-sided transform (reks_rdm.h) into two contractions over the
-    // flattened (L,pq) / pq trailing axes:
-    //   T[L][I][pq]         = sum_K c[I][K] rho_diab[K][L][pq]   (over the CSR rows of rho_diab)
-    //   rho_adiab[J][I][pq] = sum_L c[J][L] T[L][I][pq]          (one GEMM, T as n_si x n_rep*N2)
-    // rho_diab[K,L] == rho_diab[L,K], so the GEMM's [J][I] output equals the wanted [I][J].
     const size_t out_row = static_cast<size_t>(n_rep) * N2;
     std::vector<double> rho_adiab(static_cast<size_t>(n_rep) * out_row, 0.0);
     if (n_rep < 1 || N2 == 0) return rho_adiab;
@@ -348,9 +276,9 @@ std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
             std::to_string(n_si) + ", " + std::to_string(N_act) + ")");
     }
 
-    // Row K of the CSR holds rho_diab[K][L] for every partner L, which is what the
-    // transform reads directly; no symmetry of rho_diab in (K, L) or in (p, q) is
-    // used, so the ordered (signed) transition RDM goes through the same path.
+    // Row K of the CSR holds the ordered rho_diab[K][L] for every partner L, which is
+    // what the transform reads directly; no symmetry in (K, L) or in (p, q) is used,
+    // so rho_adiab[I][J] = <I|E_pq|J> with I the bra:
     //   T[I][L][pq]         = sum_K c[I][K] rho_diab[K][L][pq]   (CSR walk)
     //   rho_adiab[I][J][pq] = sum_L c[J][L] T[I][L][pq]          (one GEMM per I)
     // Each I owns its T slice, so the walk is race-free.

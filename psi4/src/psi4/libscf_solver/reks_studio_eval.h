@@ -127,70 +127,41 @@ inline double eval_term(const Term& tm, const OccupationFactor* fp, const FonVal
                                   ctx.f_interp, ctx.fac);
 }
 
-// Ordered signed transition-RDM block over one row's cell window:
-// out[p*N+q] = gamma^{K_i,K_j}_{p,q}. The stored cells carry BOTH (p,q) directions
-// with their own signs, so nothing is mirrored. transpose=true writes out[q*N+p]
-// instead, yielding gamma^{K_j,K_i} = (gamma^{K_i,K_j})^T.
-template <typename FonsT>
-inline void eval_rdm_block_signed(const BlockPools& bp, int cell_off, int cell_n,
-                                  const FonsT& fons, const EvalCtx& ctx,
-                                  double* out, int N, bool transpose) {
-    for (int c = 0; c < cell_n; ++c) {
-        const Cell cell = load_cell(bp, cell_off + c);
-        double acc = 0.0;
-        for (int t = 0; t < cell.term_n; ++t)
-            acc += eval_term(load_term(bp, cell.term_off + t), bp.factor, bp.fon_value,
-                             bp.diag_factor_ref, bp.fon_value_ref, fons, ctx);
-        if (transpose)
-            out[cell.q * N + cell.p] = acc;
-        else
-            out[cell.p * N + cell.q] = acc;
-    }
-}
-
-// Cells of the SYMMETRIC block 0.5*(G + G^T) derived from one row of the ordered
-// (signed) table G, in cell-pool order; out must hold 2*cell_n entries. An
-// off-diagonal cell puts half its value at p*N+q and half at the mirror q*N+p, so a
-// consumer that sums the entries sharing a position recovers 0.5*(G_pq + G_qp); a
-// p == q cell is its own mirror and carries the full value once. A pair whose stored
-// row is purely antisymmetric therefore cancels to zero, which is the symmetric
-// reading of a pair with no coupling record. Returns the count written.
+// Cells of the ORDERED transition-RDM block gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>
+// from one row of the table, in cell-pool order; out must hold cell_n entries. The
+// stored cells carry both (p,q) directions with their own signs, so a cell lands at
+// exactly one position, p*N+q, and nothing is mirrored; transpose=true writes it at
+// q*N+p instead, which yields gamma^{K_j,K_i} = (gamma^{K_i,K_j})^T for the partner
+// row. Returns the count written (== cell_n).
 template <typename FonsT>
 inline int eval_rdm_cells(const BlockPools& bp, int cell_off, int cell_n,
-                          const FonsT& fons, const EvalCtx& ctx, int N, RdmCell* out) {
-    int n = 0;
+                          const FonsT& fons, const EvalCtx& ctx, int N, bool transpose,
+                          RdmCell* out) {
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
         double acc = 0.0;
         for (int t = 0; t < cell.term_n; ++t)
             acc += eval_term(load_term(bp, cell.term_off + t), bp.factor, bp.fon_value,
                              bp.diag_factor_ref, bp.fon_value_ref, fons, ctx);
-        if (cell.p == cell.q) {
-            out[n++] = RdmCell{cell.p * N + cell.q, acc};
-        } else {
-            out[n++] = RdmCell{cell.p * N + cell.q, 0.5 * acc};
-            out[n++] = RdmCell{cell.q * N + cell.p, 0.5 * acc};
-        }
+        out[c] = RdmCell{transpose ? cell.q * N + cell.p : cell.p * N + cell.q, acc};
     }
-    return n;
+    return cell_n;
 }
 
-// Number of distinct positions p*N+q that eval_rdm_cells writes for the window,
-// without evaluating a term. `seen` is N*N scratch, zero on entry and on return.
+// Number of distinct positions eval_rdm_cells writes for the window, without
+// evaluating a term; the same for both directions, transposition being a bijection
+// of positions. `seen` is N*N scratch, zero on entry and on return.
 inline int count_rdm_cells(const BlockPools& bp, int cell_off, int cell_n, int N,
                            unsigned char* seen) {
     int n = 0;
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
         const int pq = cell.p * N + cell.q;
-        const int qp = cell.q * N + cell.p;
         if (!seen[pq]) { seen[pq] = 1; ++n; }
-        if (!seen[qp]) { seen[qp] = 1; ++n; }
     }
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
         seen[cell.p * N + cell.q] = 0;
-        seen[cell.q * N + cell.p] = 0;
     }
     return n;
 }
