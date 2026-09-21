@@ -245,9 +245,9 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
         timer_off("REKS: si_diagonalize_overlap");
 
         // Directions below the overlap threshold (reks_math.h, SI_OVERLAP_SIGMA) are
-        // truncated and marked by the sentinel energy mu/sigma = 1e11.
+        // truncated and marked by the sentinel energy mu/sigma.
         constexpr double sigma = constants::SI_OVERLAP_SIGMA;
-        constexpr double mu    = 1e11 * sigma;
+        constexpr double mu    = constants::SI_SENTINEL_ENERGY * sigma;
         double s_min = *std::min_element(s_evals.begin(), s_evals.end());
         double s_max = *std::max_element(s_evals.begin(), s_evals.end());
         int n_near_null = 0;
@@ -284,12 +284,30 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
         evec_stride = n_show;
     }
 
+    // Ghost roots: a nearly dependent configuration (s just above sigma) stays in the
+    // variational space -- it lowers the physical roots by a stable second-order
+    // amount -- but its own root, ~ c^T H c / s, sits far above the manifold and moves
+    // with the FON/orbital convergence. Roots more than SI_GHOST_WINDOW above the
+    // lowest one are demoted to the sentinel tail; the physical roots are sorted
+    // ascending, so they are the last of the prefix.
+    while (result.n_physical > 1 &&
+           evals[result.n_physical - 1] - evals[0] > constants::SI_GHOST_WINDOW) {
+        const int i = result.n_physical - 1;
+        if (reports(2))
+            outfile->Printf("  Ghost root %d: E = %.6f Ha, %.1f Ha above the lowest root "
+                            "(nearly dependent configuration) -- removed from the physical states\n",
+                            i, evals[i], evals[i] - evals[0]);
+        evals[i] = constants::SI_SENTINEL_ENERGY;
+        --result.n_physical;
+        ++result.n_ghost;
+    }
+
     result.energies = std::move(evals);
 
     // Invariant: physical roots occupy the prefix [0, n_physical); the suffix carries
-    // the mu/sigma sentinel.
+    // the sentinel energy.
     {
-        constexpr double kSentinelFloor = 1e10;  // physical SI energies ~ -2 Ha; sentinel = mu/sigma = 1e11.
+        constexpr double kSentinelFloor = 0.1 * constants::SI_SENTINEL_ENERGY;  // physical SI energies ~ -2 Ha
         for (int i = 0; i < result.n_physical; ++i)
             if (!(result.energies[i] < kSentinelFloor))
                 throw std::runtime_error("reks::si::diagonalize: physical state " +
@@ -341,7 +359,9 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
             const double* Sc = ScAll.data() + static_cast<size_t>(i) * n;
             const double cSc = C_DDOT(n, &result.coeffs[static_cast<size_t>(i) * n], 1, Sc, 1);
 
-            const char* flag = (std::abs(cSc) < 0.5) ? "  [null-space]" : "";
+            // A sentinel root with a normalized vector is a demoted ghost, not a null direction.
+            const char* flag = (std::abs(cSc) < 0.5) ? "  [null-space]"
+                             : (i >= result.n_physical) ? "  [ghost]" : "";
             outfile->Printf("    E[%2d] = %20.12f%s  ", i, result.energies[i], flag);
 
             if (std::abs(cSc) < 0.5) {

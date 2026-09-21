@@ -96,8 +96,12 @@ struct BlockedMatrix {
 /// SI Hamiltonian result. Square n_states x n_states, one row/col per SI config.
 struct SIResult {
     int n_states = 0;                ///< Config-space dimension (= number of SI configs); stride of coeffs/H/S
-    int n_physical = 0;              ///< Number of physical eigenstates (rank of S); prefix [0, n_physical)
-                                     ///< is physical, rest are null-space sentinels; equals n_states iff S == I.
+    int n_physical = 0;              ///< Number of physical eigenstates: rank of S minus the ghost roots;
+                                     ///< prefix [0, n_physical) is physical, the rest carry the sentinel
+                                     ///< energy (ghosts first, then the null space); equals n_states iff
+                                     ///< S == I and no root lies above the ghost window.
+    int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
+                                     ///< (more than SI_GHOST_WINDOW above the lowest root).
     std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_show(n_states) * n_states]
                                      ///< (row = presented state, col = config)

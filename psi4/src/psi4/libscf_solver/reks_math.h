@@ -65,6 +65,17 @@ constexpr double FON_BOUNDARY_EPS = 0.0;
 /// a stable second-order amount while its own root, ~ c^T H c / s, is a ghost whose
 /// value moves with the FON/orbital convergence.
 constexpr double SI_OVERLAP_SIGMA = 1e-10;
+
+/// Sentinel energy (Hartree) of the SI roots that are not states: the null-space
+/// directions of S and the ghost roots above SI_GHOST_WINDOW.
+constexpr double SI_SENTINEL_ENERGY = 1e11;
+
+/// Ghost window (Hartree) above the lowest SI root of a module: a root that far above
+/// the manifold is the ghost of a nearly dependent configuration (overlap eigenvalue s
+/// just above SI_OVERLAP_SIGMA, energy ~ c^T H c / s, e.g. 3e4 Ha at s = 4e-7) and
+/// moves with the FON/orbital convergence; the direction itself stays in the
+/// variational space, only its root is demoted to the sentinel tail.
+constexpr double SI_GHOST_WINDOW = 100.0;
 }  // namespace constants
 
 /// Interpolant f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1].

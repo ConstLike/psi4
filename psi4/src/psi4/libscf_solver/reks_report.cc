@@ -27,6 +27,7 @@
  */
 
 #include "reks_report.h"
+#include "reks_math.h"
 
 #include "psi4/psi4-dec.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -421,11 +422,16 @@ void print_adiabatic_energies(const reks::SIResult& sir) {
     for (int i = 0; i < n_print; ++i) {
         outfile->Printf("      SSR State S%-2d  %20.12f Ha\n", i, sir.energies[i]);
     }
-    const int n_null = sir.n_states - sir.n_physical;
+    const int n_null = sir.n_states - sir.n_physical - sir.n_ghost;
     if (n_null > 0) {
         outfile->Printf("\n      Note: %d of %d SI configurations linearly dependent "
                         "(overlap null-space); %d root(s) removed, %d physical state(s).\n",
                         n_null, sir.n_states, n_null, sir.n_physical);
+    }
+    if (sir.n_ghost > 0) {
+        outfile->Printf("\n      Note: %d root(s) more than %.0f Ha above S0 removed as ghosts of "
+                        "nearly dependent SI configurations; %d physical state(s).\n",
+                        sir.n_ghost, reks::constants::SI_GHOST_WINDOW, sir.n_physical);
     }
     if (n_print < sir.n_physical && sir.report_cap > 0) {
         outfile->Printf("\n      Note: reporting the first %d of %d physical state(s) "
