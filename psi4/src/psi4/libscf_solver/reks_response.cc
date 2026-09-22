@@ -229,21 +229,12 @@ TargetDensities build_target_densities(
         const auto dBZ = aeff.lagrangian_fock_W_delta(sol.Z);
         M_tot->add(dBZ);
 
-        out.W_ew = std::make_shared<Matrix>("W_ew", nmo, nmo);
-        double** Wp = out.W_ew->pointer(0);
-        double** Mp2 = M_tot->pointer(0);
-        for (int u = 0; u < nmo; ++u)
-            for (int v = 0; v < nmo; ++v)
-                Wp[u][v] = 0.5 * (Mp2[u][v] + Mp2[v][u]);
+        out.W_ew = M_tot;
+        out.W_ew->hermitivitize();
+        out.W_ew->set_name("W_ew");
     }
 
-    for (int u = 0; u < nmo; ++u) {
-        for (int v = u + 1; v < nmo; ++v) {
-            const double s = 0.5 * (P[u][v] + P[v][u]);
-            P[u][v] = s;
-            P[v][u] = s;
-        }
-    }
+    out.P_relax->hermitivitize();
     return out;
 }
 
@@ -327,20 +318,13 @@ ResidualDensities build_residual_densities(
     // occupation Fock rows. NO value/kernel channel -- the residual is a coupling
     // vector, not an energy gradient.
     {
-        auto sym_of = [&](const SharedMatrix& Min) {
-            auto S = std::make_shared<Matrix>("Wpart", nmo, nmo);
-            double** Sp = S->pointer(0);
-            double** Mp = Min->pointer(0);
-            for (int u = 0; u < nmo; ++u)
-                for (int v = 0; v < nmo; ++v)
-                    Sp[u][v] = 0.5 * (Mp[u][v] + Mp[v][u]);
-            return S;
-        };
         auto M_orb = BZ->clone();
         M_orb->add(aeff.lagrangian_fock_W_delta(z_M));
         const SharedMatrix M_fon = aeff.sa_fold_fock(zeta_n);
-        out.W_resid = sym_of(M_orb);
-        out.W_resid->add(sym_of(M_fon));
+        M_orb->hermitivitize();
+        M_fon->hermitivitize();
+        out.W_resid = M_orb;
+        out.W_resid->add(M_fon);
         out.W_resid->set_name("W_resid");
     }
     return out;
