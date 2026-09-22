@@ -1,0 +1,59 @@
+#! Batched CP-REKS solve of a two-root SI-REKS(2,2) gradient deck whose right-
+#! hand sides are linearly dependent: with equal SA weights E_S0 + E_S1 = 2 E_SA
+#! is stationary, so RHS_S1 = -RHS_S0 up to the SCF convergence. Planar D2h
+#! ethylene, BHHLYP/6-31G PK: the deck [[0, 1]] at the default solver tolerance
+#! must converge (it once stalled on the second root's roundoff-amplified search
+#! direction) and reproduce the single-root gradients of [[0]] and [[1]].
+
+import numpy as np
+
+molecule c2h4 {
+0 1
+C  0.0000  0.0000  0.6695
+C  0.0000  0.0000 -0.6695
+H  0.9289  0.0000  1.2321
+H -0.9289  0.0000  1.2321
+H  0.9289  0.0000 -1.2321
+H -0.9289  0.0000 -1.2321
+symmetry c1
+}
+
+BASE = {
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "dft_grid_name": "SG1",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-9,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+}
+
+
+def deck_gradients(deck):
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.set_options(dict(BASE, si_reks_grad=deck))
+    _, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4)
+    grads = {r: np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0")) for r in deck[0]}
+    return grads, np.asarray(wfn.array_variable("SSR ENERGIES")).flatten()
+
+
+batch, E = deck_gradients([[0, 1]])
+compare_values(-78.509735224189, float(E[0]), 1.0e-8, "batch [[0, 1]]: E(S0)")  #TEST
+compare_values(-78.203265399426, float(E[1]), 1.0e-8, "batch [[0, 1]]: E(S1)")  #TEST
+for root in (0, 1):
+    single, _ = deck_gradients([[root]])
+    compare_values(0.0, float(np.max(np.abs(batch[root] - single[root]))), 1.0e-8,
+                   f"S{root} gradient: batch [[0, 1]] = single [[{root}]]")  #TEST

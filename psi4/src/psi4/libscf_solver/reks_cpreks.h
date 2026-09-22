@@ -582,8 +582,11 @@ class AEffEngine {
 /// the least-squares solution over that space, so the residual of every
 /// target is minimal over every direction any target has generated. A round
 /// adds the Jacobi-preconditioned residual of each open target through ONE
-/// batched apply_block; A_eff need be neither definite (saddle-type SA
-/// solutions are reported, not special-cased) nor exactly symmetric.
+/// batched apply_block, minus the residuals dependent (to 1e-6) on the
+/// round's earlier ones, which propose no column (roots whose SI energies sum
+/// to the SA energy have antiparallel RHSs); A_eff need be neither definite
+/// (saddle-type SA solutions are reported, not special-cased) nor exactly
+/// symmetric.
 /// Converged solutions are applied once more, batched: Bs[t] receives B(Z_t),
 /// the Lagrangian-Fock Jacobian matrix of the solution, and resid_norms[t]
 /// the explicit |A Z_t + RHS_t| (a target whose recursive residual drifted

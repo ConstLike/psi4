@@ -2711,6 +2711,11 @@ std::vector<std::vector<double>> solve_gcr_block(
     auto norm2 = [n](const std::vector<double>& v) {
         return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
+    // A unit direction keeping less than this of its norm after
+    // orthogonalization is dependent: normalizing the remainder amplifies the
+    // cancellation roundoff (~1e-16) by the inverse, 1e-10 relative at most
+    // here, below the residual tolerance.
+    constexpr double kDependent = 1e-6;
 
     // Solve A Z = -RHS per target: b_t = -RHS_t, residual r_t = b_t - A Z_t;
     // a zero RHS is solved by Z = 0 without entering the loop.
@@ -2803,27 +2808,58 @@ std::vector<std::vector<double>> solve_gcr_block(
                                 max_r, act.size());
             if (act.empty()) break;
         }
-        if (round >= max_iter)
-            throw std::runtime_error(
-                "REKS cpreks::solve_gcr_block: no convergence in " +
-                std::to_string(max_iter) + " rounds (n = " + std::to_string(n) +
-                ", " + std::to_string(act.size()) + " target(s) open).");
+        if (round >= max_iter) {
+            double max_r = 0.0, max_th = 0.0;
+            for (int t : act) {
+                max_r = std::max(max_r, norm2(R[t]));
+                max_th = std::max(max_th, thresh[t]);
+            }
+            std::ostringstream msg;
+            msg << std::scientific;
+            msg.precision(3);
+            msg << "REKS cpreks::solve_gcr_block: no convergence in " << max_iter
+                << " rounds (n = " << n << ", " << act.size() << " target(s) open, max |R| = "
+                << max_r << " against threshold " << max_th << ").";
+            throw std::runtime_error(msg.str());
+        }
 
         // One preconditioned residual per open target, unit-normalized (the
-        // sweeps see O(1) trial vectors at every residual level), one batched
-        // apply.
-        std::vector<std::vector<double>> D(act.size(), std::vector<double>(static_cast<size_t>(n)));
-        for (size_t k = 0; k < act.size(); ++k) {
-            for (int i = 0; i < n; ++i) D[k][i] = R[act[k]][i] / dpre[i];
-            C_DSCAL(n, 1.0 / norm2(D[k]), D[k].data(), 1);
+        // sweeps see O(1) trial vectors at every residual level), with the
+        // directions this round already holds removed before the apply: a
+        // target whose remainder is dependent proposes no column and rides on
+        // the others' directions (its Z_t and R_t are still updated along
+        // them; whatever they leave returns as its own residual once they have
+        // converged). Two roots whose SI energies sum to the SA energy have
+        // RHSs that are antiparallel to the SCF convergence, so the second
+        // column would otherwise be paid every round and, once orthogonalized
+        // after the apply, would carry the cancellation roundoff amplified by
+        // 1/remainder (a 1e-8 remainder = q off A d by 1e-8, which stalls the
+        // explicit residual there).
+        std::vector<std::vector<double>> D;
+        std::vector<int> proposer;
+        for (int t : act) {
+            std::vector<double> d(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) d[i] = R[t][i] / dpre[i];
+            C_DSCAL(n, 1.0 / norm2(d), d.data(), 1);
+            for (int pass = 0; pass < 2; ++pass)
+                for (const auto& dj : D)
+                    C_DAXPY(n, -C_DDOT(n, dj.data(), 1, d.data(), 1), dj.data(), 1, d.data(), 1);
+            const double rem = norm2(d);
+            if (rem <= kDependent) {
+                ++dropped;
+                continue;
+            }
+            C_DSCAL(n, 1.0 / rem, d.data(), 1);
+            D.push_back(std::move(d));
+            proposer.push_back(t);
         }
         std::vector<SharedMatrix> Bd;
         std::vector<std::vector<double>> AD = A.apply_block(D, Bd);
-        applies += static_cast<int>(act.size());
+        applies += static_cast<int>(D.size());
 
         int accepted = 0;
-        for (size_t k = 0; k < act.size(); ++k) {
-            const int t = act[k];
+        for (size_t k = 0; k < D.size(); ++k) {
+            const int t = proposer[k];
             TargetTrace& s = tr[t];
             ++s.applies;
             std::vector<double>& d = D[k];
@@ -2845,14 +2881,15 @@ std::vector<std::vector<double>> solve_gcr_block(
                     outfile->Printf(
                         "      (equation %d: negative A_eff curvature, saddle-type SA solution)\n", t);
             }
-            // A direction whose image lies in span{Q} adds nothing (the
-            // residual is already minimal along it); a unit direction whose
-            // image vanishes on the scale of A_eff is a null direction, whose
-            // least-squares step would be unbounded.
+            // A direction whose image is dependent on span{Q} adds nothing:
+            // the residual is already minimal along it, and its normalized
+            // remainder would be roundoff amplified by 1/remainder. A unit
+            // direction whose image vanishes on the scale of A_eff is a null
+            // direction, whose least-squares step would be unbounded.
             const double q0 = norm2(q);
             orthogonalize(d, q);
             const double nq = norm2(q);
-            if (nq <= 1e-12 * std::max(q0, dmax)) {
+            if (nq <= std::max(kDependent * q0, 1e-12 * dmax)) {
                 ++dropped;
                 continue;
             }
@@ -2871,11 +2908,17 @@ std::vector<std::vector<double>> solve_gcr_block(
                 C_DAXPY(n, -a, q.data(), 1, R[u].data(), 1);
             }
         }
-        if (accepted == 0)
-            throw std::runtime_error(
-                "REKS cpreks::solve_gcr_block: no new search direction at round " +
-                std::to_string(round + 1) + " (A_eff singular on the search space; "
-                "degenerate SA solution).");
+        if (accepted == 0) {
+            double max_r = 0.0;
+            for (int t : act) max_r = std::max(max_r, norm2(R[t]));
+            std::ostringstream msg;
+            msg << std::scientific;
+            msg.precision(3);
+            msg << "REKS cpreks::solve_gcr_block: no new search direction at round " << round + 1
+                << " (A_eff singular on the search space; degenerate SA solution; max |R| = "
+                << max_r << " over " << act.size() << " open target(s)).";
+            throw std::runtime_error(msg.str());
+        }
         ++round;
 
         if (print_lvl) {

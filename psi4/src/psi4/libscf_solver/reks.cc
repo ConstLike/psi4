@@ -4172,7 +4172,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     const auto sols = reks::cpreks::solve_targets(
         rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, std::move(cache),
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
-        pair_w, &pair_resids, 1e-9, 200, options_.get_int("PRINT"),
+        pair_w, &pair_resids, options_.get_double("REKS_CPREKS_CONV"),
+        options_.get_int("REKS_CPREKS_MAXITER"), options_.get_int("PRINT"),
         reports(4) ? 1 : 0);
     _ss_gst.release();
     if (reports(4) && uv_potential_) {

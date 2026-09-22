@@ -226,6 +226,7 @@ foreach(test_name aediis-1
                   reks-c2h4-44-sigrad-r2320
                   reks-c2h4-44-sigrad-lrc-df
                   reks-c2h4-44-sigrad-lrc-pk
+                  reks-c2h4-22-sigrad-batch
                   reks-hf_h4_44_nac
                   reks-c2h4-22-mtdm
                   reks-hf_h4_44_ff_dipole
