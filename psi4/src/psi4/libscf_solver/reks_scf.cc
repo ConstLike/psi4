@@ -201,11 +201,11 @@ static void pair_exchange_df(DFHelper& dfh, const SharedMatrix& Ca, int Ncore, i
 
     pair_k.assign(static_cast<size_t>(n_active) * n_p, 0.0);
     const size_t naux = dfh.get_naux();
-    // transform_half streams over Q blocks sized to fit this buffer: the whole
-    // n_active x naux x nso slab when it is within 2^24 doubles, else that cap; a block
-    // always holds at least one auxiliary shell (32 functions of n_active columns).
-    const size_t slab = static_cast<size_t>(n_active) * naux * nso;
-    std::vector<double> H(std::min(slab, std::max<size_t>(1ull << 24, static_cast<size_t>(n_active) * nso * 32)));
+    // transform_half streams over Q blocks sized to fit this buffer (its rows, AO rows and
+    // tiles): the whole n_active x naux x nso slab when it is within 2^24 doubles, else that
+    // cap, and never less than one auxiliary shell's worth.
+    std::vector<double> H(std::min(dfh.transform_half_need(n_active, naux),
+                                   std::max<size_t>(1ull << 24, dfh.transform_half_need(n_active, dfh.transform_half_min_rows()))));
     std::vector<double> B;
     dfh.transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
         B.resize(nQ * n_p);

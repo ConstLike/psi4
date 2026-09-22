@@ -240,13 +240,20 @@ class PSI_API DFHelper {
 
     /// Half transform of the STORE tensor streamed over blocks of the auxiliary index:
     /// for every block [Q0, Q0 + nQ) the sink receives H[o][q][n] = sum_m L[m][o]
-    /// B^{Q0+q}_mn of the space L (nbf x n_o), n_o x nQ x nbf doubles in the caller's
-    /// buffer H of H_size doubles, the metric of the stored tensor folded in. The
-    /// blocks are as large as the buffer holds (with the AOs beside it when they come
-    /// from disk); the tensor is read once per call and nothing stays in this object.
-    /// Refused for the direct builds.
+    /// B^{Q0+q}_mn of the space L (nbf x n_o), n_o x nQ x nbf doubles at the start of the
+    /// caller's buffer H of H_size doubles, the metric of the stored tensor folded in.
+    /// The blocks are whole auxiliary shells, as many as the buffer holds together with
+    /// the block's AO rows when they come from disk and the threads' tiles: everything
+    /// the call works in is a segment of H, nothing is allocated. The tensor is read
+    /// once per call and nothing stays in this object. Refused for the direct builds.
     void transform_half(const SharedMatrix& L, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
+    /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
+    /// blocks of nQ auxiliary functions (H rows, AO rows from disk, the threads' tiles);
+    /// affine in nQ. Valid after initialize().
+    size_t transform_half_need(size_t n_o, size_t nQ) const;
+    /// The smallest block transform_half() can make: one auxiliary shell (its widest one).
+    size_t transform_half_min_rows() const;
 
     // => Tensor IO <=
     // many ways to access the 3-index tensors.
@@ -420,6 +427,11 @@ class PSI_API DFHelper {
 
     void contract_metric_AO_core_symm(double* Qpq, double* Ppq, double* metp, size_t begin, size_t end);
     void grab_AO(const size_t start, const size_t stop, double* Mp);
+    // transform_half's tiles: AO rows contracted per tile, the widest sparse-partner row,
+    // and the buffer cost of one auxiliary function for a space of n_o columns.
+    static constexpr size_t transform_half_tile_ = 8;
+    size_t transform_half_partners() const;
+    size_t transform_half_row_cost(size_t n_o) const;
 
     // => wK AO building machinery <=
     void prepare_AO_wK_core();

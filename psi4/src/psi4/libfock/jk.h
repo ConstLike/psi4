@@ -29,6 +29,7 @@
 #ifndef JK_H
 #define JK_H
 
+#include <functional>
 #include <vector>
 
 #include "psi4/pragma.h"
@@ -980,6 +981,11 @@ class PSI_API DiskDFJK : public JK {
     virtual void block_wK(double** Qlmnp, double** Qrmnp, int naux);
     virtual void rebuild_wK_disk();
 
+    // transform_half's tiles: AO rows contracted per tile, and the widest row of
+    // significant partners of one AO function.
+    static constexpr size_t transform_half_tile_ = 8;
+    size_t transform_half_partners() const;
+
    public:
     // => Constructors < = //
 
@@ -992,6 +998,29 @@ class PSI_API DiskDFJK : public JK {
      * @param auxiliary auxiliary basis set for this system.
      */
     DiskDFJK(std::shared_ptr<BasisSet> primary, std::shared_ptr<BasisSet> auxiliary, Options& options_);
+
+    // => The fitted tensor as a row source <= //
+
+    /// Rows of the fitted tensor B^Q_mn = sum_P (Q|P)^-1/2 (P|mn): the auxiliary functions.
+    size_t tensor_rows() const;
+    /// Whether the tensor is held in core (Qmn_) or on the psio file after initialize().
+    bool tensor_in_core() const;
+    /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
+    /// blocks of nQ auxiliary functions (H rows, the block's rows read from the file, the
+    /// threads' tiles); affine in nQ. Valid after initialize().
+    size_t transform_half_need(size_t n_o, size_t nQ) const;
+    /// The smallest block transform_half() should be asked for: one auxiliary shell (its widest one).
+    size_t transform_half_min_rows() const;
+    /// Half transform of the fitted tensor streamed over blocks of the auxiliary index: for
+    /// every block [Q0, Q0 + nQ) the sink receives H[o][q][n] = sum_m L[m][o] B^{Q0+q}_mn
+    /// of the space L (nbf x n_o), n_o x nQ x nbf doubles at the start of the caller's
+    /// buffer H of H_size doubles. The blocks are as many rows as the buffer holds together
+    /// with the block's rows of the tensor when they come from the file and the threads'
+    /// tiles: everything the call works in is a segment of H, nothing is allocated. The
+    /// tensor is read once per call (Qmn_ in core, the "(Q|mn) Integrals" entry of the psio
+    /// file otherwise) and nothing stays in this object; the J/K temporaries are untouched.
+    void transform_half(const SharedMatrix& L, double* H, size_t H_size,
+                        const std::function<void(size_t, size_t, double*)>& sink);
 
     /// Destructor
     ~DiskDFJK() override;

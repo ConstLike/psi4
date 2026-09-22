@@ -403,11 +403,12 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 /// canonical active pair densities E_pq = C_p C_q^T (p <= q). The exchange rows
 /// carry the Fock's exchange policy (the exact and the range-separated term at
 /// the functional's fractions; wcombine folds both into wK at scale 1). Two
-/// integral backends behind one interface, chosen by the SCF JK type: the fitted
-/// (Q|mn) tensor of a MemDFJK (DFHelper transforms, rows as BLAS-3 over the
-/// auxiliary index; exact exchange only) or jk.compute() on the densities plus
-/// row transforms (exact integrals for PK / DIRECT / OOC / CD / DiskDF, and every
-/// range-separated case).
+/// integral backends behind one interface, chosen by the SCF JK type: rows of
+/// K on the fitted three-index tensor of a MemDFJK or DiskDFJK (in core or on
+/// disk) without range-separated exchange, streamed in blocks of the auxiliary
+/// index with the sums over it as BLAS-3; generic rows otherwise (jk.compute()
+/// on the densities plus row transforms: the 4-index backends PK / DIRECT and
+/// every range-separated case).
 class RowJK {
    public:
     virtual ~RowJK() = default;
@@ -426,9 +427,10 @@ class RowJK {
                            std::vector<SharedMatrix>& Xrows) = 0;
 };
 
-/// The RowJK backend of the SCF's JK object: DF rows on a MemDFJK without
-/// range-separated exchange, generic rows otherwise. The exchange rows follow
-/// the policy's terms and scales.
+/// The RowJK backend of the SCF's JK object: rows of K on the fitted
+/// three-index tensor of a MemDFJK or DiskDFJK (in core or on disk) without
+/// range-separated exchange; generic rows otherwise (4-index backends, LRC).
+/// The exchange rows follow the policy's terms and scales.
 std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const SharedMatrix& Ca,
                                    int Ncore,

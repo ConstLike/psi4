@@ -2176,6 +2176,19 @@ void DFHelper::transform() {
     }
 }
 
+size_t DFHelper::transform_half_partners() const {
+    size_t sp_max = 0;
+    for (size_t k = 0; k < nbf_; k++) sp_max = std::max(sp_max, small_skips_[k]);
+    return sp_max;
+}
+size_t DFHelper::transform_half_row_cost(size_t n_o) const {
+    // H rows, the AO rows of one auxiliary function from disk, the threads' tile rows.
+    return n_o * nbf_ + (AO_core_ ? 0 : small_skips_[nbf_]) + nthreads_ * transform_half_tile_ * n_o;
+}
+size_t DFHelper::transform_half_need(size_t n_o, size_t nQ) const {
+    return nthreads_ * transform_half_partners() * n_o + nQ * transform_half_row_cost(n_o);
+}
+size_t DFHelper::transform_half_min_rows() const { return aux_->max_function_per_shell(); }
 void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
                               const std::function<void(size_t, size_t, double*)>& sink) {
     if (direct_ || direct_iaQ_)
@@ -2186,23 +2199,47 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
     timer_on("DFH: transform_half");
     if (!AO_core_) stream_check(AO_names_[1], "rb");
 
-    // Blocks: H (n_o nbf per Q) within the buffer, beside the whole in-core tensor or
-    // the block's rows from disk.
+    // Blocks of whole auxiliary shells, as many rows as the caller's buffer holds: the
+    // block's H rows, its AO rows when they come from disk, and the threads' tiles (the
+    // space's rows of one AO row's sparse partners, and one tile of AO rows' contractions
+    // [k][q][o] before their scatter into H[o][q][k]) are segments of that one buffer,
+    // laid out for the largest block; nothing is allocated here.
+    const size_t sp_max = transform_half_partners();
+    const size_t fixed = nthreads_ * sp_max * n_o;
+    const size_t per_row = transform_half_row_cost(n_o);
     std::vector<std::pair<size_t, size_t>> Qsteps;
-    const size_t mem = (AO_core_ ? big_skips_[nbf_] : 0) + H_size + (hold_met_ ? naux_ * naux_ : 0);
-    const std::pair<size_t, size_t> Qlargest = Qshell_blocks_for_transform(mem, n_o, 0, Qsteps);
-    const size_t max_block = std::get<1>(Qlargest);
-    // Per thread: the space's rows of one AO row's sparse partners, and the tile of AO
-    // rows' contractions [k][q][o] before their scatter into H[o][q][k].
-    const size_t tile = 8;
-    std::vector<std::vector<double>> C_buffers(nthreads_, std::vector<double>(nbf_ * n_o));
-    std::vector<std::vector<double>> slabs(nthreads_, std::vector<double>(tile * max_block * n_o));
-    std::unique_ptr<double[]> M;
-    double* Mp = Ppq_.get();
-    if (!AO_core_) {
-        M = std::unique_ptr<double[]>(new double[std::get<0>(Qlargest)]);
-        Mp = M.get();
+    size_t max_block = 0;
+    for (size_t i = 0, first = 0, rows = 0; i < Qshells_; i++) {
+        const size_t shell_rows = Qshell_aggs_[i + 1] - Qshell_aggs_[i];
+        // Every shell must fit the buffer by itself: it opens a block when the current one is full.
+        if (fixed + shell_rows * per_row > H_size) {
+            std::stringstream error;
+            error << "DFHelper::transform_half: the buffer of " << H_size << " doubles holds no auxiliary shell: "
+                  << fixed + shell_rows * per_row << " needed for shell " << i << " of " << shell_rows
+                  << " functions against " << n_o << " columns.";
+            throw PSIEXCEPTION(error.str());
+        }
+        if (fixed + (rows + shell_rows) * per_row > H_size) {
+            Qsteps.emplace_back(first, i - 1);
+            max_block = std::max(max_block, rows);
+            first = i;
+            rows = 0;
+        }
+        rows += shell_rows;
+        if (i == Qshells_ - 1) {
+            Qsteps.emplace_back(first, i);
+            max_block = std::max(max_block, rows);
+        }
     }
+    const size_t tile = transform_half_tile_;
+    double* Mp = Ppq_.get();
+    double* tiles = H + n_o * max_block * nbf_;
+    if (!AO_core_) {
+        Mp = tiles;
+        tiles += max_block * small_skips_[nbf_];
+    }
+    double* const C_buffers = tiles;
+    double* const slabs = tiles + fixed;
     double* Bp = L->pointer()[0];
 
     for (size_t j = 0, bcount = 0, block_size; j < Qsteps.size(); j++, bcount += block_size) {
@@ -2222,8 +2259,8 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
 #ifdef _OPENMP
             rank = omp_get_thread_num();
 #endif
-            double* cbuf = C_buffers[rank].data();
-            double* slab = slabs[rank].data();
+            double* cbuf = C_buffers + rank * sp_max * n_o;
+            double* slab = slabs + rank * tile * max_block * n_o;
             const size_t k1 = std::min(nbf_, k0 + tile);
             for (size_t k = k0; k < k1; k++) {
                 const size_t sp_size = small_skips_[k];

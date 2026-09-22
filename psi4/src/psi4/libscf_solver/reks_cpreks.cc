@@ -34,14 +34,18 @@
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
+#include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/process.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <ctime>
+#include <functional>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1575,286 +1579,415 @@ class GenericRowJK final : public RowJK {
     std::vector<SharedMatrix> cr_act_;
 };
 
-/// RowJK on the fitted tensor of the SCF's MemDFJK. Its DFHelper (STORE, metric
-/// folded) holds B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 and DFHelper::transform_half()
-/// yields H[o][Q][n] = sum_m L_mo B^Q_mn of a space L from it, the joint (o, Q)
-/// index of a class of window orbitals [o0, o0 + nk) one contiguous block of nk
-/// naux rows. Once per solve, from the window Cocc = Ca[:, 0:n_p): W = H[Cocc]
-/// and the window tensor T[o][Q][p] = (Q|o p) = sum_n W[o][Q][n] Ca_np. Per round,
-/// the stacked rotated windows [CY_0 | CY_1 | ...] give (Q|o~_c p) = sum_n Xh[c
-/// n_p + o][Q][n] Ca_np with Xh = H[stack], and with Xw[.][Q][o'] = its window
-/// columns ((Q|o' o~) = Xw[c n_p + o][Q][o'] by the symmetry of B^Q):
-///   rows(J[B])    = sum_Q t_Q T[.][Q][.],   t_Q = sum_{o in cls} Xw[c n_p + o][Q][o]
-///   rows(K[B]^T)  = sum_{(o,Q) in cls} Xw[c n_p + o][Q][o'] T[o][Q][p']
-///   rows(K[B])    = sum_n Ca_np' sum_{(o,Q) in cls} T[o][Q][o'] Xh[c n_p + o][Q][n]
-/// (two DGEMMs of width nk naux per class, the AO-side factor's columns folded with
-/// Ca after the width reduction), and the active pair rows from T alone: J[E_pq]
-/// with t_Q = T[o_p][Q][o_q], K[E_pq] rows = sum_Q T[o_p][Q][o'] T[o_q][Q][p'],
-/// K^T with p <-> q. Xh is the round's one half transform of the trial orbitals
-/// (the floor of the exchange response): the AO tensor is read once per round, the
-/// blocks of Q it comes in sized by the free memory, and the sums over the joint
-/// (o, Q) index run block by block, so no tensor of all the directions ever
-/// exists. Without exchange only Xw is needed, and it comes from W kept:
-/// Xw[c n_p + o][o'][Q] = sum_n CY_c[n][o] W[o'][Q][n], one DGEMM per round on the
-/// window alone.
+/// The half transform of a DF backend's fitted tensor as the row source of DfRowJK:
+/// run(L, H, H_size, sink) streams H[o][q][n] = sum_m L[m][o] B^{Q0+q}_mn of a space L
+/// (nbf x n_o) over blocks [Q0, Q0 + nQ) of the auxiliary index into the caller's
+/// buffer, everything it works in a segment of that buffer (the contract of
+/// DFHelper::transform_half and DiskDFJK::transform_half); need(n_o, nQ) is the buffer
+/// that lets a space of n_o columns go in blocks of at most nQ rows (affine in nQ);
+/// min_rows the smallest block the source should be asked for (one auxiliary shell);
+/// naux the tensor's rows; label names the backend and where its tensor lives.
+struct HalfTransformSource {
+    std::function<void(const SharedMatrix&, double*, size_t, const std::function<void(size_t, size_t, double*)>&)>
+        run;
+    std::function<size_t(size_t, size_t)> need;
+    size_t min_rows;
+    size_t naux;
+    std::string label;
+};
+
+/// RowJK on the fitted three-index tensor B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 of the SCF's
+/// DF backend (MemDFJK's DFHelper, in core or on its file; DiskDFJK's Qmn_ or its psio
+/// file), read through the backend's transform_half as H[o][Q][n] = sum_m L_mo B^Q_mn of
+/// a space L, streamed in blocks of the auxiliary index. With the window Cocc =
+/// Ca[:, 0:n_p): W = H[Cocc] = (Q|o n) and Tw[o][Q][o'] = sum_n W[o][Q][n] Cocc[n][o'] =
+/// (Q|o o'); a round's rotated windows CY_c = (Ca Yt_c)[:, 0:n_p) give Hd = H[CY] =
+/// (Q|o~_c n) and Xw[(c,o)][Q][o'] = sum_n Hd[(c,o)][Q][n] Cocc[n][o'] = (Q|o~_c o'). For
+/// the class density B = CY_c[:, cls] Cocc[:, cls]^T, with t_Q = sum_{o in cls}
+/// Xw[(c,o)][Q][o] ((Q|o~_c o) by the symmetry of B^Q), k = k_scale, the policy's
+/// exchange scale:
+///   rows(J[B]) = j_ao Ca,     j_ao[o'][n] = sum_Q t_Q W[o'][Q][n]
+///   rows(X[B]) = k acc^T Ca,  acc[n][o']  = sum_{o in cls, Q} W[o][Q][n] Xw[(c,o)][Q][o']
+///                                         + sum_{o in cls, Q} Hd[(c,o)][Q][n] Tw[o][Q][o']
+/// (rows(K^T) and rows(K) of B, the AO index folded with Ca once after the sum over
+/// (o, Q)), and for the active pair densities E_pq (a = Ncore + p, b = Ncore + q) from
+/// the window alone: t_Q = Tw[a][Q][b], acc[n][o'] = sum_Q W[b][Q][n] Tw[a][Q][o'] +
+/// W[a][Q][n] Tw[b][Q][o']. Every sum over Q runs block by block inside one streaming
+/// pass over the tensor with the one block kernel (Xw and Tw of the block, t, j_ao,
+/// acc), so no tensor of size n_p x naux x (nso | nmo) exists unconditionally: the
+/// constructor's pass over [Cocc] takes the pair rows (cached for pair_rows) and, when
+/// W (with Tw under exchange) fits half of the available memory (the DF gradient's
+/// share, DFJKGrad's stripes_->allocate(memory_ / 2)), keeps them as the cache the rounds
+/// address by pointer; a round then transforms [CY_0 | ... | CY_{nY-1}], with Cocc appended
+/// when W is streamed so that the block's W is its last n_p rows. Without exchange a round
+/// needs t and j_ao only: with W cached it reads no tensor (t by one DGEMM per row of W
+/// against the directions), streamed it passes over [Cocc]. One retained pass buffer
+/// holds the source's rows and tiles and the pass's scratch (Xw, Tw of the block, t,
+/// acc, j_ao, Y) as segments sized by what is free before the pass under
+/// SCF_MEM_SAFETY_FACTOR; it stays across rounds while it holds at least half the block
+/// a fresh one would, else it is freed first and allocated anew (never two at once).
+/// DEBUG >= 2 streams W and cuts the blocks to the source's smallest.
 class DfRowJK final : public RowJK {
    public:
-    DfRowJK(std::shared_ptr<DFHelper> dfh, const SharedMatrix& Ca, int Ncore,
-            const std::vector<int>& active_mo, const scf::FockExchangePolicy& pol)
-        : dfh_(std::move(dfh)), Ca_(Ca), Ncore_(Ncore), do_K_(pol.apply_K), k_scale_(pol.k_scale) {
+    DfRowJK(HalfTransformSource src, const SharedMatrix& Ca, int Ncore, const std::vector<int>& active_mo,
+            const scf::FockExchangePolicy& pol)
+        : src_(std::move(src)), Ca_(Ca), Ncore_(Ncore), do_K_(pol.apply_K), k_scale_(pol.k_scale) {
         if (pol.apply_wK)
             throw std::runtime_error("REKS cpreks::DfRowJK: no range-separated exchange on the fitted tensor.");
         nso_ = Ca->rowspi()[0];
         nmo_ = Ca->colspi()[0];
         n_active_ = static_cast<int>(active_mo.size());
         n_p_ = Ncore_ + n_active_;
-        naux_ = static_cast<int>(dfh_->get_naux());
+        naux_ = src_.naux;
         for (int i = 0; i < n_active_; ++i) {
             if (active_mo[i] != Ncore_ + i)
                 throw std::runtime_error(
                     "REKS cpreks::DfRowJK: the window must be the first Ncore + Na columns "
                     "of Ca (active_mo[i] == Ncore + i).");
         }
+        p_act0_ = Ncore_ > 0 ? 1 : 0;
+        n_cls_ = p_act0_ + n_active_;
+        P_ = n_active_ * (n_active_ + 1) / 2;
+        for (int p = 0; p < n_active_; ++p)
+            for (int q = p; q < n_active_; ++q) pairs_.push_back({p, q});
+#ifdef _OPENMP
+        nth_ = omp_get_max_threads();
+#endif
         Cocc_ = window_columns(Ca, Ncore, active_mo);
-        const size_t n_pQ = static_cast<size_t>(n_p_) * naux_;
-        // The window's half transform W[o][Q][n] assembled from its blocks, then T = W Ca;
-        // W stays only without exchange, for the rounds' Xw.
-        W_ = std::make_shared<Matrix>("W", n_p_, naux_ * nso_);
-        reserve_blocks(n_p_);
-        dfh_->transform_half(Cocc_, H_.data(), H_.size(), [&](size_t Q0, size_t nQ, double* H) {
-            for (int o = 0; o < n_p_; ++o)
-                C_DCOPY(nQ * nso_, H + static_cast<size_t>(o) * nQ * nso_, 1, W_->pointer(0)[o] + Q0 * nso_, 1);
-        });
-        oQp_ = std::make_shared<Matrix>("oQp", n_p_, naux_ * nmo_);
-        C_DGEMM('N', 'N', static_cast<int>(n_pQ), nmo_, nso_, 1.0, W_->pointer(0)[0], nso_, Ca_->pointer(0)[0],
-                nmo_, 0.0, oQp_->pointer(0)[0], nmo_);
-        if (do_K_) {
-            W_.reset();
-        } else {
-            std::vector<double>().swap(H_);
+        debug_ = Process::environment.options.get_int("DEBUG");
+        safety_ = Process::environment.options.get_double("SCF_MEM_SAFETY_FACTOR");
+
+        // The cache W (and Tw under exchange) when it fits half of what is free now; it is
+        // resident before the pass's budget is taken.
+        const int64_t cache = static_cast<int64_t>(n_p_) * naux_ * (nso_ + (do_K_ ? n_p_ : 0));
+        hold_W_ = debug_ < 2 && cache <= available() / 2;
+        if (hold_W_) {
+            W_.assign(static_cast<size_t>(n_p_) * naux_ * nso_, 0.0);
+            if (do_K_) Tw_.assign(static_cast<size_t>(n_p_) * naux_ * n_p_, 0.0);
         }
-        outfile->Printf("       CP-REKS DF rows: %s\n",
-                        do_K_ ? "half transform of the directions per round" : "window tensor, no exchange");
+
+        // The pass over [Cocc]: the pair rows, the cache's blocks.
+        nY_ = 0;
+        M_ = 0;
+        reserve_pass(0, P_);
+        size_t nblocks = 0;
+        timer_on("DfRowJK: half transform");
+        src_.run(Cocc_, buf_.data(), src_.need(n_p_, nQ_), [&](size_t Q0, size_t nQ, double* H) {
+            ++nblocks;
+            if (hold_W_)
+                for (int o = 0; o < n_p_; ++o)
+                    C_DCOPY(nQ * nso_, H + static_cast<size_t>(o) * nQ * nso_, 1,
+                            W_.data() + (static_cast<size_t>(o) * naux_ + Q0) * nso_, 1);
+            const Operand W{H, 0, nQ * nso_, nso_};
+            const Operand Tw = (hold_W_ && do_K_)
+                                   ? Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_}
+                                   : Operand{Twb_, Ncore_, nQ * n_p_, n_p_};
+            block(Q0, nQ, nullptr, W, Tw);
+        });
+        timer_off("DfRowJK: half transform");
+        timer_on("DfRowJK: fold");
+        pair_J_.resize(static_cast<size_t>(P_));
+        pair_K_.resize(static_cast<size_t>(do_K_ ? P_ : 0));
+        for (int pq = 0; pq < P_; ++pq) {
+            pair_J_[pq] = fold('N', j_ + static_cast<size_t>(pq) * n_p_ * nso_, 1.0);
+            if (do_K_) pair_K_[pq] = fold('T', acc_ + static_cast<size_t>(pq) * nso_ * n_p_, k_scale_);
+        }
+        timer_off("DfRowJK: fold");
+        // Without exchange the rounds on the cache make no pass: the buffer goes.
+        if (hold_W_ && !do_K_) std::vector<double>().swap(buf_);
+        outfile->Printf("       CP-REKS DF rows: %s, W %s, %zu blocks of <= %zu rows\n", src_.label.c_str(),
+                        hold_W_ ? "held" : "streamed", nblocks, nQ_);
     }
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
                      std::vector<std::vector<SharedMatrix>>& rows_J,
-                     std::vector<std::vector<SharedMatrix>>& rows_Ksym) override {
+                     std::vector<std::vector<SharedMatrix>>& rows_X) override {
         const int nY = static_cast<int>(CYs.size());
-        const int p_act0 = (Ncore_ > 0 ? 1 : 0);
-        const int n_cls = p_act0 + n_active_;
-        const size_t n_pQ = static_cast<size_t>(n_p_) * naux_;
-        rows_Ksym.assign(static_cast<size_t>(do_K_ ? nY : 0),
-                         std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
-        const int M = nY * n_cls;
-        std::vector<double> Tmat(static_cast<size_t>(naux_) * M, 0.0);
-        auto stack = std::make_shared<Matrix>("cy", nso_, nY * n_p_);
-        for (int c = 0; c < nY; ++c) {
-            for (int mu = 0; mu < nso_; ++mu)
-                C_DCOPY(n_p_, CYs[c]->pointer(0)[mu], 1, &stack->pointer(0)[mu][c * n_p_], 1);
-        }
-        auto class_of = [&](int k, int& o0, int& nk) {
-            o0 = (k < p_act0) ? 0 : Ncore_ + (k - p_act0);
-            nk = (k < p_act0) ? Ncore_ : 1;
-        };
+        rows_J.clear();
+        rows_X.clear();
+        if (nY == 0) return;
+        nY_ = nY;
+        M_ = nY * n_cls_;
+        // A (c, k) = ck = k nY + c owns the accumulator slots [slot0[ck], slot0[ck + 1]): one
+        // per thread for the core class (its rows are the work items, each thread adds into
+        // its own slot), one for a rank-1 class.
+        slot0_.assign(static_cast<size_t>(M_) + 1, 0);
+        items_.clear();
         if (do_K_) {
-            // Per block of Q: Xh[(c,o)][q][n] of every direction from the half transform,
-            // its window columns Xw[(c,o)][q][o'], the block's rows of T gathered as
-            // [(o,q)][p'], and every (c, k)'s t_Q and exchange partials summed over the
-            // block's joint (o in class, q) index; the rows fold once after the blocks.
-            // The work items of a block are the (c, k) pairs, a wide class (the core) cut
-            // into as many width slices as threads with a partial accumulator per slice,
-            // so that every thread has a share of the heavy pairs. A (c, k) pair owns the
-            // slots [slot0[ck], slot0[ck + 1]): as many as its slices, one for a rank-1
-            // class, so the partials take nY (nth + nact) rows-sized sets, not M nth.
-            int nth = 1;
-#ifdef _OPENMP
-            nth = omp_get_max_threads();
-#endif
-            std::vector<int> slot0(static_cast<size_t>(M) + 1, 0);
-            for (int ck = 0; ck < M; ++ck) {
+            for (int ck = 0; ck < M_; ++ck) {
                 int o0, nk;
-                class_of(ck % n_cls, o0, nk);
-                slot0[ck + 1] = slot0[ck] + ((nk > 1) ? nth : 1);
+                class_of(ck / nY, o0, nk);
+                slot0_[ck + 1] = slot0_[ck] + ((nk > 1) ? nth_ : 1);
+                for (int o = 0; o < nk; ++o) items_.push_back({ck, o0 + o});
             }
-            const size_t n_lo = static_cast<size_t>(nmo_) * n_p_, n_hi = static_cast<size_t>(nso_) * n_p_;
-            std::vector<double> lo_t(static_cast<size_t>(slot0[M]) * n_lo, 0.0);
-            std::vector<double> hi_t(static_cast<size_t>(slot0[M]) * n_hi, 0.0);
-            struct Item {
-                int ck, slot;
-                size_t w0, w1;
-            };
-            std::vector<Item> items;
-            timer_on("DfRowJK: half transform");
-            reserve_blocks(nY * n_p_);
-            dfh_->transform_half(stack, H_.data(), H_.size(), [&](size_t Q0, size_t nQ, double* H) {
-                timer_on("DfRowJK: block rows");
-                const size_t rows = static_cast<size_t>(nY) * n_p_ * nQ;
-                if (Xw_.size() < rows * n_p_) Xw_.resize(rows * n_p_);
-                C_DGEMM('N', 'N', static_cast<int>(rows), n_p_, nso_, 1.0, H, nso_, Cocc_->pointer(0)[0], n_p_, 0.0,
-                        Xw_.data(), n_p_);
-                // T's rows of the block as [(o,q)][p']: T itself when the block is the whole
-                // auxiliary index, gathered otherwise.
-                double* Tb = oQp_->pointer(0)[0];
-                if (nQ < static_cast<size_t>(naux_)) {
-                    const size_t tb = static_cast<size_t>(n_p_) * nQ * nmo_;
-                    if (Tb_.size() < tb) Tb_.resize(tb);
-                    for (int o = 0; o < n_p_; ++o)
-                        C_DCOPY(nQ * nmo_, oQp_->pointer(0)[o] + Q0 * nmo_, 1, Tb_.data() + static_cast<size_t>(o) * nQ * nmo_, 1);
-                    Tb = Tb_.data();
-                }
-                items.clear();
-                for (int ck = 0; ck < M; ++ck) {
-                    const int c = ck / n_cls, k = ck % n_cls;
-                    int o0, nk;
-                    class_of(k, o0, nk);
-                    double* t = Tmat.data() + Q0 * M + ck;
-                    for (int o = 0; o < nk; ++o)
-                        C_DAXPY(static_cast<int>(nQ), 1.0,
-                                Xw_.data() + (static_cast<size_t>(c * n_p_ + o0 + o) * nQ) * n_p_ + (o0 + o), n_p_, t, M);
-                    const size_t width = static_cast<size_t>(nk) * nQ;
-                    const int slices = slot0[ck + 1] - slot0[ck];
-                    for (int s = 0; s < slices; ++s) {
-                        const size_t w0 = width * s / slices, w1 = width * (s + 1) / slices;
-                        if (w1 > w0) items.push_back({ck, slot0[ck] + s, w0, w1});
-                    }
-                }
-#pragma omp parallel for schedule(dynamic)
-                for (size_t i = 0; i < items.size(); ++i) {
-                    const Item& it = items[i];
-                    const int c = it.ck / n_cls, k = it.ck % n_cls;
-                    int o0, nk;
-                    class_of(k, o0, nk);
-                    const size_t r0 = static_cast<size_t>(c * n_p_ + o0) * nQ + it.w0;
-                    exchange_accumulate(Xw_.data() + r0 * n_p_, n_p_, H + r0 * nso_, nso_,
-                                        Tb + (static_cast<size_t>(o0) * nQ + it.w0) * nmo_,
-                                        static_cast<int>(it.w1 - it.w0), lo_t.data() + it.slot * n_lo,
-                                        hi_t.data() + it.slot * n_hi);
-                }
-                timer_off("DfRowJK: block rows");
-            });
-            timer_off("DfRowJK: half transform");
-            for (int ck = 0; ck < M; ++ck) {
-                double* lo = lo_t.data() + static_cast<size_t>(slot0[ck]) * n_lo;
-                double* hi = hi_t.data() + static_cast<size_t>(slot0[ck]) * n_hi;
-                for (int s = 1; s < slot0[ck + 1] - slot0[ck]; ++s) {
-                    C_DAXPY(n_lo, 1.0, lo + s * n_lo, 1, lo, 1);
-                    C_DAXPY(n_hi, 1.0, hi + s * n_hi, 1, hi, 1);
-                }
-                rows_Ksym[ck / n_cls][ck % n_cls] = fold_rows(lo, hi, nso_, Ca_->pointer(0)[0]);
+        }
+        const size_t n_o = source_cols();
+        reserve_pass(do_K_ ? n_o : 0, static_cast<size_t>(M_));
+        SharedMatrix stack = Cocc_;
+        if (do_K_) {
+            // [CY_0 | ... | CY_{nY-1} | Cocc]: the window stays out with W cached.
+            stack = std::make_shared<Matrix>("stack", nso_, static_cast<int>(n_o));
+            for (int mu = 0; mu < nso_; ++mu) {
+                for (int c = 0; c < nY; ++c)
+                    C_DCOPY(n_p_, CYs[c]->pointer(0)[mu], 1, &stack->pointer(0)[mu][c * n_p_], 1);
+                if (!hold_W_) C_DCOPY(n_p_, Cocc_->pointer(0)[mu], 1, &stack->pointer(0)[mu][nY * n_p_], 1);
             }
         } else {
-            // Xw[(c,o)][o'][Q] = sum_n stack[n][(c,o)] W[o'][Q][n]: the whole round at once.
-            timer_on("DfRowJK: transform");
-            if (Xw_.size() < static_cast<size_t>(nY) * n_p_ * n_pQ) Xw_.resize(static_cast<size_t>(nY) * n_p_ * n_pQ);
-            C_DGEMM('T', 'T', nY * n_p_, static_cast<int>(n_pQ), nso_, 1.0, stack->pointer(0)[0], nY * n_p_,
-                    W_->pointer(0)[0], nso_, 0.0, Xw_.data(), static_cast<int>(n_pQ));
-            timer_off("DfRowJK: transform");
-            for (int c = 0; c < nY; ++c) {
-                for (int k = 0; k < n_cls; ++k) {
-                    int o0, nk;
-                    class_of(k, o0, nk);
-                    for (int o = 0; o < nk; ++o)
-                        C_DAXPY(naux_, 1.0, Xw_.data() + static_cast<size_t>(c * n_p_ + o0 + o) * n_pQ + (o0 + o) * naux_, 1,
-                                Tmat.data() + c * n_cls + k, M);
-                }
-            }
+            // The directions row-major by the window: Y[n][o nY + c] = CY_c[n][o].
+            for (int c = 0; c < nY; ++c)
+                for (int o = 0; o < n_p_; ++o)
+                    C_DCOPY(nso_, &CYs[c]->pointer(0)[0][o], n_p_, Y_ + static_cast<size_t>(o) * nY + c, n_p_ * nY);
         }
-        timer_on("DfRowJK: coulomb rows");
-        std::vector<SharedMatrix> J = coulomb_rows(Tmat, M);
-        timer_off("DfRowJK: coulomb rows");
-        rows_J.assign(static_cast<size_t>(nY), std::vector<SharedMatrix>(static_cast<size_t>(n_cls)));
-        for (int c = 0; c < nY; ++c)
-            for (int k = 0; k < n_cls; ++k) rows_J[c][k] = J[c * n_cls + k];
+        timer_on("DfRowJK: half transform");
+        if (n_o > 0) {
+            src_.run(stack, buf_.data(), src_.need(n_o, nQ_), [&](size_t Q0, size_t nQ, double* H) {
+                if (!do_K_) {
+                    block(Q0, nQ, nullptr, Operand{H, 0, nQ * nso_, nso_}, Operand{});
+                } else if (hold_W_) {
+                    block(Q0, nQ, H, Operand{W_.data() + Q0 * nso_, 0, static_cast<size_t>(naux_) * nso_, nso_},
+                          Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_});
+                } else {
+                    // The window's rows follow the directions' in H, and so does its Tw in Xw.
+                    const size_t rows = static_cast<size_t>(nY) * n_p_ * nQ;
+                    block(Q0, nQ, H, Operand{H + rows * nso_, 0, nQ * nso_, nso_},
+                          Operand{Xw_ + rows * n_p_, 0, nQ * n_p_, n_p_});
+                }
+            });
+        } else {
+            for (size_t Q0 = 0; Q0 < static_cast<size_t>(naux_); Q0 += nQ_)
+                block(Q0, std::min(nQ_, naux_ - Q0), nullptr,
+                      Operand{W_.data() + Q0 * nso_, 0, static_cast<size_t>(naux_) * nso_, nso_}, Operand{});
+        }
+        timer_off("DfRowJK: half transform");
+
+        timer_on("DfRowJK: fold");
+        rows_J.assign(static_cast<size_t>(nY), std::vector<SharedMatrix>(static_cast<size_t>(n_cls_)));
+        rows_X.assign(static_cast<size_t>(do_K_ ? nY : 0), std::vector<SharedMatrix>(static_cast<size_t>(n_cls_)));
+        const size_t n_acc = static_cast<size_t>(nso_) * n_p_;
+        for (int ck = 0; ck < M_; ++ck) {
+            const int k = ck / nY, c = ck % nY;
+            rows_J[c][k] = fold('N', j_ + static_cast<size_t>(ck) * n_p_ * nso_, 1.0);
+            if (!do_K_) continue;
+            double* acc = acc_ + static_cast<size_t>(slot0_[ck]) * n_acc;
+            for (int s = 1; s < slot0_[ck + 1] - slot0_[ck]; ++s) C_DAXPY(n_acc, 1.0, acc + s * n_acc, 1, acc, 1);
+            rows_X[c][k] = fold('T', acc, k_scale_);
+        }
+        timer_off("DfRowJK: fold");
     }
 
     void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Krows) override {
-        const int P = n_active_ * (n_active_ + 1) / 2;
-        Krows.assign(static_cast<size_t>(do_K_ ? P : 0), SharedMatrix{});
-        std::vector<double> Tmat(static_cast<size_t>(naux_) * P, 0.0);
-        int k = 0;
-        for (int p = 0; p < n_active_; ++p) {
-            for (int q = p; q < n_active_; ++q, ++k) {
-                double* Tp = oQp_->pointer(0)[Ncore_ + p];
-                double* Tq = oQp_->pointer(0)[Ncore_ + q];
-                C_DCOPY(naux_, Tp + (Ncore_ + q), nmo_, Tmat.data() + k, P);
-                if (do_K_) {
-                    std::vector<double> lo_t(static_cast<size_t>(nmo_) * n_p_, 0.0), hi_t(lo_t.size(), 0.0);
-                    exchange_accumulate(Tp, nmo_, Tp, nmo_, Tq, naux_, lo_t.data(), hi_t.data());
-                    Krows[k] = fold_rows(lo_t.data(), hi_t.data(), nmo_, nullptr);
-                }
-            }
-        }
-        Jrows = coulomb_rows(Tmat, P);
+        Jrows = pair_J_;
+        Krows = pair_K_;
     }
 
    private:
-    // The half transform's block buffer for a space of n_o columns: the whole tensor
-    // (n_o naux nbf) when it fits half of the free memory, otherwise that half, and
-    // never less than 128 MiB or 32 auxiliary functions' worth of rows, so that a
-    // block holds any shell of the auxiliary basis. The buffer only grows.
-    void reserve_blocks(int n_o) {
-        const size_t whole = static_cast<size_t>(n_o) * naux_ * nso_;
-        if (H_.size() >= whole) return;
-        const uint64_t mem_limit = Process::environment.get_memory();
-        const uint64_t used = rss_now();
-        const size_t free_doubles = (mem_limit > used ? mem_limit - used : 0) / sizeof(double);
-        const size_t half = free_doubles / 2;
-        const size_t floor = std::max<size_t>(static_cast<size_t>(1) << 24, static_cast<size_t>(n_o) * nso_ * 32);
-        const size_t want = (whole <= half) ? whole : std::max(half, floor);
-        if (H_.size() < want) H_.resize(want);
+    // A block operand addressed by the window row o: W as [o][q][n] (ld nso) or Tw as
+    // [o][q][o'] (ld n_p), row o at base + (o - first) o_stride, whether the rows are the
+    // block's own (stride nQ ld) or the cache's (stride naux ld, base at column Q0).
+    struct Operand {
+        double* base = nullptr;
+        int first = 0;
+        size_t o_stride = 0;
+        int ld = 0;
+        double* row(int o) const { return base + static_cast<size_t>(o - first) * o_stride; }
+    };
+    // A work item of the exchange: the row o of the window in the class of ck = k nY + c.
+    struct Item {
+        int ck, o;
+    };
+    // The segments of the pass buffer for blocks of nQ rows, in their order.
+    struct Segments {
+        size_t H, Xw, Twb, t, acc, j, Y;
+        size_t total() const { return H + Xw + Twb + t + acc + j + Y; }
+    };
+
+    void class_of(int k, int& o0, int& nk) const {
+        o0 = (k < p_act0_) ? 0 : Ncore_ + (k - p_act0_);
+        nk = (k < p_act0_) ? Ncore_ : 1;
+    }
+    int class_index(int o) const { return o < Ncore_ ? 0 : p_act0_ + (o - Ncore_); }
+
+    // Doubles free under the safety factor of the memory limit, by the resident set now.
+    int64_t available() const {
+        const int64_t limit = static_cast<int64_t>(safety_ * static_cast<double>(Process::environment.get_memory()));
+        return (limit - static_cast<int64_t>(rss_now())) / static_cast<int64_t>(sizeof(double));
     }
 
-    // rows[m][o'][p'] = sum_Q t^m_Q T[o'][Q][p'] of the M coefficient vectors stored as
-    // the columns of Tmat (naux x M): one pass over the window tensor per o'.
-    std::vector<SharedMatrix> coulomb_rows(std::vector<double>& Tmat, int M) const {
-        std::vector<SharedMatrix> rows(static_cast<size_t>(M));
-        for (int m = 0; m < M; ++m) rows[m] = std::make_shared<Matrix>("Jrows", n_p_, nmo_);
-        if (M == 0) return rows;
-        std::vector<double> out(static_cast<size_t>(M) * nmo_);
-        for (int o = 0; o < n_p_; ++o) {
-            C_DGEMM('T', 'N', M, nmo_, naux_, 1.0, Tmat.data(), M, oQp_->pointer(0)[o], nmo_, 0.0, out.data(),
-                    nmo_);
-            for (int m = 0; m < M; ++m)
-                C_DCOPY(nmo_, out.data() + static_cast<size_t>(m) * nmo_, 1, rows[m]->pointer(0)[o], 1);
-        }
-        return rows;
+    // Columns the pass hands the source: the window in the constructor's pass; the
+    // directions (and the window when W is streamed) in a round with exchange; the window
+    // in a round without exchange when W is streamed, nothing when it is cached.
+    size_t source_cols() const {
+        if (nY_ == 0) return static_cast<size_t>(n_p_);
+        if (do_K_) return static_cast<size_t>(nY_ + (hold_W_ ? 0 : 1)) * n_p_;
+        return hold_W_ ? 0 : static_cast<size_t>(n_p_);
     }
 
-    // The two exchange partials of a joint index of the given width, transposed
-    // (the long side as the DGEMM's m: the n_p-wide 'T' operand as m runs at less
-    // than half the rate on Accelerate):
-    //   lo_t[p'][o'] += sum_w B[w][p'] A_lo[w][o'],   hi_t[n][o'] += sum_w A_hi[w][n] B[w][o']
-    // with A_lo (width x n_p, leading dimension lda), A_hi (width x n_hi, leading
-    // dimension n_hi), B (width x nmo, leading dimension nmo) read on its first n_p
-    // columns for the second product.
-    void exchange_accumulate(double* A_lo, int lda, double* A_hi, int n_hi, double* B, int width, double* lo_t,
-                             double* hi_t) const {
-        C_DGEMM('T', 'N', nmo_, n_p_, width, 1.0, B, nmo_, A_lo, lda, 1.0, lo_t, n_p_);
-        C_DGEMM('T', 'N', n_hi, n_p_, width, 1.0, A_hi, n_hi, B, nmo_, 1.0, hi_t, n_p_);
+    // The pass buffer's segments for blocks of nQ rows: the source's rows and tiles, the
+    // block's Xw (a round with exchange) and Tw (a round with exchange and W streamed; the
+    // active rows in the constructor's pass unless Tw is cached), t (nQ x M or nQ x P), the
+    // exchange accumulators, j_ao, and the directions Y of a round without exchange. Affine
+    // in nQ.
+    Segments segments(size_t nQ) const {
+        const bool round = nY_ > 0;
+        const size_t n_o = source_cols();
+        const size_t np = static_cast<size_t>(n_p_), nso = static_cast<size_t>(nso_);
+        Segments s{};
+        s.H = n_o ? src_.need(n_o, nQ) : 0;
+        s.Xw = (round && do_K_) ? static_cast<size_t>(nY_) * np * np * nQ : 0;
+        if (round)
+            s.Twb = (do_K_ && !hold_W_) ? np * np * nQ : 0;
+        else
+            s.Twb = (hold_W_ && do_K_) ? 0 : static_cast<size_t>(n_active_) * np * nQ;
+        s.t = nQ * static_cast<size_t>(round ? M_ : P_);
+        s.acc = do_K_ ? static_cast<size_t>(round ? slot0_[M_] : P_) * nso * np : 0;
+        s.j = static_cast<size_t>(round ? M_ : P_) * np * nso;
+        s.Y = (round && !do_K_) ? nso * np * nY_ : 0;
+        return s;
     }
 
-    // rows = k_scale (lo_t^T + hi_t^T R) of the accumulated partials, R (n_hi x nmo)
-    // or null for n_hi = nmo and R = 1: A_lo^T B + (B^T A_hi) R over the joint index
-    // at the policy's exact-exchange scale.
-    SharedMatrix fold_rows(const double* lo_t, double* hi_t, int n_hi, double* R) const {
-        auto rows = std::make_shared<Matrix>("Krows", n_p_, nmo_);
-        double* out = rows->pointer(0)[0];
-        if (R) {
-            C_DGEMM('T', 'N', n_p_, nmo_, n_hi, k_scale_, hi_t, n_p_, R, nmo_, 0.0, out, nmo_);
-            for (int p = 0; p < nmo_; ++p)
-                for (int o = 0; o < n_p_; ++o)
-                    out[static_cast<size_t>(o) * nmo_ + p] += k_scale_ * lo_t[static_cast<size_t>(p) * n_p_ + o];
+    // The pass buffer by what is free now: with the source's need and the scratch affine
+    // in nQ (a + nQ b), the retained buffer offers nQ_keep blocks once the pass's rows and
+    // stack still fit beside it, a fresh one nQ_new with that much again in reserve for
+    // the solver's drift between reallocations. The buffer stays while nQ_keep is at
+    // least one auxiliary shell and half of nQ_new; else it is freed first and allocated
+    // anew, value-initialized so that its pages are resident and counted. DEBUG >= 2 cuts
+    // the block to one shell. The accumulators are zeroed for the pass.
+    void reserve_pass(size_t stack_cols, size_t n_rows_out) {
+        const int64_t min_rows = static_cast<int64_t>(src_.min_rows);
+        const int64_t avail = available();
+        const int64_t outside = 2 * static_cast<int64_t>(n_rows_out) * n_p_ * nmo_ +
+                                static_cast<int64_t>(nso_) * static_cast<int64_t>(stack_cols);
+        const int64_t a = static_cast<int64_t>(segments(0).total());
+        const int64_t b = static_cast<int64_t>(segments(1).total()) - a;
+        const int64_t held = static_cast<int64_t>(buf_.size());
+        int64_t nQ_keep = 0;
+        if (avail >= outside && held >= a) nQ_keep = std::min<int64_t>(naux_, (held - a) / b);
+        int64_t nQ_new = std::min<int64_t>(naux_, (avail + held - 2 * outside - a) / b);
+        if (debug_ >= 2) nQ_new = std::min(nQ_new, min_rows);
+        if (nQ_keep >= std::max(min_rows, nQ_new / 2)) {
+            nQ_ = static_cast<size_t>(debug_ >= 2 ? min_rows : nQ_keep);
         } else {
-            for (int p = 0; p < nmo_; ++p)
-                for (int o = 0; o < n_p_; ++o)
-                    out[static_cast<size_t>(o) * nmo_ + p] =
-                        k_scale_ * (lo_t[static_cast<size_t>(p) * n_p_ + o] + hi_t[static_cast<size_t>(p) * n_p_ + o]);
+            if (nQ_new < min_rows) {
+                std::ostringstream msg;
+                msg << "REKS cpreks::DfRowJK: no memory for a pass over the DF tensor: " << avail
+                    << " doubles free under SCF_MEM_SAFETY_FACTOR " << safety_ << " with " << held
+                    << " held, the pass needs " << outside << " outside its buffer (twice reserved) and " << a
+                    << " + nQ x " << b << " in it for at least " << min_rows << " rows; " << nQ_new << " would fit.";
+                throw std::runtime_error(msg.str());
+            }
+            std::vector<double>().swap(buf_);
+            buf_.assign(segments(static_cast<size_t>(nQ_new)).total(), 0.0);
+            nQ_ = static_cast<size_t>(nQ_new);
         }
+        const Segments s = segments(nQ_);
+        double* p = buf_.data() + s.H;
+        Xw_ = p;
+        Twb_ = p += s.Xw;
+        t_ = p += s.Twb;
+        acc_ = p += s.t;
+        j_ = p += s.acc;
+        Y_ = p += s.j;
+        std::fill(acc_, acc_ + s.acc, 0.0);
+        std::fill(j_, j_ + s.j, 0.0);
+    }
+
+    // acc[n][o'] += sum_w A[w][n] B[w][o'] over the block's width (A width x nso, B width x n_p).
+    void accumulate(double* A, int lda, double* B, int ldb, int width, double* acc) const {
+        C_DGEMM('T', 'N', nso_, n_p_, width, 1.0, A, lda, B, ldb, 1.0, acc, n_p_);
+    }
+
+    // The block kernel of every pass over the tensor's rows [Q0, Q0 + nQ): Hd the
+    // directions' rows of the block (null in the constructor's pass and without
+    // exchange), W and Tw the window's (the block's own or the cache's).
+    void block(size_t Q0, size_t nQ, double* Hd, const Operand& W, const Operand& Tw) {
+        timer_on("DfRowJK: block rows");
+        const bool round = nY_ > 0;
+        const int inQ = static_cast<int>(nQ);
+        double* Cocc = Cocc_->pointer(0)[0];
+        // Xw[(c,o)][q][o'] of the directions and Tw[o][q][o'] of the window: one DGEMM over
+        // the block's H when the window's rows follow the directions' in it; the cache's Tw
+        // filled row by row in the constructor's pass, else the active rows only.
+        if (round && do_K_) {
+            const size_t rows = static_cast<size_t>(hold_W_ ? nY_ : nY_ + 1) * n_p_ * nQ;
+            C_DGEMM('N', 'N', static_cast<int>(rows), n_p_, nso_, 1.0, Hd, nso_, Cocc, n_p_, 0.0, Xw_, n_p_);
+        } else if (!round) {
+            if (hold_W_ && do_K_) {
+                for (int o = 0; o < n_p_; ++o)
+                    C_DGEMM('N', 'N', inQ, n_p_, nso_, 1.0, W.row(o), W.ld, Cocc, n_p_, 0.0, Tw.row(o), Tw.ld);
+            } else {
+                C_DGEMM('N', 'N', n_active_ * inQ, n_p_, nso_, 1.0, W.row(Ncore_), W.ld, Cocc, n_p_, 0.0, Twb_, n_p_);
+            }
+        }
+        // t[q][m]: the diagonal (Q|o~_c o) of Xw over the class in a round with exchange;
+        // sum_n W[o][q][n] CY_c[n][o] over the class by one DGEMM per row of W without it;
+        // Tw[a][q][b] of the pairs in the constructor's pass.
+        const int n_t = round ? M_ : P_;
+        std::fill(t_, t_ + nQ * n_t, 0.0);
+        if (round && do_K_) {
+            for (int ck = 0; ck < M_; ++ck) {
+                const int k = ck / nY_, c = ck % nY_;
+                int o0, nk;
+                class_of(k, o0, nk);
+                for (int o = o0; o < o0 + nk; ++o)
+                    C_DAXPY(nQ, 1.0, Xw_ + (static_cast<size_t>(c * n_p_ + o) * nQ) * n_p_ + o, n_p_, t_ + ck, M_);
+            }
+        } else if (round) {
+            for (int o = 0; o < n_p_; ++o)
+                C_DGEMM('N', 'N', inQ, nY_, nso_, 1.0, W.row(o), W.ld, Y_ + static_cast<size_t>(o) * nY_, n_p_ * nY_,
+                        1.0, t_ + class_index(o) * nY_, M_);
+        } else {
+            for (int pq = 0; pq < P_; ++pq)
+                C_DCOPY(nQ, Tw.row(Ncore_ + pairs_[pq].first) + Ncore_ + pairs_[pq].second, n_p_, t_ + pq, P_);
+        }
+        // j[m][o'][n] += sum_q t[q][m] W[o'][q][n]: the rows o' independent.
+#pragma omp parallel for
+        for (int o = 0; o < n_p_; ++o)
+            C_DGEMM('T', 'N', n_t, nso_, inQ, 1.0, t_, n_t, W.row(o), W.ld, 1.0, j_ + static_cast<size_t>(o) * nso_,
+                    n_p_ * nso_);
+        if (!do_K_) {
+            timer_off("DfRowJK: block rows");
+            return;
+        }
+        // Exchange: per item (c, row o of its class) the two products into the slot of
+        // (c, k) and the thread; per pair (p <= q) both orders into the pair's accumulator.
+        const size_t n_acc = static_cast<size_t>(nso_) * n_p_;
+        if (round) {
+#pragma omp parallel for schedule(dynamic) num_threads(nth_)
+            for (size_t i = 0; i < items_.size(); ++i) {
+                int rank = 0;
+#ifdef _OPENMP
+                rank = omp_get_thread_num();
+#endif
+                const int ck = items_[i].ck, o = items_[i].o;
+                const int c = ck % nY_;
+                const bool wide = slot0_[ck + 1] - slot0_[ck] > 1;
+                double* acc = acc_ + static_cast<size_t>(slot0_[ck] + (wide ? rank : 0)) * n_acc;
+                const size_t r0 = static_cast<size_t>(c * n_p_ + o) * nQ;
+                accumulate(W.row(o), W.ld, Xw_ + r0 * n_p_, n_p_, inQ, acc);
+                accumulate(Hd + r0 * nso_, nso_, Tw.row(o), Tw.ld, inQ, acc);
+            }
+        } else {
+#pragma omp parallel for schedule(dynamic)
+            for (int pq = 0; pq < P_; ++pq) {
+                const int a = Ncore_ + pairs_[pq].first, b = Ncore_ + pairs_[pq].second;
+                double* acc = acc_ + static_cast<size_t>(pq) * n_acc;
+                accumulate(W.row(b), W.ld, Tw.row(a), Tw.ld, inQ, acc);
+                accumulate(W.row(a), W.ld, Tw.row(b), Tw.ld, inQ, acc);
+            }
+        }
+        timer_off("DfRowJK: block rows");
+    }
+
+    // rows = scale F Ca (n_p x nmo) of an AO-side factor F: j[o'][n] as 'N' (ld nso) or
+    // acc[n][o'] as 'T' (ld n_p).
+    SharedMatrix fold(char trans, double* F, double scale) const {
+        auto rows = std::make_shared<Matrix>("rows", n_p_, nmo_);
+        C_DGEMM(trans, 'N', n_p_, nmo_, nso_, scale, F, trans == 'N' ? nso_ : n_p_, Ca_->pointer(0)[0], nmo_, 0.0,
+                rows->pointer(0)[0], nmo_);
         return rows;
     }
 
-    std::shared_ptr<DFHelper> dfh_;
+    HalfTransformSource src_;
     SharedMatrix Ca_;
     SharedMatrix Cocc_;
     int Ncore_;
@@ -1865,11 +1998,32 @@ class DfRowJK final : public RowJK {
     int n_active_ = 0;
     int n_p_ = 0;
     int naux_ = 0;
-    SharedMatrix W_;          ///< (Q|o n) as W[o][Q][n]: n_p x (naux nso); kept without exchange only
-    SharedMatrix oQp_;        ///< (Q|o p) as T[o][Q][p]: n_p x (naux nmo)
-    std::vector<double> H_;   ///< the half transform's block buffer (exchange), kept across rounds
-    std::vector<double> Xw_;  ///< a block's (Q|o~ o') as [(c,o)][q][o'] (exchange) or the round's [(c,o)][o'][Q]
-    std::vector<double> Tb_;  ///< a block's rows of T gathered as [(o,q)][p'] (exchange)
+    int p_act0_ = 0;  ///< 1 when the core block is a class
+    int n_cls_ = 0;   ///< classes of a column: the core block and each active orbital
+    int P_ = 0;       ///< active pairs p <= q
+    int nth_ = 1;
+    int debug_ = 0;
+    double safety_ = 1.0;
+    std::vector<std::pair<int, int>> pairs_;  ///< (p, q) of pair pq
+    bool hold_W_ = false;
+    std::vector<double> W_;   ///< the cache (Q|o n) as [o][Q][n], n_p x naux x nso
+    std::vector<double> Tw_;  ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exchange)
+    std::vector<SharedMatrix> pair_J_;  ///< the pair rows Cocc^T J[E_pq] Ca
+    std::vector<SharedMatrix> pair_K_;  ///< the pair rows Cocc^T X[E_pq] Ca (exchange)
+    // The pass: its directions (0 in the constructor's pass), the (c, k) count, the slots
+    // and items of the exchange, the block size, the buffer and its segments.
+    int nY_ = 0;
+    int M_ = 0;
+    std::vector<int> slot0_;
+    std::vector<Item> items_;
+    size_t nQ_ = 0;
+    std::vector<double> buf_;
+    double* Xw_ = nullptr;
+    double* Twb_ = nullptr;
+    double* t_ = nullptr;
+    double* acc_ = nullptr;
+    double* j_ = nullptr;
+    double* Y_ = nullptr;
 };
 
 }  // namespace
@@ -1879,12 +2033,35 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    int Ncore,
                                    const std::vector<int>& active_mo_indices,
                                    const scf::FockExchangePolicy& pol) {
-    // The DF backend needs the helper's plain fitted tensor: with wK the STORE
-    // helper carries a half-metric tensor instead (and none under wcombine).
-    if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
-        std::shared_ptr<DFHelper> dfh = mem_df->dfh();
-        if (!pol.apply_wK && !dfh->get_do_wK())
-            return std::make_unique<DfRowJK>(dfh, Ca, Ncore, active_mo_indices, pol);
+    // The DF rows read the backend's plain fitted tensor through its transform_half; the
+    // JK object outlives the rows (it lives with the SCF until HF::finalize, the response
+    // solve runs inside REKS::finalize), so the source holds it by pointer.
+    if (!pol.apply_wK) {
+        if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
+            std::shared_ptr<DFHelper> dfh = mem_df->dfh();
+            HalfTransformSource src;
+            src.run = [dfh](const SharedMatrix& L, double* H, size_t H_size,
+                            const std::function<void(size_t, size_t, double*)>& sink) {
+                dfh->transform_half(L, H, H_size, sink);
+            };
+            src.need = [dfh](size_t n_o, size_t nQ) { return dfh->transform_half_need(n_o, nQ); };
+            src.min_rows = dfh->transform_half_min_rows();
+            src.naux = dfh->get_naux();
+            src.label = dfh->get_AO_core() ? "MemDFJK core" : "MemDFJK disk";
+            return std::make_unique<DfRowJK>(std::move(src), Ca, Ncore, active_mo_indices, pol);
+        }
+        if (auto* disk = dynamic_cast<DiskDFJK*>(&jk)) {
+            HalfTransformSource src;
+            src.run = [disk](const SharedMatrix& L, double* H, size_t H_size,
+                             const std::function<void(size_t, size_t, double*)>& sink) {
+                disk->transform_half(L, H, H_size, sink);
+            };
+            src.need = [disk](size_t n_o, size_t nQ) { return disk->transform_half_need(n_o, nQ); };
+            src.min_rows = disk->transform_half_min_rows();
+            src.naux = disk->tensor_rows();
+            src.label = disk->tensor_in_core() ? "DiskDFJK core" : "DiskDFJK disk";
+            return std::make_unique<DfRowJK>(std::move(src), Ca, Ncore, active_mo_indices, pol);
+        }
     }
     return std::make_unique<GenericRowJK>(jk, Ca, Ncore, active_mo_indices, pol);
 }
