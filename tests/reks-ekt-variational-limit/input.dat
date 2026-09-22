@@ -3,7 +3,8 @@
 #! FON density (Z = 0). Single-state REKS(2,2) (SA weights (1, 0)) on stretched
 #! LiH with a one-configuration SI cassette [[PPS1]]: the EKT of SI root 0
 #! published by gradient() equals the ensemble EKT published by energy() with
-#! no SI cassette, IPs and poles to 1e-8 at d_convergence 1e-10.
+#! no SI cassette, IPs and poles to 1e-8 at d_convergence 1e-10. Both wavefunctions
+#! write their Dyson orbitals as Molden files (Ene = -IP, Occup = pole).
 
 import numpy as np
 
@@ -57,3 +58,22 @@ compare_values(0.0, float(np.max(np.abs(pole_si - pole_sa))), 1.0e-8, "SI-root p
 compare_values(0.0, float(np.max(np.abs(occ_si - occ_sa))), 1.0e-8, "relaxed NO occupations = FON density")  #TEST
 # A fractional FON: the ensemble is not a closed shell here.
 compare_integers(1, int(occ_sa.size >= 3 and occ_sa[-1] < 1.9), "fractional occupation exercised")  #TEST
+
+# Dyson orbitals as Molden files: one per EKT state, Ene = -IP, Occup = pole.
+import re
+def molden_ene_occ(filename):
+    txt = open(filename).read()
+    ene = np.array([float(x) for x in re.findall(r"Ene=\s*([-+0-9.eE]+)", txt)])
+    occ = np.array([float(x) for x in re.findall(r"Occup=\s*([-+0-9.eE]+)", txt)])
+    return ene, occ
+
+files_si = wfn_si.write_dyson_molden("lih_ekt")
+files_sa = wfn_sa.write_dyson_molden("lih_ekt")
+compare_strings("lih_ekt.dyson.S0_cassette0.molden", files_si[0], "SI-root Dyson Molden file name")  #TEST
+compare_strings("lih_ekt.dyson.sa.molden", files_sa[0], "ensemble Dyson Molden file name")  #TEST
+for files, ip, pole, label in ((files_si, ip_si, pole_si, "SI root"), (files_sa, ip_sa, pole_sa, "ensemble")):
+    ene, occ = molden_ene_occ(files[0])
+    order = np.argsort(-ip)
+    compare_integers(ip.size, ene.size, f"{label} Molden: one orbital per pole")  #TEST
+    compare_values(0.0, float(np.max(np.abs(ene + ip[order]))), 1.0e-8, f"{label} Molden: Ene = -IP")  #TEST
+    compare_values(0.0, float(np.max(np.abs(occ - pole[order]))), 1.0e-8, f"{label} Molden: Occup = pole")  #TEST

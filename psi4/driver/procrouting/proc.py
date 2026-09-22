@@ -2375,6 +2375,8 @@ def scf_helper(name, post_scf=True, **kwargs):
         filename = core.get_writer_file_prefix(scf_molecule.name()) + ".molden"
         dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
         scf_wfn.write_molden(filename, dovirt, False)
+        # REKS_EKT Dyson orbitals, one file per state, when the run produced them.
+        scf_wfn.write_dyson_molden(core.get_writer_file_prefix(scf_molecule.name()))
 
     # Write checkpoint file (orbitals and basis); Can be disabled, e.g., for findif displacements
     if write_checkpoint_file and isinstance(_chkfile, str):

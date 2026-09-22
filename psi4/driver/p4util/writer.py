@@ -32,11 +32,13 @@ Only contains extensions to the :py:class:`psi4.core.Wavefunction` class.
 
 __all__ = []
 
-from typing import Optional
+import re
+from typing import List, Optional
 
 from psi4 import core
 
 from ..constants import constants
+from .exceptions import ValidationError
 
 
 def _write_nbo(self, name: str):
@@ -220,6 +222,9 @@ def _write_molden(
     filename: Optional[str] = None,
     do_virtual: Optional[bool] = None,
     use_natural: bool = False,
+    orbitals: Optional[core.Matrix] = None,
+    energies: Optional[core.Vector] = None,
+    occupations: Optional[core.Vector] = None,
 ):
     """Writes wavefunction information in *wfn* to *filename* in
     molden format. Will write natural orbitals from *density* (MO basis) if supplied.
@@ -250,6 +255,15 @@ def _write_molden(
     :param use_natural:
 
         Write natural orbitals determined from density on wavefunction.
+
+    :type orbitals:
+    :param orbitals:
+
+        Explicit orbital set to write instead of the wavefunction's: nso x n in
+        the SO basis, one irrep block per symmetry, with *energies* (n) as the
+        Molden ``Ene`` and *occupations* (n) as the ``Occup`` of each column,
+        written as one (closed-shell) set. Every column is written; *do_virtual*
+        and *use_natural* do not apply.
 
     :examples:
 
@@ -304,8 +318,15 @@ def _write_molden(
                 mol_string += f"{shell.exp(prim):20.10f} {shell.original_coef(prim):20.10f}\n"
         mol_string += '\n'
     
-    # 
-    if use_natural:
+    explicit = orbitals is not None
+    if explicit:
+        if energies is None or occupations is None:
+            raise ValidationError("write_molden: explicit orbitals need energies and occupations.")
+        Ca = Cb = orbitals
+        epsilon_a = epsilon_b = energies
+        occupation_a = occupations
+        occupation_b = core.Vector(occupations.dimpi())
+    elif use_natural:
         # Alphas
         nmopi = self.nmopi()
         MO_Da = self.Da_subset("MO") #MO_Da.transform(self.Da(), self.Ca())
@@ -394,7 +415,10 @@ def _write_molden(
         mol_string += '[5D7F]\n[9G]\n\n'
     ct = mol.point_group().char_table()
     mol_string += '[MO]\n'
-    mo_dim = self.nmopi() if do_virtual else (self.doccpi() + self.soccpi())
+    if explicit:
+        mo_dim = orbitals.coldim()
+    else:
+        mo_dim = self.nmopi() if do_virtual else (self.doccpi() + self.soccpi())
     
     # Alphas. If Alphas and Betas are the same, then only Alphas with double occupation will be written (see line marked "***")
     mos = []
@@ -407,7 +431,8 @@ def _write_molden(
         return element[0]
     mos.sort(key=mosSort)
 
-    closedshell = self.same_a_b_orbs() and self.same_a_b_dens() and (self.epsilon_a() == self.epsilon_b() or use_natural)
+    closedshell = explicit or (
+        self.same_a_b_orbs() and self.same_a_b_dens() and (self.epsilon_a() == self.epsilon_b() or use_natural))
 
     for i in range(len(mos)):
         h, n = mos[i][1]
@@ -437,4 +462,38 @@ def _write_molden(
     with open(filename,'w') as fn:
         fn.write(mol_string)
 
+
+def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> List[str]:
+    """Writes one Molden file per EKT state held on *wfn* (REKS_EKT): the Dyson
+    orbitals "<P> DYSON ORBITALS AO<S>" as the orbital set, ``Ene`` = -IP
+    (Hartree) from "<P> EKT IONIZATION ENERGIES<S>", ``Occup`` = pole strength
+    from "<P> EKT POLE STRENGTHS<S>". File names ``<prefix>.dyson.<state>.molden``
+    with state ``S<r>_cassette<e>`` for an SI root, ``sa`` for the SA ensemble
+    (``sector<s>_sa`` beyond sector 0); *prefix* defaults to the writer file
+    prefix of the molecule. Returns the file names written (none without EKT data).
+    """
+    if prefix is None:
+        prefix = core.get_writer_file_prefix(self.molecule().name())
+    key = "DYSON ORBITALS AO"
+    written = []
+    for name in sorted(n for n in self.array_variables() if key in n):
+        head, tail = name.split(key)
+        root = re.search(r" ROOT (\d+) CASSETTE (\d+)", tail)
+        if root:
+            state = f"S{root.group(1)}_cassette{root.group(2)}"
+        else:
+            sector = re.search(r"SECTOR (\d+)", head)
+            state = f"sector{sector.group(1)}_sa" if sector else "sa"
+        orbitals = self.array_variable(name)
+        ip = self.array_variable(head + "EKT IONIZATION ENERGIES" + tail).np.ravel()
+        pole = self.array_variable(head + "EKT POLE STRENGTHS" + tail).np.ravel()
+        energies = core.Vector.from_array(-ip)
+        occupations = core.Vector.from_array(pole)
+        filename = f"{prefix}.dyson.{state}.molden"
+        self.write_molden(filename, orbitals=orbitals, energies=energies, occupations=occupations)
+        written.append(filename)
+    return written
+
+
 core.Wavefunction.write_molden = _write_molden
+core.Wavefunction.write_dyson_molden = _write_dyson_molden

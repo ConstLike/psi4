@@ -1900,7 +1900,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             pole), with <P> = SSR and <S> = " ROOT r CASSETTE e" for
             an SI root, <P> = REKS and no suffix for the ensemble. One table per
             state at REKS_REPORT_LEVEL 2; level 3 adds the dropped eigenvalues
-            and the Dyson MO block. -*/
+            and the Dyson MO block. With MOLDEN_WRITE each state's Dyson
+            orbitals also go to "<prefix>.dyson.<state>.molden" (Ene = -IP,
+            Occup = pole strength; state = S<r>_cassette<e> or sa), the same
+            files wfn.write_dyson_molden(prefix) writes on request. -*/
         options.add_bool("REKS_EKT", false);
         /*- Eigenvalues of the (relaxed) density at or below this are dropped
             from the EKT metric, negative ones included (the paper's threshold). -*/
