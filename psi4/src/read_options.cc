@@ -1859,13 +1859,12 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             ill-defined at a degeneracy. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
         /*- Convergence of the coupled-perturbed REKS (Z-vector) solver behind
-            the SI gradient deck: a target is converged when the 2-norm of its
-            residual b - A_eff Z is below this value times max(1, |b|), so the
-            threshold is absolute for the usual |b| < 1. The residual enters the
-            SI gradient linearly (gradient error of the order of the residual:
-            1e-7 here gave 1.4e-8 on the H2CO S0/S1 gradients), so loosening
-            this loosens the gradient by about the same amount. All ordered
-            roots are solved in one batch over a shared search space. -*/
+            the SI gradient deck: a target converges when the 2-norm of its
+            residual b - A_eff Z falls below this value times max(1, |b|)
+            (absolute for the usual |b| < 1). The residual enters the SI
+            gradient linearly, so loosening this loosens the gradient by
+            about the same amount. All ordered roots are solved in one
+            batch over a shared search space. -*/
         options.add_double("REKS_CPREKS_CONV", 1e-9);
         /*- Maximum number of rounds (one batched A_eff application per round)
             of the coupled-perturbed REKS solver; exceeding it raises with the

@@ -2712,15 +2712,11 @@ std::vector<std::vector<double>> solve_gcr_block(
     auto norm2 = [n](const std::vector<double>& v) {
         return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
-    // A unit direction keeping a fraction eta = nq/q0 of its norm after
-    // orthogonalization carries the apply's roundoff (absolute eps |q|) into
-    // the normalized pair as the relative error eps/eta of q = A d. Each
-    // least-squares step of size a then moves the recursive residual away from
-    // the true one by |a| eps/eta, so over a solve (sum |a| ~ |b|) the two
-    // part by |b| eps/eta. Keeping that below the convergence threshold
-    // tol max(1, |b|) requires eta > eps min(|b|, 1) / tol, hence eps / tol
-    // with a safety factor. The cap keeps independent directions (eta ~ 1)
-    // safe at a very tight tol.
+    // eta = nq/q0 carries the apply's roundoff eps as relative error eps/eta;
+    // per step |a| this offsets the recursive residual by |a| eps/eta, so over
+    // a solve (sum|a| ~ |b|) recursive and explicit residuals part by
+    // |b| eps/eta. Below tol*max(1,|b|) needs eta > eps*min(|b|,1)/tol; the
+    // cap keeps eta ~ 1 (independent directions) safe at tight tol.
     const double eta_dep =
         std::min(1.0e-2, 10.0 * std::numeric_limits<double>::epsilon() / tol);
 
@@ -2830,18 +2826,13 @@ std::vector<std::vector<double>> solve_gcr_block(
             throw std::runtime_error(msg.str());
         }
 
-        // One preconditioned residual per open target, unit-normalized (the
-        // sweeps see O(1) trial vectors at every residual level), with the
-        // directions this round already holds removed before the apply: a
-        // target whose remainder is dependent proposes no column and rides on
-        // the others' directions (its Z_t and R_t are still updated along
-        // them; whatever they leave returns as its own residual once they have
-        // converged). Two roots whose SI energies sum to the SA energy have
-        // RHSs that are antiparallel to the SCF convergence, so the second
-        // column would otherwise be paid every round and, once orthogonalized
-        // after the apply, would carry the cancellation roundoff amplified by
-        // 1/remainder (a 1e-8 remainder = q off A d by 1e-8, which stalls the
-        // explicit residual there).
+        // One preconditioned, unit-normalized residual per open target,
+        // orthogonalized against the directions already proposed this round:
+        // a dependent target proposes no column and rides on the others'
+        // directions (Z_t, R_t still update along them; its own residual
+        // returns once they have converged). Roots whose SI energies sum to
+        // the SA energy have antiparallel RHSs, which is the usual source of
+        // such a dependent proposal.
         std::vector<std::vector<double>> D;
         std::vector<int> proposer;
         for (int t : act) {

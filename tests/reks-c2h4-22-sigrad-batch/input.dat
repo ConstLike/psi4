@@ -2,8 +2,7 @@
 #! hand sides are linearly dependent: with equal SA weights E_S0 + E_S1 = 2 E_SA
 #! is stationary, so RHS_S1 = -RHS_S0 up to the SCF convergence. Planar D2h
 #! ethylene, BHHLYP/6-31G PK: the deck [[0, 1]] at the default solver tolerance
-#! must converge (it once stalled on the second root's roundoff-amplified search
-#! direction) and reproduce the single-root gradients of [[0]] and [[1]].
+#! must converge and reproduce the single-root gradients of [[0]] and [[1]].
 
 import numpy as np
 
