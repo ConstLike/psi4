@@ -44,6 +44,7 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -2711,11 +2712,17 @@ std::vector<std::vector<double>> solve_gcr_block(
     auto norm2 = [n](const std::vector<double>& v) {
         return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
-    // A unit direction keeping less than this of its norm after
-    // orthogonalization is dependent: normalizing the remainder amplifies the
-    // cancellation roundoff (~1e-16) by the inverse, 1e-10 relative at most
-    // here, below the residual tolerance.
-    constexpr double kDependent = 1e-6;
+    // A unit direction keeping a fraction eta = nq/q0 of its norm after
+    // orthogonalization carries the apply's roundoff (absolute eps |q|) into
+    // the normalized pair as the relative error eps/eta of q = A d. Each
+    // least-squares step of size a then moves the recursive residual away from
+    // the true one by |a| eps/eta, so over a solve (sum |a| ~ |b|) the two
+    // part by |b| eps/eta. Keeping that below the convergence threshold
+    // tol max(1, |b|) requires eta > eps min(|b|, 1) / tol, hence eps / tol
+    // with a safety factor. The cap keeps independent directions (eta ~ 1)
+    // safe at a very tight tol.
+    const double eta_dep =
+        std::min(1.0e-2, 10.0 * std::numeric_limits<double>::epsilon() / tol);
 
     // Solve A Z = -RHS per target: b_t = -RHS_t, residual r_t = b_t - A Z_t;
     // a zero RHS is solved by Z = 0 without entering the loop.
@@ -2845,7 +2852,7 @@ std::vector<std::vector<double>> solve_gcr_block(
                 for (const auto& dj : D)
                     C_DAXPY(n, -C_DDOT(n, dj.data(), 1, d.data(), 1), dj.data(), 1, d.data(), 1);
             const double rem = norm2(d);
-            if (rem <= kDependent) {
+            if (rem <= eta_dep) {
                 ++dropped;
                 continue;
             }
@@ -2889,7 +2896,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             const double q0 = norm2(q);
             orthogonalize(d, q);
             const double nq = norm2(q);
-            if (nq <= std::max(kDependent * q0, 1e-12 * dmax)) {
+            if (nq <= std::max(eta_dep * q0, 1e-12 * dmax)) {
                 ++dropped;
                 continue;
             }
