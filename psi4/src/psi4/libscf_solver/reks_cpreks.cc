@@ -1580,10 +1580,12 @@ class GenericRowJK final : public RowJK {
 };
 
 /// The half transform of a DF backend's fitted tensor as the row source of DfRowJK:
-/// run(L, H, H_size, sink) streams H[o][q][n] = sum_m L[m][o] B^{Q0+q}_mn of a space L
+/// run(L, H, H_size, sink) streams H[n][o][q] = sum_m L[m][o] B^{Q0+q}_mn of a space L
 /// (nbf x n_o) over blocks [Q0, Q0 + nQ) of the auxiliary index into the caller's
-/// buffer, everything it works in a segment of that buffer (the contract of
-/// DFHelper::transform_half and DiskDFJK::transform_half); need(n_o, nQ) is the buffer
+/// buffer (the block of the AO function n a contiguous (n_o x nQ) matrix, the column o
+/// the (nbf x nQ) matrix at H + o nQ with leading dimension n_o nQ), everything it works
+/// in a segment of that buffer (the contract of DFHelper::transform_half and
+/// DiskDFJK::transform_half); need(n_o, nQ) is the buffer
 /// that lets a space of n_o columns go in blocks of at most nQ rows (affine in nQ);
 /// min_rows the smallest block the source should be asked for (one auxiliary shell);
 /// naux the tensor's rows; label names the backend and where its tensor lives.
@@ -1598,28 +1600,29 @@ struct HalfTransformSource {
 
 /// RowJK on the fitted three-index tensor B^Q_mn = sum_P (P|mn) (P|Q)^-1/2 of the SCF's
 /// DF backend (MemDFJK's DFHelper, in core or on its file; DiskDFJK's Qmn_ or its psio
-/// file), read through the backend's transform_half as H[o][Q][n] = sum_m L_mo B^Q_mn of
+/// file), read through the backend's transform_half as H[n][o][Q] = sum_m L_mo B^Q_mn of
 /// a space L, streamed in blocks of the auxiliary index. With the window Cocc =
-/// Ca[:, 0:n_p): W = H[Cocc] = (Q|o n) and Tw[o][Q][o'] = sum_n W[o][Q][n] Cocc[n][o'] =
+/// Ca[:, 0:n_p): W = H[Cocc] = (Q|o n) and Tw[o][Q][o'] = sum_n W[n][o][Q] Cocc[n][o'] =
 /// (Q|o o'); a round's rotated windows CY_c = (Ca Yt_c)[:, 0:n_p) give Hd = H[CY] =
-/// (Q|o~_c n) and Xw[(c,o)][Q][o'] = sum_n Hd[(c,o)][Q][n] Cocc[n][o'] = (Q|o~_c o'). For
+/// (Q|o~_c n) and Xw[(c,o)][Q][o'] = sum_n Hd[n][(c,o)][Q] Cocc[n][o'] = (Q|o~_c o'). For
 /// the class density B = CY_c[:, cls] Cocc[:, cls]^T, with t_Q = sum_{o in cls}
 /// Xw[(c,o)][Q][o] ((Q|o~_c o) by the symmetry of B^Q), k = k_scale, the policy's
 /// exchange scale:
-///   rows(J[B]) = j_ao Ca,     j_ao[o'][n] = sum_Q t_Q W[o'][Q][n]
-///   rows(X[B]) = k acc^T Ca,  acc[n][o']  = sum_{o in cls, Q} W[o][Q][n] Xw[(c,o)][Q][o']
-///                                         + sum_{o in cls, Q} Hd[(c,o)][Q][n] Tw[o][Q][o']
+///   rows(J[B]) = j_ao Ca,     j_ao[o'][n] = sum_Q t_Q W[n][o'][Q]
+///   rows(X[B]) = k acc^T Ca,  acc[n][o']  = sum_{o in cls, Q} W[n][o][Q] Xw[(c,o)][Q][o']
+///                                         + sum_{o in cls, Q} Hd[n][(c,o)][Q] Tw[o][Q][o']
 /// (rows(K^T) and rows(K) of B, the AO index folded with Ca once after the sum over
 /// (o, Q)), and for the active pair densities E_pq (a = Ncore + p, b = Ncore + q) from
-/// the window alone: t_Q = Tw[a][Q][b], acc[n][o'] = sum_Q W[b][Q][n] Tw[a][Q][o'] +
-/// W[a][Q][n] Tw[b][Q][o']. Every sum over Q runs block by block inside one streaming
+/// the window alone: t_Q = Tw[a][Q][b], acc[n][o'] = sum_Q W[n][b][Q] Tw[a][Q][o'] +
+/// W[n][a][Q] Tw[b][Q][o']. Every sum over Q runs block by block inside one streaming
 /// pass over the tensor with the one block kernel (Xw and Tw of the block, t, j_ao,
 /// acc), so no tensor of size n_p x naux x (nso | nmo) exists unconditionally: the
 /// constructor's pass over [Cocc] takes the pair rows (cached for pair_rows) and, when
 /// W (with Tw under exchange) fits half of the available memory (the DF gradient's
-/// share, DFJKGrad's stripes_->allocate(memory_ / 2)), keeps them as the cache the rounds
+/// share, DFJKGrad's stripes_->allocate(memory_ / 2)), keeps them as the cache (W_ as
+/// [o][n][Q], Tw_ as [o][Q][o']: the column o of either is one contiguous matrix) the rounds
 /// address by pointer; a round then transforms [CY_0 | ... | CY_{nY-1}], with Cocc appended
-/// when W is streamed so that the block's W is its last n_p rows. Without exchange a round
+/// when W is streamed so that the block's W is its last n_p columns. Without exchange a round
 /// needs t and j_ao only: with W cached it reads no tensor (t by one DGEMM per row of W
 /// against the directions), streamed it passes over [Cocc]. One retained pass buffer
 /// holds the source's rows and tiles and the pass's scratch (Xw, Tw of the block, t,
@@ -1674,11 +1677,15 @@ class DfRowJK final : public RowJK {
         timer_on("DfRowJK: half transform");
         src_.run(Cocc_, buf_.data(), src_.need(n_p_, nQ_), [&](size_t Q0, size_t nQ, double* H) {
             ++nblocks;
-            if (hold_W_)
+            if (hold_W_) {
+                // The block's columns into the cache, one window row per iteration.
+#pragma omp parallel for
                 for (int o = 0; o < n_p_; ++o)
-                    C_DCOPY(nQ * nso_, H + static_cast<size_t>(o) * nQ * nso_, 1,
-                            W_.data() + (static_cast<size_t>(o) * naux_ + Q0) * nso_, 1);
-            const Operand W{H, 0, nQ * nso_, nso_};
+                    for (int n = 0; n < nso_; ++n)
+                        C_DCOPY(nQ, H + (static_cast<size_t>(n) * n_p_ + o) * nQ, 1,
+                                W_.data() + (static_cast<size_t>(o) * nso_ + n) * naux_ + Q0, 1);
+            }
+            const Operand W{H, 0, nQ, static_cast<int>(n_p_ * nQ)};
             const Operand Tw = (hold_W_ && do_K_)
                                    ? Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_}
                                    : Operand{Twb_, Ncore_, nQ * n_p_, n_p_};
@@ -1741,22 +1748,22 @@ class DfRowJK final : public RowJK {
         timer_on("DfRowJK: half transform");
         if (n_o > 0) {
             src_.run(stack, buf_.data(), src_.need(n_o, nQ_), [&](size_t Q0, size_t nQ, double* H) {
+                const int ldH = static_cast<int>(n_o * nQ);
                 if (!do_K_) {
-                    block(Q0, nQ, nullptr, Operand{H, 0, nQ * nso_, nso_}, Operand{});
+                    block(Q0, nQ, nullptr, Operand{H, 0, nQ, ldH}, Operand{});
                 } else if (hold_W_) {
-                    block(Q0, nQ, H, Operand{W_.data() + Q0 * nso_, 0, static_cast<size_t>(naux_) * nso_, nso_},
+                    block(Q0, nQ, H, Operand{W_.data() + Q0, 0, static_cast<size_t>(nso_) * naux_, naux_},
                           Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_});
                 } else {
-                    // The window's rows follow the directions' in H, and so does its Tw in Xw.
+                    // The window's columns follow the directions' in H, and so does its Tw in Xw.
                     const size_t rows = static_cast<size_t>(nY) * n_p_ * nQ;
-                    block(Q0, nQ, H, Operand{H + rows * nso_, 0, nQ * nso_, nso_},
-                          Operand{Xw_ + rows * n_p_, 0, nQ * n_p_, n_p_});
+                    block(Q0, nQ, H, Operand{H + rows, 0, nQ, ldH}, Operand{Xw_ + rows * n_p_, 0, nQ * n_p_, n_p_});
                 }
             });
         } else {
             for (size_t Q0 = 0; Q0 < static_cast<size_t>(naux_); Q0 += nQ_)
                 block(Q0, std::min(nQ_, naux_ - Q0), nullptr,
-                      Operand{W_.data() + Q0 * nso_, 0, static_cast<size_t>(naux_) * nso_, nso_}, Operand{});
+                      Operand{W_.data() + Q0, 0, static_cast<size_t>(nso_) * naux_, naux_}, Operand{});
         }
         timer_off("DfRowJK: half transform");
 
@@ -1781,9 +1788,10 @@ class DfRowJK final : public RowJK {
     }
 
    private:
-    // A block operand addressed by the window row o: W as [o][q][n] (ld nso) or Tw as
-    // [o][q][o'] (ld n_p), row o at base + (o - first) o_stride, whether the rows are the
-    // block's own (stride nQ ld) or the cache's (stride naux ld, base at column Q0).
+    // A block operand addressed by the window row o, at base + (o - first) o_stride: W as
+    // the (nso x nQ) matrix of the column o, H[n][o][q] of the block (ld n_o nQ, stride nQ)
+    // or W_[o][n][Q] of the cache (ld naux, stride nso naux, base at column Q0); Tw as
+    // [o][q][o'] (ld n_p, stride nQ n_p for the block's own or naux n_p for the cache's).
     struct Operand {
         double* base = nullptr;
         int first = 0;
@@ -1891,35 +1899,37 @@ class DfRowJK final : public RowJK {
         std::fill(j_, j_ + s.j, 0.0);
     }
 
-    // acc[n][o'] += sum_w A[w][n] B[w][o'] over the block's width (A width x nso, B width x n_p).
+    // acc[n][o'] += sum_w A[n][w] B[w][o'] over the block's width (A nso x width, B width x n_p).
     void accumulate(double* A, int lda, double* B, int ldb, int width, double* acc) const {
-        C_DGEMM('T', 'N', nso_, n_p_, width, 1.0, A, lda, B, ldb, 1.0, acc, n_p_);
+        C_DGEMM('N', 'N', nso_, n_p_, width, 1.0, A, lda, B, ldb, 1.0, acc, n_p_);
     }
 
     // The block kernel of every pass over the tensor's rows [Q0, Q0 + nQ): Hd the
-    // directions' rows of the block (null in the constructor's pass and without
+    // directions' columns of the block (null in the constructor's pass and without
     // exchange), W and Tw the window's (the block's own or the cache's).
     void block(size_t Q0, size_t nQ, double* Hd, const Operand& W, const Operand& Tw) {
         timer_on("DfRowJK: block rows");
         const bool round = nY_ > 0;
         const int inQ = static_cast<int>(nQ);
+        // The row length of the block's H: its columns (o, q) of every AO function n.
+        const int ldH = static_cast<int>(source_cols() * nQ);
         double* Cocc = Cocc_->pointer(0)[0];
         // Xw[(c,o)][q][o'] of the directions and Tw[o][q][o'] of the window: one DGEMM over
-        // the block's H when the window's rows follow the directions' in it; the cache's Tw
-        // filled row by row in the constructor's pass, else the active rows only.
+        // the block's H when the window's columns follow the directions' in it; the cache's
+        // Tw filled row by row in the constructor's pass, else the active rows only.
         if (round && do_K_) {
             const size_t rows = static_cast<size_t>(hold_W_ ? nY_ : nY_ + 1) * n_p_ * nQ;
-            C_DGEMM('N', 'N', static_cast<int>(rows), n_p_, nso_, 1.0, Hd, nso_, Cocc, n_p_, 0.0, Xw_, n_p_);
+            C_DGEMM('T', 'N', static_cast<int>(rows), n_p_, nso_, 1.0, Hd, ldH, Cocc, n_p_, 0.0, Xw_, n_p_);
         } else if (!round) {
             if (hold_W_ && do_K_) {
                 for (int o = 0; o < n_p_; ++o)
-                    C_DGEMM('N', 'N', inQ, n_p_, nso_, 1.0, W.row(o), W.ld, Cocc, n_p_, 0.0, Tw.row(o), Tw.ld);
+                    C_DGEMM('T', 'N', inQ, n_p_, nso_, 1.0, W.row(o), W.ld, Cocc, n_p_, 0.0, Tw.row(o), Tw.ld);
             } else {
-                C_DGEMM('N', 'N', n_active_ * inQ, n_p_, nso_, 1.0, W.row(Ncore_), W.ld, Cocc, n_p_, 0.0, Twb_, n_p_);
+                C_DGEMM('T', 'N', n_active_ * inQ, n_p_, nso_, 1.0, W.row(Ncore_), W.ld, Cocc, n_p_, 0.0, Twb_, n_p_);
             }
         }
         // t[q][m]: the diagonal (Q|o~_c o) of Xw over the class in a round with exchange;
-        // sum_n W[o][q][n] CY_c[n][o] over the class by one DGEMM per row of W without it;
+        // sum_n W[n][o][q] CY_c[n][o] over the class by one DGEMM per row of W without it;
         // Tw[a][q][b] of the pairs in the constructor's pass.
         const int n_t = round ? M_ : P_;
         std::fill(t_, t_ + nQ * n_t, 0.0);
@@ -1933,16 +1943,16 @@ class DfRowJK final : public RowJK {
             }
         } else if (round) {
             for (int o = 0; o < n_p_; ++o)
-                C_DGEMM('N', 'N', inQ, nY_, nso_, 1.0, W.row(o), W.ld, Y_ + static_cast<size_t>(o) * nY_, n_p_ * nY_,
+                C_DGEMM('T', 'N', inQ, nY_, nso_, 1.0, W.row(o), W.ld, Y_ + static_cast<size_t>(o) * nY_, n_p_ * nY_,
                         1.0, t_ + class_index(o) * nY_, M_);
         } else {
             for (int pq = 0; pq < P_; ++pq)
                 C_DCOPY(nQ, Tw.row(Ncore_ + pairs_[pq].first) + Ncore_ + pairs_[pq].second, n_p_, t_ + pq, P_);
         }
-        // j[m][o'][n] += sum_q t[q][m] W[o'][q][n]: the rows o' independent.
+        // j[m][o'][n] += sum_q t[q][m] W[n][o'][q]: the rows o' independent.
 #pragma omp parallel for
         for (int o = 0; o < n_p_; ++o)
-            C_DGEMM('T', 'N', n_t, nso_, inQ, 1.0, t_, n_t, W.row(o), W.ld, 1.0, j_ + static_cast<size_t>(o) * nso_,
+            C_DGEMM('T', 'T', n_t, nso_, inQ, 1.0, t_, n_t, W.row(o), W.ld, 1.0, j_ + static_cast<size_t>(o) * nso_,
                     n_p_ * nso_);
         if (!do_K_) {
             timer_off("DfRowJK: block rows");
@@ -1964,7 +1974,7 @@ class DfRowJK final : public RowJK {
                 double* acc = acc_ + static_cast<size_t>(slot0_[ck] + (wide ? rank : 0)) * n_acc;
                 const size_t r0 = static_cast<size_t>(c * n_p_ + o) * nQ;
                 accumulate(W.row(o), W.ld, Xw_ + r0 * n_p_, n_p_, inQ, acc);
-                accumulate(Hd + r0 * nso_, nso_, Tw.row(o), Tw.ld, inQ, acc);
+                accumulate(Hd + r0, ldH, Tw.row(o), Tw.ld, inQ, acc);
             }
         } else {
 #pragma omp parallel for schedule(dynamic)
@@ -2006,7 +2016,7 @@ class DfRowJK final : public RowJK {
     double safety_ = 1.0;
     std::vector<std::pair<int, int>> pairs_;  ///< (p, q) of pair pq
     bool hold_W_ = false;
-    std::vector<double> W_;   ///< the cache (Q|o n) as [o][Q][n], n_p x naux x nso
+    std::vector<double> W_;   ///< the cache (Q|o n) as [o][n][Q], n_p x nso x naux
     std::vector<double> Tw_;  ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exchange)
     std::vector<SharedMatrix> pair_J_;  ///< the pair rows Cocc^T J[E_pq] Ca
     std::vector<SharedMatrix> pair_K_;  ///< the pair rows Cocc^T X[E_pq] Ca (exchange)

@@ -2182,8 +2182,8 @@ size_t DFHelper::transform_half_partners() const {
     return sp_max;
 }
 size_t DFHelper::transform_half_row_cost(size_t n_o) const {
-    // H rows, the AO rows of one auxiliary function from disk, the threads' tile rows.
-    return n_o * nbf_ + (AO_core_ ? 0 : small_skips_[nbf_]) + nthreads_ * transform_half_tile_ * n_o;
+    // One row of H, and the AO rows of one auxiliary function from disk.
+    return n_o * nbf_ + (AO_core_ ? 0 : small_skips_[nbf_]);
 }
 size_t DFHelper::transform_half_need(size_t n_o, size_t nQ) const {
     return nthreads_ * transform_half_partners() * n_o + nQ * transform_half_row_cost(n_o);
@@ -2199,11 +2199,6 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
     timer_on("DFH: transform_half");
     if (!AO_core_) stream_check(AO_names_[1], "rb");
 
-    // Blocks of whole auxiliary shells, as many rows as the caller's buffer holds: the
-    // block's H rows, its AO rows when they come from disk, and the threads' tiles (the
-    // space's rows of one AO row's sparse partners, and one tile of AO rows' contractions
-    // [k][q][o] before their scatter into H[o][q][k]) are segments of that one buffer,
-    // laid out for the largest block; nothing is allocated here.
     const size_t sp_max = transform_half_partners();
     const size_t fixed = nthreads_ * sp_max * n_o;
     const size_t per_row = transform_half_row_cost(n_o);
@@ -2231,15 +2226,12 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
             max_block = std::max(max_block, rows);
         }
     }
-    const size_t tile = transform_half_tile_;
     double* Mp = Ppq_.get();
-    double* tiles = H + n_o * max_block * nbf_;
+    double* C_buffers = H + n_o * max_block * nbf_;
     if (!AO_core_) {
-        Mp = tiles;
-        tiles += max_block * small_skips_[nbf_];
+        Mp = C_buffers;
+        C_buffers += max_block * small_skips_[nbf_];
     }
-    double* const C_buffers = tiles;
-    double* const slabs = tiles + fixed;
     double* Bp = L->pointer()[0];
 
     for (size_t j = 0, bcount = 0, block_size; j < Qsteps.size(); j++, bcount += block_size) {
@@ -2253,37 +2245,30 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
             timer_off("DFH: Grabbing AOs");
         }
         timer_on("DFH: half contraction");
+        // For AO function k, gather L's rows at k's sparse partners into cbuf, then
+        // H_k[o][q] = sum_m cbuf[m][o] Mp[q][m] (m over those partners) is written whole
+        // by one DGEMM; k is zeroed when it has no sparse partners.
 #pragma omp parallel for schedule(guided) num_threads(nthreads_)
-        for (size_t k0 = 0; k0 < nbf_; k0 += tile) {
+        for (size_t k = 0; k < nbf_; k++) {
             int rank = 0;
 #ifdef _OPENMP
             rank = omp_get_thread_num();
 #endif
             double* cbuf = C_buffers + rank * sp_max * n_o;
-            double* slab = slabs + rank * tile * max_block * n_o;
-            const size_t k1 = std::min(nbf_, k0 + tile);
-            for (size_t k = k0; k < k1; k++) {
-                const size_t sp_size = small_skips_[k];
-                const size_t jump = (AO_core_ ? big_skips_[k] + bcount * sp_size : (big_skips_[k] * block_size) / naux_);
-                for (size_t m = 0, sp_count = 0; m < nbf_; m++) {
-                    if (schwarz_fun_index_[k * nbf_ + m]) {
-                        C_DCOPY(n_o, &Bp[m * n_o], 1, &cbuf[sp_count * n_o], 1);
-                        sp_count++;
-                    }
-                }
-                // (q m)(m o) -> (q o)
-                C_DGEMM('N', 'N', block_size, n_o, sp_size, 1.0, &Mp[jump], sp_size, cbuf, n_o, 0.0,
-                        &slab[(k - k0) * block_size * n_o], n_o);
+            double* Hk = H + k * n_o * block_size;
+            const size_t sp_size = small_skips_[k];
+            if (sp_size == 0) {
+                std::fill(Hk, Hk + n_o * block_size, 0.0);
+                continue;
             }
-            // slab[k - k0][q][o] -> H[o][q][k]: the tile's rows of one (q, o) land as one
-            // run along k; consecutive o read the same cache lines of the slab.
-            for (size_t q = 0; q < block_size; q++) {
-                for (size_t o = 0; o < n_o; o++) {
-                    double* dst = &H[(o * block_size + q) * nbf_ + k0];
-                    const double* src = &slab[q * n_o + o];
-                    for (size_t k = k0; k < k1; k++) dst[k - k0] = src[(k - k0) * block_size * n_o];
+            const size_t jump = (AO_core_ ? big_skips_[k] + bcount * sp_size : (big_skips_[k] * block_size) / naux_);
+            for (size_t m = 0, sp_count = 0; m < nbf_; m++) {
+                if (schwarz_fun_index_[k * nbf_ + m]) {
+                    C_DCOPY(n_o, &Bp[m * n_o], 1, &cbuf[sp_count * n_o], 1);
+                    sp_count++;
                 }
             }
+            C_DGEMM('T', 'T', n_o, block_size, sp_size, 1.0, cbuf, n_o, &Mp[jump], sp_size, 0.0, Hk, block_size);
         }
         timer_off("DFH: half contraction");
         sink(begin, block_size, H);

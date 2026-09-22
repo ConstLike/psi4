@@ -4403,16 +4403,18 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
         const size_t naux = dfh->get_naux();
         const size_t NN = static_cast<size_t>(N) * N;
         std::vector<double> Bab(naux * NN, 0.0);
-        // transform_half streams over Q blocks sized to fit this buffer (its rows, AO rows
-        // and tiles): the whole N x naux x nso slab when it is within 2^24 doubles (128 MiB),
-        // else that cap, and never less than one auxiliary shell's worth.
+        // transform_half streams over Q blocks sized to fit this buffer (H, AO rows and the
+        // threads' rows of the space): the whole nso x N x naux H when it is within 2^24
+        // doubles (128 MiB), else that cap, and never less than one auxiliary shell's worth.
         std::vector<double> H(std::min(dfh->transform_half_need(N, naux),
                                        std::max<size_t>(1ull << 24, dfh->transform_half_need(N, dfh->transform_half_min_rows()))));
         dfh->transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
-            // Block rows H[a][q][n] -> B^{Q0+q}_ab in place, row stride N*N.
+            // Column a of H[n][a][q] is (nso x nQ) at row stride N*nQ; contracted with
+            // C_active(n,b): B^{Q0+q}_ab = sum_n H[n][a][q] C[n][b], row stride N*N.
             for (int a = 0; a < N; ++a)
-                C_DGEMM('N', 'N', static_cast<int>(nQ), N, nso, 1.0, Hb + static_cast<size_t>(a) * nQ * nso, nso,
-                        Ca[0], N, 0.0, Bab.data() + Q0 * NN + static_cast<size_t>(a) * N, static_cast<int>(NN));
+                C_DGEMM('T', 'N', static_cast<int>(nQ), N, nso, 1.0, Hb + static_cast<size_t>(a) * nQ,
+                        static_cast<int>(N * nQ), Ca[0], N, 0.0, Bab.data() + Q0 * NN + static_cast<size_t>(a) * N,
+                        static_cast<int>(NN));
         });
         std::vector<double> G(NN * NN, 0.0);
         C_DGEMM('T', 'N', static_cast<int>(NN), static_cast<int>(NN), static_cast<int>(naux), 1.0, Bab.data(),

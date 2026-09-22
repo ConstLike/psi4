@@ -1868,13 +1868,12 @@ size_t DiskDFJK::transform_half_partners() const {
     return np_max;
 }
 size_t DiskDFJK::transform_half_need(size_t n_o, size_t nQ) const {
-    // The threads' Ct tiles, then per auxiliary function: the H rows, the tensor's row when
-    // it comes from the file, the threads' QS and slab tiles.
+    // The threads' Ct tiles, then per auxiliary function: one row of H, the tensor's row
+    // when it comes from the file, the threads' QS tiles.
     const size_t nthreads = omp_nthread_;
     const size_t np_max = transform_half_partners();
     const size_t nbf = primary_->nbf();
-    return nthreads * np_max * n_o +
-           nQ * (n_o * nbf + (is_core_ ? 0 : n_function_pairs_) + nthreads * (np_max + transform_half_tile_ * n_o));
+    return nthreads * np_max * n_o + nQ * (n_o * nbf + (is_core_ ? 0 : n_function_pairs_) + nthreads * np_max);
 }
 void DiskDFJK::transform_half(const SharedMatrix& L, double* H, size_t H_size,
                               const std::function<void(size_t, size_t, double*)>& sink) {
@@ -1886,13 +1885,11 @@ void DiskDFJK::transform_half(const SharedMatrix& L, double* H, size_t H_size,
     const size_t ntri = n_function_pairs_;
     const size_t nthreads = omp_nthread_;
     const size_t np_max = transform_half_partners();
-    const size_t tile = transform_half_tile_;
 
-    // Blocks of as many rows as the caller's buffer holds: the block's H rows, its rows of the
+    // Blocks of as many rows as the caller's buffer holds: the block's H, its rows of the
     // tensor when they come from the file, and the threads' tiles (QS[q][i] = B_q,(n_i m) over
-    // the partners n_i > m of one AO function m, Ct[i][o] = L[n_i][o], and a tile of AO functions'
-    // contractions [m][q][o] before their scatter into H[o][q][m]) are segments of that one
-    // buffer, laid out for the largest block; nothing is allocated here.
+    // the partners n_i > m of one AO function m, Ct[i][o] = L[n_i][o]) are segments of that
+    // one buffer, laid out for the largest block; nothing is allocated here.
     const size_t fixed = transform_half_need(n_o, 0);
     const size_t per_row = transform_half_need(n_o, 1) - fixed;
     const size_t nQ_max = (H_size > fixed) ? std::min(naux, (H_size - fixed) / per_row) : 0;
@@ -1910,7 +1907,6 @@ void DiskDFJK::transform_half(const SharedMatrix& L, double* H, size_t H_size,
     double* const file_rows = H + n_o * nQ_max * nbf;
     double* const QS_tiles = file_rows + (is_core_ ? 0 : nQ_max * ntri);
     double* const Ct_tiles = QS_tiles + nthreads * nQ_max * np_max;
-    double* const slabs = Ct_tiles + fixed;
     const std::vector<std::vector<int>>& partners_of = eri_.front()->significant_partners_per_function();
     const std::vector<long int>& pair_index = eri_.front()->function_pairs_to_dense();
     double** Lp = L->pointer();
@@ -1935,55 +1931,42 @@ void DiskDFJK::transform_half(const SharedMatrix& L, double* H, size_t H_size,
         }
         timer_on("DiskDFJK: half contraction");
 #pragma omp parallel for schedule(dynamic) num_threads(omp_nthread_)
-        for (size_t m0 = 0; m0 < nbf; m0 += tile) {
+        for (size_t m = 0; m < nbf; m++) {
             int rank = 0;
 #ifdef _OPENMP
             rank = omp_get_thread_num();
 #endif
             double* QS = QS_tiles + rank * nQ_max * np_max;
             double* Ct = Ct_tiles + rank * np_max * n_o;
-            double* slab = slabs + rank * tile * nQ_max * n_o;
-            const size_t m1 = std::min(nbf, m0 + tile);
-            for (size_t m = m0; m < m1; m++) {
-                const std::vector<int>& partners = partners_of[m];
-                const size_t rows = partners.size();
-                double* slab_m = &slab[(m - m0) * nQ * n_o];
-                if (rows == 0) {
-                    std::fill(slab_m, slab_m + nQ * n_o, 0.0);
-                    continue;
-                }
-                // (q n)(n o) -> (q o). The partners n <= m (ascending) are the consecutive
-                // pairs (m, n) of a tensor row, contracted in place with the row stride of
-                // the tensor; each partner above m is the pair (n, m), gathered by one strided
-                // copy and contracted from the tile.
-                size_t n_lo = 0;
-                while (n_lo < rows && static_cast<size_t>(partners[n_lo]) <= m) n_lo++;
-                for (size_t i = 0; i < rows; i++) C_DCOPY(n_o, Lp[partners[i]], 1, &Ct[i * n_o], 1);
-                if (n_lo) {
-                    const long int ij0 = pair_index[(m * (m + 1)) / 2 + partners[0]];
-                    C_DGEMM('N', 'N', static_cast<int>(nQ), static_cast<int>(n_o), static_cast<int>(n_lo), 1.0,
-                            &Bp[ij0], static_cast<int>(ntri), Ct, static_cast<int>(n_o), 0.0, slab_m,
-                            static_cast<int>(n_o));
-                }
-                if (rows > n_lo) {
-                    for (size_t i = n_lo; i < rows; i++) {
-                        const size_t n = partners[i];
-                        const long int ij = pair_index[(n * (n + 1)) / 2 + m];
-                        C_DCOPY(nQ, &Bp[ij], static_cast<int>(ntri), &QS[i - n_lo], static_cast<int>(np_max));
-                    }
-                    C_DGEMM('N', 'N', static_cast<int>(nQ), static_cast<int>(n_o), static_cast<int>(rows - n_lo), 1.0,
-                            QS, static_cast<int>(np_max), &Ct[n_lo * n_o], static_cast<int>(n_o), n_lo ? 1.0 : 0.0,
-                            slab_m, static_cast<int>(n_o));
-                }
+            const std::vector<int>& partners = partners_of[m];
+            const size_t rows = partners.size();
+            // The block of the AO function m: the contiguous (n_o x nQ) matrix H_m[o][q].
+            double* Hm = H + m * n_o * nQ;
+            if (rows == 0) {
+                std::fill(Hm, Hm + n_o * nQ, 0.0);
+                continue;
             }
-            // slab[m - m0][q][o] -> H[o][q][m]: the tile's rows of one (q, o) land as one run
-            // along m; consecutive o read the same cache lines of the slab.
-            for (size_t q = 0; q < nQ; q++) {
-                for (size_t o = 0; o < n_o; o++) {
-                    double* dst = &H[(o * nQ + q) * nbf + m0];
-                    const double* src = &slab[q * n_o + o];
-                    for (size_t m = m0; m < m1; m++) dst[m - m0] = src[(m - m0) * nQ * n_o];
+            // H_m[o][q] = sum_n Ct[n][o] B_q,(m n). The partners n <= m (ascending) are the
+            // consecutive pairs (m, n) of a tensor row, contracted in place with the row
+            // stride of the tensor; each partner above m is the pair (n, m), gathered by one
+            // strided copy and contracted from the tile.
+            size_t n_lo = 0;
+            while (n_lo < rows && static_cast<size_t>(partners[n_lo]) <= m) n_lo++;
+            for (size_t i = 0; i < rows; i++) C_DCOPY(n_o, Lp[partners[i]], 1, &Ct[i * n_o], 1);
+            if (n_lo) {
+                const long int ij0 = pair_index[(m * (m + 1)) / 2 + partners[0]];
+                C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(n_lo), 1.0, Ct,
+                        static_cast<int>(n_o), &Bp[ij0], static_cast<int>(ntri), 0.0, Hm, static_cast<int>(nQ));
+            }
+            if (rows > n_lo) {
+                for (size_t i = n_lo; i < rows; i++) {
+                    const size_t n = partners[i];
+                    const long int ij = pair_index[(n * (n + 1)) / 2 + m];
+                    C_DCOPY(nQ, &Bp[ij], static_cast<int>(ntri), &QS[i - n_lo], static_cast<int>(np_max));
                 }
+                C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(rows - n_lo), 1.0,
+                        &Ct[n_lo * n_o], static_cast<int>(n_o), QS, static_cast<int>(np_max), n_lo ? 1.0 : 0.0, Hm,
+                        static_cast<int>(nQ));
             }
         }
         timer_off("DiskDFJK: half contraction");

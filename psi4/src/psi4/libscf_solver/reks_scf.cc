@@ -185,7 +185,7 @@ void build_base_densities(const studio::Cassette&   cassette,
 }
 
 // Pair exchange (pk|pk) over the core+active MOs p and the active k from the in-core DF
-// tensor: B^Q_pk = sum_n H_k[Q][n] C_np with H the streamed half transform over the
+// tensor: B^Q_pk = sum_n H[n][k][Q] C_np with H the streamed half transform over the
 // active columns (the fitting metric folded in), then (pk|pk) = sum_Q (B^Q_pk)^2.
 // pair_k is n_active x (Ncore + n_active), row k.
 static void pair_exchange_df(DFHelper& dfh, const SharedMatrix& Ca, int Ncore, int n_active,
@@ -201,18 +201,19 @@ static void pair_exchange_df(DFHelper& dfh, const SharedMatrix& Ca, int Ncore, i
 
     pair_k.assign(static_cast<size_t>(n_active) * n_p, 0.0);
     const size_t naux = dfh.get_naux();
-    // transform_half streams over Q blocks sized to fit this buffer (its rows, AO rows and
-    // tiles): the whole n_active x naux x nso slab when it is within 2^24 doubles, else that
-    // cap, and never less than one auxiliary shell's worth.
+    // transform_half streams over Q blocks sized to fit this buffer (H, AO rows and the
+    // threads' rows of the space): the whole nso x n_active x naux H when it is within 2^24
+    // doubles, else that cap, and never less than one auxiliary shell's worth.
     std::vector<double> H(std::min(dfh.transform_half_need(n_active, naux),
                                    std::max<size_t>(1ull << 24, dfh.transform_half_need(n_active, dfh.transform_half_min_rows()))));
     std::vector<double> B;
     dfh.transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
         B.resize(nQ * n_p);
         for (int k = 0; k < n_active; ++k) {
-            // Columns [0, n_p) of Ca at row stride nmo.
-            C_DGEMM('N', 'N', static_cast<int>(nQ), n_p, nso, 1.0, Hb + static_cast<size_t>(k) * nQ * nso, nso,
-                    Cp[0], nmo, 0.0, B.data(), n_p);
+            // The column k of H, (nso x nQ) at row stride n_active nQ; columns [0, n_p) of Ca
+            // at row stride nmo.
+            C_DGEMM('T', 'N', static_cast<int>(nQ), n_p, nso, 1.0, Hb + static_cast<size_t>(k) * nQ,
+                    static_cast<int>(n_active * nQ), Cp[0], nmo, 0.0, B.data(), n_p);
             double* out = pair_k.data() + static_cast<size_t>(k) * n_p;
             for (size_t q = 0; q < nQ; ++q) {
                 const double* b = B.data() + q * n_p;
