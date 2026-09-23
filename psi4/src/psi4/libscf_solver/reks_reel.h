@@ -90,8 +90,9 @@ struct Reel {
     int                 slot_diag_K = -1;
 
     /// Pair exchange (pk|pk) of the GVB-DIIS gamma correction over the core+active MOs
-    /// p and the active k, [k * pair_k_stride + p], read straight off the DF tensor when
-    /// no K slot carries it (a functional without exact exchange); empty otherwise.
+    /// p and the active k, [k * pair_k_stride + p], read off the DF backend's half
+    /// transform when no K slot carries it (a functional without exact exchange on a DF
+    /// backend); empty otherwise.
     std::vector<double> pair_k;
     int                 pair_k_stride = 0;
 

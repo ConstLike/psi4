@@ -111,6 +111,12 @@ class PSI_API DFHelper {
     ///
     void set_AO_core(bool core) { AO_core_ = core; }
     bool get_AO_core() { return AO_core_; }
+    /// Moves the in-core AO tensors of the STORE method to the AO files the out-of-core
+    /// build writes (Ppq_ to the one it reads, wPpq_ under wK to a second one in the same
+    /// pQq layout), frees them and goes on out of core with the memory lowered by what was
+    /// freed. Returns the bytes freed: 0 when the AOs are not held in core. Out of core, the
+    /// half transform reads both tensors from their files; compute_JK refuses wK.
+    size_t release_AO_core();
 
     /// Sets the flag to release early the memory storing in-core AO integrals.
     /// Methods where the AO integrals are not needed in the
@@ -140,11 +146,6 @@ class PSI_API DFHelper {
     /// power the AO build formed (kept on disk or in core for the object's lifetime), or
     /// a new one from the stored metric with this object's fitting condition.
     SharedMatrix metric_power_matrix(double m_pow);
-
-    /// fitting metric power for w integrals (defaults to -1.0) to use in
-    /// wK_{m n} = C_{l a}(m l|Q)(Q|P)^-1(P|w|n s)C_{s a}
-    void set_wmetric_pow(double wm_pow) { wmpower_ = wm_pow; }
-    double get_wmetric_pow() { return wmpower_; }
 
     ///
     /// Sets the fitting metric to be held in core (defaults to FALSE)
@@ -239,11 +240,10 @@ class PSI_API DFHelper {
     void transform();
 
     /// The tensor a half transform reads: the plain B^Q_mn = sum_P (P|Q)^-1/2 (P|mn) of the
-    /// full-range operator, or one of the two factors range-separated exchange is built
-    /// from, Left^Q_mn = sum_P (P|Q)^-1 (P|mn) and Right^Q_mn = (Q|w|mn). The three share
-    /// the sparsity and the row layout; the range-separated two are built for wK only, and
-    /// in core only.
-    enum class HalfTensor { Plain, Left, Right };
+    /// full-range operator, or Right^Q_mn = sum_P (P|Q)^-1/2 (P|w|mn) of the range-separated
+    /// one; wK_mn = sum_{Q,l,s} C_la B^Q_ml Right^Q_ns C_sa. The two share the sparsity and
+    /// the row layout; Right is built for wK only, in core (on disk after release_AO_core).
+    enum class HalfTensor { Plain, Right };
     /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
     /// columns its rows are contracted with.
     struct HalfChunk {
@@ -264,9 +264,6 @@ class PSI_API DFHelper {
     /// nothing is allocated. Every tensor is read once per block and nothing stays in this
     /// object. Refused for the direct builds.
     void transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
-                        const std::function<void(size_t, size_t, double*)>& sink);
-    /// The same over the plain tensor alone, the whole space L in one piece.
-    void transform_half(const SharedMatrix& L, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
     /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
     /// blocks of nQ auxiliary functions (H, AO rows from disk, the threads' rows of the
@@ -399,7 +396,6 @@ class PSI_API DFHelper {
     double cutoff_ = 1e-12;
     double condition_ = 1e-12;
     double mpower_ = -0.5;
-    double wmpower_ = -1.0;
     bool hold_met_ = false;
     bool built_ = false;
     bool transformed_ = false;
@@ -427,8 +423,7 @@ class PSI_API DFHelper {
     std::map<double, SharedMatrix> metrics_;
 
     // => in-core wK machinery <=
-    std::unique_ptr<double[]> wPpq_;  // if do_wK_ holds (A|w|mn)
-    std::unique_ptr<double[]> m1Ppq_;
+    std::unique_ptr<double[]> wPpq_;  // if do_wK_ holds J^-1/2 (A|w|mn)
 
     // => AO building machinery <=
     void prepare_AO();
@@ -441,14 +436,10 @@ class PSI_API DFHelper {
                                        std::vector<std::shared_ptr<TwoBodyAOInt>> eri);
     void compute_sparse_pQq_blocking_p_symm(const size_t start, const size_t stop, double* Mp,
                                             std::vector<std::shared_ptr<TwoBodyAOInt>> eri);
-    void compute_sparse_pQq_blocking_p_symm_abw(const size_t start, const size_t stop, double* just_Mp, double* param_Mp,
-                                        std::vector<std::shared_ptr<TwoBodyAOInt>> eri,
-                                        std::vector<std::shared_ptr<TwoBodyAOInt>> weri);
-
-
 
     void contract_metric_AO_core_symm(double* Qpq, double* Ppq, double* metp, size_t begin, size_t end);
-    void grab_AO(const size_t start, const size_t stop, double* Mp);
+    // The rows of the auxiliary shells [start, stop] of the AO file `file` into Mp.
+    void grab_AO(const std::string& file, const size_t start, const size_t stop, double* Mp);
     // transform_half's widest sparse-partner row, and the buffer cost of one auxiliary
     // function for a space of n_o columns.
     size_t transform_half_partners() const;
@@ -457,8 +448,6 @@ class PSI_API DFHelper {
     // => wK AO building machinery <=
     void prepare_AO_wK_core();
     void prepare_AO_wK();
-
-    void copy_upper_lower_wAO_core_symm(double* Qpq, double* Ppq, size_t begin, size_t end);
 
     // first integral transforms
     void first_transform_pQq(size_t bsize, size_t bcount, size_t block_size, double* Mp, double* Tp, double* Bp,
@@ -616,8 +605,8 @@ class PSI_API DFHelper {
 
     // => JK <=
     void compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright, std::vector<SharedMatrix> D,
-                    std::vector<SharedMatrix> J, std::vector<SharedMatrix> K, size_t max_nocc, bool do_J, bool do_K,
-                    bool do_wK, bool lr_symmetric);
+                    std::vector<SharedMatrix> J, std::vector<SharedMatrix> K, std::vector<SharedMatrix> wK,
+                    size_t max_nocc, bool do_J, bool do_K, bool do_wK, bool lr_symmetric);
     void compute_D(std::vector<SharedMatrix> D, std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright);
     // Compute the J matrices (mn|rs) D_rs and store them into J, for an array of D.
     // @param D: vector of densities to be contracted against AO basis integrals.
@@ -629,15 +618,13 @@ class PSI_API DFHelper {
                    std::vector<std::vector<double>>& D_buffers, size_t bcount, size_t block_size);
     void compute_J_symm(std::vector<SharedMatrix> D, std::vector<SharedMatrix> J, double* Mp, double* T1p, double* T2p,
                         std::vector<std::vector<double>>& D_buffers, size_t bcount, size_t block_size);
-    void compute_J_combined(std::vector<SharedMatrix> D, std::vector<SharedMatrix> J, double* Mp, double* T1p, double* T2p, std::vector<std::vector<double>>& D_buffers, size_t bcount, size_t block_size);
+    // K (if do_K) and wK (if do_wK_) of one Q block, sharing the left half transform
     void compute_K(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright, std::vector<SharedMatrix> K,
-                   double* Tp, double* Jtmp, double* Mp, size_t bcount, size_t block_size,
-                   std::vector<std::vector<double>>& C_buffers, bool lr_symmetric);
+                   std::vector<SharedMatrix> wK, double* Tp, double* Jtmp, double* Mp, size_t bcount, size_t block_size,
+                   std::vector<std::vector<double>>& C_buffers, bool do_K, bool lr_symmetric);
     // returns tuple(largest AO buffer size, largest Q block size)
     std::tuple<size_t, size_t> Qshell_blocks_for_JK_build(std::vector<std::pair<size_t, size_t>>& b, size_t max_nocc,
                                                           bool lr_symmetric);
-    void compute_wK(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright, std::vector<SharedMatrix> wK,
-                    size_t max_nocc, bool do_J, bool do_K, bool do_wK);
 
     // => misc <=
     // Utility function to fill double* with zero in parallel

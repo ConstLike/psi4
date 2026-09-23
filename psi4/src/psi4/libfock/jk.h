@@ -925,12 +925,12 @@ class PSI_API DiskDFJK : public JK {
     /// Integral engines for each thread for erf integrals
     std::vector<std::shared_ptr<TwoBodyAOInt>> erf_eri_;
 
-    /// Main (Q|mn) Tensor (or chunk for disk-based)
+    /// (Q|P)^-1/2 (P|mn) (or chunk for disk-based)
     SharedMatrix Qmn_;
-    /// (Q|P)^-1 (P|mn) for wK (or chunk for disk-based)
-    SharedMatrix Qlmn_;
-    /// (Q|w|mn) for wK (or chunk for disk-based)
+    /// (Q|P)^-1/2 (P|w|mn) for wK, in core only
     SharedMatrix Qrmn_;
+    /// (Q|P)^-1/2, formed on first use by Jm12() and released at the end of preiterations()
+    SharedMatrix Jm12_;
 
     // => Temps (built/destroyed in compute_JK) <= //
     std::shared_ptr<Vector> J_temp_;
@@ -939,6 +939,8 @@ class PSI_API DiskDFJK : public JK {
 
     SharedMatrix E_left_;
     SharedMatrix E_right_;
+    /// Right half transform of wK, (Q|w|mn) C_right
+    SharedMatrix E_wright_;
     std::vector<SharedMatrix> C_temp_;
     std::vector<SharedMatrix> Q_temp_;
 
@@ -962,8 +964,16 @@ class PSI_API DiskDFJK : public JK {
     int max_nocc() const;
     void initialize_temps();
     void free_temps();
-    void initialize_w_temps();
-    void free_w_temps();
+
+    /// The fitting metric (Q|P)^-1/2, formed on its first call in preiterations() and kept to its end
+    double** Jm12();
+    /// Fits the naux x n_function_pairs_ tensor Q in place, Q <- (Q|P)^-1/2 Q, in blocks of
+    /// at most max_cols columns (clamped to [1, n_function_pairs_]) through one naux x
+    /// max_cols temporary
+    void fit_columns(double** Q, size_t max_cols);
+    /// Builds the fitted tensor (Q|P)^-1/2 (P|mn) of the operator of engines into the psio
+    /// entry of the open unit_, in column blocks of the function pairs of eri_
+    void build_fitted_disk(std::vector<std::shared_ptr<TwoBodyAOInt>>& engines, const char* entry);
 
     // => J <= //
     virtual void initialize_JK_core();
@@ -971,15 +981,13 @@ class PSI_API DiskDFJK : public JK {
     virtual void manage_JK_core();
     virtual void manage_JK_disk();
     virtual void block_J(double** Qmnp, int naux);
-    virtual void block_K(double** Qmnp, int naux);
+    /// K (if do_K_) and wK (if do_wK_) of the naux rows of Qmnp, sharing the left half transform;
+    /// Qrmnp holds the same rows of (Q|w|mn) and is read only if do_wK_
+    virtual void block_K(double** Qmnp, int naux, double** Qrmnp = nullptr);
 
     // => wK <= //
     virtual void initialize_wK_core();
     virtual void initialize_wK_disk();
-    virtual void manage_wK_core();
-    virtual void manage_wK_disk();
-    virtual void block_wK(double** Qlmnp, double** Qrmnp, int naux);
-    virtual void rebuild_wK_disk();
 
     // Widest row of significant partners of one AO function.
     size_t transform_half_partners() const;
@@ -1000,7 +1008,7 @@ class PSI_API DiskDFJK : public JK {
     // => The fitted tensor as a row source <= //
 
     /// Rows of the fitted tensor B^Q_mn = sum_P (Q|P)^-1/2 (P|mn): the auxiliary functions.
-    size_t tensor_rows() const;
+    virtual size_t tensor_rows() const;
     /// Whether the tensor is held in core (Qmn_) or on the psio file after initialize().
     bool tensor_in_core() const;
     /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
@@ -1011,12 +1019,17 @@ class PSI_API DiskDFJK : public JK {
     size_t transform_half_need(size_t n_o, size_t nQ) const;
     /// The smallest block transform_half() should be asked for: one auxiliary shell (its widest one).
     size_t transform_half_min_rows() const;
+    /// Moves the in-core fitted tensors to the psio file of unit_ in its disk layout (the
+    /// "(Q|mn) Integrals" entry and, under wK, "(Q|w|mn) Integrals"; an entry the file holds
+    /// already is kept), frees them and goes on out of core with memory_ lowered by what was
+    /// freed. Returns the bytes freed: 0 when the tensors are on the file already.
+    virtual size_t release_core_tensors();
 
     /// The tensor a half transform reads: the plain B^Q_mn = sum_P (Q|P)^-1/2 (P|mn) of the
-    /// full-range operator, or one of the two factors range-separated exchange is built
-    /// from, Left^Q_mn = sum_P (Q|P)^-1 (P|mn) and Right^Q_mn = (Q|w|mn). The three share
-    /// the sieve and the naux x ntri layout; the range-separated two are built for wK only.
-    enum class HalfTensor { Plain, Left, Right };
+    /// full-range operator, or Right^Q_mn = sum_P (Q|P)^-1/2 (P|w|mn) of the range-separated
+    /// one; wK_mn = sum_{Q,l,s} C_la B^Q_ml Right^Q_ns C_sa. The two share the sieve and the
+    /// naux x ntri layout; Right is built for wK only.
+    enum class HalfTensor { Plain, Right };
     /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
     /// columns its rows are contracted with.
     struct HalfChunk {
@@ -1034,9 +1047,9 @@ class PSI_API DiskDFJK : public JK {
     /// The blocks are as many rows as the buffer holds together with one block's rows of a
     /// tensor when they come from the file and the threads' QS and Ct tiles: everything the
     /// call works in is a segment of H, nothing is allocated. Every tensor is read once per
-    /// block (Qmn_, Qlmn_, Qrmn_ in core, the "(Q|mn) Integrals", "Left (Q|w|mn) Integrals"
-    /// and "Right (Q|w|mn) Integrals" entries of the psio file otherwise) and nothing stays
-    /// in this object; the J/K temporaries are untouched.
+    /// block (Qmn_, Qrmn_ in core, the "(Q|mn) Integrals" and "(Q|w|mn) Integrals" entries
+    /// of the psio file otherwise) and nothing stays in this object; the J/K temporaries are
+    /// untouched.
     void transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
 
@@ -1118,6 +1131,10 @@ class PSI_API CDJK : public DiskDFJK {
     void initialize_JK_disk() override;
     void manage_JK_core() override;
 
+    // => wK <= //
+    /// Throws: the Cholesky vectors have no auxiliary metric to split range-separated exchange with
+    void initialize_wK_core() override;
+
     double cholesky_tolerance_;
 
     // => Accessors <= //
@@ -1140,6 +1157,11 @@ class PSI_API CDJK : public DiskDFJK {
      * @param cholesky_tolerance tolerance for cholesky decomposition.
      */
     CDJK(std::shared_ptr<BasisSet> primary, Options& options, double cholesky_tolerance);
+
+    /// Rows of Qmn_: the Cholesky vectors L^Q_mn, (mn|ls) ~ sum_Q L^Q_mn L^Q_ls with no metric.
+    size_t tensor_rows() const override { return static_cast<size_t>(ncholesky_); }
+    /// The Cholesky vectors have no out-of-core path: they stay, nothing is freed.
+    size_t release_core_tensors() override { return 0; }
 
     /// Destructor
     ~CDJK() override;
@@ -1241,6 +1263,10 @@ class PSI_API MemDFJK : public JK {
      * Returns the DFHelper object
      */
     std::shared_ptr<DFHelper> dfh() { return dfh_; }
+
+    /// Moves the in-core AO tensors of the DFHelper to its files and frees them
+    /// (DFHelper::release_AO_core); the bytes freed.
+    size_t release_core_tensors();
 };
 
 /**

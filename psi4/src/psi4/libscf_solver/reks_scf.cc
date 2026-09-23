@@ -184,12 +184,82 @@ void build_base_densities(const studio::Cassette&   cassette,
     }
 }
 
-// Pair exchange (pk|pk) over the core+active MOs p and the active k from the in-core DF
-// tensor: B^Q_pk = sum_n H[n][k][Q] C_np with H the streamed half transform over the
+std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_right) {
+    if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
+        std::shared_ptr<DFHelper> dfh = mem_df->dfh();
+        if (!need_right || dfh->get_do_wK()) {
+            HalfTransformSource src;
+            src.run = [dfh](const std::vector<PassChunk>& chunks, double* H, size_t H_size,
+                            const std::function<void(size_t, size_t, double*)>& sink) {
+                std::vector<DFHelper::HalfChunk> pieces;
+                pieces.reserve(chunks.size());
+                for (const PassChunk& c : chunks) {
+                    DFHelper::HalfTensor tensor = DFHelper::HalfTensor::Plain;
+                    switch (c.tensor) {
+                        case PassTensor::Plain:
+                            tensor = DFHelper::HalfTensor::Plain;
+                            break;
+                        case PassTensor::Right:
+                            tensor = DFHelper::HalfTensor::Right;
+                            break;
+                    }
+                    pieces.push_back({tensor, c.space});
+                }
+                dfh->transform_half(pieces, H, H_size, sink);
+            };
+            src.need = [dfh](size_t n_o, size_t nQ) { return dfh->transform_half_need(n_o, nQ); };
+            src.min_rows = dfh->transform_half_min_rows();
+            src.naux = dfh->get_naux();
+            src.label = [dfh]() { return std::string(dfh->get_AO_core() ? "MemDFJK core" : "MemDFJK disk"); };
+            src.release = [mem_df]() { return mem_df->release_core_tensors(); };
+            return src;
+        }
+    }
+    // CDJK derives from DiskDFJK: its Cholesky vectors stand in Qmn_, tensor_rows() counts them.
+    if (auto* disk = dynamic_cast<DiskDFJK*>(&jk)) {
+        if (!need_right || disk->get_do_wK()) {
+            HalfTransformSource src;
+            src.run = [disk](const std::vector<PassChunk>& chunks, double* H, size_t H_size,
+                             const std::function<void(size_t, size_t, double*)>& sink) {
+                std::vector<DiskDFJK::HalfChunk> pieces;
+                pieces.reserve(chunks.size());
+                for (const PassChunk& c : chunks) {
+                    DiskDFJK::HalfTensor tensor = DiskDFJK::HalfTensor::Plain;
+                    switch (c.tensor) {
+                        case PassTensor::Plain:
+                            tensor = DiskDFJK::HalfTensor::Plain;
+                            break;
+                        case PassTensor::Right:
+                            tensor = DiskDFJK::HalfTensor::Right;
+                            break;
+                    }
+                    pieces.push_back({tensor, c.space});
+                }
+                disk->transform_half(pieces, H, H_size, sink);
+            };
+            src.need = [disk](size_t n_o, size_t nQ) { return disk->transform_half_need(n_o, nQ); };
+            src.min_rows = disk->transform_half_min_rows();
+            src.naux = disk->tensor_rows();
+            const bool cd = dynamic_cast<CDJK*>(disk) != nullptr;
+            src.label = [disk, cd]() {
+                return std::string(cd                       ? "CDJK core"
+                                   : disk->tensor_in_core() ? "DiskDFJK core"
+                                                            : "DiskDFJK disk");
+            };
+            src.release = [disk]() { return disk->release_core_tensors(); };
+            return src;
+        }
+    }
+    return std::nullopt;
+}
+
+// Pair exchange (pk|pk) over the core+active MOs p and the active k from the DF backend's
+// plain tensor: B^Q_pk = sum_n H[n][k][Q] C_np with H the streamed half transform over the
 // active columns (the fitting metric folded in), then (pk|pk) = sum_Q (B^Q_pk)^2.
 // pair_k is n_active x (Ncore + n_active), row k.
-static void pair_exchange_df(DFHelper& dfh, const SharedMatrix& Ca, int Ncore, int n_active,
-                             const std::vector<int>& active_mo, std::vector<double>& pair_k) {
+static void pair_exchange_df(const HalfTransformSource& src, const SharedMatrix& Ca, int Ncore,
+                             int n_active, const std::vector<int>& active_mo,
+                             std::vector<double>& pair_k) {
     timer_on("REKS: pair_exchange_df");
     const int nso = Ca->rowspi()[0];
     const int nmo = Ca->colspi()[0];
@@ -200,14 +270,13 @@ static void pair_exchange_df(DFHelper& dfh, const SharedMatrix& Ca, int Ncore, i
     for (int i = 0; i < n_active; ++i) C_DCOPY(nso, &Cp[0][active_mo[i]], nmo, &Cap[0][i], n_active);
 
     pair_k.assign(static_cast<size_t>(n_active) * n_p, 0.0);
-    const size_t naux = dfh.get_naux();
-    // transform_half streams over Q blocks sized to fit this buffer (H, AO rows and the
+    // The half transform streams over Q blocks sized to fit this buffer (H, AO rows and the
     // threads' rows of the space): the whole nso x n_active x naux H when it is within 2^24
     // doubles, else that cap, and never less than one auxiliary shell's worth.
-    std::vector<double> H(std::min(dfh.transform_half_need(n_active, naux),
-                                   std::max<size_t>(1ull << 24, dfh.transform_half_need(n_active, dfh.transform_half_min_rows()))));
+    std::vector<double> H(std::min(src.need(n_active, src.naux),
+                                   std::max<size_t>(1ull << 24, src.need(n_active, src.min_rows))));
     std::vector<double> B;
-    dfh.transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
+    src.run({{PassTensor::Plain, C_active}}, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
         B.resize(nQ * n_p);
         for (int k = 0; k < n_active; ++k) {
             // The column k of H, (nso x nQ) at row stride n_active nQ; columns [0, n_p) of Ca
@@ -298,25 +367,28 @@ void build_jk_cache(
     const bool have_K    = jk.get_do_K() && !wcombine;
     // The pair exchange (pk|pk) of the gamma correction is the MO diagonal of
     // K(c_k c_k^T) = (mu k|nu k). A Fock build without exact exchange never computes
-    // that K (have_K false), so the pairs come from elsewhere: with the SCF's in-core
-    // DF tensor straight off its half transform over the active columns, otherwise
+    // that K (have_K false), so the pairs come from elsewhere: with a DF backend straight
+    // off the half transform of its plain tensor over the active columns, otherwise
     // from a K-only pass (J off, K on, one rank-1 density per active column) whose
     // matrices become K slots that the Fock reads at weight zero.
     const bool supplement_K = pair_k_demand && !have_K && !wcombine;
-    auto* mem_df = dynamic_cast<MemDFJK*>(&jk);
-    const bool pair_from_df = supplement_K && mem_df && !mem_df->dfh()->get_do_wK();
+    const std::optional<HalfTransformSource> src =
+        supplement_K ? half_transform_source(jk, false) : std::nullopt;
+    const bool pair_from_df = src.has_value();
     const bool k_pass = supplement_K && !pair_from_df;
     reel.pair_k.clear();
     reel.pair_k_stride = 0;
     if (pair_from_df) {
-        pair_exchange_df(*mem_df->dfh(), Ca, Ncore, n_active, active_mo, reel.pair_k);
+        pair_exchange_df(*src, Ca, Ncore, n_active, active_mo, reel.pair_k);
         reel.pair_k_stride = Ncore + n_active;
     } else if (k_pass) {
         C_left.clear();
         C_right.clear();
         for (int i = 0; i < n_active; ++i) C_left.push_back(c_act[i]);
+        const bool do_wK = jk.get_do_wK();
         jk.set_do_J(false);
         jk.set_do_K(true);
+        jk.set_do_wK(false);
         jk.compute();
         // JK::allocate_JK sizes its outputs off J_ alone, so a K task can come back
         // unallocated; reading it would be an out-of-bounds shared_ptr.
@@ -328,6 +400,7 @@ void build_jk_cache(
         refresh_vec(reel.K_act, jk.K(), 0, n_active);
         jk.set_do_K(false);
         jk.set_do_J(true);
+        jk.set_do_wK(do_wK);
     }
 
     C_left.clear();

@@ -404,12 +404,12 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 /// carry the Fock's exchange policy (the exact and the range-separated term at
 /// the functional's fractions; wcombine folds both into wK at scale 1). Two
 /// integral backends behind one interface, chosen by the SCF JK type: rows of
-/// K, and of wK on the two factors it is fitted from, on the three-index
-/// tensors of a MemDFJK or DiskDFJK (in core or on disk), streamed in blocks of
-/// the auxiliary index with the sums over it as BLAS-3; generic rows otherwise
-/// (jk.compute() on the densities plus row transforms: the 4-index backends
-/// PK / DIRECT, and a DF backend that carries no wK tensor when the policy asks
-/// for one).
+/// K and wK on the three-index tensors (the plain one and, for wK, the fitted
+/// erf right factor beside it) of a MemDFJK, DiskDFJK (in core or on disk) or CDJK,
+/// streamed in blocks of the auxiliary index with the sums over it as BLAS-3;
+/// generic rows otherwise (jk.compute() on the densities plus row transforms:
+/// the 4-index backends PK / DIRECT, and a DF backend that carries no wK tensor
+/// when the policy asks for one).
 class RowJK {
    public:
     virtual ~RowJK() = default;
@@ -429,8 +429,8 @@ class RowJK {
 };
 
 /// The RowJK backend of the SCF's JK object: rows of K, and of wK on the two
-/// fitted factors, on the three-index tensors of a MemDFJK or DiskDFJK (in core
-/// or on disk); generic rows otherwise (4-index backends, and a DF backend
+/// fitted factors, on the half transform scf::half_transform_source gives for the
+/// SCF's DF backend; generic rows otherwise (4-index backends, and a DF backend
 /// holding no wK tensor when the policy applies wK). The exchange rows follow
 /// the policy's terms and scales.
 std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,

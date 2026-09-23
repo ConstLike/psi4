@@ -34,7 +34,10 @@
 
 #include "psi4/libmints/dimension.h"
 
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace psi {
@@ -96,6 +99,51 @@ void build_base_densities(const studio::Cassette&   cassette,
                           const SharedMatrix&     Ca,
                           const SharedMatrix&     H);
 
+/// The tensor a piece of a pass reads: the plain fitted tensor B^Q_mn of the full-range
+/// operator, or the right factor range-separated exchange is built from beside it,
+/// Right^Q_mn = sum_P (Q|P)^-1/2 (P|w|mn).
+enum class PassTensor { Plain, Right };
+
+/// One piece of a pass: the tensor to read and the space whose columns its rows are
+/// contracted with.
+struct PassChunk {
+    PassTensor tensor;
+    SharedMatrix space;
+};
+
+/// The half transform of a DF backend's fitted tensors:
+/// run(chunks, H, H_size, sink) streams the pieces of chunks over blocks [Q0, Q0 + nQ) of
+/// the auxiliary index into the caller's buffer, piece i at the offset sum_{j<i} n_o_j nQ
+/// nbf and holding H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn of its space L_i (nbf x n_o_i)
+/// over its tensor T_i (the block of the AO function n a contiguous (n_o_i x nQ) matrix, the
+/// column o the (nbf x nQ) matrix at the piece's offset + o nQ with leading dimension
+/// n_o_i nQ), working entirely in segments of that buffer and calling the sink once per
+/// block (the contract of DFHelper::transform_half and DiskDFJK::transform_half);
+/// need(n_o, nQ) is the buffer that lets a space of n_o columns go in blocks of at most nQ
+/// rows, affine in both arguments; min_rows the smallest block the source should be asked
+/// for (one auxiliary shell); naux the tensor's rows; label names the backend and where its
+/// tensors live at the time of the call; release moves the backend's in-core tensors to its
+/// files and frees them, returning the bytes freed (0 when nothing is held in core or the
+/// backend has no files to move them to), after which run reads the files and need grows
+/// by their rows.
+struct HalfTransformSource {
+    std::function<void(const std::vector<PassChunk>&, double*, size_t,
+                       const std::function<void(size_t, size_t, double*)>&)>
+        run;
+    std::function<size_t(size_t, size_t)> need;
+    size_t min_rows;
+    size_t naux;
+    std::function<std::string()> label;
+    std::function<size_t()> release;
+};
+
+/// The half transform of the SCF's DF backend: MemDFJK's DFHelper (in core or on its file),
+/// DiskDFJK's Qmn_ or its psio file, CDJK's Cholesky vectors. need_right asks for the
+/// right factor of range-separated exchange as well; a backend that does not hold it, or
+/// a backend without a three-index tensor (PK, direct), gives no source. The source
+/// captures the backend by pointer: precondition, the JK object outlives it.
+std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_right);
+
 /// JK build + per-orbital cache + closed-shell HF G assembly (HF part only;
 /// XC not included in G_out):
 ///   G_out = 2 J_at_c_occ - alpha K_at_c_occ - beta wK_at_c_occ
@@ -103,9 +151,9 @@ void build_base_densities(const studio::Cassette&   cassette,
 /// aliases (not clones) the closed-shell HF slot J_at_c_occ/K_at_c_occ/wK_at_c_occ.
 ///
 /// `pair_k_demand` requests the pair exchange (pk|pk) irrespective of the functional:
-/// a build without exact exchange then reads it off the in-core DF tensor into
-/// reel.pair_k (MemDFJK without wK), or else pays one extra J-off pass over the
-/// n_active columns that fills reel.K_act.
+/// a build without exact exchange then reads it off the DF backend's half transform
+/// into reel.pair_k, or, on a backend without a three-index tensor, pays one extra
+/// J-off pass over the n_active columns that fills reel.K_act.
 ///
 /// Pre:
 ///   C_occ_cache: SO-basis occupied orbital block.

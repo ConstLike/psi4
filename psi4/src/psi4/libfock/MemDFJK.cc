@@ -110,6 +110,7 @@ void MemDFJK::compute_JK() {
     }
 }
 void MemDFJK::postiterations() {}
+size_t MemDFJK::release_core_tensors() { return dfh_->release_AO_core(); }
 void MemDFJK::print_header() const {
     // dfh_->print_header();
     if (print_) {

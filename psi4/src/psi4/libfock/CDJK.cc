@@ -55,6 +55,7 @@ CDJK::CDJK(std::shared_ptr<BasisSet> primary, Options& options, double cholesky_
     : DiskDFJK(primary, primary, options), cholesky_tolerance_(cholesky_tolerance) {}
 CDJK::~CDJK() {}
 void CDJK::initialize_JK_disk() { throw PsiException("Disk algorithm for CD JK not implemented.", __FILE__, __LINE__); }
+void CDJK::initialize_wK_core() { throw PsiException("no wk for scf_type cd.", __FILE__, __LINE__); }
 size_t CDJK::memory_estimate() {
     // Size is unknown until actual evaluation
     size_t nbf = primary_->nbf();

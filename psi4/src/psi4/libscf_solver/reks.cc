@@ -1520,7 +1520,7 @@ void REKS::combined_step() {
     auto F_gen = build_generalized_fock();
 
     // Active-MO ERI tiles for all canonical pairs p <= q: the 2e part of the
-    // act-act orbital Hessian. One J-only pass over n_act^2 rank-1 densities.
+    // act-act orbital Hessian, off the DF backend's half transform or one J-only pass.
     reks::ActiveEriTiles hess_eri;
     if (n_act >= 2) {
         std::vector<std::pair<int, int>> canonical_pairs;
@@ -4372,7 +4372,7 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
         }
     }
 
-    // Active-space MO ERI tiles tile(k,l)[i][j] = (ij|kl). With the SCF's in-core DF
+    // Active-space MO ERI tiles tile(k,l)[i][j] = (ij|kl). With a DF backend's plain
     // tensor: B^Q_ab = sum_mn C_ma C_nb B^Q_mn from one streamed half transform over the N
     // active columns (the fitting metric is folded into the stored tensor), then
     // (ij|kl) = sum_Q B^Q_ij B^Q_kl. Otherwise a pair-driven J pass: for each canonical
@@ -4395,21 +4395,20 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     }
     double** Ca = C_active->pointer();
 
-    // A wK-combined helper holds no plain tensor, and the other backends (disk DF, PK,
-    // direct, CD) expose none: they take the J pass.
-    if (auto* mem_df = dynamic_cast<MemDFJK*>(jk_.get()); mem_df && !mem_df->dfh()->get_do_wK()) {
+    // Every DF backend (MemDFJK, DiskDFJK in core or on disk, CDJK) holds the plain tensor;
+    // PK and direct expose none: they take the J pass.
+    if (auto src = reks::scf::half_transform_source(*jk_, false)) {
         timer_on("REKS: jk_compute (active_eri)");
         ScopedStage _ss_df(reports(4) ? stage_bucket : nullptr, "jk_compute_active_eri");
-        std::shared_ptr<DFHelper> dfh = mem_df->dfh();
-        const size_t naux = dfh->get_naux();
+        const size_t naux = src->naux;
         const size_t NN = static_cast<size_t>(N) * N;
         std::vector<double> Bab(naux * NN, 0.0);
-        // transform_half streams over Q blocks sized to fit this buffer (H, AO rows and the
+        // The half transform streams over Q blocks sized to fit this buffer (H, AO rows and the
         // threads' rows of the space): the whole nso x N x naux H when it is within 2^24
         // doubles (128 MiB), else that cap, and never less than one auxiliary shell's worth.
-        std::vector<double> H(std::min(dfh->transform_half_need(N, naux),
-                                       std::max<size_t>(1ull << 24, dfh->transform_half_need(N, dfh->transform_half_min_rows()))));
-        dfh->transform_half(C_active, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
+        std::vector<double> H(std::min(src->need(N, naux),
+                                       std::max<size_t>(1ull << 24, src->need(N, src->min_rows))));
+        src->run({{reks::scf::PassTensor::Plain, C_active}}, H.data(), H.size(), [&](size_t Q0, size_t nQ, double* Hb) {
             // Column a of H[n][a][q] is (nso x nQ) at row stride N*nQ; contracted with
             // C_active(n,b): B^{Q0+q}_ab = sum_n H[n][a][q] C[n][b], row stride N*N.
             for (int a = 0; a < N; ++a)
@@ -4466,7 +4465,8 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     }
 
     // Push to C_left only -> JK runs lr_symmetric_=true.
-    bool prev_do_K = functional_->is_x_hybrid() || functional_->is_x_lrc();
+    const bool prev_do_K = jk_->get_do_K();
+    const bool prev_do_wK = jk_->get_do_wK();
 
     auto& C_left  = jk_->C_left();
     auto& C_right = jk_->C_right();
@@ -4476,6 +4476,7 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
 
     jk_->set_do_J(true);
     jk_->set_do_K(false);
+    jk_->set_do_wK(false);
     {
         timer_on("REKS: jk_compute (active_eri)");
         ScopedStage _ss_jk(reports(4) ? stage_bucket : nullptr, "jk_compute_active_eri");
@@ -4525,6 +4526,7 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     C_left.clear();
     C_right.clear();
     jk_->set_do_K(prev_do_K);
+    jk_->set_do_wK(prev_do_wK);
     timer_off("REKS: compute_active_mo_eri");
 
     return result;
@@ -4647,8 +4649,8 @@ void REKS::compute_gamma_vectors(std::vector<double>& gamma_aa,
 
     // J(p,k) = (pp|kk), K(p,k) = (pk|pk) over the core+active MOs p and the active k:
     // MO-diagonal slices of the J_act/K_act Fock slots (reks_reel.h), or, for a
-    // functional without exact exchange on the in-core DF tensor, the pair exchange
-    // read straight off that tensor (reel_.pair_k).
+    // functional without exact exchange on a DF backend, the pair exchange read off the
+    // backend's half transform (reel_.pair_k).
     const bool pair_from_slots = reel_.slot_diag_K >= 0;
     if (!pair_from_slots && reel_.pair_k.empty())
         throw PSIEXCEPTION(

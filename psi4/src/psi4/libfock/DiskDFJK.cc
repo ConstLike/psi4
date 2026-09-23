@@ -82,7 +82,8 @@ size_t DiskDFJK::memory_estimate() {
     size_t three_memory = ((size_t)auxiliary_->nbf()) * n_function_pairs_;
     size_t two_memory = 2 * ((size_t)auxiliary_->nbf()) * auxiliary_->nbf();
 
-    if (do_wK_) { three_memory *= 3; }
+    // wK keeps two resident naux x n_function_pairs tensors: plain and fitted Right.
+    if (do_wK_) { three_memory *= 2; }
 
     size_t memory = three_memory + two_memory;
     memory += memory_overhead();
@@ -169,7 +170,7 @@ SharedVector DiskDFJK::iaia(SharedMatrix Ci, SharedMatrix Ca) {
 
     // Disk overhead
     psio_address addr = PSIO_ZERO;
-    if (!is_core()) {
+    if (!is_core_) {
         Qmn_ = std::make_shared<Matrix>("(Q|mn) Block", maxrows, num_nm);
         psio_->open(unit_, PSIO_OPEN_OLD);
     }
@@ -184,7 +185,7 @@ SharedVector DiskDFJK::iaia(SharedMatrix Ci, SharedMatrix Ca) {
     for (int Q = 0; Q < naux; Q += maxrows) {
         // Read block of (Q|mn) in
         int rows = (naux - Q <= maxrows ? naux - Q : maxrows);
-        if (is_core()) {
+        if (is_core_) {
             Qmnp = &Qmn_->pointer()[Q];
         } else {
             Qmnp = Qmn_->pointer();
@@ -231,7 +232,7 @@ SharedVector DiskDFJK::iaia(SharedMatrix Ci, SharedMatrix Ca) {
     }
 
     // Free disk overhead
-    if (!is_core()) {
+    if (!is_core_) {
         Qmn_.reset();
         psio_->close(unit_, 1);
     }
@@ -340,7 +341,7 @@ int DiskDFJK::max_rows() const {
 
     // How much will each row cost?
     size_t row_cost = 0L;
-    // Copies of E tensor: the K pass holds them at max_rows, the wK pass its own at max_rows / 2
+    // Copies of E tensor
     if (do_K_ || do_wK_) row_cost += (lr_symmetric_ ? 1L : 2L) * max_nocc() * primary_->nbf();
     // Slices of Qmn tensor, including AIO buffer (NOTE: AIO not implemented yet)
     row_cost += (is_core_ ? 1L : 1L) * n_function_pairs_;
@@ -349,6 +350,20 @@ int DiskDFJK::max_rows() const {
 
     if (max_rows > (size_t)auxiliary_->nbf()) max_rows = (size_t)auxiliary_->nbf();
     if (max_rows < 1L) max_rows = 1L;
+
+    // With wK the block also holds E_wright and, out of core, the (Q|w|mn) rows. Its rows are scaled so
+    // that the block costs no more than the larger of a K block of max_rows rows (E_left, E_right unless
+    // lr_symmetric, (Q|mn)) and a wK block of max_rows / 2 rows (E_left, E_wright, (Q|mn), (Q|w|mn)).
+    // In core the tensors are resident and their rows cost nothing here.
+    if (do_wK_) {
+        size_t e_row = (size_t)max_nocc() * primary_->nbf();
+        size_t np_row = (is_core_ ? 0L : n_function_pairs_);
+        size_t k_cost = (do_K_ ? (lr_symmetric_ ? 1L : 2L) * e_row + np_row : 0L);
+        size_t w_cost = e_row + np_row;
+        size_t fused_cost = 2L * e_row + (do_K_ && !lr_symmetric_ ? e_row : 0L) + 2L * np_row;
+        if (fused_cost > 0L) max_rows = max_rows * std::max(k_cost, w_cost) / fused_cost;
+        if (max_rows < 1L) max_rows = 1L;
+    }
 
     return (int)max_rows;
 }
@@ -364,8 +379,8 @@ void DiskDFJK::initialize_temps() {
     D_temp_ = std::make_shared<Vector>("Dtemp", n_function_pairs_);
     d_temp_ = std::make_shared<Vector>("dtemp", max_rows_);
 
-    // The rest serves the K pass only.
-    if (!do_K_) return;
+    // The rest serves K and wK only.
+    if (!do_K_ && !do_wK_) return;
 
 #ifdef _OPENMP
     int temp_nthread = Process::environment.get_n_threads();
@@ -386,35 +401,13 @@ void DiskDFJK::initialize_temps() {
 #endif
 
     E_left_ = std::make_shared<Matrix>("E_left", primary_->nbf(), max_rows_ * max_nocc_);
-    if (lr_symmetric_)
-        E_right_ = E_left_;
-    else
-        E_right_ = std::make_shared<Matrix>("E_right", primary_->nbf(), max_rows_ * max_nocc_);
-}
-void DiskDFJK::initialize_w_temps() {
-    int max_rows_w = max_rows_ / 2;
-    max_rows_w = (max_rows_w < 1 ? 1 : max_rows_w);
-
-#ifdef _OPENMP
-    int temp_nthread = Process::environment.get_n_threads();
-    omp_set_num_threads(omp_nthread_);
-    C_temp_.resize(omp_nthread_);
-    Q_temp_.resize(omp_nthread_);
-#pragma omp parallel
-    {
-        C_temp_[omp_get_thread_num()] = std::make_shared<Matrix>("Ctemp", max_nocc_, primary_->nbf());
-        Q_temp_[omp_get_thread_num()] = std::make_shared<Matrix>("Qtemp", max_rows_w, primary_->nbf());
+    if (do_K_) {
+        if (lr_symmetric_)
+            E_right_ = E_left_;
+        else
+            E_right_ = std::make_shared<Matrix>("E_right", primary_->nbf(), max_rows_ * max_nocc_);
     }
-    omp_set_num_threads(temp_nthread);
-#else
-    for (int thread = 0; thread < omp_nthread_; thread++) {
-        C_temp_.push_back(std::make_shared<Matrix>("Ctemp", max_nocc_, primary_->nbf()));
-        Q_temp_.push_back(std::make_shared<Matrix>("Qtemp", max_rows_w, primary_->nbf()));
-    }
-#endif
-
-    E_left_ = std::make_shared<Matrix>("E_left", primary_->nbf(), max_rows_w * max_nocc_);
-    E_right_ = std::make_shared<Matrix>("E_right", primary_->nbf(), max_rows_w * max_nocc_);
+    if (do_wK_) E_wright_ = std::make_shared<Matrix>("E_wright", primary_->nbf(), max_rows_ * max_nocc_);
 }
 void DiskDFJK::free_temps() {
     J_temp_.reset();
@@ -422,12 +415,7 @@ void DiskDFJK::free_temps() {
     d_temp_.reset();
     E_left_.reset();
     E_right_.reset();
-    C_temp_.clear();
-    Q_temp_.clear();
-}
-void DiskDFJK::free_w_temps() {
-    E_left_.reset();
-    E_right_.reset();
+    E_wright_.reset();
     C_temp_.clear();
     Q_temp_.clear();
 }
@@ -470,6 +458,54 @@ void DiskDFJK::preiterations() {
         else
             initialize_wK_disk();
     }
+
+    // Release the cached metric; Jm12() rebuilds it on the next preiterations.
+    Jm12_.reset();
+}
+// J^-1/2 (naux x naux), built once and cached until preiterations() resets it.
+double** DiskDFJK::Jm12() {
+    if (!Jm12_) {
+        timer_on("JK: (A|Q)^-1/2");
+        auto Jinv = std::make_shared<FittingMetric>(auxiliary_, true);
+        Jinv->form_eig_inverse(condition_);
+        Jm12_ = Jinv->get_metric();
+        timer_off("JK: (A|Q)^-1/2");
+    }
+    return Jm12_->pointer();
+}
+// (Q|mn) <- J^-1/2 (Q|mn) in place, naux x max_cols columns of the ntri = n_function_pairs_
+// matrix at a time through a dense buffer.
+void DiskDFJK::fit_columns(double** Qmnp, size_t max_cols) {
+    double** Jinvp = Jm12();
+
+    if (max_cols < 1) max_cols = 1;
+    if (max_cols > n_function_pairs_) max_cols = n_function_pairs_;
+    auto temp = std::make_shared<Matrix>("Qmn buffer", auxiliary_->nbf(), max_cols);
+    double** tempp = temp->pointer();
+
+    size_t nblocks = n_function_pairs_ / max_cols;
+    if ((size_t)nblocks * max_cols != n_function_pairs_) nblocks++;
+
+    size_t ncol = 0;
+    size_t col = 0;
+
+    timer_on("JK: (Q|mn)");
+
+    for (size_t block = 0; block < nblocks; block++) {
+        ncol = max_cols;
+        if (col + ncol > n_function_pairs_) ncol = n_function_pairs_ - col;
+
+        C_DGEMM('N', 'N', auxiliary_->nbf(), ncol, auxiliary_->nbf(), 1.0, Jinvp[0], auxiliary_->nbf(), &Qmnp[0][col],
+                n_function_pairs_, 0.0, tempp[0], max_cols);
+
+        for (int Q = 0; Q < auxiliary_->nbf(); Q++) {
+            C_DCOPY(ncol, tempp[Q], 1, &Qmnp[Q][col], 1);
+        }
+
+        col += ncol;
+    }
+
+    timer_off("JK: (Q|mn)");
 }
 
 void DiskDFJK::compute_JK() {
@@ -480,7 +516,7 @@ void DiskDFJK::compute_JK() {
     max_nocc_ = max_nocc();
     max_rows_ = max_rows();
 
-    if (do_J_ || do_K_) {
+    if (do_J_ || do_K_ || do_wK_) {
         initialize_temps();
         if (is_core_)
             manage_JK_core();
@@ -489,24 +525,15 @@ void DiskDFJK::compute_JK() {
         free_temps();
     }
 
-    if (do_wK_) {
-        initialize_w_temps();
-        if (is_core_)
-            manage_wK_core();
-        else
-            manage_wK_disk();
-        free_w_temps();
-        // Bring the wK matrices back to Hermitian
-        if (lr_symmetric_) {
-            for (size_t N = 0; N < wK_ao_.size(); N++) {
-                wK_ao_[N]->hermitivitize();
-            }
+    // Bring the wK matrices back to Hermitian
+    if (do_wK_ && lr_symmetric_) {
+        for (size_t N = 0; N < wK_ao_.size(); N++) {
+            wK_ao_[N]->hermitivitize();
         }
     }
 }
 void DiskDFJK::postiterations() {
     Qmn_.reset();
-    Qlmn_.reset();
     Qrmn_.reset();
 }
 void DiskDFJK::initialize_JK_core() {
@@ -630,44 +657,7 @@ void DiskDFJK::initialize_JK_core() {
     }
     timer_off("JK: (A|mn)");
 
-    timer_on("JK: (A|Q)^-1/2");
-
-    auto Jinv = std::make_shared<FittingMetric>(auxiliary_, true);
-    Jinv->form_eig_inverse(condition_);
-    double** Jinvp = Jinv->get_metric()->pointer();
-
-    timer_off("JK: (A|Q)^-1/2");
-
-    size_t max_cols = (memory_ - three_memory - two_memory) / auxiliary_->nbf();
-    if (max_cols < 1) max_cols = 1;
-    if (max_cols > n_function_pairs_) max_cols = n_function_pairs_;
-    auto temp = std::make_shared<Matrix>("Qmn buffer", auxiliary_->nbf(), max_cols);
-    double** tempp = temp->pointer();
-
-    size_t nblocks = n_function_pairs_ / max_cols;
-    if ((size_t)nblocks * max_cols != n_function_pairs_) nblocks++;
-
-    size_t ncol = 0;
-    size_t col = 0;
-
-    timer_on("JK: (Q|mn)");
-
-    for (size_t block = 0; block < nblocks; block++) {
-        ncol = max_cols;
-        if (col + ncol > n_function_pairs_) ncol = n_function_pairs_ - col;
-
-        C_DGEMM('N', 'N', auxiliary_->nbf(), ncol, auxiliary_->nbf(), 1.0, Jinvp[0], auxiliary_->nbf(), &Qmnp[0][col],
-                n_function_pairs_, 0.0, tempp[0], max_cols);
-
-        for (int Q = 0; Q < auxiliary_->nbf(); Q++) {
-            C_DCOPY(ncol, tempp[Q], 1, &Qmnp[Q][col], 1);
-        }
-
-        col += ncol;
-    }
-
-    timer_off("JK: (Q|mn)");
-    // Qmn_->print();
+    fit_columns(Qmnp, (memory_ - three_memory - two_memory) / auxiliary_->nbf());
 
     if (df_ints_io_ == "SAVE") {
         psio_->open(unit_, PSIO_OPEN_NEW);
@@ -681,42 +671,25 @@ void DiskDFJK::initialize_JK_disk() {
         return;
     }
 
+    psio_->open(unit_, PSIO_OPEN_NEW);
+    build_fitted_disk(eri_, "(Q|mn) Integrals");
+    psio_->close(unit_, 1);
+}
+// Builds (A|mn) with engines/the sieve of eri_.front(), fits it to (Q|mn) = J^-1/2 (A|mn),
+// and writes it to unit_'s psio entry, one shell block at a time within buffer_memory.
+void DiskDFJK::build_fitted_disk(std::vector<std::shared_ptr<TwoBodyAOInt>>& engines, const char* entry) {
     int nshell = primary_->nshell();
     int naux = auxiliary_->nbf();
 
-    // ==> Schwarz Indexing <== //
     const std::vector<std::pair<int, int> >& schwarz_shell_pairs = eri_.front()->shell_pairs();
     const std::vector<std::pair<int, int> >& schwarz_fun_pairs = eri_.front()->function_pairs();
     int nshellpairs = schwarz_shell_pairs.size();
     const std::vector<long int>& schwarz_shell_pairs_r = eri_.front()->shell_pairs_to_dense();
     const std::vector<long int>& schwarz_fun_pairs_r = eri_.front()->function_pairs_to_dense();
 
-    // ==> Memory Sizing <== //
     size_t two_memory = ((size_t)auxiliary_->nbf()) * auxiliary_->nbf();
     size_t buffer_memory =
         (memory_ > 2 * two_memory) ? memory_ - 2 * two_memory : 0;  // Two is for buffer space in fitting
-
-    // outfile->Printf( "Buffer memory = %ld words\n", buffer_memory);
-
-    // outfile->Printf("Schwarz Shell Pairs:\n");
-    // for (int MN = 0; MN < nshellpairs; MN++) {
-    //    outfile->Printf("  %3d: (%3d,%3d)\n", MN, schwarz_shell_pairs[2*MN], schwarz_shell_pairs[2*MN + 1]);
-    //}
-
-    // outfile->Printf("Schwarz Function Pairs:\n");
-    // for (int MN = 0; MN < ntri; MN++) {
-    //    outfile->Printf("  %3d: (%3d,%3d)\n", MN, schwarz_fun_pairs[2*MN], schwarz_fun_pairs[2*MN + 1]);
-    //}
-
-    // outfile->Printf("Schwarz Reverse Shell Pairs:\n");
-    // for (int MN = 0; MN < primary_->nshell() * (primary_->nshell() + 1) / 2; MN++) {
-    //    outfile->Printf("  %3d: %4ld\n", MN, schwarz_shell_pairs_r[MN]);
-    //}
-
-    // outfile->Printf("Schwarz Reverse Function Pairs:\n");
-    // for (int MN = 0; MN < primary_->nbf() * (primary_->nbf() + 1) / 2; MN++) {
-    //    outfile->Printf("  %3d: %4ld\n", MN, schwarz_fun_pairs_r[MN]);
-    //}
 
     // Find out exactly how much memory per MN shell
     auto MN_mem = std::make_shared<IntVector>("Memory per MN pair", nshell * (nshell + 1) / 2);
@@ -732,8 +705,6 @@ void DiskDFJK::initialize_JK_disk() {
         MN_memp[addr] += naux;
     }
 
-    // MN_mem->print(outfile);
-
     // Figure out exactly how much memory per M row
     size_t* M_memp = new size_t[nshell];
     memset(static_cast<void*>(M_memp), '\0', nshell * sizeof(size_t));
@@ -743,11 +714,6 @@ void DiskDFJK::initialize_JK_disk() {
             M_memp[M] += MN_memp[M * (M + 1) / 2 + N];
         }
     }
-
-    // outfile->Printf("  # Memory per M row #\n\n");
-    // for (int M = 0; M < nshell; M++)
-    //    outfile->Printf("   %3d: %10ld\n", M+1,M_memp[M]);
-    // outfile->Printf("\n");
 
     // Find and check the minimum required memory for this problem
     size_t min_mem = naux * (size_t)n_function_pairs_;
@@ -768,8 +734,6 @@ void DiskDFJK::initialize_JK_disk() {
 
         throw PSIEXCEPTION(message.str());
     }
-
-    // ==> Reduced indexing by M <== //
 
     // Figure out the MN start index per M row
     auto MN_start = std::make_shared<IntVector>("MUNU start per M row", nshell);
@@ -815,20 +779,13 @@ void DiskDFJK::initialize_JK_disk() {
     }
     mn_colp[nshell - 1] = n_function_pairs_ - mn_startp[nshell - 1];
 
-    // MN_start->print(outfile);
-    // MN_col->print(outfile);
-    // mn_start->print(outfile);
-    // mn_col->print(outfile);
-
-    // ==> Block indexing <== //
-    // Sizing by block
+    // Greedily pack shells into blocks: add shell M's (A|mn) footprint (M_memp[M]) to the
+    // current block, starting a new one once it would exceed buffer_memory.
     std::vector<int> MN_start_b;
     std::vector<int> MN_col_b;
     std::vector<int> mn_start_b;
     std::vector<int> mn_col_b;
 
-    // Determine MN and mn block starts
-    // also MN and mn block cols
     int nblock = 1;
     size_t current_mem = 0L;
     MN_start_b.push_back(0);
@@ -849,14 +806,7 @@ void DiskDFJK::initialize_JK_disk() {
         current_mem += M_memp[M];
     }
 
-    // outfile->Printf("Block, MN start, MN cols, mn start, mn cols\n");
-    // for (int block = 0; block < nblock; block++) {
-    //    outfile->Printf("  %3d: %12d %12d %12d %12d\n", block, MN_start_b[block], MN_col_b[block], mn_start_b[block],
-    //    mn_col_b[block]);
-    //}
-    //
-
-    // Full sizing not required any longer
+    // Free the full-size sizing arrays; only the per-block starts/cols below are needed.
     MN_mem.reset();
     MN_start.reset();
     MN_col.reset();
@@ -864,63 +814,54 @@ void DiskDFJK::initialize_JK_disk() {
     mn_col.reset();
     delete[] M_memp;
 
-    // ==> Buffer allocation <== //
     int max_cols = 0;
     for (int block = 0; block < nblock; block++) {
         if (max_cols < mn_col_b[block]) max_cols = mn_col_b[block];
     }
 
     // Primary buffer
-    Qmn_ = std::make_shared<Matrix>("(Q|mn) (Disk Chunk)", naux, max_cols);
+    auto Qmn = std::make_shared<Matrix>("(Q|mn) (Disk Chunk)", naux, max_cols);
     // Fitting buffer
     auto Amn = std::make_shared<Matrix>("(Q|mn) (Buffer)", naux, naux);
-    double** Qmnp = Qmn_->pointer();
+    double** Qmnp = Qmn->pointer();
     double** Amnp = Amn->pointer();
-
-    // ==> Prestripe/Jinv <== //
 
     timer_on("JK: (A|Q)^-1");
 
-    psio_->open(unit_, PSIO_OPEN_NEW);
     auto aio = std::make_shared<AIOHandler>(psio_);
 
-    // Dispatch the prestripe
-    aio->zero_disk(unit_, "(Q|mn) Integrals", naux, n_function_pairs_);
+    // Prestripe the file so the per-block writes below can land out of order.
+    aio->zero_disk(unit_, entry, naux, n_function_pairs_);
 
-    // Form the J symmetric inverse
-    auto Jinv = std::make_shared<FittingMetric>(auxiliary_, true);
-    Jinv->form_eig_inverse(condition_);
-    double** Jinvp = Jinv->get_metric()->pointer();
+    // J^-1/2 (naux x naux)
+    double** Jinvp = Jm12();
 
-    // Synch up
     aio->synchronize();
 
     timer_off("JK: (A|Q)^-1");
 
-    // ==> Thread setup <== //
     int nthread = 1;
 #ifdef _OPENMP
     nthread = df_ints_num_threads_;
 #endif
 
-    // ==> Main loop <== //
+    // One (A|mn) build + fit + write pass per shell block.
     for (int block = 0; block < nblock; block++) {
         int MN_start_val = MN_start_b[block];
         int mn_start_val = mn_start_b[block];
         int MN_col_val = MN_col_b[block];
         int mn_col_val = mn_col_b[block];
 
-        // ==> (A|mn) integrals <== //
-
         timer_on("JK: (A|mn)");
 
+        // (A|mn) for this block's shell pairs: Qmnp[p][mn - mn_start_val] = (p|mn).
 #pragma omp parallel for schedule(guided) num_threads(nthread)
         for (int MUNU = MN_start_val; MUNU < MN_start_val + MN_col_val; MUNU++) {
             int rank = 0;
 #ifdef _OPENMP
             rank = omp_get_thread_num();
 #endif
-            const auto &buffers = eri_[rank]->buffers();
+            const auto &buffers = engines[rank]->buffers();
             int MU = schwarz_shell_pairs[MUNU + 0].first;
             int NU = schwarz_shell_pairs[MUNU + 0].second;
             int nummu = primary_->shell(MU).nfunction();
@@ -930,7 +871,7 @@ void DiskDFJK::initialize_JK_disk() {
             for (int P = 0; P < auxiliary_->nshell(); P++) {
                 int nump = auxiliary_->shell(P).nfunction();
                 int p = auxiliary_->shell(P).function_index();
-                eri_[rank]->compute_shell(P, 0, MU, NU);
+                engines[rank]->compute_shell(P, 0, MU, NU);
                 const auto *buffer = buffers[0];
                 for (int dm = 0; dm < nummu; dm++) {
                     int omu = mu + dm;
@@ -952,10 +893,9 @@ void DiskDFJK::initialize_JK_disk() {
 
         timer_off("JK: (A|mn)");
 
-        // ==> (Q|mn) fitting <== //
-
         timer_on("JK: (Q|mn)");
 
+        // (Q|mn) <- J^-1/2 (Q|mn) for this block, naux columns at a time through Amn.
         for (int mn = 0; mn < mn_col_val; mn += naux) {
             int cols = naux;
             if (mn + naux >= mn_col_val) cols = mn_col_val - mn;
@@ -967,23 +907,17 @@ void DiskDFJK::initialize_JK_disk() {
 
         timer_off("JK: (Q|mn)");
 
-        // ==> Disk striping <== //
-
         timer_on("JK: (Q|mn) Write");
 
+        // Each Q-row's mn-slice for this block goes to its own offset in the naux x ntri file.
         psio_address addr;
         for (int Q = 0; Q < naux; Q++) {
             addr = psio_get_address(PSIO_ZERO, (Q * (size_t)n_function_pairs_ + mn_start_val) * sizeof(double));
-            psio_->write(unit_, "(Q|mn) Integrals", (char*)Qmnp[Q], mn_col_val * sizeof(double), addr, &addr);
+            psio_->write(unit_, entry, (char*)Qmnp[Q], mn_col_val * sizeof(double), addr, &addr);
         }
 
         timer_off("JK: (Q|mn) Write");
     }
-
-    // ==> Close out <== //
-    Qmn_.reset();
-
-    psio_->close(unit_, 1);
 }
 void DiskDFJK::initialize_wK_core() {
     int naux = auxiliary_->nbf();
@@ -994,101 +928,31 @@ void DiskDFJK::initialize_wK_core() {
 #endif
     int rank = 0;
 
-    // Check that the right integrals are using the correct omega
+    // Load the right integrals when the file holds them for this omega
     if (df_ints_io_ == "LOAD") {
         psio_->open(unit_, PSIO_OPEN_OLD);
         double check_omega;
         psio_->read_entry(unit_, "Omega", (char*)&check_omega, sizeof(double));
-        if (check_omega != omega_) {
-            rebuild_wK_disk();
+        if (check_omega == omega_) {
+            Qrmn_ = std::make_shared<Matrix>("Qrmn (Fitted Integrals)", auxiliary_->nbf(), n_function_pairs_);
+            psio_->read_entry(unit_, "(Q|w|mn) Integrals", (char*)Qrmn_->pointer()[0],
+                              sizeof(double) * n_function_pairs_ * auxiliary_->nbf());
+            psio_->close(unit_, 1);
+            return;
         }
         psio_->close(unit_, 1);
+        outfile->Printf("    Rebuilding (Q|w|mn) Integrals (new omega)\n\n");
     }
-
-    Qlmn_ = std::make_shared<Matrix>("Qlmn (Fitted Integrals)", auxiliary_->nbf(), n_function_pairs_);
-    double** Qmnp = Qlmn_->pointer();
 
     Qrmn_ = std::make_shared<Matrix>("Qrmn (Fitted Integrals)", auxiliary_->nbf(), n_function_pairs_);
     double** Qmn2p = Qrmn_->pointer();
-
-    // Try to load
-    if (df_ints_io_ == "LOAD") {
-        psio_->open(unit_, PSIO_OPEN_OLD);
-        psio_->read_entry(unit_, "Left (Q|w|mn) Integrals", (char*)Qmnp[0], sizeof(double) * n_function_pairs_ * auxiliary_->nbf());
-        psio_->read_entry(unit_, "Right (Q|w|mn) Integrals", (char*)Qmn2p[0],
-                          sizeof(double) * n_function_pairs_ * auxiliary_->nbf());
-        psio_->close(unit_, 1);
-        return;
-    }
-
-    // => Left Integrals <= //
 
     const std::vector<long int>& schwarz_shell_pairs = eri_.front()->shell_pairs_to_dense();
     const std::vector<long int>& schwarz_fun_pairs = eri_.front()->function_pairs_to_dense();
 
     int numP, Pshell, MU, NU, P, PHI, mu, nu, nummu, numnu, omu, onu;
-    // The integrals (A|mn)
 
-    timer_on("JK: (A|mn)^L");
-
-#pragma omp parallel for private(numP, Pshell, MU, NU, P, PHI, mu, nu, nummu, numnu, omu, onu, \
-                                 rank) schedule(dynamic) num_threads(nthread)
-    for (MU = 0; MU < primary_->nshell(); ++MU) {
-#ifdef _OPENMP
-        rank = omp_get_thread_num();
-#endif
-        const auto& buffers = eri_[rank]->buffers();
-        nummu = primary_->shell(MU).nfunction();
-        for (NU = 0; NU <= MU; ++NU) {
-            numnu = primary_->shell(NU).nfunction();
-            size_t addr = MU > NU ? MU * (MU + 1) / 2 + NU : NU * (NU + 1) / 2 + MU;
-            if (schwarz_shell_pairs[addr] > -1) {
-                for (Pshell = 0; Pshell < auxiliary_->nshell(); ++Pshell) {
-                    numP = auxiliary_->shell(Pshell).nfunction();
-                    eri_[rank]->compute_shell(Pshell, 0, MU, NU);
-                    const auto *buffer = buffers[0];
-                    for (mu = 0; mu < nummu; ++mu) {
-                        omu = primary_->shell(MU).function_index() + mu;
-                        for (nu = 0; nu < numnu; ++nu) {
-                            onu = primary_->shell(NU).function_index() + nu;
-                            size_t addr = omu > onu ? omu * (omu + 1) / 2 + onu :
-                                                      onu * (onu + 1) / 2 + omu;
-                            if (schwarz_fun_pairs[addr] > -1) {
-                                for (P = 0; P < numP; ++P) {
-                                    PHI = auxiliary_->shell(Pshell).function_index() + P;
-                                    Qmn2p[PHI][schwarz_fun_pairs[addr]] =
-                                        buffer[P * nummu * numnu + mu * numnu + nu];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    timer_off("JK: (A|mn)^L");
-
-    // => Fitting <= //
-
-    timer_on("JK: (A|Q)^-1");
-
-    // Fitting metric
-    auto Jinv = std::make_shared<FittingMetric>(auxiliary_, true);
-    Jinv->form_full_eig_inverse(condition_);
-    double** Jinvp = Jinv->get_metric()->pointer();
-
-    timer_off("JK: (A|Q)^-1");
-
-    timer_on("JK: (Q|mn)^L");
-
-    // Fitting in one GEMM (being a clever bastard)
-    C_DGEMM('N', 'N', naux, n_function_pairs_, naux, 1.0, Jinvp[0], naux, Qmn2p[0], n_function_pairs_, 0.0, Qmnp[0], n_function_pairs_);
-
-    timer_off("JK: (Q|mn)^L");
-
-    // The integrals (A|w|mn)
-
+    // Raw (A|w|mn): Qmn2p[P][mn] = (P|w|mn), column-fitted below by fit_columns().
     timer_on("JK: (A|mn)^R");
 
 #pragma omp parallel for private(numP, Pshell, MU, NU, P, PHI, mu, nu, nummu, numnu, omu, onu, \
@@ -1129,536 +993,41 @@ void DiskDFJK::initialize_wK_core() {
 
     timer_off("JK: (A|mn)^R");
 
-    // Try to save
-    if (df_ints_io_ == "SAVE") {
+    // (Q|P)^-1/2 (P|w|mn) in place: Qmn_ and Qrmn_ are resident, the fitting temporary takes
+    // what they and the metric leave
+    size_t three_memory = ((size_t)naux) * n_function_pairs_;
+    size_t two_memory = ((size_t)naux) * naux;
+    fit_columns(Qmn2p, (memory_ - 2 * three_memory - two_memory) / naux);
+
+    // Save for the runs that load this file, with the omega they are built for
+    if (df_ints_io_ == "SAVE" || df_ints_io_ == "LOAD") {
         psio_->open(unit_, PSIO_OPEN_OLD);
-        psio_->write_entry(unit_, "Left (Q|w|mn) Integrals", (char*)Qmnp[0], sizeof(double) * n_function_pairs_ * auxiliary_->nbf());
-        psio_->write_entry(unit_, "Right (Q|w|mn) Integrals", (char*)Qmn2p[0],
+        psio_->write_entry(unit_, "(Q|w|mn) Integrals", (char*)Qmn2p[0],
                            sizeof(double) * n_function_pairs_ * auxiliary_->nbf());
         psio_->write_entry(unit_, "Omega", (char*)&omega_, sizeof(double));
         psio_->close(unit_, 1);
     }
 }
 void DiskDFJK::initialize_wK_disk() {
-    // Try to load
+    psio_->open(unit_, PSIO_OPEN_OLD);
+
+    // Keep the right integrals when the file holds them for this omega
     if (df_ints_io_ == "LOAD") {
-        psio_->open(unit_, PSIO_OPEN_OLD);
         double check_omega;
         psio_->read_entry(unit_, "Omega", (char*)&check_omega, sizeof(double));
-        if (check_omega != omega_) {
-            rebuild_wK_disk();
+        if (check_omega == omega_) {
+            psio_->close(unit_, 1);
+            return;
         }
-        psio_->close(unit_, 1);
+        outfile->Printf("    Rebuilding (Q|w|mn) Integrals (new omega)\n\n");
     }
 
-    size_t nshell = primary_->nshell();
-    size_t naux = auxiliary_->nbf();
+    build_fitted_disk(erf_eri_, "(Q|w|mn) Integrals");
 
-    // ==> Schwarz Indexing <== //
-    const std::vector<std::pair<int, int> >& schwarz_shell_pairs = eri_.front()->shell_pairs();
-    const std::vector<std::pair<int, int> >& schwarz_fun_pairs = eri_.front()->function_pairs();
-    int nshellpairs = schwarz_shell_pairs.size();
-    const std::vector<long int>& schwarz_shell_pairs_r = eri_.front()->shell_pairs_to_dense();
-    const std::vector<long int>& schwarz_fun_pairs_r = eri_.front()->function_pairs_to_dense();
-
-    // ==> Memory Sizing <== //
-    size_t two_memory = ((size_t)auxiliary_->nbf()) * auxiliary_->nbf();
-    size_t buffer_memory =
-        (memory_ > 2 * two_memory) ? memory_ - 2 * two_memory : 0;  // Two is for buffer space in fitting
-
-    // outfile->Printf( "Buffer memory = %ld words\n", buffer_memory);
-
-    // outfile->Printf("Schwarz Shell Pairs:\n");
-    // for (int MN = 0; MN < nshellpairs; MN++) {
-    //    outfile->Printf("  %3d: (%3d,%3d)\n", MN, schwarz_shell_pairs[2*MN], schwarz_shell_pairs[2*MN + 1]);
-    //}
-
-    // outfile->Printf("Schwarz Function Pairs:\n");
-    // for (int MN = 0; MN < ntri; MN++) {
-    //    outfile->Printf("  %3d: (%3d,%3d)\n", MN, schwarz_fun_pairs[2*MN], schwarz_fun_pairs[2*MN + 1]);
-    //}
-
-    // outfile->Printf("Schwarz Reverse Shell Pairs:\n");
-    // for (int MN = 0; MN < primary_->nshell() * (primary_->nshell() + 1) / 2; MN++) {
-    //    outfile->Printf("  %3d: %4ld\n", MN, schwarz_shell_pairs_r[MN]);
-    //}
-
-    // outfile->Printf("Schwarz Reverse Function Pairs:\n");
-    // for (int MN = 0; MN < primary_->nbf() * (primary_->nbf() + 1) / 2; MN++) {
-    //    outfile->Printf("  %3d: %4ld\n", MN, schwarz_fun_pairs_r[MN]);
-    //}
-
-    // Find out exactly how much memory per MN shell
-    auto MN_mem = std::make_shared<IntVector>("Memory per MN pair", nshell * (nshell + 1) / 2);
-    int* MN_memp = MN_mem->pointer();
-
-    for (int mn = 0; mn < n_function_pairs_; mn++) {
-        int m = schwarz_fun_pairs[mn].first;
-        int n = schwarz_fun_pairs[mn].second;
-
-        int M = primary_->function_to_shell(m);
-        int N = primary_->function_to_shell(n);
-        size_t addr = M > N ? M * (M + 1) / 2 + N : N * (N + 1) / 2 + M;
-        MN_memp[addr] += naux;
+    if (df_ints_io_ == "SAVE" || df_ints_io_ == "LOAD") {
+        psio_->write_entry(unit_, "Omega", (char*)&omega_, sizeof(double));
     }
-
-    // MN_mem->print(outfile);
-
-    // Figure out exactly how much memory per M row
-    size_t* M_memp = new size_t[nshell];
-    memset(static_cast<void*>(M_memp), '\0', nshell * sizeof(size_t));
-
-    for (size_t M = 0; M < nshell; M++) {
-        for (size_t N = 0; N <= M; N++) {
-            M_memp[M] += MN_memp[M * (M + 1) / 2 + N];
-        }
-    }
-
-    // outfile->Printf("  # Memory per M row #\n\n");
-    // for (int M = 0; M < nshell; M++)
-    //    outfile->Printf("   %3d: %10ld\n", M+1,M_memp[M]);
-    // outfile->Printf("\n");
-
-    // Find and check the minimum required memory for this problem
-    size_t min_mem = naux * (size_t)n_function_pairs_;
-    for (size_t M = 0; M < nshell; M++) {
-        if (min_mem > M_memp[M]) min_mem = M_memp[M];
-    }
-
-    if (min_mem > buffer_memory) {
-        std::stringstream message;
-        message << "SCF::DF: Disk based algorithm requires 2 (A|B) fitting metrics and an (A|mn) chunk on core."
-                << std::endl;
-        message << "         This is 2Q^2 + QNP doubles, where Q is the auxiliary basis size, N is the" << std::endl;
-        message << "         primary basis size, and P is the maximum number of functions in a primary shell."
-                << std::endl;
-        message << "         For this problem, that is " << ((8L * (min_mem + 2 * two_memory)))
-                << " bytes before taxes,";
-        message << ((80L * (min_mem + 2 * two_memory) / 7L)) << " bytes after taxes. " << std::endl;
-
-        throw PSIEXCEPTION(message.str());
-    }
-
-    // ==> Reduced indexing by M <== //
-
-    // Figure out the MN start index per M row
-    auto MN_start = std::make_shared<IntVector>("MUNU start per M row", nshell);
-    int* MN_startp = MN_start->pointer();
-
-    MN_startp[0] = schwarz_shell_pairs_r[0];
-    int M_index = 1;
-    for (int MN = 0; MN < nshellpairs; MN++) {
-        if (std::max(schwarz_shell_pairs[MN].first, schwarz_shell_pairs[MN].second) == M_index) {
-            MN_startp[M_index] = MN;
-            M_index++;
-        }
-    }
-
-    // Figure out the mn start index per M row
-    auto mn_start = std::make_shared<IntVector>("munu start per M row", nshell);
-    int* mn_startp = mn_start->pointer();
-
-    mn_startp[0] = schwarz_fun_pairs[0].first;
-    int m_index = 1;
-    for (int mn = 0; mn < n_function_pairs_; mn++) {
-        int fn = std::max(schwarz_fun_pairs[mn].first, schwarz_fun_pairs[mn].second);
-        if (primary_->function_to_shell(fn) == m_index) {
-            mn_startp[m_index] = mn;
-            m_index++;
-        }
-    }
-
-    // Figure out the MN columns per M row
-    auto MN_col = std::make_shared<IntVector>("MUNU cols per M row", nshell);
-    int* MN_colp = MN_col->pointer();
-
-    for (size_t M = 1; M < nshell; M++) {
-        MN_colp[M - 1] = MN_startp[M] - MN_startp[M - 1];
-    }
-    MN_colp[nshell - 1] = nshellpairs - MN_startp[nshell - 1];
-
-    // Figure out the mn columns per M row
-    auto mn_col = std::make_shared<IntVector>("munu cols per M row", nshell);
-    int* mn_colp = mn_col->pointer();
-
-    for (size_t M = 1; M < nshell; M++) {
-        mn_colp[M - 1] = mn_startp[M] - mn_startp[M - 1];
-    }
-    mn_colp[nshell - 1] = n_function_pairs_ - mn_startp[nshell - 1];
-
-    // MN_start->print(outfile);
-    // MN_col->print(outfile);
-    // mn_start->print(outfile);
-    // mn_col->print(outfile);
-
-    // ==> Block indexing <== //
-    // Sizing by block
-    std::vector<int> MN_start_b;
-    std::vector<int> MN_col_b;
-    std::vector<int> mn_start_b;
-    std::vector<int> mn_col_b;
-
-    // Determine MN and mn block starts
-    // also MN and mn block cols
-    int nblock = 1;
-    size_t current_mem = 0L;
-    MN_start_b.push_back(0);
-    mn_start_b.push_back(0);
-    MN_col_b.push_back(0);
-    mn_col_b.push_back(0);
-    for (size_t M = 0; M < nshell; M++) {
-        if (current_mem + M_memp[M] > buffer_memory) {
-            MN_start_b.push_back(MN_startp[M]);
-            mn_start_b.push_back(mn_startp[M]);
-            MN_col_b.push_back(0);
-            mn_col_b.push_back(0);
-            nblock++;
-            current_mem = 0L;
-        }
-        MN_col_b[nblock - 1] += MN_colp[M];
-        mn_col_b[nblock - 1] += mn_colp[M];
-        current_mem += M_memp[M];
-    }
-
-    // outfile->Printf("Block, MN start, MN cols, mn start, mn cols\n");
-    // for (int block = 0; block < nblock; block++) {
-    //    outfile->Printf("  %3d: %12d %12d %12d %12d\n", block, MN_start_b[block], MN_col_b[block], mn_start_b[block],
-    //    mn_col_b[block]);
-    //}
-    //
-
-    // Full sizing not required any longer
-    MN_mem.reset();
-    MN_start.reset();
-    MN_col.reset();
-    mn_start.reset();
-    mn_col.reset();
-    delete[] M_memp;
-
-    // ==> Buffer allocation <== //
-    int max_cols = 0;
-    for (int block = 0; block < nblock; block++) {
-        if (max_cols < mn_col_b[block]) max_cols = mn_col_b[block];
-    }
-
-    // Primary buffer
-    Qmn_ = std::make_shared<Matrix>("(Q|mn) (Disk Chunk)", naux, max_cols);
-    // Fitting buffer
-    auto Amn = std::make_shared<Matrix>("(Q|mn) (Buffer)", naux, naux);
-    double** Qmnp = Qmn_->pointer();
-    double** Amnp = Amn->pointer();
-
-    // ==> Prestripe/Jinv <== //
-    psio_->open(unit_, PSIO_OPEN_OLD);
-    auto aio = std::make_shared<AIOHandler>(psio_);
-
-    // Dispatch the prestripe
-    aio->zero_disk(unit_, "Left (Q|w|mn) Integrals", naux, n_function_pairs_);
-
-    // Form the J full inverse
-    auto Jinv = std::make_shared<FittingMetric>(auxiliary_, true);
-    Jinv->form_full_eig_inverse(condition_);
-    double** Jinvp = Jinv->get_metric()->pointer();
-
-    // Synch up
-    aio->synchronize();
-
-    // ==> Thread setup <== //
-    int nthread = 1;
-#ifdef _OPENMP
-    nthread = df_ints_num_threads_;
-#endif
-
-    // ==> Main loop <== //
-    for (int block = 0; block < nblock; block++) {
-        int MN_start_val = MN_start_b[block];
-        int mn_start_val = mn_start_b[block];
-        int MN_col_val = MN_col_b[block];
-        int mn_col_val = mn_col_b[block];
-
-        // ==> (A|mn) integrals <== //
-
-        timer_on("JK: (A|mn)^L");
-
-#pragma omp parallel for schedule(guided) num_threads(nthread)
-        for (int MUNU = MN_start_val; MUNU < MN_start_val + MN_col_val; MUNU++) {
-            int rank = 0;
-#ifdef _OPENMP
-            rank = omp_get_thread_num();
-#endif
-            const auto& buffers = eri_[rank]->buffers();
-            int MU = schwarz_shell_pairs[MUNU + 0].first;
-            int NU = schwarz_shell_pairs[MUNU + 0].second;
-            int nummu = primary_->shell(MU).nfunction();
-            int numnu = primary_->shell(NU).nfunction();
-            int mu = primary_->shell(MU).function_index();
-            int nu = primary_->shell(NU).function_index();
-            for (int P = 0; P < auxiliary_->nshell(); P++) {
-                int nump = auxiliary_->shell(P).nfunction();
-                int p = auxiliary_->shell(P).function_index();
-                eri_[rank]->compute_shell(P, 0, MU, NU);
-                const auto *buffer = buffers[0];
-                for (int dm = 0; dm < nummu; dm++) {
-                    int omu = mu + dm;
-                    for (int dn = 0; dn < numnu; dn++) {
-                        int onu = nu + dn;
-                        size_t addr = omu > onu ? omu * (omu + 1) / 2 + onu :
-                                                  onu * (onu + 1) / 2 + omu;
-                        if (schwarz_fun_pairs_r[addr] >= 0) {
-                            int delta = schwarz_fun_pairs_r[addr] - mn_start_val;
-                            for (int dp = 0; dp < nump; dp++) {
-                                int op = p + dp;
-                                Qmnp[op][delta] = buffer[dp * nummu * numnu + dm * numnu + dn];
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        timer_off("JK: (A|mn)^L");
-
-        // ==> (Q|mn) fitting <== //
-
-        timer_on("JK: (Q|mn)^L");
-
-        for (int mn = 0; mn < mn_col_val; mn += naux) {
-            int cols = naux;
-            if (mn + naux >= (size_t)mn_col_val) cols = mn_col_val - mn;
-
-            for (size_t Q = 0; Q < naux; Q++) C_DCOPY(cols, &Qmnp[Q][mn], 1, Amnp[Q], 1);
-
-            C_DGEMM('N', 'N', naux, cols, naux, 1.0, Jinvp[0], naux, Amnp[0], naux, 0.0, &Qmnp[0][mn], max_cols);
-        }
-
-        timer_off("JK: (Q|mn)^L");
-
-        // ==> Disk striping <== //
-
-        timer_on("JK: (Q|mn)^L Write");
-
-        psio_address addr;
-        for (size_t Q = 0; Q < naux; Q++) {
-            addr = psio_get_address(PSIO_ZERO, (Q * (size_t)n_function_pairs_ + mn_start_val) * sizeof(double));
-            psio_->write(unit_, "Left (Q|w|mn) Integrals", (char*)Qmnp[Q], mn_col_val * sizeof(double), addr, &addr);
-        }
-
-        timer_off("JK: (Q|mn)^L Write");
-    }
-
-    Qmn_.reset();
-
-    // => Right Integrals <= //
-
-    size_t maxP = auxiliary_->max_function_per_shell();
-    size_t max_rows = memory_ / n_function_pairs_;
-    max_rows = (max_rows > naux ? naux : max_rows);
-    max_rows = (max_rows < maxP ? maxP : max_rows);
-
-    // Block extents
-    std::vector<int> block_Q_starts;
-    size_t counter = 0;
-    block_Q_starts.push_back(0);
-    for (int Q = 0; Q < auxiliary_->nshell(); Q++) {
-        int nQ = auxiliary_->shell(Q).nfunction();
-        if (counter + nQ > max_rows) {
-            counter = 0;
-            block_Q_starts.push_back(Q);
-        }
-        counter += nQ;
-    }
-    block_Q_starts.push_back(auxiliary_->nshell());
-
-    auto Amn2 = std::make_shared<Matrix>("(A|mn) Block", max_rows, n_function_pairs_);
-    double** Amn2p = Amn2->pointer();
-    psio_address next_AIA = PSIO_ZERO;
-
-    const std::vector<std::pair<int, int> >& shell_pairs = eri_.front()->shell_pairs();
-    const size_t npairs = shell_pairs.size();
-
-    // Loop over blocks of Qshell
-    for (size_t block = 0; block < block_Q_starts.size() - 1; block++) {
-        // Block sizing/offsets
-        int Qstart = block_Q_starts[block];
-        int Qstop = block_Q_starts[block + 1];
-        int qoff = auxiliary_->shell(Qstart).function_index();
-        int nrows = (Qstop == auxiliary_->nshell()
-                         ? auxiliary_->nbf() - auxiliary_->shell(Qstart).function_index()
-                         : auxiliary_->shell(Qstop).function_index() - auxiliary_->shell(Qstart).function_index());
-
-        // Compute TEI tensor block (A|mn)
-
-        timer_on("JK: (Q|mn)^R");
-
-#pragma omp parallel for schedule(dynamic) num_threads(nthread)
-        for (size_t QMN = 0L; QMN < (Qstop - Qstart) * (size_t)npairs; QMN++) {
-            int thread = 0;
-#ifdef _OPENMP
-            thread = omp_get_thread_num();
-#endif
-            const auto &buffers = erf_eri_[thread]->buffers();
-            int Q = QMN / npairs + Qstart;
-            int MN = QMN % npairs;
-
-            std::pair<int, int> pair = shell_pairs[MN];
-            int M = pair.first;
-            int N = pair.second;
-
-            int nq = auxiliary_->shell(Q).nfunction();
-            int nm = primary_->shell(M).nfunction();
-            int nn = primary_->shell(N).nfunction();
-
-            int sq = auxiliary_->shell(Q).function_index();
-            int sm = primary_->shell(M).function_index();
-            int sn = primary_->shell(N).function_index();
-
-            erf_eri_[thread]->compute_shell(Q, 0, M, N);
-            const auto *buffer = buffers[0];
-
-            for (int om = 0; om < nm; om++) {
-                for (int on = 0; on < nn; on++) {
-                    long int m = sm + om;
-                    long int n = sn + on;
-                    size_t addr = m > n ? m * (m + 1) / 2 + n : n * (n + 1) / 2 + m;
-                    if (schwarz_fun_pairs_r[addr] >= 0) {
-                        long int delta = schwarz_fun_pairs_r[addr];
-                        for (int oq = 0; oq < nq; oq++) {
-                            Amn2p[sq + oq - qoff][delta] = buffer[oq * nm * nn + om * nn + on];
-                        }
-                    }
-                }
-            }
-        }
-
-        timer_off("JK: (Q|mn)^R");
-
-        // Dump block to disk
-        timer_on("JK: (Q|mn)^R Write");
-
-        psio_->write(unit_, "Right (Q|w|mn) Integrals", (char*)Amn2p[0], sizeof(double) * nrows * n_function_pairs_, next_AIA,
-                     &next_AIA);
-
-        timer_off("JK: (Q|mn)^R Write");
-    }
-    Amn2.reset();
-
-    psio_->write_entry(unit_, "Omega", (char*)&omega_, sizeof(double));
     psio_->close(unit_, 1);
-}
-void DiskDFJK::rebuild_wK_disk() {
-    // Already open
-    outfile->Printf("    Rebuilding (Q|w|mn) Integrals (new omega)\n\n");
-
-    size_t naux = auxiliary_->nbf();
-
-    // ==> Schwarz Indexing <== //
-    const std::vector<std::pair<int, int> >& schwarz_fun_pairs = eri_.front()->function_pairs();
-    const std::vector<long int>& schwarz_fun_pairs_r = eri_.front()->function_pairs_to_dense();
-
-    // ==> Thread setup <== //
-    int nthread = 1;
-#ifdef _OPENMP
-    nthread = df_ints_num_threads_;
-#endif
-
-    std::shared_ptr<BasisSet> zero = BasisSet::zero_ao_basis_set();
-    std::shared_ptr<IntegralFactory> rifactory =
-        std::make_shared<IntegralFactory>(auxiliary_, zero, primary_, primary_);
-
-    size_t maxP = auxiliary_->max_function_per_shell();
-    size_t max_rows = memory_ / n_function_pairs_;
-    max_rows = (max_rows > naux ? naux : max_rows);
-    max_rows = (max_rows < maxP ? maxP : max_rows);
-
-    // Block extents
-    std::vector<int> block_Q_starts;
-    int counter = 0;
-    block_Q_starts.push_back(0);
-    for (int Q = 0; Q < auxiliary_->nshell(); Q++) {
-        size_t nQ = auxiliary_->shell(Q).nfunction();
-        if (counter + nQ > max_rows) {
-            counter = 0;
-            block_Q_starts.push_back(Q);
-        }
-        counter += nQ;
-    }
-    block_Q_starts.push_back(auxiliary_->nshell());
-
-    auto Amn2 = std::make_shared<Matrix>("(A|mn) Block", max_rows, n_function_pairs_);
-    double** Amn2p = Amn2->pointer();
-    psio_address next_AIA = PSIO_ZERO;
-
-    const std::vector<std::pair<int, int> >& shell_pairs = eri_.front()->shell_pairs();
-    const size_t npairs = shell_pairs.size();
-
-    // Loop over blocks of Qshell
-    for (size_t block = 0; block < block_Q_starts.size() - 1; block++) {
-        // Block sizing/offsets
-        int Qstart = block_Q_starts[block];
-        int Qstop = block_Q_starts[block + 1];
-        int qoff = auxiliary_->shell(Qstart).function_index();
-        int nrows = (Qstop == auxiliary_->nshell()
-                         ? auxiliary_->nbf() - auxiliary_->shell(Qstart).function_index()
-                         : auxiliary_->shell(Qstop).function_index() - auxiliary_->shell(Qstart).function_index());
-
-        // Compute TEI tensor block (A|mn)
-
-        timer_on("JK: (Q|mn)^R");
-
-#pragma omp parallel for schedule(dynamic) num_threads(nthread)
-        for (size_t QMN = 0L; QMN < (Qstop - Qstart) * (size_t)npairs; QMN++) {
-            int thread = 0;
-#ifdef _OPENMP
-            thread = omp_get_thread_num();
-#endif
-            const auto &buffers = erf_eri_[thread]->buffers();
-            int Q = QMN / npairs + Qstart;
-            int MN = QMN % npairs;
-
-            std::pair<int, int> pair = shell_pairs[MN];
-            int M = pair.first;
-            int N = pair.second;
-
-            int nq = auxiliary_->shell(Q).nfunction();
-            int nm = primary_->shell(M).nfunction();
-            int nn = primary_->shell(N).nfunction();
-
-            int sq = auxiliary_->shell(Q).function_index();
-            int sm = primary_->shell(M).function_index();
-            int sn = primary_->shell(N).function_index();
-
-            erf_eri_[thread]->compute_shell(Q, 0, M, N);
-            const auto *buffer = buffers[0];
-
-            for (int om = 0; om < nm; om++) {
-                for (int on = 0; on < nn; on++) {
-                    long int m = sm + om;
-                    long int n = sn + on;
-                    size_t addr = m > n ? m * (m + 1) / 2 + n : n * (n + 1) / 2 + m;
-                    if (schwarz_fun_pairs_r[addr] >= 0) {
-                        long int delta = schwarz_fun_pairs_r[addr];
-                        for (int oq = 0; oq < nq; oq++) {
-                            Amn2p[sq + oq - qoff][delta] = buffer[oq * nm * nn + om * nn + on];
-                        }
-                    }
-                }
-            }
-        }
-
-        timer_off("JK: (Q|mn)^R");
-
-        // Dump block to disk
-        timer_on("JK: (Q|mn)^R Write");
-
-        psio_->write(unit_, "Right (Q|w|mn) Integrals", (char*)Amn2p[0], sizeof(double) * nrows * n_function_pairs_, next_AIA,
-                     &next_AIA);
-
-        timer_off("JK: (Q|mn)^R Write");
-    }
-    Amn2.reset();
-
-    psio_->write_entry(unit_, "Omega", (char*)&omega_, sizeof(double));
-    // No need to close
 }
 void DiskDFJK::manage_JK_core() {
     for (int Q = 0; Q < auxiliary_->nbf(); Q += max_rows_) {
@@ -1668,15 +1037,18 @@ void DiskDFJK::manage_JK_core() {
             block_J(&Qmn_->pointer()[Q], naux);
             timer_off("JK: J");
         }
-        if (do_K_) {
+        if (do_K_ || do_wK_) {
             timer_on("JK: K");
-            block_K(&Qmn_->pointer()[Q], naux);
+            block_K(&Qmn_->pointer()[Q], naux, do_wK_ ? &Qrmn_->pointer()[Q] : nullptr);
             timer_off("JK: K");
         }
     }
 }
 void DiskDFJK::manage_JK_disk() {
     Qmn_ = std::make_shared<Matrix>("(Q|mn) Block", max_rows_, n_function_pairs_);
+    // The resident Qrmn_ belongs to the in-core path; out of core the (Q|w|mn) rows get their own block
+    SharedMatrix Qwmn;
+    if (do_wK_) Qwmn = std::make_shared<Matrix>("(Q|w|mn) Block", max_rows_, n_function_pairs_);
     psio_->open(unit_, PSIO_OPEN_OLD);
     for (int Q = 0; Q < auxiliary_->nbf(); Q += max_rows_) {
         int naux = (auxiliary_->nbf() - Q <= max_rows_ ? auxiliary_->nbf() - Q : max_rows_);
@@ -1686,60 +1058,28 @@ void DiskDFJK::manage_JK_disk() {
         psio_->read(unit_, "(Q|mn) Integrals", (char*)(Qmn_->pointer()[0]), sizeof(double) * naux * n_function_pairs_, addr, &addr);
         timer_off("JK: (Q|mn) Read");
 
+        if (do_wK_) {
+            addr = psio_get_address(PSIO_ZERO, (Q * (size_t)n_function_pairs_) * sizeof(double));
+
+            timer_on("JK: (Q|w|mn) Read");
+            psio_->read(unit_, "(Q|w|mn) Integrals", (char*)(Qwmn->pointer()[0]),
+                        sizeof(double) * naux * n_function_pairs_, addr, &addr);
+            timer_off("JK: (Q|w|mn) Read");
+        }
+
         if (do_J_) {
             timer_on("JK: J");
             block_J(&Qmn_->pointer()[0], naux);
             timer_off("JK: J");
         }
-        if (do_K_) {
+        if (do_K_ || do_wK_) {
             timer_on("JK: K");
-            block_K(&Qmn_->pointer()[0], naux);
+            block_K(&Qmn_->pointer()[0], naux, do_wK_ ? &Qwmn->pointer()[0] : nullptr);
             timer_off("JK: K");
         }
     }
     psio_->close(unit_, 1);
     Qmn_.reset();
-}
-void DiskDFJK::manage_wK_core() {
-    int max_rows_w = max_rows_ / 2;
-    max_rows_w = (max_rows_w < 1 ? 1 : max_rows_w);
-    for (int Q = 0; Q < auxiliary_->nbf(); Q += max_rows_w) {
-        int naux = (auxiliary_->nbf() - Q <= max_rows_w ? auxiliary_->nbf() - Q : max_rows_w);
-
-        timer_on("JK: wK");
-        block_wK(&Qlmn_->pointer()[Q], &Qrmn_->pointer()[Q], naux);
-        timer_off("JK: wK");
-    }
-}
-void DiskDFJK::manage_wK_disk() {
-    int max_rows_w = max_rows_ / 2;
-    max_rows_w = (max_rows_w < 1 ? 1 : max_rows_w);
-    Qlmn_ = std::make_shared<Matrix>("(Q|mn) Block", max_rows_w, n_function_pairs_);
-    Qrmn_ = std::make_shared<Matrix>("(Q|mn) Block", max_rows_w, n_function_pairs_);
-    psio_->open(unit_, PSIO_OPEN_OLD);
-    for (int Q = 0; Q < auxiliary_->nbf(); Q += max_rows_w) {
-        int naux = (auxiliary_->nbf() - Q <= max_rows_w ? auxiliary_->nbf() - Q : max_rows_w);
-        psio_address addr = psio_get_address(PSIO_ZERO, (Q * (size_t)n_function_pairs_) * sizeof(double));
-
-        timer_on("JK: (Q|mn)^L Read");
-        psio_->read(unit_, "Left (Q|w|mn) Integrals", (char*)(Qlmn_->pointer()[0]), sizeof(double) * naux * n_function_pairs_, addr,
-                    &addr);
-        timer_off("JK: (Q|mn)^L Read");
-
-        addr = psio_get_address(PSIO_ZERO, (Q * (size_t)n_function_pairs_) * sizeof(double));
-
-        timer_on("JK: (Q|mn)^R Read");
-        psio_->read(unit_, "Right (Q|w|mn) Integrals", (char*)(Qrmn_->pointer()[0]), sizeof(double) * naux * n_function_pairs_, addr,
-                    &addr);
-        timer_off("JK: (Q|mn)^R Read");
-
-        timer_on("JK: wK");
-        block_wK(&Qlmn_->pointer()[0], &Qrmn_->pointer()[0], naux);
-        timer_off("JK: wK");
-    }
-    psio_->close(unit_, 1);
-    Qlmn_.reset();
-    Qrmn_.reset();
 }
 void DiskDFJK::block_J(double** Qmnp, int naux) {
     const std::vector<std::pair<int, int> >& function_pairs = eri_.front()->function_pairs();
@@ -1771,12 +1111,13 @@ void DiskDFJK::block_J(double** Qmnp, int naux) {
         }
     }
 }
-void DiskDFJK::block_K(double** Qmnp, int naux) {
+void DiskDFJK::block_K(double** Qmnp, int naux, double** Qrmnp) {
     const std::vector<std::pair<int, int> >& function_pairs = eri_.front()->function_pairs();
     const std::vector<long int>& function_pairs_to_dense = eri_.front()->function_pairs_to_dense();
     size_t num_nm = function_pairs.size();
 
-    for (size_t N = 0; N < K_ao_.size(); N++) {
+    // K = E_left E_right^T and wK = E_left E_wright^T share E_left = (Q|mn) C_left
+    for (size_t N = 0; N < C_left_ao_.size(); N++) {
         int nbf = C_left_ao_[N]->rowspi()[0];
         int nocc = C_left_ao_[N]->colspi()[0];
 
@@ -1785,8 +1126,6 @@ void DiskDFJK::block_K(double** Qmnp, int naux) {
         double** Clp = C_left_ao_[N]->pointer();
         double** Crp = C_right_ao_[N]->pointer();
         double** Elp = E_left_->pointer();
-        double** Erp = E_right_->pointer();
-        double** Kp = K_ao_[N]->pointer();
 
         if (N == 0 || C_left_[N].get() != C_left_[N - 1].get()) {
             timer_on("JK: K1");
@@ -1818,11 +1157,56 @@ void DiskDFJK::block_K(double** Qmnp, int naux) {
             timer_off("JK: K1");
         }
 
-        if (!lr_symmetric_ && (N == 0 || C_right_[N].get() != C_right_[N - 1].get())) {
-            if (C_right_[N].get() == C_left_[N].get()) {
-                ::memcpy((void*)Erp[0], (void*)Elp[0], sizeof(double) * naux * nocc * nbf);
-            } else {
-                timer_on("JK: K1");
+        if (do_K_) {
+            double** Erp = E_right_->pointer();
+            double** Kp = K_ao_[N]->pointer();
+
+            if (!lr_symmetric_ && (N == 0 || C_right_[N].get() != C_right_[N - 1].get())) {
+                if (C_right_[N].get() == C_left_[N].get()) {
+                    ::memcpy((void*)Erp[0], (void*)Elp[0], sizeof(double) * naux * nocc * nbf);
+                } else {
+                    timer_on("JK: K1");
+
+#pragma omp parallel for schedule(dynamic)
+                    for (int m = 0; m < nbf; m++) {
+                        int thread = 0;
+#ifdef _OPENMP
+                        thread = omp_get_thread_num();
+#endif
+
+                        double** Ctp = C_temp_[thread]->pointer();
+                        double** QSp = Q_temp_[thread]->pointer();
+
+                        const std::vector<int>& pairs = eri_.front()->significant_partners_per_function()[m];
+                        int rows = pairs.size();
+
+                        for (int i = 0; i < rows; i++) {
+                            int n = pairs[i];
+                            long int ij =
+                                function_pairs_to_dense[(m >= n ? (m * (m + 1L) >> 1) + n : (n * (n + 1L) >> 1) + m)];
+                            C_DCOPY(naux, &Qmnp[0][ij], num_nm, &QSp[0][i], nbf);
+                            C_DCOPY(nocc, Crp[n], 1, &Ctp[0][i], nbf);
+                        }
+
+                        C_DGEMM('N', 'T', nocc, naux, rows, 1.0, Ctp[0], nbf, QSp[0], nbf, 0.0,
+                                &Erp[0][m * (size_t)nocc * naux], naux);
+                    }
+
+                    timer_off("JK: K1");
+                }
+            }
+
+            timer_on("JK: K2");
+            C_DGEMM('N', 'T', nbf, nbf, naux * nocc, 1.0, Elp[0], naux * nocc, Erp[0], naux * nocc, 1.0, Kp[0], nbf);
+            timer_off("JK: K2");
+        }
+
+        if (do_wK_) {
+            double** Ewp = E_wright_->pointer();
+            double** wKp = wK_ao_[N]->pointer();
+
+            if (N == 0 || C_right_[N].get() != C_right_[N - 1].get()) {
+                timer_on("JK: wK1");
 
 #pragma omp parallel for schedule(dynamic)
                 for (int m = 0; m < nbf; m++) {
@@ -1841,25 +1225,45 @@ void DiskDFJK::block_K(double** Qmnp, int naux) {
                         int n = pairs[i];
                         long int ij =
                             function_pairs_to_dense[(m >= n ? (m * (m + 1L) >> 1) + n : (n * (n + 1L) >> 1) + m)];
-                        C_DCOPY(naux, &Qmnp[0][ij], num_nm, &QSp[0][i], nbf);
+                        C_DCOPY(naux, &Qrmnp[0][ij], num_nm, &QSp[0][i], nbf);
                         C_DCOPY(nocc, Crp[n], 1, &Ctp[0][i], nbf);
                     }
 
                     C_DGEMM('N', 'T', nocc, naux, rows, 1.0, Ctp[0], nbf, QSp[0], nbf, 0.0,
-                            &Erp[0][m * (size_t)nocc * naux], naux);
+                            &Ewp[0][m * (size_t)nocc * naux], naux);
                 }
 
-                timer_off("JK: K1");
+                timer_off("JK: wK1");
             }
-        }
 
-        timer_on("JK: K2");
-        C_DGEMM('N', 'T', nbf, nbf, naux * nocc, 1.0, Elp[0], naux * nocc, Erp[0], naux * nocc, 1.0, Kp[0], nbf);
-        timer_off("JK: K2");
+            timer_on("JK: wK2");
+            C_DGEMM('N', 'T', nbf, nbf, naux * nocc, 1.0, Elp[0], naux * nocc, Ewp[0], naux * nocc, 1.0, wKp[0], nbf);
+            timer_off("JK: wK2");
+        }
     }
 }
 size_t DiskDFJK::tensor_rows() const { return auxiliary_->nbf(); }
 bool DiskDFJK::tensor_in_core() const { return is_core_; }
+size_t DiskDFJK::release_core_tensors() {
+    if (!is_core_ || !Qmn_) return 0;
+    // The in-core [Q][function pair] layout is the file's: each tensor goes as one entry.
+    // Without DF_INTS_IO the file does not exist yet; a saved or loaded one holds the entries.
+    const size_t tensor_doubles = static_cast<size_t>(auxiliary_->nbf()) * n_function_pairs_;
+    psio_->open(unit_, df_ints_io_ == "NONE" ? PSIO_OPEN_NEW : PSIO_OPEN_OLD);
+    auto put = [&](const SharedMatrix& tensor, const char* entry) {
+        if (!psio_->tocentry_exists(unit_, entry))
+            psio_->write_entry(unit_, entry, (char*)tensor->pointer()[0], sizeof(double) * tensor_doubles);
+    };
+    put(Qmn_, "(Q|mn) Integrals");
+    if (do_wK_) put(Qrmn_, "(Q|w|mn) Integrals");
+    psio_->close(unit_, 1);
+    const size_t freed = tensor_doubles * (do_wK_ ? 2 : 1);
+    Qmn_.reset();
+    Qrmn_.reset();
+    is_core_ = false;
+    memory_ -= std::min(memory_, freed);
+    return freed * sizeof(double);
+}
 size_t DiskDFJK::transform_half_min_rows() const { return auxiliary_->max_function_per_shell(); }
 size_t DiskDFJK::transform_half_partners() const {
     size_t np_max = 0;
@@ -1884,8 +1288,8 @@ void DiskDFJK::transform_half(const std::vector<HalfChunk>& chunks, double* H, s
     for (const HalfChunk& chunk : chunks) {
         if (static_cast<size_t>(chunk.space->rowspi()[0]) != nbf)
             throw PSIEXCEPTION("DiskDFJK::transform_half: the space must have nbf rows.");
-        if (chunk.tensor != HalfTensor::Plain && !do_wK_)
-            throw PSIEXCEPTION("DiskDFJK::transform_half: the range-separated tensors are built for wK only.");
+        if (chunk.tensor == HalfTensor::Right && !do_wK_)
+            throw PSIEXCEPTION("DiskDFJK::transform_half: the range-separated tensor is built for wK only.");
         const size_t cols = chunk.space->colspi()[0];
         sum_cols += cols;
         max_cols = std::max(max_cols, cols);
@@ -1912,8 +1316,6 @@ void DiskDFJK::transform_half(const std::vector<HalfChunk>& chunks, double* H, s
     }
     auto core_tensor = [this](HalfTensor tensor) -> const SharedMatrix& {
         switch (tensor) {
-            case HalfTensor::Left:
-                return Qlmn_;
             case HalfTensor::Right:
                 return Qrmn_;
             default:
@@ -1922,10 +1324,8 @@ void DiskDFJK::transform_half(const std::vector<HalfChunk>& chunks, double* H, s
     };
     auto file_entry = [](HalfTensor tensor) {
         switch (tensor) {
-            case HalfTensor::Left:
-                return "Left (Q|w|mn) Integrals";
             case HalfTensor::Right:
-                return "Right (Q|w|mn) Integrals";
+                return "(Q|w|mn) Integrals";
             default:
                 return "(Q|mn) Integrals";
         }
@@ -2024,85 +1424,5 @@ void DiskDFJK::transform_half(const std::vector<HalfChunk>& chunks, double* H, s
     }
     if (!is_core_) psio_->close(unit_, 1);
     timer_off("DiskDFJK: transform_half");
-}
-void DiskDFJK::block_wK(double** Qlmnp, double** Qrmnp, int naux) {
-    const std::vector<std::pair<int, int> >& function_pairs = eri_.front()->function_pairs();
-    const std::vector<long int>& function_pairs_to_dense = eri_.front()->function_pairs_to_dense();
-    size_t num_nm = function_pairs.size();
-
-    for (size_t N = 0; N < wK_ao_.size(); N++) {
-        int nbf = C_left_ao_[N]->rowspi()[0];
-        int nocc = C_left_ao_[N]->colspi()[0];
-
-        if (!nocc) continue;
-
-        double** Clp = C_left_ao_[N]->pointer();
-        double** Crp = C_right_ao_[N]->pointer();
-        double** Elp = E_left_->pointer();
-        double** Erp = E_right_->pointer();
-        double** wKp = wK_ao_[N]->pointer();
-
-        if (N == 0 || C_left_[N].get() != C_left_[N - 1].get()) {
-            timer_on("JK: wK1");
-
-#pragma omp parallel for schedule(dynamic)
-            for (int m = 0; m < nbf; m++) {
-                int thread = 0;
-#ifdef _OPENMP
-                thread = omp_get_thread_num();
-#endif
-
-                double** Ctp = C_temp_[thread]->pointer();
-                double** QSp = Q_temp_[thread]->pointer();
-
-                const std::vector<int>& pairs = eri_.front()->significant_partners_per_function()[m];
-                int rows = pairs.size();
-
-                for (int i = 0; i < rows; i++) {
-                    int n = pairs[i];
-                    long int ij = function_pairs_to_dense[(m >= n ? (m * (m + 1L) >> 1) + n : (n * (n + 1L) >> 1) + m)];
-                    C_DCOPY(naux, &Qlmnp[0][ij], num_nm, &QSp[0][i], nbf);
-                    C_DCOPY(nocc, Clp[n], 1, &Ctp[0][i], nbf);
-                }
-
-                C_DGEMM('N', 'T', nocc, naux, rows, 1.0, Ctp[0], nbf, QSp[0], nbf, 0.0,
-                        &Elp[0][m * (size_t)nocc * naux], naux);
-            }
-
-            timer_off("JK: wK1");
-        }
-
-        timer_on("JK: wK1");
-
-#pragma omp parallel for schedule(dynamic)
-        for (int m = 0; m < nbf; m++) {
-            int thread = 0;
-#ifdef _OPENMP
-            thread = omp_get_thread_num();
-#endif
-
-            double** Ctp = C_temp_[thread]->pointer();
-            double** QSp = Q_temp_[thread]->pointer();
-
-            const std::vector<int>& pairs = eri_.front()->significant_partners_per_function()[m];
-            int rows = pairs.size();
-
-            for (int i = 0; i < rows; i++) {
-                int n = pairs[i];
-                long int ij = function_pairs_to_dense[(m >= n ? (m * (m + 1L) >> 1) + n : (n * (n + 1L) >> 1) + m)];
-                C_DCOPY(naux, &Qrmnp[0][ij], num_nm, &QSp[0][i], nbf);
-                C_DCOPY(nocc, Crp[n], 1, &Ctp[0][i], nbf);
-            }
-
-            C_DGEMM('N', 'T', nocc, naux, rows, 1.0, Ctp[0], nbf, QSp[0], nbf, 0.0, &Erp[0][m * (size_t)nocc * naux],
-                    naux);
-        }
-
-        timer_off("JK: wK1");
-
-        timer_on("JK: wK2");
-        C_DGEMM('N', 'T', nbf, nbf, naux * nocc, 1.0, Elp[0], naux * nocc, Erp[0], naux * nocc, 1.0, wKp[0], nbf);
-        timer_off("JK: wK2");
-    }
 }
 }  // namespace psi

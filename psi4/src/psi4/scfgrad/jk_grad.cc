@@ -671,9 +671,20 @@ void DFJKGrad::compute_gradient() {
         const size_t reserve = auxiliary_->max_function_per_shell() * row_cost + window_small_doubles() +
                                (n_slots_ + 1) * naux * (size_t)naux;
         size_t budget = (memory_ > reserve ? memory_ - reserve : 0);
+        // W (and Ww) must stay in core; when what is free under the safety factor does
+        // not hold even them, the gradient takes them anyway and streams every Y_t, so the
+        // calculation runs on the smallest footprint instead of stopping.
+        const size_t must_core = (need_K ? (1 + (do_wK_ ? 1 : 0)) * naux * np2 : 0);
         // Debug: the tensors that must stay in core and nothing else, so that
         // every Y_t goes to disk.
-        if (debug_ >= 2) budget = (need_K ? (1 + (do_wK_ ? 1 : 0)) * naux * np2 : 0);
+        if (debug_ >= 2) budget = must_core;
+        if (budget < must_core) {
+            outfile->Printf(
+                "  DFJKGrad: %.3f MiB free under SCF_MEM_SAFETY_FACTOR against %.3f MiB for the window tensors;"
+                " they are held anyway and every Y_t streams.\n",
+                budget * 8.0 / (1024.0 * 1024.0), must_core * 8.0 / (1024.0 * 1024.0));
+            budget = must_core;
+        }
         stripes_->allocate(budget);
         for (const auto& e : window_entries_) {
             const bool core = stripes_->in_core(e.unit, e.name);
