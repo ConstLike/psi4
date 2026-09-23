@@ -1456,6 +1456,9 @@ SharedMatrix window_columns(const SharedMatrix& Ca, int Ncore, const std::vector
 /// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T X Ca with
 /// X = k_scale (K + K^T) + wk_scale (wK + wK^T) over the policy's terms (the
 /// JK object computes wK at the functional's omega, as it did for the SCF).
+/// The two-term wK is exact here: this class serves wK only on the 4-index
+/// backends, whose erf kernel is symmetric under bra/ket exchange (a DF backend
+/// with a wK tensor goes to DfRowJK; one without it has no wK and is refused).
 class GenericRowJK final : public RowJK {
    public:
     GenericRowJK(psi::JK& jk, const SharedMatrix& Ca, int Ncore,
@@ -1593,39 +1596,44 @@ using scf::PassTensor;
 /// Cocc = Ca[:, 0:n_p): W_T = H_T[Cocc] = (Q|o n)_T and Tw_T[o][Q][o'] =
 /// sum_n W_T[n][o][Q] Cocc[n][o'] = (Q|o o')_T; a round's rotated windows
 /// CY_c = (Ca Yt_c)[:, 0:n_p) give Hd_P = H_P[CY] = (Q|o~_c n)_P and
-/// Xw_P[(c,o)][Q][o'] = sum_n Hd_P[n][(c,o)][Q] Cocc[n][o'] = (Q|o~_c o')_P. Both exchange
-/// terms then share their left operands, and the window's operands of the two tensors
-/// combine into
-///   W_x = a_K W_P + a_w W_R,  Tw_x = a_K Tw_P + a_w Tw_R
-/// (a_K, a_w the scales of the exact and the range-separated term under range-separated
-/// exchange; W_x = W_P and Tw_x = Tw_P without it). For the class density
-/// B = CY_c[:, cls] Cocc[:, cls]^T, with t_Q = sum_{o in cls} Xw_P[(c,o)][Q][o]
-/// ((Q|o~_c o) by the symmetry of P^Q):
+/// Xw_P[(c,o)][Q][o'] = sum_n Hd_P[n][(c,o)][Q] Cocc[n][o'] = (Q|o~_c o')_P. The fitted erf
+/// kernel is not symmetric under bra/ket exchange, so wK[B^T] != wK[B]^T, while the SCF's
+/// Fock carries the symmetrized sym(wK[D]) (the exact derivative of its energy); the
+/// response of the exchange to a rotation B + B^T is then
+///   a_K (K[B] + K[B]^T) + (a_w / 2) (wK[B] + wK[B]^T + wK[B^T] + wK[B^T]^T)
+/// (a_K, a_w the scales of the exact and the range-separated term). With the combined
+/// factor V^Q = (a_K / 2) P^Q + (a_w / 2) R^Q the whole kernel is the symmetric sum
+/// P (x) V + V (x) P, and its operands H_V = (a_K / 2) H_P + (a_w / 2) H_R give W_V, Hd_V
+/// and their folds Tw_V, Xw_V. For the class density B = CY_c[:, cls] Cocc[:, cls]^T, with
+/// t_Q = sum_{o in cls} Xw_P[(c,o)][Q][o] ((Q|o~_c o) by the symmetry of P^Q):
 ///   rows(J[B]) = j_ao Ca,     j_ao[o'][n] = sum_Q t_Q W_P[n][o'][Q]
-///   rows(X[B]) = s acc^T Ca,  acc[n][o']  = sum_{o in cls, Q} ( W_x[n][o][Q] Xw_P[(c,o)][Q][o']
-///                                                             + Hd_P[n][(c,o)][Q] Tw_x[o][Q][o'] )
-/// (rows(K^T) + rows(K) and rows(wK^T) + rows(wK) of B together, the AO index folded with
-/// Ca once after the sum over (o, Q)), and for the active pair densities E_pq
-/// (a = Ncore + p, b = Ncore + q) from the window alone: t_Q = Tw_P[a][Q][b],
-/// acc[n][o'] = sum_Q ( W_x[n][b][Q] Tw_P[a][Q][o'] + W_P[n][a][Q] Tw_x[b][Q][o'] ). The
-/// fold's s is 1 under range-separated exchange (the scales sit in W_x, Tw_x), k_scale
-/// without it. W_x is formed in the block's H of the right factor, over the plain one's
-/// window of the same block, before anything else reads it; Tw is linear in W, so its
-/// fold is Tw_x. Every sum over Q runs block by block inside one streaming pass that half
+///   rows(X[B]) = s acc^T Ca,  acc[n][o']  = sum_{o in cls, Q} ( W_V[n][o][Q] Xw_P[(c,o)][Q][o']
+///                                                             + Hd_P[n][(c,o)][Q] Tw_V[o][Q][o']
+///                                                             + W_P[n][o][Q] Xw_V[(c,o)][Q][o']
+///                                                             + Hd_V[n][(c,o)][Q] Tw_P[o][Q][o'] )
+/// (the AO index folded with Ca once after the sum over (o, Q)), and for the active pair
+/// densities E_pq (a = Ncore + p, b = Ncore + q) from the window alone: t_Q = Tw_P[a][Q][b],
+/// acc = prod(a, b) + prod(b, a), prod(a, b)[n][o'] = sum_Q ( W_V[n][b][Q] Tw_P[a][Q][o']
+/// + W_P[n][a][Q] Tw_V[b][Q][o'] ), the response to E_pq + E_qp. Without range-separated
+/// exchange only the first two terms of acc and prod(a, b) remain, with V = P, and the
+/// fold's s is k_scale; under it s is 1 (the scales sit in V). H_V is formed in the
+/// block's H of the right factor, over the plain one's H of the same block (same space and
+/// width), before anything else reads it; the fold is linear in H, so the folds of H_V are
+/// Tw_V, Xw_V. Every sum over Q runs block by block inside one streaming pass that half
 /// transforms the pieces of every tensor it needs in lockstep, so no tensor of size
 /// n_p x naux x (nso | nmo) exists unconditionally: the constructor's pass over [Cocc]
 /// takes the pair rows and, when the windows it must keep fit half of the available memory
 /// (the DF gradient's share, DFJKGrad's stripes_->allocate(memory_ / 2)), keeps them as the
-/// cache (W_ as [o][n][Q], Tw_ as [o][Q][o'] without range-separated exchange: the column
-/// o of either is one contiguous matrix, and W_x_ / Tw_x_ with it) the rounds address by
-/// pointer. A round then transforms [CY_0 | ... | CY_{nY-1}] on the plain tensor, with
-/// Cocc appended when W_P is streamed so that the block's W_P is its last n_p columns, and
-/// [Cocc] on R when W_x is streamed. Without exchange a round needs t and j_ao only: with
-/// W_P cached it reads no tensor (t by one DGEMM per row of W_P against the directions),
-/// streamed it passes over [Cocc]. One retained pass buffer holds the source's rows and
-/// tiles and the pass's scratch, in segments sized by what is free before the pass under
-/// SCF_MEM_SAFETY_FACTOR. DEBUG >= 2 streams the windows and cuts the blocks to the
-/// source's smallest.
+/// cache (W_ as [o][n][Q], Tw_ as [o][Q][o'] under exchange: the column o of either is one
+/// contiguous matrix, and W_x_ = W_V / Tw_x_ = Tw_V with it) the rounds address by
+/// pointer. A round then transforms [CY_0 | ... | CY_{nY-1}] on the plain tensor and,
+/// under range-separated exchange, on R, with Cocc appended when the window is streamed so
+/// that the block's W_P and W_V are the last n_p columns of each piece. Without exchange a
+/// round needs t and j_ao only: with W_P cached it reads no tensor (t by one DGEMM per row
+/// of W_P against the directions), streamed it passes over [Cocc]. One retained pass
+/// buffer holds the source's rows and tiles and the pass's scratch, in segments sized by
+/// what is free before the pass under SCF_MEM_SAFETY_FACTOR. DEBUG >= 2 streams the
+/// windows and cuts the blocks to the source's smallest.
 class DfRowJK final : public RowJK {
    public:
     DfRowJK(HalfTransformSource src, const SharedMatrix& Ca, int Ncore, const std::vector<int>& active_mo,
@@ -1677,8 +1685,9 @@ class DfRowJK final : public RowJK {
             for (const Chunk& c : chunks) {
                 double* Hc = H + h_off;
                 const Operand W{Hc, 0, nQ, static_cast<int>(c.cols * nQ)};
-                // The right factor's window becomes W_x before the cache and the fold read it.
-                if (c.tensor == PassTensor::Right) combine_window(Hc, c.cols * nQ, W_P, nQ);
+                // The right factor's H becomes H_V over the plain piece's H before the cache
+                // and the fold read it.
+                if (c.tensor == PassTensor::Right) combine_window(Hc, W_P.base, c.cols * nQ);
                 if (hold_W_) {
                     // The block's columns into the cache, one window row per iteration.
                     std::vector<double>& cache_W = (c.tensor == PassTensor::Right) ? W_x_ : W_;
@@ -1766,7 +1775,7 @@ class DfRowJK final : public RowJK {
         }
         const std::vector<Chunk> chunks = pass_chunks();
         reserve_pass(stack_cols(chunks), static_cast<size_t>(M_));
-        // The stack the plain tensor reads, allocated after the round's budget is taken.
+        // The stack the exchange's pieces read, allocated after the round's budget is taken.
         for (const Chunk& c : chunks)
             if (c.space == PassSpace::Stack && !stack_) stack_ = directions(CYs, c.cols);
         if (!any_X_) {
@@ -1779,21 +1788,21 @@ class DfRowJK final : public RowJK {
         if (!chunks.empty()) {
             src_.run(pass_spaces(chunks), buf_.data(), pass_need(chunks, nQ_), [&](size_t Q0, size_t nQ, double* H) {
                 double* Cocc = Cocc_->pointer(0)[0];
-                // The window's operands: the cache when it is held, else the piece whose
-                // space is the window (the plain tensor's last n_p columns, the right
-                // factor's whole block).
-                Operand W_P, W_x, Tw_x;
+                // The window's operands: the cache when it is held, else the last n_p
+                // columns of the stack piece of each tensor.
+                Operand W_P, Tw_P, W_x, Tw_x;
                 if (hold_W_) {
                     W_P = Operand{W_.data() + Q0, 0, static_cast<size_t>(nso_) * naux_, naux_};
+                    if (any_X_) Tw_P = Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_};
                     if (do_wK_) {
                         W_x = Operand{W_x_.data() + Q0, 0, static_cast<size_t>(nso_) * naux_, naux_};
                         Tw_x = Operand{Tw_x_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_};
-                    } else if (do_K_) {
-                        Tw_x = Operand{Tw_.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_};
                     }
                 }
                 double* Hd_P = nullptr;
                 double* Xw_P = nullptr;
+                double* Hd_V = nullptr;
+                double* Xw_V = nullptr;
                 size_t n_o_P = 0;
                 size_t h_off = 0, f_off = 0;
                 timer_on("DfRowJK: block rows");
@@ -1801,8 +1810,10 @@ class DfRowJK final : public RowJK {
                     double* Hc = H + h_off;
                     double* Fc = fold_ + f_off;
                     const int ldH = static_cast<int>(c.cols * nQ);
-                    // The right factor's window becomes W_x before its fold reads it.
-                    if (c.tensor == PassTensor::Right) combine_window(Hc, c.cols * nQ, W_P, nQ);
+                    const size_t window = static_cast<size_t>(nY) * n_p_ * nQ;
+                    // The right factor's H becomes H_V over the plain piece's H before its
+                    // fold reads it.
+                    if (c.tensor == PassTensor::Right) combine_window(Hc, Hd_P, c.cols * nQ);
                     // Xw of the piece's directions and, when the window's Tw is read from
                     // the same piece, that Tw right after them: one DGEMM over the block's
                     // columns.
@@ -1812,28 +1823,34 @@ class DfRowJK final : public RowJK {
                     switch (c.tensor) {
                         case PassTensor::Plain:
                             if (any_X_) {
-                                const size_t window = static_cast<size_t>(nY) * n_p_ * nQ;
                                 Hd_P = Hc;
                                 n_o_P = c.cols;
                                 Xw_P = Fc;
                                 if (!hold_W_) {
                                     W_P = Operand{Hc + window, 0, nQ, ldH};
-                                    if (!do_wK_) Tw_x = Operand{Fc + window * n_p_, 0, nQ * n_p_, n_p_};
+                                    Tw_P = Operand{Fc + window * n_p_, 0, nQ * n_p_, n_p_};
                                 }
                             } else {
                                 W_P = Operand{Hc, 0, nQ, ldH};
                             }
                             break;
                         case PassTensor::Right:
-                            W_x = Operand{Hc, 0, nQ, ldH};
-                            Tw_x = Operand{Fc, 0, nQ * n_p_, n_p_};
+                            Hd_V = Hc;
+                            Xw_V = Fc;
+                            if (!hold_W_) {
+                                W_x = Operand{Hc + window, 0, nQ, ldH};
+                                Tw_x = Operand{Fc + window * n_p_, 0, nQ * n_p_, n_p_};
+                            }
                             break;
                     }
                     h_off += c.cols * nQ * static_cast<size_t>(nso_);
                     f_off += c.fold_rows * static_cast<size_t>(n_p_) * nQ;
                 }
-                if (!do_wK_) W_x = W_P;
-                block_round(nQ, Hd_P, n_o_P, W_P, W_x, Tw_x, Xw_P);
+                if (!do_wK_) {
+                    W_x = W_P;
+                    Tw_x = Tw_P;
+                }
+                block_round(nQ, Hd_P, n_o_P, W_P, Tw_P, W_x, Tw_x, Xw_P, Hd_V, Xw_V);
                 timer_off("DfRowJK: block rows");
             });
         } else {
@@ -1841,7 +1858,7 @@ class DfRowJK final : public RowJK {
                 timer_on("DfRowJK: block rows");
                 block_round(std::min(nQ_, naux_ - Q0), nullptr, 0,
                             Operand{W_.data() + Q0, 0, static_cast<size_t>(nso_) * naux_, naux_}, Operand{}, Operand{},
-                            nullptr);
+                            Operand{}, nullptr, nullptr, nullptr);
                 timer_off("DfRowJK: block rows");
             }
         }
@@ -1890,7 +1907,7 @@ class DfRowJK final : public RowJK {
         size_t H, fold, t, acc, j, Y;
         size_t total() const { return H + fold + t + acc + j + Y; }
     };
-    // The matrix a piece contracts: the window Cocc, or the stack the plain tensor reads
+    // The matrix a piece contracts: the window Cocc, or the stack a round's exchange reads
     // ([CY_0 | ... ] with the window cached, [CY_0 | ... | Cocc] when it is streamed).
     enum class PassSpace { Window, Stack };
     // One piece of the pass: its tensor and space, how many columns that space has, and how
@@ -1916,12 +1933,11 @@ class DfRowJK final : public RowJK {
         return (limit - static_cast<int64_t>(rss_now())) / static_cast<int64_t>(sizeof(double));
     }
 
-    // The cache of every window the rounds read (W of the plain tensor, the combined W_x
-    // and Tw_x under range-separated exchange, Tw of the plain tensor under exact exchange
-    // alone) when it fits half of what is free now; it is resident before the pass's budget
-    // is taken.
+    // The cache of every window the rounds read (W of the plain tensor, Tw of it under
+    // exchange, the combined W_V and Tw_V under range-separated exchange) when it fits half
+    // of what is free now; it is resident before the pass's budget is taken.
     void hold_windows() {
-        const bool hold_Tw = do_K_ && !do_wK_;
+        const bool hold_Tw = any_X_;
         const int64_t cache = static_cast<int64_t>(n_p_) * naux_ *
                               (static_cast<int64_t>(nso_) * (do_wK_ ? 2 : 1) +
                                static_cast<int64_t>(n_p_) * ((hold_Tw ? 1 : 0) + (do_wK_ ? 1 : 0)));
@@ -1938,31 +1954,29 @@ class DfRowJK final : public RowJK {
 
     // The pieces of the pass, in the order they lie in the block's buffer and in the fold
     // segment: the layout every other part of the pass is derived from, the plain tensor
-    // before the right factor, whose window is combined over the plain one's. The
-    // constructor's pass takes the window through every tensor the rounds and the pairs
-    // need; a round takes the directions through the plain tensor under exchange (with the
-    // window after them when the cache does not hold it; under range-separated exchange
-    // only the directions are folded, the window's Tw being Tw_x), the window alone through
-    // it when only J needs it, and the window through the right factor when the cache does
-    // not hold W_x.
+    // before the right factor, whose H becomes H_V over the plain one's. The constructor's
+    // pass takes the window through every tensor the rounds and the pairs need; a round
+    // takes the stack under exchange through the plain tensor and, under range-separated
+    // exchange, through the right factor as well (the directions, with the window after
+    // them when the cache does not hold it, all folded), and the window alone through the
+    // plain tensor when only J needs it.
     std::vector<Chunk> pass_chunks() const {
         const size_t np = static_cast<size_t>(n_p_);
         const size_t n_act = static_cast<size_t>(n_active_);
         std::vector<Chunk> chunks;
         if (nY_ == 0) {
-            chunks.push_back(
-                {PassTensor::Plain, PassSpace::Window, np, (hold_W_ && do_K_ && !do_wK_) ? 0 : n_act, Ncore_});
+            chunks.push_back({PassTensor::Plain, PassSpace::Window, np, (hold_W_ && any_X_) ? 0 : n_act, Ncore_});
             if (do_wK_) chunks.push_back({PassTensor::Right, PassSpace::Window, np, hold_W_ ? 0 : n_act, Ncore_});
             return chunks;
         }
         const size_t nY = static_cast<size_t>(nY_);
         if (any_X_) {
             const size_t cols = (nY + (hold_W_ ? 0 : 1)) * np;
-            chunks.push_back({PassTensor::Plain, PassSpace::Stack, cols, do_wK_ ? nY * np : cols, 0});
+            chunks.push_back({PassTensor::Plain, PassSpace::Stack, cols, cols, 0});
+            if (do_wK_) chunks.push_back({PassTensor::Right, PassSpace::Stack, cols, cols, 0});
         } else if (!hold_W_) {
             chunks.push_back({PassTensor::Plain, PassSpace::Window, np, 0, 0});
         }
-        if (do_wK_ && !hold_W_) chunks.push_back({PassTensor::Right, PassSpace::Window, np, np, 0});
         return chunks;
     }
 
@@ -2135,26 +2149,27 @@ class DfRowJK final : public RowJK {
         C_DGEMM('N', 'N', nso_, n_p_, width, 1.0, A, lda, B, ldb, 1.0, acc, n_p_);
     }
 
-    // W <- a_w W + a_K W_P over the window of one block: W the right factor's H (the row of
-    // the AO function n at W + n ld), W_P the plain tensor's window of the same block (the
-    // block's own), one row n of n_p nQ contiguous columns at a time. The result is W_x.
-    void combine_window(double* W, size_t ld, const Operand& W_P, size_t nQ) const {
-        const size_t len = static_cast<size_t>(n_p_) * nQ;
+    // H_R <- (a_w / 2) H_R + (a_K / 2) H_P over one block: H_R the right factor's H, H_P the
+    // plain tensor's H of the same block (same space, width and layout), one row n of len =
+    // cols nQ contiguous columns (at + n len) at a time. The result is H_V.
+    void combine_window(double* H_R, const double* H_P, size_t len) const {
 #pragma omp parallel for
         for (int n = 0; n < nso_; ++n) {
-            double* w = W + static_cast<size_t>(n) * ld;
-            C_DSCAL(len, wk_scale_, w, 1);
-            if (do_K_) C_DAXPY(len, k_scale_, W_P.row(0) + static_cast<size_t>(n) * W_P.ld, 1, w, 1);
+            double* h = H_R + static_cast<size_t>(n) * len;
+            C_DSCAL(len, 0.5 * wk_scale_, h, 1);
+            if (do_K_) C_DAXPY(len, 0.5 * k_scale_, H_P + static_cast<size_t>(n) * len, 1, h, 1);
         }
     }
 
     // The block kernel of a round over the tensor's rows [Q0, Q0 + nQ): Hd the directions'
     // columns of the plain piece and n_o its width (null and 0 when the round takes no
-    // directions through the tensor, i.e. has no exchange), Xw their fold, W_P the plain
-    // window (the block's own or the cache's) that J reads, W_x and Tw_x the exchange's
-    // window operands (the block's own or the cache's).
-    void block_round(size_t nQ, double* Hd, size_t n_o, const Operand& W_P, const Operand& W_x, const Operand& Tw_x,
-                     double* Xw) {
+    // directions through the tensor, i.e. has no exchange), Xw their fold, W_P and Tw_P the
+    // plain window's operands (the block's own or the cache's; J reads W_P), W_x and Tw_x
+    // the combined window's (W_V, Tw_V; W_P, Tw_P without range-separated exchange), and
+    // under range-separated exchange Hd_V, Xw_V the combined directions' columns (same row
+    // length as Hd) and their fold.
+    void block_round(size_t nQ, double* Hd, size_t n_o, const Operand& W_P, const Operand& Tw_P, const Operand& W_x,
+                     const Operand& Tw_x, double* Xw, double* Hd_V, double* Xw_V) {
         const int inQ = static_cast<int>(nQ);
         // The row length of the piece's H: its columns (o, q) of every AO function n.
         const int ldH = static_cast<int>(n_o * nQ);
@@ -2181,8 +2196,9 @@ class DfRowJK final : public RowJK {
             C_DGEMM('T', 'T', M_, nso_, inQ, 1.0, t_, M_, W_P.row(o), W_P.ld, 1.0, j_ + static_cast<size_t>(o) * nso_,
                     n_p_ * nso_);
         if (!Hd) return;
-        // Exchange: per item (c, row o of its class) the two products into the slot of
-        // (c, k) and the thread.
+        // Exchange: per item (c, row o of its class) the two products W_x Xw + Hd Tw_x and,
+        // under range-separated exchange, W_P Xw_V + Hd_V Tw_P into the slot of (c, k) and
+        // the thread.
         const size_t n_acc = static_cast<size_t>(nso_) * n_p_;
 #pragma omp parallel for schedule(dynamic) num_threads(nth_)
         for (size_t i = 0; i < items_.size(); ++i) {
@@ -2197,13 +2213,18 @@ class DfRowJK final : public RowJK {
             const size_t r0 = static_cast<size_t>(c * n_p_ + o) * nQ;
             accumulate(W_x.row(o), W_x.ld, Xw + r0 * n_p_, n_p_, inQ, acc);
             accumulate(Hd + r0, ldH, Tw_x.row(o), Tw_x.ld, inQ, acc);
+            if (do_wK_) {
+                accumulate(W_P.row(o), W_P.ld, Xw_V + r0 * n_p_, n_p_, inQ, acc);
+                accumulate(Hd_V + r0, ldH, Tw_P.row(o), Tw_P.ld, inQ, acc);
+            }
         }
     }
 
     // The block kernel of the constructor's pass over the tensor's rows [Q0, Q0 + nQ): the
-    // plain window's operands W_P, Tw_P and the exchange's W_x, Tw_x. Both orders of a pair
-    // (p <= q) go into the pair's accumulator, the plain operands carrying a and the
-    // exchange's b.
+    // plain window's operands W_P, Tw_P and the exchange's W_x, Tw_x (W_V, Tw_V; W_P, Tw_P
+    // without range-separated exchange). prod(a, b) = W_x(b) Tw_P(a) + W_P(a) Tw_x(b) goes
+    // into the pair's accumulator (p <= q), and prod(b, a) after it under range-separated
+    // exchange, whose kernel is symmetric only in the sum of both orders.
     void block_pairs(size_t nQ, const Operand& W_P, const Operand& Tw_P, const Operand& W_x, const Operand& Tw_x) {
         const int inQ = static_cast<int>(nQ);
         // t[q][pq] = Tw[a][q][b] of the pairs.
@@ -2223,6 +2244,10 @@ class DfRowJK final : public RowJK {
             double* acc = acc_ + static_cast<size_t>(pq) * n_acc;
             accumulate(W_x.row(b), W_x.ld, Tw_P.row(a), Tw_P.ld, inQ, acc);
             accumulate(W_P.row(a), W_P.ld, Tw_x.row(b), Tw_x.ld, inQ, acc);
+            if (do_wK_) {
+                accumulate(W_x.row(a), W_x.ld, Tw_P.row(b), Tw_P.ld, inQ, acc);
+                accumulate(W_P.row(b), W_P.ld, Tw_x.row(a), Tw_x.ld, inQ, acc);
+            }
         }
     }
 
@@ -2260,13 +2285,13 @@ class DfRowJK final : public RowJK {
     std::vector<std::pair<int, int>> pairs_;  ///< (p, q) of pair pq
     bool hold_W_ = false;
     std::vector<double> W_;     ///< the cache (Q|o n) as [o][n][Q], n_p x nso x naux
-    std::vector<double> Tw_;    ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exact exchange alone)
-    std::vector<double> W_x_;   ///< the cache W_x as [o][n][Q] (range-separated exchange)
-    std::vector<double> Tw_x_;  ///< the cache Tw_x as [o][Q][o'] (range-separated exchange)
+    std::vector<double> Tw_;    ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exchange)
+    std::vector<double> W_x_;   ///< the cache W_V as [o][n][Q] (range-separated exchange)
+    std::vector<double> Tw_x_;  ///< the cache Tw_V as [o][Q][o'] (range-separated exchange)
     std::vector<SharedMatrix> pair_J_;  ///< the pair rows Cocc^T J[E_pq] Ca
     std::vector<SharedMatrix> pair_K_;  ///< the pair rows Cocc^T X[E_pq] Ca (exchange)
     int nY_ = 0;  ///< directions of the pass, 0 in the constructor's pass
-    int M_ = 0;   ///< (c, k) slots of a round, nY_ n_cls_
+    int M_ = 0;   ///< (c, k) slots of a round, nY_ * n_cls_
     SharedMatrix stack_;
     std::vector<int> slot0_;
     std::vector<Item> items_;
@@ -2711,7 +2736,9 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     // K(E_qp) = K(E_pq)^T) serves every target, and the consumers below read
     // only occupied MO rows:
     //   Jrows[k] = Cocc^T J(E_k) Ca,   Krows[k] = Cocc^T X(E_k) Ca,
-    // X the symmetrized exchange at the policy's fractions.
+    // X the symmetrized exchange at the policy's fractions (for a range-separated
+    // term the exact response to E_pq + E_qp, whose fitted kernel need not be
+    // symmetric under bra/ket exchange).
     const int P = n_active_ * (n_active_ + 1) / 2;
     auto pair_index = [&](int p, int q) {
         if (p > q) std::swap(p, q);

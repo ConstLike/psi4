@@ -5,12 +5,13 @@
 #! gradients of the adiabatic states S0 (root 0) and S4 (root 4) of the
 #! 18-configuration board (cassette 1). Exercises the erf-attenuated exchange in
 #! every post-SCF channel: the CP-REKS response rows read K and wK of the SCF's
-#! MemDFJK (generic row backend), the DF gradient window folds J^x, K^x and wK^x
+#! MemDFJK (DF row backend), the DF gradient window folds J^x, K^x and wK^x
 #! into one stripe per slot for the microstate, response and tile contents.
-#! References: this code path; validated against 5-point finite differences of the
-#! SI state energies (SCF e 1e-11 / d 1e-9, h 0.01 bohr, C1 z, H5 x, H5 z of both
-#! roots): max|analytic - FD| = 3.6e-7 at the DF finite-difference floor
-#! (2026-09-21, _SCRATCHPAD/lrc_sigrad/fd_c2h4_lrc.py wb97x df).
+#! References: this code path; validated against Richardson-extrapolated 5-point
+#! finite differences of the SI state energies (all 18 components of both roots,
+#! h 0.01 / 0.005 bohr, SCF e 1e-12 / d 1e-10): max|analytic - FD| = 8.7e-9, the
+#! floor of the DF energy with this auxiliary metric (BHHLYP on the same DF setup
+#! 9.3e-9, on PK 5e-10) (2026-09-23, _SCRATCHPAD/lrc_sigrad/fd_rich_c2h4_lrc.py).
 
 import numpy as np
 
@@ -93,21 +94,21 @@ E_s0_ref = -78.329972410326
 E_s4_ref = -78.146089641412
 
 grad_s0_ref = psi4.Matrix.from_list([
-    [ 4.9828786794414368e-12, -1.8702890492355261e-14,  6.3225305197247464e-02],
-    [ 9.9356265402528177e-12, -3.1000701311611607e-14, -5.6859582555606830e-02],
-    [-5.5594493067647743e-03,  1.2891133734395096e-14,  1.2547916469425005e-02],
-    [ 5.5594493027678604e-03,  1.1748067324037505e-14,  1.2547916464484402e-02],
-    [ 6.1553571169614685e-04,  1.4746639330963847e-14, -1.5730777785585653e-02],
-    [-6.1553572262340595e-04,  1.6665755134471660e-14, -1.5730777789980416e-02]
+    [-3.1220536350428571e-13, -5.7376817474530874e-14,  6.3225546165673926e-02],
+    [ 1.4001580944482971e-13, -5.2179653945500248e-14, -5.6859827059396142e-02],
+    [-5.5594944571571159e-03,  3.3326257213500686e-14,  1.2547884261879319e-02],
+    [ 5.5594944575007577e-03,  3.4093874134230798e-14,  1.2547884261670444e-02],
+    [ 6.1549047627040832e-04,  3.0325178725737624e-14, -1.5730743814784912e-02],
+    [-6.1549047641165644e-04,  3.2780107040598247e-14, -1.5730743814794848e-02]
 ])
 
 grad_s4_ref = psi4.Matrix.from_list([
-    [-8.3574903860525809e-13,  1.5102871303913902e-15, -4.3712898454254523e-03],
-    [ 1.0786719607802642e-11,  3.4696427466696182e-15,  1.0248395834532159e-02],
-    [-1.8322197725041955e-02, -2.4074921539115491e-15,  3.1354710831995883e-02],
-    [ 1.8322197726468870e-02, -3.8903335559514203e-15,  3.1354710830403573e-02],
-    [-1.2083670538219682e-02, -2.9565347201944525e-15, -3.4293263823605508e-02],
-    [ 1.2083670526818913e-02, -2.4394371900101627e-15, -3.4293263827916948e-02]
+    [-2.5540578510326993e-13, -2.5728132145075121e-15, -4.3711785222146637e-03],
+    [ 1.0331789516151617e-13, -8.3287291388581263e-15,  1.0248296805575929e-02],
+    [-1.8322402220414702e-02,  2.8335053298808392e-15,  3.1354632802668231e-02],
+    [ 1.8322402220693007e-02,  1.7147440603600089e-15,  3.1354632802478882e-02],
+    [-1.2083870566663629e-02,  1.4192965653980243e-15, -3.4293191944158308e-02],
+    [ 1.2083870566553134e-02,  2.6892863501741468e-15, -3.4293191944205409e-02]
 ])
 
 compare_values(E_s0_ref, E_s0, 8, "SI-REKS(4,4) wB97X/DF S0 energy, R_CC=2.320")  #TEST

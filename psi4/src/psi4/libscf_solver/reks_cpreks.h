@@ -397,10 +397,13 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
 /// (core block then the active orbitals). Every consumer reads n_p x nmo rows
 ///   rows(J[B]) = Cocc^T J[B] Ca,
-///   rows(X[B]) = Cocc^T (k_scale (K[B] + K[B]^T) + wk_scale (wK[B] + wK[B]^T)) Ca
+///   rows(X[B]) = Cocc^T (k_scale (K[B] + K[B]^T) + wk_scale sym(wK[B + B^T])) Ca,
+///   sym(wK[D]) = (wK[D] + wK[D]^T) / 2 (the SCF's range-separated Fock of D),
 /// of the one-sided class densities B = CY[:, cls] Cocc[:, cls]^T of a rotated
 /// column CY = Ca Yt (cls = the core block, then each active orbital) and of the
-/// canonical active pair densities E_pq = C_p C_q^T (p <= q). The exchange rows
+/// canonical active pair densities E_pq = C_p C_q^T (p <= q; for them the
+/// response to E_pq + E_qp). With a kernel symmetric under bra/ket exchange,
+/// sym(wK[B + B^T]) = wK[B] + wK[B]^T; the fitted erf kernel is not. The exchange rows
 /// carry the Fock's exchange policy (the exact and the range-separated term at
 /// the functional's fractions; wcombine folds both into wK at scale 1). Two
 /// integral backends behind one interface, chosen by the SCF JK type: rows of
@@ -408,8 +411,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 /// erf right factor beside it) of a MemDFJK, DiskDFJK (in core or on disk) or CDJK,
 /// streamed in blocks of the auxiliary index with the sums over it as BLAS-3;
 /// generic rows otherwise (jk.compute() on the densities plus row transforms:
-/// the 4-index backends PK / DIRECT, and a DF backend that carries no wK tensor
-/// when the policy asks for one).
+/// the 4-index backends PK / DIRECT; a DF backend that carries no wK tensor
+/// when the policy asks for one has no wK and is refused).
 class RowJK {
    public:
     virtual ~RowJK() = default;
