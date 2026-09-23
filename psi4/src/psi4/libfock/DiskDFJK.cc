@@ -1875,99 +1875,149 @@ size_t DiskDFJK::transform_half_need(size_t n_o, size_t nQ) const {
     const size_t nbf = primary_->nbf();
     return nthreads * np_max * n_o + nQ * (n_o * nbf + (is_core_ ? 0 : n_function_pairs_) + nthreads * np_max);
 }
-void DiskDFJK::transform_half(const SharedMatrix& L, double* H, size_t H_size,
+void DiskDFJK::transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
                               const std::function<void(size_t, size_t, double*)>& sink) {
     const size_t nbf = primary_->nbf();
-    if (static_cast<size_t>(L->rowspi()[0]) != nbf)
-        throw PSIEXCEPTION("DiskDFJK::transform_half: the space must have nbf rows.");
-    const size_t n_o = L->colspi()[0];
+    if (chunks.empty()) throw PSIEXCEPTION("DiskDFJK::transform_half: the pass holds no piece.");
+    size_t sum_cols = 0;
+    size_t max_cols = 0;
+    for (const HalfChunk& chunk : chunks) {
+        if (static_cast<size_t>(chunk.space->rowspi()[0]) != nbf)
+            throw PSIEXCEPTION("DiskDFJK::transform_half: the space must have nbf rows.");
+        if (chunk.tensor != HalfTensor::Plain && !do_wK_)
+            throw PSIEXCEPTION("DiskDFJK::transform_half: the range-separated tensors are built for wK only.");
+        const size_t cols = chunk.space->colspi()[0];
+        sum_cols += cols;
+        max_cols = std::max(max_cols, cols);
+    }
     const size_t naux = tensor_rows();
     const size_t ntri = n_function_pairs_;
     const size_t nthreads = omp_nthread_;
     const size_t np_max = transform_half_partners();
 
-    // Blocks of as many rows as the caller's buffer holds: the block's H, its rows of the
-    // tensor when they come from the file, and the threads' tiles (QS[q][i] = B_q,(n_i m) over
-    // the partners n_i > m of one AO function m, Ct[i][o] = L[n_i][o]) are segments of that
-    // one buffer, laid out for the largest block; nothing is allocated here.
-    const size_t fixed = transform_half_need(n_o, 0);
-    const size_t per_row = transform_half_need(n_o, 1) - fixed;
+    // Largest block the caller's buffer holds: fixed + nQ_max * per_row <= H_size. The tensors
+    // are read one after another into the same rows, so only H grows with the pieces - the
+    // per-row cost takes their summed width, the threads' tiles the widest one.
+    const size_t fixed = transform_half_need(max_cols, 0);
+    const size_t per_row = transform_half_need(sum_cols, 1) - transform_half_need(sum_cols, 0);
     const size_t nQ_max = (H_size > fixed) ? std::min(naux, (H_size - fixed) / per_row) : 0;
     if (nQ_max < 1) {
         std::stringstream error;
         error << "DiskDFJK::transform_half: the buffer of " << H_size << " doubles holds no auxiliary function: "
               << fixed << " + nQ x " << per_row << " needed (" << nthreads << " threads, " << np_max
-              << " partners at most, " << n_o << " columns, " << nbf << " AO functions"
+              << " partners at most, " << sum_cols << " columns over " << chunks.size() << " pieces and " << max_cols
+              << " in the widest, " << nbf << " AO functions"
               << (is_core_ ? "" : ", the block's rows read from the file") << ").";
         throw PSIEXCEPTION(error.str());
     }
-    if (is_core_ && (!Qmn_ || static_cast<size_t>(Qmn_->rowspi()[0]) != naux))
-        throw PSIEXCEPTION("DiskDFJK::transform_half: the in-core tensor does not hold the auxiliary basis' rows.");
+    auto core_tensor = [this](HalfTensor tensor) -> const SharedMatrix& {
+        switch (tensor) {
+            case HalfTensor::Left:
+                return Qlmn_;
+            case HalfTensor::Right:
+                return Qrmn_;
+            default:
+                return Qmn_;
+        }
+    };
+    auto file_entry = [](HalfTensor tensor) {
+        switch (tensor) {
+            case HalfTensor::Left:
+                return "Left (Q|w|mn) Integrals";
+            case HalfTensor::Right:
+                return "Right (Q|w|mn) Integrals";
+            default:
+                return "(Q|mn) Integrals";
+        }
+    };
+    if (is_core_) {
+        for (const HalfChunk& chunk : chunks) {
+            const SharedMatrix& tensor = core_tensor(chunk.tensor);
+            if (!tensor || static_cast<size_t>(tensor->rowspi()[0]) != naux) {
+                std::stringstream error;
+                error << "DiskDFJK::transform_half: the in-core " << file_entry(chunk.tensor)
+                      << " do not hold the auxiliary basis' rows.";
+                throw PSIEXCEPTION(error.str());
+            }
+        }
+    }
 
-    double* const file_rows = H + n_o * nQ_max * nbf;
+    // Segments of the caller's buffer behind the pieces' H: one block's rows of a tensor when
+    // they come from the file, then per thread QS[q][i] = B_q,(n_i m) over the partners n_i > m
+    // of one AO function m, and Ct[i][o] = L[n_i][o].
+    double* const file_rows = H + sum_cols * nQ_max * nbf;
     double* const QS_tiles = file_rows + (is_core_ ? 0 : nQ_max * ntri);
     double* const Ct_tiles = QS_tiles + nthreads * nQ_max * np_max;
     const std::vector<std::vector<int>>& partners_of = eri_.front()->significant_partners_per_function();
     const std::vector<long int>& pair_index = eri_.front()->function_pairs_to_dense();
-    double** Lp = L->pointer();
     if (!is_core_) {
         psio_->open(unit_, PSIO_OPEN_OLD);
-        if (!psio_->tocentry_exists(unit_, "(Q|mn) Integrals")) {
-            psio_->close(unit_, 1);
-            throw PSIEXCEPTION("DiskDFJK::transform_half: the file holds no (Q|mn) Integrals.");
+        for (const HalfChunk& chunk : chunks) {
+            if (!psio_->tocentry_exists(unit_, file_entry(chunk.tensor))) {
+                psio_->close(unit_, 1);
+                std::stringstream error;
+                error << "DiskDFJK::transform_half: the file holds no " << file_entry(chunk.tensor) << ".";
+                throw PSIEXCEPTION(error.str());
+            }
         }
     }
     timer_on("DiskDFJK: transform_half");
     for (size_t Q0 = 0; Q0 < naux; Q0 += nQ_max) {
         const size_t nQ = std::min(nQ_max, naux - Q0);
-        double* Bp = file_rows;
-        if (is_core_) {
-            Bp = Qmn_->pointer()[Q0];
-        } else {
-            timer_on("DiskDFJK: (Q|mn) Read");
-            psio_address addr = psio_get_address(PSIO_ZERO, (Q0 * ntri) * sizeof(double));
-            psio_->read(unit_, "(Q|mn) Integrals", (char*)file_rows, sizeof(double) * nQ * ntri, addr, &addr);
-            timer_off("DiskDFJK: (Q|mn) Read");
-        }
         timer_on("DiskDFJK: half contraction");
+        size_t chunk_offset = 0;
+        for (const HalfChunk& chunk : chunks) {
+            const size_t n_o = chunk.space->colspi()[0];
+            double** Lp = chunk.space->pointer();
+            double* Bp = file_rows;
+            if (is_core_) {
+                Bp = core_tensor(chunk.tensor)->pointer()[Q0];
+            } else {
+                timer_on("DiskDFJK: (Q|mn) Read");
+                psio_address addr = psio_get_address(PSIO_ZERO, (Q0 * ntri) * sizeof(double));
+                psio_->read(unit_, file_entry(chunk.tensor), (char*)file_rows, sizeof(double) * nQ * ntri, addr, &addr);
+                timer_off("DiskDFJK: (Q|mn) Read");
+            }
 #pragma omp parallel for schedule(dynamic) num_threads(omp_nthread_)
-        for (size_t m = 0; m < nbf; m++) {
-            int rank = 0;
+            for (size_t m = 0; m < nbf; m++) {
+                int rank = 0;
 #ifdef _OPENMP
-            rank = omp_get_thread_num();
+                rank = omp_get_thread_num();
 #endif
-            double* QS = QS_tiles + rank * nQ_max * np_max;
-            double* Ct = Ct_tiles + rank * np_max * n_o;
-            const std::vector<int>& partners = partners_of[m];
-            const size_t rows = partners.size();
-            // The block of the AO function m: the contiguous (n_o x nQ) matrix H_m[o][q].
-            double* Hm = H + m * n_o * nQ;
-            if (rows == 0) {
-                std::fill(Hm, Hm + n_o * nQ, 0.0);
-                continue;
-            }
-            // H_m[o][q] = sum_n Ct[n][o] B_q,(m n). The partners n <= m (ascending) are the
-            // consecutive pairs (m, n) of a tensor row, contracted in place with the row
-            // stride of the tensor; each partner above m is the pair (n, m), gathered by one
-            // strided copy and contracted from the tile.
-            size_t n_lo = 0;
-            while (n_lo < rows && static_cast<size_t>(partners[n_lo]) <= m) n_lo++;
-            for (size_t i = 0; i < rows; i++) C_DCOPY(n_o, Lp[partners[i]], 1, &Ct[i * n_o], 1);
-            if (n_lo) {
-                const long int ij0 = pair_index[(m * (m + 1)) / 2 + partners[0]];
-                C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(n_lo), 1.0, Ct,
-                        static_cast<int>(n_o), &Bp[ij0], static_cast<int>(ntri), 0.0, Hm, static_cast<int>(nQ));
-            }
-            if (rows > n_lo) {
-                for (size_t i = n_lo; i < rows; i++) {
-                    const size_t n = partners[i];
-                    const long int ij = pair_index[(n * (n + 1)) / 2 + m];
-                    C_DCOPY(nQ, &Bp[ij], static_cast<int>(ntri), &QS[i - n_lo], static_cast<int>(np_max));
+                double* QS = QS_tiles + rank * nQ_max * np_max;
+                double* Ct = Ct_tiles + rank * np_max * max_cols;
+                const std::vector<int>& partners = partners_of[m];
+                const size_t rows = partners.size();
+                // H_m[o][q]: the contiguous n_o x nQ block of the AO function m.
+                double* Hm = H + chunk_offset + m * n_o * nQ;
+                if (rows == 0) {
+                    std::fill(Hm, Hm + n_o * nQ, 0.0);
+                    continue;
                 }
-                C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(rows - n_lo), 1.0,
-                        &Ct[n_lo * n_o], static_cast<int>(n_o), QS, static_cast<int>(np_max), n_lo ? 1.0 : 0.0, Hm,
-                        static_cast<int>(nQ));
+                // H_m[o][q] = sum_i Ct[i][o] B_q,(m n_i) over the partners n_i of m. Those with
+                // n_i <= m (ascending) are consecutive pairs (m, n_i) of a tensor row, contracted
+                // in place with the row stride ntri; each n_i > m is the pair (n_i, m), gathered
+                // into QS by one strided copy and contracted from there.
+                size_t n_lo = 0;
+                while (n_lo < rows && static_cast<size_t>(partners[n_lo]) <= m) n_lo++;
+                for (size_t i = 0; i < rows; i++) C_DCOPY(n_o, Lp[partners[i]], 1, &Ct[i * n_o], 1);
+                if (n_lo) {
+                    const long int ij0 = pair_index[(m * (m + 1)) / 2 + partners[0]];
+                    C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(n_lo), 1.0, Ct,
+                            static_cast<int>(n_o), &Bp[ij0], static_cast<int>(ntri), 0.0, Hm, static_cast<int>(nQ));
+                }
+                if (rows > n_lo) {
+                    for (size_t i = n_lo; i < rows; i++) {
+                        const size_t n = partners[i];
+                        const long int ij = pair_index[(n * (n + 1)) / 2 + m];
+                        C_DCOPY(nQ, &Bp[ij], static_cast<int>(ntri), &QS[i - n_lo], static_cast<int>(np_max));
+                    }
+                    C_DGEMM('T', 'T', static_cast<int>(n_o), static_cast<int>(nQ), static_cast<int>(rows - n_lo), 1.0,
+                            &Ct[n_lo * n_o], static_cast<int>(n_o), QS, static_cast<int>(np_max), n_lo ? 1.0 : 0.0, Hm,
+                            static_cast<int>(nQ));
+                }
             }
+            chunk_offset += n_o * nQ * nbf;
         }
         timer_off("DiskDFJK: half contraction");
         sink(Q0, nQ, H);

@@ -2182,7 +2182,7 @@ size_t DFHelper::transform_half_partners() const {
     return sp_max;
 }
 size_t DFHelper::transform_half_row_cost(size_t n_o) const {
-    // One row of H, and the AO rows of one auxiliary function from disk.
+    // One row of H, n_o * nbf, plus the AO row of one auxiliary function when it comes from disk.
     return n_o * nbf_ + (AO_core_ ? 0 : small_skips_[nbf_]);
 }
 size_t DFHelper::transform_half_need(size_t n_o, size_t nQ) const {
@@ -2191,27 +2191,48 @@ size_t DFHelper::transform_half_need(size_t n_o, size_t nQ) const {
 size_t DFHelper::transform_half_min_rows() const { return aux_->max_function_per_shell(); }
 void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
                               const std::function<void(size_t, size_t, double*)>& sink) {
+    transform_half(std::vector<HalfChunk>{{HalfTensor::Plain, L}}, H, H_size, sink);
+}
+void DFHelper::transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
+                              const std::function<void(size_t, size_t, double*)>& sink) {
     if (direct_ || direct_iaQ_)
         throw PSIEXCEPTION("DFHelper::transform_half: only the STORE tensor can be half transformed.");
-    if (static_cast<size_t>(L->rowspi()[0]) != nbf_)
-        throw PSIEXCEPTION("DFHelper::transform_half: the space must have nbf rows.");
-    const size_t n_o = L->colspi()[0];
+    if (chunks.empty()) throw PSIEXCEPTION("DFHelper::transform_half: the pass holds no piece.");
+    size_t sum_cols = 0;
+    size_t max_cols = 0;
+    for (const HalfChunk& chunk : chunks) {
+        if (static_cast<size_t>(chunk.space->rowspi()[0]) != nbf_)
+            throw PSIEXCEPTION("DFHelper::transform_half: the space must have nbf rows.");
+        if (chunk.tensor != HalfTensor::Plain) {
+            if (!do_wK_)
+                throw PSIEXCEPTION("DFHelper::transform_half: the range-separated tensors are built for wK only.");
+            if (!AO_core_)
+                throw PSIEXCEPTION("DFHelper::transform_half: the range-separated tensors are held in core only.");
+        }
+        const size_t cols = chunk.space->colspi()[0];
+        sum_cols += cols;
+        max_cols = std::max(max_cols, cols);
+    }
     timer_on("DFH: transform_half");
     if (!AO_core_) stream_check(AO_names_[1], "rb");
 
     const size_t sp_max = transform_half_partners();
-    const size_t fixed = nthreads_ * sp_max * n_o;
-    const size_t per_row = transform_half_row_cost(n_o);
+    // need() is affine in n_o and in nQ: fixed = the threads' tiles of the widest piece,
+    // per_row = one row of every piece of H plus the block's AO row from disk.
+    const size_t fixed = transform_half_need(max_cols, 0);
+    const size_t per_row = transform_half_need(sum_cols, 1) - transform_half_need(sum_cols, 0);
     std::vector<std::pair<size_t, size_t>> Qsteps;
     size_t max_block = 0;
+    // Blocks of whole auxiliary shells: a shell joins the current block while
+    // fixed + rows * per_row <= H_size, else it opens the next one.
     for (size_t i = 0, first = 0, rows = 0; i < Qshells_; i++) {
         const size_t shell_rows = Qshell_aggs_[i + 1] - Qshell_aggs_[i];
-        // Every shell must fit the buffer by itself: it opens a block when the current one is full.
         if (fixed + shell_rows * per_row > H_size) {
             std::stringstream error;
             error << "DFHelper::transform_half: the buffer of " << H_size << " doubles holds no auxiliary shell: "
                   << fixed + shell_rows * per_row << " needed for shell " << i << " of " << shell_rows
-                  << " functions against " << n_o << " columns.";
+                  << " functions against " << sum_cols << " columns over " << chunks.size() << " pieces, "
+                  << max_cols << " in the widest.";
             throw PSIEXCEPTION(error.str());
         }
         if (fixed + (rows + shell_rows) * per_row > H_size) {
@@ -2226,13 +2247,14 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
             max_block = std::max(max_block, rows);
         }
     }
-    double* Mp = Ppq_.get();
-    double* C_buffers = H + n_o * max_block * nbf_;
+    // Buffer layout: the pieces' H, sum_cols * max_block * nbf doubles, then the block's AO
+    // rows when they come from disk, then one sp_max x max_cols tile per thread.
+    double* C_buffers = H + sum_cols * max_block * nbf_;
+    double* file_rows = nullptr;
     if (!AO_core_) {
-        Mp = C_buffers;
+        file_rows = C_buffers;
         C_buffers += max_block * small_skips_[nbf_];
     }
-    double* Bp = L->pointer()[0];
 
     for (size_t j = 0, bcount = 0, block_size; j < Qsteps.size(); j++, bcount += block_size) {
         const size_t start = std::get<0>(Qsteps[j]);
@@ -2241,34 +2263,55 @@ void DFHelper::transform_half(const SharedMatrix& L, double* H, size_t H_size,
         block_size = Qshell_aggs_[stop + 1] - begin;
         if (!AO_core_) {
             timer_on("DFH: Grabbing AOs");
-            grab_AO(start, stop, Mp);
+            grab_AO(start, stop, file_rows);
             timer_off("DFH: Grabbing AOs");
         }
         timer_on("DFH: half contraction");
-        // For AO function k, gather L's rows at k's sparse partners into cbuf, then
-        // H_k[o][q] = sum_m cbuf[m][o] Mp[q][m] (m over those partners) is written whole
-        // by one DGEMM; k is zeroed when it has no sparse partners.
-#pragma omp parallel for schedule(guided) num_threads(nthreads_)
-        for (size_t k = 0; k < nbf_; k++) {
-            int rank = 0;
-#ifdef _OPENMP
-            rank = omp_get_thread_num();
-#endif
-            double* cbuf = C_buffers + rank * sp_max * n_o;
-            double* Hk = H + k * n_o * block_size;
-            const size_t sp_size = small_skips_[k];
-            if (sp_size == 0) {
-                std::fill(Hk, Hk + n_o * block_size, 0.0);
-                continue;
-            }
-            const size_t jump = (AO_core_ ? big_skips_[k] + bcount * sp_size : (big_skips_[k] * block_size) / naux_);
-            for (size_t m = 0, sp_count = 0; m < nbf_; m++) {
-                if (schwarz_fun_index_[k * nbf_ + m]) {
-                    C_DCOPY(n_o, &Bp[m * n_o], 1, &cbuf[sp_count * n_o], 1);
-                    sp_count++;
+        size_t chunk_offset = 0;
+        for (const HalfChunk& chunk : chunks) {
+            const size_t n_o = chunk.space->colspi()[0];
+            double* Bp = chunk.space->pointer()[0];
+            double* Mp = file_rows;
+            if (AO_core_) {
+                switch (chunk.tensor) {
+                    case HalfTensor::Plain:
+                        Mp = Ppq_.get();
+                        break;
+                    case HalfTensor::Left:
+                        Mp = m1Ppq_.get();
+                        break;
+                    case HalfTensor::Right:
+                        Mp = wPpq_.get();
+                        break;
                 }
             }
-            C_DGEMM('T', 'T', n_o, block_size, sp_size, 1.0, cbuf, n_o, &Mp[jump], sp_size, 0.0, Hk, block_size);
+            // For AO function k, gather L's rows at k's sparse partners into cbuf, then
+            // H_k[o][q] = sum_m cbuf[m][o] Mp[q][m] (m over those partners) is written whole
+            // by one DGEMM; k is zeroed when it has no sparse partners.
+#pragma omp parallel for schedule(guided) num_threads(nthreads_)
+            for (size_t k = 0; k < nbf_; k++) {
+                int rank = 0;
+#ifdef _OPENMP
+                rank = omp_get_thread_num();
+#endif
+                double* cbuf = C_buffers + rank * sp_max * max_cols;
+                double* Hk = H + chunk_offset + k * n_o * block_size;
+                const size_t sp_size = small_skips_[k];
+                if (sp_size == 0) {
+                    std::fill(Hk, Hk + n_o * block_size, 0.0);
+                    continue;
+                }
+                const size_t jump =
+                    (AO_core_ ? big_skips_[k] + bcount * sp_size : (big_skips_[k] * block_size) / naux_);
+                for (size_t m = 0, sp_count = 0; m < nbf_; m++) {
+                    if (schwarz_fun_index_[k * nbf_ + m]) {
+                        C_DCOPY(n_o, &Bp[m * n_o], 1, &cbuf[sp_count * n_o], 1);
+                        sp_count++;
+                    }
+                }
+                C_DGEMM('T', 'T', n_o, block_size, sp_size, 1.0, cbuf, n_o, &Mp[jump], sp_size, 0.0, Hk, block_size);
+            }
+            chunk_offset += n_o * block_size * nbf_;
         }
         timer_off("DFH: half contraction");
         sink(begin, block_size, H);

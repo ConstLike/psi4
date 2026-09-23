@@ -238,22 +238,41 @@ class PSI_API DFHelper {
     /// invoke transformations
     void transform();
 
-    /// Half transform of the STORE tensor streamed over blocks of the auxiliary index:
-    /// for every block [Q0, Q0 + nQ) the sink receives H[n][o][q] = sum_m L[m][o]
-    /// B^{Q0+q}_mn of the space L (nbf x n_o), nbf x n_o x nQ doubles at the start of the
-    /// caller's buffer H of H_size doubles, the metric of the stored tensor folded in:
-    /// the block of the AO function n is the contiguous (n_o x nQ) matrix at H + n n_o nQ,
-    /// the column o the (nbf x nQ) matrix at H + o nQ with leading dimension n_o nQ. The
-    /// blocks are whole auxiliary shells, as many as the buffer holds together with the
-    /// block's AO rows when they come from disk and the threads' rows of the space:
-    /// everything the call works in is a segment of H, nothing is allocated. The tensor
-    /// is read once per call and nothing stays in this object. Refused for the direct
-    /// builds.
+    /// The tensor a half transform reads: the plain B^Q_mn = sum_P (P|Q)^-1/2 (P|mn) of the
+    /// full-range operator, or one of the two factors range-separated exchange is built
+    /// from, Left^Q_mn = sum_P (P|Q)^-1 (P|mn) and Right^Q_mn = (Q|w|mn). The three share
+    /// the sparsity and the row layout; the range-separated two are built for wK only, and
+    /// in core only.
+    enum class HalfTensor { Plain, Left, Right };
+    /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
+    /// columns its rows are contracted with.
+    struct HalfChunk {
+        HalfTensor tensor;
+        SharedMatrix space;
+    };
+
+    /// Half transform of the STORE tensor streamed over blocks of the auxiliary index: for
+    /// every block [Q0, Q0 + nQ) the sink receives the pieces of chunks one after another at
+    /// the start of the caller's buffer H of H_size doubles, piece i at the offset
+    /// sum_{j<i} n_o_j nQ nbf. Piece i holds H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn of
+    /// its space L_i (nbf x n_o_i) over its tensor T_i, the metric of that tensor folded in:
+    /// the block of the AO function n is the contiguous (n_o_i x nQ) matrix at the piece's
+    /// offset + n n_o_i nQ, the column o the (nbf x nQ) matrix at the piece's offset + o nQ
+    /// with leading dimension n_o_i nQ. The blocks are whole auxiliary shells, as many as
+    /// the buffer holds together with the block's AO rows when they come from disk and the
+    /// threads' rows of the widest space: everything the call works in is a segment of H,
+    /// nothing is allocated. Every tensor is read once per block and nothing stays in this
+    /// object. Refused for the direct builds.
+    void transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
+                        const std::function<void(size_t, size_t, double*)>& sink);
+    /// The same over the plain tensor alone, the whole space L in one piece.
     void transform_half(const SharedMatrix& L, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
     /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
     /// blocks of nQ auxiliary functions (H, AO rows from disk, the threads' rows of the
-    /// space); affine in nQ. Valid after initialize().
+    /// space); affine in n_o and in nQ, so a pass of several pieces whose widths sum to
+    /// sum and whose widest is max needs need(max, 0) + need(sum, nQ) - need(sum, 0).
+    /// Valid after initialize().
     size_t transform_half_need(size_t n_o, size_t nQ) const;
     /// The smallest block transform_half() can make: one auxiliary shell (its widest one).
     size_t transform_half_min_rows() const;

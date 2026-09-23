@@ -1005,22 +1005,39 @@ class PSI_API DiskDFJK : public JK {
     bool tensor_in_core() const;
     /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
     /// blocks of nQ auxiliary functions (H, the block's rows read from the file, the
-    /// threads' QS and Ct tiles); affine in nQ. Valid after initialize().
+    /// threads' QS and Ct tiles); affine in n_o and in nQ, so a pass of several pieces
+    /// whose widths sum to sum and whose widest is max needs
+    /// need(max, 0) + need(sum, nQ) - need(sum, 0). Valid after initialize().
     size_t transform_half_need(size_t n_o, size_t nQ) const;
     /// The smallest block transform_half() should be asked for: one auxiliary shell (its widest one).
     size_t transform_half_min_rows() const;
+
+    /// The tensor a half transform reads: the plain B^Q_mn = sum_P (Q|P)^-1/2 (P|mn) of the
+    /// full-range operator, or one of the two factors range-separated exchange is built
+    /// from, Left^Q_mn = sum_P (Q|P)^-1 (P|mn) and Right^Q_mn = (Q|w|mn). The three share
+    /// the sieve and the naux x ntri layout; the range-separated two are built for wK only.
+    enum class HalfTensor { Plain, Left, Right };
+    /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
+    /// columns its rows are contracted with.
+    struct HalfChunk {
+        HalfTensor tensor;
+        SharedMatrix space;
+    };
+
     /// Half transform of the fitted tensor streamed over blocks of the auxiliary index: for
-    /// every block [Q0, Q0 + nQ) the sink receives H[n][o][q] = sum_m L[m][o] B^{Q0+q}_mn
-    /// of the space L (nbf x n_o), nbf x n_o x nQ doubles at the start of the caller's
-    /// buffer H of H_size doubles: the block of the AO function n is the contiguous
-    /// (n_o x nQ) matrix at H + n n_o nQ, the column o the (nbf x nQ) matrix at H + o nQ
-    /// with leading dimension n_o nQ. The blocks are as many rows as the buffer holds
-    /// together with the block's rows of the tensor when they come from the file and the
-    /// threads' QS and Ct tiles: everything the call works in is a segment of H, nothing
-    /// is allocated. The tensor is read once per call (Qmn_ in core, the "(Q|mn)
-    /// Integrals" entry of the psio file otherwise) and nothing stays in this object; the
-    /// J/K temporaries are untouched.
-    void transform_half(const SharedMatrix& L, double* H, size_t H_size,
+    /// every block [Q0, Q0 + nQ) the sink receives the pieces of chunks one after another at
+    /// the start of the caller's buffer H of H_size doubles, piece i at the offset
+    /// sum_{j<i} n_o_j nQ nbf. Piece i holds H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn of
+    /// its space L_i (nbf x n_o_i) over its tensor T_i: the block of the AO function n is
+    /// the contiguous (n_o_i x nQ) matrix at the piece's offset + n n_o_i nQ, the column o
+    /// the (nbf x nQ) matrix at the piece's offset + o nQ with leading dimension n_o_i nQ.
+    /// The blocks are as many rows as the buffer holds together with one block's rows of a
+    /// tensor when they come from the file and the threads' QS and Ct tiles: everything the
+    /// call works in is a segment of H, nothing is allocated. Every tensor is read once per
+    /// block (Qmn_, Qlmn_, Qrmn_ in core, the "(Q|mn) Integrals", "Left (Q|w|mn) Integrals"
+    /// and "Right (Q|w|mn) Integrals" entries of the psio file otherwise) and nothing stays
+    /// in this object; the J/K temporaries are untouched.
+    void transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
 
     /// Destructor
