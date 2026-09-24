@@ -99,41 +99,36 @@ void build_base_densities(const studio::Cassette&   cassette,
                           const SharedMatrix&     Ca,
                           const SharedMatrix&     H);
 
-/// The tensor a piece of a pass reads: the plain fitted tensor B^Q_mn of the full-range
-/// operator, or the right factor range-separated exchange is built from beside it,
+/// The tensor a piece of a pass reads: Plain is the fitted tensor B^Q_mn of the full-range
+/// operator; Right is the factor used alongside Plain to build range-separated exchange,
 /// Right^Q_mn = sum_P (Q|P)^-1/2 (P|w|mn).
 enum class PassTensor { Plain, Right };
 
-/// One piece of a pass: the tensor to read and the space whose columns its rows are
-/// contracted with.
+/// One piece of a pass: the tensor to read and the space L (nbf x n_o), contracted over
+/// its AO rows; each column o of L gives one output column.
 struct PassChunk {
     PassTensor tensor;
     SharedMatrix space;
 };
 
-/// The half transform of a DF backend's fitted tensors:
-/// run(chunks, H, H_size, sink) streams the pieces of chunks over blocks [Q0, Q0 + nQ) of
-/// the auxiliary index into the caller's buffer, piece i at the offset sum_{j<i} n_o_j nQ
-/// nbf and holding H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn of its space L_i (nbf x n_o_i)
-/// over its tensor T_i (the block of the AO function n a contiguous (n_o_i x nQ) matrix, the
-/// column o the (nbf x nQ) matrix at the piece's offset + o nQ with leading dimension
-/// n_o_i nQ), working entirely in segments of that buffer and calling the sink once per
-/// block (the contract of DFHelper::transform_half and DiskDFJK::transform_half);
-/// need(n_o, nQ) is the buffer that lets a space of n_o columns go in blocks of at most nQ
-/// rows, affine in both arguments; min_rows the smallest block the source should be asked
-/// for (one auxiliary shell); naux the tensor's rows; label names the backend and where its
-/// tensors live at the time of the call; release moves the backend's in-core tensors to its
-/// files and frees them, returning the bytes freed (0 when nothing is held in core or the
-/// backend has no files to move them to), after which run reads the files and need grows
-/// by their rows.
+/// The half transform of a DF backend's fitted tensors, streamed piece by piece into a
+/// caller-owned buffer.
 struct HalfTransformSource {
+    /// run(chunks, H, H_size, sink) streams the pieces over blocks [Q0, Q0 + nQ) of the
+    /// auxiliary index into H and calls sink(Q0, nQ, H) once per block; the layout of H
+    /// and its equation are those of DFHelper::transform_half and DiskDFJK::transform_half.
     std::function<void(const std::vector<PassChunk>&, double*, size_t,
                        const std::function<void(size_t, size_t, double*)>&)>
         run;
+    /// need(n_o, nQ) is the buffer size that lets a space of n_o columns go in blocks of at
+    /// most nQ rows; affine in both arguments.
     std::function<size_t(size_t, size_t)> need;
-    size_t min_rows;
-    size_t naux;
-    std::function<std::string()> label;
+    size_t min_rows;  ///< smallest block the source should be asked for (one auxiliary shell)
+    size_t naux;      ///< the tensor's rows
+    std::function<std::string()> label;  ///< names the backend and where its tensors live
+    /// Moves the backend's in-core tensors to its files and frees them, returning the bytes
+    /// freed (0 when nothing is held in core or the backend has no files to move them to),
+    /// after which run reads the files and need grows by their rows.
     std::function<size_t()> release;
 };
 

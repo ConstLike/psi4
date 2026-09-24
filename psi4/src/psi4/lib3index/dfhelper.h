@@ -111,11 +111,11 @@ class PSI_API DFHelper {
     ///
     void set_AO_core(bool core) { AO_core_ = core; }
     bool get_AO_core() { return AO_core_; }
-    /// Moves the in-core AO tensors of the STORE method to the AO files the out-of-core
-    /// build writes (Ppq_ to the one it reads, wPpq_ under wK to a second one in the same
-    /// pQq layout), frees them and goes on out of core with the memory lowered by what was
-    /// freed. Returns the bytes freed: 0 when the AOs are not held in core. Out of core, the
-    /// half transform reads both tensors from their files; compute_JK refuses wK.
+    /// Spills the in-core STORE AO tensors to the out-of-core build's files (Ppq_, and
+    /// wPpq_ under do_wK_, in the same pQq layout) and frees them, lowering memory_ by
+    /// what was freed. Returns the bytes freed, or 0 if the AOs were not in core. Once
+    /// out of core, the half transform reads both tensors from disk, and compute_JK
+    /// refuses wK.
     size_t release_AO_core();
 
     /// Sets the flag to release early the memory storing in-core AO integrals.
@@ -142,9 +142,9 @@ class PSI_API DFHelper {
     void set_metric_pow(double m_pow) { mpower_ = m_pow; }
     double get_metric_pow() { return mpower_; }
 
-    /// The fitting metric (Q|R)^m_pow as an naux x naux matrix, after initialize(): the
-    /// power the AO build formed (kept on disk or in core for the object's lifetime), or
-    /// a new one from the stored metric with this object's fitting condition.
+    /// Returns (Q|R)^m_pow as an naux x naux matrix. Valid after initialize(). Reuses the
+    /// power the AO build made (from metrics_ if held in core, else from disk); other
+    /// powers are computed from the stored metric with this object's fitting condition.
     SharedMatrix metric_power_matrix(double m_pow);
 
     ///
@@ -244,31 +244,29 @@ class PSI_API DFHelper {
     /// one; wK_mn = sum_{Q,l,s} C_la B^Q_ml Right^Q_ns C_sa. The two share the sparsity and
     /// the row layout; Right is built for wK only, in core (on disk after release_AO_core).
     enum class HalfTensor { Plain, Right };
-    /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
-    /// columns its rows are contracted with.
+    /// One piece of a half transform: the tensor to read and the space L (nbf x n_o),
+    /// contracted over its AO rows; each column o of L gives one output column.
     struct HalfChunk {
         HalfTensor tensor;
         SharedMatrix space;
     };
 
-    /// Half transform of the STORE tensor streamed over blocks of the auxiliary index: for
-    /// every block [Q0, Q0 + nQ) the sink receives the pieces of chunks one after another at
-    /// the start of the caller's buffer H of H_size doubles, piece i at the offset
-    /// sum_{j<i} n_o_j nQ nbf. Piece i holds H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn of
-    /// its space L_i (nbf x n_o_i) over its tensor T_i, the metric of that tensor folded in:
-    /// the block of the AO function n is the contiguous (n_o_i x nQ) matrix at the piece's
-    /// offset + n n_o_i nQ, the column o the (nbf x nQ) matrix at the piece's offset + o nQ
-    /// with leading dimension n_o_i nQ. The blocks are whole auxiliary shells, as many as
-    /// the buffer holds together with the block's AO rows when they come from disk and the
-    /// threads' rows of the widest space: everything the call works in is a segment of H,
-    /// nothing is allocated. Every tensor is read once per block and nothing stays in this
-    /// object. Refused for the direct builds.
+    /// Half transform of the STORE tensor(s) named in `chunks`, streamed over blocks
+    /// [Q0, Q0+nQ) of the auxiliary index; STORE only, refused for the direct builds.
+    /// For piece i (tensor T_i, metric folded in, space L_i of nbf x n_o_i columns):
+    ///   H[n][o][q] = sum_m L_i[m][o] T_i^{Q0+q}_mn
+    /// Pieces sit back to back in H: piece i starts at offset sum_{j<i} n_o_j*nQ*nbf, its
+    /// AO row n at + n*n_o_i*nQ, column o at + o*nQ, leading dimension n_o_i*nQ.
+    /// sink(Q0, nQ, H) is called once per block; blocks are whole auxiliary shells sized
+    /// to fit H_size doubles together with the block's AO rows (when read from disk) and
+    /// one per-thread tile per space. Nothing beyond H is allocated, and every tensor is
+    /// read once per block.
     void transform_half(const std::vector<HalfChunk>& chunks, double* H, size_t H_size,
                         const std::function<void(size_t, size_t, double*)>& sink);
-    /// Doubles transform_half() needs in its buffer for a space of n_o columns to go in
-    /// blocks of nQ auxiliary functions (H, AO rows from disk, the threads' rows of the
-    /// space); affine in n_o and in nQ, so a pass of several pieces whose widths sum to
-    /// sum and whose widest is max needs need(max, 0) + need(sum, nQ) - need(sum, 0).
+    /// Doubles transform_half() needs in H to process a space of n_o columns in blocks of
+    /// nQ auxiliary functions (covers H itself, AO rows read from disk, and the per-thread
+    /// tiles). Affine in n_o and nQ: for a pass of several pieces whose widths sum to `sum`
+    /// with widest `max`, the buffer needs need(max, 0) + need(sum, nQ) - need(sum, 0).
     /// Valid after initialize().
     size_t transform_half_need(size_t n_o, size_t nQ) const;
     /// The smallest block transform_half() can make: one auxiliary shell (its widest one).
@@ -438,7 +436,7 @@ class PSI_API DFHelper {
                                             std::vector<std::shared_ptr<TwoBodyAOInt>> eri);
 
     void contract_metric_AO_core_symm(double* Qpq, double* Ppq, double* metp, size_t begin, size_t end);
-    // The rows of the auxiliary shells [start, stop] of the AO file `file` into Mp.
+    // Reads the rows of auxiliary shells [start, stop] of AO file `file` into Mp.
     void grab_AO(const std::string& file, const size_t start, const size_t stop, double* Mp);
     // transform_half's widest sparse-partner row, and the buffer cost of one auxiliary
     // function for a space of n_o columns.
@@ -618,7 +616,7 @@ class PSI_API DFHelper {
                    std::vector<std::vector<double>>& D_buffers, size_t bcount, size_t block_size);
     void compute_J_symm(std::vector<SharedMatrix> D, std::vector<SharedMatrix> J, double* Mp, double* T1p, double* T2p,
                         std::vector<std::vector<double>>& D_buffers, size_t bcount, size_t block_size);
-    // K (if do_K) and wK (if do_wK_) of one Q block, sharing the left half transform
+    // Computes K (if do_K) and wK (if do_wK_) for one Q block, sharing the left half transform.
     void compute_K(std::vector<SharedMatrix> Cleft, std::vector<SharedMatrix> Cright, std::vector<SharedMatrix> K,
                    std::vector<SharedMatrix> wK, double* Tp, double* Jtmp, double* Mp, size_t bcount, size_t block_size,
                    std::vector<std::vector<double>>& C_buffers, bool do_K, bool lr_symmetric);

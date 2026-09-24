@@ -296,13 +296,10 @@ public:
     virtual void print_header() const = 0;
 };
 
-/// Three-index intermediates of the single-density DF gradient
-/// (set_Ca..set_Dt path: one entry per K stream, (A|ij) and (A|w|ij) under
-/// LRC) and of the window path (W, Ww, Y_t, Yw_t), each naux x cols row-major,
-/// identified by (PSIO unit, name). Each entry is held in core while it fits
-/// what is left of the budget, in declaration order, else striped on its PSIO
-/// unit; consumers address row blocks through write_rows() / rows() and
-/// transform through metric_transform() without seeing the backend.
+/// Three-index intermediates of the DF gradient, each naux x cols row-major:
+/// single-density path one entry per K stream ((A|ij), and (A|w|ij) under
+/// LRC), window path W, Ww, Y_t, Yw_t. Storage (core or PSIO) is described at
+/// the definition in jk_grad.cc.
 class DFJKGradStripes;
 
 /// Density-fitted J/K/wK gradient engine. Single-density path (set_Ca..set_Dt,
@@ -398,10 +395,11 @@ protected:
     /// Window path, per slot: its content and the small factors of
     /// build_window_terms that form_window_rows expands per aux block. hasK:
     /// exchange content under do_K / do_wK (the band factors from W, Y_t);
-    /// active: contributes at all. OmK, OmZ (n_p^2) and T3 (nact^2 x n_p) are
-    /// the occupation-weight tables of the exchange band; MJd, NJd (naux x
-    /// n_p) the diagonals and MJc (naux x nact^2) the active block of the
-    /// Coulomb factors.
+    /// has_z/has_car/has_tile: the slot carries a response, carriers, or a
+    /// tile; active: contributes at all. OmK, OmZ (n_p^2) and T3 (nact^2 x
+    /// n_p) are the occupation-weight tables of the exchange band; MJd, NJd
+    /// (naux x n_p) the diagonals and MJc (naux x nact^2) the active block
+    /// of the Coulomb factors.
     struct WindowSlotFactors {
         bool active = false;
         bool hasK = false;

@@ -82,7 +82,7 @@ size_t DiskDFJK::memory_estimate() {
     size_t three_memory = ((size_t)auxiliary_->nbf()) * n_function_pairs_;
     size_t two_memory = 2 * ((size_t)auxiliary_->nbf()) * auxiliary_->nbf();
 
-    // wK keeps two resident naux x n_function_pairs tensors: plain and fitted Right.
+    // wK keeps two resident naux x n_function_pairs tensors, Qmn_ and the fitted Qrmn_.
     if (do_wK_) { three_memory *= 2; }
 
     size_t memory = three_memory + two_memory;

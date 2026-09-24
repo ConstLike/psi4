@@ -184,6 +184,27 @@ void build_base_densities(const studio::Cassette&   cassette,
     }
 }
 
+// The pass's chunks in the backend's own chunk type (DFHelper or DiskDFJK).
+template <class Backend>
+static std::vector<typename Backend::HalfChunk> half_pieces(const std::vector<PassChunk>& chunks) {
+    using Tensor = typename Backend::HalfTensor;
+    std::vector<typename Backend::HalfChunk> pieces;
+    pieces.reserve(chunks.size());
+    for (const PassChunk& c : chunks) {
+        Tensor tensor = Tensor::Plain;
+        switch (c.tensor) {
+            case PassTensor::Plain:
+                tensor = Tensor::Plain;
+                break;
+            case PassTensor::Right:
+                tensor = Tensor::Right;
+                break;
+        }
+        pieces.push_back({tensor, c.space});
+    }
+    return pieces;
+}
+
 std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_right) {
     if (auto* mem_df = dynamic_cast<MemDFJK*>(&jk)) {
         std::shared_ptr<DFHelper> dfh = mem_df->dfh();
@@ -191,21 +212,7 @@ std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_
             HalfTransformSource src;
             src.run = [dfh](const std::vector<PassChunk>& chunks, double* H, size_t H_size,
                             const std::function<void(size_t, size_t, double*)>& sink) {
-                std::vector<DFHelper::HalfChunk> pieces;
-                pieces.reserve(chunks.size());
-                for (const PassChunk& c : chunks) {
-                    DFHelper::HalfTensor tensor = DFHelper::HalfTensor::Plain;
-                    switch (c.tensor) {
-                        case PassTensor::Plain:
-                            tensor = DFHelper::HalfTensor::Plain;
-                            break;
-                        case PassTensor::Right:
-                            tensor = DFHelper::HalfTensor::Right;
-                            break;
-                    }
-                    pieces.push_back({tensor, c.space});
-                }
-                dfh->transform_half(pieces, H, H_size, sink);
+                dfh->transform_half(half_pieces<DFHelper>(chunks), H, H_size, sink);
             };
             src.need = [dfh](size_t n_o, size_t nQ) { return dfh->transform_half_need(n_o, nQ); };
             src.min_rows = dfh->transform_half_min_rows();
@@ -221,21 +228,7 @@ std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_
             HalfTransformSource src;
             src.run = [disk](const std::vector<PassChunk>& chunks, double* H, size_t H_size,
                              const std::function<void(size_t, size_t, double*)>& sink) {
-                std::vector<DiskDFJK::HalfChunk> pieces;
-                pieces.reserve(chunks.size());
-                for (const PassChunk& c : chunks) {
-                    DiskDFJK::HalfTensor tensor = DiskDFJK::HalfTensor::Plain;
-                    switch (c.tensor) {
-                        case PassTensor::Plain:
-                            tensor = DiskDFJK::HalfTensor::Plain;
-                            break;
-                        case PassTensor::Right:
-                            tensor = DiskDFJK::HalfTensor::Right;
-                            break;
-                    }
-                    pieces.push_back({tensor, c.space});
-                }
-                disk->transform_half(pieces, H, H_size, sink);
+                disk->transform_half(half_pieces<DiskDFJK>(chunks), H, H_size, sink);
             };
             src.need = [disk](size_t n_o, size_t nQ) { return disk->transform_half_need(n_o, nQ); };
             src.min_rows = disk->transform_half_min_rows();
@@ -270,9 +263,9 @@ static void pair_exchange_df(const HalfTransformSource& src, const SharedMatrix&
     for (int i = 0; i < n_active; ++i) C_DCOPY(nso, &Cp[0][active_mo[i]], nmo, &Cap[0][i], n_active);
 
     pair_k.assign(static_cast<size_t>(n_active) * n_p, 0.0);
-    // The half transform streams over Q blocks sized to fit this buffer (H, AO rows and the
-    // threads' rows of the space): the whole nso x n_active x naux H when it is within 2^24
-    // doubles, else that cap, and never less than one auxiliary shell's worth.
+    // H_size = min(need(n_active, naux), max(2^24, need(n_active, min_rows))): the whole
+    // nso x n_active x naux tensor when that fits the cap, else the cap itself, but never
+    // less than one auxiliary block's worth.
     std::vector<double> H(std::min(src.need(n_active, src.naux),
                                    std::max<size_t>(1ull << 24, src.need(n_active, src.min_rows))));
     std::vector<double> B;
@@ -361,16 +354,14 @@ void build_jk_cache(
     auto& C_left  = jk.C_left();
     auto& C_right = jk.C_right();
 
-    // reel.K_act carries plain exchange or nothing: wcombine folds K into wK, so
-    // jk.K() is not (mu i|nu i) then.
+    // reel.K_act carries plain exchange (mu i|nu i), or is empty when wcombine folds
+    // K into wK and jk.K() no longer means that.
     const bool wcombine  = functional.is_x_lrc() && jk.get_wcombine();
     const bool have_K    = jk.get_do_K() && !wcombine;
-    // The pair exchange (pk|pk) of the gamma correction is the MO diagonal of
-    // K(c_k c_k^T) = (mu k|nu k). A Fock build without exact exchange never computes
-    // that K (have_K false), so the pairs come from elsewhere: with a DF backend straight
-    // off the half transform of its plain tensor over the active columns, otherwise
-    // from a K-only pass (J off, K on, one rank-1 density per active column) whose
-    // matrices become K slots that the Fock reads at weight zero.
+    // (pk|pk) is the MO diagonal of K(c_k c_k^T) = (mu k|nu k). have_K false means the
+    // Fock build never computes that K, so it is supplemented: via pair_exchange_df off
+    // the DF half transform when available, else a J-off/K-on pass over the n_active
+    // rank-1 densities whose K's the Fock reads at weight zero.
     const bool supplement_K = pair_k_demand && !have_K && !wcombine;
     const std::optional<HalfTransformSource> src =
         supplement_K ? half_transform_source(jk, false) : std::nullopt;

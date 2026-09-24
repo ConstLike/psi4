@@ -1437,25 +1437,11 @@ SharedMatrix column_block(const SharedMatrix& M, int first, int ncol) {
     return blk;
 }
 
-// The window Cocc = [Ca[:, 0:Ncore) | Ca[:, active_mo[i]]] (nso x n_p).
-SharedMatrix window_columns(const SharedMatrix& Ca, int Ncore, const std::vector<int>& active_mo) {
-    const int nso = Ca->rowspi()[0];
-    const int n_active = static_cast<int>(active_mo.size());
-    auto Cocc = std::make_shared<Matrix>("Cocc", nso, Ncore + n_active);
-    double** Cp = Ca->pointer(0);
-    double** Op = Cocc->pointer(0);
-    for (int mu = 0; mu < nso; ++mu) {
-        for (int u = 0; u < Ncore; ++u) Op[mu][u] = Cp[mu][u];
-        for (int i = 0; i < n_active; ++i) Op[mu][Ncore + i] = Cp[mu][active_mo[i]];
-    }
-    return Cocc;
-}
-
 /// RowJK on jk.compute(): the class and pair densities go through the SCF's
 /// JK object as C_left / C_right factor pairs (C_left != C_right, no
 /// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T X Ca with
-/// X = k_scale (K + K^T) + wk_scale (wK + wK^T) over the policy's terms (the
-/// JK object computes wK at the functional's omega, as it did for the SCF).
+/// X = k_scale (K + K^T) + wk_scale (wK + wK^T) (the JK object computes wK at
+/// the functional's omega, as it did for the SCF).
 /// The two-term wK is exact here: this class serves wK only on the 4-index
 /// backends, whose erf kernel is symmetric under bra/ket exchange (a DF backend
 /// with a wK tensor goes to DfRowJK; one without it has no wK and is refused).
@@ -1478,7 +1464,7 @@ class GenericRowJK final : public RowJK {
                 throw std::runtime_error(
                     "REKS cpreks::GenericRowJK: active orbitals must be the contiguous "
                     "window [Ncore, Ncore + n_active).");
-        Cocc_ = window_columns(Ca, Ncore, active_mo);
+        Cocc_ = column_block(Ca, 0, Ncore + n_active_);
         // Right factors of the class densities, shared by every column.
         if (Ncore_ > 0) cr_core_ = column_block(Ca, 0, Ncore_);
         cr_act_.resize(static_cast<size_t>(n_active_));
@@ -1661,7 +1647,7 @@ class DfRowJK final : public RowJK {
 #ifdef _OPENMP
         nth_ = omp_get_max_threads();
 #endif
-        Cocc_ = window_columns(Ca, Ncore, active_mo);
+        Cocc_ = column_block(Ca, 0, Ncore + n_active_);
         debug_ = Process::environment.options.get_int("DEBUG");
         safety_ = Process::environment.options.get_double("SCF_MEM_SAFETY_FACTOR");
         hold_windows();

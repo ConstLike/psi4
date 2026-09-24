@@ -989,7 +989,7 @@ class PSI_API DiskDFJK : public JK {
     virtual void initialize_wK_core();
     virtual void initialize_wK_disk();
 
-    // Widest row of significant partners of one AO function.
+    /// Widest row of significant partners of one AO function.
     size_t transform_half_partners() const;
 
    public:
@@ -1030,8 +1030,8 @@ class PSI_API DiskDFJK : public JK {
     /// one; wK_mn = sum_{Q,l,s} C_la B^Q_ml Right^Q_ns C_sa. The two share the sieve and the
     /// naux x ntri layout; Right is built for wK only.
     enum class HalfTensor { Plain, Right };
-    /// One piece of a half transform: the tensor to read and the space (nbf x n_o) whose
-    /// columns its rows are contracted with.
+    /// One piece of a half transform: the tensor to read and the space L (nbf x n_o),
+    /// contracted over its AO rows; each column o of L gives one output column.
     struct HalfChunk {
         HalfTensor tensor;
         SharedMatrix space;

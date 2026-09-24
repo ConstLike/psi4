@@ -4264,9 +4264,9 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ao->set_name("SI W_ew AO");
 
-        // EKT-SSR: the state's own energy-derivative pair (W~, D), Eq. 15-16 of
-        // Filatov, M.; Lee, S.; Choi, C. H. J. Chem. Theory Comput. 2020, 16,
-        // 4276; read as built, nothing here feeds back into the gradient.
+        // EKT-SSR: the state's own energy-derivative pair (W~, D); Filatov, M.; Lee, S.;
+        // Choi, C. H. J. Chem. Theory Comput. 2020, 16, 4276, Eq. 15-16. Read as built,
+        // nothing here feeds back into the gradient.
         if (options_.get_bool("REKS_EKT")) {
             const std::string tail =
                 " ROOT " + std::to_string(tg.root) + " CASSETTE " + std::to_string(tg.cassette);

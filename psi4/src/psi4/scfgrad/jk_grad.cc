@@ -2010,7 +2010,6 @@ void DFJKGrad::build_Amn_x_terms() {
     }
 
     // => Temporary Gradient Reduction <= //
-    // Adds the per-thread partials onto slot_gradients_.
 
     for (int t = 0; t < df_ints_num_threads_; t++)
         for (int o = 0; o < n_outputs; o++)
