@@ -250,10 +250,10 @@ class PSI_API TwoBodyAOInt {
     const std::vector<std::pair<int, int> >& shell_pairs() const { return shell_pairs_; }
     /// Unique function pair indexing, element m*(m+1)/2 + n (where m>=n) gives the dense index or
     /// -1 if the function pair does not contribute
-    const std::vector<long int> function_pairs_to_dense() const { return function_pairs_reverse_; }
+    const std::vector<long int>& function_pairs_to_dense() const { return function_pairs_reverse_; }
     /// Unique shell pair indexing, element M*(M+1)/2 + N (where M>=N) gives the dense index or
     /// -1 if the shell pair does not contribute
-    const std::vector<long int> shell_pairs_to_dense() const { return shell_pairs_reverse_; }
+    const std::vector<long int>& shell_pairs_to_dense() const { return shell_pairs_reverse_; }
     /// Significant function pairs; for each function it gives a list of functions that contribute to make a function pair
     const std::vector<std::vector<int> >& significant_partners_per_function() const { return function_to_function_; }
     /// Significant shell pairs; for each shell it gives a list of shells that contribute to make a shell pair

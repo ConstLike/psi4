@@ -309,7 +309,8 @@ void REKS::release_uv_potential() {
     }
 }
 
-void REKS::save_density_and_energy() { Dold_->copy(Da_); }
+// REKS keeps no previous density: it has no damping step, the only reader of one.
+void REKS::save_density_and_energy() {}
 
 double REKS::compute_initial_E() { return nuclearrep_ + Da_->vector_dot(H_); }
 
@@ -893,7 +894,6 @@ void REKS::finalize() {
 
     // SCF-iteration state the post-SCF phase never reads: the HF working
     // matrices, the DIIS histories and the solver's orbital snapshots.
-    Dold_.reset();
     G_.reset();
     J_.reset();
     K_.reset();
@@ -2079,7 +2079,6 @@ void REKS::reks_common_init() {
     epsilon_b_ = epsilon_a_;
     Vb_ = Va_;
 
-    Dold_ = SharedMatrix(factory_->create_matrix("D old"));
     G_ = SharedMatrix(factory_->create_matrix("G"));
     J_ = SharedMatrix(factory_->create_matrix("J"));
     K_ = SharedMatrix(factory_->create_matrix("K"));
@@ -3224,11 +3223,11 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     const std::size_t e_Db     = mat_elems(Db_);
     const std::size_t e_H      = mat_elems(H_);
     const std::size_t e_S      = mat_elems(S_);
-    // The HF base's working set: Fock, potential, guess-path G/J/K/wK, the DIIS
-    // density of record and the orthogonalizer.
+    // The HF base's working set: Fock, potential, guess-path G/J/K/wK and the
+    // orthogonalizer.
     const std::vector<std::pair<const char*, SharedMatrix>> hf_base = {
         {"Fa_", Fa_},   {"Fb_", Fb_},   {"Va_", Va_},   {"Vb_", Vb_},   {"G_", G_},
-        {"J_", J_},     {"K_", K_},     {"wK_", wK_},   {"Dold_", Dold_}, {"X_", X_},
+        {"J_", J_},     {"K_", K_},     {"wK_", wK_},   {"X_", X_},
         {"T_", T_},     {"V_", V_},     {"Lagrangian_", Lagrangian_}, {"S_half_", S_half_}};
     std::size_t e_hf = 0;
     for (const auto& kv : hf_base) e_hf += mat_elems(kv.second);

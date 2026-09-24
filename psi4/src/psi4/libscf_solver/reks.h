@@ -75,7 +75,6 @@ namespace scf {
 /// the same across all REKS(N,M) variants.
 class REKS : public HF {
    protected:
-    SharedMatrix Dold_;
     SharedMatrix G_;
     SharedMatrix J_;
     SharedMatrix K_;
