@@ -579,21 +579,21 @@ inline void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int 
     }
 }
 
-/// The exchange of every string on one block into the table rows of xs (set_block done):
-/// the unpolarized worker kw evaluated at the strings' total densities (2 rho_s, 4 gamma_ss,
-/// 2 tau_s), chunk strings per call, its outputs copied into the table columns.
+/// Functional outputs of ids (every row of xs when null) on one block, chunked through the
+/// unpolarized worker kw at each string's total densities (2 rho_s, 4 gamma_ss, 2 tau_s),
+/// and copied into the table rows of xs (set_block done).
 inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansatz, const StringDensities& sd,
-                             ExchangeStrings& xs) {
+                             ExchangeStrings& xs, const std::vector<int>* ids = nullptr) {
     auto& bin = kw.bin;
     double* brho = bin.at("RHO_A")->pointer();
     double* bgam = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
     double* btau = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
-    const int n = static_cast<int>(xs.row.size());
+    const int n = ids ? static_cast<int>(ids->size()) : static_cast<int>(xs.row.size());
     const int ncol = xs.ncol();
     for (int c0 = 0; c0 < n; c0 += chunk) {
         const int nc = std::min(chunk, n - c0);
         for (int j = 0; j < nc; ++j) {
-            const int s = c0 + j;
+            const int s = ids ? (*ids)[c0 + j] : c0 + j;
             const size_t off = (size_t)j * npoints;
             for (int P = 0; P < npoints; ++P) brho[off + P] = 2.0 * sd.rho[s][P];
             if (ansatz >= 1)
@@ -607,8 +607,10 @@ inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansat
         mark = std::chrono::steady_clock::now();
         for (int c = 0; c < ncol; ++c) {
             double* src = vals.at(xs.columns[c].name)->pointer();
-            for (int j = 0; j < nc; ++j)
-                C_DCOPY(npoints, src + (size_t)j * npoints, 1, xs.row[c0 + j] + (size_t)c * npoints, 1);
+            for (int j = 0; j < nc; ++j) {
+                const int s = ids ? (*ids)[c0 + j] : c0 + j;
+                C_DCOPY(npoints, src + (size_t)j * npoints, 1, xs.row[s] + (size_t)c * npoints, 1);
+            }
         }
         kw.t_copy += seconds_since(mark);
     }

@@ -276,8 +276,9 @@ class UV : public VBase {
         };
         Shape shape;
         std::vector<Thread> threads;
-        /// Call-level scratch shared by every thread: weighted-AO active rows per spin,
-        /// written under one lock per microstate, and the MO-projection buffer.
+        /// Pass-level scratch shared by every thread: wa_a_all/wa_b_all the weighted-AO
+        /// rows per spin of one pass's microstates (one lock per microstate on write);
+        /// proj the MO-projection buffer of that pass.
         std::vector<double> wa_a_all, wa_b_all, proj;
     };
     MicrostateScratch ms_scratch_;
