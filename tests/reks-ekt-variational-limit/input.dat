@@ -1,8 +1,8 @@
 #! EKT variational limit (JCTC 2020, p. 10): for a variational target the
-#! relaxed pair of the SI gradient reduces to the SA generalized Fock and the
-#! FON density (Z = 0). Single-state REKS(2,2) (SA weights (1, 0)) on stretched
-#! LiH with a one-configuration SI cassette [[PPS1]]: the EKT of SI root 0
-#! published by gradient() equals the ensemble EKT published by energy() with
+#! relaxed pair of the CP-REKS response reduces to the SA generalized Fock and
+#! the FON density (Z = 0). Single-state REKS(2,2) (SA weights (1, 0)) on
+#! stretched LiH with a one-configuration SI cassette [[PPS1]]: the EKT of SI
+#! root 0 (SI_REKS_PROPERTY_FOR) equals the ensemble EKT published with
 #! no SI cassette, IPs and poles to 1e-8 at d_convergence 1e-10. Both wavefunctions
 #! write their Dyson orbitals as Molden files (Ene = -IP, Occup = pole).
 
@@ -37,9 +37,9 @@ base = {
     "reks_ekt": True,
 }
 
-# SI path: one-configuration cassette, root 0 ordered for the gradient.
-psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_grad=[[0]]))
-g, wfn_si = gradient("hf", dertype=1, return_wfn=True)
+# SI path: one-configuration cassette, relaxed properties of root 0.
+psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_property_for=[["S0"]]))
+e, wfn_si = energy("hf", return_wfn=True)
 ip_si = np.asarray(wfn_si.array_variable("SSR EKT IONIZATION ENERGIES ROOT 0 CASSETTE 0")).flatten()
 pole_si = np.asarray(wfn_si.array_variable("SSR EKT POLE STRENGTHS ROOT 0 CASSETTE 0")).flatten()
 occ_si = np.asarray(wfn_si.array_variable("SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0")).flatten()

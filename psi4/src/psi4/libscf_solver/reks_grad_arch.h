@@ -349,12 +349,21 @@ void diag_dH_all(const Cassette& cassette, int K,
 /// (the KET energy weights the dS rows), root = J; the RHS differentiates
 /// the bilinear form a_I^T (H - E_J S) a_J at frozen coefficients -- the
 /// coupling numerator N_IJ = a_I^T (nabla H - E_J nabla S) a_J.
+///
+/// A state target carries who requested it: gradient (SI_REKS_GRAD),
+/// properties (SI_REKS_PROPERTY_FOR), nac (root of a coupling pair). Only
+/// gradient and nac targets enter the nuclear sweep.
 struct GradTarget {
     int cassette;
     int root;
     std::vector<double> c;
     double E_m;
     std::vector<double> c_bra;
+    bool gradient = false;
+    bool properties = false;
+    bool nac = false;
+
+    bool swept() const { return gradient || nac; }
 };
 
 /// One nonadiabatic-coupling work unit: the directed pair (I -> J) of two
@@ -394,15 +403,29 @@ struct GradDeck {
     /// Nonadiabatic coupling requests; every referenced root also appears in
     /// targets (synthesized when not explicitly ordered).
     std::vector<PairRequest> nac_pairs;
+
+    /// True when a target enters the nuclear sweep.
+    bool has_gradient() const {
+        for (const GradTarget& t : targets)
+            if (t.swept()) return true;
+        return false;
+    }
+    bool has_properties() const {
+        for (const GradTarget& t : targets)
+            if (t.properties) return true;
+        return false;
+    }
 };
 
-/// Build the gradient deck. orders[e] lists the requested roots of cassette e
-/// ({-1} = all physical roots). The followed target is the FIRST-LISTED root
-/// of the first nonempty order list ({-1} follows the lowest root); targets
-/// are stored sorted. Validates every root against its cassette's n_physical,
-/// raises on quasi-degenerate ordered roots (|E_m - E_k| < degen_tol against
-/// any other physical root), and derives the v-range via SA geminals_active
-/// and fon_relax::relax_groups over the union cassette.
+/// Build the response deck. orders[e] lists the gradient roots of cassette e,
+/// prop_orders[e] the property roots ({-1} = all physical roots in either);
+/// a root in both is one target with both flags. The followed target is the
+/// FIRST-LISTED root of the first nonempty gradient order list ({-1} follows
+/// the lowest root); a deck without gradient or NAC targets has followed = -1.
+/// Targets are stored sorted. Validates every root against its cassette's
+/// n_physical, warns on quasi-degenerate roots (|E_m - E_k| < degen_tol
+/// against any other physical root), and derives the v-range via SA
+/// geminals_active and fon_relax::relax_groups over the union cassette.
 ///
 /// nac_orders lists directed root pairs (I, J) of the NAC cassette -- the
 /// first cassette with a nonempty order list, or cassette 0 when every list
@@ -411,13 +434,14 @@ struct GradDeck {
 /// ordered roots of the NAC cassette. Pair roots must be physical (sentinel
 /// and out-of-range roots raise) and distinct; unordered duplicates collapse
 /// to the first listing. Pair roots missing from targets are synthesized
-/// WITHOUT the degen_tol guard: the pair primitives (numerator, gap) stay
+/// without the degen_tol warning: the pair primitives (numerator, gap) stay
 /// well-defined at a degeneracy, unlike an individual state gradient.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
+                        const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
                         const std::vector<std::array<int, 2>>& nac_orders = {},
                         bool nac_all = false);

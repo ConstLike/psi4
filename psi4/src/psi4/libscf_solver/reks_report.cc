@@ -168,11 +168,23 @@ std::string method_label(const studio::Cassette& sa_cassette, int n_si) {
 }
 
 std::string spin_name(int spin2) {
-    static const char* const names[] = {"singlet", "doublet", "triplet",
-                                         "quartet", "quintet", "sextet", "septet"};
+    static const char* const names[] = {"singlet", "doublet", "triplet", "quartet", "quintet",
+                                         "sextet",  "septet",  "octet",   "nonet",   "decet",
+                                         "undecet", "duodecet", "tridecet"};
     const int mult = spin2 + 1;
-    if (mult >= 1 && mult <= 7) return names[mult - 1];
+    if (mult >= 1 && mult <= 13) return names[mult - 1];
     return "2S+1=" + std::to_string(mult);
+}
+
+std::string state_letter(int spin2) {
+    static const char* const letters[] = {"S", "T", "Q", "Sp", "N", "U", "Tr"};
+    if (spin2 < 0 || spin2 > 12 || spin2 % 2 != 0)
+        throw PSIEXCEPTION("REKS state_letter: no state label for 2S = " + std::to_string(spin2));
+    return letters[spin2 / 2];
+}
+
+std::string state_label(int spin2, int k) {
+    return state_letter(spin2) + std::to_string(spin2 == 0 ? k : k + 1);
 }
 
 std::string spin_tag(int spin2) {

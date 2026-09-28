@@ -229,6 +229,9 @@ foreach(test_name aediis-1
                   reks-c2h4-22-sigrad-batch
                   reks-hf_h4_44_nac
                   reks-c2h4-22-mtdm
+                  reks-c2h4-44-veltdm-cassettes
+                  reks-h2o-44-nac-sumrule
+                  reks-sec22-tripletgrad
                   reks-hf_h4_44_ff_dipole
                   reks-ekt-rks-limit
                   reks-ekt-ssr22

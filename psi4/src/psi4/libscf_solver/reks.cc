@@ -200,6 +200,65 @@ int entry_depth(Data& d) {
     return 1 + mx;
 }
 
+// Roots named by one inner list of SI_REKS_PROPERTY_FOR for a cassette of spin 2S.
+// Entries are root indices or strings of comma-separated items, each a root or an
+// inclusive range a..b; a root is a 0-based index or a state label
+// (report::state_label: S{k}, or X{k+1} for 2S > 0) whose letter must be the cassette's.
+std::vector<int> parse_state_list(Data& list, int spin2, int cassette) {
+    const std::string where = "SI_REKS_PROPERTY_FOR (cassette " + std::to_string(cassette) + ")";
+    const std::string letter = reks::report::state_letter(spin2);
+    auto upper = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return s;
+    };
+    auto parse_root = [&](const std::string& tok) {
+        size_t d = 0;
+        while (d < tok.size() && std::isalpha(static_cast<unsigned char>(tok[d]))) ++d;
+        const std::string num = tok.substr(d);
+        if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos)
+            reks::report::input_error(where + ": '" + tok + "' is neither a root index nor a "
+                                      "state label.");
+        const int k = std::stoi(num);
+        if (d == 0) return k;
+        if (upper(tok.substr(0, d)) != upper(letter))
+            reks::report::input_error(where + ": label '" + tok + "' does not name a state of a " +
+                                      reks::report::spin_name(spin2) + " cassette (letter " +
+                                      letter + ").");
+        if (spin2 > 0 && k < 1)
+            reks::report::input_error(where + ": " + reks::report::spin_name(spin2) +
+                                      " states count from " + letter + "1.");
+        return spin2 == 0 ? k : k - 1;
+    };
+    std::vector<int> roots;
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        const std::string t = list[i].type();
+        if (t != "string" && t != "istring") {
+            roots.push_back(list[i].to_integer());
+            continue;
+        }
+        std::string s = list[i].to_string();
+        s.erase(std::remove_if(s.begin(), s.end(),
+                               [](unsigned char c) { return std::isspace(c); }),
+                s.end());
+        size_t pos = 0;
+        while (pos <= s.size()) {
+            const size_t comma = std::min(s.find(',', pos), s.size());
+            const std::string item = s.substr(pos, comma - pos);
+            const size_t dots = item.find("..");
+            if (dots == std::string::npos) {
+                roots.push_back(parse_root(item));
+            } else {
+                const int a = parse_root(item.substr(0, dots));
+                const int b = parse_root(item.substr(dots + 2));
+                if (b < a) reks::report::input_error(where + ": empty range '" + item + "'.");
+                for (int k = a; k <= b; ++k) roots.push_back(k);
+            }
+            pos = comma + 1;
+        }
+    }
+    return roots;
+}
+
 // Qualify a wavefunction-variable name by run sector s. Sector 0 keeps the exact
 // existing name (byte-stable single-sector output). Sector s > 0 becomes
 // "REKS SECTOR s <tail>", where <tail> drops a leading "REKS " when present so
@@ -879,18 +938,11 @@ void REKS::finalize() {
         }
     }
 
-    // EKT: with an SI gradient deck the roots' relaxed pairs exist only inside
-    // the response below (build_si_gradient_data publishes them); without one
+    // EKT: the SI_REKS_PROPERTY_FOR states' relaxed pairs exist only inside the
+    // response below (build_response_data publishes them); without such states
     // the SA-REKS ensemble is the target.
-    if (options_.get_bool("REKS_EKT")) {
-        if (!grad_deck_built_) {
-            publish_ensemble_ekt();
-        } else if (!response_ordered() && reports(2)) {
-            outfile->Printf(
-                "\n  REKS_EKT: SI_REKS_GRAD roots ordered; their EKT is a product of the "
-                "analytic gradient (gradient('reks')) and is not computed by energy().\n");
-        }
-    }
+    const bool properties_ordered = grad_deck_built_ && grad_deck_.has_properties();
+    if (options_.get_bool("REKS_EKT") && !properties_ordered) publish_ensemble_ekt();
 
     // SCF-iteration state the post-SCF phase never reads: the HF working
     // matrices, the DIIS histories and the solver's orbital snapshots.
@@ -903,15 +955,18 @@ void REKS::finalize() {
     gvb_best_Ca_.reset();
     Ca_ref_.reset();
 
-    // CP-REKS response: no derivative integral enters it, so it belongs to the
-    // energy phase, while the SCF JK and XC engines and the driver-built
-    // collocation cache (cleared right after finalize() returns) are alive.
-    // The gradient phase contracts the packed AO result with its own
-    // derivative engines.
-    const bool si_gradient_follows = grad_deck_built_ && response_ordered();
-    if (si_gradient_follows) {
-        sweep_targets_ = build_si_gradient_data();
+    // CP-REKS response carries no derivative integrals, so it runs here in the
+    // energy phase, while the SCF JK/XC engines and the driver's collocation
+    // cache are still alive. It covers relaxed properties for energy() and
+    // gradient() alike, and builds the gradient/NAC sweep base when a first
+    // derivative is ordered, for gradient() to contract with its own
+    // derivative integrals.
+    const bool si_gradient_follows = has_si_gradient_deck() && response_ordered();
+    if (si_gradient_follows || properties_ordered) {
+        sweep_targets_ = build_response_data(si_gradient_follows);
         if (reports(4)) log_post_scf_summary("response");
+    }
+    if (si_gradient_follows) {
         // The gradient's DF engine fits with (A|B)^-1/2 applied twice, at the SCF's fitting
         // condition over the same auxiliary basis: MemDFJK's stored factor is exactly that,
         // sparing a second naux^3 eigendecomposition.
@@ -3592,8 +3647,9 @@ void REKS::build_sa_focks() {
     timer_off("REKS: build_sa_focks");
 }
 
-bool REKS::si_gradient_requested() const {
-    return options_["SI_REKS_GRAD"].has_changed() || options_["SI_REKS_NAC"].has_changed();
+bool REKS::si_response_requested() const {
+    return options_["SI_REKS_GRAD"].has_changed() || options_["SI_REKS_NAC"].has_changed() ||
+           options_["SI_REKS_PROPERTY_FOR"].has_changed();
 }
 
 bool REKS::response_ordered() const {
@@ -3702,7 +3758,7 @@ void REKS::compute_si() {
         reks::scf::fill_missing_si_focks(
             reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
             uv_potential_, reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_,
-            /*keep_full_mo_rows=*/si_gradient_requested());
+            /*keep_full_mo_rows=*/si_response_requested());
     }
     if (reports(4)) log_mo_sweep_split(uv_potential_.get(), "compute_si");
 
@@ -3822,8 +3878,8 @@ void REKS::compute_si() {
     si_computed_ = true;
 
     // Gradient deck: built when SI_REKS_GRAD orders targets or SI_REKS_NAC
-    // orders coupling pairs.
-    if (si_gradient_requested() && !si_results_.empty()) {
+    // orders coupling pairs, or SI_REKS_PROPERTY_FOR names states.
+    if (si_response_requested() && !si_results_.empty()) {
         std::vector<std::vector<int>> grad_orders;
         {
             Data& src = options_["SI_REKS_GRAD"];
@@ -3838,6 +3894,22 @@ void REKS::compute_si() {
                 grad_orders.push_back(std::move(roots));
             }
         }
+        std::vector<std::vector<int>> prop_orders;
+        {
+            Data& src = options_["SI_REKS_PROPERTY_FOR"];
+            const int n = static_cast<int>(src.size());
+            if (n > static_cast<int>(si_cassettes_.size()))
+                reks::report::input_error(
+                    "SI_REKS_PROPERTY_FOR: " + std::to_string(n) + " list(s) for " +
+                    std::to_string(si_cassettes_.size()) + " SI cassette(s).");
+            for (int e = 0; e < n; ++e) {
+                const int spin2 =
+                    catalog_.sector_entry(run_to_blob_[si_cassettes_[e].sector()]).spin2;
+                prop_orders.push_back(parse_state_list(src[e], spin2, e));
+            }
+        }
+        bool any_prop = false;
+        for (const auto& roots : prop_orders) any_prop = any_prop || !roots.empty();
         // SI_REKS_NAC: [I, J] root-pair entries, or the single entry ALL.
         std::vector<std::array<int, 2>> nac_orders;
         bool nac_all = false;
@@ -3874,7 +3946,7 @@ void REKS::compute_si() {
                 reks::report::input_error("SI_REKS_NAC: ALL must be the only entry.");
         }
         const bool any_nac = nac_all || !nac_orders.empty();
-        bool any = any_nac;
+        bool any = any_nac || any_prop;
         for (const auto& roots : grad_orders) any = any || !roots.empty();
         // The deck is built against the SA cassette, so the gradient catalog is
         // probed for the spin manifold that cassette's run sector is bound to.
@@ -3882,13 +3954,13 @@ void REKS::compute_si() {
                        catalog_.data->n_electrons, catalog_.data->n_active_orbitals,
                        catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
                        reks_geminal_widths_)) {
-            // Couplings have no dertype=0 fallback: refuse rather than
-            // silently drop the request.
-            if (any_nac)
+            // Couplings and relaxed properties have no dertype=0 fallback:
+            // refuse rather than silently drop the request.
+            if (any_nac || any_prop)
                 reks::report::input_error(
-                    "SI_REKS_NAC: no analytic gradient catalog is registered "
-                    "for this REKS variant; nonadiabatic couplings have no "
-                    "dertype=0 fallback.");
+                    std::string(any_nac ? "SI_REKS_NAC" : "SI_REKS_PROPERTY_FOR") +
+                    ": no analytic gradient catalog is registered for this REKS "
+                    "variant; the CP-REKS response it needs is unavailable.");
             outfile->Printf(
                 "  SI_REKS_GRAD ordered, but no gradient catalog is registered for "
                 "this REKS variant; no gradient deck built (dertype=0 available).\n");
@@ -3896,7 +3968,7 @@ void REKS::compute_si() {
         }
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
-                catalog_, sa_cassette_, si_cassettes_, si_results_, grad_orders,
+                catalog_, sa_cassette_, si_cassettes_, si_results_, grad_orders, prop_orders,
                 options_.get_double("REKS_GRAD_DEGEN_TOL"), nac_orders, nac_all);
             grad_deck_built_ = true;
         }
@@ -3993,25 +4065,67 @@ void pack_two_electron_entries(
 
 }  // namespace
 
-// Builds one SweepTarget per state root, per NAC residual, and per NAC model
-// coupling: solves the batched CP-REKS response (cpreks::solve_targets), forms
-// the shared B(Z) Lagrangian-Fock block, then packs each target's relaxed and
-// energy-weighted AO densities plus two-electron response entries.
-std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
+void REKS::print_response_targets(const reks::studio::grad::GradDeck& deck) const {
+    if (!reports(2)) return;
+    outfile->Printf("\n         ------------------------------------------------------------\n");
+    outfile->Printf("                                REKS Studio\n");
+    outfile->Printf("                       SI-SA-REKS RELAXED PROPERTIES\n");
+    outfile->Printf("         ------------------------------------------------------------\n\n");
+    outfile->Printf("  ==> Response targets <==\n\n");
+    outfile->Printf("      %-7s %-8s %16s   %s\n", "state", "cassette", "E [Eh]", "requested by");
+    outfile->Printf("      ---------------------------------------------------------------\n");
+    for (const auto& tg : deck.targets) {
+        const int spin2 =
+            catalog_.sector_entry(run_to_blob_[si_cassettes_[tg.cassette].sector()]).spin2;
+        std::vector<std::string> by;
+        if (tg.properties) by.push_back("properties");
+        if (tg.gradient) by.push_back("gradient");
+        for (const auto& pr : deck.nac_pairs) {
+            if (pr.cassette != tg.cassette || (pr.I != tg.root && pr.J != tg.root)) continue;
+            by.push_back("NAC " + reks::report::state_label(spin2, pr.I) + "-" +
+                         reks::report::state_label(spin2, pr.J) +
+                         (tg.gradient || tg.properties ? "" : " (partner)"));
+        }
+        std::string who;
+        for (size_t i = 0; i < by.size(); ++i) who += (i ? ", " : "") + by[i];
+        outfile->Printf("      %-7s %-8d %16.12f   %s\n",
+                        reks::report::state_label(spin2, tg.root).c_str(), tg.cassette, tg.E_m,
+                        who.c_str());
+    }
+    outfile->Printf("      ---------------------------------------------------------------\n");
+    if (deck.has_properties())
+        outfile->Printf("      properties: dipole moment (relaxed density)%s\n",
+                        options_.get_bool("REKS_EKT") ? ", EKT/Dyson (REKS_EKT)" : "");
+}
+
+// Solves the batched CP-REKS response (cpreks::solve_targets) for the response
+// deck, publishes the relaxed properties of its property targets and, when the
+// gradient follows, builds one SweepTarget per swept state root, per NAC
+// residual and per NAC model coupling: the shared B(Z) Lagrangian-Fock block,
+// then each target's relaxed and energy-weighted AO densities plus two-electron
+// response entries.
+std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) {
     if (!grad_deck_built_) {
-        throw PSIEXCEPTION(
-            "REKS::build_si_gradient_data: no gradient deck (set SI_REKS_GRAD).");
+        throw PSIEXCEPTION("REKS::build_response_data: no response deck.");
     }
     if (functional_->needs_xc() && functional_->ansatz() >= 2)
         throw PSIEXCEPTION(
-            "REKS::build_si_gradient_data: no analytic SI gradient for "
+            "REKS::build_response_data: no analytic CP-REKS response for "
             "MGGA functionals; use dertype=0.");
     ScopedStage _ss_grd(stage_bucket(), "grad_response_data");
 
-    outfile->Printf("\n");
-    outfile->Printf("   ==> REKS SI Gradient: Response Data <==\n");
-    outfile->Printf("       targets (ordered roots): %zu\n",
-                    grad_deck_.targets.size());
+    // Without a following gradient only the property targets are solved.
+    reks::studio::grad::GradDeck deck = grad_deck_;
+    if (!gradient_follows) {
+        deck.targets.erase(std::remove_if(deck.targets.begin(), deck.targets.end(),
+                                          [](const reks::studio::grad::GradTarget& t) {
+                                              return !t.properties;
+                                          }),
+                           deck.targets.end());
+        deck.nac_pairs.clear();
+        deck.followed = -1;
+    }
+    print_response_targets(deck);
 
     // (ij|kl) tiles: the compute_si() pool covers every pair the response
     // reads (its keys are a superset of call_sheet_.eri_pairs).
@@ -4029,10 +4143,10 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // Solve deck: the ordered state targets plus one transition column per
     // coupling pair (directed I -> J: bra a_I, ket a_J, dS rows weighted by
     // the ket energy E_J). The pair columns ride the same batched CG;
-    // grad_deck_ itself stays states-only for the sweep and publication
-    // paths, so the state indices [0, n_state_targets) coincide in both.
-    reks::studio::grad::GradDeck solve_deck = grad_deck_;
-    for (const auto& pr : grad_deck_.nac_pairs) {
+    // deck itself stays states-only for the sweep and publication paths, so
+    // the state indices [0, n_state_targets) coincide in both.
+    reks::studio::grad::GradDeck solve_deck = deck;
+    for (const auto& pr : deck.nac_pairs) {
         reks::studio::grad::GradTarget tg;
         tg.cassette = pr.cassette;
         tg.root = pr.J;
@@ -4041,12 +4155,12 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         tg.c_bra = pr.c_I;
         solve_deck.targets.push_back(tg);
     }
-    const size_t n_state_targets = grad_deck_.targets.size();
+    const size_t n_state_targets = deck.targets.size();
 
     ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
-        grad_deck_, sa_cassette_, union_cassette, sa_fons(), reel_.E_L, reks_fon_lower_,
+        deck, sa_cassette_, union_cassette, sa_fons(), reel_.E_L, reks_fon_lower_,
         fon_micro_cfg_.upper_bound);
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
@@ -4110,7 +4224,7 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     if (functional_->needs_xc()) {
         if (!uv_potential_)
             throw PSIEXCEPTION(
-                "REKS::build_si_gradient_data: XC content needs the UV potential "
+                "REKS::build_response_data: XC content needs the UV potential "
                 "of the energy phase for the pattern sweep (none alive).");
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
         // The window MO values on the grid, shared by this sweep (which fills it), every
@@ -4199,13 +4313,13 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // weight w (FON channel).
     std::vector<std::vector<double>> pair_M_active;
     std::vector<std::vector<double>> pair_w;
-    pair_M_active.reserve(grad_deck_.nac_pairs.size());
-    pair_w.reserve(grad_deck_.nac_pairs.size());
-    if (!grad_deck_.nac_pairs.empty()) {
+    pair_M_active.reserve(deck.nac_pairs.size());
+    pair_w.reserve(deck.nac_pairs.size());
+    if (!deck.nac_pairs.empty()) {
         ScopedStage _ss_grf(stage_bucket(), "grad_residual_fon");
         std::vector<std::vector<double>> adiab(si_cassettes_.size());
         std::vector<char> built(si_cassettes_.size(), 0);
-        for (const auto& pr : grad_deck_.nac_pairs) {
+        for (const auto& pr : deck.nac_pairs) {
             const int ce = pr.cassette;
             const auto& cassette = si_cassettes_[ce];
             const auto& sir = si_results_[ce];
@@ -4247,8 +4361,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // residual relaxed density (channels A/C), and the antisymmetric
     // transition density for the half-derivative-overlap channel.
     std::vector<SweepTarget> residuals;
-    residuals.reserve(grad_deck_.nac_pairs.size());
-    if (!grad_deck_.nac_pairs.empty()) {
+    residuals.reserve(deck.nac_pairs.size());
+    if (!deck.nac_pairs.empty()) {
         ScopedStage _ss_grn(stage_bucket(), "grad_residual_nac");
         const int N_act = static_cast<int>(active_mo_indices_.size());
         const int nbf = Ca->rowspi()[0];
@@ -4257,8 +4371,8 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
             for (int a = 0; a < N_act; ++a)
                 C_active->set(mu, a, Ca->get(mu, active_mo_indices_[a]));
 
-        for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
-            const auto& pr = grad_deck_.nac_pairs[pidx];
+        for (size_t pidx = 0; pidx < deck.nac_pairs.size(); ++pidx) {
+            const auto& pr = deck.nac_pairs[pidx];
             const auto rdens = reks::response::build_residual_densities(
                 rot, fsys, aeff, pair_resids[pidx].B, sa_cassette_, reel_,
                 Ncore_, active_mo_indices_, pair_resids[pidx].z_M,
@@ -4303,10 +4417,28 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         }
     }
 
+    // Relaxed properties of the property targets: P^r (AO) and the dipole
+    // mu = mu_nuc + tr(P^r d), d the AO dipole integrals (electron charge
+    // included, origin 0); with REKS_EKT the EKT on the pair (W, P^r).
+    struct PropertyState {
+        int cassette;
+        int root;
+        SharedMatrix P_mo;
+        SharedMatrix W_mo;
+        std::array<double, 3> mu;
+    };
+    std::vector<PropertyState> props;
+    std::vector<SharedMatrix> ao_dipole;
+    Vector3 mu_nuc;
+    if (deck.has_properties()) {
+        ao_dipole = std::make_shared<MintsHelper>(basisset_)->ao_dipole();
+        mu_nuc = molecule_->nuclear_dipole();
+    }
+
     std::vector<SweepTarget> out;
     ScopedStage _ss_gax(stage_bucket(), "grad_assemble_X");
-    for (size_t t = 0; t < grad_deck_.targets.size(); ++t) {
-        const auto& tg = grad_deck_.targets[t];
+    for (size_t t = 0; t < deck.targets.size(); ++t) {
+        const auto& tg = deck.targets[t];
         const auto& sol = sols[t];
         const auto dens = reks::response::build_target_densities(
             rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
@@ -4316,26 +4448,26 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         d.kind = SweepKind::State;
         d.cassette = tg.cassette;
         d.root = tg.root;
-        d.followed = (static_cast<int>(t) == grad_deck_.followed);
+        d.followed = (static_cast<int>(t) == deck.followed);
         d.E = tg.E_m;
         d.C_eff = dens.C_eff;
         d.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
         d.P_ao->set_name("SI P_relax AO");
-        d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
-        d.W_ao->set_name("SI W_ew AO");
 
-        // EKT-SSR: the state's own energy-derivative pair (W~, D); Filatov, M.; Lee, S.;
-        // Choi, C. H. J. Chem. Theory Comput. 2020, 16, 4276, Eq. 15-16. Read as built,
-        // nothing here feeds back into the gradient.
-        if (options_.get_bool("REKS_EKT")) {
-            const std::string tail =
-                " ROOT " + std::to_string(tg.root) + " CASSETTE " + std::to_string(tg.cassette);
-            publish_ekt(dens.W_ew, dens.P_relax, si_cassettes_[tg.cassette].sector(),
-                        "SSR State S" + std::to_string(tg.root) + " of cassette " +
-                            std::to_string(tg.cassette) + " (relaxed gradient pair)",
-                        reks::report::method_label(sa_cassette_,
-                                                   si_cassettes_[tg.cassette].n_configs()),
-                        [&](const std::string& what) { return "SSR " + what + tail; });
+        if (tg.properties) {
+            auto root_name = [&](const std::string& what) {
+                return "SSR ROOT " + std::to_string(tg.root) + " " + what + " CASSETTE " +
+                       std::to_string(tg.cassette);
+            };
+            PropertyState ps{tg.cassette, tg.root, dens.P_relax, dens.W_ew, {}};
+            auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
+            for (int k = 0; k < 3; ++k) {
+                ps.mu[k] = mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]);
+                mu->set(0, 0, k, ps.mu[k]);
+            }
+            set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
+            set_array_variable(root_name("RELAXED DIPOLE"), mu);
+            props.push_back(std::move(ps));
         }
 
         if (reports(4)) {
@@ -4358,6 +4490,9 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
             dens.W_ew->print();
         }
 
+        if (!gradient_follows || !tg.swept()) continue;
+        d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
+        d.W_ao->set_name("SI W_ew AO");
         pack_two_electron_entries(
             Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
             Ncore_, active_mo_indices_, "SI", d.resp, d.tile_W);
@@ -4365,6 +4500,47 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
         out.push_back(std::move(d));
     }
     _ss_gax.release();
+
+    // Dipole table per cassette, then the EKT-SSR of each property state on its
+    // own energy-derivative pair (W~, D); Filatov, M. et al. J. Chem. Theory
+    // Comput. 2020, 16, 4276, Eq. 15-16.
+    for (size_t i = 0; i < props.size() && reports(2); ++i) {
+        const int ce = props[i].cassette;
+        if (i > 0 && props[i - 1].cassette == ce) continue;
+        const int spin2 = catalog_.sector_entry(run_to_blob_[si_cassettes_[ce].sector()]).spin2;
+        outfile->Printf("\n  ==> Dipole Moment (relaxed density), cassette %d <==\n\n", ce);
+        outfile->Printf("      %-6s %18s %18s %18s %16s %8s\n", "State", "X", "Y", "Z", "|mu|",
+                        "[D]");
+        outfile->Printf("      ---------------------------------------------------------------"
+                        "--------------------\n");
+        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
+            const auto& m = props[j].mu;
+            const double norm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+            outfile->Printf("      %-6s %18.12f %18.12f %18.12f %16.12f %8.4f\n",
+                            reks::report::state_label(spin2, props[j].root).c_str(), m[0], m[1],
+                            m[2], norm, norm * pc_dipmom_au2debye);
+        }
+        outfile->Printf("      ---------------------------------------------------------------"
+                        "--------------------\n");
+        outfile->Printf("      e a0; nuclear + electronic -tr(P^r mu).\n");
+        outfile->Printf("      python: \"SSR ROOT k RELAXED DIPOLE CASSETTE %d\", "
+                        "\"SSR ROOT k RELAXED DENSITY CASSETTE %d\"\n", ce, ce);
+    }
+    if (options_.get_bool("REKS_EKT")) {
+        for (const auto& ps : props) {
+            const auto& cassette = si_cassettes_[ps.cassette];
+            const int spin2 = catalog_.sector_entry(run_to_blob_[cassette.sector()]).spin2;
+            const std::string tail =
+                " ROOT " + std::to_string(ps.root) + " CASSETTE " + std::to_string(ps.cassette);
+            publish_ekt(ps.W_mo, ps.P_mo, cassette.sector(),
+                        "SSR State " + reks::report::state_label(spin2, ps.root) +
+                            " of cassette " + std::to_string(ps.cassette) +
+                            " (relaxed pair W, P^r)",
+                        reks::report::method_label(sa_cassette_,
+                                                   static_cast<int>(cassette.K_indices.size())),
+                        [&](const std::string& what) { return "SSR " + what + tail; });
+        }
+    }
 
     // Residuals ride behind the states: the sweep publishes each pair's
     // residual before its model composes d_full = model + residual.
@@ -4374,10 +4550,10 @@ std::vector<REKS::SweepTarget> REKS::build_si_gradient_data() {
     // the Hellmann-Feynman coupling N_IJ = a_I^T (dH - E_J dS) a_J. sol/dens
     // come from this pair's transition column sols[n_state_targets + pidx]
     // (bra a_I, ket a_J, E_J baked in); the sweep scales by 1 / (E_J - E_I).
-    ScopedStage _ss_gmn(grad_deck_.nac_pairs.empty() ? nullptr : stage_bucket(),
+    ScopedStage _ss_gmn(deck.nac_pairs.empty() ? nullptr : stage_bucket(),
                         "grad_model_nac");
-    for (size_t pidx = 0; pidx < grad_deck_.nac_pairs.size(); ++pidx) {
-        const auto& pr = grad_deck_.nac_pairs[pidx];
+    for (size_t pidx = 0; pidx < deck.nac_pairs.size(); ++pidx) {
+        const auto& pr = deck.nac_pairs[pidx];
         const size_t ti = n_state_targets + pidx;
         const auto& tg = solve_deck.targets[ti];
         const auto& sol = sols[ti];
@@ -7177,7 +7353,7 @@ void REKS::register_si_wfn_variables(int K, int s,
                         M->pointer(0)[i], 1);
             return M;
         };
-        record_k_only("SSR COEFFICIENTS", make_sq("SSR COEFFICIENTS", sir.coeffs, sir.n_show(n)));
+        record_k_only("SSR COEFFICIENTS", make_sq("SSR COEFFICIENTS", sir.coeffs, n_rep));
         // pre-diagonalization
         record_k_only("SSR HAMILTONIAN", make_sq("SSR HAMILTONIAN", sir.hamiltonian, n));
 
@@ -7199,7 +7375,7 @@ void REKS::register_si_wfn_variables(int K, int s,
                 for (int s = 0; s < b; ++s) {
                     const double v = tile[static_cast<size_t>(r) * b + s];
                     if (v == 0.0) continue;
-                    // row-major i*n + j, exact below 2^53
+                    // flat index idx[r]*n + idx[s], exact below 2^53
                     dst[j][0] = static_cast<double>(static_cast<size_t>(idx[r]) * n + idx[s]);
                     dst[j][1] = v;
                     ++j;
@@ -7235,22 +7411,16 @@ void REKS::register_si_wfn_variables(int K, int s,
         pair_vectors("SSR MAGNETIC TRANSITION DIPOLES", props.mag_dipole);
         pair_vectors("SSR VELOCITY TRANSITION DIPOLES", props.vel_dipole);
 
-        auto osc = std::make_shared<Matrix>("SSR OSCILLATOR STRENGTHS" + suf, n_rep, n_rep);
-        for (int I = 0; I < n_rep; ++I)
-            for (int J = I + 1; J < n_rep; ++J) {
-                const double f = props.osc_str[reks::si_pair_index(I, J, n_rep)];
-                osc->set(0, I, J, f);
-                osc->set(0, J, I, f);
-            }
-        record("SSR OSCILLATOR STRENGTHS", osc);
-
+        auto osc = std::make_shared<Matrix>("SSR OSCILLATOR STRENGTHS" + suf, n_pairs, 1);
         auto osc_vel = std::make_shared<Matrix>("SSR OSCILLATOR STRENGTHS VELOCITY" + suf, n_pairs, 1);
         auto rot = std::make_shared<Matrix>("SSR ROTATORY STRENGTHS" + suf, n_pairs, 2);
         for (int idx = 0; idx < n_pairs; ++idx) {
+            osc->set(0, idx, 0, props.osc_str[idx]);
             osc_vel->set(0, idx, 0, props.osc_vel[idx]);
             rot->set(0, idx, 0, props.rot_len[idx]);
             rot->set(0, idx, 1, props.rot_vel[idx]);
         }
+        record("SSR OSCILLATOR STRENGTHS", osc);
         record("SSR OSCILLATOR STRENGTHS VELOCITY", osc_vel);
         record("SSR ROTATORY STRENGTHS", rot);
     }

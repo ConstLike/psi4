@@ -121,6 +121,16 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         outfile->Printf("    range-separated: x_beta = %.4f   omega = %.4f\n", g_hf_lr,
                         functional->x_omega());
     outfile->Printf("    sweep targets = %zu\n", targets.size());
+    if (!sa_only && reks::report::reports(2)) {
+        const auto n_of = [&](SweepKind k) {
+            return std::count_if(targets.begin(), targets.end(),
+                                 [k](const SweepTarget& s) { return s.kind == k; });
+        };
+        const auto n_pairs = n_of(SweepKind::NacModel);
+        outfile->Printf("    Response: Z-vectors of the energy phase (%td states%s).\n",
+                        n_of(SweepKind::State),
+                        n_pairs ? (", " + std::to_string(n_pairs) + " NAC pairs").c_str() : "");
+    }
     if (sa_only) {
         const auto& sa = targets.front();
         outfile->Printf("    tr(P_SA . S) = %.10f  (N_e = %d)   |W_SA| (max) = %.3e\n",
@@ -319,17 +329,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     SharedMatrix followed_total;
     reks::ScopedStage _ss_asm(stages, "grad_assemble");
 
-    // Relaxed dipole of each SI state: mu = mu_nuc + sum_{mu nu} P^r D, reusing P^r
-    // from the one-electron gradient terms above. AO dipole integrals carry the
-    // electron charge; origin at (0,0,0).
-    std::vector<SharedMatrix> ao_dipole;
-    Vector3 mu_nuc;
-    if (std::any_of(targets.begin(), targets.end(),
-                    [](const SweepTarget& s) { return s.kind == SweepKind::State; })) {
-        ao_dipole = mints->ao_dipole();
-        mu_nuc = molecule->nuclear_dipole();
-    }
-
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
         const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
@@ -445,17 +444,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                 };
                 total->set_name("SI Total Gradient");
                 wfn->set_array_variable(root_name("GRADIENT"), total);
-                // Relaxed density P^r of the target (AO, symmetric) and its dipole;
-                // published on the analytic path only (FD routing has no P^r).
-                wfn->set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
-                auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
-                for (int k = 0; k < 3; ++k)
-                    mu->set(0, 0, k, mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]));
-                const double* m = mu->pointer(0)[0];
-                outfile->Printf("    relaxed dipole (a.u.): %14.8f %14.8f %14.8f   |mu| = %12.8f\n",
-                                m[0], m[1], m[2],
-                                std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]));
-                wfn->set_array_variable(root_name("RELAXED DIPOLE"), mu);
                 break;
             }
             case SweepKind::SA:

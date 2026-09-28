@@ -1,6 +1,6 @@
 #! EKT-SSR of SI-REKS(2,2) roots (Filatov, Lee, Choi, JCTC 2020, Eq. 15-16):
-#! the EKT of each gradient-deck root from its relaxed pair (W~, D), published
-#! by the analytic gradient. Three regimes in one input: planar ethylene
+#! the EKT of each SI_REKS_PROPERTY_FOR root from its relaxed pair (W~, D),
+#! published by energy(). Three regimes in one input: planar ethylene
 #! (closed-shell-like, a_0 a_1 = 0 by symmetry), 90-degree twisted ethylene
 #! (diradical, n_r = n_s = 1) and stretched LiH (genuine PPS/OSS mixing; the
 #! input gates itself on |H_01| and |a_0 a_1| of the SI solve). Invariants per
@@ -31,7 +31,7 @@ psi4.set_options({
     "sa_reks_configs": ["PPS1", "OSS1"],
     "sa_reks_weights": [0.5, 0.5],
     # default SI cassette: the full (2,2) block PPS1, OSS1, DES1; S0 and S1 ordered
-    "si_reks_grad": [[0, 1]],
+    "si_reks_property_for": [[0, 1]],
     "reks_ekt": True,
     # level 3 exports the SI Hamiltonian and coefficients (the mixing gate).
     "reks_report_level": 3,
@@ -78,7 +78,7 @@ H  0.9289  0.0000 -1.2321
 H -0.9289  0.0000 -1.2321
 symmetry c1
 """)
-g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_planar)
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=c2h4_planar)
 ip0, pole0 = check_state(wfn, 0, 16, "planar S0")
 ip1, pole1 = check_state(wfn, 1, 16, "planar S1")
 REF_PLANAR = {"ip0": 0.3098683901, "pole0": 0.9985897158, "ip1": 0.0179753916, "pole1": 0.4998971033}
@@ -98,7 +98,7 @@ H  0.0000  0.9289 -1.2321
 H  0.0000 -0.9289 -1.2321
 symmetry c1
 """)
-g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_twist)
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=c2h4_twist)
 ip0, pole0 = check_state(wfn, 0, 16, "twisted S0")
 ip1, pole1 = check_state(wfn, 1, 16, "twisted S1")
 REF_TWIST = {"ip0": 0.2318596394, "pole0": 0.5027461964, "ip1": -0.1189847573, "pole1": 0.0110554688}
@@ -114,7 +114,7 @@ Li 0.0 0.0 0.0
 H  0.0 0.0 3.8
 symmetry c1
 """)
-g, wfn = gradient("bhhlyp", dertype=1, return_wfn=True, molecule=lih)
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=lih)
 h01, a01 = si_mixing(wfn)
 compare_integers(1, int(h01 > 1.0e-3 and a01 > 0.05), "LiH: SI mixing exercised (|H_01| > 1e-3, |a_0 a_1| > 0.05)")  #TEST
 ip0, pole0 = check_state(wfn, 0, 4, "LiH S0")

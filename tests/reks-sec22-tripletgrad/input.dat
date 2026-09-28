@@ -1,0 +1,51 @@
+#! SI_REKS_GRAD on a cassette of spin sector s > 0: REKS(2,2) H2, singlet SA pool plus a
+#! triplet sector, SI cassettes K=0 (singlet [PPS, OSS]) and K=1 (triplet). The followed
+#! root is T1 of cassette 1, published as "REKS SECTOR 1 SSR ENERGIES K=1"; the driver must
+#! set CURRENT ENERGY from that array. SI_REKS_PROPERTY_FOR names the same state by
+#! its triplet label T1.
+
+import numpy as np
+
+molecule h2 {
+0 1
+H 0.0 0.0 0.0
+H 0.0 0.0 1.6
+symmetry c1
+no_reorient
+no_com
+}
+
+set {
+  basis 6-31g(d)
+  scf_type pk
+  reference reks
+  df_scf_guess false
+  maxiter 150
+  e_convergence 1e-10
+  d_convergence 1e-8
+  dft_grid_name SG1
+  scf_initial_accelerator NONE
+  diis false
+  level_shift 0.6
+  level_shift_adapt true
+  guess SAD
+  reks [2, 2]
+  sa_reks_configs [[0, 1], [0]]
+  sa_reks_weights [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
+  si_reks_configs [[[0, 1]], [[0]]]
+  si_reks_grad [[], [0]]
+  si_reks_property_for [[], ["T1"]]
+}
+
+grad, wfn = gradient('bhhlyp', dertype=1, return_wfn=True)
+
+e_t1 = wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.flatten()[0]
+compare_values(e_t1, variable("CURRENT ENERGY"), 10, "CURRENT ENERGY = E(T1) of cassette 1")  #TEST
+compare_values(e_t1, wfn.variable("REKS TARGET STATE ENERGY"), 10, "target state energy")  #TEST
+
+mu = wfn.array_variable("SSR ROOT 0 RELAXED DIPOLE CASSETTE 1").np.ravel()
+compare_values(0.0, float(np.abs(mu).max()), 8, "relaxed dipole of T1 (label T1 = root 0) vanishes for H2")  #TEST
+
+g = grad.np
+compare_values(0.0, float(np.abs(g.sum(axis=0)).max()), 8, "translational sum of the T1 gradient")  #TEST
+compare_values(0.0, float(np.abs(g[:, :2]).max()), 8, "T1 gradient along the bond only")  #TEST

@@ -469,8 +469,9 @@ void export_wavefunction(py::module& m) {
              "to guess_fon.",
              "gen"_a, "fon"_a, "s"_a = 0)
         .def("has_si_gradient_deck", &scf::REKS::has_si_gradient_deck,
-             "True when compute_si built an SI gradient deck (SI_REKS_GRAD orders): "
-             "reksgrad routes to the per-state analytic SI gradient.")
+             "True when compute_si built a deck with gradient or NAC targets "
+             "(SI_REKS_GRAD / SI_REKS_NAC): reksgrad routes to the per-state analytic SI "
+             "gradient.")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
         .def("get_f_value", &scf::REKS::get_f_value,

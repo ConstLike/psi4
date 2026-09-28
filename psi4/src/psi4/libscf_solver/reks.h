@@ -159,15 +159,17 @@ class REKS : public HF {
     [[nodiscard]] int base_idx(int L, bool alpha) const;
 
     int Ncore_ = -1;                       ///< Number of core (doubly occupied) orbitals
+    /// active_mo_indices_[i] = Ca_ column of active orbital i.
     std::vector<int> active_mo_indices_;
 
     bool si_computed_ = false;
 
+    /// Per-cassette SI diagonalization result, indexed like si_cassettes_.
     std::vector<reks::SIResult> si_results_;
 
-    /// SI gradient deck, built at the end of compute_si() when SI_REKS_GRAD
-    /// orders targets or SI_REKS_NAC orders pairs; a self-contained record
-    /// (eigenvector copies), also the dispatch key of reksgrad (SI vs SA path).
+    /// SI response deck, built at the end of compute_si() when SI_REKS_GRAD
+    /// orders targets, SI_REKS_NAC orders pairs or SI_REKS_PROPERTY_FOR names
+    /// states; a self-contained record (eigenvector copies).
     reks::studio::grad::GradDeck grad_deck_;
     bool grad_deck_built_ = false;
 
@@ -221,14 +223,17 @@ class REKS : public HF {
         SharedMatrix W_anti_ao;
     };
 
-    /// True once compute_si() has built the SI gradient deck.
-    [[nodiscard]] bool has_si_gradient_deck() const { return grad_deck_built_; }
+    /// True once compute_si() has built a deck with gradient or NAC targets.
+    [[nodiscard]] bool has_si_gradient_deck() const {
+        return grad_deck_built_ && grad_deck_.has_gradient();
+    }
 
-    /// True when the input asks for an analytic SI gradient or a nonadiabatic
-    /// coupling. A necessary condition for the deck, readable before it is built:
-    /// the post-SCF Fock fill needs it to decide whether the SI-only microstates'
-    /// full-MO rows must be retained for the rotation channel.
-    [[nodiscard]] bool si_gradient_requested() const;
+    /// True when the input asks for an analytic SI gradient, a nonadiabatic
+    /// coupling or relaxed properties. A necessary condition for the deck,
+    /// readable before it is built: the post-SCF Fock fill needs it to decide
+    /// whether the SI-only microstates' full-MO rows must be retained for the
+    /// rotation channel.
+    [[nodiscard]] bool si_response_requested() const;
 
     /// True when the driver ordered a first derivative (global DERTYPE FIRST,
     /// set by run_scf_gradient): finalize() then runs the CP-REKS response
@@ -254,14 +259,19 @@ class REKS : public HF {
 
    protected:
 
-    /// Run the CP-REKS response for every ordered target of the gradient deck
-    /// and package the nuclear-sweep targets (AO). Needs the deck, the SCF JK
-    /// and XC engines and the collocation cache alive; throws for MGGA
-    /// functionals (no analytic SI gradient there).
-    std::vector<SweepTarget> build_si_gradient_data();
+    /// Run the CP-REKS response in one batched solve and publish the relaxed
+    /// properties of the property targets. With gradient_follows every deck
+    /// target is solved and the gradient/NAC targets are packed as nuclear-sweep
+    /// targets (AO); without it only the property targets are solved and
+    /// nothing is packed. Needs the deck, the SCF JK and XC engines and the
+    /// collocation cache alive; throws for MGGA functionals.
+    std::vector<SweepTarget> build_response_data(bool gradient_follows);
 
-    /// Packed by the response run; a deck always carries at least one target,
-    /// so empty means "no response was run".
+    /// Response targets table: state, cassette, energy and who requested it.
+    void print_response_targets(const reks::studio::grad::GradDeck& deck) const;
+
+    /// Packed by the response run of a gradient deck, which always carries a
+    /// swept target, so empty means "no gradient response was run".
     std::vector<SweepTarget> sweep_targets_;
 
     /// Primary (first) cassette result; empty while compute_si() has not run.

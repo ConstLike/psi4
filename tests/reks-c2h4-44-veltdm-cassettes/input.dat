@@ -1,0 +1,127 @@
+#! SI-REKS(4,4) velocity transition dipoles in two cassettes of one run: stretched
+#! ethylene, R_CC = 2.320 A, DF BHHLYP/6-31G(d), SG1 grid, SA PPS1/OSS1/OSS2 + HS,
+#! energy only. Cassette 0 = [PPS1, OSS1, OSS2, 16, 17] (one pairing scheme, S = I);
+#! cassette 1 = all 18 configurations (two pairing schemes, S != I). The bright
+#! OSS1-type pi -> pi* transition is S0 -> S3 in cassette 0 and S0 -> S7 in
+#! cassette 1. The antisymmetric part of the configuration 1-RDM blocks
+#! (OSS1,PPS2) and (OSS2,PPS2) enters p only in cassette 1, so the gates are:
+#!   (a) f_vel of the bright transition agrees between the cassettes to 1.5 %;
+#!   (b) f_len and f_vel of the bright transition agree to 10 % in each cassette;
+#!   (c) f_vel(S0 -> S7) of cassette 1 = 0.81523, the value of a determinant-level
+#!       oracle (every configuration expanded over its determinants, gamma blocks
+#!       contracted with the nabla integrals of the published orbitals);
+#!   (d) the S0 -> J rows of SSR VELOCITY TRANSITION DIPOLES of both cassettes
+#!       against stored references (row sign = arbitrary SI eigenvector phase).
+
+import numpy as np
+
+psi4.set_memory("2 GB")
+
+# Ethylene with rigid CH2 fragments (angle HCH = 117.6 deg), R_CH 1.086 A on C1 and
+# 1.096 A on C2, C=C along z, planar in xz.
+R_CC = 2.320
+dx1 = 0.92892
+dz1 = 0.56258
+dx2 = 0.93747
+dz2 = 0.56776
+zc = R_CC / 2.0
+c2h4 = psi4.geometry(f"""
+0 1
+C  0.0      0.0  {+zc}
+C  0.0      0.0  {-zc}
+H  {+dx1}   0.0  {+zc + dz1}
+H  {-dx1}   0.0  {+zc + dz1}
+H  {+dx2}   0.0  {-zc - dz2}
+H  {-dx2}   0.0  {-zc - dz2}
+symmetry c1
+""")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 150,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "molden_write": False,
+        "guess": "read",
+        "dft_grid_name": "SG1",
+        "diis": False,
+        "scf_initial_accelerator": "NONE",
+        "level_shift": 0.6,
+        "level_shift_cutoff": 0.0,
+        "level_shift_adapt": True,
+        "reks": [4, 4],
+        "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+        "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+        "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "fail_on_maxiter": True,
+    }
+)
+
+# Bundled REKS-converged orbitals (same file as reks-c2h4-44-sigrad-r2320).
+reks_npy = get_input_directory() + "/c2h4_reks44_grad_dfsg1_R2.320.wfn.npy"
+E, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+
+
+def arr(name):
+    return np.asarray(wfn.array_variable(name))
+
+
+# Pair rows are packed I < J; S0 -> J is row J - 1.
+BRIGHT = {0: 3, 1: 7}
+f_len = {K: float(arr(f"SSR OSCILLATOR STRENGTHS K={K}").ravel()[J - 1]) for K, J in BRIGHT.items()}
+f_vel = {K: float(arr(f"SSR OSCILLATOR STRENGTHS VELOCITY K={K}").ravel()[J - 1])
+         for K, J in BRIGHT.items()}
+for K, J in BRIGHT.items():
+    psi4.core.print_out(f"\n  cassette {K}  S0 -> S{J}:  f_len {f_len[K]:.6f}  f_vel {f_vel[K]:.6f}\n")
+
+# (a) cassette 0 vs cassette 1
+compare_values(f_vel[0], f_vel[1], 0.015 * f_vel[0],
+               "f_vel S0->S3 (cassette 0) vs S0->S7 (cassette 1) within 1.5 %")  #TEST
+
+# (b) length vs velocity gauge
+for K, J in BRIGHT.items():
+    compare_values(f_len[K], f_vel[K], 0.10 * f_len[K],
+                   f"f_len vs f_vel S0->S{J} cassette {K} within 10 %")  #TEST
+
+# (c) determinant oracle
+compare_values(0.81523, f_vel[1], 4, "f_vel S0->S7 cassette 1 vs determinant oracle")  #TEST
+compare_values(0.82224, f_vel[0], 4, "f_vel S0->S3 cassette 0")  #TEST
+
+# (d) velocity transition dipoles <S0|nabla|SJ>, rows J = 1..n-1
+P_REF = {
+    0: [
+        [0.0, 0.0, 0.00022506],
+        [0.0, 0.0, 0.00785814],
+        [0.0, 0.0, -0.60617329],
+        [0.0, 0.0, -0.00001239],
+    ],
+    1: [
+        [0.0, -0.00017512, 0.0],
+        [0.0, 0.0, 0.00039445],
+        [0.0, 0.0, 0.01247512],
+        [0.0, -0.00007807, 0.0],
+        [0.0, 0.0, 0.00025547],
+        [0.0, 0.0, 0.00004343],
+        [0.0, 0.0, 0.60797379],
+        [0.0, 0.0, 0.00012834],
+        [0.0, -0.00007233, 0.0],
+        [0.0, 0.0, 0.00108276],
+        [0.0, 0.0, -0.03854346],
+        [0.0, 0.0, -0.00003191],
+        [0.0, 0.00004276, 0.0],
+        [0.0, 0.0, -0.06724243],
+        [0.0, 0.0, -0.00069051],
+    ],
+}
+for K, ref in P_REF.items():
+    ref = np.array(ref)
+    p = arr(f"SSR VELOCITY TRANSITION DIPOLES K={K}")[:ref.shape[0]]
+    sign = np.where(np.einsum("ij,ij->i", p, ref) >= 0.0, 1.0, -1.0)
+    compare_arrays(ref, sign[:, None] * p, 6, f"velocity TDM S0->SJ cassette {K}")  #TEST

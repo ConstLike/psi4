@@ -1,7 +1,7 @@
 #! SI-REKS(4,4) relaxed permanent dipoles against a finite electric field.
 #! Asymmetric H4 chain (the reks-hf_h4_44_nac system: HF/6-31G(d), 3SA, cassette
-#! [[0,3]], interior FONs), roots 0 and 1 ordered in SI_REKS_GRAD. The analytic
-#! path publishes "SSR ROOT r RELAXED DIPOLE CASSETTE 0" = mu_nuc + tr(P^r D)
+#! [[0,3]], interior FONs), roots 0 and 1 named in SI_REKS_PROPERTY_FOR. energy()
+#! publishes "SSR ROOT r RELAXED DIPOLE CASSETTE 0" = mu_nuc + tr(P^r D)
 #! with the same Lagrangian density P^r that multiplies dh/dx in the gradient.
 #! Psi4's dipole perturbation adds H' = +F.mu (electrons and nuclei), so
 #! dE_I/dF_z = +mu_z(I): central differences at F and 2F, Richardson-extrapolated,
@@ -55,10 +55,10 @@ OPTS = {
 ROOTS = (0, 1)
 F1 = 2.5e-4
 
-# Analytic: SI gradient deck with both roots, relaxed dipoles published per root.
+# Analytic: relaxed dipoles of both roots from energy() via SI_REKS_PROPERTY_FOR.
 make_mol()
-psi4.set_options(dict(OPTS, si_reks_grad=[[0, 1]]))
-grad, wfn = psi4.gradient("hf", dertype=1, return_wfn=True)
+psi4.set_options(dict(OPTS, si_reks_property_for=[["S0..1"]]))
+_, wfn = psi4.energy("hf", return_wfn=True)
 mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
             for I in ROOTS}
 mu_unrelaxed = np.asarray(wfn.array_variable("SSR PERMANENT DIPOLES K=0"))

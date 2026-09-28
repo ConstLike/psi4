@@ -1,0 +1,55 @@
+#! SI-REKS(4,4) NAC translational sum rule: H2O, BHHLYP/6-31G(d), DF, SG1 grid,
+#! default SA ensemble and the default full cassette. For the full NAC vector of an
+#! atom-centered wavefunction a rigid translation gives exactly
+#!     sum_A d_A^{01} = -<S0| sum_i nabla_i |S1> = -p_01,
+#! with p_01 the published velocity transition dipole of the pair (0,1). The NAC
+#! residual reads the antisymmetric part of the configuration 1-RDM blocks, which
+#! enters p_01 as well, so both sides are compared from one run (phase-consistent).
+
+import numpy as np
+
+psi4.set_memory("2 GB")
+
+h2o = psi4.geometry("""
+0 1
+O   0.000000   0.000000   0.117790
+H   0.000000   0.755453  -0.471161
+H   0.000000  -0.755453  -0.471161
+symmetry c1
+no_reorient
+no_com
+""")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "dft_grid_name": "SG1",
+        "guess": "sad",
+        "diis": False,
+        "scf_initial_accelerator": "NONE",
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "fail_on_maxiter": True,
+        "reks": [4, 4],
+        "si_reks_grad": [[1]],
+        "si_reks_nac": [[0, 1]],
+    }
+)
+
+g, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True)
+
+d = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0"))
+p01 = np.asarray(wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0"))[0]
+sum_d = d.sum(axis=0)
+psi4.core.print_out(f"\n  sum_A d_A^01 = {sum_d}\n  -p_01        = {-p01}\n")
+
+compare_values(0.16738, float(np.linalg.norm(p01)), 4, "|p_01| S0 -> S1")  #TEST
+compare_arrays(-p01, sum_d, 7, "NAC translational sum rule sum_A d_A = -p_01")  #TEST

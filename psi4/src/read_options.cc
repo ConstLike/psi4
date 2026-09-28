@@ -1847,16 +1847,34 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE e" and its relaxed
-            density as "SSR ROOT m RELAXED DENSITY CASSETTE e" (analytic path
-            only). Top-level empty (default) = SA ensemble, no gradient deck.
-            Example: set si_reks_grad [[1, 0], []] follows S1 of cassette 0
-            and also publishes the S0 gradient. -*/
+            is published as "SSR ROOT m GRADIENT CASSETTE e". Relaxed
+            properties of a root are ordered separately, by
+            SI_REKS_PROPERTY_FOR. Top-level empty (default) = SA ensemble, no
+            gradient deck. Example: set si_reks_grad [[1, 0], []] follows S1 of
+            cassette 0 and also publishes the S0 gradient. -*/
         options.add("SI_REKS_GRAD", new ArrayType());
-        /*- Quasi-degeneracy guard of the SI gradient deck (Hartree): ordering a
-            root whose gap to any other physical root of its cassette is below
-            this threshold raises -- individual eigenvector gradients are
-            ill-defined at a degeneracy. -*/
+        /*- SI states whose properties are computed on the relaxed density
+            P^r of the CP-REKS response, in energy() and gradient() alike:
+            list-of-lists mirroring SI_REKS_CONFIGS, inner list e = the states
+            of SI cassette e, [] = none. Entries are root indices (0-based, as
+            in SI_REKS_GRAD) or strings of labels, ranges a..b and lists a,b
+            mixed: "S0..5", "S0,S4", "0..3", "T1..3". A label is the spin letter
+            of the cassette (S, T, Q, Sp, N, U, Tr for 2S = 0, 2, ..., 12)
+            with the singlet roots counted from S0 and every other multiplicity
+            from 1 (root k = T{k+1}); a letter of another spin is an input
+            error. Each state publishes "SSR ROOT k RELAXED DENSITY CASSETTE e"
+            (AO) and "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +
+            electronic), and with REKS_EKT its EKT ionization energies and
+            Dyson orbitals. The response for these states shares one solve
+            with the gradient and NAC columns. Top-level empty (default) = no
+            relaxed properties. -*/
+        options.add("SI_REKS_PROPERTY_FOR", new ArrayType());
+        /*- Quasi-degeneracy warning threshold of the SI response deck (Hartree):
+            a root of SI_REKS_GRAD or SI_REKS_PROPERTY_FOR whose gap to any other
+            physical root of its cassette is below this value is computed with a
+            warning -- its eigenvector is any rotation inside the degenerate
+            subspace, and its gradient and relaxed properties follow that
+            choice. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
         /*- Convergence of the coupled-perturbed REKS (Z-vector) solver behind
             the SI gradient deck: a target converges when the 2-norm of its
@@ -1895,12 +1913,12 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             published regardless. -*/
         options.add_double("REKS_NAC_GAP_TOL", 1e-8);
         /*- Extended Koopmans' theorem ionization energies, pole strengths and
-            Dyson orbitals (EKT-SSR, Filatov, Lee, Choi, J. Chem. Theory Comput.
+            Dyson orbitals (EKT-SSR; Filatov, M. et al. J. Chem. Theory Comput.
             2020, 16, 4276, Eq. 15-16), from the energy-derivative pair of the
-            analytic gradient: the energy-weighted density W and the relaxed
-            density D of each root ordered in SI_REKS_GRAD, computed by
-            gradient() (an energy() run with a gradient deck computes nothing).
-            Without an SI gradient deck the target is the SA-REKS ensemble
+            CP-REKS response: the energy-weighted density W and the relaxed
+            density D of each state of SI_REKS_PROPERTY_FOR, computed by
+            energy() and gradient() alike. Without such states the target is
+            the SA-REKS ensemble
             (the single-state REKS ground state for weights (1, 0)) from the
             generalized Fock and the FON density, computed by energy(). Each
             state publishes

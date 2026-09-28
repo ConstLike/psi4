@@ -84,7 +84,7 @@ def ssr_run(shift):
         "mu": arr("SSR TRANSITION DIPOLES K=0"),
         "m": arr("SSR MAGNETIC TRANSITION DIPOLES K=0"),
         "p": arr("SSR VELOCITY TRANSITION DIPOLES K=0"),
-        "f": arr("SSR OSCILLATOR STRENGTHS K=0"),
+        "f": arr("SSR OSCILLATOR STRENGTHS K=0").ravel(),
         "f_vel": arr("SSR OSCILLATOR STRENGTHS VELOCITY K=0").ravel(),
         "R": arr("SSR ROTATORY STRENGTHS K=0"),
         "rho": arr("SSR 1-RDM ADIABATIC K=0"),
@@ -156,7 +156,7 @@ for idx, (I, J) in enumerate(PAIRS):
         compare_values(mu[k], ref["mu"][idx, k], 8, f"oracle mu S{I}->S{J} axis {k}")  #TEST
         compare_values(p[k], ref["p"][idx, k], 8, f"oracle p S{I}->S{J} axis {k}")     #TEST
         compare_values(m[k], ref["m"][idx, k], 8, f"oracle m S{I}->S{J} axis {k}")     #TEST
-    compare_values(2.0 / 3.0 * dE * mu @ mu, ref["f"][I, J], 8, f"oracle f_len S{I}->S{J}")        #TEST
+    compare_values(2.0 / 3.0 * dE * mu @ mu, ref["f"][idx], 8, f"oracle f_len S{I}->S{J}")        #TEST
     compare_values(2.0 / (3.0 * dE) * p @ p, ref["f_vel"][idx], 8, f"oracle f_vel S{I}->S{J}")     #TEST
     compare_values(mu @ m, ref["R"][idx, 0], 8, f"oracle R_len S{I}->S{J}")                        #TEST
     compare_values(-(p @ m) / dE, ref["R"][idx, 1], 8, f"oracle R_vel S{I}->S{J}")                 #TEST

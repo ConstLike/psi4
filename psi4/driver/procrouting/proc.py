@@ -1717,6 +1717,16 @@ def _set_external_potentials_to_wavefunction(external_potential: Union[List, Dic
     #   `set_potential_variable("C", total_ep)` is needed for the FSAPT procedure.
 
 
+def _reks_sector_psivar(s, name):
+    """REKS wavefunction-variable name in run sector s (C++ sector_psivar_name):
+    sector 0 keeps the name, s > 0 gives "REKS SECTOR s <tail>" with <tail> the
+    name less a leading "REKS "."""
+    if s == 0:
+        return name
+    tail = name[5:] if name.startswith("REKS ") else name
+    return f"REKS SECTOR {s} {tail}"
+
+
 def scf_helper(name, post_scf=True, **kwargs):
     """Function serving as helper to SCF, choosing whether to cast
     up or just run SCF with a standard guess. This preserves
@@ -2133,19 +2143,11 @@ def scf_helper(name, post_scf=True, **kwargs):
                         if n_sectors < 1:
                             n_sectors = 1
 
-                        def _sec_psivar(s, reks_name):
-                            # reks_name starts with "REKS "; sector 0 keeps it, s > 0
-                            # inserts "SECTOR s " after the "REKS " prefix.
-                            if s == 0:
-                                return reks_name
-                            tail = reks_name[5:] if reks_name.startswith("REKS ") else reks_name
-                            return f"REKS SECTOR {s} {tail}"
-
                         for s in range(n_sectors):
                             # Sector 0 keeps the byte-stable single-sector debug labels.
                             sec_tag = "" if s == 0 else f"sector {s} "
                             try:
-                                sec_fon = old_wfn.array_variable(_sec_psivar(s, "REKS FON"))
+                                sec_fon = old_wfn.array_variable(_reks_sector_psivar(s, "REKS FON"))
                             except Exception:
                                 sec_fon = None
                             if sec_fon is not None:
@@ -2161,7 +2163,7 @@ def scf_helper(name, post_scf=True, **kwargs):
                             for gen, name in ((1, "REKS M_FON"), (2, "REKS U_FON"),
                                               (3, "REKS V_FON"), (4, "REKS W_FON")):
                                 try:
-                                    upper_mat = old_wfn.array_variable(_sec_psivar(s, name))
+                                    upper_mat = old_wfn.array_variable(_reks_sector_psivar(s, name))
                                 except Exception:
                                     upper_mat = None
                                 if upper_mat is not None:
@@ -2315,8 +2317,13 @@ def scf_helper(name, post_scf=True, **kwargs):
                 break
         if followed is not None:
             cassette, k = followed
-            key = "SSR ENERGIES" if cassette == 0 else f"SSR ENERGIES K={cassette}"
-            if not scf_wfn.has_array_variable(key):
+            # The cassette publishes its energies under the name of its run sector.
+            n_sectors = (int(round(scf_wfn.scalar_variable("REKS N SECTORS")))
+                         if scf_wfn.has_scalar_variable("REKS N SECTORS") else 1)
+            candidates = (_reks_sector_psivar(s, f"SSR ENERGIES K={cassette}")
+                          for s in range(n_sectors))
+            key = next((c for c in candidates if scf_wfn.has_array_variable(c)), None)
+            if key is None:
                 raise ValidationError(
                     f"SI_REKS_GRAD orders SI cassette {cassette} but the run has no "
                     "such cassette:\n    set si_reks_configs [[0, 1, 2, ...], ...]")

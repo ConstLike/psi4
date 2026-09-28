@@ -85,6 +85,13 @@ std::string method_label(const studio::Cassette& sa_cassette, int n_si);
 /// "triplet", ...; "2S+1=<mult>" beyond the named range.
 std::string spin_name(int spin2);
 
+/// State-label letter of an even 2S: S, T, Q, Sp, N, U, Tr for 2S = 0, 2, ..., 12.
+std::string state_letter(int spin2);
+
+/// Label of root k of a cassette of spin 2S: S{k} for singlets, X{k+1} otherwise
+/// (T1 = lowest triplet).
+std::string state_label(int spin2, int k);
+
 /// Spin tag "2S=<2S> (<Multiplicity>)", multiplicity name capitalized,
 /// e.g. "2S=2 (Triplet)".
 std::string spin_tag(int spin2);

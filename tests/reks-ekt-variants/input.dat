@@ -1,5 +1,6 @@
-#! EKT-SSR across REKS variants: SI-REKS(4,4) with two SI cassettes and roots
-#! ordered in both (stretched ethylene R_CC = 2.320 A, DF BHHLYP/6-31G(d), the
+#! EKT-SSR across REKS variants: SI-REKS(4,4) with two SI cassettes and property
+#! states named by label in both, energy() only (stretched ethylene
+#! R_CC = 2.320 A, DF BHHLYP/6-31G(d), the
 #! reks-c2h4-44-sigrad-r2320 system with its bundled orbitals: cassette 0 = the
 #! 5-config board, root 0; cassette 1 = the 18-config board, roots 0 and 4).
 #! Every ordered root satisfies the EKT invariants: pole sum = tr(D_kept)/2,
@@ -58,7 +59,7 @@ psi4.set_options(
         "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
         "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
         "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
-        "si_reks_grad": [[0], [0, 4]],
+        "si_reks_property_for": [["S0"], ["S0,S4"]],
         "reks_use_trah": False,
         "reks_gvb_diis": True,
         "reks_diis_formulation": "ORBITAL",
@@ -68,7 +69,7 @@ psi4.set_options(
 )
 
 reks_npy = get_input_directory() + "/c2h4_reks44_grad_dfsg1_R2.320.wfn.npy"
-g, wfn = psi4.gradient("bhhlyp", dertype=1, restart_file=reks_npy, return_wfn=True)
+e, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
 
 
 def check_state(wfn, root, cassette, n_elec, label):

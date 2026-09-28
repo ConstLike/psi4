@@ -34,9 +34,11 @@
 #include "reks_math.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/psi4-dec.h"
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -201,6 +203,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<Cassette>& si_cassettes,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
+                        const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
                         const std::vector<std::array<int, 2>>& nac_orders,
                         bool nac_all) {
@@ -209,28 +212,41 @@ GradDeck make_grad_deck(const Catalog& catalog,
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
             " SI cassette(s) but " + std::to_string(si_results.size()) + " SIResult(s).");
     }
-    if (orders.size() > si_cassettes.size()) {
-        throw std::runtime_error(
-            "REKS grad::make_grad_deck: " + std::to_string(orders.size()) +
-            " gradient order list(s) but only " + std::to_string(si_cassettes.size()) +
-            " SI cassette(s).");
+    for (const auto* lists : {&orders, &prop_orders}) {
+        if (lists->size() > si_cassettes.size()) {
+            throw std::runtime_error(
+                "REKS grad::make_grad_deck: " + std::to_string(lists->size()) +
+                " order list(s) but only " + std::to_string(si_cassettes.size()) +
+                " SI cassette(s).");
+        }
     }
 
     GradDeck deck;
     deck.catalog = &catalog;
 
-    // Targets, cassette-ascending / root-ascending (deterministic, order-invariant
-    // in the option's listing order). {-1} expands to all physical roots.
-    for (size_t e = 0; e < orders.size(); ++e) {
-        if (orders[e].empty()) continue;
-        const SIResult& res = si_results[e];
-        std::vector<int> roots = orders[e];
+    // Roots of list e, sorted and unique; {-1} expands to all physical roots.
+    auto roots_of = [&](const std::vector<std::vector<int>>& lists, size_t e) {
+        std::vector<int> roots;
+        if (e >= lists.size() || lists[e].empty()) return roots;
+        roots = lists[e];
         if (roots.size() == 1 && roots[0] == -1) {
-            roots.resize(res.n_physical);
-            for (int m = 0; m < res.n_physical; ++m) roots[m] = m;
+            roots.resize(si_results[e].n_physical);
+            for (int m = 0; m < si_results[e].n_physical; ++m) roots[m] = m;
         }
         std::sort(roots.begin(), roots.end());
         roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+        return roots;
+    };
+
+    // Targets, cassette-ascending / root-ascending (deterministic, order-invariant
+    // in the option's listing order): the union of gradient and property roots.
+    for (size_t e = 0; e < si_cassettes.size(); ++e) {
+        const SIResult& res = si_results[e];
+        const std::vector<int> grad_roots = roots_of(orders, e);
+        const std::vector<int> prop_roots = roots_of(prop_orders, e);
+        std::vector<int> roots;
+        std::set_union(grad_roots.begin(), grad_roots.end(), prop_roots.begin(),
+                       prop_roots.end(), std::back_inserter(roots));
         for (int m : roots) {
             if (m < 0 || m >= res.n_physical) {
                 throw std::runtime_error(
@@ -238,23 +254,24 @@ GradDeck make_grad_deck(const Catalog& catalog,
                     " of SI cassette " + std::to_string(e) + " is outside the physical "
                     "range [0, " + std::to_string(res.n_physical) + ").");
             }
-            // Quasi-degenerate roots make individual eigenvectors -- and therefore
-            // individual gradients -- ill-defined. Refuse rather than return numbers.
+            GradTarget tg{static_cast<int>(e), m, coeff_row(res, m), res.energies[m]};
+            tg.gradient = std::binary_search(grad_roots.begin(), grad_roots.end(), m);
+            tg.properties = std::binary_search(prop_roots.begin(), prop_roots.end(), m);
+            // A quasi-degenerate root's eigenvector is any rotation inside the
+            // degenerate subspace, so its gradient and relaxed properties follow
+            // that arbitrary choice: warned, computed on the eigenvector as solved.
             for (int k = 0; k < res.n_physical; ++k) {
                 if (k == m) continue;
-                if (std::abs(res.energies[m] - res.energies[k]) < degen_tol) {
-                    throw std::runtime_error(
-                        "REKS grad::make_grad_deck: ordered root " + std::to_string(m) +
-                        " of SI cassette " + std::to_string(e) + " is quasi-degenerate "
-                        "with root " + std::to_string(k) + " (|dE| = " +
-                        std::to_string(std::abs(res.energies[m] - res.energies[k])) +
-                        " < " + std::to_string(degen_tol) + " Eh). Individual state "
-                        "gradients are ill-defined; the block-trace gradient remains "
-                        "valid and can be requested explicitly.");
-                }
+                const double gap = std::abs(res.energies[m] - res.energies[k]);
+                if (gap < degen_tol)
+                    outfile->Printf(
+                        "\n  Warning: root %d of SI cassette %zu is quasi-degenerate with root %d "
+                        "(|dE| = %.3e < REKS_GRAD_DEGEN_TOL %.1e Eh); its gradient and relaxed "
+                        "properties depend on the eigenvector chosen inside the degenerate "
+                        "subspace.\n",
+                        m, e, k, gap, degen_tol);
             }
-            deck.targets.push_back(GradTarget{
-                static_cast<int>(e), m, coeff_row(res, m), res.energies[m]});
+            deck.targets.push_back(std::move(tg));
         }
     }
     const bool any_nac = nac_all || !nac_orders.empty();
@@ -285,7 +302,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
             // the NAC cassette.
             std::vector<int> ordered_roots;
             for (const GradTarget& t : deck.targets)
-                if (t.cassette == e_nac) ordered_roots.push_back(t.root);
+                if (t.cassette == e_nac && t.gradient) ordered_roots.push_back(t.root);
             if (ordered_roots.size() < 2) {
                 throw std::runtime_error(
                     "REKS grad::make_grad_deck: SI_REKS_NAC ALL needs at least "
@@ -338,16 +355,21 @@ GradDeck make_grad_deck(const Catalog& catalog,
                   });
 
         // Pair roots missing from targets are synthesized, without the
-        // degen_tol guard: the pair numerator and gap stay well-defined at a
+        // degen_tol warning: the pair numerator and gap stay well-defined at a
         // degeneracy, unlike an explicitly ordered individual state gradient.
         for (const std::array<int, 2>& p : accepted) {
             for (int m : p) {
                 bool present = false;
-                for (const GradTarget& t : deck.targets)
-                    present = present || (t.cassette == e_nac && t.root == m);
+                for (GradTarget& t : deck.targets) {
+                    if (t.cassette == e_nac && t.root == m) {
+                        t.nac = true;
+                        present = true;
+                    }
+                }
                 if (!present) {
-                    deck.targets.push_back(GradTarget{
-                        e_nac, m, coeff_row(res, m), res.energies[m]});
+                    GradTarget tg{e_nac, m, coeff_row(res, m), res.energies[m]};
+                    tg.nac = true;
+                    deck.targets.push_back(std::move(tg));
                 }
             }
             deck.nac_pairs.push_back(PairRequest{
@@ -374,13 +396,13 @@ GradDeck make_grad_deck(const Catalog& catalog,
         }
     }
     // Pair-only request: follow the lowest pair-referenced root (targets are
-    // sorted, so the first target of the NAC cassette is that root).
+    // sorted, so the first pair root of the NAC cassette is that root).
     if (deck.followed < 0 && !deck.nac_pairs.empty()) {
         for (size_t t = 0; t < deck.targets.size() && deck.followed < 0; ++t)
-            if (deck.targets[t].cassette == deck.nac_pairs.front().cassette)
+            if (deck.targets[t].nac)
                 deck.followed = static_cast<int>(t);
     }
-    if (deck.followed < 0) {
+    if (deck.followed < 0 && deck.has_gradient()) {
         throw std::runtime_error(
             "REKS grad::make_grad_deck: could not resolve the followed target.");
     }
