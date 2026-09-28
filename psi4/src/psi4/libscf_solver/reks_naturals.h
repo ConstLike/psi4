@@ -46,6 +46,35 @@ compute(const std::vector<double>& rho_adiab,
         const studio::Cassette&  si_cassette,
         const reks::SIResult& sir);
 
+/// Columns of RadicalIndices::indices.
+enum RadicalColumn { kRadY0 = 0, kRadY1, kRadND, kRadNU, kRadNUnl, kRadColumns };
+
+/// Radical character of each state from its natural occupations n_k (descending,
+/// spin-summed), with h = n_el/2 - 1 the HONO (0-based):
+///   y_i    = n_{h+1+i}, i = 0, 1            (0 when h+1+i >= N)
+///   N_D    = sum_k n_k (2 - n_k)
+///   N_U    = sum_k min(n_k, 2 - n_k)
+///   N_U,nl = sum_k n_k^2 (2 - n_k)^2
+/// References: y_i, Dohnert, D.; Koutecky, J. J. Am. Chem. Soc. 1980, 102, 1789;
+/// N_D, Takatsuka, K. et al. Theor. Chim. Acta 1978, 48, 175;
+/// N_U, N_U,nl, Head-Gordon, M. Chem. Phys. Lett. 2003, 372, 508.
+/// and the Lowdin atomic partition of the unpaired density U = V diag(min(n, 2-n)) V^T,
+///   u_A = sum_pq U_pq gL^A_pq,  sum_A u_A = N_U  (sum_A gL^A = 1 on the active space).
+/// For 2S > 0 the same formulas act on the spin-summed density; y_i keep the singlet
+/// definition.
+struct RadicalIndices {
+    int n_states = 0;
+    int n_atom = 0;
+    int n_y = 0;                    ///< number of defined y_i (0, 1 or 2)
+    std::vector<double> indices;    ///< [k * kRadColumns + c], c in RadicalColumn
+    std::vector<double> unpaired;   ///< [k * n_atom + A] u_A
+};
+
+/// Radical indices of the states in nos; n_el the active electrons, gL the Lowdin
+/// atomic operators [A * N^2 + p * N + q]. Empty when nos is empty.
+RadicalIndices radical_indices(const reks::StateNaturalOrbitals& nos, int n_el,
+                               const std::vector<double>& gL);
+
 }  // namespace naturals
 }  // namespace reks
 }  // namespace psi

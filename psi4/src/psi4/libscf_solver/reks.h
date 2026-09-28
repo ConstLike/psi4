@@ -812,6 +812,37 @@ class REKS : public HF {
         const reks::StateNaturalOrbitals& nos,
         bool primary_alias);
 
+    /// Radical indices of the reported states (reports(2)); atomic unpaired populations
+    /// are exported only.
+    void print_state_radical(const reks::naturals::RadicalIndices& rad,
+                             const reks::studio::Cassette& cassette, int K) const;
+
+    /// Register "SSR RADICAL INDICES" (n_rep x [y0, y1, N_D, N_U, N_U,nl], bare alias when
+    /// primary_alias) and "SSR UNPAIRED ATOMIC POPULATIONS" (n_rep x n_atom, K-suffixed
+    /// only), sector-qualified.
+    void register_radical_wfn_variables(int K, int s, const reks::naturals::RadicalIndices& rad,
+                                        bool primary_alias);
+
+    /// Exciton and charge-transfer descriptors of the transitions 0 -> J, J = 1..n_rep-1
+    /// (reks::pop::exciton_descriptors), from the ordered blocks rho^(0J) and the
+    /// difference densities rho^(JJ) - rho^(00); atom_fragment maps atoms to the
+    /// molecule's fragments (empty for one fragment). Empty when rho_adiab is empty or
+    /// n_report < 2.
+    std::vector<reks::pop::ExcitonDescriptors> compute_state_exciton(
+        const reks::SIResult& sir, const std::vector<double>& rho_adiab,
+        const PropertyIntegralCache& ints, const std::vector<int>& atom_fragment) const;
+
+    /// Exciton descriptors and, for a fragmented molecule, the fragment CT table (reports(2)).
+    void print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>& exc,
+                             const reks::studio::Cassette& cassette, int K) const;
+
+    /// Register "SSR EXCITON DESCRIPTORS", "SSR DIFFERENCE DENSITY EIGENVALUES" and, for
+    /// a fragmented molecule, "SSR CT FRAGMENT DESCRIPTORS" (bare alias when primary_alias),
+    /// and "SSR CT OMEGA ATOMS" (K-suffixed only), rows J-1, sector-qualified.
+    void register_exciton_wfn_variables(int K, int s,
+                                        const std::vector<reks::pop::ExcitonDescriptors>& exc,
+                                        bool primary_alias);
+
     /// Extended Koopmans' theorem of one state from its energy-derivative pair
     /// (W, D) in the reel_.Ca_fock_transform MO basis (reks_ekt.h): solve at
     /// REKS_EKT_OCC_TOL, print the table, and export the arrays named by

@@ -103,6 +103,30 @@ void print_adiabatic_energies(const reks::SIResult& sir);
 /// S0 -> Si excitation energies (Ha + eV). No-op when sir.n_physical < 2.
 void print_excitation_energies(const reks::SIResult& sir);
 
+/// Effective Heisenberg coupling between neighbouring spin manifolds S_lo, S_hi = S_lo + 1,
+/// H = -2J sum S_i . S_j (J > 0 ferromagnetic), from the Lande interval rule
+///   E(S) - E(S-1) = -2 J S   ->   J = (E(S_lo) - E(S_hi)) / (2 S_hi).
+/// Exact for two centres or equal pair couplings; with more centres each J is the
+/// effective coupling of its own pair of manifolds.
+struct HeisenbergCoupling {
+    int spin2_lo = 0;
+    int spin2_hi = 0;
+    double e_lo = 0.0;  ///< lowest energy of manifold S_lo
+    double e_hi = 0.0;  ///< lowest energy of manifold S_hi
+    double J = 0.0;     ///< Eh
+};
+
+/// Couplings of every neighbouring pair (2S_hi = 2S_lo + 2) of the manifolds given by
+/// spin2 (ascending, distinct) and their lowest energies e_min; pairs with a gap in S
+/// are skipped.
+std::vector<HeisenbergCoupling> heisenberg(const std::vector<int>& spin2,
+                                           const std::vector<double>& e_min);
+
+/// Table of the couplings in Eh and cm^-1 (reports(2)), naming the psivars j_name and
+/// spins_name. No-op when couplings is empty.
+void print_heisenberg(const std::vector<HeisenbergCoupling>& couplings, const std::string& j_name,
+                      const std::string& spins_name);
+
 /// Microstate energies sorted ascending. E_L is the global microstate energy
 /// array (indexed by global L); the k-th row reads E_L[studio_L_indices[k]].
 /// Level 2 lists the kMicrostateReportRows lowest and counts the rest, level 3 lists

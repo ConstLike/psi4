@@ -31,6 +31,7 @@
 #include "reks_math.h"
 
 #include "psi4/libpsi4util/exception.h"
+#include "psi4/libqt/qt.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -89,6 +90,53 @@ compute(const std::vector<double>& rho_adiab,
         }
     }
 
+    return out;
+}
+
+RadicalIndices radical_indices(const reks::StateNaturalOrbitals& nos, int n_el,
+                               const std::vector<double>& gL) {
+    RadicalIndices out;
+    const int n_st = nos.n_states;
+    const int N = nos.n_active;
+    if (n_st < 1 || N < 1) return out;
+    const int N2 = N * N;
+    const int n_atom = static_cast<int>(gL.size() / static_cast<size_t>(N2));
+    if (gL.size() != static_cast<size_t>(n_atom) * N2) {
+        throw PSIEXCEPTION("naturals::radical_indices: gL must be sized n_atom * n_active^2 (got " +
+                           std::to_string(gL.size()) + " for n_active " + std::to_string(N) + ")");
+    }
+
+    out.n_states = n_st;
+    out.n_atom = n_atom;
+    const int lumo = n_el / 2;  // h + 1, the first index past the HONO
+    out.n_y = std::max(0, std::min(2, N - lumo));
+    out.indices.assign(static_cast<size_t>(n_st) * kRadColumns, 0.0);
+
+    // U^(k) = V diag(min(n, 2-n)) V^T per state, stacked [k * N^2 + p * N + q].
+    std::vector<double> U(static_cast<size_t>(n_st) * N2, 0.0);
+    std::vector<double> W(static_cast<size_t>(N2));
+    for (int k = 0; k < n_st; ++k) {
+        const double* n = &nos.occupations[static_cast<size_t>(k) * N];
+        const double* V = &nos.orbitals[static_cast<size_t>(k) * N2];
+        double* row = &out.indices[static_cast<size_t>(k) * kRadColumns];
+        for (int i = 0; i < out.n_y; ++i) row[kRadY0 + i] = n[lumo + i];
+        for (int a = 0; a < N; ++a) {
+            const double m = std::min(n[a], 2.0 - n[a]);
+            const double d = n[a] * (2.0 - n[a]);
+            row[kRadND] += d;
+            row[kRadNU] += m;
+            row[kRadNUnl] += d * d;
+            for (int p = 0; p < N; ++p) W[static_cast<size_t>(p) * N + a] = V[static_cast<size_t>(p) * N + a] * m;
+        }
+        C_DGEMM('N', 'T', N, N, N, 1.0, W.data(), N, const_cast<double*>(V), N, 0.0,
+                &U[static_cast<size_t>(k) * N2], N);
+    }
+
+    // u[k][A] = sum_pq U^(k)_pq gL^A_pq.
+    out.unpaired.assign(static_cast<size_t>(n_st) * n_atom, 0.0);
+    if (n_atom > 0)
+        C_DGEMM('N', 'T', n_st, n_atom, N2, 1.0, U.data(), N2, const_cast<double*>(gL.data()), N2,
+                0.0, out.unpaired.data(), n_atom);
     return out;
 }
 

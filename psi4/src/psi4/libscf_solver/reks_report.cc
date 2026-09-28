@@ -30,6 +30,7 @@
 #include "reks_math.h"
 
 #include "psi4/psi4-dec.h"
+#include "psi4/physconst.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
 
@@ -471,6 +472,51 @@ void print_excitation_energies(const reks::SIResult& sir) {
                         i, dE, dE * 27.21138624598);
     }
     outfile->Printf("    -----------------------------\n");
+}
+
+std::vector<HeisenbergCoupling> heisenberg(const std::vector<int>& spin2,
+                                           const std::vector<double>& e_min) {
+    std::vector<HeisenbergCoupling> out;
+    for (size_t i = 0; i + 1 < spin2.size(); ++i) {
+        if (spin2[i + 1] != spin2[i] + 2) continue;
+        HeisenbergCoupling c;
+        c.spin2_lo = spin2[i];
+        c.spin2_hi = spin2[i + 1];
+        c.e_lo = e_min[i];
+        c.e_hi = e_min[i + 1];
+        // 2 S_hi = spin2_hi.
+        c.J = (c.e_lo - c.e_hi) / static_cast<double>(c.spin2_hi);
+        out.push_back(c);
+    }
+    return out;
+}
+
+void print_heisenberg(const std::vector<HeisenbergCoupling>& couplings, const std::string& j_name,
+                      const std::string& spins_name) {
+    if (!reports(2) || couplings.empty()) return;
+    std::string buf;
+    char cell[256];
+    auto put = [&](const char* fmt, auto... args) {
+        snprintf(cell, sizeof(cell), fmt, args...);
+        buf.append(cell);
+    };
+    const char* rule = "    ----------------------------------------------------------------\n";
+    put("\n    %s Heisenberg Exchange Coupling (H = -2J sum S_i.S_j, J > 0 ferromagnetic)\n",
+        next_table_tag().c_str());
+    buf.append(rule);
+    buf.append("      J = (E_min(S) - E_min(S+1)) / (2(S+1)); E_min(S) = lowest SI root of 2S over the\n"
+               "      configuration spaces used; effective pair J beyond two centres\n");
+    put("      %-10s %20s %20s %14s %12s\n", "2S -> 2S'", "E_min(S) (Eh)", "E_min(S') (Eh)", "J (Eh)",
+        "J (cm^-1)");
+    for (const auto& c : couplings) {
+        const std::string pair = std::to_string(c.spin2_lo) + " -> " + std::to_string(c.spin2_hi);
+        put("      %-10s %20.12f %20.12f %14.8f %12.2f\n", pair.c_str(), c.e_lo, c.e_hi, c.J,
+            c.J * pc_hartree2wavenumbers);
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (1 x pairs), \"%s\" (pairs x [2S, 2S'])\n\n", j_name.c_str(),
+        spins_name.c_str());
+    outfile->Printf(buf);
 }
 
 void print_microstate_energies(const studio::Cassette&      sa_cassette,

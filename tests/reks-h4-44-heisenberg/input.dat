@@ -1,0 +1,59 @@
+#! SI-SA-REKS(4,4) effective Heisenberg couplings of linear H4 (R = 1.6 A),
+#! BHHLYP/6-31G, singlet, triplet and quintet sectors (SA_REKS_2SPIN = SI_REKS_2SPIN =
+#! [0, 2, 4]), SA [[0,1,2],[0,1],[0]] with weights 1/6. With H = -2J sum S_i.S_j and
+#! the Lande interval rule E(S) - E(S-1) = -2JS:
+#!   J_ST = (E_S0 - E_T1) / 2,  J_TQ = (E_T1 - E_Q1) / 4,
+#! from the lowest root of each sector's SSR ENERGIES; REKS HEISENBERG J SPINS lists the
+#! 2S pairs [[0, 2], [2, 4]]. Four centres: J_ST != J_TQ (effective pair couplings).
+
+import numpy as np
+
+psi4.set_memory("2 GB")
+
+psi4.geometry("""
+0 1
+H 0 0 0
+H 0 0 1.6
+H 0 0 3.2
+H 0 0 4.8
+symmetry c1
+""")
+
+psi4.set_options({
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "reference": "reks",
+    "reks": [4, 4],
+    "reks_use_trah": True,
+    "guess": "SAD",
+    "maxiter": 150,
+    "reks_report_level": 2,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "sa_reks_2spin": [0, 2, 4],
+    "sa_reks_configs": [[0, 1, 2], [0, 1], [0]],
+    "sa_reks_weights": [1.0 / 6.0] * 6,
+    "si_reks_configs": [[[0, 1, 2]], [[0, 1]], [[0]]],
+    "si_reks_2spin": [0, 2, 4],
+})
+
+e, wfn = psi4.energy("bhhlyp", return_wfn=True)
+
+# Run sectors follow the input order of SI_REKS_2SPIN ([0, 2, 4]); cassette K = sector here.
+E_S = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
+E_T = np.asarray(wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1")).ravel()
+E_Q = np.asarray(wfn.array_variable("REKS SECTOR 2 SSR ENERGIES K=2")).ravel()
+J = np.asarray(wfn.array_variable("REKS HEISENBERG J")).ravel()
+spins = np.asarray(wfn.array_variable("REKS HEISENBERG J SPINS"))
+
+J_ST = (E_S[0] - E_T[0]) / 2.0
+J_TQ = (E_T[0] - E_Q[0]) / 4.0
+psi4.core.print_out(f"\n  E_S0 = {E_S[0]:.10f}  E_T1 = {E_T[0]:.10f}  E_Q1 = {E_Q[0]:.10f}\n"
+                    f"  J_ST = {J_ST:.10f} Eh  J_TQ = {J_TQ:.10f} Eh\n")
+
+compare_integers(2, J.size, "two neighbouring spin pairs")  #TEST
+compare_values(J_ST, J[0], 1.0e-12, "J_ST = (E_S0 - E_T1) / 2")  #TEST
+compare_values(J_TQ, J[1], 1.0e-12, "J_TQ = (E_T1 - E_Q1) / 4")  #TEST
+compare_values(0.0, float(np.abs(spins - np.array([[0.0, 2.0], [2.0, 4.0]])).max()), 1.0e-15,
+               "REKS HEISENBERG J SPINS = [[0, 2], [2, 4]]")  #TEST
+compare_values(1.0, float(J_ST < 0.0 and J_TQ < 0.0), 12, "antiferromagnetic chain: J < 0")  #TEST

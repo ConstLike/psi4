@@ -17,7 +17,9 @@
 #!   (d) MOLDEN_WRITE gives one natural-orbital Molden file per state (core + active
 #!       columns, sum Occup = N_e) and one NTO file per 0 -> J transition;
 #!   (e) cubeprop SSR_* cubes share the stock DENSITY cube's header and reproduce
-#!       phi(r)^T D phi(r) at a grid point away from the nuclei.
+#!       phi(r)^T D phi(r) at a grid point away from the nuclei;
+#!   (f) exciton descriptors of 0 -> J (Omega, Lowdin Omega_AB, hole/particle moments,
+#!       promotion number, difference-density spectrum) against the AO route to 1e-10.
 
 import glob
 
@@ -205,6 +207,48 @@ for K in CASSETTES:
             compare_values(1.0, float(occ_h > occ_p), 12,
                            f"bright S0 -> S{J} cassette {K}: hole more occupied than particle")  #TEST
 
+# (f) exciton descriptors of 0 -> J, both cassettes, by the AO route with raw MintsHelper
+# integrals: X = S^1/2 C_act, T^L = X T X^T, Omega_AB = 1/2 sum_{mu in A, nu in B} (T^L)^2;
+# T^AO = C_act T C_act^T, position operators x_a = -ao_dipole[a], x_a^2 = -ao_quadrupole[aa];
+# promotion number and spectrum from numpy on rho^(JJ) - rho^(00).
+mints = psi4.core.MintsHelper(wfn.basisset())
+x_ao = [-np.asarray(M) for M in mints.ao_dipole()]
+quad_ao = [np.asarray(M) for M in mints.ao_quadrupole()]
+xx_ao = [-quad_ao[c] for c in (0, 3, 5)]
+s_ev, s_vec = np.linalg.eigh(S)
+X = s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T @ C_act
+track("C_act orthonormality", np.eye(N), X.T @ X)
+basis = wfn.basisset()
+atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
+for K in CASSETTES:
+    n_rep = arr(f"SSR ENERGIES K={K}").size
+    rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+    exc = arr(f"SSR EXCITON DESCRIPTORS K={K}")
+    om_atoms = arr(f"SSR CT OMEGA ATOMS K={K}")
+    dd_ev = arr(f"SSR DIFFERENCE DENSITY EIGENVALUES K={K}")
+    rho00 = arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")
+    for J in range(1, n_rep):
+        T = rho_ad[J].reshape(N, N)
+        TL = X @ T @ X.T
+        om = np.array([[0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2)
+                        for B in range(n_atom)] for A in range(n_atom)])
+        TAO = C_act @ T @ C_act.T
+        Dh, De = C_act @ T @ T.T @ C_act.T, C_act @ T.T @ T @ C_act.T
+        n2 = float(np.sum(TL * TL))
+        rh = np.array([np.sum(Dh * x) for x in x_ao]) / n2
+        re = np.array([np.sum(De * x) for x in x_ao]) / n2
+        rh2 = sum(np.sum(Dh * q) for q in xx_ao) / n2
+        re2 = sum(np.sum(De * q) for q in xx_ao) / n2
+        rhre = sum(np.trace(TAO.T @ x @ TAO @ x) for x in x_ao) / n2
+        sh, se = np.sqrt(rh2 - rh @ rh), np.sqrt(re2 - re @ re)
+        lam = np.linalg.eigvalsh(arr(f"SSR 1-RDM ACTIVE STATE={J} K={K}") - rho00)
+        ref = [0.5 * n2, np.linalg.norm(re - rh), sh, se, np.sqrt(rh2 + re2 - 2.0 * rhre),
+               (rhre - rh @ re) / (sh * se), lam[lam > 0.0].sum()]
+        track("exciton Omega_AB", om.ravel(), om_atoms[J - 1])
+        track("exciton sum Omega_AB", 0.5 * n2, om_atoms[J - 1].sum())
+        track("exciton descriptors", np.array(ref), exc[J - 1])
+        track("difference density eigenvalues", lam, dd_ev[J - 1])
+
 psi4.core.print_out("\n  Max |SSR - oracle|\n")
 for key, d in dev.items():
     psi4.core.print_out(f"    {key:<30s} {d:.3e}\n")
@@ -214,6 +258,9 @@ for key in ("state quadrupole", "state Mulliken", "state Lowdin", "state Mayer",
             "relaxed Wiberg", "transition quadrupole", "transition Mulliken", "transition Lowdin",
             "transition charge sum rule"):
     compare_values(0.0, dev[key], TOL, f"{key} vs OEProp oracle")  #TEST
+for key in ("C_act orthonormality", "exciton Omega_AB", "exciton sum Omega_AB", "exciton descriptors",
+            "difference density eigenvalues"):
+    compare_values(0.0, dev[key], TOL, f"{key} vs AO oracle")  #TEST
 for key in ("NTO reconstruction", "NTO orthonormality", "NTO sum w"):
     compare_values(0.0, dev[key], TOL_NTO, key)  #TEST
 

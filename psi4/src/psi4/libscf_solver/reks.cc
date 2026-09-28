@@ -96,6 +96,35 @@ SharedMatrix flat_matrix(const std::string& name, const double* v, int nrow, int
     return M;
 }
 
+// Fragment (0-based) of every atom of mol, in the atoms_ order Molecule builds: the
+// fragments' full-atom ranges in turn, dummy atoms ("X") skipped. Empty for a
+// molecule of one fragment. Empty, with the reason in `skipped`, when a fragment is
+// ghost or absent or an atom is a ghost (Z = 0): such atoms leave the real atom list
+// or carry basis functions without electrons, so the fragment descriptors are not
+// defined.
+std::vector<int> atom_fragments(const Molecule& mol, std::string& skipped) {
+    skipped.clear();
+    const auto& ranges = mol.get_fragments();
+    if (ranges.size() < 2) return {};
+    const auto& types = mol.get_fragment_types();
+    std::vector<int> frag;
+    frag.reserve(mol.natom());
+    for (size_t f = 0; f < ranges.size(); ++f) {
+        if (types[f] != Molecule::Real) {
+            skipped = "fragment " + std::to_string(f + 1) + " is ghost or absent";
+            return {};
+        }
+        for (int a = ranges[f].first; a < ranges[f].second; ++a)
+            if (mol.fsymbol(a) != "X") frag.push_back(static_cast<int>(f));
+    }
+    for (int A = 0; A < mol.natom(); ++A)
+        if (mol.Z(A) == 0.0) {
+            skipped = "atom " + std::to_string(A + 1) + " is a ghost";
+            return {};
+        }
+    return frag;
+}
+
 // Nuclear charges Z_A (ECP-reduced, as OEProp).
 std::vector<double> nuclear_charges(const Molecule& mol) {
     std::vector<double> Z(mol.natom());
@@ -899,6 +928,7 @@ void REKS::finalize() {
         // state densities, built once (frozen orbitals), alive over the cassette loop.
         PropertyIntegralCache prop_ints;
         reks::pop::BondViews bond_views;
+        std::vector<int> atom_fragment;
         if (reks::studio::has_diabatic_rdm(catalog_)) {
             timer_on("REKS: property_mo_cache");
             ScopedStage _ss_pc(reports(4) ? &post_scf_times_ : nullptr, "property_cache");
@@ -906,6 +936,13 @@ void REKS::finalize() {
             bond_views = reks::pop::make_bond_views(*C, Ncore_, sa_cassette_.n_active_orbitals(),
                                                     *S_, *S_half_);
             prop_ints = build_property_integral_cache(bond_views);
+            std::string skipped;
+            atom_fragment = atom_fragments(*molecule_, skipped);
+            if (!skipped.empty() && reports(2))
+                outfile->Printf(
+                    "\n  SSR charge-transfer fragment descriptors skipped: %s (atom-resolved "
+                    "Omega_AB is still published).\n",
+                    skipped.c_str());
             timer_off("REKS: property_mo_cache");
         }
 
@@ -934,6 +971,7 @@ void REKS::finalize() {
             SIProperties props =
                 compute_state_properties(cassette, sir, rho_diab, prop_ints, bond_views);
             const StateNTO nto = compute_state_nto(sir, props.rho_adiab);
+            const auto exc = compute_state_exciton(sir, props.rho_adiab, prop_ints, atom_fragment);
 
             const auto& sa_micro = sa_cassette_.microstates();
             if (!sa_micro.empty() &&
@@ -960,17 +998,59 @@ void REKS::finalize() {
                 print_state_dipoles(props, si_cassette_pos, sir);
                 print_state_populations(props, cassette, si_cassette_pos);
                 print_state_nto(nto, cassette, si_cassette_pos);
+                print_state_exciton(exc, cassette, si_cassette_pos);
             }
 
             register_si_wfn_variables(si_cassette_pos, cassette.sector(), sir, props,
                                       /*primary_alias=*/ i == 0, rho_diab);
             register_nto_wfn_variables(si_cassette_pos, cassette.sector(), nto, bond_views.C_act,
                                        /*primary_alias=*/ i == 0);
+            register_exciton_wfn_variables(si_cassette_pos, cassette.sector(), exc,
+                                           /*primary_alias=*/ i == 0);
 
             auto nos = compute_state_natural(cassette, sir, props.rho_adiab);
             print_state_natural(nos, si_cassette_pos, cassette, sir, rho_diab);
             register_natural_wfn_variables(si_cassette_pos, cassette.sector(), nos,
                                            /*primary_alias=*/ i == 0);
+            const auto rad =
+                reks::naturals::radical_indices(nos, sa_cassette_.n_electrons(), prop_ints.gL);
+            print_state_radical(rad, cassette, si_cassette_pos);
+            register_radical_wfn_variables(si_cassette_pos, cassette.sector(), rad,
+                                           /*primary_alias=*/ i == 0);
+        }
+
+        // Heisenberg J between neighbouring spin manifolds: E_min(2S) = lowest reported
+        // root over the cassettes of that 2S.
+        std::map<int, double> e_min_of;
+        for (size_t i = 0; i < si_cassettes_.size(); ++i) {
+            const reks::SIResult& sir = si_results_[i];
+            if (sir.n_report() < 1) continue;
+            const int spin2 = catalog_.sector_entry(run_to_blob_[si_cassettes_[i].sector()]).spin2;
+            const auto it = e_min_of.find(spin2);
+            if (it == e_min_of.end())
+                e_min_of.emplace(spin2, sir.energies[0]);
+            else
+                it->second = std::min(it->second, sir.energies[0]);
+        }
+        std::vector<int> spin2_of;
+        std::vector<double> e_min;
+        for (const auto& [spin2, e] : e_min_of) {
+            spin2_of.push_back(spin2);
+            e_min.push_back(e);
+        }
+        const auto couplings = reks::report::heisenberg(spin2_of, e_min);
+        reks::report::print_heisenberg(couplings, "REKS HEISENBERG J", "REKS HEISENBERG J SPINS");
+        if (!couplings.empty()) {
+            const int n_c = static_cast<int>(couplings.size());
+            auto J = std::make_shared<Matrix>("REKS HEISENBERG J", 1, n_c);
+            auto spins = std::make_shared<Matrix>("REKS HEISENBERG J SPINS", n_c, 2);
+            for (int c = 0; c < n_c; ++c) {
+                J->set(0, 0, c, couplings[c].J);
+                spins->set(0, c, 0, static_cast<double>(couplings[c].spin2_lo));
+                spins->set(0, c, 1, static_cast<double>(couplings[c].spin2_hi));
+            }
+            set_array_variable("REKS HEISENBERG J", J);
+            set_array_variable("REKS HEISENBERG J SPINS", spins);
         }
     }
 
@@ -8318,6 +8398,202 @@ void REKS::register_natural_wfn_variables(
     }
 }
 
+void REKS::print_state_radical(const reks::naturals::RadicalIndices& rad,
+                               const reks::studio::Cassette& cassette, int K) const {
+    if (!reports(2) || rad.n_states < 1) return;
+    const int s = cassette.sector();
+    const int spin2 = catalog_.sector_entry(run_to_blob_[s]).spin2;
+    auto psivar = [&](const std::string& base) {
+        return sector_psivar_name(s, base + " K=" + std::to_string(K));
+    };
+    std::string buf;
+    char cell[256];
+    auto put = [&](const char* fmt, auto... args) {
+        snprintf(cell, sizeof(cell), fmt, args...);
+        buf.append(cell);
+    };
+    const char* rule = "    ----------------------------------------------------------------\n";
+    put("\n    %s Radical Character (natural occupations n, descending; spin-summed)\n",
+        reks::report::next_table_tag().c_str());
+    buf.append(rule);
+    buf.append("      y_i = n(LUNO+i); N_D = sum n(2-n); N_U = sum min(n,2-n); N_U,nl = sum n^2(2-n)^2\n");
+    put("      %-12s %12s %12s %12s %12s %12s\n", "State", "y0", "y1", "N_D", "N_U", "N_U,nl");
+    for (int k = 0; k < rad.n_states; ++k) {
+        const double* r = &rad.indices[static_cast<size_t>(k) * reks::naturals::kRadColumns];
+        put("      %-12s", reks::report::state_label(spin2, k).c_str());
+        for (int c = 0; c < reks::naturals::kRadColumns; ++c) {
+            const bool y_col = c < reks::naturals::kRadND;
+            if (y_col && c >= rad.n_y)
+                put(" %12s", "-");
+            else
+                put(" %12.6f", r[c]);
+        }
+        buf.append("\n");
+        if (buf.size() > kTableFlushBytes) {
+            outfile->Printf(buf);
+            buf.clear();
+        }
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (rows = states; y0,y1,N_D,N_U,N_U_nl),\n              \"%s\" "
+        "(rows = states; Lowdin atoms)\n\n",
+        psivar("SSR RADICAL INDICES").c_str(), psivar("SSR UNPAIRED ATOMIC POPULATIONS").c_str());
+    outfile->Printf(buf);
+}
+
+void REKS::register_radical_wfn_variables(int K, int s, const reks::naturals::RadicalIndices& rad,
+                                          bool primary_alias) {
+    if (rad.n_states < 1) return;
+    const std::string suf = " K=" + std::to_string(K);
+    const std::string idx = "SSR RADICAL INDICES";
+    auto M = flat_matrix(idx + suf, rad.indices.data(), rad.n_states, reks::naturals::kRadColumns);
+    set_array_variable(sector_psivar_name(s, idx + suf), M);
+    if (primary_alias) set_array_variable(sector_psivar_name(s, idx), M);
+    const std::string up = "SSR UNPAIRED ATOMIC POPULATIONS";
+    set_array_variable(sector_psivar_name(s, up + suf),
+                       flat_matrix(up + suf, rad.unpaired.data(), rad.n_states, rad.n_atom));
+}
+
+std::vector<reks::pop::ExcitonDescriptors> REKS::compute_state_exciton(
+    const reks::SIResult& sir, const std::vector<double>& rho_adiab,
+    const PropertyIntegralCache& ints, const std::vector<int>& atom_fragment) const {
+    std::vector<reks::pop::ExcitonDescriptors> out;
+    const int n_rep = sir.n_report();
+    const int N = sa_cassette_.n_active_orbitals();
+    const size_t N2 = static_cast<size_t>(N) * N;
+    if (rho_adiab.empty() || n_rep < 2 || N < 1) return out;
+    ScopedStage _ss_exc(reports(4) ? &post_scf_times_ : nullptr, "state_exciton");
+    const int n_frag = atom_fragment.empty() ? 1 : molecule_->nfragments();
+    std::vector<double> delta(N2);
+    const double* rho00 = rho_adiab.data();
+    out.reserve(n_rep - 1);
+    for (int J = 1; J < n_rep; ++J) {
+        // T = rho^(0J) (block 0 * n_rep + J), Delta = rho^(JJ) - rho^(00).
+        const double* T = &rho_adiab[static_cast<size_t>(J) * N2];
+        const double* rhoJJ = &rho_adiab[static_cast<size_t>(J * n_rep + J) * N2];
+        for (size_t pq = 0; pq < N2; ++pq) delta[pq] = rhoJJ[pq] - rho00[pq];
+        out.push_back(reks::pop::exciton_descriptors(T, delta.data(), N, ints.gL, ints.d_act,
+                                                     ints.q_act, atom_fragment, n_frag));
+    }
+    _ss_exc.release();
+    if (reports(4)) log_post_scf_summary("state_exciton");
+    return out;
+}
+
+void REKS::print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>& exc,
+                               const reks::studio::Cassette& cassette, int K) const {
+    if (!reports(2) || exc.empty()) return;
+    const int s = cassette.sector();
+    const int spin2 = catalog_.sector_entry(run_to_blob_[s]).spin2;
+    auto lab = [&](int k) { return reks::report::state_label(spin2, k); };
+    auto psivar = [&](const std::string& base) {
+        return sector_psivar_name(s, base + " K=" + std::to_string(K));
+    };
+    std::string buf;
+    char cell[256];
+    auto put = [&](const char* fmt, auto... args) {
+        snprintf(cell, sizeof(cell), fmt, args...);
+        buf.append(cell);
+    };
+    auto flush = [&]() {
+        outfile->Printf(buf);
+        buf.clear();
+    };
+    const char* rule = "    ----------------------------------------------------------------\n";
+    const std::string g = lab(0);
+
+    put("\n    %s Exciton Descriptors %s -> J (bohr; Omega = |<%s|E_pq|J>|^2 / 2)\n",
+        reks::report::next_table_tag().c_str(), g.c_str(), g.c_str());
+    buf.append(rule);
+    put("      %-11s %10s %10s %10s %10s %10s %10s %10s\n", "Pair", "Omega", "d_h->e", "sigma_h",
+        "sigma_e", "d_exc", "R_eh", "p_prom");
+    for (size_t t = 0; t < exc.size(); ++t) {
+        const auto& e = exc[t];
+        put("      %-11s %10.6f", (g + " -> " + lab(static_cast<int>(t) + 1)).c_str(),
+            e.moments[reks::pop::kExcOmega]);
+        for (int c = reks::pop::kExcDhe; c < reks::pop::kExcPromotion; ++c) {
+            if (e.defined)
+                put(" %10.4f", e.moments[c]);
+            else
+                put(" %10s", "-");
+        }
+        put(" %10.6f\n", e.moments[reks::pop::kExcPromotion]);
+        if (buf.size() > kTableFlushBytes) flush();
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (row J-1; Omega,d_he,sigma_h,sigma_e,d_exc,R_eh,p),\n"
+        "              \"%s\", \"%s\"\n",
+        psivar("SSR EXCITON DESCRIPTORS").c_str(), psivar("SSR DIFFERENCE DENSITY EIGENVALUES").c_str(),
+        psivar("SSR CT OMEGA ATOMS").c_str());
+    flush();
+
+    // Fragment descriptors exist only for a molecule of >= 2 real fragments (atom_fragments).
+    const bool fragments = std::any_of(exc.begin(), exc.end(),
+                                       [](const reks::pop::ExcitonDescriptors& e) { return !e.fragment.empty(); });
+    if (!fragments) {
+        outfile->Printf("\n");
+        return;
+    }
+    put("\n    %s Charge-Transfer Descriptors %s -> J (%d molecule fragments, Lowdin Omega_AB)\n",
+        reks::report::next_table_tag().c_str(), g.c_str(), molecule_->nfragments());
+    buf.append(rule);
+    put("      %-11s %10s %10s %10s %10s %10s %10s\n", "Pair", "CT", "PRi", "PRf", "PR", "DEL", "POS");
+    for (size_t t = 0; t < exc.size(); ++t) {
+        const auto& e = exc[t];
+        put("      %-11s", (g + " -> " + lab(static_cast<int>(t) + 1)).c_str());
+        for (int c = 0; c < reks::pop::kFragColumns; ++c) {
+            if (!e.fragment.empty())
+                put(" %10.6f", e.fragment[c]);
+            else
+                put(" %10s", "-");
+        }
+        buf.append("\n");
+        if (buf.size() > kTableFlushBytes) flush();
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (row J-1; CT,PRi,PRf,PR,DEL,POS)\n\n",
+        psivar("SSR CT FRAGMENT DESCRIPTORS").c_str());
+    flush();
+}
+
+void REKS::register_exciton_wfn_variables(int K, int s,
+                                          const std::vector<reks::pop::ExcitonDescriptors>& exc,
+                                          bool primary_alias) {
+    if (exc.empty()) return;
+    const int n_trans = static_cast<int>(exc.size());
+    const int N = static_cast<int>(exc.front().delta_eigenvalues.size());
+    const size_t n_atom2 = exc.front().omega_atoms.size();
+    const bool fragments = std::any_of(exc.begin(), exc.end(),
+                                       [](const reks::pop::ExcitonDescriptors& e) { return !e.fragment.empty(); });
+    const std::string suf = " K=" + std::to_string(K);
+    auto record = [&](const std::string& base, SharedMatrix M) {
+        set_array_variable(sector_psivar_name(s, base + suf), M);
+        if (primary_alias) set_array_variable(sector_psivar_name(s, base), M);
+    };
+
+    std::vector<double> mom(static_cast<size_t>(n_trans) * reks::pop::kExcColumns);
+    std::vector<double> frag(static_cast<size_t>(n_trans) * reks::pop::kFragColumns, 0.0);
+    std::vector<double> om(n_trans * n_atom2);
+    std::vector<double> ev(static_cast<size_t>(n_trans) * N);
+    for (int t = 0; t < n_trans; ++t) {
+        const auto& e = exc[t];
+        std::copy(e.moments.begin(), e.moments.end(), &mom[static_cast<size_t>(t) * reks::pop::kExcColumns]);
+        if (!e.fragment.empty())
+            std::copy(e.fragment.begin(), e.fragment.end(), &frag[static_cast<size_t>(t) * reks::pop::kFragColumns]);
+        std::copy(e.omega_atoms.begin(), e.omega_atoms.end(), &om[t * n_atom2]);
+        std::copy(e.delta_eigenvalues.begin(), e.delta_eigenvalues.end(), &ev[static_cast<size_t>(t) * N]);
+    }
+    record("SSR EXCITON DESCRIPTORS",
+           flat_matrix("SSR EXCITON DESCRIPTORS" + suf, mom.data(), n_trans, reks::pop::kExcColumns));
+    record("SSR DIFFERENCE DENSITY EIGENVALUES",
+           flat_matrix("SSR DIFFERENCE DENSITY EIGENVALUES" + suf, ev.data(), n_trans, N));
+    if (fragments)
+        record("SSR CT FRAGMENT DESCRIPTORS",
+               flat_matrix("SSR CT FRAGMENT DESCRIPTORS" + suf, frag.data(), n_trans, reks::pop::kFragColumns));
+    set_array_variable(sector_psivar_name(s, "SSR CT OMEGA ATOMS" + suf),
+                       flat_matrix("SSR CT OMEGA ATOMS" + suf, om.data(), n_trans, static_cast<int>(n_atom2)));
+}
+
 void REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
                        const std::string& state_label, const std::string& method_label,
                        const std::function<std::string(const std::string&)>& name_of) {
@@ -9087,7 +9363,7 @@ const char* const kPostScfStageOrder[] = {
     "compute_si",        "fon_relax",         "compute_SI_energies",
     "si_selector_packs", "si_build_hamiltonian_overlap",
     "si_diagonalize",
-    "property_cache",    "state_properties",  "state_nto",
+    "property_cache",    "state_properties",  "state_nto",         "state_exciton",
     "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
     "grad_response_data", "grad_fon_system",   "grad_fon_jacobian",

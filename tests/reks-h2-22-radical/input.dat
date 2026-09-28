@@ -1,0 +1,162 @@
+#! SI-SA-REKS(2,2) radical indices and fragment charge-transfer descriptors of H2,
+#! BHHLYP/6-31G(d), SA PPS1/OSS1 0.5/0.5, SI [PPS, OSS, DES], at R = 0.74 A and at
+#! R = 3.0 A; the 3.0 A molecule is written as two H fragments (--).
+#!   (a) SSR RADICAL INDICES against numpy diagonalization of SSR 1-RDM ACTIVE
+#!       (y0 = n_LUNO, N_D, N_U, N_U,nl) of every state, and for S0 of (2,2) the
+#!       identities N_U = 2 y0, N_D = 2 y0 (2 - y0);
+#!   (b) unpaired atomic populations: sum_A u_A = N_U, u_1 = u_2 (bond symmetry);
+#!   (c) physics: y0 of S0 small at 0.74 A, above 1/2 at 3.0 A;
+#!   (d) at 3.0 A, SSR CT OMEGA ATOMS and SSR CT FRAGMENT DESCRIPTORS against the AO
+#!       route Omega_AB = 1/2 sum_{mu in A, nu in B} (X T X^T)_munu^2, X = S^1/2 C_act,
+#!       and the TheoDORE fragment formulas; Omega(S0 -> S1) = 1;
+#!   (e) a ghost atom in a third fragment: fragment descriptors skipped, Omega_AB kept.
+
+import numpy as np
+
+psi4.set_memory("1 GB")
+
+OPTS = {
+    "basis": "6-31G(d)",
+    "scf_type": "pk",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 300,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "dft_grid_name": "SG1",
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+    "si_reks_configs": [[0, 1, 2]],
+    "reks_report_level": 2,
+    "fail_on_maxiter": True,
+}
+
+TOL = 1.0e-10
+TOL_SYM = 1.0e-7
+N = 2
+N_EL = 2
+
+
+def run(R, fragmented):
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+    if fragmented:
+        geom = f"0 1\n--\n0 2\nH 0 0 0\n--\n0 2\nH 0 0 {R}\nsymmetry c1\nno_reorient\nno_com"
+    else:
+        geom = f"0 1\nH 0 0 0\nH 0 0 {R}\nsymmetry c1\nno_reorient\nno_com"
+    psi4.geometry(geom)
+    psi4.set_options(OPTS)
+    _, wfn = psi4.energy("bhhlyp", return_wfn=True)
+    return wfn
+
+
+def check_radical(wfn, tag):
+    arr = lambda name: np.asarray(wfn.array_variable(name))
+    rad = arr("SSR RADICAL INDICES K=0")
+    compare_values(0.0, float(np.abs(rad - arr("SSR RADICAL INDICES")).max()), 1e-15, f"{tag} bare alias")  #TEST
+    u = arr("SSR UNPAIRED ATOMIC POPULATIONS K=0")
+    n_rep = rad.shape[0]
+    dev = {"indices": 0.0, "identities": 0.0, "sum u": 0.0}
+    for k in range(n_rep):
+        n = np.sort(np.linalg.eigvalsh(arr(f"SSR 1-RDM ACTIVE STATE={k} K=0")))[::-1]
+        ref = [n[N_EL // 2], 0.0, np.sum(n * (2 - n)), np.sum(np.minimum(n, 2 - n)),
+               np.sum(n**2 * (2 - n)**2)]
+        dev["indices"] = max(dev["indices"], float(np.abs(rad[k] - ref).max()))
+        dev["sum u"] = max(dev["sum u"], abs(u[k].sum() - rad[k, 3]))
+    y0 = rad[0, 0]
+    dev["identities"] = max(abs(rad[0, 3] - 2 * y0), abs(rad[0, 2] - 2 * y0 * (2 - y0)))
+    u_sym = float(np.abs(u[:, 0] - u[:, 1]).max())
+    psi4.core.print_out(f"\n  {tag}: y0(S0) = {y0:.8e}, max dev {dev}, |u_1 - u_2| = {u_sym:.2e}\n")
+    for key, d in dev.items():
+        compare_values(0.0, d, TOL, f"{tag} radical {key} vs numpy oracle")  #TEST
+    compare_values(0.0, u_sym, TOL_SYM, f"{tag} u_1 = u_2")  #TEST
+    return y0
+
+
+# ---------------------------------------------------------------------------
+# R = 0.74 A, one fragment
+# ---------------------------------------------------------------------------
+wfn = run(0.74, False)
+y0_eq = check_radical(wfn, "R=0.74")
+compare_values(1.0, float(y0_eq < 0.1), 12, "y0(0.74 A) < 0.1")  #TEST
+compare_values(0.0, float(wfn.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,
+               "no fragment descriptors for one fragment")  #TEST
+
+# ---------------------------------------------------------------------------
+# R = 3.0 A, two H fragments
+# ---------------------------------------------------------------------------
+wfn = run(3.0, True)
+y0_st = check_radical(wfn, "R=3.0")
+compare_values(1.0, float(y0_st > 0.5), 12, "y0(3.0 A) > 0.5")  #TEST
+compare_values(1.0, float(y0_st > y0_eq), 12, "y0(3.0 A) > y0(0.74 A)")  #TEST
+
+arr = lambda name: np.asarray(wfn.array_variable(name))
+basis = wfn.basisset()
+mol = wfn.molecule()
+n_atom = mol.natom()
+atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
+frag_of = np.zeros(n_atom, dtype=int)
+for F, (a0, a1) in enumerate(mol.get_fragments()):
+    frag_of[a0:a1] = F
+n_frag = mol.nfragments()
+S = np.asarray(psi4.core.MintsHelper(basis).ao_overlap())
+s_ev, s_vec = np.linalg.eigh(S)
+S_half = s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T
+C = arr("REKS C PATH B")
+ncore = int(round(arr("REKS NCORE")[0, 0]))
+X = S_half @ C[:, ncore:ncore + N]
+compare_values(0.0, float(np.abs(X.T @ X - np.eye(N)).max()), TOL, "C_act^T S C_act = 1")  #TEST
+
+rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
+n_rep = arr("SSR ENERGIES K=0").size
+om_atoms = arr("SSR CT OMEGA ATOMS K=0")
+frag_desc = arr("SSR CT FRAGMENT DESCRIPTORS K=0")
+exc = arr("SSR EXCITON DESCRIPTORS K=0")
+dev_om = dev_frag = 0.0
+for J in range(1, n_rep):
+    TL = X @ rho_ad[J].reshape(N, N) @ X.T
+    om = np.zeros((n_atom, n_atom))
+    for A in range(n_atom):
+        for B in range(n_atom):
+            om[A, B] = 0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2)
+    omega = om.sum()
+    dev_om = max(dev_om, float(np.abs(om.ravel() - om_atoms[J - 1]).max()), abs(omega - exc[J - 1, 0]))
+    OmF = np.zeros((n_frag, n_frag))
+    for A in range(n_atom):
+        for B in range(n_atom):
+            OmF[frag_of[A], frag_of[B]] += om[A, B] / omega
+    row, col = OmF.sum(axis=1), OmF.sum(axis=0)
+    ct = OmF.sum() - np.trace(OmF)
+    pri, prf = 1.0 / np.sum(row**2), 1.0 / np.sum(col**2)
+    ref = [ct, pri, prf, 0.5 * (pri + prf), 1.0 / np.sum((0.5 * (row + col))**2),
+           np.sum(np.arange(1, n_frag + 1) * 0.5 * (row + col))]
+    dev_frag = max(dev_frag, float(np.abs(frag_desc[J - 1] - ref).max()))
+    psi4.core.print_out(f"  S0 -> S{J}: Omega = {omega:.10f}  CT = {ct:.6f}  POS = {ref[5]:.6f}\n")
+psi4.core.print_out(f"  max dev: Omega_AB {dev_om:.3e}  fragment descriptors {dev_frag:.3e}\n")
+compare_values(0.0, dev_om, TOL, "Omega_AB vs AO oracle")  #TEST
+compare_values(0.0, dev_frag, TOL, "fragment CT descriptors vs TheoDORE formulas")  #TEST
+compare_values(1.0, exc[0, 0], 1e-8, "Omega(S0 -> S1) = 1")  #TEST
+
+# (e) a ghost atom (Gh, basis functions without electrons) in a third fragment: the run
+# completes, fragment descriptors are skipped, the atom-resolved Omega_AB is published.
+psi4.core.clean()
+psi4.core.clean_options()
+psi4.core.clean_variables()
+psi4.geometry("0 1\n--\n0 2\nH 0 0 0\n--\n0 2\nH 0 0 3.0\n--\n0 1\n@He 0 0 6.0\n"
+              "symmetry c1\nno_reorient\nno_com")
+psi4.set_options(OPTS)
+_, wfn_gh = psi4.energy("bhhlyp", return_wfn=True)
+compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,
+               "ghost atom: no fragment descriptors")  #TEST
+compare_values(1.0, float(wfn_gh.has_array_variable("SSR CT OMEGA ATOMS K=0")), 12,
+               "ghost atom: atom-resolved Omega_AB published")  #TEST

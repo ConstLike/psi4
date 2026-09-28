@@ -28,8 +28,11 @@
 
 #include "reks_population.h"
 
+#include "reks_math.h"
+
 #include "psi4/libqt/qt.h"
 
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -176,6 +179,111 @@ BondIndices bond_indices(const DensityViews& v, const std::vector<int>& atom_of,
     b.mayer = pair_products(*v.DS, atom_of, n_atom);
     b.wiberg = pair_products(*v.L, atom_of, n_atom);
     return b;
+}
+
+ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int N,
+                                       const std::vector<double>& gL,
+                                       const std::array<std::vector<double>, 3>& d_act,
+                                       const std::array<std::vector<double>, 6>& q_act,
+                                       const std::vector<int>& atom_fragment, int n_frag) {
+    ExcitonDescriptors out;
+    const size_t N2 = static_cast<size_t>(N) * N;
+    const int n_atom = N > 0 ? static_cast<int>(gL.size() / N2) : 0;
+    out.omega_atoms.assign(static_cast<size_t>(n_atom) * n_atom, 0.0);
+
+    std::vector<double> evecs;
+    lapack_diagonalize(delta, N, out.delta_eigenvalues, evecs);
+    for (double lambda : out.delta_eigenvalues)
+        if (lambda > 0.0) out.moments[kExcPromotion] += lambda;
+
+    double norm2 = 0.0;
+    for (size_t pq = 0; pq < N2; ++pq) norm2 += T[pq] * T[pq];
+    out.moments[kExcOmega] = 0.5 * norm2;
+    out.defined = norm2 > 0.0;
+    if (!out.defined) return out;
+
+    // Y = [gL^A T]_A stacked (n_atom N x N), M_A = T^T (gL^A T), Omega_AB = <M_A, gL^B>_F / 2.
+    if (n_atom > 0) {
+        std::vector<double> Y(static_cast<size_t>(n_atom) * N2);
+        std::vector<double> M(static_cast<size_t>(n_atom) * N2);
+        C_DGEMM('N', 'N', n_atom * N, N, N, 1.0, const_cast<double*>(gL.data()), N,
+                const_cast<double*>(T), N, 0.0, Y.data(), N);
+        for (int A = 0; A < n_atom; ++A)
+            C_DGEMM('T', 'N', N, N, N, 1.0, const_cast<double*>(T), N, &Y[A * N2], N, 0.0, &M[A * N2], N);
+        C_DGEMM('N', 'T', n_atom, n_atom, static_cast<int>(N2), 0.5, M.data(), static_cast<int>(N2),
+                const_cast<double*>(gL.data()), static_cast<int>(N2), 0.0, out.omega_atoms.data(), n_atom);
+    }
+
+    // G_h = T T^T, G_e = T^T T.
+    std::vector<double> Gh(N2), Ge(N2), P(N2), W(N2);
+    C_DGEMM('N', 'T', N, N, N, 1.0, const_cast<double*>(T), N, const_cast<double*>(T), N, 0.0, Gh.data(), N);
+    C_DGEMM('T', 'N', N, N, N, 1.0, const_cast<double*>(T), N, const_cast<double*>(T), N, 0.0, Ge.data(), N);
+    auto frob = [&](const double* a, const double* b, double scale) {
+        double s = 0.0;
+        for (size_t pq = 0; pq < N2; ++pq) s += a[pq] * b[pq];
+        return scale * s;
+    };
+    // Diagonal quadrupole components xx, yy, zz in the packed xx,xy,xz,yy,yz,zz order.
+    constexpr std::array<int, 3> kQuadDiagonal = {0, 3, 5};
+    std::array<double, 3> rh{}, re{};
+    double rh2 = 0.0, re2 = 0.0, rhre = 0.0;
+    const double inv = 1.0 / norm2;
+    for (int a = 0; a < 3; ++a) {
+        const double* d = d_act[a].data();
+        rh[a] = frob(d, Gh.data(), -inv);
+        re[a] = frob(d, Ge.data(), -inv);
+        const double* q = q_act[kQuadDiagonal[a]].data();
+        rh2 += frob(q, Gh.data(), -inv);
+        re2 += frob(q, Ge.data(), -inv);
+        // tr(T^T x T x) = <T, x T x>_F; the two sign flips of x = -d cancel.
+        C_DGEMM('N', 'N', N, N, N, 1.0, const_cast<double*>(d), N, const_cast<double*>(T), N, 0.0, P.data(), N);
+        C_DGEMM('N', 'N', N, N, N, 1.0, P.data(), N, const_cast<double*>(d), N, 0.0, W.data(), N);
+        rhre += frob(T, W.data(), inv);
+    }
+    double dhe2 = 0.0, rh_sq = 0.0, re_sq = 0.0, rh_re = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        dhe2 += (re[a] - rh[a]) * (re[a] - rh[a]);
+        rh_sq += rh[a] * rh[a];
+        re_sq += re[a] * re[a];
+        rh_re += rh[a] * re[a];
+    }
+    const double sigma_h = std::sqrt(rh2 - rh_sq);
+    const double sigma_e = std::sqrt(re2 - re_sq);
+    out.moments[kExcDhe] = std::sqrt(dhe2);
+    out.moments[kExcSigmaH] = sigma_h;
+    out.moments[kExcSigmaE] = sigma_e;
+    out.moments[kExcDexc] = std::sqrt(rh2 + re2 - 2.0 * rhre);
+    out.moments[kExcReh] = (rhre - rh_re) / (sigma_h * sigma_e);
+
+    if (n_frag < 2) return out;
+    // OmNorm_FG over fragments, row F = hole, column G = particle.
+    std::vector<double> om(static_cast<size_t>(n_frag) * n_frag, 0.0);
+    const double inv_omega = 1.0 / out.moments[kExcOmega];
+    for (int A = 0; A < n_atom; ++A)
+        for (int B = 0; B < n_atom; ++B)
+            om[static_cast<size_t>(atom_fragment[A]) * n_frag + atom_fragment[B]] +=
+                out.omega_atoms[static_cast<size_t>(A) * n_atom + B] * inv_omega;
+    double ct = 0.0, sum_i = 0.0, sum_f = 0.0, sum_del = 0.0, pos = 0.0;
+    for (int F = 0; F < n_frag; ++F) {
+        double row = 0.0, col = 0.0;
+        for (int G = 0; G < n_frag; ++G) {
+            row += om[static_cast<size_t>(F) * n_frag + G];
+            col += om[static_cast<size_t>(G) * n_frag + F];
+            if (G != F) ct += om[static_cast<size_t>(F) * n_frag + G];
+        }
+        sum_i += row * row;
+        sum_f += col * col;
+        sum_del += 0.25 * (row + col) * (row + col);
+        pos += (F + 1) * 0.5 * (row + col);
+    }
+    out.fragment.assign(kFragColumns, 0.0);
+    out.fragment[kFragCT] = ct;
+    out.fragment[kFragPRi] = 1.0 / sum_i;
+    out.fragment[kFragPRf] = 1.0 / sum_f;
+    out.fragment[kFragPR] = 0.5 * (out.fragment[kFragPRi] + out.fragment[kFragPRf]);
+    out.fragment[kFragDEL] = 1.0 / sum_del;
+    out.fragment[kFragPOS] = pos;
+    return out;
 }
 
 }  // namespace pop

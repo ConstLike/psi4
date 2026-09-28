@@ -30,6 +30,7 @@
 
 #include "psi4/libmints/matrix.h"
 
+#include <array>
 #include <vector>
 
 namespace psi {
@@ -99,6 +100,54 @@ struct BondIndices {
 
 /// Mayer and Wiberg-Lowdin bond indices; atom_of[mu] = atom of AO mu.
 BondIndices bond_indices(const DensityViews& v, const std::vector<int>& atom_of, int n_atom);
+
+/// Columns of ExcitonDescriptors::moments.
+enum ExcitonColumn { kExcOmega = 0, kExcDhe, kExcSigmaH, kExcSigmaE, kExcDexc, kExcReh, kExcPromotion,
+                     kExcColumns };
+/// Columns of ExcitonDescriptors::fragment.
+enum FragmentColumn { kFragCT = 0, kFragPRi, kFragPRf, kFragPR, kFragDEL, kFragPOS, kFragColumns };
+
+/// Charge-transfer and exciton descriptors of one transition 0 -> J from its ordered
+/// spin-summed transition 1-RDM T_pq = <0|E_pq|J> (row p = hole, column q = particle)
+/// in the active space, X = S^1/2 C_act, gL^A = X_A^T X_A:
+///   Omega       = |T|_F^2 / 2   (1 for a CIS singlet, <0|E_ia|S> = sqrt2 c_ia; 1/2 for
+///                 one unpaired electron moved when 2S > 0, the TheoDORE MR convention)
+///   Omega_AB    = |X_A T X_B^T|_F^2 / 2 = <T^T gL^A T, gL^B>_F / 2, A hole, B particle
+///                 (Lowdin, TheoDORE Om_formula = 2; sum_AB Omega_AB = Omega)
+/// With OmNorm_FG = sum_{A in F, B in G} Omega_AB / Omega over fragments F, G (1-based):
+///   CT  = sum_{F != G} OmNorm_FG
+///   PRi = 1 / sum_F (sum_G OmNorm_FG)^2,  PRf = 1 / sum_F (sum_G OmNorm_GF)^2,
+///   PR  = (PRi + PRf) / 2,  DEL = 1 / sum_F (sum_G (OmNorm_FG + OmNorm_GF) / 2)^2,
+///   POS = sum_F F (sum_G OmNorm_FG + sum_G OmNorm_GF) / 2          (TheoDORE)
+/// Position moments with x = -d_act (electron charge removed) and x_a x_a = -q_act[aa]
+/// (the x_a^2 operator on the active space), G_h = T T^T, G_e = T^T T:
+///   <r_h>_a = <x_a, G_h>_F / |T|^2,  <r_e>_a = <x_a, G_e>_F / |T|^2,
+///   <r_h^2> = sum_a <x_a x_a, G_h>_F / |T|^2,  <r_e^2> likewise with G_e,
+///   <r_h . r_e> = sum_a tr(T^T x_a T x_a) / |T|^2,
+///   d_h->e = |<r_e> - <r_h>|,  sigma_h^2 = <r_h^2> - |<r_h>|^2 (sigma_e likewise),
+///   d_exc^2 = <r_h^2> + <r_e^2> - 2 <r_h . r_e>,
+///   R_eh = (<r_h . r_e> - <r_h> . <r_e>) / (sigma_h sigma_e)
+///   (libwfa; Bappler, S. A. et al. Phys. Rev. A 2014, 90, 052521)
+/// Difference density Delta = rho^(JJ) - rho^(00): eigenvalues ascending, promotion
+/// number p = sum_{lambda > 0} lambda.
+/// T = 0 exactly leaves every moment and fragment descriptor 0 (defined = false).
+struct ExcitonDescriptors {
+    bool defined = false;
+    std::array<double, kExcColumns> moments{};  ///< ExcitonColumn order, bohr
+    std::vector<double> omega_atoms;            ///< [A * n_atom + B]
+    std::vector<double> fragment;               ///< FragmentColumn order; empty for < 2 fragments
+    std::vector<double> delta_eigenvalues;      ///< [N] ascending
+};
+
+/// Descriptors of one transition; T and delta are N x N row-major, gL [A * N^2 + pq],
+/// d_act / q_act the active dipole and quadrupole blocks [comp][pq] (electron charge
+/// included), atom_fragment[A] the 0-based fragment of atom A (empty: no fragments),
+/// n_frag the fragment count.
+ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int N,
+                                       const std::vector<double>& gL,
+                                       const std::array<std::vector<double>, 3>& d_act,
+                                       const std::array<std::vector<double>, 6>& q_act,
+                                       const std::vector<int>& atom_fragment, int n_frag);
 
 }  // namespace pop
 }  // namespace reks
