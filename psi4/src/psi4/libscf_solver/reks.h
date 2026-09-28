@@ -49,6 +49,7 @@
 #include "reks_si.h"
 #include "reks_rdm.h"
 #include "reks_naturals.h"
+#include "reks_population.h"
 #include "reks_report.h"
 #include "reks_fon_relax.h"
 #include "reks_grad_arch.h"
@@ -326,7 +327,7 @@ class REKS : public HF {
                             const reks::StageBucket& bucket,
                             double phase_total_seconds) const;
 
-    SharedMatrix                      S_half_;           ///< S^{1/2}, built in reks_common_init
+    SharedMatrix                      S_half_;           ///< S^{1/2} (IPR, population analysis), built in reks_common_init
     std::vector<int>                  ao2atom_;          ///< AO -> atom center
     std::vector<std::vector<int>>     atom_to_ao_;       ///< inverse map
     int                               n_atoms_ipr_ = 0;  ///< molecule_->natom()
@@ -675,6 +676,15 @@ class REKS : public HF {
         std::vector<double> osc_vel;    ///< [n_pairs] f = 2/(3 dE) |<nabla>|^2
         std::vector<double> rot_len;    ///< [n_pairs] R = mu . m
         std::vector<double> rot_vel;    ///< [n_pairs] R = -(<nabla> . m)/dE
+        /// [n_rep] Cartesian quadrupole xx,xy,xz,yy,yz,zz (nuclear + electronic, origin 0).
+        std::vector<std::array<double, 6>> quad;
+        std::vector<std::array<double, 6>> tr_quad;  ///< [n_pairs] <I|Q|J>
+        /// Atomic charges, row-major [state or pair][atom]: states Z_A - N_A, pairs
+        /// -<I|N_A|J> with N_A the Mulliken or Lowdin population operator of atom A.
+        std::vector<double> charges_M, charges_L;        ///< [n_rep * n_atom]
+        std::vector<double> tr_charges_M, tr_charges_L;  ///< [n_pairs * n_atom]
+        /// Mayer and Wiberg-Lowdin bond indices of the state densities, [n_rep * n_atom^2].
+        std::vector<double> mayer, wiberg;
         /// Adiabatic 1-RDM tensor, block-row stride n_rep: block [I*n_rep+J]*N_act^2.
         /// Diagonal (I=J) = permanent state density; off-diagonal (I!=J) = ordered
         /// transition 1-RDM <I|E_pq|J>. Empty when no diabatic RDM.
@@ -686,24 +696,65 @@ class REKS : public HF {
     /// (electron charge included), of -(r x nabla) as libmints stores it, and of
     /// nabla; the two derivative operators are antisymmetric, so only their active
     /// blocks carry cross-state content. Origin (0,0,0) of the frame throughout.
+    /// The quadrupole Q_ab = -r_a r_b follows the same pattern (components xx,xy,xz,
+    /// yy,yz,zz); the atomic population operators g^A_pq (reks::pop::atom_operators)
+    /// carry the core populations separately.
     struct PropertyIntegralCache {
         std::array<double, 3> mu_nuc  = {0.0, 0.0, 0.0};
         std::array<double, 3> mu_core = {0.0, 0.0, 0.0};
         std::array<std::vector<double>, 3> d_act;   ///< [axis][p*N_act+q] dipole
         std::array<std::vector<double>, 3> l_act;   ///< [axis][p*N_act+q] -(r x nabla)
         std::array<std::vector<double>, 3> n_act;   ///< [axis][p*N_act+q] nabla
+        std::array<double, 6> q_nuc  = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        std::array<double, 6> q_core = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        std::array<std::vector<double>, 6> q_act;   ///< [comp][p*N_act+q] quadrupole
+        std::vector<double> gM, gL;         ///< [A*N_act^2 + p*N_act+q] Mulliken / Lowdin
+        std::vector<double> qM_core, qL_core;  ///< [A] core populations
+        std::vector<double> Z;              ///< [A] nuclear charges
     };
 
-    /// Build the cassette-independent property integrals.
-    PropertyIntegralCache build_property_integral_cache() const;
+    /// Build the cassette-independent property integrals; bv supplies the metric
+    /// views of the same orbitals for the population operators.
+    PropertyIntegralCache build_property_integral_cache(const reks::pop::BondViews& bv) const;
 
-    /// Pure: permanent dipoles, electric/velocity/magnetic transition moments,
-    /// oscillator and rotatory strengths for the given SI cassette and its
-    /// diagonalized result.
+    /// Pure: permanent dipoles and quadrupoles, electric/velocity/magnetic
+    /// transition moments, oscillator and rotatory strengths, transition
+    /// quadrupoles, atomic charges of states and pairs and the bond indices of
+    /// the states for the given SI cassette and its diagonalized result.
     SIProperties compute_state_properties(const reks::studio::Cassette& cassette,
                                           const reks::SIResult& sir,
                                           const reks::rdm::DiabaticRdm& rho_diab,
-                                          const PropertyIntegralCache& ints) const;
+                                          const PropertyIntegralCache& ints,
+                                          const reks::pop::BondViews& bv) const;
+
+    /// Natural transition orbitals of the transitions 0 -> J (J = 1..n_rep-1):
+    /// SVD of the ordered transition 1-RDM T = rho^(0J) = U diag(s) V^T, holes = U
+    /// (bra index p), particles = V (ket index q), columns by descending s.
+    struct StateNTO {
+        int n_trans = 0;
+        int n_active = 0;
+        std::vector<double> weights;   ///< [n_trans * N] w_k = s_k^2 / sum s^2
+        std::vector<double> norm2;      ///< [n_trans] sum s^2 = |T|_F^2
+        std::vector<double> pr;         ///< [n_trans] (sum s^2)^2 / sum s^4
+        std::vector<double> holes;      ///< [n_trans * N^2] U, row p, column k
+        std::vector<double> particles;  ///< [n_trans * N^2] V, row q, column k
+    };
+
+    /// Pure; empty when rho_adiab is empty or n_report < 2.
+    StateNTO compute_state_nto(const reks::SIResult& sir,
+                               const std::vector<double>& rho_adiab) const;
+
+    /// Quadrupoles, charges and bond indices of the states and pairs (reports(2)).
+    void print_state_populations(const SIProperties& props,
+                                 const reks::studio::Cassette& cassette, int K) const;
+
+    /// NTO weights of the transitions 0 -> J (reports(2)).
+    void print_state_nto(const StateNTO& nto, const reks::studio::Cassette& cassette, int K) const;
+
+    /// Register "SSR NTO WEIGHTS" and the AO holes/particles C_act U, C_act V of every
+    /// 0 -> J transition under " K=<K>" (bare alias when primary_alias), sector-qualified.
+    void register_nto_wfn_variables(int K, int s, const StateNTO& nto, const SharedMatrix& C_act,
+                                    bool primary_alias);
 
     /// Always-on MO-consistency block (Ca vs Ca_fock_transform; window around active).
     void print_mo_consistency() const;

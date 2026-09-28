@@ -40,12 +40,16 @@ __all__ = [
 
 import os
 import re
-from typing import Dict, List, Union
+from typing import Dict, List, Tuple, Union
+
+import numpy as np
 
 from psi4 import core
 
 from .exceptions import ValidationError
+from .optproc import OptionsStateCM
 from .prop_util import *
+from .python_helpers import _reks_sector_psivar, _reks_ssr_cassettes, _reks_ssr_core_active
 
 
 def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
@@ -87,6 +91,13 @@ def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
     oe.compute()
 
 
+# CUBEPROP_TASKS values evaluated from the SI-REKS (SSR) state data of the wavefunction.
+_SSR_CUBE_TASKS = ("SSR_DENSITIES", "SSR_DIFFERENCE_DENSITIES", "SSR_TRANSITION_DENSITIES", "SSR_NTOS")
+
+# SSR_NTOS writes the hole/particle pairs of 0 -> J whose weight w_k is at least this.
+_SSR_NTO_CUBE_MIN_WEIGHT = 0.1
+
+
 def cubeprop(wfn: core.Wavefunction, **kwargs):
     """Evaluate properties on a grid and generate cube files.
 
@@ -110,13 +121,97 @@ def cubeprop(wfn: core.Wavefunction, **kwargs):
     >>> E, wfn = energy('scf', return_wfn=True)
     >>> cubeprop(wfn)
 
+    >>> # [3] SI-REKS state densities and 0 -> J natural transition orbitals
+    >>> set cubeprop_tasks ['ssr_densities', 'ssr_ntos']
+    >>> E, wfn = energy('bhhlyp', return_wfn=True)
+    >>> cubeprop(wfn)
+
     """
     # By default compute the orbitals
     if not core.has_global_option_changed('CUBEPROP_TASKS'):
         core.set_global_option('CUBEPROP_TASKS', ['ORBITALS'])
 
+    tasks = core.get_global_option('CUBEPROP_TASKS')
+    ssr_tasks = [t for t in tasks if t in _SSR_CUBE_TASKS]
     cp = core.CubeProperties(wfn)
-    cp.compute_properties()
+    if not ssr_tasks:
+        cp.compute_properties()
+        return
+
+    cassettes = _reks_ssr_cassettes(wfn)
+    if not cassettes:
+        raise ValidationError(f"CUBEPROP_TASKS {ssr_tasks} need an SI-REKS wavefunction with SSR state data "
+                              "(reference REKS with SI_REKS_CONFIGS).")
+
+    # The SSR_* tasks are evaluated here; the stock tasks run with them removed, since
+    # CubeProperties rejects an unknown task.
+    with OptionsStateCM(['CUBEPROP_TASKS']):
+        core.set_global_option('CUBEPROP_TASKS', [t for t in tasks if t not in _SSR_CUBE_TASKS])
+        cp.compute_properties()
+    _cubeprop_ssr(wfn, cp, ssr_tasks, cassettes)
+
+
+def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[str],
+                  cassettes: List[Tuple[int, int]]):
+    """Cube files of the SSR_* *tasks* for every SI cassette (e, run sector s) of
+    *cassettes* on *wfn* and each reported state k of the cassette, from the active
+    1-RDMs over the cassette's orbitals C = [C_core | C_act] ("REKS C PATH B K=e",
+    "REKS NCORE K=e"):
+
+    - SSR_DENSITIES: D_k = 2 C_core C_core^T + C_act rho^(kk) C_act^T,
+      ``SSR_D_S<k>_cassette<e>``, and the relaxed density P^r of every
+      "SSR ROOT k RELAXED DENSITY CASSETTE e", ``SSR_D_S<k>_relaxed_cassette<e>``;
+    - SSR_DIFFERENCE_DENSITIES: D_k - D_0 = C_act (rho^(kk) - rho^(00)) C_act^T,
+      ``SSR_DD_S<k>-S0_cassette<e>``;
+    - SSR_TRANSITION_DENSITIES: symmetric part of C_act rho^(0J) C_act^T,
+      ``SSR_TD_S0-S<J>_cassette<e>``;
+    - SSR_NTOS: hole and particle orbitals of 0 -> J with weight at least
+      _SSR_NTO_CUBE_MIN_WEIGHT, ``SSR_NTO_S0-S<J>_cassette<e>_<i>_hole<n>`` /
+      ``..._particle<n>``.
+    """
+    def density(D, key):
+        cp.compute_density(core.Matrix.from_array(D), key)
+
+    for e, s in cassettes:
+        name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
+        C_core, C_act = _reks_ssr_core_active(wfn, e, s)
+        n_act = C_act.shape[1]
+        n_rep = wfn.array_variable(name("SSR NATURAL OCCUPATIONS")).np.shape[0]
+        rho = [wfn.array_variable(name(f"SSR 1-RDM ACTIVE STATE={k}")).np for k in range(n_rep)]
+
+        if "SSR_DENSITIES" in tasks:
+            D_core = 2.0 * C_core @ C_core.T
+            for k in range(n_rep):
+                density(D_core + C_act @ rho[k] @ C_act.T, f"SSR_D_S{k}_cassette{e}")
+
+        if "SSR_DIFFERENCE_DENSITIES" in tasks:
+            for k in range(1, n_rep):
+                density(C_act @ (rho[k] - rho[0]) @ C_act.T, f"SSR_DD_S{k}-S0_cassette{e}")
+
+        if "SSR_TRANSITION_DENSITIES" in tasks:
+            rho_adiab = wfn.array_variable(name("SSR 1-RDM ADIABATIC")).np
+            for J in range(1, n_rep):
+                T = C_act @ rho_adiab[J].reshape(n_act, n_act) @ C_act.T
+                density(0.5 * (T + T.T), f"SSR_TD_S0-S{J}_cassette{e}")
+
+        if "SSR_NTOS" in tasks and wfn.has_array_variable(name("SSR NTO WEIGHTS")):
+            weights = wfn.array_variable(name("SSR NTO WEIGHTS")).np
+            for J in range(1, weights.shape[0] + 1):
+                lead = np.flatnonzero(weights[J - 1] >= _SSR_NTO_CUBE_MIN_WEIGHT)
+                if lead.size == 0:
+                    continue
+                transition = f"AO ROOT 0 -> ROOT {J}"
+                holes = wfn.array_variable(name(f"SSR NTO HOLES {transition}")).np[:, lead]
+                particles = wfn.array_variable(name(f"SSR NTO PARTICLES {transition}")).np[:, lead]
+                labels = [f"hole{n + 1}" for n in lead] + [f"particle{n + 1}" for n in lead]
+                cp.compute_orbitals(core.Matrix.from_array(np.hstack((holes, particles))),
+                                    list(range(2 * lead.size)), labels, f"SSR_NTO_S0-S{J}_cassette{e}")
+
+    if "SSR_DENSITIES" in tasks:
+        for key in sorted(wfn.array_variables()):
+            m = re.fullmatch(r"SSR ROOT (\d+) RELAXED DENSITY CASSETTE (\d+)", key)
+            if m:
+                density(wfn.array_variable(key).np, f"SSR_D_S{m.group(1)}_relaxed_cassette{m.group(2)}")
 
 
 def set_memory(inputval: Union[str, int, float], execute: bool = True, quiet: bool = False) -> int:

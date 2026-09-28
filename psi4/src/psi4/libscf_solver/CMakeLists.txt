@@ -10,6 +10,7 @@ list(APPEND sources
   reks_scf.cc
   reks_si.cc
   reks_naturals.cc
+  reks_population.cc
   reks_report.cc
   reks_objectives.cc
   reks_grad_arch.cc

@@ -4,7 +4,8 @@
 #!   (a) closed-form (2,2) oracle, catalog-independent: the ordered transition
 #!       RDMs of the PPS/OSS/DES configurations from Slater rules, contracted with
 #!       the active-block dipole, angular-momentum and nabla integrals of the
-#!       published orbitals, reproduce every SSR property array (bra = lower state);
+#!       published orbitals, reproduce every SSR property array (bra = lower state),
+#!       and S0 -> S1 is one dominant NTO pair (w_1 > 0.9);
 #!   (b) translation: the molecule displaced by T gives the same energies, FONs,
 #!       |p|, f_vel, R_vel, and m' = m - 0.5 T x p (origin at the frame origin);
 #!   (c) sign of the velocity-gauge rotatory strength of S0 -> S1 agrees with
@@ -88,6 +89,7 @@ def ssr_run(shift):
         "f_vel": arr("SSR OSCILLATOR STRENGTHS VELOCITY K=0").ravel(),
         "R": arr("SSR ROTATORY STRENGTHS K=0"),
         "rho": arr("SSR 1-RDM ADIABATIC K=0"),
+        "nto_w": arr("SSR NTO WEIGHTS K=0"),
     }
     mints = psi4.core.MintsHelper(wfn.basisset())
     out["ao"] = {
@@ -164,6 +166,9 @@ for idx, (I, J) in enumerate(PAIRS):
 # The S0 -> S1 (pi -> pi*) pair carries both moments in the twisted molecule.
 compare_values(1.0, float(np.linalg.norm(ref["m"][0]) > 1.0e-2), 1.0e-12, "m(S0->S1) nonzero")  #TEST
 compare_values(1.0, float(np.linalg.norm(ref["mu"][0]) > 1.0e-2), 1.0e-12, "mu(S0->S1) nonzero")  #TEST
+# S0 -> S1 is one pi -> pi* NTO pair near equilibrium (w_1 = n_a / 2 in the (2,2) blocks).
+psi4.core.print_out(f"\n  NTO S0 -> S1: w_1 = {ref['nto_w'][0, 0]:.6f}\n")
+compare_values(1.0, float(ref["nto_w"][0, 0] > 0.9), 1.0e-12, "NTO S0->S1 single dominant pair")  #TEST
 
 # ---------------------------------------------------------------------------
 # (b) translation

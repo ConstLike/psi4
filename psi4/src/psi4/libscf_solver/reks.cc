@@ -55,6 +55,7 @@
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/mintshelper.h"
+#include "psi4/libmints/quadrupole.h"
 #include "psi4/physconst.h"
 
 #include <cmath>
@@ -63,7 +64,6 @@
 #include <string>
 #include <array>
 #include <limits>
-#include <cctype>
 #include <set>
 #include <cassert>
 #include <chrono>
@@ -78,6 +78,30 @@ using reks::report::reports;
 using reks::ScopedStage;
 
 namespace {
+
+// Bond-index table rows: atom pairs with a Mayer or Wiberg index at or above this.
+constexpr double kBondIndexPrintMin = 0.1;
+// State (or transition) columns per block of the charge tables.
+constexpr int kChargeBlockColumns = 8;
+// Text batched per Printf call in the population and NTO tables.
+constexpr size_t kTableFlushBytes = 64u << 10;
+// Leading NTO weights printed per transition.
+constexpr int kNtoPrintWeights = 3;
+
+// nrow x ncol matrix from the row-major array v[r * ncol + c].
+SharedMatrix flat_matrix(const std::string& name, const double* v, int nrow, int ncol) {
+    auto M = std::make_shared<Matrix>(name, nrow, ncol);
+    const size_t n = static_cast<size_t>(nrow) * ncol;
+    if (n > 0) std::copy(v, v + n, M->pointer(0)[0]);
+    return M;
+}
+
+// Nuclear charges Z_A (ECP-reduced, as OEProp).
+std::vector<double> nuclear_charges(const Molecule& mol) {
+    std::vector<double> Z(mol.natom());
+    for (int A = 0; A < mol.natom(); ++A) Z[A] = mol.Z(A);
+    return Z;
+}
 
 // RAII guard for the global timer_on/timer_off registry. A throw between on
 // and off would leave the timer running and poison every later run in the
@@ -871,11 +895,17 @@ void REKS::finalize() {
         si_computed_ = false;
         compute_si();
 
-        // Cassette-independent property integrals, built once (frozen orbitals).
+        // Cassette-independent property integrals and the metric views of the
+        // state densities, built once (frozen orbitals), alive over the cassette loop.
         PropertyIntegralCache prop_ints;
+        reks::pop::BondViews bond_views;
         if (reks::studio::has_diabatic_rdm(catalog_)) {
             timer_on("REKS: property_mo_cache");
-            prop_ints = build_property_integral_cache();
+            ScopedStage _ss_pc(reports(4) ? &post_scf_times_ : nullptr, "property_cache");
+            const SharedMatrix C = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
+            bond_views = reks::pop::make_bond_views(*C, Ncore_, sa_cassette_.n_active_orbitals(),
+                                                    *S_, *S_half_);
+            prop_ints = build_property_integral_cache(bond_views);
             timer_off("REKS: property_mo_cache");
         }
 
@@ -901,7 +931,9 @@ void REKS::finalize() {
                 timer_off("REKS: build_diabatic_rdm");
             }
 
-            SIProperties props = compute_state_properties(cassette, sir, rho_diab, prop_ints);
+            SIProperties props =
+                compute_state_properties(cassette, sir, rho_diab, prop_ints, bond_views);
+            const StateNTO nto = compute_state_nto(sir, props.rho_adiab);
 
             const auto& sa_micro = sa_cassette_.microstates();
             if (!sa_micro.empty() &&
@@ -926,10 +958,14 @@ void REKS::finalize() {
                 reks::report::print_excitation_energies(sir);
 
                 print_state_dipoles(props, si_cassette_pos, sir);
+                print_state_populations(props, cassette, si_cassette_pos);
+                print_state_nto(nto, cassette, si_cassette_pos);
             }
 
             register_si_wfn_variables(si_cassette_pos, cassette.sector(), sir, props,
                                       /*primary_alias=*/ i == 0, rho_diab);
+            register_nto_wfn_variables(si_cassette_pos, cassette.sector(), nto, bond_views.C_act,
+                                       /*primary_alias=*/ i == 0);
 
             auto nos = compute_state_natural(cassette, sir, props.rho_adiab);
             print_state_natural(nos, si_cassette_pos, cassette, sir, rho_diab);
@@ -4417,22 +4453,36 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         }
     }
 
-    // Relaxed properties of the property targets: P^r (AO) and the dipole
-    // mu = mu_nuc + tr(P^r d), d the AO dipole integrals (electron charge
-    // included, origin 0); with REKS_EKT the EKT on the pair (W, P^r).
+    // Relaxed properties of the property targets: P^r (AO), the dipole
+    // mu = mu_nuc + tr(P^r d) and quadrupole Q = q_nuc + tr(P^r Q_ao) (AO
+    // integrals with the electron charge included, origin 0), the Mulliken/Lowdin
+    // charges and Mayer/Wiberg indices of P^r; with REKS_EKT the EKT on the pair
+    // (W, P^r). The followed root of a gradient run publishes its relaxed dipole
+    // alone. 'full' marks the property targets.
     struct PropertyState {
         int cassette;
         int root;
+        bool full;
         SharedMatrix P_mo;
         SharedMatrix W_mo;
         std::array<double, 3> mu;
+        std::array<double, 6> quad;
+        reks::pop::Charges charges;
+        reks::pop::BondIndices bonds;
     };
     std::vector<PropertyState> props;
-    std::vector<SharedMatrix> ao_dipole;
+    std::vector<SharedMatrix> ao_dipole, ao_quadrupole;
     Vector3 mu_nuc;
-    if (deck.has_properties()) {
-        ao_dipole = std::make_shared<MintsHelper>(basisset_)->ao_dipole();
+    SharedVector q_nuc;
+    const std::vector<double> Z = nuclear_charges(*molecule_);
+    if (deck.has_properties() || deck.followed >= 0) {
+        auto mints = std::make_shared<MintsHelper>(basisset_);
+        ao_dipole = mints->ao_dipole();
         mu_nuc = molecule_->nuclear_dipole();
+        if (deck.has_properties()) {
+            ao_quadrupole = mints->ao_quadrupole();
+            q_nuc = QuadrupoleInt::nuclear_contribution(molecule_, Vector3(0.0, 0.0, 0.0));
+        }
     }
 
     std::vector<SweepTarget> out;
@@ -4454,19 +4504,41 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         d.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
         d.P_ao->set_name("SI P_relax AO");
 
-        if (tg.properties) {
+        if (tg.properties || d.followed) {
             auto root_name = [&](const std::string& what) {
                 return "SSR ROOT " + std::to_string(tg.root) + " " + what + " CASSETTE " +
                        std::to_string(tg.cassette);
             };
-            PropertyState ps{tg.cassette, tg.root, dens.P_relax, dens.W_ew, {}};
+            PropertyState ps{tg.cassette, tg.root, tg.properties, dens.P_relax, dens.W_ew,
+                             {}, {}, {}, {}};
             auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
             for (int k = 0; k < 3; ++k) {
                 ps.mu[k] = mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]);
                 mu->set(0, 0, k, ps.mu[k]);
             }
-            set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
             set_array_variable(root_name("RELAXED DIPOLE"), mu);
+            if (tg.properties) {
+                set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
+                const int n_atom = molecule_->natom();
+                auto q = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
+                for (int c = 0; c < 6; ++c) {
+                    ps.quad[c] = q_nuc->get(c) + d.P_ao->vector_dot(ao_quadrupole[c]);
+                    q->set(0, 0, c, ps.quad[c]);
+                }
+                const auto views = reks::pop::ao_views(*S_, *S_half_, *d.P_ao);
+                ps.charges = reks::pop::charges(views, atom_to_ao_, Z);
+                ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);
+                auto publish = [&](const std::string& what, const std::vector<double>& v,
+                                   int nrow, int ncol) {
+                    set_array_variable(root_name(what),
+                                       flat_matrix(root_name(what), v.data(), nrow, ncol));
+                };
+                set_array_variable(root_name("RELAXED QUADRUPOLES"), q);
+                publish("RELAXED MULLIKEN CHARGES", ps.charges.mulliken, 1, n_atom);
+                publish("RELAXED LOWDIN CHARGES", ps.charges.lowdin, 1, n_atom);
+                publish("RELAXED MAYER INDICES", ps.bonds.mayer, n_atom, n_atom);
+                publish("RELAXED WIBERG LOWDIN INDICES", ps.bonds.wiberg, n_atom, n_atom);
+            }
             props.push_back(std::move(ps));
         }
 
@@ -4501,9 +4573,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     }
     _ss_gax.release();
 
-    // Dipole table per cassette, then the EKT-SSR of each property state on its
-    // own energy-derivative pair (W~, D); Filatov, M. et al. J. Chem. Theory
-    // Comput. 2020, 16, 4276, Eq. 15-16.
+    // Dipole/quadrupole/charge/bond tables per cassette; props is built in
+    // target order, so rows sharing a cassette id are contiguous.
     for (size_t i = 0; i < props.size() && reports(2); ++i) {
         const int ce = props[i].cassette;
         if (i > 0 && props[i - 1].cassette == ce) continue;
@@ -4523,11 +4594,79 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         outfile->Printf("      ---------------------------------------------------------------"
                         "--------------------\n");
         outfile->Printf("      e a0; nuclear + electronic -tr(P^r mu).\n");
+        bool any_full = false;
+        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j)
+            any_full = any_full || props[j].full;
+        if (!any_full) {
+            outfile->Printf("      python: \"SSR ROOT k RELAXED DIPOLE CASSETTE %d\"\n", ce);
+            continue;
+        }
         outfile->Printf("      python: \"SSR ROOT k RELAXED DIPOLE CASSETTE %d\", "
                         "\"SSR ROOT k RELAXED DENSITY CASSETTE %d\"\n", ce, ce);
+        const int n_atom = molecule_->natom();
+        std::vector<std::string> atom(n_atom);
+        for (int A = 0; A < n_atom; ++A) atom[A] = molecule_->label(A) + std::to_string(A + 1);
+        const char* rule = "      ---------------------------------------------------------------"
+                           "--------------------\n";
+
+        outfile->Printf("\n  ==> Quadrupole Moment (relaxed density), cassette %d <==\n\n", ce);
+        outfile->Printf("      %-6s %14s %14s %14s %14s %14s %14s\n", "State", "Q_xx", "Q_xy",
+                        "Q_xz", "Q_yy", "Q_yz", "Q_zz");
+        outfile->Printf(rule);
+        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
+            if (!props[j].full) continue;
+            const auto& q = props[j].quad;
+            outfile->Printf("      %-6s %14.8f %14.8f %14.8f %14.8f %14.8f %14.8f\n",
+                            reks::report::state_label(spin2, props[j].root).c_str(), q[0], q[1],
+                            q[2], q[3], q[4], q[5]);
+        }
+        outfile->Printf(rule);
+        outfile->Printf("      e a0^2, origin 0; nuclear + electronic -tr(P^r r_a r_b).\n");
+        outfile->Printf("      python: \"SSR ROOT k RELAXED QUADRUPOLES CASSETTE %d\"\n", ce);
+
+        outfile->Printf("\n  ==> Atomic Charges (relaxed density), cassette %d <==\n\n", ce);
+        outfile->Printf("      %-6s %-8s %14s %14s\n", "State", "Atom", "Mulliken", "Lowdin");
+        outfile->Printf(rule);
+        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
+            if (!props[j].full) continue;
+            const std::string lab = reks::report::state_label(spin2, props[j].root);
+            for (int A = 0; A < n_atom; ++A)
+                outfile->Printf("      %-6s %-8s %14.8f %14.8f\n", lab.c_str(), atom[A].c_str(),
+                                props[j].charges.mulliken[A], props[j].charges.lowdin[A]);
+        }
+        outfile->Printf(rule);
+        outfile->Printf("      python: \"SSR ROOT k RELAXED MULLIKEN CHARGES CASSETTE %d\", "
+                        "\"SSR ROOT k RELAXED LOWDIN CHARGES CASSETTE %d\"\n", ce, ce);
+
+        // P^r is a response density (not N-representable): the indices are those of
+        // the density that yields the relaxed one-electron properties.
+        outfile->Printf("\n  ==> Bond Indices (relaxed response density), cassette %d <==\n\n", ce);
+        outfile->Printf("      %-6s %-12s %14s %14s   (index >= %.2f)\n", "State", "Pair", "Mayer",
+                        "Wiberg", kBondIndexPrintMin);
+        outfile->Printf(rule);
+        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
+            if (!props[j].full) continue;
+            const std::string lab = reks::report::state_label(spin2, props[j].root);
+            for (int A = 0; A < n_atom; ++A)
+                for (int B = A + 1; B < n_atom; ++B) {
+                    const size_t ab = static_cast<size_t>(A) * n_atom + B;
+                    const double m = props[j].bonds.mayer[ab];
+                    const double w = props[j].bonds.wiberg[ab];
+                    if (m < kBondIndexPrintMin && w < kBondIndexPrintMin) continue;
+                    const std::string pair = atom[A] + "-" + atom[B];
+                    outfile->Printf("      %-6s %-12s %14.8f %14.8f\n", lab.c_str(), pair.c_str(),
+                                    m, w);
+                }
+        }
+        outfile->Printf(rule);
+        outfile->Printf("      python: \"SSR ROOT k RELAXED MAYER INDICES CASSETTE %d\", "
+                        "\"SSR ROOT k RELAXED WIBERG LOWDIN INDICES CASSETTE %d\"\n", ce, ce);
     }
+    // EKT-SSR of each property state on its own energy-derivative pair (W~, D);
+    // Filatov, M. et al. J. Chem. Theory Comput. 2020, 16, 4276, Eq. 15-16.
     if (options_.get_bool("REKS_EKT")) {
         for (const auto& ps : props) {
+            if (!ps.full) continue;
             const auto& cassette = si_cassettes_[ps.cassette];
             const int spin2 = catalog_.sector_entry(run_to_blob_[cassette.sector()]).spin2;
             const std::string tail =
@@ -7065,7 +7204,8 @@ SharedMatrix REKS::SI_overlap() const {
     return S;
 }
 
-REKS::PropertyIntegralCache REKS::build_property_integral_cache() const {
+REKS::PropertyIntegralCache REKS::build_property_integral_cache(
+    const reks::pop::BondViews& bv) const {
     PropertyIntegralCache ints;
     const int N_act  = sa_cassette_.n_active_orbitals();
     const size_t N2  = static_cast<size_t>(N_act) * N_act;
@@ -7073,6 +7213,8 @@ REKS::PropertyIntegralCache REKS::build_property_integral_cache() const {
     auto mints = std::make_shared<MintsHelper>(basisset_);
     const Vector3 mu_nuc = molecule_->nuclear_dipole();
     for (int axis = 0; axis < 3; ++axis) ints.mu_nuc[axis] = mu_nuc[axis];
+    const SharedVector q_nuc = QuadrupoleInt::nuclear_contribution(molecule_, Vector3(0.0, 0.0, 0.0));
+    for (int c = 0; c < 6; ++c) ints.q_nuc[c] = q_nuc->get(c);
 
     // AO -> MO. Must use reel_.Ca_fock_transform (same MOs as F_MO / active_mo_indices_).
     auto C = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
@@ -7085,9 +7227,8 @@ REKS::PropertyIntegralCache REKS::build_property_integral_cache() const {
     const int n_occ = active_mo_indices_.empty() ? Ncore_ : active_mo_indices_.back() + 1;
     double** Cp_d = C->pointer(0);
     std::vector<double> T(static_cast<size_t>(nso) * n_occ);
-    auto active_blocks = [&](const std::vector<SharedMatrix>& ao,
-                             std::array<std::vector<double>, 3>& act, double* core) {
-        for (int axis = 0; axis < 3; ++axis) {
+    auto active_blocks = [&](const std::vector<SharedMatrix>& ao, auto& act, double* core) {
+        for (size_t axis = 0; axis < act.size(); ++axis) {
             // T = O_ao C_occ   (nso x n_occ)
             C_DGEMM('N', 'N', nso, n_occ, nso, 1.0, ao[axis]->pointer(0)[0], nso, Cp_d[0], nmo,
                     0.0, T.data(), n_occ);
@@ -7105,12 +7246,21 @@ REKS::PropertyIntegralCache REKS::build_property_integral_cache() const {
     active_blocks(mints->ao_dipole(), ints.d_act, ints.mu_core.data());
     active_blocks(mints->ao_angular_momentum(), ints.l_act, nullptr);
     active_blocks(mints->ao_nabla(), ints.n_act, nullptr);
+    active_blocks(mints->ao_quadrupole(), ints.q_act, ints.q_core.data());
+
+    // Populations: N_A(D_I) = N_A(core) + sum_pq rho^(II)_pq g^A_pq.
+    ints.gM = reks::pop::atom_operators(*bv.C_act, *bv.SC_act, atom_to_ao_);
+    ints.gL = reks::pop::atom_operators(*bv.HC_act, *bv.HC_act, atom_to_ao_);
+    ints.qM_core = reks::pop::atom_traces(*bv.DcS, atom_to_ao_);
+    ints.qL_core = reks::pop::atom_traces(*bv.Lc, atom_to_ao_);
+    ints.Z = nuclear_charges(*molecule_);
     return ints;
 }
 
 REKS::SIProperties REKS::compute_state_properties(
     const reks::studio::Cassette& cassette, const reks::SIResult& sir,
-    const reks::rdm::DiabaticRdm& rho_diab, const PropertyIntegralCache& ints) const {
+    const reks::rdm::DiabaticRdm& rho_diab, const PropertyIntegralCache& ints,
+    const reks::pop::BondViews& bv) const {
     timer_on("REKS: compute_state_properties");
     ScopedStage _ss_csp(reports(4) ? &post_scf_times_ : nullptr, "state_properties");
     SIProperties out;
@@ -7147,11 +7297,10 @@ REKS::SIProperties REKS::compute_state_properties(
     // <I|O|J> = sum_pq rho^(IJ)_pq O_pq, elementwise: a symmetric O reads the
     // symmetric part of the block, an antisymmetric one (nabla, r x nabla) its
     // antisymmetric part, so the same ordered block serves every operator.
-    auto contract = [&](int I, int J, const std::array<std::vector<double>, 3>& op,
-                        double scale) -> std::array<double, 3> {
+    auto contract = [&](int I, int J, const auto& op, double scale) {
         const double* blk = &rho_adiab[(static_cast<size_t>(I) * n_rep + J) * N2];
-        std::array<double, 3> v = {0.0, 0.0, 0.0};
-        for (int axis = 0; axis < 3; ++axis) {
+        std::array<double, std::tuple_size<std::decay_t<decltype(op)>>::value> v{};
+        for (size_t axis = 0; axis < v.size(); ++axis) {
             double s = 0.0;
             for (size_t pq = 0; pq < N2; ++pq) s += blk[pq] * op[axis][pq];
             v[axis] = scale * s;
@@ -7188,6 +7337,54 @@ REKS::SIProperties REKS::compute_state_properties(
             out.rot_len[idx] = dot(mu, m);
             out.rot_vel[idx] = -dot(p, m) / dE;
         }
+    }
+
+    // Quadrupoles: Q_I = q_nuc + q_core + <I|Q_act|I>, Q_IJ = <I|Q_act|J> (<I|J> = 0).
+    out.quad.assign(n_rep, {});
+    out.tr_quad.assign(n_pairs, {});
+    for (int I = 0; I < n_rep; ++I) {
+        const auto q_act = contract(I, I, ints.q_act, 1.0);
+        for (int c = 0; c < 6; ++c) out.quad[I][c] = ints.q_nuc[c] + ints.q_core[c] + q_act[c];
+        for (int J = I + 1; J < n_rep; ++J)
+            out.tr_quad[reks::si_pair_index(I, J, n_rep)] = contract(I, J, ints.q_act, 1.0);
+    }
+
+    // Charges of every block at once: pop[(I*n_rep+J)*n_atom + A] = sum_pq rho^(IJ)_pq g^A_pq,
+    // then q_A(I) = Z_A - N_A(core) - pop(I,I) and q_A(I,J) = -pop(I,J).
+    const int n_atom = static_cast<int>(ints.Z.size());
+    const int n_blk = n_rep * n_rep;
+    auto charges_of = [&](const std::vector<double>& g, const std::vector<double>& core,
+                          std::vector<double>& states, std::vector<double>& pairs) {
+        std::vector<double> pop(static_cast<size_t>(n_blk) * n_atom);
+        C_DGEMM('N', 'T', n_blk, n_atom, static_cast<int>(N2), 1.0, rho_adiab.data(),
+                static_cast<int>(N2), const_cast<double*>(g.data()), static_cast<int>(N2), 0.0,
+                pop.data(), n_atom);
+        states.assign(static_cast<size_t>(n_rep) * n_atom, 0.0);
+        pairs.assign(static_cast<size_t>(n_pairs) * n_atom, 0.0);
+        for (int I = 0; I < n_rep; ++I) {
+            const double* pII = &pop[static_cast<size_t>(I * n_rep + I) * n_atom];
+            for (int A = 0; A < n_atom; ++A)
+                states[static_cast<size_t>(I) * n_atom + A] = ints.Z[A] - core[A] - pII[A];
+            for (int J = I + 1; J < n_rep; ++J) {
+                const double* pIJ = &pop[static_cast<size_t>(I * n_rep + J) * n_atom];
+                const size_t row = static_cast<size_t>(reks::si_pair_index(I, J, n_rep)) * n_atom;
+                for (int A = 0; A < n_atom; ++A) pairs[row + A] = -pIJ[A];
+            }
+        }
+    };
+    charges_of(ints.gM, ints.qM_core, out.charges_M, out.tr_charges_M);
+    charges_of(ints.gL, ints.qL_core, out.charges_L, out.tr_charges_L);
+
+    // Bond indices of the state densities, one state's metric views at a time.
+    const size_t n_atom2 = static_cast<size_t>(n_atom) * n_atom;
+    out.mayer.assign(static_cast<size_t>(n_rep) * n_atom2, 0.0);
+    out.wiberg.assign(static_cast<size_t>(n_rep) * n_atom2, 0.0);
+    for (int I = 0; I < n_rep; ++I) {
+        const auto views =
+            reks::pop::state_views(bv, &rho_adiab[static_cast<size_t>(I * n_rep + I) * N2]);
+        const auto b = reks::pop::bond_indices(views, ao2atom_, n_atom);
+        std::copy(b.mayer.begin(), b.mayer.end(), out.mayer.begin() + I * n_atom2);
+        std::copy(b.wiberg.begin(), b.wiberg.end(), out.wiberg.begin() + I * n_atom2);
     }
 
     out.rho_adiab = std::move(rho_adiab);
@@ -7312,6 +7509,133 @@ void REKS::print_state_dipoles(const SIProperties& props, int K,
     outfile->Printf("\n");
 }
 
+void REKS::print_state_populations(const SIProperties& props,
+                                   const reks::studio::Cassette& cassette, int K) const {
+    if (!reports(2)) return;
+    const int n_rep = static_cast<int>(props.quad.size());
+    if (n_rep < 1) return;
+    const int n_atom = molecule_->natom();
+    const int n_pairs = n_rep * (n_rep - 1) / 2;
+    std::vector<std::string> atom(n_atom);
+    for (int A = 0; A < n_atom; ++A) atom[A] = molecule_->label(A) + std::to_string(A + 1);
+    const int s = cassette.sector();
+    const int spin2 = catalog_.sector_entry(run_to_blob_[s]).spin2;
+    auto lab = [&](int k) { return reks::report::state_label(spin2, k); };
+    auto psivar = [&](const char* base) {
+        return sector_psivar_name(s, std::string(base) + " K=" + std::to_string(K));
+    };
+
+    // One Printf per table: PsiOutStream::Printf flushes on every call.
+    std::string buf;
+    char cell[256];
+    auto put = [&](const char* fmt, auto... args) {
+        snprintf(cell, sizeof(cell), fmt, args...);
+        buf.append(cell);
+    };
+    auto flush = [&]() {
+        outfile->Printf(buf);
+        buf.clear();
+    };
+    const char* rule = "    ----------------------------------------------------------------\n";
+
+    put("\n    %s Quadrupole Moments (a.u., origin 0; nuclear + electronic)\n",
+        reks::report::next_table_tag().c_str());
+    buf.append(rule);
+    put("      %-12s %12s %12s %12s %12s %12s %12s\n", "State", "Q_xx", "Q_xy", "Q_xz", "Q_yy",
+        "Q_yz", "Q_zz");
+    for (int I = 0; I < n_rep; ++I) {
+        const auto& q = props.quad[I];
+        put("      %-12s %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f\n", lab(I).c_str(), q[0], q[1],
+            q[2], q[3], q[4], q[5]);
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (rows = states; xx,xy,xz,yy,yz,zz)\n",
+        psivar("SSR QUADRUPOLES").c_str());
+    flush();
+
+    if (n_pairs > 0) {
+        put("\n    %s Transition Quadrupole Moments (a.u., origin 0)\n",
+            reks::report::next_table_tag().c_str());
+        buf.append(rule);
+        put("      %-12s %12s %12s %12s %12s %12s %12s\n", "Pair", "Q_xx", "Q_xy", "Q_xz", "Q_yy",
+            "Q_yz", "Q_zz");
+        for (int I = 0; I < n_rep; ++I)
+            for (int J = I + 1; J < n_rep; ++J) {
+                const auto& q = props.tr_quad[reks::si_pair_index(I, J, n_rep)];
+                const std::string pair = lab(I) + " -> " + lab(J);
+                put("      %-12s %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f\n", pair.c_str(), q[0],
+                    q[1], q[2], q[3], q[4], q[5]);
+                if (buf.size() > kTableFlushBytes) flush();
+            }
+        buf.append(rule);
+        put("      python: \"%s\" (rows = pairs I < J)\n",
+            psivar("SSR TRANSITION QUADRUPOLES").c_str());
+        flush();
+    }
+
+    // Charges: rows = atoms, columns = states (or transitions S0 -> SJ), blocked.
+    auto charge_table = [&](const char* title, const std::vector<double>& q, int n_col,
+                            bool transitions, const char* name) {
+        put("\n    %s %s\n", reks::report::next_table_tag().c_str(), title);
+        buf.append(rule);
+        for (int c0 = 0; c0 < n_col; c0 += kChargeBlockColumns) {
+            const int c1 = std::min(c0 + kChargeBlockColumns, n_col);
+            put("      %-8s", "Atom");
+            for (int c = c0; c < c1; ++c) {
+                const std::string head = transitions ? lab(0) + "->" + lab(c + 1) : lab(c);
+                put(" %12s", head.c_str());
+            }
+            buf.append("\n");
+            for (int A = 0; A < n_atom; ++A) {
+                put("      %-8s", atom[A].c_str());
+                for (int c = c0; c < c1; ++c) {
+                    // Transition 0 -> J is pair row si_pair_index(0, J) = J - 1.
+                    const int row = transitions ? reks::si_pair_index(0, c + 1, n_rep) : c;
+                    put(" %12.6f", q[static_cast<size_t>(row) * n_atom + A]);
+                }
+                buf.append("\n");
+                if (buf.size() > kTableFlushBytes) flush();
+            }
+        }
+        buf.append(rule);
+        put("      python: \"%s\"\n", psivar(name).c_str());
+        flush();
+    };
+    charge_table("Mulliken Charges (e; Z_A - N_A)", props.charges_M, n_rep, false,
+                 "SSR MULLIKEN CHARGES");
+    charge_table("Lowdin Charges (e; Z_A - N_A)", props.charges_L, n_rep, false,
+                 "SSR LOWDIN CHARGES");
+    if (n_rep > 1) {
+        const std::string tr = lab(0) + " -> J (e; -<" + lab(0) + "|N_A|J>, all pairs in python)";
+        charge_table(("Mulliken Transition Charges " + tr).c_str(), props.tr_charges_M, n_rep - 1,
+                     true, "SSR TRANSITION MULLIKEN CHARGES");
+        charge_table(("Lowdin Transition Charges " + tr).c_str(), props.tr_charges_L, n_rep - 1,
+                     true, "SSR TRANSITION LOWDIN CHARGES");
+    }
+
+    // Bond indices of the spin-summed state density (M_S = 0 component for 2S > 0).
+    put("\n    %s Bond Indices (Mayer, Wiberg-Lowdin; spin-summed 1-RDM, index >= %.2f)\n",
+        reks::report::next_table_tag().c_str(), kBondIndexPrintMin);
+    buf.append(rule);
+    put("      %-8s %-12s %12s %12s\n", "State", "Pair", "Mayer", "Wiberg");
+    const size_t n_atom2 = static_cast<size_t>(n_atom) * n_atom;
+    for (int I = 0; I < n_rep; ++I)
+        for (int A = 0; A < n_atom; ++A)
+            for (int B = A + 1; B < n_atom; ++B) {
+                const size_t ab = I * n_atom2 + static_cast<size_t>(A) * n_atom + B;
+                const double m = props.mayer[ab];
+                const double w = props.wiberg[ab];
+                if (m < kBondIndexPrintMin && w < kBondIndexPrintMin) continue;
+                const std::string pair = atom[A] + "-" + atom[B];
+                put("      %-8s %-12s %12.6f %12.6f\n", lab(I).c_str(), pair.c_str(), m, w);
+                if (buf.size() > kTableFlushBytes) flush();
+            }
+    buf.append(rule);
+    put("      python: \"%s\", \"%s\" (rows = states; A * n_atom + B)\n\n",
+        psivar("SSR MAYER INDICES").c_str(), psivar("SSR WIBERG LOWDIN INDICES").c_str());
+    flush();
+}
+
 void REKS::register_si_wfn_variables(int K, int s,
                                      const reks::SIResult& sir,
                                      const SIProperties& props,
@@ -7433,6 +7757,30 @@ void REKS::register_si_wfn_variables(int K, int s,
         record("SSR DIFFERENCE DIPOLES", ddm);
     }
 
+    // Quadrupoles packed xx,xy,xz,yy,yz,zz (origin 0); charges [state or pair][atom];
+    // bond indices [state][A * n_atom + B] of the spin-summed state density.
+    if (have_props) {
+        auto rows = [&](const std::string& base, const double* v, int nrow, int ncol) {
+            record(base, flat_matrix(base + suf, v, nrow, ncol));
+        };
+        const int n_atom = molecule_->natom();
+        const int n_atom2 = n_atom * n_atom;
+        // std::array<double, 6> rows of a vector are one contiguous run of doubles.
+        static_assert(sizeof(std::array<double, 6>) == 6 * sizeof(double),
+                      "quadrupole rows must be contiguous");
+        rows("SSR QUADRUPOLES", reinterpret_cast<const double*>(props.quad.data()), n_rep, 6);
+        rows("SSR MULLIKEN CHARGES", props.charges_M.data(), n_rep, n_atom);
+        rows("SSR LOWDIN CHARGES", props.charges_L.data(), n_rep, n_atom);
+        rows("SSR MAYER INDICES", props.mayer.data(), n_rep, n_atom2);
+        rows("SSR WIBERG LOWDIN INDICES", props.wiberg.data(), n_rep, n_atom2);
+        if (n_pairs > 0) {
+            rows("SSR TRANSITION QUADRUPOLES", reinterpret_cast<const double*>(props.tr_quad.data()),
+                 n_pairs, 6);
+            rows("SSR TRANSITION MULLIKEN CHARGES", props.tr_charges_M.data(), n_pairs, n_atom);
+            rows("SSR TRANSITION LOWDIN CHARGES", props.tr_charges_L.data(), n_pairs, n_atom);
+        }
+    }
+
     // Cross-state diabatic 1-RDM rho^(KL) = <K|E_pq|L>, ordered (K != L blocks are not
     // symmetrized; (L,K) is the transpose), K/L over config space. Row j is
     // [flat index (K*n + L)*N_act^2 + p*N_act + q, value], exact in double up to 2^53
@@ -7543,6 +7891,137 @@ REKS::compute_state_natural(const reks::studio::Cassette& cassette,
     _ss_csn.release();
     if (reports(4)) log_post_scf_summary("state_natural");
     return result;
+}
+
+REKS::StateNTO REKS::compute_state_nto(const reks::SIResult& sir,
+                                       const std::vector<double>& rho_adiab) const {
+    StateNTO out;
+    const int n_rep = sir.n_report();
+    const int N = sa_cassette_.n_active_orbitals();
+    const size_t N2 = static_cast<size_t>(N) * N;
+    if (rho_adiab.empty() || n_rep < 2 || N < 1) return out;
+    ScopedStage _ss_nto(reports(4) ? &post_scf_times_ : nullptr, "state_nto");
+
+    out.n_trans = n_rep - 1;
+    out.n_active = N;
+    out.weights.assign(out.n_trans * static_cast<size_t>(N), 0.0);
+    out.norm2.assign(out.n_trans, 0.0);
+    out.pr.assign(out.n_trans, 0.0);
+    out.holes.assign(out.n_trans * N2, 0.0);
+    out.particles.assign(out.n_trans * N2, 0.0);
+
+    auto T = std::make_shared<Matrix>(N, N);
+    SharedMatrix U, Vt;
+    SharedVector sv;
+    std::tie(U, sv, Vt) = T->svd_temps();
+    double** u = U->pointer(0);
+    double** vt = Vt->pointer(0);
+    const double* s = sv->pointer(0);
+    for (int t = 0; t < out.n_trans; ++t) {
+        // T = rho^(0J) = U diag(s) V^T (Matrix::svd: T = U S Vt), J = t + 1:
+        // holes U_pk = U(p, k), particles V_qk = Vt(k, q).
+        const double* blk = &rho_adiab[static_cast<size_t>(t + 1) * N2];
+        std::copy(blk, blk + N2, T->pointer(0)[0]);
+        T->svd(U, sv, Vt);
+        double n2 = 0.0, n4 = 0.0;
+        for (int k = 0; k < N; ++k) {
+            n2 += s[k] * s[k];
+            n4 += s[k] * s[k] * s[k] * s[k];
+        }
+        out.norm2[t] = n2;
+        // A structurally zero transition 1-RDM has no weights.
+        if (n2 > 0.0) {
+            for (int k = 0; k < N; ++k) out.weights[t * static_cast<size_t>(N) + k] = s[k] * s[k] / n2;
+            out.pr[t] = n2 * n2 / n4;
+        }
+        double* h = &out.holes[t * N2];
+        double* p = &out.particles[t * N2];
+        for (int r = 0; r < N; ++r)
+            for (int k = 0; k < N; ++k) {
+                h[static_cast<size_t>(r) * N + k] = u[r][k];
+                p[static_cast<size_t>(r) * N + k] = vt[k][r];
+            }
+    }
+    _ss_nto.release();
+    if (reports(4)) log_post_scf_summary("state_nto");
+    return out;
+}
+
+void REKS::print_state_nto(const StateNTO& nto, const reks::studio::Cassette& cassette,
+                           int K) const {
+    if (!reports(2) || nto.n_trans < 1) return;
+    const int N = nto.n_active;
+    const int n_show = std::min(N, kNtoPrintWeights);
+    const int s = cassette.sector();
+    const int spin2 = catalog_.sector_entry(run_to_blob_[s]).spin2;
+    auto lab = [&](int k) { return reks::report::state_label(spin2, k); };
+    auto psivar = [&](const std::string& base) {
+        return sector_psivar_name(s, base + " K=" + std::to_string(K));
+    };
+    const std::string g = lab(0);
+    std::string buf;
+    char cell[256];
+    snprintf(cell, sizeof(cell), "\n    %s Natural Transition Orbitals %s -> J (SVD of <%s|E_pq|J>)\n",
+             reks::report::next_table_tag().c_str(), g.c_str(), g.c_str());
+    buf.append(cell);
+    const char* rule = "    ----------------------------------------------------------------\n";
+    buf.append(rule);
+    buf.append("      Pair       ");
+    for (int k = 0; k < n_show; ++k) {
+        snprintf(cell, sizeof(cell), " %10s", ("w_" + std::to_string(k + 1)).c_str());
+        buf.append(cell);
+    }
+    snprintf(cell, sizeof(cell), " %10s %12s\n", "PR", "sum s^2");
+    buf.append(cell);
+    for (int t = 0; t < nto.n_trans; ++t) {
+        snprintf(cell, sizeof(cell), "      %-11s", (g + " -> " + lab(t + 1)).c_str());
+        buf.append(cell);
+        for (int k = 0; k < n_show; ++k) {
+            snprintf(cell, sizeof(cell), " %10.6f", nto.weights[static_cast<size_t>(t) * N + k]);
+            buf.append(cell);
+        }
+        snprintf(cell, sizeof(cell), " %10.4f %12.4e\n", nto.pr[t], nto.norm2[t]);
+        buf.append(cell);
+        if (buf.size() > kTableFlushBytes) {
+            outfile->Printf(buf);
+            buf.clear();
+        }
+    }
+    buf.append(rule);
+    snprintf(cell, sizeof(cell),
+             "      python: \"%s\" (row J-1), \"%s\",\n              \"%s\"\n\n",
+             psivar("SSR NTO WEIGHTS").c_str(), psivar("SSR NTO HOLES AO ROOT 0 -> ROOT J").c_str(),
+             psivar("SSR NTO PARTICLES AO ROOT 0 -> ROOT J").c_str());
+    buf.append(cell);
+    outfile->Printf(buf);
+}
+
+void REKS::register_nto_wfn_variables(int K, int s, const StateNTO& nto, const SharedMatrix& C_act,
+                                      bool primary_alias) {
+    if (nto.n_trans < 1) return;
+    const int N = nto.n_active;
+    const size_t N2 = static_cast<size_t>(N) * N;
+    const std::string suf = " K=" + std::to_string(K);
+    auto record = [&](const std::string& base, SharedMatrix M) {
+        set_array_variable(sector_psivar_name(s, base + suf), M);
+        if (primary_alias) set_array_variable(sector_psivar_name(s, base), M);
+    };
+
+    record("SSR NTO WEIGHTS",
+           flat_matrix("SSR NTO WEIGHTS" + suf, nto.weights.data(), nto.n_trans, N));
+
+    const int nso = C_act->rowdim(0);
+    auto to_ao = [&](const std::string& base, const double* X) {
+        auto M = std::make_shared<Matrix>(base + suf, nso, N);
+        C_DGEMM('N', 'N', nso, N, N, 1.0, C_act->pointer(0)[0], N, const_cast<double*>(X), N, 0.0,
+                M->pointer(0)[0], N);
+        record(base, M);
+    };
+    for (int t = 0; t < nto.n_trans; ++t) {
+        const std::string tr = " AO ROOT 0 -> ROOT " + std::to_string(t + 1);
+        to_ao("SSR NTO HOLES" + tr, &nto.holes[t * N2]);
+        to_ao("SSR NTO PARTICLES" + tr, &nto.particles[t * N2]);
+    }
 }
 
 void REKS::print_state_natural(
@@ -8149,7 +8628,7 @@ void REKS::build_ipr_static_data() {
         throw PSIEXCEPTION("[IPR] requires c1 symmetry (nirrep_=1)");
 
     S_half_ = S_->clone();
-    S_half_->set_name("S^{1/2} for IPR penalty");
+    S_half_->set_name("S^{1/2}");
     S_half_->power(0.5, 1.0e-12);
 
     int nso = basisset_->nbf();
@@ -8608,7 +9087,8 @@ const char* const kPostScfStageOrder[] = {
     "compute_si",        "fon_relax",         "compute_SI_energies",
     "si_selector_packs", "si_build_hamiltonian_overlap",
     "si_diagonalize",
-    "state_properties",  "state_natural",     "build_diabatic_rdm",
+    "property_cache",    "state_properties",  "state_nto",
+    "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
     "grad_response_data", "grad_fon_system",   "grad_fon_jacobian",
     "grad_assemble_Y",    "grad_assemble_X_deck", "grad_fock_book",

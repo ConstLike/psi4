@@ -35,10 +35,13 @@ __all__ = []
 import re
 from typing import List, Optional
 
+import numpy as np
+
 from psi4 import core
 
 from ..constants import constants
 from .exceptions import ValidationError
+from .python_helpers import _reks_sector_psivar, _reks_ssr_cassettes, _reks_ssr_core_active
 
 
 def _write_nbo(self, name: str):
@@ -495,5 +498,60 @@ def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -
     return written
 
 
+def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> List[str]:
+    """Writes the Molden files of the SI-REKS (SSR) states held on *wfn*, for every SI
+    cassette e:
+
+    - natural orbitals of each reported state k, ``<prefix>.no.S<k>_cassette<e>.molden``:
+      the core MOs of "REKS C PATH B K=e" (``Occup`` 2) and the active natural
+      orbitals "SSR NATURAL ORBITALS AO STATE=k K=e" (``Occup`` = "SSR NATURAL
+      OCCUPATIONS K=e" row k); ``Ene`` = -Occup orders the file by decreasing
+      occupation;
+    - natural transition orbitals of 0 -> J, ``<prefix>.nto.S0-S<J>_cassette<e>.molden``:
+      holes "SSR NTO HOLES AO ROOT 0 -> ROOT J K=e" and particles "SSR NTO PARTICLES
+      AO ROOT 0 -> ROOT J K=e", ``Occup`` = weight w_k ("SSR NTO WEIGHTS K=e" row J-1)
+      for both, ``Ene`` = -w_k for holes and +w_k for particles (holes by decreasing
+      weight, then particles by increasing weight).
+
+    ``S<k>`` is the 0-based root of the cassette whatever its spin, the labels of
+    :py:func:`write_dyson_molden`. *prefix* defaults to the writer file prefix of the
+    molecule. Returns the file names written (none without SSR data).
+    """
+    if prefix is None:
+        prefix = core.get_writer_file_prefix(self.molecule().name())
+    written = []
+    for e, s in _reks_ssr_cassettes(self):
+        name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
+        C_core, _ = _reks_ssr_core_active(self, e, s)
+        occ_core = np.full(C_core.shape[1], 2.0)
+        nat_occ = self.array_variable(name("SSR NATURAL OCCUPATIONS")).np
+        for k in range(nat_occ.shape[0]):
+            C_no = self.array_variable(name(f"SSR NATURAL ORBITALS AO STATE={k}")).np
+            occ = np.concatenate((occ_core, nat_occ[k]))
+            filename = f"{prefix}.no.S{k}_cassette{e}.molden"
+            self.write_molden(filename,
+                              orbitals=core.Matrix.from_array(np.hstack((C_core, C_no))),
+                              energies=core.Vector.from_array(-occ),
+                              occupations=core.Vector.from_array(occ))
+            written.append(filename)
+
+        if not self.has_array_variable(name("SSR NTO WEIGHTS")):
+            continue
+        weights = self.array_variable(name("SSR NTO WEIGHTS")).np
+        for J in range(1, weights.shape[0] + 1):
+            transition = f"AO ROOT 0 -> ROOT {J}"
+            holes = self.array_variable(name(f"SSR NTO HOLES {transition}")).np
+            particles = self.array_variable(name(f"SSR NTO PARTICLES {transition}")).np
+            w = weights[J - 1]
+            filename = f"{prefix}.nto.S0-S{J}_cassette{e}.molden"
+            self.write_molden(filename,
+                              orbitals=core.Matrix.from_array(np.hstack((holes, particles))),
+                              energies=core.Vector.from_array(np.concatenate((-w, w))),
+                              occupations=core.Vector.from_array(np.concatenate((w, w))))
+            written.append(filename)
+    return written
+
+
 core.Wavefunction.write_molden = _write_molden
 core.Wavefunction.write_dyson_molden = _write_dyson_molden
+core.Wavefunction.write_ssr_molden = _write_ssr_molden

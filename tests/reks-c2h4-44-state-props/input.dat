@@ -1,0 +1,336 @@
+#! SI-REKS(4,4) state properties against the OEProp oracle: stretched ethylene,
+#! R_CC = 2.320 A, DF BHHLYP/6-31G(d), SG1 grid, SA PPS1/OSS1/OSS2 + HS, two SI
+#! cassettes (the reks-c2h4-44-veltdm-cassettes deck: cassette 0 = [PPS1, OSS1, OSS2,
+#! 16, 17], cassette 1 = all 18 configurations), relaxed roots S0, S1 of cassette 0.
+#! The oracle rebuilds every density from the published small objects
+#!   D_I = 2 C_core C_core^T + C_act rho^(II) C_act^T,  D_0J = sym(C_act rho^(0J) C_act^T),
+#!   P^r = "SSR ROOT k RELAXED DENSITY CASSETTE 0",
+#! and runs one psi4.core.OEProp per density (Da = D/2), read back at once:
+#!   (a) quadrupoles, Mulliken/Lowdin charges, Mayer/Wiberg indices of every state of
+#!       both cassettes and of the relaxed roots equal OEProp's to 1e-10;
+#!   (b) transition quadrupoles and transition charges (OEProp on D_0J minus Z_A) to
+#!       1e-10, and sum_A q_A(I,J) = 0 for every pair;
+#!   (c) NTOs of 0 -> J: U diag(s) V^T = rho^(0J) to 1e-12 (holes/particles back-projected
+#!       from AO, s_k = sqrt(w_k |rho^(0J)|_F^2)), orthonormal columns, sum w = 1, and on
+#!       the bright pi -> pi* transitions (S0 -> S3, S0 -> S7) the leading hole is more
+#!       occupied in S0 than the leading particle;
+#!   (d) MOLDEN_WRITE gives one natural-orbital Molden file per state (core + active
+#!       columns, sum Occup = N_e) and one NTO file per 0 -> J transition;
+#!   (e) cubeprop SSR_* cubes share the stock DENSITY cube's header and reproduce
+#!       phi(r)^T D phi(r) at a grid point away from the nuclei.
+
+import glob
+
+import numpy as np
+
+psi4.set_memory("2 GB")
+
+R_CC = 2.320
+dx1 = 0.92892
+dz1 = 0.56258
+dx2 = 0.93747
+dz2 = 0.56776
+zc = R_CC / 2.0
+c2h4 = psi4.geometry(f"""
+0 1
+C  0.0      0.0  {+zc}
+C  0.0      0.0  {-zc}
+H  {+dx1}   0.0  {+zc + dz1}
+H  {-dx1}   0.0  {+zc + dz1}
+H  {+dx2}   0.0  {-zc - dz2}
+H  {-dx2}   0.0  {-zc - dz2}
+symmetry c1
+""")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 150,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "molden_write": True,
+        "guess": "read",
+        "dft_grid_name": "SG1",
+        "diis": False,
+        "scf_initial_accelerator": "NONE",
+        "level_shift": 0.6,
+        "level_shift_cutoff": 0.0,
+        "level_shift_adapt": True,
+        "reks": [4, 4],
+        "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+        "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+        "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+        "si_reks_property_for": [[0, 1], []],
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "fail_on_maxiter": True,
+    }
+)
+
+reks_npy = get_input_directory() + "/c2h4_reks44_grad_dfsg1_R2.320.wfn.npy"
+E, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+
+
+def arr(name):
+    return np.asarray(wfn.array_variable(name))
+
+
+TOL = 1.0e-10
+TOL_NTO = 1.0e-12
+CASSETTES = (0, 1)
+RELAXED = (0, 1)
+BRIGHT = {0: 3, 1: 7}
+QUAD_PACK = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
+
+mol = wfn.molecule()
+n_atom = mol.natom()
+Z = np.array([mol.Z(A) for A in range(n_atom)])
+S = np.asarray(psi4.core.MintsHelper(wfn.basisset()).ao_overlap())
+C = arr("REKS C PATH B")
+ncore = int(round(arr("REKS NCORE")[0, 0]))
+N = 4
+C_core = C[:, :ncore]
+C_act = C[:, ncore:ncore + N]
+D_core = 2.0 * C_core @ C_core.T
+
+
+def oracle(D, title, tasks):
+    """OEProp on the spin-summed AO density D (Da = Db = D/2); results read at once."""
+    oe = psi4.core.OEProp(wfn)
+    oe.set_title(title)
+    oe.set_Da_ao(psi4.core.Matrix.from_array(0.5 * D))
+    for t in tasks:
+        oe.add(t)
+    oe.compute()
+    out = {}
+    if "QUADRUPOLE" in tasks or "TRANSITION_QUADRUPOLE" in tasks:
+        Q3 = np.asarray(wfn.variable(f"{title} QUADRUPOLE")).reshape(3, 3)
+        out["Q"] = np.array([Q3[a, b] for a, b in QUAD_PACK])
+    if "MULLIKEN_CHARGES" in tasks:
+        out["qM"] = np.asarray(wfn.array_variable("MULLIKEN CHARGES")).ravel().copy()
+    if "LOWDIN_CHARGES" in tasks:
+        out["qL"] = np.asarray(wfn.array_variable("LOWDIN CHARGES")).ravel().copy()
+    if "MAYER_INDICES" in tasks:
+        out["B"] = np.asarray(wfn.array_variable("MAYER INDICES")).copy()
+    if "WIBERG_LOWDIN_INDICES" in tasks:
+        out["W"] = np.asarray(wfn.array_variable("WIBERG LOWDIN INDICES")).copy()
+    return out
+
+
+STATE_TASKS = ["QUADRUPOLE", "MULLIKEN_CHARGES", "LOWDIN_CHARGES", "MAYER_INDICES",
+               "WIBERG_LOWDIN_INDICES"]
+PAIR_TASKS = ["TRANSITION_QUADRUPOLE", "MULLIKEN_CHARGES", "LOWDIN_CHARGES"]
+dev = {}
+
+
+def track(key, ref, val):
+    d = float(np.abs(np.asarray(ref) - np.asarray(val)).max())
+    dev[key] = max(dev.get(key, 0.0), d)
+    return d
+
+
+# (a) unrelaxed states, both cassettes
+for K in CASSETTES:
+    n_rep = arr(f"SSR ENERGIES K={K}").size
+    quad = arr(f"SSR QUADRUPOLES K={K}")
+    qM = arr(f"SSR MULLIKEN CHARGES K={K}")
+    qL = arr(f"SSR LOWDIN CHARGES K={K}")
+    mayer = arr(f"SSR MAYER INDICES K={K}")
+    wiberg = arr(f"SSR WIBERG LOWDIN INDICES K={K}")
+    for I in range(n_rep):
+        rho = arr(f"SSR 1-RDM ACTIVE STATE={I} K={K}")
+        o = oracle(D_core + C_act @ rho @ C_act.T, f"SSR S{I} K{K}", STATE_TASKS)
+        track("state quadrupole", o["Q"], quad[I])
+        track("state Mulliken", o["qM"], qM[I])
+        track("state Lowdin", o["qL"], qL[I])
+        track("state Mayer", o["B"], mayer[I].reshape(n_atom, n_atom))
+        track("state Wiberg", o["W"], wiberg[I].reshape(n_atom, n_atom))
+
+# (a) relaxed roots of cassette 0
+for k in RELAXED:
+    name = lambda what: f"SSR ROOT {k} RELAXED {what} CASSETTE 0"
+    o = oracle(arr(name("DENSITY")), f"SSR RELAXED S{k}", STATE_TASKS)
+    track("relaxed quadrupole", o["Q"], arr(name("QUADRUPOLES")).ravel())
+    track("relaxed Mulliken", o["qM"], arr(name("MULLIKEN CHARGES")).ravel())
+    track("relaxed Lowdin", o["qL"], arr(name("LOWDIN CHARGES")).ravel())
+    track("relaxed Mayer", o["B"], arr(name("MAYER INDICES")))
+    track("relaxed Wiberg", o["W"], arr(name("WIBERG LOWDIN INDICES")))
+
+# (b) transition quadrupoles and charges: all pairs of cassette 0, S0 -> SJ of cassette 1;
+# the sum rule over every pair of both.
+for K in CASSETTES:
+    n_rep = arr(f"SSR ENERGIES K={K}").size
+    rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+    tq = arr(f"SSR TRANSITION QUADRUPOLES K={K}")
+    tM = arr(f"SSR TRANSITION MULLIKEN CHARGES K={K}")
+    tL = arr(f"SSR TRANSITION LOWDIN CHARGES K={K}")
+    track("transition charge sum rule", 0.0, np.abs(tM.sum(axis=1)).max())
+    track("transition charge sum rule", 0.0, np.abs(tL.sum(axis=1)).max())
+    idx = 0
+    for I in range(n_rep):
+        for J in range(I + 1, n_rep):
+            if K == 0 or I == 0:
+                D = C_act @ rho_ad[I * n_rep + J].reshape(N, N) @ C_act.T
+                o = oracle(0.5 * (D + D.T), f"SSR S{I}-S{J} K{K}", PAIR_TASKS)
+                track("transition quadrupole", o["Q"], tq[idx])
+                track("transition Mulliken", o["qM"] - Z, tM[idx])
+                track("transition Lowdin", o["qL"] - Z, tL[idx])
+            idx += 1
+
+# (c) NTOs of 0 -> J
+for K in CASSETTES:
+    n_rep = arr(f"SSR ENERGIES K={K}").size
+    rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+    w = arr(f"SSR NTO WEIGHTS K={K}")
+    rho00 = arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")
+    for J in range(1, n_rep):
+        T = rho_ad[J].reshape(N, N)
+        U = C_act.T @ S @ arr(f"SSR NTO HOLES AO ROOT 0 -> ROOT {J} K={K}")
+        V = C_act.T @ S @ arr(f"SSR NTO PARTICLES AO ROOT 0 -> ROOT {J} K={K}")
+        norm2 = float(np.sum(T * T))
+        s = np.sqrt(w[J - 1] * norm2)
+        track("NTO reconstruction", T, U @ np.diag(s) @ V.T)
+        track("NTO orthonormality", np.eye(N), U.T @ U)
+        track("NTO orthonormality", np.eye(N), V.T @ V)
+        track("NTO sum w", 1.0, w[J - 1].sum())
+        if BRIGHT[K] == J:
+            h, p = U[:, 0], V[:, 0]
+            occ_h, occ_p = float(h @ rho00 @ h), float(p @ rho00 @ p)
+            psi4.core.print_out(f"\n  cassette {K} S0 -> S{J}: w_1 = {w[J - 1, 0]:.6f}  "
+                                f"<h|rho00|h> = {occ_h:.6f}  <p|rho00|p> = {occ_p:.6f}\n")
+            compare_values(1.0, float(occ_h > occ_p), 12,
+                           f"bright S0 -> S{J} cassette {K}: hole more occupied than particle")  #TEST
+
+psi4.core.print_out("\n  Max |SSR - oracle|\n")
+for key, d in dev.items():
+    psi4.core.print_out(f"    {key:<30s} {d:.3e}\n")
+
+for key in ("state quadrupole", "state Mulliken", "state Lowdin", "state Mayer", "state Wiberg",
+            "relaxed quadrupole", "relaxed Mulliken", "relaxed Lowdin", "relaxed Mayer",
+            "relaxed Wiberg", "transition quadrupole", "transition Mulliken", "transition Lowdin",
+            "transition charge sum rule"):
+    compare_values(0.0, dev[key], TOL, f"{key} vs OEProp oracle")  #TEST
+for key in ("NTO reconstruction", "NTO orthonormality", "NTO sum w"):
+    compare_values(0.0, dev[key], TOL_NTO, key)  #TEST
+
+# (d) Molden files (MOLDEN_WRITE): one natural-orbital file per reported state and one
+# NTO file per 0 -> J transition of each cassette, none from the bare cassette-0 aliases.
+prefix = psi4.core.get_writer_file_prefix(mol.name())
+n_elec = wfn.nalpha() + wfn.nbeta()
+TOL_MOLDEN = 1.0e-8
+
+
+def molden_mos(filename):
+    """(Occup of every [MO] entry, number of AO coefficients of the first entry). An
+    entry is Sym=, Ene=, Spin=, Occup= and one line per AO coefficient."""
+    with open(filename) as fh:
+        lines = fh.read().split("[MO]")[1].splitlines()
+    occ = [float(l.split()[1]) for l in lines if l.strip().startswith("Occup=")]
+    starts = [i for i, l in enumerate(lines) if l.strip().startswith("Occup=")]
+    n_coef = starts[1] - starts[0] - 4
+    return np.array(occ), n_coef
+
+
+nso = C.shape[0]
+n_no_files = n_nto_files = 0
+for K in CASSETTES:
+    n_rep = arr(f"SSR NATURAL OCCUPATIONS K={K}").shape[0]
+    for k in range(n_rep):
+        occ, n_coef = molden_mos(f"{prefix}.no.S{k}_cassette{K}.molden")
+        compare_integers(ncore + N, occ.size, f"NO Molden S{k} cassette {K}: core + active columns")  #TEST
+        compare_integers(nso, n_coef, f"NO Molden S{k} cassette {K}: AO coefficients per column")  #TEST
+        compare_values(float(n_elec), occ.sum(), TOL_MOLDEN, f"NO Molden S{k} cassette {K}: sum Occup = N_e")  #TEST
+        n_no_files += 1
+    for J in range(1, n_rep):
+        occ, _ = molden_mos(f"{prefix}.nto.S0-S{J}_cassette{K}.molden")
+        compare_integers(2 * N, occ.size, f"NTO Molden S0 -> S{J} cassette {K}: holes + particles")  #TEST
+        compare_values(2.0, occ.sum(), TOL_MOLDEN, f"NTO Molden S0 -> S{J} cassette {K}: sum Occup = 2 sum w")  #TEST
+        n_nto_files += 1
+compare_integers(n_no_files, len(glob.glob(f"{prefix}.no.S*_cassette*.molden")), "NO Molden files: one per state")  #TEST
+compare_integers(n_nto_files, len(glob.glob(f"{prefix}.nto.S0-S*_cassette*.molden")), "NTO Molden files: one per transition")  #TEST
+
+# (e) Cube files of the SSR_* tasks next to the stock DENSITY cube of the same run: equal
+# header (origin, grid, atoms), and each value at the grid point of largest |value| more
+# than 1 bohr from every nucleus equals phi(r)^T D phi(r) (orbital: phi(r)^T c) evaluated
+# directly, r = O + (i D_x, j D_y, k D_z) rebuilt from the header.
+psi4.set_options({
+    "cubeprop_tasks": ["density", "ssr_densities", "ssr_difference_densities",
+                       "ssr_transition_densities", "ssr_ntos"],
+    "cubic_grid_spacing": [0.5, 0.5, 0.5],
+})
+psi4.cubeprop(wfn)
+
+CUBE_FAR = 1.0
+TOL_CUBE = 1.0e-4
+NTO_CUBE_MIN_WEIGHT = 0.1  # SSR_NTOS writes the pairs of weight at least this
+basis = wfn.basisset()
+extents = psi4.core.BasisExtents(basis, psi4.core.get_global_option("CUBIC_BASIS_TOLERANCE"))
+xyz = np.array([[mol.x(A), mol.y(A), mol.z(A)] for A in range(n_atom)])
+
+
+def read_cube(filename):
+    with open(filename) as fh:
+        lines = fh.read().splitlines()
+    header = lines[2:6 + n_atom]
+    O = np.array(lines[2].split()[1:4], dtype=float)
+    shape = [int(lines[3 + a].split()[0]) for a in range(3)]
+    step = np.array([float(lines[3 + a].split()[1 + a]) for a in range(3)])
+    data = np.array(" ".join(lines[6 + n_atom:]).split(), dtype=float).reshape(shape)
+    return header, O, step, data
+
+
+def phi_at(r):
+    point = [psi4.core.Vector.from_array(np.array([c])) for c in (r[0], r[1], r[2], 0.0)]
+    block = psi4.core.BlockOPoints(*point, extents)
+    funcs = psi4.core.BasisFunctions(basis, 1, basis.nbf())
+    funcs.compute_functions(block)
+    local = block.functions_local_to_global()
+    phi = np.zeros(basis.nbf())
+    phi[local] = np.asarray(funcs.basis_values()["PHI"])[0, :len(local)]
+    return phi
+
+
+stock_header = read_cube("Dt.cube")[0]
+cube_dev = {}
+
+
+def check_cube(filename, value_at, kind):
+    header, O, step, data = read_cube(filename)
+    compare_values(1.0, float(header == stock_header), 12, f"{filename}: header == stock DENSITY cube")  #TEST
+    grid = np.stack(np.meshgrid(*[O[a] + step[a] * np.arange(data.shape[a]) for a in range(3)],
+                                indexing="ij"), axis=-1)
+    far = np.linalg.norm(grid[..., None, :] - xyz, axis=-1).min(axis=-1) > CUBE_FAR
+    idx = np.unravel_index(np.argmax(np.where(far, np.abs(data), 0.0)), data.shape)
+    direct = value_at(phi_at(grid[idx]))
+    rel = abs(data[idx] - direct) / abs(direct)
+    cube_dev[kind] = max(cube_dev.get(kind, 0.0), rel)
+    psi4.core.print_out(f"  {filename}: point {grid[idx]} cube {data[idx]: .5e} direct {direct: .8e} rel {rel:.2e}\n")
+
+
+for K in CASSETTES:
+    n_rep = arr(f"SSR NATURAL OCCUPATIONS K={K}").shape[0]
+    rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+    for k in range(n_rep):
+        D = D_core + C_act @ arr(f"SSR 1-RDM ACTIVE STATE={k} K={K}") @ C_act.T
+        check_cube(f"SSR_D_S{k}_cassette{K}.cube", lambda phi: phi @ D @ phi, "state density")
+    for k in range(1, n_rep):
+        D = C_act @ (arr(f"SSR 1-RDM ACTIVE STATE={k} K={K}") - arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")) @ C_act.T
+        check_cube(f"SSR_DD_S{k}-S0_cassette{K}.cube", lambda phi: phi @ D @ phi, "difference density")
+        D = C_act @ rho_ad[k].reshape(N, N) @ C_act.T
+        check_cube(f"SSR_TD_S0-S{k}_cassette{K}.cube", lambda phi: phi @ D @ phi, "transition density")
+    J = BRIGHT[K]
+    hole = arr(f"SSR NTO HOLES AO ROOT 0 -> ROOT {J} K={K}")[:, 0]
+    particle = arr(f"SSR NTO PARTICLES AO ROOT 0 -> ROOT {J} K={K}")[:, 0]
+    n_lead = int(np.sum(arr(f"SSR NTO WEIGHTS K={K}")[J - 1] >= NTO_CUBE_MIN_WEIGHT))
+    check_cube(f"SSR_NTO_S0-S{J}_cassette{K}_1_hole1.cube", lambda phi: phi @ hole, "NTO")
+    check_cube(f"SSR_NTO_S0-S{J}_cassette{K}_{n_lead + 1}_particle1.cube", lambda phi: phi @ particle, "NTO")
+for k in RELAXED:
+    P = arr(f"SSR ROOT {k} RELAXED DENSITY CASSETTE 0")
+    check_cube(f"SSR_D_S{k}_relaxed_cassette0.cube", lambda phi: phi @ P @ phi, "relaxed density")
+
+for kind, rel in cube_dev.items():
+    compare_values(0.0, rel, TOL_CUBE, f"{kind} cube == phi^T D phi (relative)")  #TEST

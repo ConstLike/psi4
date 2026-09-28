@@ -230,6 +230,7 @@ foreach(test_name aediis-1
                   reks-hf_h4_44_nac
                   reks-c2h4-22-mtdm
                   reks-c2h4-44-veltdm-cassettes
+                  reks-c2h4-44-state-props
                   reks-h2o-44-nac-sumrule
                   reks-sec22-tripletgrad
                   reks-hf_h4_44_ff_dipole

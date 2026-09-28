@@ -274,6 +274,17 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         ``ELF`` - ELFa, ELFb;
         ``FRONTIER_ORBITALS`` - Psi_a_N_HOMO + Psi_a_N_LUMO;
         ``DUAL_DESCRIPTOR`` - DUAL_N_HOMO-M_LUMO.
+    For an SI-REKS wavefunction (reference REKS with SI_REKS_CONFIGS), per SI cassette
+    e and reported state k (``S<k>`` = 0-based root of the cassette, the labels of the
+    SSR Molden files):
+        ``SSR_DENSITIES`` - SSR_D_S<k>_cassette<e> (state density, core + active) and
+        SSR_D_S<k>_relaxed_cassette<e> for every root with a relaxed density;
+        ``SSR_DIFFERENCE_DENSITIES`` - SSR_DD_S<k>-S0_cassette<e>;
+        ``SSR_TRANSITION_DENSITIES`` - SSR_TD_S0-S<J>_cassette<e> (symmetric part);
+        ``SSR_NTOS`` - SSR_NTO_S0-S<J>_cassette<e>_<i>_hole<n> and _particle<n>, the
+        natural transition orbital pairs of 0 -> J with weight at least 0.1.
+    One file per state and cassette: SI_REKS_REPORT_STATES bounds their number.
+    ``DENSITY`` on an SI-REKS wavefunction draws the SA-REKS ensemble density.
     -*/
     options.add("CUBEPROP_TASKS", new ArrayType());
     /*- List of orbital indices for which cube files are generated (1-based,
@@ -1847,8 +1858,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE e". Relaxed
-            properties of a root are ordered separately, by
+            is published as "SSR ROOT m GRADIENT CASSETTE e". Whenever its
+            CP-REKS response is solved (a gradient follows), the followed root
+            also publishes its relaxed dipole "SSR ROOT m RELAXED DIPOLE
+            CASSETTE e" (e a0, nuclear + electronic, origin 0), which the
+            driver sets as CURRENT DIPOLE (the dipole that finite-difference
+            IR intensities read); without that response CURRENT DIPOLE is
+            unset for a followed root. Every other
+            relaxed property of a root is ordered separately, by
             SI_REKS_PROPERTY_FOR. Top-level empty (default) = SA ensemble, no
             gradient deck. Example: set si_reks_grad [[1, 0], []] follows S1 of
             cassette 0 and also publishes the S0 gradient. -*/
@@ -1863,11 +1880,17 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             with the singlet roots counted from S0 and every other multiplicity
             from 1 (root k = T{k+1}); a letter of another spin is an input
             error. Each state publishes "SSR ROOT k RELAXED DENSITY CASSETTE e"
-            (AO) and "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +
-            electronic), and with REKS_EKT its EKT ionization energies and
-            Dyson orbitals. The response for these states shares one solve
-            with the gradient and NAC columns. Top-level empty (default) = no
-            relaxed properties. -*/
+            (AO), "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +
+            electronic), "SSR ROOT k RELAXED QUADRUPOLES CASSETTE e" (1 x 6,
+            xx,xy,xz,yy,yz,zz, e a0^2, origin 0), "SSR ROOT k RELAXED MULLIKEN
+            CHARGES CASSETTE e" and "... LOWDIN CHARGES ..." (1 x n_atom),
+            "... MAYER INDICES ..." and "... WIBERG LOWDIN INDICES ..."
+            (n_atom x n_atom; indices of the response density P^r, which is
+            not N-representable), and with REKS_EKT its EKT ionization
+            energies and Dyson orbitals. The followed root of SI_REKS_GRAD
+            publishes its relaxed dipole without being listed here. The
+            response for these states shares one solve with the gradient and
+            NAC columns. Top-level empty (default) = no relaxed properties. -*/
         options.add("SI_REKS_PROPERTY_FOR", new ArrayType());
         /*- Quasi-degeneracy warning threshold of the SI response deck (Hartree):
             a root of SI_REKS_GRAD or SI_REKS_PROPERTY_FOR whose gap to any other

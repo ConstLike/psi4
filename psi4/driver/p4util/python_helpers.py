@@ -1678,6 +1678,38 @@ def _parse_mo_token(token: str, n_alpha: int, opt: str = 'GUESS_MO_SWAPS') -> in
     return base + (int(m.group(2)) if m.group(2) else 0)
 
 
+def _reks_sector_psivar(s: int, name: str) -> str:
+    """REKS wavefunction-variable name in run sector s (C++ sector_psivar_name):
+    sector 0 keeps the name, s > 0 gives "REKS SECTOR s <tail>" with <tail> the
+    name less a leading "REKS "."""
+    if s == 0:
+        return name
+    tail = name[5:] if name.startswith("REKS ") else name
+    return f"REKS SECTOR {s} {tail}"
+
+
+def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int]]:
+    """(cassette e, run sector s) of every SI cassette whose state natural orbitals
+    *wfn* holds, ascending in e. The K-suffixed names are matched, so the bare
+    cassette-0 aliases are not counted twice."""
+    found = []
+    for name in wfn.array_variables():
+        m = re.fullmatch(r"(?:REKS SECTOR (\d+) )?SSR NATURAL OCCUPATIONS K=(\d+)", name)
+        if m:
+            found.append((int(m.group(2)), int(m.group(1) or 0)))
+    return sorted(found)
+
+
+def _reks_ssr_core_active(wfn: core.Wavefunction, e: int, s: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Core and active MO columns (AO basis) of SI cassette e in run sector s: columns
+    [0, Ncore) and [Ncore, Ncore + N_act) of "REKS C PATH B K=e", the orbitals the
+    cassette's active 1-RDMs and natural orbitals are expressed in."""
+    C = wfn.array_variable(_reks_sector_psivar(s, f"REKS C PATH B K={e}")).np
+    ncore = int(round(wfn.array_variable(_reks_sector_psivar(s, f"REKS NCORE K={e}")).np[0, 0]))
+    n_act = wfn.array_variable(_reks_sector_psivar(s, f"SSR NATURAL OCCUPATIONS K={e}")).np.shape[1]
+    return C[:, :ncore], C[:, ncore:ncore + n_act]
+
+
 def _parse_mo_swaps(spec: str, n_alpha: int) -> List[Tuple[int, int]]:
     """Parse GUESS_MO_SWAPS spec string into list of (i, j) pairs."""
     swaps: List[Tuple[int, int]] = []

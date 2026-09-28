@@ -55,7 +55,7 @@ from ..p4util.exceptions import (
     ValidationError,
     docs_table_link,
 )
-from ..p4util.python_helpers import _parse_mo_swaps, _apply_mo_swaps, _window_to_swaps
+from ..p4util.python_helpers import _parse_mo_swaps, _apply_mo_swaps, _window_to_swaps, _reks_sector_psivar
 
 #from psi4.driver.molutil import *
 from ..qcdb.basislist import corresponding_basis
@@ -1717,16 +1717,6 @@ def _set_external_potentials_to_wavefunction(external_potential: Union[List, Dic
     #   `set_potential_variable("C", total_ep)` is needed for the FSAPT procedure.
 
 
-def _reks_sector_psivar(s, name):
-    """REKS wavefunction-variable name in run sector s (C++ sector_psivar_name):
-    sector 0 keeps the name, s > 0 gives "REKS SECTOR s <tail>" with <tail> the
-    name less a leading "REKS "."""
-    if s == 0:
-        return name
-    tail = name[5:] if name.startswith("REKS ") else name
-    return f"REKS SECTOR {s} {tail}"
-
-
 def scf_helper(name, post_scf=True, **kwargs):
     """Function serving as helper to SCF, choosing whether to cast
     up or just run SCF with a standard guess. This preserves
@@ -2308,6 +2298,7 @@ def scf_helper(name, post_scf=True, **kwargs):
     # nonempty cassette order; -1 = all -> lowest) redirects CURRENT ENERGY onto
     # that adiabatic SI state, so energy / gradient / optimize follow that
     # surface; SCF TOTAL ENERGY stays the SA-REKS energy.
+    reks_followed = None
     if isinstance(scf_wfn, core.REKS) and core.has_option_changed('SCF', 'SI_REKS_GRAD'):
         followed = None
         for cassette, inner in enumerate(core.get_option('SCF', 'SI_REKS_GRAD')):
@@ -2342,6 +2333,7 @@ def scf_helper(name, post_scf=True, **kwargs):
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT ENERGY", e_state)
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
+            reks_followed = (cassette, k)
             core.print_out(
                 f"\n  REKS: CURRENT ENERGY set to adiabatic SI state {k} (cassette "
                 f"{cassette}) = {e_state:.10f} Eh (SCF TOTAL ENERGY remains SA-REKS).\n")
@@ -2372,6 +2364,27 @@ def scf_helper(name, post_scf=True, **kwargs):
                 warnings.simplefilter("ignore")
             obj.set_variable("CURRENT DIPOLE", obj.variable("SCF DIPOLE"))  # P::e SCF
 
+    # REKS: CURRENT DIPOLE follows the CURRENT ENERGY redirect. The followed SI root
+    # publishes its relaxed dipole whenever its response density is built (a
+    # gradient run); without it the SA dipole would pair with the root's energy,
+    # so CURRENT DIPOLE is removed instead.
+    if reks_followed is not None:
+        cassette, k = reks_followed
+        key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"
+        if scf_wfn.has_array_variable(key):
+            mu = scf_wfn.array_variable(key).np.ravel()
+            for obj in [core, scf_wfn]:
+                obj.set_variable("CURRENT DIPOLE", mu)
+            core.print_out(
+                f"\n  REKS: CURRENT DIPOLE set to the relaxed dipole of adiabatic SI state "
+                f"{k} (cassette {cassette}).\n")
+        else:
+            for obj in [core, scf_wfn]:
+                obj.del_variable("CURRENT DIPOLE")
+            core.print_out(
+                f"\n  REKS: CURRENT DIPOLE removed: adiabatic SI state {k} (cassette "
+                f"{cassette}) has no relaxed density in this run.\n")
+
     # Write out MO's
     if core.get_option("SCF", "PRINT_MOS"):
         mowriter = core.MOWriter(scf_wfn)
@@ -2384,6 +2397,8 @@ def scf_helper(name, post_scf=True, **kwargs):
         scf_wfn.write_molden(filename, dovirt, False)
         # REKS_EKT Dyson orbitals, one file per state, when the run produced them.
         scf_wfn.write_dyson_molden(core.get_writer_file_prefix(scf_molecule.name()))
+        # SI-REKS state natural orbitals and 0 -> J natural transition orbitals.
+        scf_wfn.write_ssr_molden(core.get_writer_file_prefix(scf_molecule.name()))
 
     # Write checkpoint file (orbitals and basis); Can be disabled, e.g., for findif displacements
     if write_checkpoint_file and isinstance(_chkfile, str):
