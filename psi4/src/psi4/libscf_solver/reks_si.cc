@@ -29,6 +29,7 @@
 #include "reks_si.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
+#include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_studio_eval.h"
 #include "psi4/libmints/matrix.h"
@@ -382,13 +383,8 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
             for (const auto& [w, j] : contribs) {
                 const int K = (j >= 0 && j < static_cast<int>(si_cassette.K_indices.size()))
                                   ? si_cassette.K_indices[j] : j;
-                const char* name = si_cassette.config_label(K);
-                std::string fallback;
-                if (!name) {
-                    fallback = "cfg" + std::to_string(K);
-                    name = fallback.c_str();
-                }
-                outfile->Printf(" %s(%+3.0f%%)", name, w * 100.0);
+                outfile->Printf(" %s(%+3.0f%%)",
+                                reks::report::si_config_name(si_cassette, K).c_str(), w * 100.0);
             }
             outfile->Printf("\n");
         }

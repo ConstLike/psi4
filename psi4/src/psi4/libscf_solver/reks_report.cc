@@ -143,10 +143,16 @@ std::string microstate_label(const studio::Cassette& sa_cassette, int L) {
     return s;
 }
 
+static std::string label_or_index(const char* name, int K) {
+    return name != nullptr ? std::string(name) : "cfg" + std::to_string(K);
+}
+
+std::string si_config_name(const studio::Catalog& catalog, int K) {
+    return label_or_index(catalog.config_label(K), K);
+}
+
 std::string si_config_name(const studio::Cassette& cassette, int K) {
-    const char* name = cassette.config_label(K);
-    if (name != nullptr) return name;
-    return "cfg" + std::to_string(K);
+    return label_or_index(cassette.config_label(K), K);
 }
 
 std::string method_label(const studio::Cassette& sa_cassette, int n_si) {

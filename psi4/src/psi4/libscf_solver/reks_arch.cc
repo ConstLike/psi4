@@ -236,21 +236,24 @@ void varint_window(const uint8_t* data, uint64_t& off, long long n, bool delta,
 }
 
 
-// Read-only mmap of a catalog blob file; every accessor resolves offsets off
-// the base pointer.
+// Read-only catalog blob, mmap'd from a file or held as heap bytes; every
+// accessor resolves offsets off the base pointer.
 class MappedBlob {
-    const uint8_t* p_ = nullptr;
-    size_t         n_ = 0;
+    const uint8_t*       p_ = nullptr;
+    size_t               n_ = 0;
+    std::vector<uint8_t> own_;  ///< heap bytes of an in-memory blob; empty for a mapping
 
   public:
     MappedBlob() = default;
     MappedBlob(const MappedBlob&) = delete;
     MappedBlob& operator=(const MappedBlob&) = delete;
-    MappedBlob(MappedBlob&& o) noexcept : p_(o.p_), n_(o.n_) { o.p_ = nullptr; o.n_ = 0; }
+    MappedBlob(MappedBlob&& o) noexcept : p_(o.p_), n_(o.n_), own_(std::move(o.own_)) {
+        o.p_ = nullptr; o.n_ = 0;
+    }
     MappedBlob& operator=(MappedBlob&& o) noexcept {
         if (this != &o) {
             reset();
-            p_ = o.p_; n_ = o.n_;
+            p_ = o.p_; n_ = o.n_; own_ = std::move(o.own_);
             o.p_ = nullptr; o.n_ = 0;
         }
         return *this;
@@ -258,9 +261,18 @@ class MappedBlob {
     ~MappedBlob() { reset(); }
 
     void reset() {
-        if (p_ != nullptr) ::munmap(const_cast<uint8_t*>(p_), n_);
+        // own_ empty means p_ is an external mapping; an owned buffer needs no unmap.
+        if (p_ != nullptr && own_.empty()) ::munmap(const_cast<uint8_t*>(p_), n_);
+        own_.clear();
         p_ = nullptr;
         n_ = 0;
+    }
+
+    void hold(std::vector<uint8_t> bytes) {
+        reset();
+        own_ = std::move(bytes);
+        p_ = own_.data();
+        n_ = own_.size();
     }
 
     void map(const std::string& path) {
@@ -678,6 +690,37 @@ static Catalog load_catalog_blob(int N, int M, const std::vector<int>& units) {
 Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units) {
     Catalog cat = load_catalog_blob(N, M, units);
     cat.active_sector = resolve_sector(cat, catalog_blob_path(N, M, units), spin);
+    return cat;
+}
+
+Catalog make_empty_catalog(int N, int M) {
+    if (M > kMaxActiveOrb)
+        throw PSIEXCEPTION("REKS empty catalog: M=" + std::to_string(M) + " exceeds kMaxActiveOrb=" +
+                           std::to_string(kMaxActiveOrb));
+    static std::mutex mtx;
+    static std::map<std::pair<int, int>, CatalogRegistryEntry> registry;
+
+    std::lock_guard<std::mutex> lock(mtx);
+    auto it = registry.find({N, M});
+    if (it == registry.end()) {
+        // Blob = [8 zero bytes | one SectorEntry]; offset 0 reads as an empty pool.
+        constexpr uint64_t kSectorOff = 8;
+        std::vector<uint8_t> bytes(kSectorOff + sizeof(SectorEntry), 0);
+        SectorEntry se{};
+        se.spin2 = 0;
+        std::memcpy(bytes.data() + kSectorOff, &se, sizeof(SectorEntry));
+
+        CatalogRegistryEntry entry;
+        entry.buf.hold(std::move(bytes));
+        std::memset(&entry.hdr, 0, sizeof(CatalogData));
+        entry.hdr.n_active_orbitals = M;
+        entry.hdr.n_electrons = N;
+        entry.hdr.n_sectors = 1;
+        entry.hdr.off_sectors = kSectorOff;
+        it = registry.emplace(std::make_pair(N, M), std::move(entry)).first;
+    }
+    Catalog cat = bind_catalog(it->second);
+    cat.active_sector = 0;
     return cat;
 }
 

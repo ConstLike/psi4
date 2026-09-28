@@ -2245,20 +2245,63 @@ void REKS::reks_common_init() {
                 std::to_string(sum_w) + ".");
     }
 
-    if (!reks::studio::variant_supported(reks_N, reks_M, reks_geminal_widths_)) {
-        reks::report::input_error(
-            "REKS active space [N=" + std::to_string(reks_N) + ", M=" + std::to_string(reks_M) +
-            "] is not installed. Installed [N,M] active spaces: " +
-            reks::studio::supported_variants_str() + ".");
-    }
+    // Form probe: the first non-empty element fixes the nesting depth; every other
+    // non-empty element must match it. Returns -1 when all elements are empty lists
+    // (or the option itself is an empty list).
+    auto probe_form = [&](const char* optname, Data& src, int max_depth) {
+        int form = -1, first_i = -1;
+        for (int i = 0; i < static_cast<int>(src.size()); ++i) {
+            Data& e = src[i];
+            if (e.is_array() && e.size() == 0) continue;
+            const int d = entry_depth(e);
+            if (form < 0) {
+                form = d;
+                first_i = i;
+            } else if (d != form) {
+                reks::report::input_error(
+                    std::string(optname) + ": mixed nesting depth: element " +
+                    std::to_string(first_i) + " has depth " + std::to_string(form) +
+                    " but element " + std::to_string(i) + " has depth " +
+                    std::to_string(d) + ".");
+            }
+        }
+        if (form > max_depth) {
+            reks::report::input_error(
+                std::string(optname) + ": element " + std::to_string(first_i) +
+                " is nested too deeply (depth " + std::to_string(form) + ", maximum " +
+                std::to_string(max_depth) + " for this option).");
+        }
+        return form;
+    };
+
+    // Extras-only run: SA_REKS_CONFIGS and SI_REKS_CONFIGS set with every entry empty
+    // and SA_REKS_EXTRA set. No config is read, so the catalog is the empty one and
+    // no installed blob is needed.
+    auto set_and_empty = [&](const char* name, const char* alias, int max_depth) {
+        return alias_changed(options_, name, alias) &&
+               probe_form(name, read_alias(options_, name, alias), max_depth) < 0;
+    };
+    const bool extras_only = set_and_empty("SA_REKS_CONFIGS", "REKS_SA_CONFIGS", 1) &&
+                             set_and_empty("SI_REKS_CONFIGS", "REKS_SI_CONFIGS", 2) &&
+                             alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
     timer_on("REKS: make_catalog");
-    // Load the merged (N,M[,widths]) blob bound to the singlet manifold, 2S = 0: the
-    // active space holds an even electron count, so that is the lowest sector and the
-    // table ascends from it in steps of 2. Binding it by its 2S label rather than by
-    // sector ordinal makes a catalog that lacks the manifold fail closed, listing the
-    // ones it has. The manifolds the run actually uses are declared later through
-    // SA_REKS_2SPIN / SI_REKS_2SPIN and resolved against that same table.
-    catalog_ = reks::studio::make_catalog(reks_N, reks_M, 0, reks_geminal_widths_);
+    if (extras_only) {
+        catalog_ = reks::studio::make_empty_catalog(reks_N, reks_M);
+    } else {
+        if (!reks::studio::variant_supported(reks_N, reks_M, reks_geminal_widths_)) {
+            reks::report::input_error(
+                "REKS active space [N=" + std::to_string(reks_N) + ", M=" + std::to_string(reks_M) +
+                "] is not installed. Installed [N,M] active spaces: " +
+                reks::studio::supported_variants_str() + ".");
+        }
+        // Load the merged (N,M[,widths]) blob bound to the singlet manifold, 2S = 0: the
+        // active space holds an even electron count, so that is the lowest sector and the
+        // table ascends from it in steps of 2. Binding it by its 2S label rather than by
+        // sector ordinal makes a catalog that lacks the manifold fail closed, listing the
+        // ones it has. The manifolds the run actually uses are declared later through
+        // SA_REKS_2SPIN / SI_REKS_2SPIN and resolved against that same table.
+        catalog_ = reks::studio::make_catalog(reks_N, reks_M, 0, reks_geminal_widths_);
+    }
     timer_off("REKS: make_catalog");
 
     // Core = Ncore doubly occupied orbitals holding nelectron - N electrons:
@@ -2322,35 +2365,6 @@ void REKS::reks_common_init() {
     };
     auto with_trace = [&](const std::string& msg) {
         return label_trace.empty() ? msg : msg + "\n  Resolved so far:\n" + label_trace;
-    };
-
-    // Form probe: the first non-empty element fixes the nesting depth; every other
-    // non-empty element must match it. Returns -1 when all elements are empty lists
-    // (or the option itself is an empty list).
-    auto probe_form = [&](const char* optname, Data& src, int max_depth) {
-        int form = -1, first_i = -1;
-        for (int i = 0; i < static_cast<int>(src.size()); ++i) {
-            Data& e = src[i];
-            if (e.is_array() && e.size() == 0) continue;
-            const int d = entry_depth(e);
-            if (form < 0) {
-                form = d;
-                first_i = i;
-            } else if (d != form) {
-                reks::report::input_error(
-                    std::string(optname) + ": mixed nesting depth: element " +
-                    std::to_string(first_i) + " has depth " + std::to_string(form) +
-                    " but element " + std::to_string(i) + " has depth " +
-                    std::to_string(d) + ".");
-            }
-        }
-        if (form > max_depth) {
-            reks::report::input_error(
-                std::string(optname) + ": element " + std::to_string(first_i) +
-                " is nested too deeply (depth " + std::to_string(form) + ", maximum " +
-                std::to_string(max_depth) + " for this option).");
-        }
-        return form;
     };
 
     // Flat list of 2S labels: >= 0, pairwise distinct; manifold existence is
@@ -2820,6 +2834,52 @@ void REKS::reks_common_init() {
         extra_weights.assign(all.begin() + sa_Ks.size(), all.end());
     }
 
+    // Zero-weight members leave the SA pool: they do not enter the SA-REKS
+    // ensemble, so their FON is not SA-optimized. A config that is also an SI
+    // member has its SI-only geminals relaxed post-SCF; an extra determinant
+    // has no SI role and is dropped.
+    {
+        // sa_Ks is sector-contiguous: run sector s owns the next sa_sector_counts[s] entries.
+        std::vector<int> kept_Ks;
+        std::vector<double> kept_w;
+        std::vector<int> kept_counts(n_run_sectors, 0);
+        size_t i = 0;
+        for (int s = 0; s < n_run_sectors; ++s) {
+            for (int k = 0; k < sa_sector_counts[s]; ++k, ++i) {
+                if (sa_weights[i] != 0.0) {
+                    kept_Ks.push_back(sa_Ks[i]);
+                    kept_w.push_back(sa_weights[i]);
+                    ++kept_counts[s];
+                    continue;
+                }
+                if (!reports(2)) continue;
+                const int K = sa_Ks[i];
+                outfile->Printf("  REKS: SA config K=%d (%s, 2S=%d) excluded from the SA pool: "
+                                "zero weight.\n", K,
+                                reks::report::si_config_name(catalog_, K).c_str(), declared_2S[s]);
+            }
+        }
+        sa_sector_counts = std::move(kept_counts);
+        sa_Ks = std::move(kept_Ks);
+        sa_weights = std::move(kept_w);
+
+        std::vector<reks::studio::Microstate> kept_m;
+        std::vector<double> kept_ew;
+        for (size_t e = 0; e < extra_microstates.size(); ++e) {
+            if (extra_weights[e] != 0.0) {
+                kept_m.push_back(extra_microstates[e]);
+                kept_ew.push_back(extra_weights[e]);
+                continue;
+            }
+            if (reports(2))
+                outfile->Printf("  REKS: SA_REKS_EXTRA[%zu] excluded from the SA pool: zero weight "
+                                "(extra determinants are not SI members).\n", e);
+        }
+        extra_microstates = std::move(kept_m);
+        extra_weights = std::move(kept_ew);
+    }
+    const int n_extra_sa = static_cast<int>(extra_microstates.size());
+
     // SI cassettes in canonical group order (ascending manifold), cassette order
     // preserved within each group. si_lists[i] holds cassette i's global-K configs;
     // si_sectors[i] its run sector for FON dispatch.
@@ -2969,7 +3029,7 @@ void REKS::reks_common_init() {
     for (int i = 0; i < catalog_.data->n_active_orbitals; ++i)
         active_mo_indices_[i] = Ncore_ + i;
 
-    reks::studio::allocate_reel(reel_, catalog_, nsopi_, nso_, n_extra);
+    reks::studio::allocate_reel(reel_, catalog_, nsopi_, nso_, n_extra_sa);
 
     si_cassettes_.clear();
 

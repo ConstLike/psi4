@@ -704,6 +704,11 @@ Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {})
 /// is absent or fails validation.
 Catalog make_catalog(int N, int M);
 
+/// Catalog of the (N, M) active space with no configs, microstates or geminals: one
+/// 2S = 0 sector with zero generations, for a run whose SA ensemble is only
+/// SA_REKS_EXTRA determinants. Needs no installed blob.
+Catalog make_empty_catalog(int N, int M);
+
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
 /// 4->'w', 5->'x', 6->'y', 7->'z'. Throws if gen is outside [0, kMaxGen).
 char generation_letter(int gen);

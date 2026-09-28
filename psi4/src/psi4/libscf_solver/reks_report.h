@@ -73,6 +73,7 @@ std::string microstate_label(const studio::Cassette& sa_cassette, int L);
 
 /// Catalog SI config display name for global config index K, else "cfg<K>".
 std::string si_config_name(const studio::Cassette& cassette, int K);
+std::string si_config_name(const studio::Catalog& catalog, int K);
 
 /// Compound method label "<K>SI-<L>SA-REKS(N,M)", e.g. "18SI-3SA-REKS(4,4)".
 /// n_si = SI cassette dimension; n_sa = SA cassette configs + runtime extra
