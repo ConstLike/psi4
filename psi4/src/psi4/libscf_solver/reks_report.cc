@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <limits>
 #include <numeric>
@@ -115,6 +116,23 @@ std::string next_table_tag() {
 }
 
 void reset_table_tags() { g_table_tag = 1; }
+
+void append_printf(std::string& buf, const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    va_list sizing;
+    va_copy(sizing, args);
+    const int n = std::vsnprintf(nullptr, 0, fmt, sizing);
+    va_end(sizing);
+    if (n < 0) {
+        va_end(args);
+        throw PSIEXCEPTION("append_printf: invalid format");
+    }
+    const size_t start = buf.size();
+    buf.resize(start + static_cast<size_t>(n));
+    std::vsnprintf(&buf[start], static_cast<size_t>(n) + 1, fmt, args);
+    va_end(args);
+}
 
 std::string orbital_label(int p) {
     if (p < 0) return "?";
@@ -501,11 +519,7 @@ void print_heisenberg(const std::vector<HeisenbergCoupling>& couplings, const st
                       const std::string& spins_name) {
     if (!reports(2) || couplings.empty()) return;
     std::string buf;
-    char cell[256];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
+    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
     const char* rule = "    ----------------------------------------------------------------\n";
     put("\n    %s Heisenberg Exchange Coupling (H = -2J sum S_i.S_j, J > 0 ferromagnetic)\n",
         next_table_tag().c_str());
@@ -593,16 +607,13 @@ void print_ci_topography(const CITopography& t, const std::string& pair_label, i
                         " the first-order cone model assumes a (near) degeneracy.\n",
                         pair_label.c_str(), t.dE, kGapWarn);
     std::string buf;
-    char cell[256];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
-    auto val = [&](double v) {
+    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
+    auto val = [](double v) {
         if (std::isnan(v)) return std::string("-");
         if (std::isinf(v)) return std::string(v > 0 ? "inf" : "-inf");
-        snprintf(cell, sizeof(cell), "%.10e", v);
-        return std::string(cell);
+        std::string s;
+        append_printf(s, "%.10e", v);
+        return s;
     };
     const char* rule = "    ----------------------------------------------------------------\n";
     put("\n    %s Conical Intersection Topography, pair %s (A = root %d, B = root %d)\n",

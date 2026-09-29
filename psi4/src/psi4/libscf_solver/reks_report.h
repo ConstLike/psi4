@@ -61,6 +61,9 @@ std::string input_usage_examples();
 /// Consume the next table tag "[tagN]" and advance the counter.
 std::string next_table_tag();
 
+/// Append printf-formatted text to buf, sized to the formatted length (never truncated).
+void append_printf(std::string& buf, const char* fmt, ...);
+
 /// Restart the table-tag counter at 1.
 void reset_table_tags();
 

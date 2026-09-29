@@ -7666,11 +7666,7 @@ void REKS::print_state_populations(const SIProperties& props,
 
     // One Printf per table: PsiOutStream::Printf flushes on every call.
     std::string buf;
-    char cell[256];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
+    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     auto flush = [&]() {
         outfile->Printf(buf);
         buf.clear();
@@ -8102,29 +8098,19 @@ void REKS::print_state_nto(const StateNTO& nto, const reks::studio::Cassette& ca
         return sector_psivar_name(s, base + " K=" + std::to_string(K));
     };
     std::string buf;
-    char cell[256];
-    snprintf(cell, sizeof(cell), "\n    %s Natural Transition Orbitals I -> J (SVD of <I|E_pq|J>)\n",
-             reks::report::next_table_tag().c_str());
-    buf.append(cell);
+    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
+    put("\n    %s Natural Transition Orbitals I -> J (SVD of <I|E_pq|J>)\n",
+        reks::report::next_table_tag().c_str());
     const char* rule = "    ----------------------------------------------------------------\n";
     buf.append(rule);
     buf.append("      Pair        ");
-    for (int k = 0; k < n_show; ++k) {
-        snprintf(cell, sizeof(cell), " %10s", ("w_" + std::to_string(k + 1)).c_str());
-        buf.append(cell);
-    }
-    snprintf(cell, sizeof(cell), " %10s %12s\n", "PR", "sum s^2");
-    buf.append(cell);
+    for (int k = 0; k < n_show; ++k) put(" %10s", ("w_" + std::to_string(k + 1)).c_str());
+    put(" %10s %12s\n", "PR", "sum s^2");
     for (int I = 0, t = 0; I < nto.n_rep; ++I) {
         for (int J = I + 1; J < nto.n_rep; ++J, ++t) {
-            snprintf(cell, sizeof(cell), "      %-12s", reks::report::pair_label(spin2, I, J).c_str());
-            buf.append(cell);
-            for (int k = 0; k < n_show; ++k) {
-                snprintf(cell, sizeof(cell), " %10.6f", nto.weights[static_cast<size_t>(t) * N + k]);
-                buf.append(cell);
-            }
-            snprintf(cell, sizeof(cell), " %10.4f %12.4e\n", nto.pr[t], nto.norm2[t]);
-            buf.append(cell);
+            put("      %-12s", reks::report::pair_label(spin2, I, J).c_str());
+            for (int k = 0; k < n_show; ++k) put(" %10.6f", nto.weights[static_cast<size_t>(t) * N + k]);
+            put(" %10.4f %12.4e\n", nto.pr[t], nto.norm2[t]);
             if (buf.size() > kTableFlushBytes) {
                 outfile->Printf(buf);
                 buf.clear();
@@ -8132,11 +8118,9 @@ void REKS::print_state_nto(const StateNTO& nto, const reks::studio::Cassette& ca
         }
     }
     buf.append(rule);
-    snprintf(cell, sizeof(cell),
-             "      python: \"%s\" (rows = pairs I < J), \"%s\",\n              \"%s\"\n\n",
-             psivar("SSR NTO WEIGHTS").c_str(), psivar("SSR NTO HOLES AO ROOT I -> ROOT J").c_str(),
-             psivar("SSR NTO PARTICLES AO ROOT I -> ROOT J").c_str());
-    buf.append(cell);
+    put("      python: \"%s\" (rows = pairs I < J), \"%s\",\n              \"%s\"\n\n",
+        psivar("SSR NTO WEIGHTS").c_str(), psivar("SSR NTO HOLES AO ROOT I -> ROOT J").c_str(),
+        psivar("SSR NTO PARTICLES AO ROOT I -> ROOT J").c_str());
     outfile->Printf(buf);
 }
 
@@ -8473,11 +8457,7 @@ void REKS::print_state_radical(const reks::naturals::RadicalIndices& rad,
         return sector_psivar_name(s, base + " K=" + std::to_string(K));
     };
     std::string buf;
-    char cell[256];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
+    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     const char* rule = "    ----------------------------------------------------------------\n";
     put("\n    %s Radical Character (natural occupations n, descending; spin-summed)\n",
         reks::report::next_table_tag().c_str());
@@ -8559,11 +8539,7 @@ void REKS::print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>&
         return sector_psivar_name(s, base + " K=" + std::to_string(K));
     };
     std::string buf;
-    char cell[256];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
+    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     auto flush = [&]() {
         outfile->Printf(buf);
         buf.clear();
@@ -8751,11 +8727,7 @@ void REKS::print_fragment_couplings(const std::vector<reks::pop::FragmentCouplin
         return sector_psivar_name(s, base + " K=" + std::to_string(K));
     };
     std::string buf;
-    char cell[512];
-    auto put = [&](const char* fmt, auto... args) {
-        snprintf(cell, sizeof(cell), fmt, args...);
-        buf.append(cell);
-    };
+    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     auto flush = [&]() {
         outfile->Printf(buf);
         buf.clear();
