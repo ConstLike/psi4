@@ -35,7 +35,9 @@
 #include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -186,6 +188,10 @@ std::string state_letter(int spin2) {
 
 std::string state_label(int spin2, int k) {
     return state_letter(spin2) + std::to_string(spin2 == 0 ? k : k + 1);
+}
+
+std::string pair_label(int spin2, int I, int J) {
+    return state_label(spin2, I) + " -> " + state_label(spin2, J);
 }
 
 std::string spin_tag(int spin2) {
@@ -516,6 +522,110 @@ void print_heisenberg(const std::vector<HeisenbergCoupling>& couplings, const st
     buf.append(rule);
     put("      python: \"%s\" (1 x pairs), \"%s\" (pairs x [2S, 2S'])\n\n", j_name.c_str(),
         spins_name.c_str());
+    outfile->Printf(buf);
+}
+
+std::vector<double> CITopography::row() const {
+    return {norm_g, norm_h, phi, s_x, s_y, pitch, asym, tilt, heading, P, B, dE};
+}
+
+CITopography ci_topography(const std::vector<double>& G_A, const std::vector<double>& G_B,
+                           const std::vector<double>& d_AB, double E_A, double E_B) {
+    const size_t n = G_A.size();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double eps = std::numeric_limits<double>::epsilon();
+
+    CITopography t;
+    t.dE = E_B - E_A;
+    std::vector<double> g(n), h(n), s(n);
+    for (size_t k = 0; k < n; ++k) {
+        g[k] = 0.5 * (G_B[k] - G_A[k]);
+        h[k] = t.dE * d_AB[k];
+        s[k] = 0.5 * (G_A[k] + G_B[k]);
+    }
+    const auto dot = [n](const std::vector<double>& a, const std::vector<double>& b) {
+        double v = 0.0;
+        for (size_t k = 0; k < n; ++k) v += a[k] * b[k];
+        return v;
+    };
+    // 2phi = atan2(2 g.h, g.g - h.h) is the branch with |g~| >= |h~|:
+    // |g~|^2 = (gg + hh)/2 + sqrt(((gg - hh)/2)^2 + gh^2).
+    const double gg = dot(g, g), hh = dot(h, h), gh = dot(g, h);
+    t.phi = 0.5 * std::atan2(2.0 * gh, gg - hh);
+    const double c = std::cos(t.phi), sn = std::sin(t.phi);
+    t.g_rot.resize(n);
+    t.h_rot.resize(n);
+    for (size_t k = 0; k < n; ++k) {
+        t.g_rot[k] = c * g[k] + sn * h[k];
+        t.h_rot[k] = -sn * g[k] + c * h[k];
+    }
+    t.norm_g = std::sqrt(dot(t.g_rot, t.g_rot));
+    t.norm_h = std::sqrt(dot(t.h_rot, t.h_rot));
+    t.pitch = std::sqrt(0.5 * (t.norm_g * t.norm_g + t.norm_h * t.norm_h));
+    if (t.norm_g == 0.0) {
+        t.s_x = t.s_y = t.asym = t.tilt = t.heading = t.P = t.B = nan;
+        return t;
+    }
+    const bool h_null = t.norm_h <= eps * t.norm_g;
+    t.s_x = dot(s, t.g_rot) / t.norm_g;
+    t.s_y = h_null ? 0.0 : dot(s, t.h_rot) / t.norm_h;
+    const double g2 = t.norm_g * t.norm_g, h2 = t.norm_h * t.norm_h;
+    t.asym = (g2 - h2) / (g2 + h2);
+    t.tilt = std::hypot(t.s_x, t.s_y) / t.pitch;
+    t.heading = std::atan2(std::abs(t.s_y), std::abs(t.s_x));
+    const double ct = std::cos(t.heading), st = std::sin(t.heading);
+    const double D = t.asym;
+    t.P = h_null ? inf : t.tilt * t.tilt / (1.0 - D * D) * (1.0 - D * std::cos(2.0 * t.heading));
+    t.B = D <= eps ? inf
+                   : std::pow(t.tilt / (2.0 * D), 2.0 / 3.0) *
+                         (std::cbrt((1.0 + D) * ct * ct) + std::cbrt((1.0 - D) * st * st));
+    return t;
+}
+
+void print_ci_topography(const CITopography& t, const std::string& pair_label, int root_A,
+                         int root_B, const std::string& topo_name, const std::string& g_name,
+                         const std::string& h_name) {
+    constexpr double kGapWarn = 1.0e-3;
+    if (!reports(2)) return;
+    if (std::abs(t.dE) > kGapWarn)
+        outfile->Printf("\n    Warning: CI topography of pair %s at E_B - E_A = %.3e Eh > %.0e Eh;"
+                        " the first-order cone model assumes a (near) degeneracy.\n",
+                        pair_label.c_str(), t.dE, kGapWarn);
+    std::string buf;
+    char cell[256];
+    auto put = [&](const char* fmt, auto... args) {
+        snprintf(cell, sizeof(cell), fmt, args...);
+        buf.append(cell);
+    };
+    auto val = [&](double v) {
+        if (std::isnan(v)) return std::string("-");
+        if (std::isinf(v)) return std::string(v > 0 ? "inf" : "-inf");
+        snprintf(cell, sizeof(cell), "%.10e", v);
+        return std::string(cell);
+    };
+    const char* rule = "    ----------------------------------------------------------------\n";
+    put("\n    %s Conical Intersection Topography, pair %s (A = root %d, B = root %d)\n",
+        next_table_tag().c_str(), pair_label.c_str(), root_A, root_B);
+    buf.append(rule);
+    buf.append("      g = (G_B - G_A)/2, h = (E_B - E_A) d_AB rotated by phi to g~ . h~ = 0, |g~| >= |h~|;\n"
+               "      x = g~/|g~|, y = h~/|h~|, s = (G_A + G_B)/2 (Eh/bohr, Cartesian)\n");
+    const std::pair<const char*, double> rows[] = {
+        {"|g~| (Eh/bohr)", t.norm_g},     {"|h~| (Eh/bohr)", t.norm_h},
+        {"phi (rad)", t.phi},             {"s_x (Eh/bohr)", t.s_x},
+        {"s_y (Eh/bohr)", t.s_y},         {"pitch delta_gh (Eh/bohr)", t.pitch},
+        {"asymmetry Delta_gh", t.asym},   {"relative tilt sigma", t.tilt},
+        {"tilt heading theta_s (rad)", t.heading},
+        {"P (<1 peaked, >1 sloped)", t.P},
+        {"B (<1 bifurcating, >1 single path)", t.B},
+        {"E_B - E_A (Eh)", t.dE}};
+    for (const auto& r : rows) {
+        const std::string v = val(r.second);
+        put("      %-36s %20s\n", r.first, v.c_str());
+    }
+    buf.append(rule);
+    put("      python: \"%s\" (1 x 12, rows above in order), \"%s\" / \"%s\" (natom x 3)\n\n",
+        topo_name.c_str(), g_name.c_str(), h_name.c_str());
     outfile->Printf(buf);
 }
 

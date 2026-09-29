@@ -232,8 +232,10 @@ foreach(test_name aediis-1
                   reks-c2h4-44-veltdm-cassettes
                   reks-c2h4-44-state-props
                   reks-h2-22-radical
+                  reks-c2h4-dimer-44-couplings
                   reks-h4-44-heisenberg
                   reks-h2o-44-nac-sumrule
+                  reks-c2h4-22-ci-topography
                   reks-sec22-tripletgrad
                   reks-hf_h4_44_ff_dipole
                   reks-ekt-rks-limit

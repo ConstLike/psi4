@@ -30,6 +30,7 @@
 #include "jk_grad.h"
 
 #include "psi4/libscf_solver/reks.h"
+#include "psi4/libscf_solver/reks_report.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/basisset.h"
@@ -44,6 +45,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -329,6 +331,19 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     SharedMatrix followed_total;
     reks::ScopedStage _ss_asm(stages, "grad_assemble");
 
+    // CI topography inputs: (cassette, root) -> (total gradient, E) and the full
+    // coupling d_IJ of every pair.
+    struct RootGradient {
+        SharedMatrix G;
+        double E;
+    };
+    struct PairCoupling {
+        int cassette, I, J;
+        SharedMatrix d;
+    };
+    std::map<std::pair<int, int>, RootGradient> root_gradients;
+    std::vector<PairCoupling> pair_couplings;
+
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
         const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
@@ -444,6 +459,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                 };
                 total->set_name("SI Total Gradient");
                 wfn->set_array_variable(root_name("GRADIENT"), total);
+                root_gradients[{d.cassette, d.root}] = {total, d.E};
                 break;
             }
             case SweepKind::SA:
@@ -462,12 +478,54 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                     d_full->add(wfn->array_variable("SSR NAC RESIDUAL " + pair_tag));
                 d_full->set_name("SSR NAC");
                 wfn->set_array_variable("SSR NAC " + pair_tag, d_full);
+                pair_couplings.push_back({d.cassette, d.I, d.J, d_full});
                 break;
             }
         }
         if (d.followed) followed_total = total;
     }
     _ss_asm.release();
+
+    // CI topography of every coupled pair whose two root gradients exist. The
+    // psivars keep the pair's listed order "I J"; A is the lower root by energy and
+    // d_AB = d_IJ when A = I, -d_IJ otherwise (d_JI = -d_IJ).
+    const auto flat = [natom](const SharedMatrix& M) {
+        const double* p = M->pointer()[0];
+        return std::vector<double>(p, p + 3 * natom);
+    };
+    for (const auto& pc : pair_couplings) {
+        const auto gi = root_gradients.find({pc.cassette, pc.I});
+        const auto gj = root_gradients.find({pc.cassette, pc.J});
+        if (gi == root_gradients.end() || gj == root_gradients.end()) continue;
+        const bool i_lower = gi->second.E <= gj->second.E;
+        const RootGradient& A = i_lower ? gi->second : gj->second;
+        const RootGradient& B = i_lower ? gj->second : gi->second;
+        std::vector<double> d_AB = flat(pc.d);
+        if (!i_lower)
+            for (double& v : d_AB) v = -v;
+        const auto topo = reks::report::ci_topography(flat(A.G), flat(B.G), d_AB, A.E, B.E);
+
+        const std::string tag = std::to_string(pc.I) + " " + std::to_string(pc.J) +
+                                " CASSETTE " + std::to_string(pc.cassette);
+        const std::string topo_name = "SSR CI TOPOGRAPHY " + tag;
+        const std::string g_name = "SSR CI G " + tag;
+        const std::string h_name = "SSR CI H " + tag;
+        const std::vector<double> row = topo.row();
+        auto topo_mat = std::make_shared<Matrix>("SSR CI topography", 1, static_cast<int>(row.size()));
+        for (size_t k = 0; k < row.size(); ++k) topo_mat->set(0, static_cast<int>(k), row[k]);
+        auto g_mat = std::make_shared<Matrix>("SSR CI g~", natom, 3);
+        auto h_mat = std::make_shared<Matrix>("SSR CI h~", natom, 3);
+        std::copy(topo.g_rot.begin(), topo.g_rot.end(), g_mat->pointer()[0]);
+        std::copy(topo.h_rot.begin(), topo.h_rot.end(), h_mat->pointer()[0]);
+        wfn->set_array_variable(topo_name, topo_mat);
+        wfn->set_array_variable(g_name, g_mat);
+        wfn->set_array_variable(h_name, h_mat);
+
+        reks::report::print_ci_topography(topo, std::to_string(pc.I) + "-" + std::to_string(pc.J) +
+                                                    " (cassette " + std::to_string(pc.cassette) + ")",
+                                          i_lower ? pc.I : pc.J, i_lower ? pc.J : pc.I, topo_name,
+                                          g_name, h_name);
+    }
 
     if (!followed_total) throw PSIEXCEPTION("reks_gradient: no followed target.");
     if (stages) wfn->log_post_scf_summary("gradient");

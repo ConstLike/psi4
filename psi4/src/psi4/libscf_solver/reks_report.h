@@ -92,6 +92,9 @@ std::string state_letter(int spin2);
 /// (T1 = lowest triplet).
 std::string state_label(int spin2, int k);
 
+/// Label "<state_label(I)> -> <state_label(J)>" of the state pair (I, J), e.g. "S0 -> S1".
+std::string pair_label(int spin2, int I, int J);
+
 /// Spin tag "2S=<2S> (<Multiplicity>)", multiplicity name capitalized,
 /// e.g. "2S=2 (Triplet)".
 std::string spin_tag(int spin2);
@@ -126,6 +129,50 @@ std::vector<HeisenbergCoupling> heisenberg(const std::vector<int>& spin2,
 /// spins_name. No-op when couplings is empty.
 void print_heisenberg(const std::vector<HeisenbergCoupling>& couplings, const std::string& j_name,
                       const std::string& spins_name);
+
+/// First-order topography of a conical intersection between states A (lower) and B
+/// (upper); Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022, 24, 1638, Eqs. 1-9;
+/// P: Fdez. Galvan, I. et al. J. Chem. Theory Comput. 2016, 12, 3636; B in the astroid
+/// form of OpenMolcas ci_summary.F90. Cartesian, Eh/bohr:
+///   g = (G_B - G_A)/2,  h = (E_B - E_A) d_AB,  s = (G_A + G_B)/2
+///   tan 2phi = 2 g.h / (g.g - h.h),  g~ = g cos phi + h sin phi,  h~ = -g sin phi + h cos phi
+///   x = g~/|g~|, y = h~/|h~|, s_x = s.x, s_y = s.y
+///   delta_gh = sqrt((|g~|^2 + |h~|^2)/2),  Delta_gh = (|g~|^2 - |h~|^2)/(|g~|^2 + |h~|^2)
+///   sigma = sqrt(s_x^2 + s_y^2)/delta_gh,  theta_s = atan2(|s_y|, |s_x|)
+///   P = sigma^2/(1 - Delta^2) (1 - Delta cos 2theta_s)
+///   B = (sigma/(2 Delta))^(2/3) [((1+Delta) cos^2 theta_s)^(1/3) + ((1-Delta) sin^2 theta_s)^(1/3)]
+/// d -> -d flips phi, h~ and s_y; every other value is invariant.
+struct CITopography {
+    double norm_g = 0.0;    ///< |g~|
+    double norm_h = 0.0;    ///< |h~|
+    double phi = 0.0;       ///< g-h rotation angle (rad)
+    double s_x = 0.0;
+    double s_y = 0.0;
+    double pitch = 0.0;     ///< delta_gh
+    double asym = 0.0;      ///< Delta_gh in [0, 1]
+    double tilt = 0.0;      ///< sigma
+    double heading = 0.0;   ///< theta_s in [0, pi/2] (rad)
+    double P = 0.0;         ///< < 1 peaked, > 1 sloped; +inf at Delta_gh = 1
+    double B = 0.0;         ///< < 1 bifurcating, > 1 single path; +inf at Delta_gh = 0
+    double dE = 0.0;        ///< E_B - E_A
+    std::vector<double> g_rot;  ///< g~, 3N
+    std::vector<double> h_rot;  ///< h~, 3N
+
+    /// The 12 scalars in the order of the "SSR CI TOPOGRAPHY" psivar.
+    std::vector<double> row() const;
+};
+
+/// Topography from the 3N-vectors G_A, G_B (Eh/bohr), d_AB = <A|nabla B> (1/bohr) and
+/// E_A <= E_B. |h~| = 0 leaves y undefined: s_y = 0 and P = +inf. g = h = 0 leaves
+/// every direction-dependent value NaN.
+CITopography ci_topography(const std::vector<double>& G_A, const std::vector<double>& G_B,
+                           const std::vector<double>& d_AB, double E_A, double E_B);
+
+/// Table of one pair's topography (reports(2)): roots A < B by energy, the psivar
+/// names, and a warning when E_B - E_A exceeds 1e-3 Eh. Non-finite cells print "inf" / "-".
+void print_ci_topography(const CITopography& t, const std::string& pair_label, int root_A,
+                         int root_B, const std::string& topo_name, const std::string& g_name,
+                         const std::string& h_name);
 
 /// Microstate energies sorted ascending. E_L is the global microstate energy
 /// array (indexed by global L); the k-th row reads E_L[studio_L_indices[k]].

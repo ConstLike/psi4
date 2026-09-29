@@ -9,7 +9,13 @@
 #!   (d) at 3.0 A, SSR CT OMEGA ATOMS and SSR CT FRAGMENT DESCRIPTORS against the AO
 #!       route Omega_AB = 1/2 sum_{mu in A, nu in B} (X T X^T)_munu^2, X = S^1/2 C_act,
 #!       and the TheoDORE fragment formulas; Omega(S0 -> S1) = 1;
-#!   (e) a ghost atom in a third fragment: fragment descriptors skipped, Omega_AB kept.
+#!   (e) a ghost atom in a third fragment: fragment descriptors and populations skipped,
+#!       Omega_AB and the atom populations kept;
+#!   (f) at 3.0 A, hole/particle populations of every pair I < J per atom (row/column sums
+#!       of Omega_AB) and per fragment against the AO route, sum_F h_F = sum_G e_G = Omega;
+#!   (g) at 3.0 A, FCD (Lowdin, Mulliken) and FED two-state couplings of fragments 1, 2
+#!       against numpy from the published charges, SSR 1-RDM ADIABATIC and energies; ghost
+#!       case of (e): no coupling psivars.
 
 import numpy as np
 
@@ -147,6 +153,76 @@ compare_values(0.0, dev_om, TOL, "Omega_AB vs AO oracle")  #TEST
 compare_values(0.0, dev_frag, TOL, "fragment CT descriptors vs TheoDORE formulas")  #TEST
 compare_values(1.0, exc[0, 0], 1e-8, "Omega(S0 -> S1) = 1")  #TEST
 
+# (f) hole/particle populations of every pair I < J (row t in I-major order): per atom the
+# row/column sums of the AO-route Omega_AB, per fragment their sums over the fragment's
+# atoms; sum_F h_F = sum_G e_G = Omega.
+h_atom = arr("SSR EXCITON HOLE POPULATIONS K=0")
+e_atom = arr("SSR EXCITON PARTICLE POPULATIONS K=0")
+h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS K=0")
+e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS K=0")
+pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
+compare_integers(len(pairs), h_frag.shape[0], "fragment populations: one row per pair")  #TEST
+dev_pop = dev_sum = 0.0
+for t, (I, J) in enumerate(pairs):
+    TL = X @ rho_ad[I * n_rep + J].reshape(N, N) @ X.T
+    om = np.array([[0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2) for B in range(n_atom)]
+                   for A in range(n_atom)])
+    hF = np.array([om.sum(axis=1)[frag_of == F].sum() for F in range(n_frag)])
+    eF = np.array([om.sum(axis=0)[frag_of == F].sum() for F in range(n_frag)])
+    dev_pop = max(dev_pop, float(np.abs(h_atom[t] - om.sum(axis=1)).max()),
+                  float(np.abs(e_atom[t] - om.sum(axis=0)).max()),
+                  float(np.abs(h_frag[t] - hF).max()), float(np.abs(e_frag[t] - eF).max()))
+    dev_sum = max(dev_sum, abs(h_frag[t].sum() - exc[t, 0]), abs(e_frag[t].sum() - exc[t, 0]))
+    psi4.core.print_out(f"  S{I} -> S{J}: h_F = {h_frag[t]}  e_F = {e_frag[t]}  Omega = {exc[t, 0]:.10f}\n")
+compare_values(0.0, dev_pop, TOL, "hole/particle populations vs AO oracle")  #TEST
+compare_values(0.0, dev_sum, TOL, "sum_F h_F = sum_G e_G = Omega")  #TEST
+
+# (g) FCD / FED two-state couplings of fragments 1, 2 against numpy: Dq from the published
+# state/transition charges, Dx from x^F_mn = 1/2 [tr(T_m^T G T_n) + tr(T_m G T_n^T)],
+# T_m = rho^(0m), G = sum_{A in F} X_A^T X_A; V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2
+# + 4 D_mn^2); diag(Dx) = h_F + e_F of the pair 0 -> m.
+def two_state(D, E):
+    n = len(E)
+    V = np.zeros((n, n))
+    for m in range(n):
+        for k in range(m + 1, n):
+            den = np.sqrt((D[m, m] - D[k, k])**2 + 4 * D[m, k]**2)
+            V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den if den > 0 else np.nan
+    return V
+
+
+def vdev(V, R):
+    if (np.isnan(V) != np.isnan(R)).any():
+        return np.inf
+    return float(np.nanmax(np.abs(V - R)))
+
+
+E = arr("SSR ENERGIES K=0").ravel()
+pair_of = {p: t for t, p in enumerate(pairs)}
+dev_fcd = 0.0
+for kind in ("LOWDIN", "MULLIKEN"):
+    qs, qt = arr(f"SSR {kind} CHARGES K=0"), arr(f"SSR TRANSITION {kind} CHARGES K=0")
+    Q = np.array([[qs[m] if m == k else qt[pair_of[(min(m, k), max(m, k))]] for k in range(n_rep)]
+                  for m in range(n_rep)])
+    Dq = Q[:, :, frag_of == 0].sum(axis=2) - Q[:, :, frag_of == 1].sum(axis=2)
+    V = arr(f"SSR FCD {kind} COUPLINGS 1 2 K=0")
+    dev_fcd = max(dev_fcd, vdev(V, two_state(Dq, E)))
+    psi4.core.print_out(f"  FCD {kind}: V = {V[np.triu_indices(n_rep, 1)]}\n")
+G = [sum(X[atom_of == A].T @ X[atom_of == A] for A in range(n_atom) if frag_of[A] == F)
+     for F in range(n_frag)]
+T = [rho_ad[m].reshape(N, N) for m in range(1, n_rep)]
+Dx = np.array([[0.5 * (np.trace(Tm.T @ (G[0] - G[1]) @ Tn) + np.trace(Tm @ (G[0] - G[1]) @ Tn.T))
+                for Tn in T] for Tm in T])
+V_fed = arr("SSR FED COUPLINGS 1 2 K=0")
+dev_fed = vdev(V_fed, two_state(Dx, E[1:]))
+dev_diag = max(abs(Dx[m - 1, m - 1] - (h_frag[m - 1, 0] + e_frag[m - 1, 0] - h_frag[m - 1, 1]
+                                          - e_frag[m - 1, 1])) for m in range(1, n_rep))
+psi4.core.print_out(f"  FED: V = {V_fed[np.triu_indices(n_rep - 1, 1)]}  Dx = {Dx.ravel()}\n"
+                    f"  max dev: FCD {dev_fcd:.3e}  FED {dev_fed:.3e}  diag(Dx) {dev_diag:.3e}\n")
+compare_values(0.0, dev_fcd, TOL, "FCD couplings vs numpy oracle")  #TEST
+compare_values(0.0, dev_fed, TOL, "FED couplings vs numpy oracle")  #TEST
+compare_values(0.0, dev_diag, TOL, "diag(Dx) = h_F + e_F - h_G - e_G of 0 -> m")  #TEST
+
 # (e) a ghost atom (Gh, basis functions without electrons) in a third fragment: the run
 # completes, fragment descriptors are skipped, the atom-resolved Omega_AB is published.
 psi4.core.clean()
@@ -160,3 +236,10 @@ compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT DESCRIPTORS
                "ghost atom: no fragment descriptors")  #TEST
 compare_values(1.0, float(wfn_gh.has_array_variable("SSR CT OMEGA ATOMS K=0")), 12,
                "ghost atom: atom-resolved Omega_AB published")  #TEST
+compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT HOLE POPULATIONS K=0")), 12,
+               "ghost atom: no fragment populations")  #TEST
+compare_values(1.0, float(wfn_gh.has_array_variable("SSR EXCITON HOLE POPULATIONS K=0")), 12,
+               "ghost atom: atom hole populations published")  #TEST
+compare_values(0.0, float(any(wfn_gh.has_array_variable(f"SSR {k} COUPLINGS 1 2 K=0")
+                              for k in ("FCD LOWDIN", "FCD MULLIKEN", "FED"))), 12,
+               "ghost atom: no FCD/FED couplings")  #TEST

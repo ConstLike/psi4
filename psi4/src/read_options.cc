@@ -275,15 +275,21 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         ``FRONTIER_ORBITALS`` - Psi_a_N_HOMO + Psi_a_N_LUMO;
         ``DUAL_DESCRIPTOR`` - DUAL_N_HOMO-M_LUMO.
     For an SI-REKS wavefunction (reference REKS with SI_REKS_CONFIGS), per SI cassette
-    e and reported state k (``S<k>`` = 0-based root of the cassette, the labels of the
-    SSR Molden files):
+    e, reported state k and pair of reported states I < J (``S<k>`` = 0-based root of the
+    cassette whatever its spin, the labels of the SSR Molden files):
         ``SSR_DENSITIES`` - SSR_D_S<k>_cassette<e> (state density, core + active) and
         SSR_D_S<k>_relaxed_cassette<e> for every root with a relaxed density;
         ``SSR_DIFFERENCE_DENSITIES`` - SSR_DD_S<k>-S0_cassette<e>;
-        ``SSR_TRANSITION_DENSITIES`` - SSR_TD_S0-S<J>_cassette<e> (symmetric part);
-        ``SSR_NTOS`` - SSR_NTO_S0-S<J>_cassette<e>_<i>_hole<n> and _particle<n>, the
-        natural transition orbital pairs of 0 -> J with weight at least 0.1.
-    One file per state and cassette: SI_REKS_REPORT_STATES bounds their number.
+        ``SSR_TRANSITION_DENSITIES`` - SSR_TD_S<I>-S<J>_cassette<e> per pair (symmetric part);
+        ``SSR_NTOS`` - SSR_NTO_S<I>-S<J>_cassette<e>_<i>_hole<n> and _particle<n> per pair,
+        the natural transition orbital pairs of I -> J with weight at least 0.1;
+        ``SSR_NDOS`` - SSR_NDO_S<I>-S<J>_cassette<e>_<i>_detach<n> and _attach<n> per pair,
+        the natural difference orbitals of rho^(JJ) - rho^(II) with |eigenvalue| at least
+        0.1 (n-th most negative / most positive);
+        ``SSR_ATTACHMENT_DETACHMENT`` - SSR_ATT_S<I>-S<J>_cassette<e> and
+        SSR_DET_S<I>-S<J>_cassette<e> per pair, the attachment and detachment densities.
+    One file per state or pair and cassette: SI_REKS_REPORT_STATES bounds their number
+    (n_rep states give n_rep (n_rep - 1) / 2 pairs).
     ``DENSITY`` on an SI-REKS wavefunction draws the SA-REKS ensemble density.
     -*/
     options.add("CUBEPROP_TASKS", new ArrayType());
@@ -1922,19 +1928,23 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             from the REKS_GRAD_DEGEN_TOL guard (the pair coupling primitives
             stay well-defined at a degeneracy). Duplicate pairs collapse to
             the first listing; the reverse coupling is minus the computed one.
-            Each pair (I, J) of cassette e publishes the 3N-vectors
-            "SSR NAC MODEL I J CASSETTE e", "SSR NAC RESIDUAL I J CASSETTE e",
-            and "SSR NAC FULL I J CASSETTE e", plus the always-published
-            scalars "SSR NAC NUMERATOR I J CASSETTE e" and
-            "SSR NAC GAP I J CASSETTE e"; REKS(2,2) additionally publishes
-            "SSR NAC G I J CASSETTE e" and "SSR NAC H I J CASSETTE e". The
-            gap-divided vectors are guarded by REKS_NAC_GAP_TOL. -*/
+            Each pair (I, J) of cassette e publishes the natom x 3 arrays (1/bohr)
+            "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (model + residual;
+            its sign follows the SI eigenvector phases),
+            "SSR NAC MODEL I J CASSETTE e" (Hellmann-Feynman part) and
+            "SSR NAC RESIDUAL I J CASSETTE e", and the root gradients
+            "SSR ROOT I GRADIENT CASSETTE e", "SSR ROOT J GRADIENT CASSETTE e"
+            (Eh/bohr). From these the conical-intersection topography is
+            evaluated (Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022, 24, 1638; A, B = lower,
+            upper root by energy, g = (G_B - G_A)/2, h = (E_B - E_A) d_AB rotated
+            to g~ . h~ = 0) and published as "SSR CI TOPOGRAPHY I J CASSETTE e"
+            (1 x 12: |g~|, |h~|, g-h rotation angle phi, s_x, s_y, pitch
+            delta_gh, asymmetry Delta_gh, relative tilt sigma, tilt heading
+            theta_s, P (< 1 peaked), B (< 1 bifurcating), E_B - E_A) and the
+            natom x 3 vectors "SSR CI G I J CASSETTE e" and
+            "SSR CI H I J CASSETTE e"; the printed table carries a warning
+            when E_B - E_A > 1e-3 Eh. -*/
         options.add("SI_REKS_NAC", new ArrayType());
-        /*- Gap guard of the SI nonadiabatic couplings (Hartree): the
-            gap-divided coupling vectors of a pair are published only when
-            |E_J - E_I| exceeds this threshold; the numerator and the gap are
-            published regardless. -*/
-        options.add_double("REKS_NAC_GAP_TOL", 1e-8);
         /*- Extended Koopmans' theorem ionization energies, pole strengths and
             Dyson orbitals (EKT-SSR; Filatov, M. et al. J. Chem. Theory Comput.
             2020, 16, 4276, Eq. 15-16), from the energy-derivative pair of the

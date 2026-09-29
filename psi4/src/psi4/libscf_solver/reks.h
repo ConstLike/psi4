@@ -727,17 +727,19 @@ class REKS : public HF {
                                           const PropertyIntegralCache& ints,
                                           const reks::pop::BondViews& bv) const;
 
-    /// Natural transition orbitals of the transitions 0 -> J (J = 1..n_rep-1):
-    /// SVD of the ordered transition 1-RDM T = rho^(0J) = U diag(s) V^T, holes = U
-    /// (bra index p), particles = V (ket index q), columns by descending s.
+    /// Natural transition orbitals of every pair I < J of the reported states, rows
+    /// t = si_pair_index(I, J, n_rep): SVD of the ordered transition 1-RDM
+    /// T = rho^(IJ) = U diag(s) V^T, holes = U (bra index p), particles = V (ket index q),
+    /// columns by descending s.
     struct StateNTO {
-        int n_trans = 0;
+        int n_rep = 0;
+        int n_trans = 0;                ///< n_rep (n_rep - 1) / 2
         int n_active = 0;
-        std::vector<double> weights;   ///< [n_trans * N] w_k = s_k^2 / sum s^2
+        std::vector<double> weights;    ///< [n_trans * n_active] w_k = s_k^2 / sum s^2
         std::vector<double> norm2;      ///< [n_trans] sum s^2 = |T|_F^2
         std::vector<double> pr;         ///< [n_trans] (sum s^2)^2 / sum s^4
-        std::vector<double> holes;      ///< [n_trans * N^2] U, row p, column k
-        std::vector<double> particles;  ///< [n_trans * N^2] V, row q, column k
+        std::vector<double> holes;      ///< [n_trans * n_active^2] U, row p, column k
+        std::vector<double> particles;  ///< [n_trans * n_active^2] V, row q, column k
     };
 
     /// Pure; empty when rho_adiab is empty or n_report < 2.
@@ -748,11 +750,13 @@ class REKS : public HF {
     void print_state_populations(const SIProperties& props,
                                  const reks::studio::Cassette& cassette, int K) const;
 
-    /// NTO weights of the transitions 0 -> J (reports(2)).
+    /// NTO weights of every pair I < J (reports(2)).
     void print_state_nto(const StateNTO& nto, const reks::studio::Cassette& cassette, int K) const;
 
-    /// Register "SSR NTO WEIGHTS" and the AO holes/particles C_act U, C_act V of every
-    /// 0 -> J transition under " K=<K>" (bare alias when primary_alias), sector-qualified.
+    /// Register "SSR NTO WEIGHTS" (rows = pairs) and the AO holes/particles C_act U, C_act V
+    /// of every pair as "SSR NTO HOLES/PARTICLES AO ROOT I -> ROOT J" under " K=<K>",
+    /// sector-qualified; primary_alias adds the bare names of the weights and of the
+    /// pairs I = 0 (set_array_variable clones, so pairs I > 0 carry the K name only).
     void register_nto_wfn_variables(int K, int s, const StateNTO& nto, const SharedMatrix& C_act,
                                     bool primary_alias);
 
@@ -776,8 +780,8 @@ class REKS : public HF {
     void print_fon_table(const reks::studio::Cassette& cassette) const;
 
     /// Permanent dipoles, transition moments (electric, magnetic, velocity),
-    /// oscillator and rotatory strengths (K labels module).
-    void print_state_dipoles(const SIProperties& props, int K,
+    /// oscillator and rotatory strengths; states labelled in the cassette's spin manifold.
+    void print_state_dipoles(const SIProperties& props, const reks::studio::Cassette& cassette,
                              const reks::SIResult& sir) const;
 
     /// Register SI-module data as wfn variables under "<BASE> K=<K>" (and bare
@@ -823,25 +827,42 @@ class REKS : public HF {
     void register_radical_wfn_variables(int K, int s, const reks::naturals::RadicalIndices& rad,
                                         bool primary_alias);
 
-    /// Exciton and charge-transfer descriptors of the transitions 0 -> J, J = 1..n_rep-1
-    /// (reks::pop::exciton_descriptors), from the ordered blocks rho^(0J) and the
-    /// difference densities rho^(JJ) - rho^(00); atom_fragment maps atoms to the
-    /// molecule's fragments (empty for one fragment). Empty when rho_adiab is empty or
-    /// n_report < 2.
+    /// Exciton and charge-transfer descriptors and natural difference orbitals of every
+    /// pair I < J of the reported states (reks::pop::exciton_descriptors), from the
+    /// ordered blocks rho^(IJ) and the difference densities rho^(JJ) - rho^(II), entries
+    /// ordered by si_pair_index(I, J, n_rep); atom_fragment maps atoms to the molecule's
+    /// fragments (empty for one fragment). Empty when rho_adiab is empty or n_report < 2.
     std::vector<reks::pop::ExcitonDescriptors> compute_state_exciton(
         const reks::SIResult& sir, const std::vector<double>& rho_adiab,
         const PropertyIntegralCache& ints, const std::vector<int>& atom_fragment) const;
 
-    /// Exciton descriptors and, for a fragmented molecule, the fragment CT table (reports(2)).
-    void print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>& exc,
+    /// Exciton descriptors, hole/particle populations per atom and, for a fragmented
+    /// molecule, the fragment CT and population tables (reports(2)); exc holds the pairs
+    /// I < J of n_rep reported states.
+    void print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>& exc, int n_rep,
                              const reks::studio::Cassette& cassette, int K) const;
 
-    /// Register "SSR EXCITON DESCRIPTORS", "SSR DIFFERENCE DENSITY EIGENVALUES" and, for
-    /// a fragmented molecule, "SSR CT FRAGMENT DESCRIPTORS" (bare alias when primary_alias),
-    /// and "SSR CT OMEGA ATOMS" (K-suffixed only), rows J-1, sector-qualified.
+    /// Register, rows = pairs (si_pair_index), sector-qualified: "SSR EXCITON DESCRIPTORS",
+    /// "SSR DIFFERENCE DENSITY EIGENVALUES" and, for a fragmented molecule, "SSR CT
+    /// FRAGMENT DESCRIPTORS" (bare alias when primary_alias); K-suffixed only: "SSR CT
+    /// OMEGA ATOMS", "SSR EXCITON HOLE/PARTICLE POPULATIONS" (n_pairs x n_atom), "SSR CT
+    /// FRAGMENT HOLE/PARTICLE POPULATIONS" (n_pairs x n_frag) and the AO natural difference
+    /// orbitals C_act V as "SSR NDO AO ROOT I -> ROOT J" (nso x n_active); exc holds the
+    /// pairs I < J of n_rep reported states.
     void register_exciton_wfn_variables(int K, int s,
                                         const std::vector<reks::pop::ExcitonDescriptors>& exc,
-                                        bool primary_alias);
+                                        int n_rep, const SharedMatrix& C_act, bool primary_alias);
+
+    /// FCD (Lowdin, Mulliken) and FED two-state couplings of every pair of states, one
+    /// table per fragment pair F < G, in Eh and meV (reports(2)).
+    void print_fragment_couplings(const std::vector<reks::pop::FragmentCouplings>& cpl,
+                                  const reks::studio::Cassette& cassette, int K) const;
+
+    /// Register K-suffixed, sector-qualified, F and G 1-based: "SSR FCD LOWDIN COUPLINGS F G",
+    /// "SSR FCD MULLIKEN COUPLINGS F G" (n_rep x n_rep) and "SSR FED COUPLINGS F G"
+    /// ((n_rep-1) x (n_rep-1), excited states 1..n_rep-1; only for n_rep >= 3).
+    void register_coupling_wfn_variables(int K, int s,
+                                         const std::vector<reks::pop::FragmentCouplings>& cpl);
 
     /// Extended Koopmans' theorem of one state from its energy-derivative pair
     /// (W, D) in the reel_.Ca_fock_transform MO basis (reks_ekt.h): solve at

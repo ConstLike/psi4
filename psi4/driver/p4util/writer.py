@@ -32,6 +32,7 @@ Only contains extensions to the :py:class:`psi4.core.Wavefunction` class.
 
 __all__ = []
 
+import itertools
 import re
 from typing import List, Optional
 
@@ -499,7 +500,7 @@ def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -
 
 
 def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> List[str]:
-    """Writes the Molden files of the SI-REKS (SSR) states held on *wfn*, for every SI
+    """Writes the Molden files of the SI-REKS (SSR) states held on the wavefunction, for every SI
     cassette e:
 
     - natural orbitals of each reported state k, ``<prefix>.no.S<k>_cassette<e>.molden``:
@@ -507,15 +508,22 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
       orbitals "SSR NATURAL ORBITALS AO STATE=k K=e" (``Occup`` = "SSR NATURAL
       OCCUPATIONS K=e" row k); ``Ene`` = -Occup orders the file by decreasing
       occupation;
-    - natural transition orbitals of 0 -> J, ``<prefix>.nto.S0-S<J>_cassette<e>.molden``:
-      holes "SSR NTO HOLES AO ROOT 0 -> ROOT J K=e" and particles "SSR NTO PARTICLES
-      AO ROOT 0 -> ROOT J K=e", ``Occup`` = weight w_k ("SSR NTO WEIGHTS K=e" row J-1)
-      for both, ``Ene`` = -w_k for holes and +w_k for particles (holes by decreasing
-      weight, then particles by increasing weight).
+    - natural transition orbitals of every pair I < J,
+      ``<prefix>.nto.S<I>-S<J>_cassette<e>.molden``: holes "SSR NTO HOLES AO ROOT I ->
+      ROOT J K=e" and particles "SSR NTO PARTICLES AO ROOT I -> ROOT J K=e", ``Occup`` =
+      weight w_k ("SSR NTO WEIGHTS K=e", pair row) for both, ``Ene`` = -w_k for holes and
+      +w_k for particles (holes by decreasing weight, then particles by increasing weight);
+    - natural difference orbitals of every pair I < J,
+      ``<prefix>.ndo.S<I>-S<J>_cassette<e>.molden``: "SSR NDO AO ROOT I -> ROOT J K=e",
+      eigenvectors of rho^(JJ) - rho^(II), ``Ene`` = eigenvalue lambda ("SSR DIFFERENCE
+      DENSITY EIGENVALUES K=e", pair row) and ``Occup`` = |lambda| (detachment lambda < 0,
+      attachment lambda > 0).
 
-    ``S<k>`` is the 0-based root of the cassette whatever its spin, the labels of
-    :py:func:`write_dyson_molden`. *prefix* defaults to the writer file prefix of the
-    molecule. Returns the file names written (none without SSR data).
+    Pair rows follow I = 0, 1, ... with J = I + 1, ..., n_rep - 1 (the C++ si_pair_index
+    order). ``S<k>`` is the 0-based
+    root of the cassette whatever its spin, the labels of :py:func:`write_dyson_molden`.
+    *prefix* defaults to the writer file prefix of the molecule. Returns the file names
+    written (none without SSR data).
     """
     if prefix is None:
         prefix = core.get_writer_file_prefix(self.molecule().name())
@@ -538,16 +546,25 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
         if not self.has_array_variable(name("SSR NTO WEIGHTS")):
             continue
         weights = self.array_variable(name("SSR NTO WEIGHTS")).np
-        for J in range(1, weights.shape[0] + 1):
-            transition = f"AO ROOT 0 -> ROOT {J}"
+        eigenvalues = self.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
+        for t, (I, J) in enumerate(itertools.combinations(range(nat_occ.shape[0]), 2)):
+            transition = f"AO ROOT {I} -> ROOT {J}"
             holes = self.array_variable(name(f"SSR NTO HOLES {transition}")).np
             particles = self.array_variable(name(f"SSR NTO PARTICLES {transition}")).np
-            w = weights[J - 1]
-            filename = f"{prefix}.nto.S0-S{J}_cassette{e}.molden"
+            w = weights[t]
+            filename = f"{prefix}.nto.S{I}-S{J}_cassette{e}.molden"
             self.write_molden(filename,
                               orbitals=core.Matrix.from_array(np.hstack((holes, particles))),
                               energies=core.Vector.from_array(np.concatenate((-w, w))),
                               occupations=core.Vector.from_array(np.concatenate((w, w))))
+            written.append(filename)
+
+            lam = eigenvalues[t]
+            filename = f"{prefix}.ndo.S{I}-S{J}_cassette{e}.molden"
+            self.write_molden(filename,
+                              orbitals=self.array_variable(name(f"SSR NDO {transition}")),
+                              energies=core.Vector.from_array(lam),
+                              occupations=core.Vector.from_array(np.abs(lam)))
             written.append(filename)
     return written
 

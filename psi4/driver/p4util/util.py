@@ -38,6 +38,7 @@ __all__ = [
     "set_memory",
 ]
 
+import itertools
 import os
 import re
 from typing import Dict, List, Tuple, Union
@@ -92,10 +93,14 @@ def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
 
 
 # CUBEPROP_TASKS values evaluated from the SI-REKS (SSR) state data of the wavefunction.
-_SSR_CUBE_TASKS = ("SSR_DENSITIES", "SSR_DIFFERENCE_DENSITIES", "SSR_TRANSITION_DENSITIES", "SSR_NTOS")
+_SSR_CUBE_TASKS = ("SSR_DENSITIES", "SSR_DIFFERENCE_DENSITIES", "SSR_TRANSITION_DENSITIES", "SSR_NTOS",
+                   "SSR_NDOS", "SSR_ATTACHMENT_DETACHMENT")
 
-# SSR_NTOS writes the hole/particle pairs of 0 -> J whose weight w_k is at least this.
+# SSR_NTOS writes the hole/particle pairs of I -> J whose weight w_k is at least this.
 _SSR_NTO_CUBE_MIN_WEIGHT = 0.1
+
+# SSR_NDOS writes the natural difference orbitals of I -> J with |lambda| at least this.
+_SSR_NDO_CUBE_MIN_EIGENVALUE = 0.1
 
 
 def cubeprop(wfn: core.Wavefunction, **kwargs):
@@ -121,7 +126,7 @@ def cubeprop(wfn: core.Wavefunction, **kwargs):
     >>> E, wfn = energy('scf', return_wfn=True)
     >>> cubeprop(wfn)
 
-    >>> # [3] SI-REKS state densities and 0 -> J natural transition orbitals
+    >>> # [3] SI-REKS state densities and natural transition orbitals of every state pair
     >>> set cubeprop_tasks ['ssr_densities', 'ssr_ntos']
     >>> E, wfn = energy('bhhlyp', return_wfn=True)
     >>> cubeprop(wfn)
@@ -143,8 +148,7 @@ def cubeprop(wfn: core.Wavefunction, **kwargs):
         raise ValidationError(f"CUBEPROP_TASKS {ssr_tasks} need an SI-REKS wavefunction with SSR state data "
                               "(reference REKS with SI_REKS_CONFIGS).")
 
-    # The SSR_* tasks are evaluated here; the stock tasks run with them removed, since
-    # CubeProperties rejects an unknown task.
+    # CubeProperties rejects unknown tasks: the stock tasks run with SSR_* removed.
     with OptionsStateCM(['CUBEPROP_TASKS']):
         core.set_global_option('CUBEPROP_TASKS', [t for t in tasks if t not in _SSR_CUBE_TASKS])
         cp.compute_properties()
@@ -163,11 +167,20 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
       "SSR ROOT k RELAXED DENSITY CASSETTE e", ``SSR_D_S<k>_relaxed_cassette<e>``;
     - SSR_DIFFERENCE_DENSITIES: D_k - D_0 = C_act (rho^(kk) - rho^(00)) C_act^T,
       ``SSR_DD_S<k>-S0_cassette<e>``;
-    - SSR_TRANSITION_DENSITIES: symmetric part of C_act rho^(0J) C_act^T,
-      ``SSR_TD_S0-S<J>_cassette<e>``;
-    - SSR_NTOS: hole and particle orbitals of 0 -> J with weight at least
-      _SSR_NTO_CUBE_MIN_WEIGHT, ``SSR_NTO_S0-S<J>_cassette<e>_<i>_hole<n>`` /
-      ``..._particle<n>``.
+    - SSR_TRANSITION_DENSITIES: symmetric part of C_act rho^(IJ) C_act^T for every pair
+      I < J, ``SSR_TD_S<I>-S<J>_cassette<e>``;
+    - SSR_NTOS: hole and particle orbitals of every pair I < J with weight at least
+      _SSR_NTO_CUBE_MIN_WEIGHT, ``SSR_NTO_S<I>-S<J>_cassette<e>_<i>_hole<n>`` /
+      ``..._particle<n>``;
+    - SSR_NDOS: natural difference orbitals of rho^(JJ) - rho^(II) with |lambda| at least
+      _SSR_NDO_CUBE_MIN_EIGENVALUE, ``SSR_NDO_S<I>-S<J>_cassette<e>_<i>_detach<n>``
+      (the n-th most negative lambda) / ``..._attach<n>`` (the n-th most positive);
+    - SSR_ATTACHMENT_DETACHMENT: A = C_act V diag(max(lambda, 0)) V^T C_act^T and
+      D = C_act V diag(max(-lambda, 0)) V^T C_act^T, ``SSR_ATT_S<I>-S<J>_cassette<e>`` /
+      ``SSR_DET_S<I>-S<J>_cassette<e>``, from the AO NDOs C_act V.
+
+    Pair rows follow I = 0, 1, ... with J = I + 1, ..., n_rep - 1 (the C++ si_pair_index
+    order).
     """
     def density(D, key):
         cp.compute_density(core.Matrix.from_array(D), key)
@@ -188,24 +201,46 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
             for k in range(1, n_rep):
                 density(C_act @ (rho[k] - rho[0]) @ C_act.T, f"SSR_DD_S{k}-S0_cassette{e}")
 
+        pairs = list(itertools.combinations(range(n_rep), 2))
         if "SSR_TRANSITION_DENSITIES" in tasks:
             rho_adiab = wfn.array_variable(name("SSR 1-RDM ADIABATIC")).np
-            for J in range(1, n_rep):
-                T = C_act @ rho_adiab[J].reshape(n_act, n_act) @ C_act.T
-                density(0.5 * (T + T.T), f"SSR_TD_S0-S{J}_cassette{e}")
+            for I, J in pairs:
+                T = C_act @ rho_adiab[I * n_rep + J].reshape(n_act, n_act) @ C_act.T
+                density(0.5 * (T + T.T), f"SSR_TD_S{I}-S{J}_cassette{e}")
 
         if "SSR_NTOS" in tasks and wfn.has_array_variable(name("SSR NTO WEIGHTS")):
             weights = wfn.array_variable(name("SSR NTO WEIGHTS")).np
-            for J in range(1, weights.shape[0] + 1):
-                lead = np.flatnonzero(weights[J - 1] >= _SSR_NTO_CUBE_MIN_WEIGHT)
+            for t, (I, J) in enumerate(pairs):
+                lead = np.flatnonzero(weights[t] >= _SSR_NTO_CUBE_MIN_WEIGHT)
                 if lead.size == 0:
                     continue
-                transition = f"AO ROOT 0 -> ROOT {J}"
+                transition = f"AO ROOT {I} -> ROOT {J}"
                 holes = wfn.array_variable(name(f"SSR NTO HOLES {transition}")).np[:, lead]
                 particles = wfn.array_variable(name(f"SSR NTO PARTICLES {transition}")).np[:, lead]
                 labels = [f"hole{n + 1}" for n in lead] + [f"particle{n + 1}" for n in lead]
                 cp.compute_orbitals(core.Matrix.from_array(np.hstack((holes, particles))),
-                                    list(range(2 * lead.size)), labels, f"SSR_NTO_S0-S{J}_cassette{e}")
+                                    list(range(2 * lead.size)), labels, f"SSR_NTO_S{I}-S{J}_cassette{e}")
+
+        ndo_tasks = {"SSR_NDOS", "SSR_ATTACHMENT_DETACHMENT"} & set(tasks)
+        if ndo_tasks and wfn.has_array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")):
+            eigenvalues = wfn.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
+            for t, (I, J) in enumerate(pairs):
+                lam = eigenvalues[t]
+                ndo = wfn.array_variable(name(f"SSR NDO AO ROOT {I} -> ROOT {J}")).np
+                if "SSR_ATTACHMENT_DETACHMENT" in ndo_tasks:
+                    density((ndo * np.maximum(lam, 0.0)) @ ndo.T, f"SSR_ATT_S{I}-S{J}_cassette{e}")
+                    density((ndo * np.maximum(-lam, 0.0)) @ ndo.T, f"SSR_DET_S{I}-S{J}_cassette{e}")
+                if "SSR_NDOS" not in ndo_tasks:
+                    continue
+                # lam ascending: detach<n> = column n - 1, attach<n> = column N - n.
+                detach = np.flatnonzero(lam <= -_SSR_NDO_CUBE_MIN_EIGENVALUE)
+                attach = np.flatnonzero(lam >= _SSR_NDO_CUBE_MIN_EIGENVALUE)[::-1]
+                if detach.size + attach.size == 0:
+                    continue
+                labels = ([f"detach{n + 1}" for n in range(detach.size)] +
+                          [f"attach{n + 1}" for n in range(attach.size)])
+                cp.compute_orbitals(core.Matrix.from_array(ndo[:, np.concatenate((detach, attach))]),
+                                    list(range(len(labels))), labels, f"SSR_NDO_S{I}-S{J}_cassette{e}")
 
     if "SSR_DENSITIES" in tasks:
         for key in sorted(wfn.array_variables()):

@@ -107,13 +107,16 @@ enum ExcitonColumn { kExcOmega = 0, kExcDhe, kExcSigmaH, kExcSigmaE, kExcDexc, k
 /// Columns of ExcitonDescriptors::fragment.
 enum FragmentColumn { kFragCT = 0, kFragPRi, kFragPRf, kFragPR, kFragDEL, kFragPOS, kFragColumns };
 
-/// Charge-transfer and exciton descriptors of one transition 0 -> J from its ordered
-/// spin-summed transition 1-RDM T_pq = <0|E_pq|J> (row p = hole, column q = particle)
-/// in the active space, X = S^1/2 C_act, gL^A = X_A^T X_A:
+/// Charge-transfer and exciton descriptors of one transition I -> J (I < J) from its
+/// ordered spin-summed transition 1-RDM T_pq = <I|E_pq|J> (row p = hole, column q =
+/// particle) in the active space, X = S^1/2 C_act, gL^A = X_A^T X_A:
 ///   Omega       = |T|_F^2 / 2   (1 for a CIS singlet, <0|E_ia|S> = sqrt2 c_ia; 1/2 for
 ///                 one unpaired electron moved when 2S > 0, the TheoDORE MR convention)
 ///   Omega_AB    = |X_A T X_B^T|_F^2 / 2 = <T^T gL^A T, gL^B>_F / 2, A hole, B particle
 ///                 (Lowdin, TheoDORE Om_formula = 2; sum_AB Omega_AB = Omega)
+///   h_A = sum_B Omega_AB, e_B = sum_A Omega_AB   (hole / particle populations;
+///                 sum_A h_A = sum_B e_B = Omega)
+///   h_F = sum_{A in F} h_A, e_G = sum_{B in G} e_B   (fragment populations)
 /// With OmNorm_FG = sum_{A in F, B in G} Omega_AB / Omega over fragments F, G (1-based):
 ///   CT  = sum_{F != G} OmNorm_FG
 ///   PRi = 1 / sum_F (sum_G OmNorm_FG)^2,  PRf = 1 / sum_F (sum_G OmNorm_GF)^2,
@@ -128,15 +131,22 @@ enum FragmentColumn { kFragCT = 0, kFragPRi, kFragPRf, kFragPR, kFragDEL, kFragP
 ///   d_exc^2 = <r_h^2> + <r_e^2> - 2 <r_h . r_e>,
 ///   R_eh = (<r_h . r_e> - <r_h> . <r_e>) / (sigma_h sigma_e)
 ///   (libwfa; Bappler, S. A. et al. Phys. Rev. A 2014, 90, 052521)
-/// Difference density Delta = rho^(JJ) - rho^(00): eigenvalues ascending, promotion
-/// number p = sum_{lambda > 0} lambda.
-/// T = 0 exactly leaves every moment and fragment descriptor 0 (defined = false).
+/// Difference density Delta = rho^(JJ) - rho^(II) = V diag(lambda) V^T: eigenvalues
+/// ascending, natural difference orbitals V, promotion number p = sum_{lambda > 0} lambda
+/// = tr A = tr D with attachment A = sum_{lambda > 0} lambda v v^T and detachment
+/// D = -sum_{lambda < 0} lambda v v^T (Head-Gordon, M. et al. J. Phys. Chem. 1995, 99, 14261).
+/// T = 0 exactly leaves every moment, population and fragment descriptor 0 (defined = false).
 struct ExcitonDescriptors {
     bool defined = false;
     std::array<double, kExcColumns> moments{};  ///< ExcitonColumn order, bohr
     std::vector<double> omega_atoms;            ///< [A * n_atom + B]
+    std::vector<double> hole_atoms;             ///< [A] h_A
+    std::vector<double> particle_atoms;         ///< [B] e_B
     std::vector<double> fragment;               ///< FragmentColumn order; empty for < 2 fragments
+    std::vector<double> hole_fragments;         ///< [F] h_F; empty for < 2 fragments
+    std::vector<double> particle_fragments;     ///< [G] e_G; empty for < 2 fragments
     std::vector<double> delta_eigenvalues;      ///< [N] ascending
+    std::vector<double> delta_eigenvectors;     ///< [p * N + k] component p of NDO k
 };
 
 /// Descriptors of one transition; T and delta are N x N row-major, gL [A * N^2 + pq],
@@ -148,6 +158,38 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
                                        const std::array<std::vector<double>, 3>& d_act,
                                        const std::array<std::vector<double>, 6>& q_act,
                                        const std::vector<int>& atom_fragment, int n_frag);
+
+/// Two-state diabatic couplings between fragments F < G (0-based), fragment charge
+/// difference (FCD) and fragment excitation difference (FED):
+///   Voityuk, A. A.; Rosch, N. J. Chem. Phys. 2002, 117, 5607.
+///   Hsu, C.-P. et al. J. Phys. Chem. C 2008, 112, 1204.
+/// FCD over states m, n = 0..n_rep-1, q^F_mn = sum_{A in F} q_A(m) (m = n, state charge)
+/// or q_A(m,n) (m != n, transition charge), Dq_mn = q^F_mn - q^G_mn.
+/// FED over excited states m, n = 1..n_rep-1, T_m = rho^(0m), G^F = sum_{A in F} gL^A:
+///   x^F_mn = (1/2)[tr(T_m^T G^F T_n) + tr(T_m G^F T_n^T)] = (1/2) <T_m, G^F T_n + T_n G^F>,
+///   Dx_mn = x^F_mn - x^G_mn   (x^F_mm = h_F + e_F of the pair 0 -> m).
+/// Coupling of m < n with D = Dq or Dx, stored symmetric (V_nm = V_mn), diagonal 0:
+///   V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2),
+/// NaN where the denominator is 0.
+struct FragmentCouplings {
+    int F = 0, G = 0;
+    int n_rep = 0;
+    std::vector<double> fcd_lowdin;   ///< [m * n_rep + n]
+    std::vector<double> fcd_mulliken;  ///< [m * n_rep + n]
+    std::vector<double> fed;           ///< [(m-1) * (n_rep-1) + (n-1)]; empty for n_rep < 3
+};
+
+/// Couplings of every fragment pair F < G. charges_* are [n_rep * n_atom] state charges,
+/// tr_charges_* [n_pairs * n_atom] transition charges (rows si_pair_index), rho_adiab the
+/// ordered adiabatic 1-RDM blocks [(I * n_rep + J) * N^2], gL [A * N^2 + pq], energies
+/// [>= n_rep], atom_fragment[A] the 0-based fragment of atom A. Empty for n_frag < 2,
+/// empty atom_fragment, empty rho_adiab or charges, or n_rep < 2.
+std::vector<FragmentCouplings> fragment_couplings(
+    const std::vector<double>& charges_L, const std::vector<double>& charges_M,
+    const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
+    const std::vector<double>& rho_adiab, const std::vector<double>& gL,
+    const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
+    int n_frag);
 
 }  // namespace pop
 }  // namespace reks

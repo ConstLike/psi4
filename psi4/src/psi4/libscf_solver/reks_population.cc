@@ -29,11 +29,14 @@
 #include "reks_population.h"
 
 #include "reks_math.h"
+#include "reks_si_types.h"
 
 #include "psi4/libqt/qt.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -190,9 +193,14 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
     const size_t N2 = static_cast<size_t>(N) * N;
     const int n_atom = N > 0 ? static_cast<int>(gL.size() / N2) : 0;
     out.omega_atoms.assign(static_cast<size_t>(n_atom) * n_atom, 0.0);
+    out.hole_atoms.assign(n_atom, 0.0);
+    out.particle_atoms.assign(n_atom, 0.0);
+    if (n_frag >= 2) {
+        out.hole_fragments.assign(n_frag, 0.0);
+        out.particle_fragments.assign(n_frag, 0.0);
+    }
 
-    std::vector<double> evecs;
-    lapack_diagonalize(delta, N, out.delta_eigenvalues, evecs);
+    lapack_diagonalize(delta, N, out.delta_eigenvalues, out.delta_eigenvectors);
     for (double lambda : out.delta_eigenvalues)
         if (lambda > 0.0) out.moments[kExcPromotion] += lambda;
 
@@ -212,6 +220,12 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
             C_DGEMM('T', 'N', N, N, N, 1.0, const_cast<double*>(T), N, &Y[A * N2], N, 0.0, &M[A * N2], N);
         C_DGEMM('N', 'T', n_atom, n_atom, static_cast<int>(N2), 0.5, M.data(), static_cast<int>(N2),
                 const_cast<double*>(gL.data()), static_cast<int>(N2), 0.0, out.omega_atoms.data(), n_atom);
+        for (int A = 0; A < n_atom; ++A)
+            for (int B = 0; B < n_atom; ++B) {
+                const double om = out.omega_atoms[static_cast<size_t>(A) * n_atom + B];
+                out.hole_atoms[A] += om;
+                out.particle_atoms[B] += om;
+            }
     }
 
     // G_h = T T^T, G_e = T^T T.
@@ -256,13 +270,16 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
     out.moments[kExcReh] = (rhre - rh_re) / (sigma_h * sigma_e);
 
     if (n_frag < 2) return out;
-    // OmNorm_FG over fragments, row F = hole, column G = particle.
+    // OmNorm_FG over fragments, row F = hole, column G = particle; h_F, e_G unnormalized.
     std::vector<double> om(static_cast<size_t>(n_frag) * n_frag, 0.0);
     const double inv_omega = 1.0 / out.moments[kExcOmega];
     for (int A = 0; A < n_atom; ++A)
-        for (int B = 0; B < n_atom; ++B)
-            om[static_cast<size_t>(atom_fragment[A]) * n_frag + atom_fragment[B]] +=
-                out.omega_atoms[static_cast<size_t>(A) * n_atom + B] * inv_omega;
+        for (int B = 0; B < n_atom; ++B) {
+            const double om_ab = out.omega_atoms[static_cast<size_t>(A) * n_atom + B];
+            om[static_cast<size_t>(atom_fragment[A]) * n_frag + atom_fragment[B]] += om_ab * inv_omega;
+            out.hole_fragments[atom_fragment[A]] += om_ab;
+            out.particle_fragments[atom_fragment[B]] += om_ab;
+        }
     double ct = 0.0, sum_i = 0.0, sum_f = 0.0, sum_del = 0.0, pos = 0.0;
     for (int F = 0; F < n_frag; ++F) {
         double row = 0.0, col = 0.0;
@@ -283,6 +300,102 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
     out.fragment[kFragPR] = 0.5 * (out.fragment[kFragPRi] + out.fragment[kFragPRf]);
     out.fragment[kFragDEL] = 1.0 / sum_del;
     out.fragment[kFragPOS] = pos;
+    return out;
+}
+
+std::vector<FragmentCouplings> fragment_couplings(
+    const std::vector<double>& charges_L, const std::vector<double>& charges_M,
+    const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
+    const std::vector<double>& rho_adiab, const std::vector<double>& gL,
+    const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
+    int n_frag) {
+    std::vector<FragmentCouplings> out;
+    if (n_frag < 2 || atom_fragment.empty() || n_rep < 2 || N < 1 || rho_adiab.empty() ||
+        charges_L.empty() || charges_M.empty())
+        return out;
+    const int n_atom = static_cast<int>(atom_fragment.size());
+    const size_t N2 = static_cast<size_t>(N) * N;
+
+    // V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2) over the n states s0..s0+n-1,
+    // D row-major n x n.
+    auto two_state = [&](const std::vector<double>& D, int n, int s0) {
+        std::vector<double> V(static_cast<size_t>(n) * n, 0.0);
+        for (int m = 0; m < n; ++m)
+            for (int k = m + 1; k < n; ++k) {
+                const double dmk = D[static_cast<size_t>(m) * n + k];
+                const double diff = D[static_cast<size_t>(m) * n + m] - D[static_cast<size_t>(k) * n + k];
+                const double den = std::sqrt(diff * diff + 4.0 * dmk * dmk);
+                const double v = den > 0.0 ? (energies[s0 + k] - energies[s0 + m]) * dmk / den
+                                           : std::numeric_limits<double>::quiet_NaN();
+                V[static_cast<size_t>(m) * n + k] = v;
+                V[static_cast<size_t>(k) * n + m] = v;
+            }
+        return V;
+    };
+
+    // Fragment sums q^F_mn, [F][m * n_rep + n].
+    auto fragment_charges = [&](const std::vector<double>& st, const std::vector<double>& tr) {
+        std::vector<double> qf(static_cast<size_t>(n_frag) * n_rep * n_rep, 0.0);
+        for (int m = 0; m < n_rep; ++m)
+            for (int n = m; n < n_rep; ++n) {
+                const double* q = m == n ? &st[static_cast<size_t>(m) * n_atom]
+                                         : &tr[static_cast<size_t>(si_pair_index(m, n, n_rep)) * n_atom];
+                for (int A = 0; A < n_atom; ++A) {
+                    double* f = &qf[static_cast<size_t>(atom_fragment[A]) * n_rep * n_rep];
+                    f[static_cast<size_t>(m) * n_rep + n] += q[A];
+                    if (n != m) f[static_cast<size_t>(n) * n_rep + m] += q[A];
+                }
+            }
+        return qf;
+    };
+    const auto qL = fragment_charges(charges_L, tr_charges_L);
+    const auto qM = fragment_charges(charges_M, tr_charges_M);
+
+    // x^F = (1/2) T W_F^T with T the stacked T_m (rows m = 1..n_rep-1, N^2 columns) and
+    // W_F rows G^F T_n + T_n G^F.
+    const int n_exc = n_rep - 1;
+    std::vector<double> xf;
+    if (n_rep >= 3) {
+        std::vector<double> Tst(static_cast<size_t>(n_exc) * N2);
+        for (int m = 1; m < n_rep; ++m)
+            std::copy_n(&rho_adiab[static_cast<size_t>(m) * N2], N2, &Tst[static_cast<size_t>(m - 1) * N2]);
+        xf.assign(static_cast<size_t>(n_frag) * n_exc * n_exc, 0.0);
+        std::vector<double> GF(N2), W(static_cast<size_t>(n_exc) * N2);
+        for (int F = 0; F < n_frag; ++F) {
+            std::fill(GF.begin(), GF.end(), 0.0);
+            for (int A = 0; A < n_atom; ++A)
+                if (atom_fragment[A] == F)
+                    for (size_t pq = 0; pq < N2; ++pq) GF[pq] += gL[static_cast<size_t>(A) * N2 + pq];
+            C_DGEMM('N', 'N', n_exc * N, N, N, 1.0, Tst.data(), N, GF.data(), N, 0.0, W.data(), N);
+            for (int m = 0; m < n_exc; ++m)
+                C_DGEMM('N', 'N', N, N, N, 1.0, GF.data(), N, &Tst[static_cast<size_t>(m) * N2], N, 1.0,
+                        &W[static_cast<size_t>(m) * N2], N);
+            C_DGEMM('N', 'T', n_exc, n_exc, static_cast<int>(N2), 0.5, Tst.data(), static_cast<int>(N2),
+                    W.data(), static_cast<int>(N2), 0.0, &xf[static_cast<size_t>(F) * n_exc * n_exc], n_exc);
+        }
+    }
+
+    const size_t nq = static_cast<size_t>(n_rep) * n_rep;
+    const size_t nx = static_cast<size_t>(n_exc) * n_exc;
+    std::vector<double> D;
+    for (int F = 0; F < n_frag; ++F)
+        for (int G = F + 1; G < n_frag; ++G) {
+            FragmentCouplings c;
+            c.F = F;
+            c.G = G;
+            c.n_rep = n_rep;
+            D.resize(nq);
+            for (size_t k = 0; k < nq; ++k) D[k] = qL[F * nq + k] - qL[G * nq + k];
+            c.fcd_lowdin = two_state(D, n_rep, 0);
+            for (size_t k = 0; k < nq; ++k) D[k] = qM[F * nq + k] - qM[G * nq + k];
+            c.fcd_mulliken = two_state(D, n_rep, 0);
+            if (!xf.empty()) {
+                D.resize(nx);
+                for (size_t k = 0; k < nx; ++k) D[k] = xf[F * nx + k] - xf[G * nx + k];
+                c.fed = two_state(D, n_exc, 1);
+            }
+            out.push_back(std::move(c));
+        }
     return out;
 }
 
