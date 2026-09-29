@@ -2365,9 +2365,8 @@ def scf_helper(name, post_scf=True, **kwargs):
             obj.set_variable("CURRENT DIPOLE", obj.variable("SCF DIPOLE"))  # P::e SCF
 
     # REKS: CURRENT DIPOLE follows the CURRENT ENERGY redirect. The followed SI root
-    # publishes its relaxed dipole whenever its response density is built (a
-    # gradient run); without it the SA dipole would pair with the root's energy,
-    # so CURRENT DIPOLE is removed instead.
+    # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it the SA
+    # dipole would pair with the root's energy, so CURRENT DIPOLE is removed instead.
     if reks_followed is not None:
         cassette, k = reks_followed
         key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"

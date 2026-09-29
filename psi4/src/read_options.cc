@@ -1864,16 +1864,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE e". Whenever its
-            CP-REKS response is solved (a gradient follows), the followed root
-            also publishes its relaxed dipole "SSR ROOT m RELAXED DIPOLE
-            CASSETTE e" (e a0, nuclear + electronic, origin 0), which the
-            driver sets as CURRENT DIPOLE (the dipole that finite-difference
-            IR intensities read); without that response CURRENT DIPOLE is
-            unset for a followed root. Every other
-            relaxed property of a root is ordered separately, by
-            SI_REKS_PROPERTY_FOR. Top-level empty (default) = SA ensemble, no
-            gradient deck. Example: set si_reks_grad [[1, 0], []] follows S1 of
+            is published as "SSR ROOT m GRADIENT CASSETTE e". Relaxed
+            properties of a root are ordered separately, by
+            SI_REKS_PROPERTY_FOR; when the followed root is among them, the
+            driver sets its relaxed dipole as CURRENT DIPOLE (the dipole that
+            finite-difference IR intensities read), otherwise CURRENT DIPOLE
+            is unset. Top-level empty (default) = SA ensemble, no gradient
+            deck. Example: set si_reks_grad [[1, 0], []] follows S1 of
             cassette 0 and also publishes the S0 gradient. -*/
         options.add("SI_REKS_GRAD", new ArrayType());
         /*- SI states whose properties are computed on the relaxed density
@@ -1893,10 +1890,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             "... MAYER INDICES ..." and "... WIBERG LOWDIN INDICES ..."
             (n_atom x n_atom; indices of the response density P^r, which is
             not N-representable), and with REKS_EKT its EKT ionization
-            energies and Dyson orbitals. The followed root of SI_REKS_GRAD
-            publishes its relaxed dipole without being listed here. The
-            response for these states shares one solve with the gradient and
-            NAC columns. Top-level empty (default) = no relaxed properties. -*/
+            energies and Dyson orbitals. The response for these states
+            shares one solve with the gradient and NAC columns. Top-level
+            empty (default) = no relaxed properties. -*/
         options.add("SI_REKS_PROPERTY_FOR", new ArrayType());
         /*- Quasi-degeneracy warning threshold of the SI response deck (Hartree):
             a root of SI_REKS_GRAD or SI_REKS_PROPERTY_FOR whose gap to any other

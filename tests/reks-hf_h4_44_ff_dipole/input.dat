@@ -113,21 +113,29 @@ def fresh_run(**extra):
     psi4.core.clean()
     psi4.core.clean_options()
     make_mol()
-    psi4.set_options(dict(OPTS, si_reks_property_for=[], **extra))
+    psi4.set_options(dict(OPTS, **extra))
 
 
-# (a) gradient() of the followed root without SI_REKS_PROPERTY_FOR: the root's response
-# density is built, so it publishes its relaxed dipole and CURRENT DIPOLE takes it.
-fresh_run(si_reks_grad=[[FOLLOWED]])
+def current_dipole_absent(wfn):
+    return 0.0 if (wfn.has_variable("CURRENT DIPOLE") or psi4.has_variable("CURRENT DIPOLE")) else 1.0
+
+
+# (a) gradient() of the followed root listed in SI_REKS_PROPERTY_FOR: CURRENT DIPOLE
+# takes its relaxed dipole.
+fresh_run(si_reks_grad=[[FOLLOWED]], si_reks_property_for=[[f"S{FOLLOWED}"]])
 _, wfn = psi4.gradient("hf", return_wfn=True)
-has_dipole = 1.0 if wfn.has_array_variable(followed_dipole) else 0.0
-compare_values(1.0, has_dipole, 12, "gradient(): followed root publishes its relaxed dipole")  #TEST
 mu_followed = np.asarray(wfn.array_variable(followed_dipole)).ravel()
-psi4.core.print_out(f"\n  S{FOLLOWED} relaxed dipole: gradient deck {mu_followed}, SI_REKS_PROPERTY_FOR "
-                    f"{mu_relax[FOLLOWED]}, max diff {np.abs(mu_followed - mu_relax[FOLLOWED]).max():.2e}\n")
 compare_values(mu_followed, np.asarray(wfn.variable("CURRENT DIPOLE")), 12, "gradient(): wfn CURRENT DIPOLE == followed relaxed dipole")  #TEST
 compare_values(mu_followed, np.asarray(psi4.variable("CURRENT DIPOLE")), 12, "gradient(): core CURRENT DIPOLE == followed relaxed dipole")  #TEST
-compare_values(mu_relax[FOLLOWED], mu_followed, 6, "gradient-deck relaxed dipole == SI_REKS_PROPERTY_FOR relaxed dipole")  #TEST
+compare_values(mu_relax[FOLLOWED], mu_followed, 6, "gradient() relaxed dipole == energy() relaxed dipole")  #TEST
+
+# (a') gradient() without SI_REKS_PROPERTY_FOR: relaxed properties are opt-in, so no
+# relaxed dipole, and CURRENT DIPOLE is removed rather than left at the SA dipole.
+fresh_run(si_reks_grad=[[FOLLOWED]])
+_, wfn = psi4.gradient("hf", return_wfn=True)
+no_dipole = 0.0 if wfn.has_array_variable(followed_dipole) else 1.0
+compare_values(1.0, no_dipole, 12, "gradient() without property request: no relaxed dipole")  #TEST
+compare_values(1.0, current_dipole_absent(wfn), 12, "gradient() without property request: CURRENT DIPOLE absent")  #TEST
 
 # (b) energy() with SI_REKS_GRAD as a surface selector only: no response density, no
 # relaxed dipole, and CURRENT DIPOLE is removed rather than left at the SA dipole.
@@ -135,8 +143,7 @@ fresh_run(si_reks_grad=[[FOLLOWED]])
 _, wfn = psi4.energy("hf", return_wfn=True)
 no_dipole = 0.0 if wfn.has_array_variable(followed_dipole) else 1.0
 compare_values(1.0, no_dipole, 12, "energy() selector: no relaxed dipole published")  #TEST
-absent = 0.0 if (wfn.has_variable("CURRENT DIPOLE") or psi4.has_variable("CURRENT DIPOLE")) else 1.0
-compare_values(1.0, absent, 12, "energy() selector: CURRENT DIPOLE absent on wfn and core")  #TEST
+compare_values(1.0, current_dipole_absent(wfn), 12, "energy() selector: CURRENT DIPOLE absent on wfn and core")  #TEST
 
 # (c) SA target: CURRENT DIPOLE stays the SCF (SA-REKS) dipole.
 fresh_run()

@@ -4599,12 +4599,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // mu = mu_nuc + tr(P^r d) and quadrupole Q = q_nuc + tr(P^r Q_ao) (AO
     // integrals with the electron charge included, origin 0), the Mulliken/Lowdin
     // charges and Mayer/Wiberg indices of P^r; with REKS_EKT the EKT on the pair
-    // (W, P^r). The followed root of a gradient run publishes its relaxed dipole
-    // alone. 'full' marks the property targets.
+    // (W, P^r).
     struct PropertyState {
         int cassette;
         int root;
-        bool full;
         SharedMatrix P_mo;
         SharedMatrix W_mo;
         std::array<double, 3> mu;
@@ -4617,14 +4615,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     Vector3 mu_nuc;
     SharedVector q_nuc;
     const std::vector<double> Z = nuclear_charges(*molecule_);
-    if (deck.has_properties() || deck.followed >= 0) {
+    if (deck.has_properties()) {
         auto mints = std::make_shared<MintsHelper>(basisset_);
         ao_dipole = mints->ao_dipole();
         mu_nuc = molecule_->nuclear_dipole();
-        if (deck.has_properties()) {
-            ao_quadrupole = mints->ao_quadrupole();
-            q_nuc = QuadrupoleInt::nuclear_contribution(molecule_, Vector3(0.0, 0.0, 0.0));
-        }
+        ao_quadrupole = mints->ao_quadrupole();
+        q_nuc = QuadrupoleInt::nuclear_contribution(molecule_, Vector3(0.0, 0.0, 0.0));
     }
 
     std::vector<SweepTarget> out;
@@ -4646,41 +4642,38 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         d.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
         d.P_ao->set_name("SI P_relax AO");
 
-        if (tg.properties || d.followed) {
+        if (tg.properties) {
             auto root_name = [&](const std::string& what) {
                 return "SSR ROOT " + std::to_string(tg.root) + " " + what + " CASSETTE " +
                        std::to_string(tg.cassette);
             };
-            PropertyState ps{tg.cassette, tg.root, tg.properties, dens.P_relax, dens.W_ew,
-                             {}, {}, {}, {}};
+            PropertyState ps{tg.cassette, tg.root, dens.P_relax, dens.W_ew, {}, {}, {}, {}};
             auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
             for (int k = 0; k < 3; ++k) {
                 ps.mu[k] = mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]);
                 mu->set(0, 0, k, ps.mu[k]);
             }
             set_array_variable(root_name("RELAXED DIPOLE"), mu);
-            if (tg.properties) {
-                set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
-                const int n_atom = molecule_->natom();
-                auto q = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
-                for (int c = 0; c < 6; ++c) {
-                    ps.quad[c] = q_nuc->get(c) + d.P_ao->vector_dot(ao_quadrupole[c]);
-                    q->set(0, 0, c, ps.quad[c]);
-                }
-                const auto views = reks::pop::ao_views(*S_, *S_half_, *d.P_ao);
-                ps.charges = reks::pop::charges(views, atom_to_ao_, Z);
-                ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);
-                auto publish = [&](const std::string& what, const std::vector<double>& v,
-                                   int nrow, int ncol) {
-                    set_array_variable(root_name(what),
-                                       flat_matrix(root_name(what), v.data(), nrow, ncol));
-                };
-                set_array_variable(root_name("RELAXED QUADRUPOLES"), q);
-                publish("RELAXED MULLIKEN CHARGES", ps.charges.mulliken, 1, n_atom);
-                publish("RELAXED LOWDIN CHARGES", ps.charges.lowdin, 1, n_atom);
-                publish("RELAXED MAYER INDICES", ps.bonds.mayer, n_atom, n_atom);
-                publish("RELAXED WIBERG LOWDIN INDICES", ps.bonds.wiberg, n_atom, n_atom);
+            set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
+            const int n_atom = molecule_->natom();
+            auto q = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
+            for (int c = 0; c < 6; ++c) {
+                ps.quad[c] = q_nuc->get(c) + d.P_ao->vector_dot(ao_quadrupole[c]);
+                q->set(0, 0, c, ps.quad[c]);
             }
+            const auto views = reks::pop::ao_views(*S_, *S_half_, *d.P_ao);
+            ps.charges = reks::pop::charges(views, atom_to_ao_, Z);
+            ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);
+            auto publish = [&](const std::string& what, const std::vector<double>& v, int nrow,
+                               int ncol) {
+                set_array_variable(root_name(what),
+                                   flat_matrix(root_name(what), v.data(), nrow, ncol));
+            };
+            set_array_variable(root_name("RELAXED QUADRUPOLES"), q);
+            publish("RELAXED MULLIKEN CHARGES", ps.charges.mulliken, 1, n_atom);
+            publish("RELAXED LOWDIN CHARGES", ps.charges.lowdin, 1, n_atom);
+            publish("RELAXED MAYER INDICES", ps.bonds.mayer, n_atom, n_atom);
+            publish("RELAXED WIBERG LOWDIN INDICES", ps.bonds.wiberg, n_atom, n_atom);
             props.push_back(std::move(ps));
         }
 
@@ -4736,13 +4729,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         outfile->Printf("      ---------------------------------------------------------------"
                         "--------------------\n");
         outfile->Printf("      e a0; nuclear + electronic -tr(P^r mu).\n");
-        bool any_full = false;
-        for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j)
-            any_full = any_full || props[j].full;
-        if (!any_full) {
-            outfile->Printf("      python: \"SSR ROOT k RELAXED DIPOLE CASSETTE %d\"\n", ce);
-            continue;
-        }
         outfile->Printf("      python: \"SSR ROOT k RELAXED DIPOLE CASSETTE %d\", "
                         "\"SSR ROOT k RELAXED DENSITY CASSETTE %d\"\n", ce, ce);
         const int n_atom = molecule_->natom();
@@ -4755,7 +4741,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                         "Q_xz", "Q_yy", "Q_yz", "Q_zz");
         outfile->Printf(rule);
         for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
-            if (!props[j].full) continue;
             const auto& q = props[j].quad;
             outfile->Printf("      %-6s %14.8f %14.8f %14.8f %14.8f %14.8f %14.8f\n",
                             reks::report::state_label(spin2, props[j].root).c_str(), q[0], q[1],
@@ -4771,7 +4756,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                         "Theta_xy", "Theta_xz", "Theta_yy", "Theta_yz", "Theta_zz");
         outfile->Printf(rule);
         for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
-            if (!props[j].full) continue;
             const auto q = traceless(props[j].quad);
             outfile->Printf("      %-6s %14.8f %14.8f %14.8f %14.8f %14.8f %14.8f\n",
                             reks::report::state_label(spin2, props[j].root).c_str(), q[0], q[1],
@@ -4786,7 +4770,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         outfile->Printf("      %-6s %-8s %14s %14s\n", "State", "Atom", "Mulliken", "Lowdin");
         outfile->Printf(rule);
         for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
-            if (!props[j].full) continue;
             const std::string lab = reks::report::state_label(spin2, props[j].root);
             for (int A = 0; A < n_atom; ++A)
                 outfile->Printf("      %-6s %-8s %14.8f %14.8f\n", lab.c_str(), atom[A].c_str(),
@@ -4803,7 +4786,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                         "Wiberg", kBondIndexPrintMin);
         outfile->Printf(rule);
         for (size_t j = i; j < props.size() && props[j].cassette == ce; ++j) {
-            if (!props[j].full) continue;
             const std::string lab = reks::report::state_label(spin2, props[j].root);
             for (int A = 0; A < n_atom; ++A)
                 for (int B = A + 1; B < n_atom; ++B) {
@@ -4824,7 +4806,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // Filatov, M. et al. J. Chem. Theory Comput. 2020, 16, 4276, Eq. 15-16.
     if (options_.get_bool("REKS_EKT")) {
         for (const auto& ps : props) {
-            if (!ps.full) continue;
             const auto& cassette = si_cassettes_[ps.cassette];
             const int spin2 = catalog_.sector_entry(run_to_blob_[cassette.sector()]).spin2;
             const std::string tail =
