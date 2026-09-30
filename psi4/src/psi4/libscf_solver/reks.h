@@ -1159,9 +1159,6 @@ class REKS : public HF {
     /// The response deck: targets with their gradient / property / NAC flags.
     [[nodiscard]] const reks::studio::grad::GradDeck& response_deck() const { return grad_deck_; }
 
-    /// Ensemble weight C_L of global microstate L.
-    [[nodiscard]] double microstate_weight(int L) const { return reel_.C_L[L]; }
-
     /// AO base density of global microstate L, one spin, formed on demand as C C^T
     /// over its occupied Fock-snapshot orbitals. The reel keeps only the
     /// one-electron trace per occupation pattern, so the density lives in that

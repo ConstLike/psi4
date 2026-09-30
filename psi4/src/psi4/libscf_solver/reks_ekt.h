@@ -68,8 +68,8 @@ double max_asymmetry(const Matrix& A);
 /// Solve the EKT problem of the symmetric pair (W, D). n_occ bounds the
 /// occupied space: D[v][w] = 0 for v, w >= n_occ (checked), so D = U T U^T with
 /// T of order n_occ + rank(D_ov) <= 2 n_occ and the natural orbitals come from
-/// that reduced problem (column-pivoted QR of the o-v block, ov_range_basis) —
-/// O(nmo n_occ^2) instead of an nmo^3 eigenproblem — plus O(nmo^2 n_kept) for
+/// that reduced problem (column-pivoted QR of the o-v block, ov_range_basis),
+/// cost O(nmo n_occ^2) instead of an nmo^3 eigenproblem, plus O(nmo^2 n_kept) for
 /// the projected W. Neither input is modified.
 EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double tau);
 
