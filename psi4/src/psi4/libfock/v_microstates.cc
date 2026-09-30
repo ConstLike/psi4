@@ -46,6 +46,7 @@
 #include "psi4/libmints/vector.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libqt/qt.h"
+#include "psi4/libscf_solver/reks_report_level.h"
 #include "psi4/psi4-dec.h"
 
 #include <algorithm>
@@ -456,8 +457,9 @@ void UV::reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles) {
     }
     c.n_blocks = c.block_offset.size();
     c.values.assign(doubles, 0.0);
-    outfile->Printf("       CP-REKS chi cache: %zu of %zu blocks, %.2f GiB (window %d)\n", c.n_blocks, nblocks,
-                    8.0 * doubles / 1073741824.0, c.n_p);
+    if (reks::report::reports(4))
+        outfile->Printf("       CP-REKS chi cache: %zu of %zu blocks, %.2f GiB (window %d)\n", c.n_blocks,
+                        nblocks, 8.0 * doubles / 1073741824.0, c.n_p);
 }
 
 UV::MicrostateChiCache* UV::chi_cache_for(const MicrostateSet& set, int n_p) {
@@ -594,10 +596,11 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
     const size_t xc = vec(t0.eval_slab) + bin(t0.bin) + worker(t0.bworker) + bin(t0.bin_memo) + worker(t0.bworker_memo) +
                       bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
     const double mib = 8.0 / 1048576.0;
-    outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
-                    "%d kernel slices, %d coefficient channels\n",
-                    response ? "response" : "pattern", shape.num_threads, mib * (points + xc), mib * points,
-                    mib * xc, nslices, ng);
+    if (reks::report::reports(4))
+        outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
+                        "%d kernel slices, %d coefficient channels\n",
+                        response ? "response" : "pattern", shape.num_threads, mib * (points + xc),
+                        mib * points, mib * xc, nslices, ng);
 }
 
 int UV::MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
@@ -707,10 +710,11 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     const std::vector<KeyRef> key_ref = resolve_keys(v, out.memo.get(), who, eval_pairs);
     const int n_eval = static_cast<int>(eval_pairs.size());
     const int n_canon = static_cast<int>(n_memo) + n_eval;
-    outfile->Printf("       CP-REKS f_xc memo: %zu of %zu keys, %.2f GiB; %d on-the-fly keys, %d patterns "
-                    "(%zu microstates, %d strings)\n",
-                    n_memo, n_flagged, 8.0 * n_memo * slab_doubles / 1073741824.0, n_eval, npat, v.L_use.size(),
-                    v.n_strings);
+    if (reks::report::reports(4))
+        outfile->Printf("       CP-REKS f_xc memo: %zu of %zu keys, %.2f GiB; %d on-the-fly keys, %d patterns "
+                        "(%zu microstates, %d strings)\n",
+                        n_memo, n_flagged, 8.0 * n_memo * slab_doubles / 1073741824.0, n_eval, npat,
+                        v.L_use.size(), v.n_strings);
     std::vector<std::pair<int, int>> canon_all = canon;
     canon_all.insert(canon_all.end(), eval_pairs.begin(), eval_pairs.end());
     const int chunk = batch_chunk(n_eval, max_points);
@@ -1510,9 +1514,10 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     }
     const int n_d1 = static_cast<int>(d1_pairs.size());
     const int n_d2 = static_cast<int>(d2_pairs.size());
-    outfile->Printf("       XC gradient sweep: %d microstates, %d strings, %d keys at deriv 1, %d at deriv 2, "
-                    "%zu memo slabs\n",
-                    n_use, v.n_strings, n_d1, n_d2, memo ? memo->slabs.size() : (size_t)0);
+    if (reks::report::reports(4))
+        outfile->Printf("       XC gradient sweep: %d microstates, %d strings, %d keys at deriv 1, %d at deriv 2, "
+                        "%zu memo slabs\n",
+                        n_use, v.n_strings, n_d1, n_d2, memo ? memo->slabs.size() : (size_t)0);
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);

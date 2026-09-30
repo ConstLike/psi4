@@ -30,6 +30,7 @@
 #include "reks_fon_relax.h"
 #include "reks_fon_solver.h"
 #include "reks_math.h"
+#include "reks_report_level.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
@@ -326,10 +327,11 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                                   : fon_relax::kSimplexFloor;
             switch (classify(p, lo, fon_relax::kUpperBound, kMicroWindow, G[r], H[r])) {
                 case Kind::Pinned:
-                    outfile->Printf(
-                        "  [GRAD-FON] relax variable (gen %d, g %d, primary K %d) "
-                        "pinned at n = %.10f (G = %.3e, H = %.3e): frozen, no response row\n",
-                        v.gen, v.g, cand.relax_primary[r], p, G[r], H[r]);
+                    if (report::reports(4))
+                        outfile->Printf(
+                            "  [GRAD-FON] relax variable (gen %d, g %d, primary K %d) "
+                            "pinned at n = %.10f (G = %.3e, H = %.3e): frozen, no response row\n",
+                            v.gen, v.g, cand.relax_primary[r], p, G[r], H[r]);
                     break;
                 case Kind::Free:
                     fsys.relax.push_back(v);
@@ -1733,8 +1735,10 @@ class DfRowJK final : public RowJK {
             if (!tensors.empty()) tensors += "+";
             tensors += (c.tensor == PassTensor::Plain) ? "plain" : "right";
         }
-        outfile->Printf("       CP-REKS DF rows: %s, %s, W %s, %zu blocks of <= %zu rows\n", src_.label().c_str(),
-                        tensors.c_str(), hold_W_ ? "held" : "streamed", nblocks, nQ_);
+        if (report::reports(4))
+            outfile->Printf("       CP-REKS DF rows: %s, %s, W %s, %zu blocks of <= %zu rows\n",
+                            src_.label().c_str(), tensors.c_str(), hold_W_ ? "held" : "streamed",
+                            nblocks, nQ_);
     }
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
@@ -2920,9 +2924,12 @@ std::vector<std::vector<double>> solve_gcr_block(
     std::vector<int>& n_applies,
     std::vector<double>& resid_norms,
     std::vector<SharedMatrix>& Bs,
+    int& n_rounds,
     int print_lvl,
-    int reks_debug) {
+    int reks_debug,
+    const std::string& header) {
     const int nT = static_cast<int>(RHSs.size());
+    n_rounds = 0;
     n_applies.assign(static_cast<size_t>(nT), 0);
     resid_norms.assign(static_cast<size_t>(nT), 0.0);
     Bs.assign(static_cast<size_t>(nT), SharedMatrix{});
@@ -2995,11 +3002,11 @@ std::vector<std::vector<double>> solve_gcr_block(
     const std::time_t start = std::time(nullptr);
     if (print_lvl) {
         outfile->Printf("\n");
-        outfile->Printf("   ==> Coupled-Perturbed REKS (Z-Vector) Solver <==\n\n");
+        outfile->Printf("  ==> Coupled-Perturbed REKS (Z-Vector) Solver <==\n\n");
+        outfile->Printf("%s", header.c_str());
         outfile->Printf("    Maxiter             = %11d\n", max_iter);
         outfile->Printf("    Convergence         = %11.3E\n", tol);
-        outfile->Printf("    Number of equations = %11d\n", nT);
-        outfile->Printf("    Vector length       = %11d\n", n);
+        outfile->Printf("    Orbital rotations   = %11d\n", n);
         outfile->Printf("   -----------------------------------------------------\n");
         outfile->Printf("     %4s %14s %12s  %6s  %6s\n", "Iter", "Mean |R|",
                         "Max |R|", "Remain", "Time [s]");
@@ -3037,7 +3044,7 @@ std::vector<std::vector<double>> solve_gcr_block(
                 Bs[t] = Bl[k];
             }
             act = active_targets();
-            if (print_lvl)
+            if (print_lvl > 1)
                 outfile->Printf("      (explicit residuals: max |R| = %.3e, %zu target(s) above threshold)\n",
                                 max_r, act.size());
             if (act.empty()) break;
@@ -3163,9 +3170,14 @@ std::vector<std::vector<double>> solve_gcr_block(
                             static_cast<long>(std::time(nullptr) - start));
         }
     }
+    n_rounds = round;
     if (print_lvl) {
+        double max_r = 0.0;
+        for (int t = 0; t < nT; ++t) max_r = std::max(max_r, resid_norms[t]);
         outfile->Printf("   -----------------------------------------------------\n");
-        outfile->Printf("\n    Z-vector solver has converged.\n\n");
+        outfile->Printf("    Z-vectors converged in %d iterations, max |R| = %.3e.\n", round, max_r);
+        outfile->Printf("    |R| = residual of the response equations (mean / largest over the "
+                        "states); Remain =\n    states not yet below the convergence threshold.\n");
     }
 
     // Z-vector profile (reks_debug > 0): applies = columns of A_eff, rounds =
@@ -3236,7 +3248,8 @@ std::vector<TargetSolution> solve_targets(
     double solve_tol,
     int solve_max_iter,
     int print_lvl,
-    int reks_debug) {
+    int reks_debug,
+    const std::string& header) {
     const int n_sa = fsys.n_sa();
     const int nT = static_cast<int>(xrs.size());
     const int nmo = reel.Ca_fock_transform->colspi()[0];
@@ -3349,13 +3362,15 @@ std::vector<TargetSolution> solve_targets(
         std::vector<int> applies;
         std::vector<double> resids;
         std::vector<SharedMatrix> BZs;
+        int rounds = 0;
         auto Zs = solve_gcr_block(A, RHSs, solve_tol, solve_max_iter, applies, resids, BZs,
-                                  print_lvl, reks_debug);
+                                  rounds, print_lvl, reks_debug, header);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
             sols[ti].B = std::move(BZs[ti]);
             sols[ti].solve_applies = applies[ti];
             sols[ti].solve_resid = resids[ti];
+            sols[ti].solve_rounds = rounds;
         }
         if (pair_resids && n_pairs > 0) {
             pair_resids->resize(static_cast<size_t>(n_pairs));

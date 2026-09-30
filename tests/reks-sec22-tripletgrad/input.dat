@@ -2,7 +2,11 @@
 #! triplet sector, SI cassettes K=0 (singlet [PPS, OSS]) and K=1 (triplet). The followed
 #! root is T1 of cassette 1, published as "REKS SECTOR 1 SSR ENERGIES K=1"; the driver must
 #! set CURRENT ENERGY from that array. SI_REKS_PROPERTY_FOR names the same state by
-#! its triplet label T1.
+#! its triplet label T1. "SSR CASSETTE 2S K=e" gives each cassette's spin; the Molden files
+#! of the triplet cassette carry T labels. Typing the triplet group first (SI_REKS_2SPIN
+#! [2, 0]) changes only the print order: cassette numbers K and energies stay.
+#! SI_REKS_PRINT_STATES bounds the printout only: every array variable is the same with 1 and
+#! with the default 5; a negative value is an input error.
 
 import numpy as np
 
@@ -49,3 +53,34 @@ compare_values(0.0, float(np.abs(mu).max()), 8, "relaxed dipole of T1 (label T1 
 g = grad.np
 compare_values(0.0, float(np.abs(g.sum(axis=0)).max()), 8, "translational sum of the T1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g[:, :2]).max()), 8, "T1 gradient along the bond only")  #TEST
+
+compare_values(0.0, wfn.variable("SSR CASSETTE 2S K=0"), 12, "cassette 0 is a singlet")  #TEST
+compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "cassette 1 is a triplet")  #TEST
+
+files = wfn.write_ssr_molden("h2_tripletgrad")
+compare_integers(1, int("h2_tripletgrad.no.T1_cassette1.molden" in files), "triplet NO Molden named T1")  #TEST
+compare_integers(1, int("h2_tripletgrad.no.S1_cassette0.molden" in files), "singlet NO Molden named S1")  #TEST
+
+e_s = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+set si_reks_configs [[[0]], [[0, 1]]]
+set si_reks_2spin [2, 0]
+e_typed, wfn2 = energy('bhhlyp', return_wfn=True)
+compare_values(e_t1, wfn2.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "triplet typed first: still K=1")  #TEST
+compare_values(e_s, wfn2.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "triplet typed first: singlets still K=0")  #TEST
+compare_values(e_t1, e_typed, 8, "triplet typed first: CURRENT ENERGY = E(T1)")  #TEST
+
+set si_reks_print_states 1
+e_cap, wfn3 = energy('bhhlyp', return_wfn=True)
+keys2, keys3 = sorted(wfn2.array_variables()), sorted(wfn3.array_variables())
+compare_integers(1, int(keys2 == keys3), "SI_REKS_PRINT_STATES 1: same array variables")  #TEST
+dev = max(float(np.abs(wfn2.array_variable(k).np - wfn3.array_variable(k).np).max()) for k in keys2)
+compare_values(0.0, dev, 8, "SI_REKS_PRINT_STATES 1: same array values")  #TEST
+compare_values(e_typed, e_cap, 10, "SI_REKS_PRINT_STATES 1: same energy")  #TEST
+
+set si_reks_print_states -1
+try:
+    energy('bhhlyp')
+    rejected = False
+except Exception as ex:
+    rejected = "SI_REKS_PRINT_STATES" in str(ex)
+compare_integers(1, int(rejected), "negative SI_REKS_PRINT_STATES is an input error")  #TEST

@@ -41,6 +41,7 @@
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/process.h"
+#include "psi4/physconst.h"
 #include "psi4/psi4-dec.h"
 
 #include <algorithm>
@@ -66,6 +67,30 @@ const char* kind_name(SweepKind k) {
         case SweepKind::SA: return "SA";
     }
     return "?";
+}
+
+// Largest component, rms over the 3 natom components and |sum over atoms| of a
+// natom x 3 vector field.
+struct FieldStats {
+    double max = 0.0;
+    double rms = 0.0;
+    double sum = 0.0;
+};
+
+FieldStats field_stats(const Matrix& g) {
+    FieldStats s;
+    const int natom = g.rowdim(0);
+    double ss = 0.0, sx[3] = {0.0, 0.0, 0.0};
+    for (int A = 0; A < natom; ++A)
+        for (int k = 0; k < 3; ++k) {
+            const double v = g.get(0, A, k);
+            s.max = std::max(s.max, std::abs(v));
+            ss += v * v;
+            sx[k] += v;
+        }
+    s.rms = natom > 0 ? std::sqrt(ss / (3.0 * natom)) : 0.0;
+    s.sum = std::sqrt(sx[0] * sx[0] + sx[1] * sx[1] + sx[2] * sx[2]);
+    return s;
 }
 
 }  // namespace
@@ -111,37 +136,70 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     const bool is_lrc = functional->is_x_lrc();
     const bool needs_xc = functional->needs_xc();
 
-    outfile->Printf("\n");
-    outfile->Printf("         ------------------------------------------------------------\n");
-    outfile->Printf("                       %s-REKS ANALYTIC GRAD                \n",
-                    sa_only ? "SA" : "SI-SA");
-    outfile->Printf("         ------------------------------------------------------------\n\n");
-    outfile->Printf("    SCF_TYPE = %s   hybrid = %s   x_alpha = %.4f   needs_xc = %s\n",
-                    scf_type.c_str(), (is_hybrid ? "yes" : "no"), g_hf,
-                    (needs_xc ? "yes" : "no"));
-    if (is_lrc)
-        outfile->Printf("    range-separated: x_beta = %.4f   omega = %.4f\n", g_hf_lr,
-                        functional->x_omega());
-    outfile->Printf("    sweep targets = %zu\n", targets.size());
-    if (!sa_only && reks::report::reports(2)) {
-        const auto n_of = [&](SweepKind k) {
-            return std::count_if(targets.begin(), targets.end(),
-                                 [k](const SweepTarget& s) { return s.kind == k; });
-        };
-        const auto n_pairs = n_of(SweepKind::NacModel);
-        outfile->Printf("    Response: Z-vectors of the energy phase (%td states%s).\n",
-                        n_of(SweepKind::State),
-                        n_pairs ? (", " + std::to_string(n_pairs) + " NAC pairs").c_str() : "");
-    }
-    if (sa_only) {
-        const auto& sa = targets.front();
-        outfile->Printf("    tr(P_SA . S) = %.10f  (N_e = %d)   |W_SA| (max) = %.3e\n",
-                        sa.P_ao->vector_dot(wfn->S()), wfn->nalpha() + wfn->nbeta(),
-                        sa.W_ao->absmax());
-        if (dbg >= 2) {
-            sa.P_ao->print();
-            sa.W_ao->print();
+    // Label of a target: "gradient S0", "NAC S0-S1", "gradient SA-REKS ensemble".
+    auto target_label = [&](const SweepTarget& d) -> std::string {
+        if (d.kind == SweepKind::SA) return "gradient SA-REKS ensemble";
+        const int spin2 = wfn->si_cassette_spin2(d.cassette);
+        if (d.kind == SweepKind::State) return "gradient " + reks::report::state_label(spin2, d.root);
+        return "NAC " + reks::report::nac_label(spin2, d.I, d.J);
+    };
+    const bool report = reks::report::reports(2);
+    if (report) {
+        std::string buf;
+        auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
+        buf.append("\n         ------------------------------------------------------------\n");
+        buf.append("                                REKS Studio\n");
+        put("                        %s ANALYTIC GRADIENT\n", sa_only ? "SA-REKS" : "SI-SA-REKS");
+        buf.append("         ------------------------------------------------------------\n");
+        buf.append("\n  ==> Targets <==\n\n");
+        const std::string rule = reks::report::table_rule(51);
+        put("      %-4s%-19s%-8s%16s\n", "#", "target", "cassette", "E [Eh]");
+        buf.append(rule);
+        int row = 0, n_states = 0, n_pairs = 0;
+        for (const auto& d : targets) {
+            if (d.kind == SweepKind::NacResidual) continue;
+            ++row;
+            if (d.kind == SweepKind::State) ++n_states;
+            if (d.kind == SweepKind::NacModel) {
+                ++n_pairs;
+                put("      %-4d%-19s%-8d\n", row, target_label(d).c_str(), d.cassette);
+            } else if (d.kind == SweepKind::SA) {
+                put("      %-4d%-19s%-8s%16.12f\n", row, target_label(d).c_str(), "-", d.E);
+            } else {
+                put("      %-4d%-19s%-8d%16.12f\n", row, target_label(d).c_str(), d.cassette, d.E);
+            }
         }
+        buf.append(rule);
+        if (sa_only)
+            buf.append("      Response: none (E[SA-REKS] is variational).\n");
+        else
+            put("      Response: Z-vectors of the energy phase (%d state%s%s), converged in %d "
+                "iterations.\n",
+                n_states, n_states == 1 ? "" : "s",
+                n_pairs ? (", " + std::to_string(n_pairs) + " NAC pair" + (n_pairs == 1 ? "" : "s"))
+                              .c_str()
+                        : "",
+                wfn->zvector_rounds());
+        outfile->Printf(buf);
+    }
+    if (reks::report::reports(4)) {
+        outfile->Printf("    SCF_TYPE = %s   hybrid = %s   x_alpha = %.4f   needs_xc = %s\n",
+                        scf_type.c_str(), (is_hybrid ? "yes" : "no"), g_hf,
+                        (needs_xc ? "yes" : "no"));
+        if (is_lrc)
+            outfile->Printf("    range-separated: x_beta = %.4f   omega = %.4f\n", g_hf_lr,
+                            functional->x_omega());
+        outfile->Printf("    sweep targets = %zu\n", targets.size());
+        if (sa_only) {
+            const auto& sa = targets.front();
+            outfile->Printf("    tr(P_SA . S) = %.10f  (N_e = %d)   |W_SA| (max) = %.3e\n",
+                            sa.P_ao->vector_dot(wfn->S()), wfn->nalpha() + wfn->nbeta(),
+                            sa.W_ao->absmax());
+        }
+    }
+    if (sa_only && dbg >= 2) {
+        targets.front().P_ao->print();
+        targets.front().W_ao->print();
     }
 
     // Channel (G), target-independent.
@@ -342,7 +400,116 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         SharedMatrix d;
     };
     std::map<std::pair<int, int>, RootGradient> root_gradients;
-    std::vector<PairCoupling> pair_couplings;
+
+    // Summary rows: gradients, then NAC pairs (gap, |d|).
+    struct SummaryRow {
+        std::string label;
+        int cassette;
+        double E, gmax, grms;
+        SweepKind kind;
+    };
+    struct NacRow {
+        std::string label;
+        int cassette;
+        double gap, dnorm;
+    };
+    std::vector<SummaryRow> summary;
+    std::vector<NacRow> nac_rows;
+    bool legend_shown = false;
+
+    // CI topography of a coupled pair whose two root gradients exist. The psivars keep the
+    // pair's listed order "I J"; A is the lower root by energy and d_AB = d_IJ when A = I,
+    // -d_IJ otherwise (d_JI = -d_IJ).
+    const auto flat = [natom](const SharedMatrix& M) {
+        const double* p = M->pointer()[0];
+        return std::vector<double>(p, p + 3 * natom);
+    };
+    auto ci_topography = [&](const PairCoupling& pc) {
+        const auto gi = root_gradients.find({pc.cassette, pc.I});
+        const auto gj = root_gradients.find({pc.cassette, pc.J});
+        if (gi == root_gradients.end() || gj == root_gradients.end()) return;
+        const bool i_lower = gi->second.E <= gj->second.E;
+        const RootGradient& A = i_lower ? gi->second : gj->second;
+        const RootGradient& B = i_lower ? gj->second : gi->second;
+        std::vector<double> d_AB = flat(pc.d);
+        if (!i_lower)
+            for (double& v : d_AB) v = -v;
+        const auto topo = reks::report::ci_topography(flat(A.G), flat(B.G), d_AB, A.E, B.E);
+
+        const std::string tag = std::to_string(pc.I) + " " + std::to_string(pc.J) +
+                                " CASSETTE " + std::to_string(pc.cassette);
+        const std::vector<double> row = topo.row();
+        auto topo_mat = std::make_shared<Matrix>("SSR CI topography", 1, static_cast<int>(row.size()));
+        for (size_t k = 0; k < row.size(); ++k) topo_mat->set(0, static_cast<int>(k), row[k]);
+        auto g_mat = std::make_shared<Matrix>("SSR CI g~", natom, 3);
+        auto h_mat = std::make_shared<Matrix>("SSR CI h~", natom, 3);
+        std::copy(topo.g_rot.begin(), topo.g_rot.end(), g_mat->pointer()[0]);
+        std::copy(topo.h_rot.begin(), topo.h_rot.end(), h_mat->pointer()[0]);
+        wfn->set_array_variable("SSR CI TOPOGRAPHY " + tag, topo_mat);
+        wfn->set_array_variable("SSR CI G " + tag, g_mat);
+        wfn->set_array_variable("SSR CI H " + tag, h_mat);
+
+        const int spin2 = wfn->si_cassette_spin2(pc.cassette);
+        reks::report::print_ci_topography(topo,
+                                          reks::report::state_label(spin2, i_lower ? pc.I : pc.J),
+                                          reks::report::state_label(spin2, i_lower ? pc.J : pc.I),
+                                          pc.cassette);
+    };
+
+    // NAC block of pair (I, J) of cassette e: d = model + residual, |d|, h = (E_J - E_I) d
+    // and the translational sum rule sum_A d_A = -<I|nabla|J>.
+    auto print_nac = [&](int e, int I, int J, const SharedMatrix& d_full) {
+        const int spin2 = wfn->si_cassette_spin2(e);
+        const std::string lI = reks::report::state_label(spin2, I);
+        const std::string lJ = reks::report::state_label(spin2, J);
+        const std::string e_name = wfn->si_array_name(e, "SSR ENERGIES");
+        double gap = 0.0;
+        if (wfn->has_array_variable(e_name)) {
+            const auto E = wfn->array_variable(e_name);
+            gap = E->get(0, 0, J) - E->get(0, 0, I);
+        }
+        const double dn = std::sqrt(d_full->sum_of_squares());
+        nac_rows.push_back({"NAC " + reks::report::nac_label(spin2, I, J), e, gap, dn});
+        if (!report) return;
+        const std::string ij = std::to_string(I) + std::to_string(J);
+        outfile->Printf("\n  ==> NAC %s-%s (cassette %d)  E(%s) - E(%s) = %.12f Eh = %.3f eV <==\n",
+                        lI.c_str(), lJ.c_str(), e, lJ.c_str(), lI.c_str(), gap,
+                        gap * pc_hartree2ev);
+        auto shown = d_full->clone();
+        shown->set_name("Nonadiabatic Coupling d_" + ij + " [1/a0]");
+        shown->print_atom_vector();
+        std::string buf;
+        auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
+        put("\n    |d_%s| = %.3e 1/a0   |h_%s| = |E(%s) - E(%s)| |d_%s| = %.3e Eh/a0\n", ij.c_str(), dn,
+            ij.c_str(), lJ.c_str(), lI.c_str(), ij.c_str(), std::abs(gap) * dn);
+        // p_IJ = <I|nabla|J>, pair row (min, max) of the velocity moments; p_JI = -p_IJ.
+        const std::string p_name = wfn->si_array_name(e, "SSR VELOCITY TRANSITION DIPOLES");
+        if (wfn->has_array_variable(p_name)) {
+            const auto P = wfn->array_variable(p_name);
+            const int n_pair_rows = P->rowdim(0);
+            int n_rep = 1;
+            while (n_rep * (n_rep - 1) / 2 < n_pair_rows) ++n_rep;
+            const int lo = std::min(I, J), hi = std::max(I, J);
+            const int row = reks::si_pair_index(lo, hi, n_rep);
+            const double sgn = (I < J) ? 1.0 : -1.0;
+            double sum_d[3] = {0.0, 0.0, 0.0};
+            for (int A = 0; A < natom; ++A)
+                for (int k = 0; k < 3; ++k) sum_d[k] += d_full->get(0, A, k);
+            put("    Translational sum rule:  sum_A d_A      = (%+.3e, %+.3e, %+.3e)\n", sum_d[0],
+                sum_d[1], sum_d[2]);
+            put("                             -<%s|nabla|%s> = (%+.3e, %+.3e, %+.3e)   (must agree)\n",
+                lI.c_str(), lJ.c_str(), -sgn * P->get(0, row, 0), -sgn * P->get(0, row, 1),
+                -sgn * P->get(0, row, 2));
+        }
+        std::string legend = "d_" + ij + " = <" + lI + "|d/dR " + lJ + ">, how strongly nuclear "
+                             "motion mixes " + lI + " and " + lJ + " (drives surface hops); d_" +
+                             std::to_string(J) + std::to_string(I) + " = -d_" + ij +
+                             ". The sum rule is a built-in correctness check of this vector.";
+        if (std::abs(gap) < 1e-3)
+            legend += " Near an intersection d grows as 1/gap; h stays finite.";
+        reks::report::append_legend(buf, legend);
+        outfile->Printf(buf);
+    };
 
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
@@ -415,39 +582,55 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         if (needs_xc) chans.emplace_back("XC", g_xc_r);
         if (g_anti) chans.emplace_back("W_anti.dS", g_anti);
 
-        std::string label;
-        switch (d.kind) {
-            case SweepKind::State:
-                label = "SSR root " + std::to_string(d.root) + " (cassette " +
-                        std::to_string(d.cassette) + ")";
-                break;
-            case SweepKind::SA:
-                label = "SA-REKS ensemble";
-                break;
-            case SweepKind::NacModel:
-            case SweepKind::NacResidual:
-                label = std::string("SSR ") + kind_name(d.kind) + "  I = " +
-                        std::to_string(d.I) + "  J = " + std::to_string(d.J) +
-                        "  (cassette " + std::to_string(d.cassette) + ")";
-                break;
+        if (reks::report::reports(4)) {
+            outfile->Printf("\n  [REKS-GRAD] %s %s", kind_name(d.kind), target_label(d).c_str());
+            if (energy_like) outfile->Printf("  E = %20.12f", d.E);
+            outfile->Printf("\n    response = %s (carriers %zu)   tile = %s   C_eff nonzero = %d\n",
+                            d.has_response() ? "yes" : "no", d.resp.carriers.size(),
+                            d.has_tile() ? "yes" : "no",
+                            static_cast<int>(std::count_if(
+                                d.C_eff.begin(), d.C_eff.end(),
+                                [](double w) { return std::abs(w) > 1e-14; })));
+            outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
+            for (const auto& c : chans)
+                outfile->Printf("    %-18s %14.3e\n", c.first.c_str(), c.second->absmax());
+            if (d.kind != SweepKind::State && d.kind != SweepKind::SA) {
+                total->set_name(kind_name(d.kind));
+                total->print_atom_vector();
+            }
         }
-        outfile->Printf("\n  [REKS-GRAD] %s", label.c_str());
-        if (energy_like) outfile->Printf("  E = %20.12f", d.E);
-        outfile->Printf("\n    response = %s (carriers %zu)   tile = %s   C_eff nonzero = %d\n",
-                        d.has_response() ? "yes" : "no", d.resp.carriers.size(), d.has_tile() ? "yes" : "no",
-                        static_cast<int>(std::count_if(
-                            d.C_eff.begin(), d.C_eff.end(),
-                            [](double w) { return std::abs(w) > 1e-14; })));
-        outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
-        for (const auto& c : chans)
-            outfile->Printf("    %-18s %14.3e\n", c.first.c_str(), c.second->absmax());
         if (dbg >= 1)
             for (const auto& c : chans) {
                 outfile->Printf("    -- channel %s --\n", c.first.c_str());
                 c.second->print_atom_vector();
             }
-        outfile->Printf("  %s:\n", label.c_str());
-        total->print_atom_vector();
+        if (energy_like) {
+            const FieldStats st = field_stats(*total);
+            summary.push_back({target_label(d), d.cassette, d.E, st.max, st.rms, d.kind});
+            if (report) {
+                if (d.kind == SweepKind::SA)
+                    outfile->Printf("\n  ==> Gradient of the SA-REKS ensemble  E = %.12f Eh <==\n", d.E);
+                else
+                    outfile->Printf("\n  ==> Gradient of %s (cassette %d)  E = %.12f Eh <==\n",
+                                    reks::report::state_label(wfn->si_cassette_spin2(d.cassette),
+                                                              d.root).c_str(),
+                                    d.cassette, d.E);
+                total->set_name("Total Gradient");
+                total->print_atom_vector();
+                std::string buf;
+                reks::report::append_printf(buf, "\n    max |g| = %.3e Eh/a0   rms |g| = %.3e Eh/a0   "
+                                                 "sum over atoms = %.1e\n", st.max, st.rms, st.sum);
+                if (!legend_shown) {
+                    std::string legend = "dE/dR of the state per atom (Eh/a0); the force is -g. sum "
+                                         "over atoms must be ~0 (translation does not change the "
+                                         "energy).";
+                    if (d.followed) legend += " This is the gradient() return.";
+                    reks::report::append_legend(buf, legend);
+                    legend_shown = true;
+                }
+                outfile->Printf(buf);
+            }
+        }
 
         const std::string pair_tag = std::to_string(d.I) + " " + std::to_string(d.J) +
                                      " CASSETTE " + std::to_string(d.cassette);
@@ -478,7 +661,8 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                     d_full->add(wfn->array_variable("SSR NAC RESIDUAL " + pair_tag));
                 d_full->set_name("SSR NAC");
                 wfn->set_array_variable("SSR NAC " + pair_tag, d_full);
-                pair_couplings.push_back({d.cassette, d.I, d.J, d_full});
+                print_nac(d.cassette, d.I, d.J, d_full);
+                ci_topography({d.cassette, d.I, d.J, d_full});
                 break;
             }
         }
@@ -486,48 +670,92 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     }
     _ss_asm.release();
 
-    // CI topography of every coupled pair whose two root gradients exist. The
-    // psivars keep the pair's listed order "I J"; A is the lower root by energy and
-    // d_AB = d_IJ when A = I, -d_IJ otherwise (d_JI = -d_IJ).
-    const auto flat = [natom](const SharedMatrix& M) {
-        const double* p = M->pointer()[0];
-        return std::vector<double>(p, p + 3 * natom);
-    };
-    for (const auto& pc : pair_couplings) {
-        const auto gi = root_gradients.find({pc.cassette, pc.I});
-        const auto gj = root_gradients.find({pc.cassette, pc.J});
-        if (gi == root_gradients.end() || gj == root_gradients.end()) continue;
-        const bool i_lower = gi->second.E <= gj->second.E;
-        const RootGradient& A = i_lower ? gi->second : gj->second;
-        const RootGradient& B = i_lower ? gj->second : gi->second;
-        std::vector<double> d_AB = flat(pc.d);
-        if (!i_lower)
-            for (double& v : d_AB) v = -v;
-        const auto topo = reks::report::ci_topography(flat(A.G), flat(B.G), d_AB, A.E, B.E);
+    if (!followed_total) throw PSIEXCEPTION("reks_gradient: no followed target.");
 
-        const std::string tag = std::to_string(pc.I) + " " + std::to_string(pc.J) +
-                                " CASSETTE " + std::to_string(pc.cassette);
-        const std::string topo_name = "SSR CI TOPOGRAPHY " + tag;
-        const std::string g_name = "SSR CI G " + tag;
-        const std::string h_name = "SSR CI H " + tag;
-        const std::vector<double> row = topo.row();
-        auto topo_mat = std::make_shared<Matrix>("SSR CI topography", 1, static_cast<int>(row.size()));
-        for (size_t k = 0; k < row.size(); ++k) topo_mat->set(0, static_cast<int>(k), row[k]);
-        auto g_mat = std::make_shared<Matrix>("SSR CI g~", natom, 3);
-        auto h_mat = std::make_shared<Matrix>("SSR CI h~", natom, 3);
-        std::copy(topo.g_rot.begin(), topo.g_rot.end(), g_mat->pointer()[0]);
-        std::copy(topo.h_rot.begin(), topo.h_rot.end(), h_mat->pointer()[0]);
-        wfn->set_array_variable(topo_name, topo_mat);
-        wfn->set_array_variable(g_name, g_mat);
-        wfn->set_array_variable(h_name, h_mat);
+    // Summary table: gradients, NAC pairs, property states; followed target; published names.
+    if (report) {
+        const auto& deck = wfn->response_deck();
+        const bool ekt = options.get_bool("REKS_EKT");
+        std::string buf;
+        auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
+        const std::string rule = reks::report::table_rule(67);
+        buf.append("\n  ==> Summary <==\n\n");
+        put("      %-16s%-8s%16s%13s%13s\n", "target", "cassette", "E [Eh]", "max |g|", "rms |g|");
+        buf.append(rule);
+        for (const auto& r : summary) {
+            if (r.kind == SweepKind::SA)
+                put("      %-16s%-8s%16.12f%13.3e%13.3e\n", "gradient SA", "-", r.E, r.gmax, r.grms);
+            else
+                put("      %-16s%-8d%16.12f%13.3e%13.3e\n", r.label.c_str(), r.cassette, r.E, r.gmax,
+                    r.grms);
+        }
+        for (const auto& r : nac_rows)
+            put("      %-16s%-8d   gap %.6f Eh   |d| %.3e 1/a0\n", r.label.c_str(), r.cassette, r.gap,
+                r.dnorm);
+        std::vector<std::pair<int, int>> prop_states;
+        if (!sa_only)
+            for (const auto& tg : deck.targets) {
+                if (!tg.properties) continue;
+                prop_states.emplace_back(tg.cassette, tg.root);
+                put("      %-16s%-8d%s\n",
+                    ("properties " +
+                     reks::report::state_label(wfn->si_cassette_spin2(tg.cassette), tg.root))
+                        .c_str(),
+                    tg.cassette,
+                    ekt ? "dipole, quadrupole, charges, EKT/Dyson (relaxed)"
+                        : "dipole, quadrupole, charges (relaxed)");
+            }
+        buf.append(rule);
 
-        reks::report::print_ci_topography(topo, std::to_string(pc.I) + "-" + std::to_string(pc.J) +
-                                                    " (cassette " + std::to_string(pc.cassette) + ")",
-                                          i_lower ? pc.I : pc.J, i_lower ? pc.J : pc.I, topo_name,
-                                          g_name, h_name);
+        std::string ret;
+        for (const auto& d : targets) {
+            if (!d.followed) continue;
+            if (d.kind == SweepKind::SA) {
+                ret = "gradient() returns the SA-REKS ensemble gradient.";
+                break;
+            }
+            const std::string lab = reks::report::state_label(wfn->si_cassette_spin2(d.cassette),
+                                                              d.root);
+            reks::report::append_printf(ret, "gradient() returns the %s gradient; CURRENT ENERGY "
+                                             "= E(%s) = %.12f Eh", lab.c_str(), lab.c_str(), d.E);
+            if (wfn->has_array_variable("SSR ROOT " + std::to_string(d.root) +
+                                        " RELAXED DIPOLE CASSETTE " + std::to_string(d.cassette)))
+                ret += ", CURRENT DIPOLE = relaxed dipole of " + lab;
+            ret += ".";
+        }
+        reks::report::append_legend(buf, ret);
+
+        // Published names, grouped by cassette with the roots / pairs they carry.
+        auto list = [](const std::vector<std::string>& v) {
+            std::string s;
+            for (size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + v[i];
+            return s;
+        };
+        std::map<int, std::vector<std::string>> grad_roots, prop_roots, nac_pairs;
+        for (const auto& d : targets) {
+            if (d.kind == SweepKind::State) grad_roots[d.cassette].push_back(std::to_string(d.root));
+            if (d.kind == SweepKind::NacModel)
+                nac_pairs[d.cassette].push_back(std::to_string(d.I) + " " + std::to_string(d.J));
+        }
+        for (const auto& [e, k] : prop_states) prop_roots[e].push_back(std::to_string(k));
+        std::string pub;
+        for (const auto& [e, roots] : grad_roots)
+            pub += (pub.empty() ? "" : "; ") + std::string("SSR ROOT k GRADIENT CASSETTE ") +
+                   std::to_string(e) + " (k = " + list(roots) + ")";
+        for (const auto& [e, pairs] : nac_pairs)
+            pub += (pub.empty() ? "" : "; ") + std::string("SSR NAC / NAC MODEL / NAC RESIDUAL / ") +
+                   "CI TOPOGRAPHY / CI G / CI H I J CASSETTE " + std::to_string(e) + " (I J = " +
+                   list(pairs) + ")";
+        for (const auto& [e, roots] : prop_roots)
+            pub += (pub.empty() ? "" : "; ") +
+                   std::string("SSR ROOT k RELAXED DENSITY / DIPOLE / QUADRUPOLES / MULLIKEN "
+                               "CHARGES / LOWDIN CHARGES / MAYER INDICES / WIBERG LOWDIN INDICES") +
+                   (ekt ? ", SSR EKT ... / SSR DYSON ORBITALS ... ROOT k" : "") + " CASSETTE " +
+                   std::to_string(e) + " (k = " + list(roots) + ")";
+        if (!pub.empty()) reks::report::append_legend(buf, "Published: " + pub + ".");
+        outfile->Printf(buf);
     }
 
-    if (!followed_total) throw PSIEXCEPTION("reks_gradient: no followed target.");
     if (stages) wfn->log_post_scf_summary("gradient");
 
     return followed_total;

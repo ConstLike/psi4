@@ -598,7 +598,8 @@ class AEffEngine {
 /// the Lagrangian-Fock Jacobian matrix of the solution, and resid_norms[t]
 /// the explicit |A Z_t + RHS_t| (a target whose recursive residual drifted
 /// below tol continues from the explicit one). n_applies[t] counts that
-/// target's columns in the applies. max_iter caps the rounds (throws).
+/// target's columns in the applies, n_rounds the rounds to convergence.
+/// max_iter caps the rounds (throws).
 std::vector<std::vector<double>> solve_gcr_block(
     const AEffEngine& A,
     const std::vector<std::vector<double>>& RHSs,
@@ -606,8 +607,10 @@ std::vector<std::vector<double>> solve_gcr_block(
     std::vector<int>& n_applies,
     std::vector<double>& resid_norms,
     std::vector<SharedMatrix>& Bs,
+    int& n_rounds,
     int print_lvl = 0,
-    int reks_debug = 0);
+    int reks_debug = 0,
+    const std::string& header = "");
 
 /// One target's response solution: Z over the rotation space, the SA FON
 /// multipliers y, the relax multipliers y1 (all absolute).
@@ -623,6 +626,7 @@ struct TargetSolution {
     int solve_applies = 0;   ///< this target's columns in the A_eff applies
     double rhs_norm = 0.0;
     double solve_resid = 0.0;  ///< explicit |A_eff Z + RHS| of the solution
+    int solve_rounds = 0;      ///< rounds of the batched solve that produced Z
 };
 
 /// Residual-NAC response of one adiabatic state pair: the rotation-space
@@ -672,7 +676,8 @@ std::vector<TargetSolution> solve_targets(
     double solve_tol = 1e-9,
     int solve_max_iter = 200,
     int print_lvl = 1,
-    int reks_debug = 0);
+    int reks_debug = 0,
+    const std::string& header = "");
 
 }  // namespace cpreks
 }  // namespace reks

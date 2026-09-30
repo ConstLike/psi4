@@ -32,6 +32,7 @@
 #include "reks_fon_relax.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
+#include "reks_report.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/psi4-dec.h"
@@ -247,6 +248,9 @@ GradDeck make_grad_deck(const Catalog& catalog,
         std::vector<int> roots;
         std::set_union(grad_roots.begin(), grad_roots.end(), prop_roots.begin(),
                        prop_roots.end(), std::back_inserter(roots));
+        if (roots.empty()) continue;
+        const int spin2 =
+            catalog.sector_entry(catalog.sector_of_config(si_cassettes[e].K_indices.front())).spin2;
         for (int m : roots) {
             if (m < 0 || m >= res.n_physical) {
                 throw std::runtime_error(
@@ -265,11 +269,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 const double gap = std::abs(res.energies[m] - res.energies[k]);
                 if (gap < degen_tol)
                     outfile->Printf(
-                        "\n  Warning: root %d of SI cassette %zu is quasi-degenerate with root %d "
+                        "\n  Warning: %s of SI cassette %zu is quasi-degenerate with %s "
                         "(|dE| = %.3e < REKS_GRAD_DEGEN_TOL %.1e Eh); its gradient and relaxed "
                         "properties depend on the eigenvector chosen inside the degenerate "
                         "subspace.\n",
-                        m, e, k, gap, degen_tol);
+                        report::state_label(spin2, m).c_str(), e,
+                        report::state_label(spin2, k).c_str(), gap, degen_tol);
             }
             deck.targets.push_back(std::move(tg));
         }

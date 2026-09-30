@@ -73,12 +73,17 @@ double max_asymmetry(const Matrix& A);
 /// the projected W. Neither input is modified.
 EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double tau);
 
-/// EKT table of one state: header (state, method), one row per pole in
-/// ascending IP, the pole sum against tr(D_kept)/2, the dropped-eigenvalue
-/// summary. spin_averaged marks a non-singlet ensemble (the pair is spin-summed,
-/// so the poles are the spin average). Level 3 adds the dropped eigenvalues.
+/// EKT table of one state as the subsection "=> state_label <=": one row per pole in
+/// ascending IP with the MO composition of its Dyson orbital (mo_labels[p] names MO p),
+/// the pole sum against tr(D_kept)/2 and the dropped-eigenvalue summary in words
+/// (`density` names D). spin_averaged marks a non-singlet ensemble (the pair is
+/// spin-summed, so the poles are the spin average). Level 3 adds the dropped eigenvalues.
 void print_table(const EktResult& res, const std::string& state_label,
-                 const std::string& method_label, bool spin_averaged);
+                 const std::vector<std::string>& mo_labels, const std::string& density,
+                 bool spin_averaged);
+
+/// Legend under the EKT tables of one section; n_active names the active letters a.. .
+void print_legend(int n_active);
 
 }  // namespace ekt
 }  // namespace reks

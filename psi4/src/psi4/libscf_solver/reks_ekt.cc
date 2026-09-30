@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -173,28 +174,38 @@ EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double 
 }
 
 void print_table(const EktResult& res, const std::string& state_label,
-                 const std::string& method_label, bool spin_averaged) {
+                 const std::vector<std::string>& mo_labels, const std::string& density,
+                 bool spin_averaged) {
     if (!report::reports(2)) return;
     const int n_kept = static_cast<int>(res.ip.size());
     const int nmo = res.nat_orb->rowdim(0);
+    std::string buf;
+    auto put = [&](const char* fmt, auto... args) { report::append_printf(buf, fmt, args...); };
+    const std::string rule = report::table_rule(68);
 
-    outfile->Printf("\n    %s EKT Ionization Energies and Dyson Orbitals: %s\n",
-                    report::next_table_tag().c_str(), state_label.c_str());
-    outfile->Printf("    %s%s\n", method_label.c_str(),
-                    spin_averaged ? "; non-singlet ensemble: spin-averaged EKT" : "");
-    outfile->Printf("    ------------------------------------------------------------------\n");
-    outfile->Printf("      k        -IP (Eh)       IP (eV)      pole    dominant NO (occ)\n");
-    double** c = res.ctilde->pointer(0);
+    report::append_subsection(buf, state_label);
+    buf.append("      k     IP [eV]         -IP [Eh]      pole   Dyson orbital (weight [%])\n");
+    buf.append(rule);
+    double** d = res.dyson_mo->pointer(0);
+    std::vector<int> order(nmo);
     double pole_sum = 0.0;
     for (int k = 0; k < n_kept; ++k) {
-        int a_max = 0;
-        for (int a = 1; a < n_kept; ++a)
-            if (std::abs(c[a][k]) > std::abs(c[a_max][k])) a_max = a;
         pole_sum += res.pole[k];
-        outfile->Printf("    %3d  %16.10f  %12.6f  %9.5f    %3d (%.6f)%s\n", k + 1, -res.ip[k],
-                        res.ip[k] * pc_hartree2ev, res.pole[k], a_max + 1, res.nat_occ[a_max],
-                        res.pole[k] < kWeakPole ? "  weak" : "");
+        // MO weights of the Dyson orbital, w_p = d_pk^2 / pole_k: the largest, then any above 5 %.
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int a, int b) { return std::abs(d[a][k]) > std::abs(d[b][k]); });
+        std::string comp;
+        for (int r = 0; r < nmo; ++r) {
+            const int p = order[r];
+            const double w = res.pole[k] > 0.0 ? 100.0 * d[p][k] * d[p][k] / res.pole[k] : 0.0;
+            if (r > 0 && w <= 5.0) break;
+            report::append_printf(comp, "%s%s %.1f", r ? ", " : "", mo_labels[p].c_str(), w);
+        }
+        put("      %-2d%11.3f%17.10f%10.5f   %s%s\n", k + 1, res.ip[k] * pc_hartree2ev, -res.ip[k],
+            res.pole[k], comp.c_str(), res.pole[k] < kWeakPole ? "   weak" : "");
     }
+    buf.append(rule);
     double tr_kept = 0.0;
     for (double p : res.nat_occ) tr_kept += p;
     // Eigenvalues below -tau are genuinely negative; |p| <= tau is the zero band.
@@ -204,12 +215,18 @@ void print_table(const EktResult& res, const std::string& state_label,
         if (p < -res.tau) ++n_neg;
         min_dropped = std::min(min_dropped, p);
     }
-    outfile->Printf("    ------------------------------------------------------------------\n");
-    outfile->Printf("      pole sum %.10f = tr(D_kept)/2 %.10f; kept %d of %d natural orbitals, "
-                    "%zu dropped below tol, %d exact null\n",
-                    pole_sum, 0.5 * tr_kept, n_kept, nmo, res.dropped_occ.size(), res.n_null);
-    if (n_neg > 0)
-        outfile->Printf("      %d of them below -tol (most negative %.3e)\n", n_neg, min_dropped);
+    std::string foot;
+    report::append_printf(foot, "Sum of poles %.5f = tr(%s)/2 over the %d kept natural orbitals of "
+                                "%s (of %d: %d exact null, %zu dropped below REKS_EKT_OCC_TOL %.0e",
+                          pole_sum, density.c_str(), n_kept, density.c_str(), nmo, res.n_null,
+                          res.dropped_occ.size(), res.tau);
+    if (n_neg > 0) report::append_printf(foot, ", %d of those negative, min %.3e", n_neg, min_dropped);
+    foot += ").";
+    if (std::abs(pole_sum - 0.5 * tr_kept) > 1e-8)
+        report::append_printf(foot, " tr(%s_kept)/2 = %.10f differs.", density.c_str(), 0.5 * tr_kept);
+    if (spin_averaged) foot += " Non-singlet ensemble: spin-averaged EKT.";
+    report::append_legend(buf, foot);
+    outfile->Printf(buf);
     if (report::reports(3) && !res.dropped_occ.empty()) {
         outfile->Printf("      dropped eigenvalues:");
         for (size_t i = 0; i < res.dropped_occ.size(); ++i)
@@ -218,6 +235,19 @@ void print_table(const EktResult& res, const std::string& state_label,
         outfile->Printf("\n");
     }
     if (report::reports(3)) res.dyson_mo->print();
+}
+
+void print_legend(int n_active) {
+    if (!report::reports(2)) return;
+    std::string buf("\n");
+    std::string legend = "Ionization of the state, peak k of its photoelectron spectrum. IP = "
+                         "ionization energy; pole = intensity of the peak (0..1, weak below 0.05); "
+                         "Dyson orbital = the MOs the electron leaves from, with their share in %";
+    if (n_active > 0)
+        legend += "; (a).." + std::string("(") + report::orbital_label(n_active - 1) +
+                  ") = active labels of Post-Iterations";
+    report::append_legend(buf, legend + ".");
+    outfile->Printf(buf);
 }
 
 }  // namespace ekt

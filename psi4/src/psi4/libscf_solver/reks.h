@@ -94,8 +94,16 @@ class REKS : public HF {
     /// the global-L space, with per-sector config sublists for FON attribution.
     reks::studio::Cassette sa_cassette_;
 
-    /// SI cassettes: one per user SI_REKS_CONFIGS entry, in order.
+    /// SI cassettes: one per user SI_REKS_CONFIGS entry, in canonical order (ascending 2S of
+    /// the group, typed order within a group); the index is the published K.
     std::vector<reks::studio::Cassette> si_cassettes_;
+
+    /// Canonical cassette indices in the order the SI groups were typed; the print order.
+    /// The lowest root of si_print_order_[0] is the energy reference of every SI table.
+    std::vector<int> si_print_order_;
+
+    /// SI_REKS_PRINT_STATES: states per cassette the per-state and pair tables print (0 = all).
+    int si_print_states_ = 5;
 
     /// Built once at init from the SA cassette and si_cassettes_ (see CallSheet).
     reks::studio::CallSheet call_sheet_;
@@ -117,8 +125,12 @@ class REKS : public HF {
     /// Build fon_blocks_ from the SA cassette. Idempotent.
     void build_fon_blocks();
 
-    /// Run sector ordinal owning global config index K (via the catalog's blob
-    /// sector decode and blob_to_run_sector_). -1 if K is outside the run's sectors.
+    /// 2S of the spin manifold a cassette lives in.
+    [[nodiscard]] int cassette_spin2(const reks::studio::Cassette& c) const {
+        return catalog_.sector_entry(run_to_blob_[c.sector()]).spin2;
+    }
+
+    /// Run sector ordinal owning global config index K; -1 if K is outside the run's sectors.
     [[nodiscard]] int run_sector_of_config(int K) const {
         const int b = catalog_.sector_of_config(K);
         return (b >= 0 && b < static_cast<int>(blob_to_run_sector_.size()))
@@ -236,6 +248,30 @@ class REKS : public HF {
     /// rotation channel.
     [[nodiscard]] bool si_response_requested() const;
 
+    /// SI_REKS_GRAD roots, SI_REKS_PROPERTY_FOR states (labels resolved against each
+    /// cassette's spin) and SI_REKS_NAC pairs, one list per SI cassette.
+    struct ResponseRequest {
+        std::vector<std::vector<int>> grad_orders;
+        std::vector<std::vector<int>> prop_orders;
+        std::vector<std::array<int, 2>> nac_orders;
+        bool nac_all = false;
+        [[nodiscard]] bool any_properties() const {
+            for (const auto& r : prop_orders)
+                if (!r.empty()) return true;
+            return false;
+        }
+        [[nodiscard]] bool any() const {
+            if (nac_all || !nac_orders.empty() || any_properties()) return true;
+            for (const auto& r : grad_orders)
+                if (!r.empty()) return true;
+            return false;
+        }
+    };
+    [[nodiscard]] ResponseRequest parse_response_request() const;
+
+    /// "Property request" and "Gradient request" subsections of the Setup.
+    void print_requests(const ResponseRequest& req) const;
+
     /// True when the driver ordered a first derivative (global DERTYPE FIRST,
     /// set by run_scf_gradient): finalize() then runs the CP-REKS response
     /// while the SCF engines are alive. SI_REKS_GRAD alone selects roots and
@@ -247,6 +283,8 @@ class REKS : public HF {
     /// then each pair's model column. Throws when no response was run (no
     /// deck, or the derivative was not ordered at energy time).
     const std::vector<SweepTarget>& sweep_targets() const;
+    /// Iterations of the Z-vector solve behind sweep_targets(); 0 before it runs.
+    int zvector_rounds() const { return zvector_rounds_; }
 
     /// The SA ensemble as a sweep target (no deck): C_eff = C_L, P = sum_L C_L
     /// (Da_L + Db_L), W = sym(C F_gen C^T) from the generalized Fock. Throws
@@ -268,12 +306,14 @@ class REKS : public HF {
     /// collocation cache alive; throws for MGGA functionals.
     std::vector<SweepTarget> build_response_data(bool gradient_follows);
 
-    /// Response targets table: state, cassette, energy and who requested it.
-    void print_response_targets(const reks::studio::grad::GradDeck& deck) const;
+    /// Prints the RELAXED PROPERTIES banner (reports(2)) and returns the Z-vector solver's
+    /// header lines naming the deck's states and NAC pairs; empty below reports(2).
+    std::string response_header(const reks::studio::grad::GradDeck& deck) const;
 
     /// Packed by the response run of a gradient deck, which always carries a
     /// swept target, so empty means "no gradient response was run".
     std::vector<SweepTarget> sweep_targets_;
+    int zvector_rounds_ = 0;
 
     /// Primary (first) cassette result; empty while compute_si() has not run.
     [[nodiscard]] const reks::SIResult& primary_si_result() const;
@@ -746,12 +786,15 @@ class REKS : public HF {
     StateNTO compute_state_nto(const reks::SIResult& sir,
                                const std::vector<double>& rho_adiab) const;
 
-    /// Quadrupoles, charges and bond indices of the states and pairs (reports(2)).
+    /// Transition quadrupoles, atomic and transition charges and bond indices of the first
+    /// n_print states and the pairs among them.
     void print_state_populations(const SIProperties& props,
-                                 const reks::studio::Cassette& cassette, int K) const;
+                                 const reks::studio::Cassette& cassette, int n_print) const;
 
-    /// NTO weights of every pair I < J (reports(2)).
-    void print_state_nto(const StateNTO& nto, const reks::studio::Cassette& cassette, int K) const;
+    /// NTO weights, participation ratio and Omega (exc) of the pairs among the first
+    /// n_print states.
+    void print_state_nto(const StateNTO& nto, const std::vector<reks::pop::ExcitonDescriptors>& exc,
+                         const reks::studio::Cassette& cassette, int n_print) const;
 
     /// Register "SSR NTO WEIGHTS" (rows = pairs) and the AO holes/particles C_act U, C_act V
     /// of every pair as "SSR NTO HOLES/PARTICLES AO ROOT I -> ROOT J" under " K=<K>",
@@ -766,9 +809,12 @@ class REKS : public HF {
     /// Debug-only F_REKS_MO block (off-diag occ/act -> 0 at convergence).
     void print_f_reks_mo_debug() const;
 
-    /// `==> METHOD State Properties (K=N) <==` section banner. Label reflects the
-    /// SI cassette's own pool dimension (not the variant catalog default).
-    void print_state_properties_header(const reks::studio::Cassette& cassette, int K) const;
+    /// `==> State Interaction: cassette K, METHOD <==` banner of an SI block; the label
+    /// reflects the cassette's own pool dimension.
+    void print_si_block_header(const reks::studio::Cassette& cassette, int K) const;
+
+    /// Width of the "Pair" column of the pair tables over the first n_print states.
+    int pair_label_width(int spin2, int n_print) const;
 
     /// Print the SI Hamiltonian + Overlap matrices.
     void print_si_hamiltonian_overlap(const reks::studio::Cassette& cassette,
@@ -779,10 +825,11 @@ class REKS : public HF {
     /// generation, scheme) the cassette populates, labelled by generation_letter.
     void print_fon_table(const reks::studio::Cassette& cassette) const;
 
-    /// Permanent dipoles, transition moments (electric, magnetic, velocity),
-    /// oscillator and rotatory strengths; states labelled in the cassette's spin manifold.
-    void print_state_dipoles(const SIProperties& props, const reks::studio::Cassette& cassette,
-                             const reks::SIResult& sir) const;
+    /// Transitions (dE, electric moment, f_len) and velocity / magnetic moments (f_vel,
+    /// R_vel) of the pairs among the first n_print states.
+    void print_state_transitions(const SIProperties& props,
+                                 const reks::studio::Cassette& cassette,
+                                 const reks::SIResult& sir, int n_print) const;
 
     /// Register SI-module data as wfn variables under "<BASE> K=<K>" (and bare
     /// base when primary_alias). Run sector s qualifies the names for s > 0
@@ -801,11 +848,12 @@ class REKS : public HF {
         const reks::studio::Cassette& cassette, const reks::SIResult& sir,
         const std::vector<double>& rho_adiab) const;
 
-    /// Tables A (full SI eigenvector) + B (per-state FONs / NOs) + integrity block.
+    /// Natural occupations and orbitals of the first n_print states; the state 1-RDMs
+    /// (level 5) and the integrity block (level 4) as debug output.
     void print_state_natural(const reks::StateNaturalOrbitals& nos, int K,
                              const reks::studio::Cassette& cassette,
                              const reks::SIResult& sir,
-                             const reks::rdm::DiabaticRdm& rho_diab) const;
+                             const reks::rdm::DiabaticRdm& rho_diab, int n_print) const;
 
     /// Register NO data as wfn variables: " K=<K>" per module, " STATE=<k>" per state;
     /// also bare aliases when primary_alias. Run sector s qualifies the names for
@@ -816,10 +864,10 @@ class REKS : public HF {
         const reks::StateNaturalOrbitals& nos,
         bool primary_alias);
 
-    /// Radical indices of the reported states (reports(2)); atomic unpaired populations
-    /// are exported only.
+    /// Radical indices of the first n_print states; atomic unpaired populations are
+    /// exported only.
     void print_state_radical(const reks::naturals::RadicalIndices& rad,
-                             const reks::studio::Cassette& cassette, int K) const;
+                             const reks::studio::Cassette& cassette, int n_print) const;
 
     /// Register "SSR RADICAL INDICES" (n_rep x [y0, y1, N_D, N_U, N_U,nl], bare alias when
     /// primary_alias) and "SSR UNPAIRED ATOMIC POPULATIONS" (n_rep x n_atom, K-suffixed
@@ -837,10 +885,13 @@ class REKS : public HF {
         const PropertyIntegralCache& ints, const std::vector<int>& atom_fragment) const;
 
     /// Exciton descriptors, hole/particle populations per atom and, for a fragmented
-    /// molecule, the fragment CT and population tables (reports(2)); exc holds the pairs
-    /// I < J of n_rep reported states.
+    /// molecule (atom_fragment), the fragment CT and population tables over the pairs among
+    /// the first n_print states; exc holds the pairs I < J of n_rep reported states.
+    /// fragment_skip, when set, says why the fragment tables are absent.
     void print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>& exc, int n_rep,
-                             const reks::studio::Cassette& cassette, int K) const;
+                             const reks::studio::Cassette& cassette, int n_print,
+                             const std::vector<int>& atom_fragment,
+                             const std::string& fragment_skip) const;
 
     /// Register, rows = pairs (si_pair_index), sector-qualified: "SSR EXCITON DESCRIPTORS",
     /// "SSR DIFFERENCE DENSITY EIGENVALUES" and, for a fragmented molecule, "SSR CT
@@ -853,10 +904,10 @@ class REKS : public HF {
                                         const std::vector<reks::pop::ExcitonDescriptors>& exc,
                                         int n_rep, const SharedMatrix& C_act, bool primary_alias);
 
-    /// FCD (Lowdin, Mulliken) and FED two-state couplings of every pair of states, one
-    /// table per fragment pair F < G, in Eh and meV (reports(2)).
+    /// FCD (Lowdin, Mulliken) couplings of the pairs among the first n_print states and FED
+    /// couplings of the pairs of excited ones, per fragment pair F < G, in Eh and meV.
     void print_fragment_couplings(const std::vector<reks::pop::FragmentCouplings>& cpl,
-                                  const reks::studio::Cassette& cassette, int K) const;
+                                  const reks::studio::Cassette& cassette, int n_print) const;
 
     /// Register K-suffixed, sector-qualified, F and G 1-based: "SSR FCD LOWDIN COUPLINGS F G",
     /// "SSR FCD MULLIKEN COUPLINGS F G" (n_rep x n_rep) and "SSR FED COUPLINGS F G"
@@ -869,10 +920,14 @@ class REKS : public HF {
     /// REKS_EKT_OCC_TOL, print the table, and export the arrays named by
     /// name_of("EKT IONIZATION ENERGIES" | "EKT POLE STRENGTHS" |
     /// "EKT NATURAL OCCUPATIONS" | "DYSON ORBITALS MO" | "DYSON ORBITALS AO").
-    /// sector selects the spin manifold of the table header.
+    /// sector selects the spin manifold (a non-singlet one is spin-averaged); the table
+    /// is the subsection state_label, `density` names D in its footer.
     void publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
-                     const std::string& state_label, const std::string& method_label,
+                     const std::string& state_label, const std::string& density,
                      const std::function<std::string(const std::string&)>& name_of);
+
+    /// MO labels "<energy rank><irrep>", active MOs with their letter: "8A (b)".
+    std::vector<std::string> mo_labels() const;
 
     /// EKT of the SA-REKS ensemble (REKS_EKT without an SI gradient deck): the
     /// Z = 0 limit of the SI-state pair, W = sym(generalized Fock), D = 2 f^SA.
@@ -1094,6 +1149,15 @@ class REKS : public HF {
 
     /// SA pool manifest (immutable after make_cassette).
     [[nodiscard]] const reks::studio::Cassette& sa_cassette() const { return sa_cassette_; }
+
+    /// 2S of SI cassette K (canonical index).
+    [[nodiscard]] int si_cassette_spin2(int K) const { return cassette_spin2(si_cassettes_[K]); }
+
+    /// Name of SI cassette K's array variable `base`: "<base> K=K", sector-qualified.
+    [[nodiscard]] std::string si_array_name(int K, const std::string& base) const;
+
+    /// The response deck: targets with their gradient / property / NAC flags.
+    [[nodiscard]] const reks::studio::grad::GradDeck& response_deck() const { return grad_deck_; }
 
     /// Ensemble weight C_L of global microstate L.
     [[nodiscard]] double microstate_weight(int L) const { return reel_.C_L[L]; }

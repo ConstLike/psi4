@@ -55,7 +55,8 @@ from ..p4util.exceptions import (
     ValidationError,
     docs_table_link,
 )
-from ..p4util.python_helpers import _parse_mo_swaps, _apply_mo_swaps, _window_to_swaps, _reks_sector_psivar
+from ..p4util.python_helpers import (_parse_mo_swaps, _apply_mo_swaps, _window_to_swaps,
+                                     _reks_sector_psivar, _reks_state_label)
 
 #from psi4.driver.molutil import *
 from ..qcdb.basislist import corresponding_basis
@@ -2333,13 +2334,11 @@ def scf_helper(name, post_scf=True, **kwargs):
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT ENERGY", e_state)
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
-            reks_followed = (cassette, k)
-            core.print_out(
-                f"\n  REKS: CURRENT ENERGY set to adiabatic SI state {k} (cassette "
-                f"{cassette}) = {e_state:.10f} Eh (SCF TOTAL ENERGY remains SA-REKS).\n")
+            reks_followed = (cassette, k, e_state)
 
-    # We always would like to print a little property information
-    if kwargs.get('scf_do_properties', True):
+    # We always would like to print a little property information. A REKS run that
+    # follows an SI state skips it: the SCF density is the SA ensemble's, not the state's.
+    if kwargs.get('scf_do_properties', True) and reks_followed is None:
         oeprop = core.OEProp(scf_wfn)
         oeprop.set_title("SCF")
 
@@ -2365,24 +2364,24 @@ def scf_helper(name, post_scf=True, **kwargs):
             obj.set_variable("CURRENT DIPOLE", obj.variable("SCF DIPOLE"))  # P::e SCF
 
     # REKS: CURRENT DIPOLE follows the CURRENT ENERGY redirect. The followed SI root
-    # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it the SA
-    # dipole would pair with the root's energy, so CURRENT DIPOLE is removed instead.
+    # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it no dipole
+    # pairs with the root's energy, so CURRENT DIPOLE is unset.
     if reks_followed is not None:
-        cassette, k = reks_followed
+        cassette, k, e_state = reks_followed
+        label = _reks_state_label(scf_wfn, cassette, k)
+        state = f"{label} (cassette {cassette})"
+        core.print_out(f"\n  REKS: CURRENT ENERGY = E({label}, cassette {cassette}) = "
+                       f"{e_state:.10f} Eh; SCF TOTAL ENERGY = E[SA-REKS].\n")
         key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"
         if scf_wfn.has_array_variable(key):
             mu = scf_wfn.array_variable(key).np.ravel()
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT DIPOLE", mu)
-            core.print_out(
-                f"\n  REKS: CURRENT DIPOLE set to the relaxed dipole of adiabatic SI state "
-                f"{k} (cassette {cassette}).\n")
+            core.print_out(f"        CURRENT DIPOLE = relaxed dipole of {state}.\n")
         else:
             for obj in [core, scf_wfn]:
                 obj.del_variable("CURRENT DIPOLE")
-            core.print_out(
-                f"\n  REKS: CURRENT DIPOLE removed: adiabatic SI state {k} (cassette "
-                f"{cassette}) has no relaxed density in this run.\n")
+            core.print_out(f"        CURRENT DIPOLE unset: {state} is not in SI_REKS_PROPERTY_FOR.\n")
 
     # Write out MO's
     if core.get_option("SCF", "PRINT_MOS"):
@@ -2394,10 +2393,16 @@ def scf_helper(name, post_scf=True, **kwargs):
         filename = core.get_writer_file_prefix(scf_molecule.name()) + ".molden"
         dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
         scf_wfn.write_molden(filename, dovirt, False)
+        prefix = core.get_writer_file_prefix(scf_molecule.name())
         # REKS_EKT Dyson orbitals, one file per state, when the run produced them.
-        scf_wfn.write_dyson_molden(core.get_writer_file_prefix(scf_molecule.name()))
-        # SI-REKS state natural orbitals and 0 -> J natural transition orbitals.
-        scf_wfn.write_ssr_molden(core.get_writer_file_prefix(scf_molecule.name()))
+        written = scf_wfn.write_dyson_molden(prefix)
+        # SI-REKS state natural orbitals, NTOs and NDOs of every state pair.
+        written += scf_wfn.write_ssr_molden(prefix)
+        if written:
+            counts = [(sum(f".{kind}." in f for f in written), label)
+                      for kind, label in (("no", "NO"), ("nto", "NTO"), ("ndo", "NDO"), ("dyson", "Dyson"))]
+            core.print_out("\n  Files: " + " + ".join(f"{n} {label}" for n, label in counts if n) +
+                           f" Molden, prefix {prefix}\n")
 
     # Write checkpoint file (orbitals and basis); Can be disabled, e.g., for findif displacements
     if write_checkpoint_file and isinstance(_chkfile, str):

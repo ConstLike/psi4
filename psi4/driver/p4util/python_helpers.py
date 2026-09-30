@@ -1700,6 +1700,17 @@ def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int]]:
     return sorted(found)
 
 
+def _reks_state_label(wfn: core.Wavefunction, e: int, k: int) -> str:
+    """Label of root k (0-based) of SI cassette e (C++ reks::report::state_label): S{k}
+    for a singlet cassette, X{k+1} otherwise, X the letter of its 2S ("SSR CASSETTE 2S
+    K=e"): T, Q, Sp, N, U, Tr for 2S = 2 .. 12."""
+    spin2 = int(round(wfn.scalar_variable(f"SSR CASSETTE 2S K={e}")))
+    letters = ("S", "T", "Q", "Sp", "N", "U", "Tr")
+    if spin2 < 0 or spin2 % 2 or spin2 // 2 >= len(letters):
+        raise ValidationError(f"REKS: no state label for 2S = {spin2} (cassette {e})")
+    return f"{letters[spin2 // 2]}{k if spin2 == 0 else k + 1}"
+
+
 def _reks_ssr_core_active(wfn: core.Wavefunction, e: int, s: int) -> Tuple[np.ndarray, np.ndarray]:
     """Core and active MO columns (AO basis) of SI cassette e in run sector s: columns
     [0, Ncore) and [Ncore, Ncore + N_act) of "REKS C PATH B K=e", the orbitals the

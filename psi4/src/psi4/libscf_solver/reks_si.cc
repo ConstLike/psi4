@@ -32,18 +32,22 @@
 #include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_studio_eval.h"
-#include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
-#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace psi {
 namespace reks {
@@ -140,8 +144,6 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // Off-diagonals: uncoupled (i,j) keep 0.0 from assign(); B50 damping uses the
     // diagonal filled above and the pair's damped flag.
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double b50_p1 = 0.619;
-    constexpr double b50_p2 = 3.27;
 
     const int* row_ptr = si_cassette.pair_row_ptr();
     const int* key_j   = si_cassette.pair_key_j();
@@ -180,7 +182,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
             if (b50_active && pr.sh->damped) {
                 const double dE = H_row_i[i] - H_data[static_cast<size_t>(j) * stride + j];
                 const double dE4 = dE * dE * dE * dE;
-                H_ij *= b50_p1 * std::exp(-b50_p2 * dE4);
+                H_ij *= kDampScale * std::exp(-kDampExponent * dE4);
             }
 
             H_row_i[j] = H_ij;
@@ -229,7 +231,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
     std::vector<double> evals, evecs;
     int evec_stride = n;
     if (max_offdiag < 1e-12) {
-        if (reports(2))
+        if (reports(4))
             outfile->Printf("\n  SI Eigenproblem: standard (S = I), dimension %d\n", n);
         timer_on("REKS: si_diagonalize");
         lapack_diagonalize(H.data(), n, evals, evecs);
@@ -256,7 +258,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
             if (s_evals[i] < sigma) ++n_near_null;
         }
 
-        if (reports(2)) {
+        if (reports(4)) {
             outfile->Printf("\n  SI Eigenproblem: generalized (S != I), dimension %d\n", n);
             outfile->Printf("  Regularization: rank-revealing Lowdin, null-space truncation + "
                             "sentinel penalty (sigma = %.0e, mu = %.0e, E_penalty = %.0f)\n",
@@ -269,7 +271,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                 outfile->Printf("    s[%2d] = %14.6e%s\n", i, s_evals[i], flag);
             }
         }
-        if (reports(2)) {
+        if (reports(4)) {
             outfile->Printf("  Physical: %d / %d states, null-space: %d (s < sigma)\n",
                             n - n_near_null, n, n_near_null);
             outfile->Printf("  s_min = %.6e, s_max = %.6e\n", s_min, s_max);
@@ -294,7 +296,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
     while (result.n_physical > 1 &&
            evals[result.n_physical - 1] - evals[0] > constants::SI_GHOST_WINDOW) {
         const int i = result.n_physical - 1;
-        if (reports(2))
+        if (reports(4))
             outfile->Printf("  Ghost root %d: E = %.6f Ha, %.1f Ha above the lowest root "
                             "(nearly dependent configuration) -- removed from the physical states\n",
                             i, evals[i], evals[i] - evals[0]);
@@ -319,8 +321,7 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                     std::to_string(i) + " lacks sentinel energy -- ordering invariant broken");
     }
 
-    // evecs holds columns (LAPACK layout); result.coeffs holds states as rows, built up
-    // to n_show.
+    // evecs holds states as columns (LAPACK layout); coeffs holds the first n_show as rows.
     result.coeffs.resize(static_cast<size_t>(n_show) * n);
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n_show; ++i) {
@@ -329,72 +330,151 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
         for (int j = 0; j < n; ++j) c_row_i[j] = ev[static_cast<size_t>(j) * evec_stride];
     }
 
-    if (reports(2)) {
-        // |c^T S c| ~ 1: physical eigenvector; ~ 0: null-space artifact.
-        outfile->Printf("  SI eigenvalues and composition (|w_j| > 5%%, w_j = c_j*(Sc)_j):\n");
-        // ScAll[i*n+j] = sum_k S[j][k] c_i[k] = (S c_i)_j, for each row i result.coeffs carries.
-        // S is block-diagonal: each block is gathered, multiplied by its tile in one GEMM,
-        // and scattered back.
-        std::vector<double> ScAll(static_cast<size_t>(n_show) * n, 0.0);
-        if (n_show > 0) {
-            std::vector<double> c_blk, sc_blk;
-            for (int c = 0; c < S.n_blocks(); ++c) {
-                const std::vector<int>& idx = S.blocks[c];
-                const int b = static_cast<int>(idx.size());
-                c_blk.assign(static_cast<size_t>(n_show) * b, 0.0);
-                sc_blk.assign(static_cast<size_t>(n_show) * b, 0.0);
-                for (int i = 0; i < n_show; ++i)
-                    for (int r = 0; r < b; ++r)
-                        c_blk[static_cast<size_t>(i) * b + r] =
-                            result.coeffs[static_cast<size_t>(i) * n + idx[r]];
-                C_DGEMM('N', 'T', n_show, b, b, 1.0, c_blk.data(), b,
-                        const_cast<double*>(S.tile(c)), b, 0.0, sc_blk.data(), b);
-                for (int i = 0; i < n_show; ++i)
-                    for (int r = 0; r < b; ++r)
-                        ScAll[static_cast<size_t>(i) * n + idx[r]] =
-                            sc_blk[static_cast<size_t>(i) * b + r];
-            }
-        }
-
-        for (int i = 0; i < n_show; ++i) {
-            const double* Sc = ScAll.data() + static_cast<size_t>(i) * n;
-            const double cSc = C_DDOT(n, &result.coeffs[static_cast<size_t>(i) * n], 1, Sc, 1);
-
-            // A sentinel root with a normalized vector is a demoted ghost, not a null direction.
-            const char* flag = (std::abs(cSc) < 0.5) ? "  [null-space]"
-                             : (i >= result.n_physical) ? "  [ghost]" : "";
-            outfile->Printf("    E[%2d] = %20.12f%s  ", i, result.energies[i], flag);
-
-            if (std::abs(cSc) < 0.5) {
-                outfile->Printf("[c^T S c = %.2e]\n", cSc);
-                continue;
-            }
-
-            std::vector<std::pair<double, int>> contribs;
-            const double* const c_row_i = result.coeffs.data() + static_cast<size_t>(i) * n;
-            for (int j = 0; j < n; ++j) {
-                double w = c_row_i[j] * Sc[j];
-                if (std::abs(w) > 0.05) contribs.push_back({w, j});
-            }
-            std::sort(contribs.begin(), contribs.end(),
-                      [](const auto& a, const auto& b) {
-                          return std::abs(a.first) > std::abs(b.first);
-                      });
-            for (const auto& [w, j] : contribs) {
-                const int K = (j >= 0 && j < static_cast<int>(si_cassette.K_indices.size()))
-                                  ? si_cassette.K_indices[j] : j;
-                outfile->Printf(" %s(%+3.0f%%)",
-                                reks::report::si_config_name(si_cassette, K).c_str(), w * 100.0);
-            }
-            outfile->Printf("\n");
-        }
-    }
-
-    // Neither solver mutates H or S in place.
     result.hamiltonian = std::move(H);
     result.overlap     = std::move(S);
 
     return result;
+}
+
+/// Counts of coupled pairs and coupling terms per channel over the cassette states;
+/// distinct[c] = number of distinct value indices hit in channel c.
+HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
+                                   const studio::SelectorPacks& packs) {
+    namespace cp = studio::coupling;
+    constexpr int kC = HamiltonianStats::kChannels;
+    const int n = static_cast<int>(si_cassette.K_indices.size());
+    HamiltonianStats st;
+    st.n_microstates = static_cast<int>(si_cassette.microstates_active.size());
+    for (int K : si_cassette.K_indices) st.diag_terms += si_cassette.config_microstate_writes(K).n;
+
+    const int* row_ptr = si_cassette.pair_row_ptr();
+    const int* key_j = si_cassette.pair_key_j();
+    if (row_ptr == nullptr || key_j == nullptr) return st;
+    const cp::ValueRow* ms_value = si_cassette.msenergy_value();
+    const cp::ValueRow* three_value = si_cassette.threeorb_value();
+    const cp::ValueRow* four_value = si_cassette.fourorb_value();
+    const cp::OneOrbRow* one_row = si_cassette.oneorb_row();
+
+    // Per thread: counts, and one mark per value index of each channel (grown on demand),
+    // OR-merged afterwards into the distinct counts.
+    std::vector<HamiltonianStats> part;
+    std::vector<std::array<std::vector<uint8_t>, kC>> seen;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            int nt = 1;
+#ifdef _OPENMP
+            nt = omp_get_num_threads();
+#endif
+            part.assign(nt, HamiltonianStats{});
+            seen.assign(nt, {});
+        }
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        HamiltonianStats& s = part[tid];
+        auto& mark = seen[tid];
+        auto hit = [&](int c, int id) {
+            auto& m = mark[c];
+            if (id >= static_cast<int>(m.size())) m.resize(static_cast<size_t>(id) + 1, 0);
+            m[id] = 1;
+        };
+        std::vector<int> scratch;
+#pragma omp for schedule(dynamic, 8)
+        for (int i = 0; i < n; ++i) {
+            const int K_i = si_cassette.K_indices[i];
+            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
+                if (si_cassette.local_index(key_j[p]) < 0) continue;
+                const cp::PairShape& sh = *si_cassette.pair_ref(p).sh;
+                ++s.n_coupled;
+                if (sh.damped) ++s.n_damped;
+                if (sh.n_overlap_ref > 0) {
+                    ++s.overlap_pairs;
+                    s.overlap_terms += sh.n_overlap_ref;
+                }
+                const cp::PairValues win = si_cassette.pair_values(p, scratch);
+                const int n_ms = win.msenergy_ref.n / 2;
+                const int counts[kC] = {n_ms, win.threeorb_ref.n, win.oneorb_ref.n,
+                                        win.fourorb_ref.n};
+                for (int c = 0; c < kC; ++c) {
+                    if (counts[c] == 0) continue;
+                    ++s.pairs[c];
+                    s.terms[c] += counts[c];
+                }
+                for (int t = 0; t < n_ms; ++t) {
+                    hit(0, win.msenergy_ref[2 * t]);
+                    s.fon_factors += cp::word_fon_n(ms_value[win.msenergy_ref[2 * t + 1]].word);
+                }
+                for (int t = 0; t < win.threeorb_ref.n; ++t) {
+                    const int sel = win.threeorb_ref[t];
+                    hit(1, packs.threeorb[2 * sel]);
+                    s.fon_factors += cp::word_fon_n(three_value[packs.threeorb[2 * sel + 1]].word);
+                }
+                for (int t = 0; t < win.oneorb_ref.n; ++t) {
+                    const cp::OneOrbRow& w = one_row[win.oneorb_ref[t]];
+                    hit(2, w.pair);
+                    s.fon_factors += cp::word_fon_n(w.word);
+                }
+                for (int t = 0; t < win.fourorb_ref.n; ++t) {
+                    const int sel = win.fourorb_ref[t];
+                    hit(3, packs.fourorb[2 * sel]);
+                    s.fon_factors += cp::word_fon_n(four_value[packs.fourorb[2 * sel + 1]].word);
+                }
+            }
+        }
+    }
+
+    std::array<std::vector<uint8_t>, kC> all;
+    for (size_t t = 0; t < part.size(); ++t) {
+        const HamiltonianStats& s = part[t];
+        st.n_coupled += s.n_coupled;
+        st.n_damped += s.n_damped;
+        st.fon_factors += s.fon_factors;
+        st.overlap_pairs += s.overlap_pairs;
+        st.overlap_terms += s.overlap_terms;
+        for (int c = 0; c < kC; ++c) {
+            st.pairs[c] += s.pairs[c];
+            st.terms[c] += s.terms[c];
+            const auto& m = seen[t][c];
+            if (m.size() > all[c].size()) all[c].resize(m.size(), 0);
+            for (size_t k = 0; k < m.size(); ++k) all[c][k] |= m[k];
+        }
+    }
+    for (int c = 0; c < kC; ++c)
+        st.distinct[c] = static_cast<int>(std::count(all[c].begin(), all[c].end(), uint8_t{1}));
+    return st;
+}
+
+/// w[i*n + j] = c_ij (S c_i)_j for the first n_report() states, n = n_states.
+std::vector<double> state_weights(const reks::SIResult& sir) {
+    const int n = sir.n_states;
+    const int n_rep = sir.n_report();
+    const BlockedMatrix& S = sir.overlap;
+    // S is block-diagonal: each block of c is gathered, multiplied by its tile in one
+    // GEMM, and scattered back.
+    std::vector<double> w(static_cast<size_t>(n_rep) * n, 0.0);
+    if (n_rep == 0) return w;
+    std::vector<double> c_blk, sc_blk;
+    for (int c = 0; c < S.n_blocks(); ++c) {
+        const std::vector<int>& idx = S.blocks[c];
+        const int b = static_cast<int>(idx.size());
+        c_blk.assign(static_cast<size_t>(n_rep) * b, 0.0);
+        sc_blk.assign(static_cast<size_t>(n_rep) * b, 0.0);
+        for (int i = 0; i < n_rep; ++i)
+            for (int r = 0; r < b; ++r)
+                c_blk[static_cast<size_t>(i) * b + r] =
+                    sir.coeffs[static_cast<size_t>(i) * n + idx[r]];
+        C_DGEMM('N', 'T', n_rep, b, b, 1.0, c_blk.data(), b, const_cast<double*>(S.tile(c)), b,
+                0.0, sc_blk.data(), b);
+        for (int i = 0; i < n_rep; ++i)
+            for (int r = 0; r < b; ++r) {
+                const size_t ij = static_cast<size_t>(i) * n + idx[r];
+                w[ij] = sir.coeffs[ij] * sc_blk[static_cast<size_t>(i) * b + r];
+            }
+    }
+    return w;
 }
 
 }  // namespace si

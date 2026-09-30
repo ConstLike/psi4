@@ -93,6 +93,24 @@ struct BlockedMatrix {
     }
 };
 
+/// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.
+/// Channels: 0 microstate energies E_L, 1 spin-Fock differences (F^a - F^b)_pq,
+/// 2 Lagrangians eps_pq, 3 active ERI (pq|rs). A term is one coeff * FON monomial * value
+/// summand; distinct = different values of the channel read by the terms.
+struct HamiltonianStats {
+    static constexpr int kChannels = 4;
+    int n_microstates = 0;             ///< microstates of the cassette's configurations
+    long long diag_terms = 0;          ///< summands C_L(K) E_L of the diagonal elements
+    int n_coupled = 0;                 ///< configuration pairs with a catalog entry
+    int n_damped = 0;                  ///< pairs coupled through (pq|rs) alone
+    long long fon_factors = 0;         ///< FON factors of the off-diagonal terms
+    int pairs[kChannels] = {};         ///< pairs using the channel
+    long long terms[kChannels] = {};   ///< off-diagonal terms of the channel
+    int distinct[kChannels] = {};      ///< distinct values the channel reads
+    int overlap_pairs = 0;             ///< pairs with an overlap channel
+    long long overlap_terms = 0;       ///< overlap terms
+};
+
 /// SI Hamiltonian result. Square n_states x n_states, one row/col per SI config.
 struct SIResult {
     int n_states = 0;                ///< Config-space dimension (= number of SI configs); stride of coeffs/H/S
@@ -107,8 +125,9 @@ struct SIResult {
                                      ///< (row = presented state, col = config)
     std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states]
     BlockedMatrix overlap;           ///< S; nonzero only inside the catalog's overlap blocks
+    HamiltonianStats stats;          ///< how H was built (filled at REKS_REPORT_LEVEL >= 2)
 
-    int report_cap = 0;              ///< Cap on presented states; 0 = no cap
+    int report_cap = 0;             ///< Cap on presented states; 0 = no cap
 
     /// Number of states to present out of `full`, honouring the cap.
     int n_show(int full) const { return report_cap > 0 ? std::min(full, report_cap) : full; }

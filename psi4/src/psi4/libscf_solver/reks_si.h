@@ -43,6 +43,11 @@ class ActiveEriTiles;
 
 namespace si {
 
+/// B50 damping of a DFT coupling carried by (pq|rs) alone:
+///   H_ij *= kDampScale * exp(-kDampExponent * (H_ii - H_jj)^4).
+inline constexpr double kDampScale = 0.619;
+inline constexpr double kDampExponent = 3.27;
+
 /// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
 /// coupling window is decoded once and feeds both channels.
 ///   H[i,i] = sum_L C_L(K_i) * E_L[L]
@@ -72,6 +77,17 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                                           std::vector<double>    H,
                                           BlockedMatrix          S,
                                           int                    n);
+
+/// Counters of the SI Hamiltonian of si_cassette: microstates, diagonal and off-diagonal
+/// terms per coupling channel, the distinct values each channel reads, FON factors,
+/// overlap pairs (packs = the selector band of the cassette's sector, as for
+/// build_hamiltonian_overlap).
+HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
+                                   const studio::SelectorPacks& packs);
+
+/// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
+/// (n = sir.n_states, i < sir.n_report()); each row sums to c_i^T S c_i = 1.
+std::vector<double> state_weights(const reks::SIResult& sir);
 
 }  // namespace si
 }  // namespace reks

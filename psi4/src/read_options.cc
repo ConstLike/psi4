@@ -275,19 +275,20 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         ``FRONTIER_ORBITALS`` - Psi_a_N_HOMO + Psi_a_N_LUMO;
         ``DUAL_DESCRIPTOR`` - DUAL_N_HOMO-M_LUMO.
     For an SI-REKS wavefunction (reference REKS with SI_REKS_CONFIGS), per SI cassette
-    e, reported state k and pair of reported states I < J (``S<k>`` = 0-based root of the
-    cassette whatever its spin, the labels of the SSR Molden files):
-        ``SSR_DENSITIES`` - SSR_D_S<k>_cassette<e> (state density, core + active) and
-        SSR_D_S<k>_relaxed_cassette<e> for every root with a relaxed density;
-        ``SSR_DIFFERENCE_DENSITIES`` - SSR_DD_S<k>-S0_cassette<e>;
-        ``SSR_TRANSITION_DENSITIES`` - SSR_TD_S<I>-S<J>_cassette<e> per pair (symmetric part);
-        ``SSR_NTOS`` - SSR_NTO_S<I>-S<J>_cassette<e>_<i>_hole<n> and _particle<n> per pair,
+    e, reported state k and pair of reported states I < J (``<k>`` = state label of root k:
+    S<k> in a singlet cassette, T<k+1>, Q<k+1>, ... otherwise, as in the printout and the
+    SSR Molden files):
+        ``SSR_DENSITIES`` - SSR_D_<k>_cassette<e> (state density, core + active) and
+        SSR_D_<k>_relaxed_cassette<e> for every root with a relaxed density;
+        ``SSR_DIFFERENCE_DENSITIES`` - SSR_DD_<k>-<0>_cassette<e>;
+        ``SSR_TRANSITION_DENSITIES`` - SSR_TD_<I>-<J>_cassette<e> per pair (symmetric part);
+        ``SSR_NTOS`` - SSR_NTO_<I>-<J>_cassette<e>_<i>_hole<n> and _particle<n> per pair,
         the natural transition orbital pairs of I -> J with weight at least 0.1;
-        ``SSR_NDOS`` - SSR_NDO_S<I>-S<J>_cassette<e>_<i>_detach<n> and _attach<n> per pair,
+        ``SSR_NDOS`` - SSR_NDO_<I>-<J>_cassette<e>_<i>_detach<n> and _attach<n> per pair,
         the natural difference orbitals of rho^(JJ) - rho^(II) with |eigenvalue| at least
         0.1 (n-th most negative / most positive);
-        ``SSR_ATTACHMENT_DETACHMENT`` - SSR_ATT_S<I>-S<J>_cassette<e> and
-        SSR_DET_S<I>-S<J>_cassette<e> per pair, the attachment and detachment densities.
+        ``SSR_ATTACHMENT_DETACHMENT`` - SSR_ATT_<I>-<J>_cassette<e> and
+        SSR_DET_<I>-<J>_cassette<e> per pair, the attachment and detachment densities.
     One file per state or pair and cassette: SI_REKS_REPORT_STATES bounds their number
     (n_rep states give n_rep (n_rep - 1) / 2 pairs).
     ``DENSITY`` on an SI-REKS wavefunction draws the SA-REKS ensemble density.
@@ -1856,6 +1857,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add("SI_REKS_REPORT_STATES", new ArrayType());
         /*- Alias for SI_REKS_REPORT_STATES. Specify only one of the two. -*/
         options.add("REKS_SI_REPORT_STATES", new ArrayType());
+        /*- Number of adiabatic states of each SI cassette the printout covers:
+            every per-state table (natural orbitals, radical character, atomic
+            charges, bond indices) and every pair table (transitions, moments,
+            transition charges, NTO, exciton and fragment descriptors) lists
+            the first SI_REKS_PRINT_STATES states and all pairs I < J among
+            them. The Adiabatic states table always lists every reported
+            state. Printing only: the array variables keep every state that
+            SI_REKS_REPORT_STATES publishes. 0 = all reported states. -*/
+        options.add_int("SI_REKS_PRINT_STATES", 5);
         /*- SI state targeting, the single REKS surface-selection option:
             list-of-lists mirroring SI_REKS_CONFIGS. Inner list e = the
             0-indexed adiabatic physical roots of SI cassette e (sorted by
