@@ -1780,9 +1780,10 @@ void DFHelper::transform() {
     std::vector<std::vector<double>> C_buffers(nthreads_);
     const bool compute_AO = direct_ || direct_iaQ_;
     std::vector<std::shared_ptr<TwoBodyAOInt>> eri(nthread);
+    // function scope: TwoBodyAOInt::clone() reads the bases through the factory pointer
+    std::shared_ptr<IntegralFactory> rifactory;
     if (compute_AO) {
-        std::shared_ptr<BasisSet> zero = BasisSet::zero_ao_basis_set();
-        auto rifactory = std::make_shared<IntegralFactory>(aux_, zero, primary_, primary_);
+        rifactory = std::make_shared<IntegralFactory>(aux_, BasisSet::zero_ao_basis_set(), primary_, primary_);
         eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->eri());
         if (!(eri.front()->sieve_initialized())) eri.front()->initialize_sieve();
     }
