@@ -45,8 +45,8 @@ struct Cassette {
     /// declared sector list.
     int                        run_sector = 0;
 
-    /// Cap on states presented for this pool (print + psivars); 0 = no cap.
-    int                        report_states = 0;
+    /// SI states whose properties are stored on the wavefunction; -1 = all, 0 = none.
+    int                        store_states = -1;
 
     std::vector<int>           K_indices;     ///< Global catalog config indices (K) this pool covers
     std::vector<double>        K_weights;     ///< SCF ensemble weights, parallel to K_indices; empty for an SI pool

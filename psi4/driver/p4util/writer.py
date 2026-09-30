@@ -522,54 +522,61 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
       DENSITY EIGENVALUES K=e", pair row) and ``Occup`` = |lambda| (detachment lambda < 0,
       attachment lambda > 0).
 
-    Pair rows follow I = 0, 1, ... with J = I + 1, ..., n_rep - 1 (the C++ si_pair_index
-    order). ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette,
-    T<k+1>, Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e"), as in the printout.
-    *prefix* defaults to the writer file prefix of the molecule. Returns the file names
-    written (none without SSR data).
+    Pair rows follow I = 0, 1, ... with J = I + 1, ..., n - 1 (the C++ si_pair_index
+    order) over the n = "SSR STORED STATES K=e" stored states. Each family is written when
+    its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO, EXCITON).
+    ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette, T<k+1>,
+    Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e"), as in the printout. *prefix* defaults to
+    the writer file prefix of the molecule. Returns the file names written (none without
+    SSR data).
     """
     if prefix is None:
         prefix = core.get_writer_file_prefix(self.molecule().name())
     written = []
-    for e, s in _reks_ssr_cassettes(self):
+    for e, s, n in _reks_ssr_cassettes(self):
         name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
         lab = lambda k: _reks_state_label(self, e, k)
-        C_core, _ = _reks_ssr_core_active(self, e, s)
-        occ_core = np.full(C_core.shape[1], 2.0)
-        nat_occ = self.array_variable(name("SSR NATURAL OCCUPATIONS")).np
-        for k in range(nat_occ.shape[0]):
-            C_no = self.array_variable(name(f"SSR NATURAL ORBITALS AO STATE={k}")).np
-            occ = np.concatenate((occ_core, nat_occ[k]))
-            filename = f"{prefix}.no.{lab(k)}_cassette{e}.molden"
-            self.write_molden(filename,
-                              orbitals=core.Matrix.from_array(np.hstack((C_core, C_no))),
-                              energies=core.Vector.from_array(-occ),
-                              occupations=core.Vector.from_array(occ))
-            written.append(filename)
+        pairs = list(itertools.combinations(range(n), 2))
 
-        if not self.has_array_variable(name("SSR NTO WEIGHTS")):
-            continue
-        weights = self.array_variable(name("SSR NTO WEIGHTS")).np
-        eigenvalues = self.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
-        for t, (I, J) in enumerate(itertools.combinations(range(nat_occ.shape[0]), 2)):
-            transition = f"AO ROOT {I} -> ROOT {J}"
-            holes = self.array_variable(name(f"SSR NTO HOLES {transition}")).np
-            particles = self.array_variable(name(f"SSR NTO PARTICLES {transition}")).np
-            w = weights[t]
-            filename = f"{prefix}.nto.{lab(I)}-{lab(J)}_cassette{e}.molden"
-            self.write_molden(filename,
-                              orbitals=core.Matrix.from_array(np.hstack((holes, particles))),
-                              energies=core.Vector.from_array(np.concatenate((-w, w))),
-                              occupations=core.Vector.from_array(np.concatenate((w, w))))
-            written.append(filename)
+        if self.has_array_variable(name("SSR NATURAL OCCUPATIONS")):
+            C_core, _ = _reks_ssr_core_active(self, e, s)
+            occ_core = np.full(C_core.shape[1], 2.0)
+            nat_occ = self.array_variable(name("SSR NATURAL OCCUPATIONS")).np
+            for k in range(n):
+                C_no = self.array_variable(name(f"SSR NATURAL ORBITALS AO STATE={k}")).np
+                occ = np.concatenate((occ_core, nat_occ[k]))
+                filename = f"{prefix}.no.{lab(k)}_cassette{e}.molden"
+                self.write_molden(filename,
+                                  orbitals=core.Matrix.from_array(np.hstack((C_core, C_no))),
+                                  energies=core.Vector.from_array(-occ),
+                                  occupations=core.Vector.from_array(occ))
+                written.append(filename)
 
-            lam = eigenvalues[t]
-            filename = f"{prefix}.ndo.{lab(I)}-{lab(J)}_cassette{e}.molden"
-            self.write_molden(filename,
-                              orbitals=self.array_variable(name(f"SSR NDO {transition}")),
-                              energies=core.Vector.from_array(lam),
-                              occupations=core.Vector.from_array(np.abs(lam)))
-            written.append(filename)
+        if self.has_array_variable(name("SSR NTO WEIGHTS")):
+            weights = self.array_variable(name("SSR NTO WEIGHTS")).np
+            for t, (I, J) in enumerate(pairs):
+                transition = f"AO ROOT {I} -> ROOT {J}"
+                holes = self.array_variable(name(f"SSR NTO HOLES {transition}")).np
+                particles = self.array_variable(name(f"SSR NTO PARTICLES {transition}")).np
+                w = weights[t]
+                filename = f"{prefix}.nto.{lab(I)}-{lab(J)}_cassette{e}.molden"
+                self.write_molden(filename,
+                                  orbitals=core.Matrix.from_array(np.hstack((holes, particles))),
+                                  energies=core.Vector.from_array(np.concatenate((-w, w))),
+                                  occupations=core.Vector.from_array(np.concatenate((w, w))))
+                written.append(filename)
+
+        if self.has_array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")):
+            eigenvalues = self.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
+            for t, (I, J) in enumerate(pairs):
+                lam = eigenvalues[t]
+                filename = f"{prefix}.ndo.{lab(I)}-{lab(J)}_cassette{e}.molden"
+                self.write_molden(filename,
+                                  orbitals=self.array_variable(
+                                      name(f"SSR NDO AO ROOT {I} -> ROOT {J}")),
+                                  energies=core.Vector.from_array(lam),
+                                  occupations=core.Vector.from_array(np.abs(lam)))
+                written.append(filename)
     return written
 
 

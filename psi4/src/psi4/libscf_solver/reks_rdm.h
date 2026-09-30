@@ -69,23 +69,22 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
 /// Antisymmetric active block of the adiabatic transition RDM for state pair
 /// (I, J): M[p*N_act + q] = gamma^IJ[p][q] - gamma^IJ[q][p], the orbital
 /// derivative-coupling density, sliced from adiabatic()'s output with block layout
-/// rho_adiab[((I*stride + J)*N_act + p)*N_act + q], stride = sir.n_report().
+/// rho_adiab[((I*stride + J)*N_act + p)*N_act + q], stride = the n adiabatic() was built with.
 std::vector<double> residual_antisym_block(
     const std::vector<double>& rho_adiab,
     int I, int J, int stride, int N_act);
 
-/// Adiabatic cross-state 1-RDM tensor in the active orbital basis. Layout
-///   rho_adiab[((I*n_rep + J)*n_active + p)*n_active + q]
+/// Adiabatic cross-state 1-RDM tensor in the active orbital basis over the first n states.
+/// Layout
+///   rho_adiab[((I*n + J)*n_active + p)*n_active + q]
 ///   rho_adiab[I,J,p,q] = sum_{K,L} c_I^K c_J^L rho_diab[K,L,p,q]
-/// where sir.coeffs is row-major c_I^K = coeffs[I*sir.n_states + K]. I,J run over
-/// the reported states [0, sir.n_report()); n_rep = sir.n_report() is the block
-/// stride. The null-space suffix and the states above the report cap carry no
-/// transform and are not stored. K,L run over the full configuration space.
+/// where sir.coeffs is row-major c_I^K = coeffs[I*sir.n_states + K]; I,J < n <= sir.n_vec,
+/// n is the block stride. K,L run over the full configuration space.
 /// Diagonal blocks I == J are the per-state active-block 1-RDM rho^(I).
-/// Returns empty vector when sir.n_states < 1.
+/// Returns an empty vector when sir.n_states < 1 or n < 1.
 std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
                               const studio::Cassette&  si_cassette,
-                              const reks::SIResult& sir);
+                              const reks::SIResult& sir, int n);
 
 }  // namespace rdm
 }  // namespace reks

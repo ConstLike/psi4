@@ -436,6 +436,9 @@ struct GradDeck {
 /// to the first listing. Pair roots missing from targets are synthesized
 /// without the degen_tol warning: the pair primitives (numerator, gap) stay
 /// well-defined at a degeneracy, unlike an individual state gradient.
+/// The NAC cassette of a request: the first cassette with a nonempty order list, else 0.
+int nac_cassette(const std::vector<std::vector<int>>& orders);
+
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,

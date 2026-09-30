@@ -4,6 +4,7 @@ list(APPEND sources
   hf.cc
   mom.cc
   reks.cc
+  reks_analysis.cc
   reks_arch.cc
   reks_cassette.cc
   reks_rdm.cc

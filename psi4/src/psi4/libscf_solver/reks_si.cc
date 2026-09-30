@@ -202,13 +202,21 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     }
 }
 
-reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
-                                          std::vector<double>    H,
-                                          BlockedMatrix          S,
-                                          int                    n) {
+namespace {
+// State-axis counts of `req` over n_physical roots (-1 = all).
+void resolve_counts(const StateRequest& req, int n_physical, SIResult& r) {
+    auto count = [&](int want) { return want < 0 ? n_physical : std::min(n_physical, want); };
+    r.n_store = count(req.store);
+    r.n_print = count(req.print);
+    r.n_prop = std::max(r.n_store, r.n_print);
+    r.n_vec = std::min(n_physical, std::max({1, r.n_prop, count(req.rows)}));
+}
+}  // namespace
+
+reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
+                           const StateRequest& states) {
     reks::SIResult result;
     result.n_states    = n;
-    result.report_cap  = si_cassette.report_states;
 
     // Off-block entries are structural zeros; the sweep covers only the tiles. Block sizes
     // vary widely across the catalog; dynamic scheduling balances load.
@@ -224,10 +232,9 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
         max_offdiag = std::max(max_offdiag, blk_max);
     }
 
-    // generalized_diagonalize (reks_math.h) builds only the n_show presented columns;
-    // `evec_stride` holds however many evecs carries: n for lapack_diagonalize, n_show
-    // otherwise.
-    const int n_show = result.n_show(n);
+    // generalized_diagonalize (reks_math.h) builds only the n_vec leading eigenvectors, n_vec
+    // counted over rank(S) before the ghost-root demotion below (which can only lower it);
+    // evec_stride = n for lapack_diagonalize, that column count otherwise.
     std::vector<double> evals, evecs;
     int evec_stride = n;
     if (max_offdiag < 1e-12) {
@@ -279,12 +286,13 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
 
         // n_physical = rank of S (eigenvalues >= sigma).
         result.n_physical = n - n_near_null;
+        resolve_counts(states, result.n_physical, result);
 
         timer_on("REKS: si_diagonalize");
-        generalized_diagonalize(H.data(), n, s_evals, s_evecs, comps, sigma, mu, n_show,
+        generalized_diagonalize(H.data(), n, s_evals, s_evecs, comps, sigma, mu, result.n_vec,
                                 evals, evecs);
         timer_off("REKS: si_diagonalize");
-        evec_stride = n_show;
+        evec_stride = result.n_vec;
     }
 
     // Ghost roots: a nearly dependent configuration (s just above sigma) stays in the
@@ -321,10 +329,11 @@ reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
                     std::to_string(i) + " lacks sentinel energy -- ordering invariant broken");
     }
 
-    // evecs holds states as columns (LAPACK layout); coeffs holds the first n_show as rows.
-    result.coeffs.resize(static_cast<size_t>(n_show) * n);
+    // evecs holds states as columns (LAPACK layout); coeffs holds the first n_vec as rows.
+    resolve_counts(states, result.n_physical, result);
+    result.coeffs.resize(static_cast<size_t>(result.n_vec) * n);
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n_show; ++i) {
+    for (int i = 0; i < result.n_vec; ++i) {
         double* const c_row_i = result.coeffs.data() + static_cast<size_t>(i) * n;
         const double* const ev = evecs.data() + i;
         for (int j = 0; j < n; ++j) c_row_i[j] = ev[static_cast<size_t>(j) * evec_stride];
@@ -344,7 +353,6 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     constexpr int kC = HamiltonianStats::kChannels;
     const int n = static_cast<int>(si_cassette.K_indices.size());
     HamiltonianStats st;
-    st.n_microstates = static_cast<int>(si_cassette.microstates_active.size());
     for (int K : si_cassette.K_indices) st.diag_terms += si_cassette.config_microstate_writes(K).n;
 
     const int* row_ptr = si_cassette.pair_row_ptr();
@@ -447,10 +455,10 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     return st;
 }
 
-/// w[i*n + j] = c_ij (S c_i)_j for the first n_report() states, n = n_states.
+/// w[i*n + j] = c_ij (S c_i)_j for the first n_vec states, n = n_states.
 std::vector<double> state_weights(const reks::SIResult& sir) {
     const int n = sir.n_states;
-    const int n_rep = sir.n_report();
+    const int n_rep = sir.n_vec;
     const BlockedMatrix& S = sir.overlap;
     // S is block-diagonal: each block of c is gathered, multiplied by its tile in one
     // GEMM, and scattered back.

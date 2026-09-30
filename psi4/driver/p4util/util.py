@@ -50,8 +50,8 @@ from psi4 import core
 from .exceptions import ValidationError
 from .optproc import OptionsStateCM
 from .prop_util import *
-from .python_helpers import (_reks_sector_psivar, _reks_ssr_cassettes, _reks_ssr_core_active,
-                             _reks_state_label)
+from .python_helpers import (_reks_sector_psivar, _reks_ssr_array, _reks_ssr_cassettes,
+                             _reks_ssr_core_active, _reks_state_label)
 
 
 def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
@@ -147,7 +147,7 @@ def cubeprop(wfn: core.Wavefunction, **kwargs):
     cassettes = _reks_ssr_cassettes(wfn)
     if not cassettes:
         raise ValidationError(f"CUBEPROP_TASKS {ssr_tasks} need an SI-REKS wavefunction with SSR state data "
-                              "(reference REKS with SI_REKS_CONFIGS).")
+                              "(reference REKS with SI_REKS_CONFIGS and SI_REKS_STORE_STATES > 0).")
 
     # CubeProperties rejects unknown tasks: the stock tasks run with SSR_* removed.
     with OptionsStateCM(['CUBEPROP_TASKS']):
@@ -157,9 +157,9 @@ def cubeprop(wfn: core.Wavefunction, **kwargs):
 
 
 def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[str],
-                  cassettes: List[Tuple[int, int]]):
-    """Cube files of the SSR_* *tasks* for every SI cassette (e, run sector s) of
-    *cassettes* on *wfn* and each reported state k of the cassette, from the active
+                  cassettes: List[Tuple[int, int, int]]):
+    """Cube files of the SSR_* *tasks* for every SI cassette (e, run sector s, stored
+    states n_rep) of *cassettes* on *wfn* and each stored state k of the cassette, from the active
     1-RDMs over the cassette's orbitals C = [C_core | C_act] ("REKS C PATH B K=e",
     "REKS NCORE K=e"):
 
@@ -181,19 +181,23 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
       ``SSR_DET_<I>-<J>_cassette<e>``, from the AO NDOs C_act V.
 
     Pair rows follow I = 0, 1, ... with J = I + 1, ..., n_rep - 1 (the C++ si_pair_index
-    order). ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette,
-    T<k+1>, Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e").
+    order) over the n_rep = "SSR STORED STATES K=e" stored states. ``<k>`` is the state
+    label of 0-based root k: S<k> in a singlet cassette, T<k+1>, Q<k+1>, ... otherwise
+    ("SSR CASSETTE 2S K=e"). The densities need SI_REKS_ANALYSIS DENSITIES, SSR_NTOS needs
+    NTO, SSR_NDOS and SSR_ATTACHMENT_DETACHMENT need EXCITON; a missing array is an error.
     """
     def density(D, key):
         cp.compute_density(core.Matrix.from_array(D), key)
 
-    for e, s in cassettes:
+    for e, s, n_rep in cassettes:
         name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
         lab = lambda k: _reks_state_label(wfn, e, k)
         C_core, C_act = _reks_ssr_core_active(wfn, e, s)
         n_act = C_act.shape[1]
-        n_rep = wfn.array_variable(name("SSR NATURAL OCCUPATIONS")).np.shape[0]
-        rho = [wfn.array_variable(name(f"SSR 1-RDM ACTIVE STATE={k}")).np for k in range(n_rep)]
+        pairs = list(itertools.combinations(range(n_rep), 2))
+        if {"SSR_DENSITIES", "SSR_DIFFERENCE_DENSITIES"} & set(tasks):
+            rho = [_reks_ssr_array(wfn, e, s, f"SSR 1-RDM ACTIVE STATE={k}", "DENSITIES")
+                   for k in range(n_rep)]
 
         if "SSR_DENSITIES" in tasks:
             D_core = 2.0 * C_core @ C_core.T
@@ -204,15 +208,14 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
             for k in range(1, n_rep):
                 density(C_act @ (rho[k] - rho[0]) @ C_act.T, f"SSR_DD_{lab(k)}-{lab(0)}_cassette{e}")
 
-        pairs = list(itertools.combinations(range(n_rep), 2))
         if "SSR_TRANSITION_DENSITIES" in tasks:
-            rho_adiab = wfn.array_variable(name("SSR 1-RDM ADIABATIC")).np
+            rho_adiab = _reks_ssr_array(wfn, e, s, "SSR 1-RDM ADIABATIC", "DENSITIES")
             for I, J in pairs:
                 T = C_act @ rho_adiab[I * n_rep + J].reshape(n_act, n_act) @ C_act.T
                 density(0.5 * (T + T.T), f"SSR_TD_{lab(I)}-{lab(J)}_cassette{e}")
 
-        if "SSR_NTOS" in tasks and wfn.has_array_variable(name("SSR NTO WEIGHTS")):
-            weights = wfn.array_variable(name("SSR NTO WEIGHTS")).np
+        if "SSR_NTOS" in tasks and pairs:
+            weights = _reks_ssr_array(wfn, e, s, "SSR NTO WEIGHTS", "NTO")
             for t, (I, J) in enumerate(pairs):
                 lead = np.flatnonzero(weights[t] >= _SSR_NTO_CUBE_MIN_WEIGHT)
                 if lead.size == 0:
@@ -225,8 +228,8 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
                                     list(range(2 * lead.size)), labels, f"SSR_NTO_{lab(I)}-{lab(J)}_cassette{e}")
 
         ndo_tasks = {"SSR_NDOS", "SSR_ATTACHMENT_DETACHMENT"} & set(tasks)
-        if ndo_tasks and wfn.has_array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")):
-            eigenvalues = wfn.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
+        if ndo_tasks and pairs:
+            eigenvalues = _reks_ssr_array(wfn, e, s, "SSR DIFFERENCE DENSITY EIGENVALUES", "EXCITON")
             for t, (I, J) in enumerate(pairs):
                 lam = eigenvalues[t]
                 ndo = wfn.array_variable(name(f"SSR NDO AO ROOT {I} -> ROOT {J}")).np

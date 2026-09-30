@@ -289,8 +289,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         0.1 (n-th most negative / most positive);
         ``SSR_ATTACHMENT_DETACHMENT`` - SSR_ATT_<I>-<J>_cassette<e> and
         SSR_DET_<I>-<J>_cassette<e> per pair, the attachment and detachment densities.
-    One file per state or pair and cassette: SI_REKS_REPORT_STATES bounds their number
-    (n_rep states give n_rep (n_rep - 1) / 2 pairs).
+    One file per state or pair and cassette over the states SI_REKS_STORE_STATES stores
+    (n states give n (n - 1) / 2 pairs).
     ``DENSITY`` on an SI-REKS wavefunction draws the SA-REKS ensemble density.
     -*/
     options.add("CUBEPROP_TASKS", new ArrayType());
@@ -1825,47 +1825,75 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add("SI_REKS_2SPIN", new ArrayType());
         /*- Alias for SI_REKS_2SPIN. Specify only one of the two. -*/
         options.add("REKS_SI_2SPIN", new ArrayType());
-        /*- Cap on the number of SI states reported per SI cassette: one positive
-            integer per cassette, in cassette order (entry i applies to the
-            cassette printed as K=i, ascending spin-manifold order, not
-            necessarily the typed order of SI_REKS_2SPIN). The SI Hamiltonian,
-            overlap and eigenproblem are built at the full cassette dimension
-            with every root found: reported states carry exact uncapped
-            values. The cap limits the state axis of everything downstream of
-            the eigensolve -- the adiabatic 1-RDM, the permanent and transition
-            dipoles, the oscillator strengths, the per-state natural orbitals
-            and the per-state integrity table are computed for the reported
-            states only, not computed in full and then trimmed -- governing
-            run time and memory, not just the printed tables, the per-state
-            array variables and the wfn npy dump. Config-space arrays (SSR
-            HAMILTONIAN, SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) stay
-            at full dimension where they are exported at all, which is from
-            REKS_REPORT_LEVEL 3 up. An entry may not exceed its cassette's
-            dimension. Each array is clamped to the bound of its own axis:
-            the per-state tables and arrays to the physical state count,
-            which a geometry with a rank-deficient overlap may push below
-            the requested cap, and the eigenvector matrix to the
-            configuration dimension. Absent: all states reported, except
-            that a cassette of 8 or more active orbitals whose dimension
-            exceeds 50 reports its first 50 states (an (8,8) full board has
-            1934 configurations; its adiabatic 1-RDM alone is 0.5 GB at full
-            report). Set the entry to the cassette dimension to report every
-            state of such a cassette. Roots ordered in SI_REKS_GRAD and
-            SI_REKS_NAC must lie below the cap in force.
-            Alias: REKS_SI_REPORT_STATES (specify only one of the two; throws if
+        /*- Number of SI states per SI cassette whose properties are stored on
+            the wavefunction (array variables, and through them Molden and cube
+            files): one integer per cassette, in cassette order (entry i
+            applies to the cassette printed as K=i, ascending spin-manifold
+            order, not necessarily the typed order of SI_REKS_2SPIN); 0 = none,
+            -1 = all. The SI Hamiltonian, overlap and eigenproblem are built at
+            the full cassette dimension and SSR ENERGIES always carries every
+            physical root. State properties are computed for the first
+            max(SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES) states only; the
+            stored arrays hold the first SI_REKS_STORE_STATES of them and the
+            pairs among them. Config-space arrays (SSR COEFFICIENTS, SSR
+            HAMILTONIAN, SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are
+            exported from REKS_REPORT_LEVEL 3 up. An entry may not exceed its
+            cassette's dimension; every count is clamped to the physical state
+            count. Absent: all states, except that a cassette of 8 or more
+            active orbitals whose dimension exceeds 50 stores its first 50
+            states (an (8,8) full board has 1934 configurations; its adiabatic
+            1-RDM alone is 0.5 GB for all of them). Roots ordered in
+            SI_REKS_GRAD, SI_REKS_NAC and SI_REKS_PROPERTY_FOR need not lie
+            below it: their eigenvectors are always kept.
+            Alias: REKS_SI_STORE_STATES (specify only one of the two; throws if
             both set). -*/
-        options.add("SI_REKS_REPORT_STATES", new ArrayType());
-        /*- Alias for SI_REKS_REPORT_STATES. Specify only one of the two. -*/
-        options.add("REKS_SI_REPORT_STATES", new ArrayType());
-        /*- Number of adiabatic states of each SI cassette the printout covers:
-            every per-state table (natural orbitals, radical character, atomic
-            charges, bond indices) and every pair table (transitions, moments,
-            transition charges, NTO, exciton and fragment descriptors) lists
-            the first SI_REKS_PRINT_STATES states and all pairs I < J among
-            them. The Adiabatic states table always lists every reported
-            state. Printing only: the array variables keep every state that
-            SI_REKS_REPORT_STATES publishes. 0 = all reported states. -*/
+        options.add("SI_REKS_STORE_STATES", new ArrayType());
+        /*- Alias for SI_REKS_STORE_STATES. Specify only one of the two. -*/
+        options.add("REKS_SI_STORE_STATES", new ArrayType());
+        /*- Number of adiabatic states of each SI cassette whose properties are
+            printed: every per-state table (natural orbitals, radical character,
+            atomic charges, bond indices) and every pair table (transitions,
+            moments, transition charges, NTO, exciton and fragment descriptors)
+            lists the first SI_REKS_PRINT_STATES states and all pairs I < J
+            among them; 0 = none, -1 = all. Independent of
+            SI_REKS_STORE_STATES (what is stored): properties are computed for
+            the larger of the two. The Adiabatic states table lists every state
+            with properties or an ordered root. -*/
         options.add_int("SI_REKS_PRINT_STATES", 5);
+        /*- SI state-property blocks to compute, print and store (psi4
+            property-task style). Absent: every block below except MULTIPOLE(n)
+            orders above 2. [] : the standard set TRANSITION_DIPOLE and
+            NO_OCCUPATIONS. A list: the standard set plus the listed names
+            (case-insensitive). A block not selected is neither computed,
+            printed nor stored. Names: DIPOLE (SSR PERMANENT DIPOLES, SSR
+            DIFFERENCE DIPOLES); QUADRUPOLE (SSR QUADRUPOLES, SSR TRACELESS
+            QUADRUPOLES); MULTIPOLE(n), n >= 1 (DIPOLE and TRANSITION_DIPOLE,
+            from n = 2 also QUADRUPOLE and TRANSITION_QUADRUPOLE, from n = 3
+            SSR MULTIPOLES L=l and SSR TRANSITION MULTIPOLES L=l for l = 3..n,
+            Cartesian components in lexicographic order, origin 0);
+            TRANSITION_DIPOLE (Transitions table, SSR TRANSITION DIPOLES, SSR
+            OSCILLATOR STRENGTHS); TRANSITION_QUADRUPOLE (SSR TRANSITION
+            QUADRUPOLES); E_TDM_VEL (SSR VELOCITY TRANSITION DIPOLES, SSR
+            OSCILLATOR STRENGTHS VELOCITY); M_TDM (SSR MAGNETIC TRANSITION
+            DIPOLES, SSR ROTATORY STRENGTHS); E_TDM_VEL and M_TDM share the
+            velocity and magnetic moments table; MULLIKEN_CHARGES (SSR MULLIKEN
+            CHARGES); LOWDIN_CHARGES (SSR LOWDIN CHARGES); TRANSITION_CHARGES
+            (SSR TRANSITION MULLIKEN CHARGES, SSR TRANSITION LOWDIN CHARGES);
+            MAYER_INDICES (SSR MAYER INDICES); WIBERG_LOWDIN_INDICES (SSR
+            WIBERG LOWDIN INDICES); NO_OCCUPATIONS (SSR NATURAL OCCUPATIONS,
+            SSR NATURAL ORBITALS ACTIVE/AO STATE=k); DENSITIES (SSR 1-RDM
+            ACTIVE STATE=k, SSR 1-RDM ADIABATIC); RADICAL (SSR RADICAL
+            INDICES, SSR UNPAIRED ATOMIC POPULATIONS); NTO (SSR NTO WEIGHTS,
+            HOLES, PARTICLES); EXCITON (SSR EXCITON DESCRIPTORS, SSR
+            DIFFERENCE DENSITY EIGENVALUES, SSR CT OMEGA ATOMS, SSR EXCITON
+            HOLE/PARTICLE POPULATIONS, SSR CT FRAGMENT descriptors and
+            populations, SSR NDO AO); FRAGMENT_COUPLINGS (SSR FCD LOWDIN / FCD
+            MULLIKEN / FED COUPLINGS); ALL (every block). Blocks another
+            selected block needs are computed without being printed or stored:
+            RADICAL needs NO_OCCUPATIONS, FRAGMENT_COUPLINGS the state and
+            transition charges, NTO the exciton Omega, M_TDM the transition
+            dipoles. Config-space arrays follow REKS_REPORT_LEVEL 3. -*/
+        options.add("SI_REKS_ANALYSIS", new ArrayType());
         /*- SI state targeting, the single REKS surface-selection option:
             list-of-lists mirroring SI_REKS_CONFIGS. Inner list e = the
             0-indexed adiabatic physical roots of SI cassette e (sorted by
@@ -2054,7 +2082,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_double("REKS_FON_MICRO_BOUNDARY_SKIN", 0.05);
         /*- Verbosity of the REKS report: 1 = fatal diagnostics only, 2 = the run report
             (setup, pools, SCF trace, states, properties; the 15 lowest microstate
-            energies), 3 = extended, plus the full microstate list and the wavefunction
+            energies), 3 = extended, plus the full microstate list, the catalog counters
+            of the SI Hamiltonian (terms per coupling channel) and the wavefunction
             arrays over the config axis (SSR COEFFICIENTS, SSR HAMILTONIAN,
             SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are quadratic in the
             cassette dimension), 4 = per-iteration traces, pool maps, solver internals

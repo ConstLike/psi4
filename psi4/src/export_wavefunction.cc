@@ -59,6 +59,8 @@
 #include "psi4/libscf_solver/rohf.h"
 #include "psi4/libscf_solver/cuhf.h"
 #include "psi4/libscf_solver/reks.h"
+#include "psi4/libscf_solver/reks_analysis.h"
+#include "psi4/libscf_solver/reks_report.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libfock/v.h"
 
@@ -468,6 +470,13 @@ void export_wavefunction(py::module& m) {
              "must have that generation's active-geminal entries. Boundary clamping identical "
              "to guess_fon.",
              "gen"_a, "fon"_a, "s"_a = 0)
+        .def_static("state_label", &reks::report::state_label,
+                    "Label of 0-based root k of a cassette of spin 2S = spin2: S<k> for a singlet, "
+                    "T<k+1>, Q<k+1>, Sp, N, U, Tr for 2S = 2 .. 12.",
+                    "spin2"_a, "k"_a)
+        .def_static("valid_analysis", &reks::analysis::valid_names,
+                    "Names SI_REKS_ANALYSIS accepts: the SI state-property tasks, "
+                    "MULTIPOLE(n) and ALL.")
         .def("has_si_gradient_deck", &scf::REKS::has_si_gradient_deck,
              "True when compute_si built a deck with gradient or NAC targets "
              "(SI_REKS_GRAD / SI_REKS_NAC): reksgrad routes to the per-state analytic SI "
@@ -523,12 +532,11 @@ void export_wavefunction(py::module& m) {
         // SI accessors
         .def("SI_hamiltonian", &scf::REKS::SI_hamiltonian, "Returns SI Hamiltonian as Matrix (n x n)")
         .def("SI_energies", &scf::REKS::SI_energies,
-             "Returns physical SI eigenvalues as Vector (n_physical; null-space roots excluded), "
-             "truncated to the first SI_REKS_REPORT_STATES entries when that option caps cassette 0")
+             "Returns the physical SI eigenvalues of cassette 0 as Vector (n_physical; "
+             "null-space roots excluded)")
         .def("SI_coefficients", &scf::REKS::SI_coefficients,
-             "Returns SI eigenvectors as Matrix (rows = states, columns = configs, n x n by "
-             "default); the row count follows SI_REKS_REPORT_STATES when that option caps "
-             "cassette 0, the column count is always n")
+             "Returns the kept SI eigenvectors of cassette 0 as Matrix (rows = states: the "
+             "stored, printed and ordered ones; columns = configs, always n)")
         .def("SI_overlap", &scf::REKS::SI_overlap, "Returns SI overlap matrix as Matrix (n x n)")
         .def("mintshelper", &Wavefunction::mintshelper, "The MintsHelper object");
 

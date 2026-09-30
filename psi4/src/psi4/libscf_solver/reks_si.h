@@ -72,13 +72,13 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 /// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to
 /// rank-revealing Lowdin generalized diagonalization otherwise.
 ///
-/// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap.
-reks::SIResult diagonalize(const studio::Cassette&  si_cassette,
-                                          std::vector<double>    H,
-                                          BlockedMatrix          S,
-                                          int                    n);
+/// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap;
+/// `states` sets its state-axis counts (n_store, n_print, n_prop, n_vec) and so the
+/// eigenvector rows kept.
+reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
+                           const StateRequest& states);
 
-/// Counters of the SI Hamiltonian of si_cassette: microstates, diagonal and off-diagonal
+/// Counters of the SI Hamiltonian of si_cassette: diagonal and off-diagonal
 /// terms per coupling channel, the distinct values each channel reads, FON factors,
 /// overlap pairs (packs = the selector band of the cassette's sector, as for
 /// build_hamiltonian_overlap).
@@ -86,7 +86,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                                    const studio::SelectorPacks& packs);
 
 /// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
-/// (n = sir.n_states, i < sir.n_report()); each row sums to c_i^T S c_i = 1.
+/// (n = sir.n_states, i < sir.n_vec); each row sums to c_i^T S c_i = 1.
 std::vector<double> state_weights(const reks::SIResult& sir);
 
 }  // namespace si

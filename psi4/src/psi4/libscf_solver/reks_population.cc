@@ -44,9 +44,6 @@ namespace psi {
 namespace reks {
 namespace pop {
 
-namespace {
-
-// Columns [c0, c0 + n) of C as an nso x n matrix.
 SharedMatrix column_block(const Matrix& C, int c0, int n) {
     const int nso = C.rowdim(0);
     auto B = std::make_shared<Matrix>(nso, n);
@@ -57,6 +54,8 @@ SharedMatrix column_block(const Matrix& C, int c0, int n) {
         for (int k = 0; k < n; ++k) dst[mu][k] = src[mu][c0 + k];
     return B;
 }
+
+namespace {
 
 // M (nso x n) = A (nso x nso) B (nso x n).
 SharedMatrix left_apply(const Matrix& A, const Matrix& B) {
@@ -80,16 +79,20 @@ SharedMatrix outer(double scale, const Matrix& X, const Matrix& Y) {
     return M;
 }
 
-// base + (X rho) Y^T, rho N x N row-major, X and Y nso x N.
-SharedMatrix rank_n_update(const Matrix& base, const Matrix& X, const double* rho, const Matrix& Y) {
+// M = base + (X rho) Y^T, rho N x N row-major, X and Y nso x N; M is allocated on first use
+// and overwritten afterwards.
+void rank_n_update(const Matrix& base, const Matrix& X, const double* rho, const Matrix& Y,
+                   SharedMatrix& M) {
     const int nso = X.rowdim(0);
     const int N = X.coldim(0);
-    auto M = base.clone();
-    if (N == 0) return M;
+    if (M)
+        M->copy(base);
+    else
+        M = base.clone();
+    if (N == 0) return;
     std::vector<double> T(static_cast<size_t>(nso) * N);
     C_DGEMM('N', 'N', nso, N, N, 1.0, X.pointer(0)[0], N, const_cast<double*>(rho), N, 0.0, T.data(), N);
     C_DGEMM('N', 'T', nso, nso, N, 1.0, T.data(), N, Y.pointer(0)[0], N, 1.0, M->pointer(0)[0], nso);
-    return M;
 }
 
 // b[A * n_atom + B] = sum_{mu in A, nu in B, A != B} M_munu M_numu over the pairs nu < mu,
@@ -151,11 +154,9 @@ std::vector<double> atom_traces(const Matrix& M, const std::vector<std::vector<i
     return t;
 }
 
-DensityViews state_views(const BondViews& bv, const double* rho) {
-    DensityViews v;
-    v.DS = rank_n_update(*bv.DcS, *bv.C_act, rho, *bv.SC_act);
-    v.L = rank_n_update(*bv.Lc, *bv.HC_act, rho, *bv.HC_act);
-    return v;
+void state_views(const BondViews& bv, const double* rho, DensityViews& v) {
+    rank_n_update(*bv.DcS, *bv.C_act, rho, *bv.SC_act, v.DS);
+    rank_n_update(*bv.Lc, *bv.HC_act, rho, *bv.HC_act, v.L);
 }
 
 DensityViews ao_views(const Matrix& S, const Matrix& S_half, const Matrix& P) {

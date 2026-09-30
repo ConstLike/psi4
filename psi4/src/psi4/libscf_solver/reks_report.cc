@@ -468,8 +468,10 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
             label += "  " + spin_tag(spin2);
         }
         std::string cap_note;
-        if (c.report_states > 0)
-            cap_note = "  report: first " + std::to_string(c.report_states) + " state(s)";
+        if (c.store_states == 0)
+            cap_note = "  store: no state properties";
+        else if (c.store_states > 0)
+            cap_note = "  store: first " + std::to_string(c.store_states) + " state(s)";
         outfile->Printf("      cassette  dim  label\n");
         outfile->Printf("      %-8zu  %-4d %s%s\n", e, dim, label.c_str(), cap_note.c_str());
 
@@ -540,6 +542,8 @@ void append_value_table(std::string& buf, const std::string& corner,
 void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int spin2,
                           bool damping) {
     if (!reports(2)) return;
+    // Catalog counters (sir.stats) are filled and printed from REKS_REPORT_LEVEL 3 up.
+    const bool counters = reports(3);
     const reks::HamiltonianStats& st = sir.stats;
     const int n = sir.n_states;
     const int n_pairs = n * (n - 1) / 2;
@@ -555,40 +559,51 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
 
-    // Counter column as wide as its largest entry (the term count), at least 6.
-    const int wc = std::max(6, static_cast<int>(std::to_string(st.diag_terms + off_terms).size()));
+    // Counter column as wide as its largest entry, at least 6.
+    const long long widest = counters ? st.diag_terms + off_terms : n + n_pairs;
+    const int wc = std::max(6, static_cast<int>(std::to_string(widest).size()));
     append_subsection(buf, "Hamiltonian");
     put("      %-20s%*d\n", "Configurations", wc, n);
-    put("      %-20s%*d\n", "Microstates", wc, st.n_microstates);
-    put("      %-20s%*d     diagonal %d, off-diagonal %d (%d coupled, %d zero)\n",
-        "Matrix elements", wc, n + n_pairs, n, n_pairs, st.n_coupled, n_pairs - st.n_coupled);
-    put("      %-20s%*lld     diagonal %lld, off-diagonal %lld (%lld FON factors)\n", "Terms", wc,
-        st.diag_terms + off_terms, st.diag_terms, off_terms, st.fon_factors);
+    put("      %-20s%*d\n", "Microstates", wc,
+        static_cast<int>(cassette.microstates_active.size()));
+    if (counters) {
+        put("      %-20s%*d     diagonal %d, off-diagonal %d (%d coupled, %d zero)\n",
+            "Matrix elements", wc, n + n_pairs, n, n_pairs, st.n_coupled, n_pairs - st.n_coupled);
+        put("      %-20s%*lld     diagonal %lld, off-diagonal %lld (%lld FON factors)\n", "Terms",
+            wc, st.diag_terms + off_terms, st.diag_terms, off_terms, st.fon_factors);
+    } else {
+        put("      %-20s%*d     diagonal %d, off-diagonal %d\n", "Matrix elements", wc,
+            n + n_pairs, n, n_pairs);
+    }
     if (n < 2) {
         outfile->Printf(buf);
         return;
     }
 
-    static const char* const channel[reks::HamiltonianStats::kChannels] = {
-        "microstate energies E_L", "spin-Fock differences (F^a - F^b)_pq", "Lagrangians eps_pq",
-        "active ERI (pq|rs)"};
-    const std::string rule = table_rule(71);
-    put("\n      %-38s%7s%10s%17s\n", "off-diagonal channel", "pairs", "terms", "distinct values");
-    buf.append(rule);
-    for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c)
-        put("      %-38s%7d%10lld%17d\n", channel[c], st.pairs[c], st.terms[c], st.distinct[c]);
-    buf.append(rule);
-    std::string legend = "What the off-diagonal elements H_ij are built from. pairs = configuration "
-                         "pairs using the channel (a pair may use several), terms = summands, "
-                         "distinct values = different numbers read.";
-    if (damping && st.n_damped > 0) {
-        std::string d;
-        append_printf(d, " DFT damping %.3f exp(-%.2f dE^4) on the %d pairs coupled through "
-                         "(pq|rs) alone.",
-                      reks::si::kDampScale, reks::si::kDampExponent, st.n_damped);
-        legend += d;
+    std::string damping_note;
+    if (damping && (!counters || st.n_damped > 0)) {
+        append_printf(damping_note, " DFT damping %.3f exp(-%.2f dE^4) on the ",
+                      reks::si::kDampScale, reks::si::kDampExponent);
+        if (counters) append_printf(damping_note, "%d ", st.n_damped);
+        damping_note += "pairs coupled through (pq|rs) alone.";
     }
-    append_legend(buf, legend);
+    if (counters) {
+        static const char* const channel[reks::HamiltonianStats::kChannels] = {
+            "microstate energies E_L", "spin-Fock differences (F^a - F^b)_pq",
+            "Lagrangians eps_pq", "active ERI (pq|rs)"};
+        const std::string rule = table_rule(71);
+        put("\n      %-38s%7s%10s%17s\n", "off-diagonal channel", "pairs", "terms",
+            "distinct values");
+        buf.append(rule);
+        for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c)
+            put("      %-38s%7d%10lld%17d\n", channel[c], st.pairs[c], st.terms[c],
+                st.distinct[c]);
+        buf.append(rule);
+        append_legend(buf, "What the off-diagonal elements H_ij are built from. pairs = "
+                           "configuration pairs using the channel (a pair may use several), "
+                           "terms = summands, distinct values = different numbers read." +
+                               damping_note);
+    }
 
     // Reduced coupling V_ij = H_ij - S_ij (H_ii + H_jj) / 2 (= H_ij when S = I).
     std::vector<double> d(n);
@@ -636,7 +651,9 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
                 oj = j;
             }
         }
-    n_vanish -= n_pairs - st.n_coupled;  // pairs absent from the catalog are zero anyway
+    // Pairs absent from the catalog are zero anyway; split off when the counters are known.
+    const int n_absent = counters ? n_pairs - st.n_coupled : 0;
+    n_vanish -= n_absent;
     const std::string lab0 = state_label(spin2, 0);
     const double lower = d[best] - sir.energies[0];
     put("\n      SI lowers %s by %.3f mEh (%.3f eV) below the best configuration, %s.\n",
@@ -655,26 +672,32 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
         put("      %-22s%s couples to %d of %d others, %s to %d\n", "connectivity",
             name(static_cast<int>(dmax - deg.begin())).c_str(), *dmax, n - 1,
             name(static_cast<int>(dmin - deg.begin())).c_str(), *dmin);
-    if (n_pairs - st.n_coupled + n_vanish > 0)
+    if (counters && n_absent + n_vanish > 0)
         put("      %-22s%d of %d: %d absent from the catalog, %d vanish at this geometry\n",
-            "zero couplings", n_pairs - st.n_coupled + n_vanish, n_pairs, n_pairs - st.n_coupled,
-            n_vanish);
+            "zero couplings", n_absent + n_vanish, n_pairs, n_absent, n_vanish);
+    else if (n_vanish > 0)
+        put("      %-22s%d of %d\n", "zero couplings", n_vanish, n_pairs);
     if (oi >= 0)
         put("      %-22s<%s|%s> = %.6f\n", "largest overlap", name(oi).c_str(), name(oj).c_str(),
             sir.overlap.at(oi, oj));
-    const int n_rep = sir.n_report();
+    const int n_rep = sir.n_vec;
     put("      %-22sconfigurations %.3f eV (%s .. %s), states %.3f eV\n", "span",
         (d[worst] - d[best]) * pc_hartree2ev, name(best).c_str(), name(worst).c_str(),
         (sir.energies[n_rep - 1] - sir.energies[0]) * pc_hartree2ev);
-    put("      %-22s%lld off-diagonal terms read %d distinct numbers\n", "reuse", off_terms, reuse);
-    append_legend(buf, s_is_i ? "V = coupling H_ij of two configurations, dH = H_ii - H_jj; "
-                                "|V/dH| > 1 = strong mixing (pairs with |dH| below 1e-6 Eh, "
-                                "degenerate, left out)."
-                              : "V = coupling of two configurations, H_ij - S_ij (H_ii + H_jj)/2 "
-                                "(overlap removed), zero below 1e-9 Eh; dH = H_ii - H_jj; "
-                                "|V/dH| > 1 = strong mixing (pairs with |dH| below 1e-6 Eh, "
-                                "degenerate, left out); overlap = <i|j> of two configurations "
-                                "of different pairing schemes.");
+    if (counters)
+        put("      %-22s%lld off-diagonal terms read %d distinct numbers\n", "reuse", off_terms,
+            reuse);
+    append_legend(buf, std::string(s_is_i
+                                       ? "V = coupling H_ij of two configurations, dH = H_ii - "
+                                         "H_jj; |V/dH| > 1 = strong mixing (pairs with |dH| "
+                                         "below 1e-6 Eh, degenerate, left out)."
+                                       : "V = coupling of two configurations, H_ij - S_ij (H_ii "
+                                         "+ H_jj)/2 (overlap removed), zero below 1e-9 Eh; dH = "
+                                         "H_ii - H_jj; |V/dH| > 1 = strong mixing (pairs with "
+                                         "|dH| below 1e-6 Eh, degenerate, left out); overlap = "
+                                         "<i|j> of two configurations of different pairing "
+                                         "schemes.") +
+                           (counters ? "" : damping_note));
     outfile->Printf(buf);
 }
 
@@ -691,8 +714,9 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
         put("    %-20sS = I (no overlapping pair)\n", "Overlap");
         put("    %-20sH c = E c, dimension %d\n", "Eigenproblem", n);
     } else {
-        put("    %-20sS != I: %d of %d pairs overlap (%lld terms), %d blocks\n", "Overlap",
-            n_overlap, n_pairs, sir.stats.overlap_terms, S.n_blocks());
+        put("    %-20sS != I: %d of %d pairs overlap", "Overlap", n_overlap, n_pairs);
+        if (reports(3)) put(" (%lld terms)", sir.stats.overlap_terms);
+        put(", %d blocks\n", S.n_blocks());
         put("    %-20sH c = E S c, dimension %d\n", "Eigenproblem", n);
     }
     const int n_null = sir.n_states - sir.n_physical - sir.n_ghost;
@@ -708,7 +732,6 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     outfile->Printf(buf);
 }
 
-int n_print_states(int n_rep, int n_cap) { return n_cap > 0 ? std::min(n_rep, n_cap) : n_rep; }
 
 std::string print_cap_note(int spin2, int n_print, int n_rep) {
     if (n_print >= n_rep) return "";
@@ -722,7 +745,7 @@ std::string print_cap_note(int spin2, int n_print, int n_rep) {
 void print_adiabatic_states(const reks::SIResult& sir, const studio::Cassette& cassette, int K,
                             int spin2, const EnergyReference& ref) {
     if (!reports(2)) return;
-    const int n_rep = sir.n_report();
+    const int n_rep = sir.n_vec;
     if (n_rep < 1) return;
     const int n = sir.n_states;
     const std::vector<double> w = si::state_weights(sir);
@@ -785,9 +808,9 @@ void print_adiabatic_states(const reks::SIResult& sir, const studio::Cassette& c
         legend += " " + std::to_string(sir.n_ghost) + " root(s) more than " + win +
                   " Eh above the lowest one removed as ghosts of nearly dependent configurations.";
     }
-    if (n_rep < sir.n_physical && sir.report_cap > 0)
+    if (n_rep < sir.n_physical)
         legend += " First " + std::to_string(n_rep) + " of " + std::to_string(sir.n_physical) +
-                  " physical states (SI_REKS_REPORT_STATES).";
+                  " physical states (SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES).";
     append_legend(buf, legend);
     outfile->Printf(buf);
 }
@@ -1079,7 +1102,7 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
 namespace {
 
 /// True when the caller may print now; otherwise prints the "needs level N" line and
-/// returns false. nsi is the full config-axis dimension, uncapped by report_cap.
+/// returns false. nsi is the full config-axis dimension.
 bool si_matrix_reports(const char* title, int nsi) {
     const int min_level = nsi > kSIMatrixReportDim ? 4 : 2;
     if (reports(min_level)) return true;

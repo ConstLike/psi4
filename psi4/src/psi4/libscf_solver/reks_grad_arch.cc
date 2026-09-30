@@ -192,8 +192,17 @@ void diag_dH_all(const Cassette& cassette, int K,
     }
 }
 
-// Root m's eigenvector: row m of the cassette's coeffs (stride n_states).
+int nac_cassette(const std::vector<std::vector<int>>& orders) {
+    for (size_t e = 0; e < orders.size(); ++e)
+        if (!orders[e].empty()) return static_cast<int>(e);
+    return 0;
+}
+
+// Root m's eigenvector: row m of the cassette's coeffs (n_vec rows, stride n_states).
 static std::vector<double> coeff_row(const SIResult& res, int m) {
+    if (m >= res.n_vec)
+        throw std::runtime_error("REKS grad: root " + std::to_string(m) + " has no eigenvector "
+                                 "row (" + std::to_string(res.n_vec) + " kept).");
     const auto first = res.coeffs.begin() + static_cast<std::ptrdiff_t>(m) * res.n_states;
     return std::vector<double>(first, first + res.n_states);
 }
@@ -292,13 +301,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
             throw std::runtime_error(
                 "REKS grad::make_grad_deck: NAC pairs ordered but no SIResult.");
         }
-        int e_nac = 0;
-        for (size_t e = 0; e < orders.size(); ++e) {
-            if (!orders[e].empty()) {
-                e_nac = static_cast<int>(e);
-                break;
-            }
-        }
+        const int e_nac = nac_cassette(orders);
         const SIResult& res = si_results[e_nac];
 
         std::vector<std::array<int, 2>> pair_list = nac_orders;

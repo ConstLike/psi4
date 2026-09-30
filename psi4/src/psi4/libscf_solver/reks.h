@@ -30,6 +30,7 @@
 #define REKS_H
 
 #include "hf.h"
+#include "reks_analysis.h"
 #include "reks_si_types.h"
 #include "reks_arch.h"
 #include "reks_cassette.h"
@@ -47,7 +48,6 @@
 #include "reks_diis_state.h"
 #include "reks_scf.h"
 #include "reks_si.h"
-#include "reks_rdm.h"
 #include "reks_naturals.h"
 #include "reks_population.h"
 #include "reks_report.h"
@@ -55,6 +55,7 @@
 #include "reks_grad_arch.h"
 #include "reks_stage.h"
 #include "psi4/libfock/v.h"
+#include <algorithm>
 #include <vector>
 #include <memory>
 #include <utility>
@@ -104,6 +105,9 @@ class REKS : public HF {
 
     /// SI_REKS_PRINT_STATES: states per cassette the per-state and pair tables print (0 = all).
     int si_print_states_ = 5;
+
+    /// SI_REKS_ANALYSIS: the state-property blocks computed, printed and stored.
+    reks::analysis::Request si_analysis_ = reks::analysis::all_tasks();
 
     /// Built once at init from the SA cassette and si_cassettes_ (see CallSheet).
     reks::studio::CallSheet call_sheet_;
@@ -265,6 +269,21 @@ class REKS : public HF {
             for (const auto& r : grad_orders)
                 if (!r.empty()) return true;
             return false;
+        }
+        /// Eigenvector rows cassette e needs: 1 + its highest ordered root (gradient,
+        /// property or NAC pair), -1 when a list orders every root, 0 when none.
+        [[nodiscard]] int rows(size_t e) const {
+            int top = -1;
+            for (const auto* lists : {&grad_orders, &prop_orders}) {
+                if (e >= lists->size()) continue;
+                for (int m : (*lists)[e]) {
+                    if (m == -1) return -1;
+                    top = std::max(top, m);
+                }
+            }
+            if (static_cast<int>(e) == reks::studio::grad::nac_cassette(grad_orders))
+                for (const auto& p : nac_orders) top = std::max({top, p[0], p[1]});
+            return top + 1;
         }
     };
     [[nodiscard]] ResponseRequest parse_response_request() const;
@@ -704,8 +723,9 @@ class REKS : public HF {
     /// block <I|E_pq|J> with I the lower state: the electric moment is even under
     /// I <-> J, the magnetic and velocity moments and the rotatory strengths odd.
     struct SIProperties {
-        /// Every member is sized over the reported states n_rep = SIResult::n_report():
-        /// n_pairs = n_rep*(n_rep-1)/2, and si_pair_index takes n_rep as its bound.
+        /// Every member is sized over the property states n_rep = SIResult::n_prop:
+        /// n_pairs = n_rep*(n_rep-1)/2, and si_pair_index takes n_rep as its bound. A
+        /// member of a block SI_REKS_ANALYSIS does not compute is empty.
         std::vector<std::array<double, 3>> perm_dipole;   ///< [n_rep]
         std::vector<std::array<double, 3>> trans_dipole;  ///< [n_pairs] <I|mu|J>, mu = -r
         std::vector<std::array<double, 3>> vel_dipole;    ///< [n_pairs] <I|nabla|J>
@@ -725,10 +745,10 @@ class REKS : public HF {
         std::vector<double> tr_charges_M, tr_charges_L;  ///< [n_pairs * n_atom]
         /// Mayer and Wiberg-Lowdin bond indices of the state densities, [n_rep * n_atom^2].
         std::vector<double> mayer, wiberg;
-        /// Adiabatic 1-RDM tensor, block-row stride n_rep: block [I*n_rep+J]*N_act^2.
-        /// Diagonal (I=J) = permanent state density; off-diagonal (I!=J) = ordered
-        /// transition 1-RDM <I|E_pq|J>. Empty when no diabatic RDM.
-        std::vector<double> rho_adiab;
+        /// Moments of order l = 3..multipole_order, entry l - 3, Cartesian components in
+        /// ao_multipoles order (n_comp = (l+1)(l+2)/2, nuclear + electronic, origin 0):
+        /// states [n_rep * n_comp], transitions <I|M|J> [n_pairs * n_comp].
+        std::vector<std::vector<double>> mpole, tr_mpole;
     };
 
     /// Cassette-independent one-electron property integrals over the frozen orbitals
@@ -738,7 +758,9 @@ class REKS : public HF {
     /// blocks carry cross-state content. Origin (0,0,0) of the frame throughout.
     /// The quadrupole Q_ab = -r_a r_b follows the same pattern (components xx,xy,xz,
     /// yy,yz,zz); the atomic population operators g^A_pq (reks::pop::atom_operators)
-    /// carry the core populations separately.
+    /// carry the core populations separately. Each group is built only when a computed
+    /// SI_REKS_ANALYSIS block reads it (reks::analysis::Request::needs_*); the others
+    /// stay empty.
     struct PropertyIntegralCache {
         std::array<double, 3> mu_nuc  = {0.0, 0.0, 0.0};
         std::array<double, 3> mu_core = {0.0, 0.0, 0.0};
@@ -751,19 +773,35 @@ class REKS : public HF {
         std::vector<double> gM, gL;         ///< [A*N_act^2 + p*N_act+q] Mulliken / Lowdin
         std::vector<double> qM_core, qL_core;  ///< [A] core populations
         std::vector<double> Z;              ///< [A] nuclear charges
+        std::vector<SharedMatrix> ao_dipole;      ///< AO dipole integrals (3)
+        std::vector<SharedMatrix> ao_quadrupole;  ///< AO quadrupole integrals (6)
+        /// Components of the orders l = 3..multipole_order in ao_multipoles order:
+        /// active blocks [comp][p*N_act+q], nuclear and core parts [comp].
+        int multipole_order = 0;
+        std::vector<std::vector<double>> mp_act;
+        std::vector<double> mp_nuc, mp_core;
     };
 
-    /// Build the cassette-independent property integrals; bv supplies the metric
-    /// views of the same orbitals for the population operators.
+    /// Post-SI results the CP-REKS response (build_response_data) reads again, kept from
+    /// the property pass in finalize() and released by the response: the adiabatic 1-RDM
+    /// of every SI cassette (empty without a diabatic RDM) and the AO multipole integrals.
+    struct PostSiReuse {
+        std::vector<std::vector<double>> rho_adiab;
+        std::vector<SharedMatrix> ao_dipole, ao_quadrupole;
+    };
+    PostSiReuse post_si_reuse_;
+
+    /// Build the cassette-independent property integrals the blocks of si_analysis_
+    /// read; bv supplies the metric views of the same orbitals for the population
+    /// operators.
     PropertyIntegralCache build_property_integral_cache(const reks::pop::BondViews& bv) const;
 
-    /// Pure: permanent dipoles and quadrupoles, electric/velocity/magnetic
-    /// transition moments, oscillator and rotatory strengths, transition
-    /// quadrupoles, atomic charges of states and pairs and the bond indices of
-    /// the states for the given SI cassette and its diagonalized result.
-    SIProperties compute_state_properties(const reks::studio::Cassette& cassette,
-                                          const reks::SIResult& sir,
-                                          const reks::rdm::DiabaticRdm& rho_diab,
+    /// Pure: the task groups of si_analysis_ over the adiabatic 1-RDM rho_adiab (block-row
+    /// stride sir.n_prop) -- permanent multipoles; electric transition moments with f_len;
+    /// velocity / magnetic moments with f_vel and rotatory strengths; atomic charges of
+    /// states and pairs; bond indices of the states. A group not computed stays empty.
+    SIProperties compute_state_properties(const reks::SIResult& sir,
+                                          const std::vector<double>& rho_adiab,
                                           const PropertyIntegralCache& ints,
                                           const reks::pop::BondViews& bv) const;
 
@@ -782,14 +820,16 @@ class REKS : public HF {
         std::vector<double> particles;  ///< [n_trans * n_active^2] V, row q, column k
     };
 
-    /// Pure; empty when rho_adiab is empty or n_report < 2.
+    /// Pure; empty when rho_adiab is empty or n_prop < 2.
     StateNTO compute_state_nto(const reks::SIResult& sir,
                                const std::vector<double>& rho_adiab) const;
 
     /// Transition quadrupoles, atomic and transition charges and bond indices of the first
-    /// n_print states and the pairs among them.
+    /// n_print states and the pairs among them, each table when si_analysis_ requests it;
+    /// props is packed over n_rep states.
     void print_state_populations(const SIProperties& props,
-                                 const reks::studio::Cassette& cassette, int n_print) const;
+                                 const reks::studio::Cassette& cassette, int n_rep,
+                                 int n_print) const;
 
     /// NTO weights, participation ratio and Omega (exc) of the pairs among the first
     /// n_print states.
@@ -800,10 +840,11 @@ class REKS : public HF {
     /// of every pair as "SSR NTO HOLES/PARTICLES AO ROOT I -> ROOT J" under " K=<K>",
     /// sector-qualified; primary_alias adds the bare names of the weights and of the
     /// pairs I = 0 (set_array_variable clones, so pairs I > 0 carry the K name only).
-    void register_nto_wfn_variables(int K, int s, const StateNTO& nto, const SharedMatrix& C_act,
-                                    bool primary_alias);
+    /// Only pairs among the leading n_store states are registered.
+    void register_nto_wfn_variables(int K, int s, const StateNTO& nto, int n_store,
+                                    const SharedMatrix& C_act, bool primary_alias);
 
-    /// Always-on MO-consistency block (Ca vs Ca_fock_transform; window around active).
+    /// MO-consistency block: Ca vs Ca_fock_transform in a window around the active orbitals.
     void print_mo_consistency() const;
 
     /// Debug-only F_REKS_MO block (off-diag occ/act -> 0 at convergence).
@@ -825,8 +866,9 @@ class REKS : public HF {
     /// generation, scheme) the cassette populates, labelled by generation_letter.
     void print_fon_table(const reks::studio::Cassette& cassette) const;
 
-    /// Transitions (dE, electric moment, f_len) and velocity / magnetic moments (f_vel,
-    /// R_vel) of the pairs among the first n_print states.
+    /// Transitions (dE, electric moment, f_len; TRANSITION_DIPOLE) and velocity / magnetic
+    /// moments (f_vel, R_vel; E_TDM_VEL or M_TDM) of the pairs among the first n_print
+    /// states.
     void print_state_transitions(const SIProperties& props,
                                  const reks::studio::Cassette& cassette,
                                  const reks::SIResult& sir, int n_print) const;
@@ -835,12 +877,19 @@ class REKS : public HF {
     /// base when primary_alias). Run sector s qualifies the names for s > 0
     /// ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.
     /// Arrays over the config axis (coefficients, Hamiltonian, overlap, diabatic
-    /// 1-RDM) are exported from REKS_REPORT_LEVEL 3 up and carry no bare alias.
+    /// 1-RDM) are exported from REKS_REPORT_LEVEL 3 up and carry no bare alias; the
+    /// property arrays of the blocks si_analysis_ requests.
     void register_si_wfn_variables(int K, int s,
                                    const reks::SIResult& sir,
                                    const SIProperties& props,
                                    bool primary_alias,
                                    const reks::rdm::DiabaticRdm& rho_diab);
+
+    /// DENSITIES: "SSR 1-RDM ACTIVE STATE=k" (N_act x N_act, bare alias when
+    /// primary_alias) of the leading n_store states and "SSR 1-RDM ADIABATIC" (K-suffixed
+    /// only; rows I*n_store+J, cols p*N_act+q) gathered from rho_adiab (stride n_prop).
+    void register_density_wfn_variables(int K, int s, const std::vector<double>& rho_adiab,
+                                        int n_prop, int n_store, bool primary_alias);
 
     /// Pure; returns empty when SI data is missing or the catalog carries no diabatic RDM.
     /// rho_adiab is the adiabatic 1-RDM tensor from rdm::adiabatic.
@@ -855,13 +904,16 @@ class REKS : public HF {
                              const reks::SIResult& sir,
                              const reks::rdm::DiabaticRdm& rho_diab, int n_print) const;
 
-    /// Register NO data as wfn variables: " K=<K>" per module, " STATE=<k>" per state;
-    /// also bare aliases when primary_alias. Run sector s qualifies the names for
+    /// Register NO data as wfn variables (natural occupations, natural orbitals in the
+    /// active and AO basis): " K=<K>" per module, " STATE=<k>" per state; also bare
+    /// aliases when primary_alias. Run sector s qualifies the names for
     /// s > 0 ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.
-    /// Exports every state nos carries, i.e. the reported states.
+    /// Exports the leading min(n_store, nos.n_states) states; C_act = the active AO
+    /// columns (nso x N) the AO natural orbitals are expanded over.
     void register_natural_wfn_variables(
         int K, int s,
         const reks::StateNaturalOrbitals& nos,
+        int n_store, const SharedMatrix& C_act,
         bool primary_alias);
 
     /// Radical indices of the first n_print states; atomic unpaired populations are
@@ -869,17 +921,17 @@ class REKS : public HF {
     void print_state_radical(const reks::naturals::RadicalIndices& rad,
                              const reks::studio::Cassette& cassette, int n_print) const;
 
-    /// Register "SSR RADICAL INDICES" (n_rep x [y0, y1, N_D, N_U, N_U,nl], bare alias when
-    /// primary_alias) and "SSR UNPAIRED ATOMIC POPULATIONS" (n_rep x n_atom, K-suffixed
-    /// only), sector-qualified.
+    /// Register "SSR RADICAL INDICES" (n x [y0, y1, N_D, N_U, N_U,nl], bare alias when
+    /// primary_alias) and "SSR UNPAIRED ATOMIC POPULATIONS" (n x n_atom, K-suffixed
+    /// only), sector-qualified, for the leading n = min(n_store, rad.n_states) states.
     void register_radical_wfn_variables(int K, int s, const reks::naturals::RadicalIndices& rad,
-                                        bool primary_alias);
+                                        int n_store, bool primary_alias);
 
     /// Exciton and charge-transfer descriptors and natural difference orbitals of every
     /// pair I < J of the reported states (reks::pop::exciton_descriptors), from the
     /// ordered blocks rho^(IJ) and the difference densities rho^(JJ) - rho^(II), entries
     /// ordered by si_pair_index(I, J, n_rep); atom_fragment maps atoms to the molecule's
-    /// fragments (empty for one fragment). Empty when rho_adiab is empty or n_report < 2.
+    /// fragments (empty for one fragment). Empty when rho_adiab is empty or n_prop < 2.
     std::vector<reks::pop::ExcitonDescriptors> compute_state_exciton(
         const reks::SIResult& sir, const std::vector<double>& rho_adiab,
         const PropertyIntegralCache& ints, const std::vector<int>& atom_fragment) const;
@@ -899,10 +951,11 @@ class REKS : public HF {
     /// OMEGA ATOMS", "SSR EXCITON HOLE/PARTICLE POPULATIONS" (n_pairs x n_atom), "SSR CT
     /// FRAGMENT HOLE/PARTICLE POPULATIONS" (n_pairs x n_frag) and the AO natural difference
     /// orbitals C_act V as "SSR NDO AO ROOT I -> ROOT J" (nso x n_active); exc holds the
-    /// pairs I < J of n_rep reported states.
+    /// pairs I < J of n_rep states, the pairs of the leading n_store are registered.
     void register_exciton_wfn_variables(int K, int s,
                                         const std::vector<reks::pop::ExcitonDescriptors>& exc,
-                                        int n_rep, const SharedMatrix& C_act, bool primary_alias);
+                                        int n_rep, int n_store, const SharedMatrix& C_act,
+                                        bool primary_alias);
 
     /// FCD (Lowdin, Mulliken) couplings of the pairs among the first n_print states and FED
     /// couplings of the pairs of excited ones, per fragment pair F < G, in Eh and meV.
@@ -910,10 +963,12 @@ class REKS : public HF {
                                   const reks::studio::Cassette& cassette, int n_print) const;
 
     /// Register K-suffixed, sector-qualified, F and G 1-based: "SSR FCD LOWDIN COUPLINGS F G",
-    /// "SSR FCD MULLIKEN COUPLINGS F G" (n_rep x n_rep) and "SSR FED COUPLINGS F G"
-    /// ((n_rep-1) x (n_rep-1), excited states 1..n_rep-1; only for n_rep >= 3).
+    /// "SSR FCD MULLIKEN COUPLINGS F G" (m x m) and "SSR FED COUPLINGS F G"
+    /// ((m-1) x (m-1), excited states 1..m-1), m = min(n_store, n_rep): the leading blocks
+    /// of the couplings computed over the n_rep states.
     void register_coupling_wfn_variables(int K, int s,
-                                         const std::vector<reks::pop::FragmentCouplings>& cpl);
+                                         const std::vector<reks::pop::FragmentCouplings>& cpl,
+                                         int n_store);
 
     /// Extended Koopmans' theorem of one state from its energy-derivative pair
     /// (W, D) in the reel_.Ca_fock_transform MO basis (reks_ekt.h): solve at
@@ -921,9 +976,11 @@ class REKS : public HF {
     /// name_of("EKT IONIZATION ENERGIES" | "EKT POLE STRENGTHS" |
     /// "EKT NATURAL OCCUPATIONS" | "DYSON ORBITALS MO" | "DYSON ORBITALS AO").
     /// sector selects the spin manifold (a non-singlet one is spin-averaged); the table
-    /// is the subsection state_label, `density` names D in its footer.
+    /// is the subsection state_label, `density` names D in its footer, its rows carry
+    /// mo_label (= mo_labels()).
     void publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
                      const std::string& state_label, const std::string& density,
+                     const std::vector<std::string>& mo_label,
                      const std::function<std::string(const std::string&)>& name_of);
 
     /// MO labels "<energy rank><irrep>", active MOs with their letter: "8A (b)".

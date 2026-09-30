@@ -2336,9 +2336,11 @@ def scf_helper(name, post_scf=True, **kwargs):
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
             reks_followed = (cassette, k, e_state)
 
-    # We always would like to print a little property information. A REKS run that
-    # follows an SI state skips it: the SCF density is the SA ensemble's, not the state's.
-    if kwargs.get('scf_do_properties', True) and reks_followed is None:
+    # We always would like to print a little property information. A REKS run skips it:
+    # its SCF density is the SA ensemble's, not a state's; SI state properties come from
+    # SI_REKS_ANALYSIS and SI_REKS_PROPERTY_FOR.
+    is_reks = isinstance(scf_wfn, core.REKS)
+    if kwargs.get('scf_do_properties', True) and not is_reks:
         oeprop = core.OEProp(scf_wfn)
         oeprop.set_title("SCF")
 
@@ -2364,8 +2366,11 @@ def scf_helper(name, post_scf=True, **kwargs):
             obj.set_variable("CURRENT DIPOLE", obj.variable("SCF DIPOLE"))  # P::e SCF
 
     # REKS: CURRENT DIPOLE follows the CURRENT ENERGY redirect. The followed SI root
-    # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it no dipole
-    # pairs with the root's energy, so CURRENT DIPOLE is unset.
+    # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it, and on an
+    # SA-REKS target, no dipole pairs with the energy, so CURRENT DIPOLE is unset.
+    if is_reks and reks_followed is None:
+        for obj in [core, scf_wfn]:
+            obj.del_variable("CURRENT DIPOLE")
     if reks_followed is not None:
         cassette, k, e_state = reks_followed
         label = _reks_state_label(scf_wfn, cassette, k)
@@ -3666,6 +3671,28 @@ def run_scf_property(name, **kwargs):
     optstash = proc_util.scf_set_reference_local(name)
 
     properties = kwargs.pop('properties')
+
+    # REKS: the properties are the SI state analyses (SI_REKS_ANALYSIS); no OEProp on the
+    # SA ensemble density, no SCF linear response.
+    if core.get_option("SCF", "REFERENCE") == "REKS":
+        valid = core.REKS.valid_analysis()
+        tasks = [prop.upper() for prop in properties]
+        for task in tasks:
+            if task in valid or re.fullmatch(r"MULTIPOLES?\(\s*\d+\s*\)", task):
+                continue
+            if task in response.scf_response.property_dicts:
+                raise ValidationError(f"SCF Property: '{task}' is a linear-response property, "
+                                      "not available for REFERENCE REKS.")
+            alt = p4util.text.find_approximate_string_matches(task, valid, 2)
+            hint = f" Did you mean? {' '.join(alt)}" if alt else ""
+            raise ValidationError(f"SCF Property: REKS state analysis '{task}' is not recognized.{hint}")
+        optstash_si = p4util.OptionsState(["SI_REKS_ANALYSIS"])
+        core.set_global_option("SI_REKS_ANALYSIS", tasks)
+        scf_wfn = run_scf(name, scf_do_properties=False, do_timer=False, **kwargs)
+        optstash_si.restore()
+        core.tstop()
+        optstash.restore()
+        return scf_wfn
 
     # What response do we need?
     response_list_vals = list(response.scf_response.property_dicts)

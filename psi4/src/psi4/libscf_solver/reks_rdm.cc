@@ -236,11 +236,11 @@ std::vector<double> residual_antisym_block(
 
 std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
                               const studio::Cassette&  si_cassette,
-                              const reks::SIResult& sir) {
-    if (sir.n_states < 1) return {};
+                              const reks::SIResult& sir, int n) {
+    if (sir.n_states < 1 || n < 1) return {};
 
     const int    n_si  = sir.n_states;
-    const int    n_rep = sir.n_report();
+    const int    n_rep = n;
     const int    N_act = si_cassette.n_active_orbitals();
     const size_t N2    = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
 
@@ -251,14 +251,12 @@ std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
             ") must match sir.n_states (" + std::to_string(n_si) + ")");
     }
 
-    // Precondition: n_physical <= n_states; coeffs holds the presented states as
-    // rows 0..n_show-1, and n_rep <= n_show bounds the read below.
-    const size_t n_coeff_rows = static_cast<size_t>(sir.n_show(n_si));
-    if (sir.n_physical > n_si ||
-        sir.coeffs.size() != n_coeff_rows * static_cast<size_t>(n_si)) {
+    // Precondition: coeffs holds n_vec rows and n <= n_vec bounds the read below.
+    if (n_rep > sir.n_vec ||
+        sir.coeffs.size() != static_cast<size_t>(sir.n_vec) * static_cast<size_t>(n_si)) {
         throw PSIEXCEPTION(
-            "rdm::adiabatic: expects n_physical <= n_states and coeffs sized "
-            "n_show(n_states)*n_states (got n_physical=" + std::to_string(sir.n_physical) +
+            "rdm::adiabatic: expects n <= n_vec and coeffs sized n_vec*n_states (got n=" +
+            std::to_string(n_rep) + ", n_vec=" + std::to_string(sir.n_vec) +
             ", n_states=" + std::to_string(n_si) +
             ", coeffs=" + std::to_string(sir.coeffs.size()) + ")");
     }

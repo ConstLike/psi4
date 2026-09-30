@@ -145,8 +145,10 @@ no_dipole = 0.0 if wfn.has_array_variable(followed_dipole) else 1.0
 compare_values(1.0, no_dipole, 12, "energy() selector: no relaxed dipole published")  #TEST
 compare_values(1.0, current_dipole_absent(wfn), 12, "energy() selector: CURRENT DIPOLE absent on wfn and core")  #TEST
 
-# (c) SA target: CURRENT DIPOLE stays the SCF (SA-REKS) dipole.
+# (c) SA target: the SA-REKS ensemble density is not a state's, so no OEProp pass runs:
+# no SCF DIPOLE and no CURRENT DIPOLE.
 fresh_run()
 _, wfn = psi4.energy("hf", return_wfn=True)
-compare_values(np.asarray(wfn.variable("SCF DIPOLE")), np.asarray(wfn.variable("CURRENT DIPOLE")), 12, "SA: wfn CURRENT DIPOLE == SCF DIPOLE")  #TEST
-compare_values(np.asarray(psi4.variable("SCF DIPOLE")), np.asarray(psi4.variable("CURRENT DIPOLE")), 12, "SA: core CURRENT DIPOLE == SCF DIPOLE")  #TEST
+compare_values(1.0, current_dipole_absent(wfn), 12, "SA: CURRENT DIPOLE absent on wfn and core")  #TEST
+no_scf_dipole = 0.0 if wfn.has_variable("SCF DIPOLE") else 1.0
+compare_values(1.0, no_scf_dipole, 12, "SA: no SCF DIPOLE of the ensemble density")  #TEST

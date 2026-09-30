@@ -130,10 +130,11 @@ void append_value_table(std::string& buf, const std::string& corner,
                         const std::vector<std::string>& rows, const std::vector<std::string>& cols,
                         const std::function<double(int, int)>& value);
 
-/// "Hamiltonian" subsection of an SI cassette (spin 2S): counters of sir.stats, the
-/// off-diagonal channel table and the facts read off H and S (SI lowering, strongest
-/// coupling and mixing, connectivity, zero couplings, largest overlap, span, reuse);
-/// `damping` = the B50 damping of (pq|rs)-only pairs is active.
+/// "Hamiltonian" subsection of an SI cassette (spin 2S): dimensions and the facts read off
+/// H and S (SI lowering, strongest coupling and mixing, connectivity, zero couplings,
+/// largest overlap, span); from REKS_REPORT_LEVEL 3 also the catalog counters of sir.stats
+/// (terms, off-diagonal channel table, reuse); `damping` = the B50 damping of (pq|rs)-only
+/// pairs is active.
 void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int spin2,
                           bool damping);
 
@@ -141,9 +142,6 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
 /// SI cassette: whether S = I, the problem solved, the null modes and ghosts removed.
 void print_si_eigenproblem(const reks::SIResult& sir);
 
-/// Number of states the printout covers: n_cap (SI_REKS_PRINT_STATES; 0 = all) bounded
-/// by the n_rep reported states.
-int n_print_states(int n_rep, int n_cap);
 
 /// Legend note of a table capped at n_print of n_rep states, e.g. "11 more states
 /// (S5 .. S15): raise SI_REKS_PRINT_STATES."; empty when nothing is capped.

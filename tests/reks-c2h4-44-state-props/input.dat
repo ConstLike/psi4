@@ -18,7 +18,7 @@
 #!       particle;
 #!   (d) MOLDEN_WRITE gives one natural-orbital Molden file per state (core + active
 #!       columns, sum Occup = N_e), one NTO file and one NDO file per pair I < J;
-#!   (e) cubeprop SSR_* cubes (a second run with SI_REKS_REPORT_STATES [5, 8] bounds the
+#!   (e) cubeprop SSR_* cubes (a second run with SI_REKS_STORE_STATES [5, 8] bounds the
 #!       pair count) share the stock DENSITY cube's header and reproduce phi(r)^T D phi(r)
 #!       at a grid point away from the nuclei, the attachment cube at three points;
 #!   (f) exciton descriptors of every pair I < J (Omega, Lowdin Omega_AB, hole/particle
@@ -347,11 +347,11 @@ compare_integers(n_nto_files, len(glob.glob(f"{prefix}.ndo.S*-S*_cassette*.molde
 # header (origin, grid, atoms), and each value at the grid point of largest |value| more
 # than 1 bohr from every nucleus equals phi(r)^T D phi(r) (orbital: phi(r)^T c) evaluated
 # directly, r = O + (i D_x, j D_y, k D_z) rebuilt from the header. The pair tasks write
-# one file set per pair: a second run reports 8 states of cassette 1 (28 pairs, not 153);
-# the report cap leaves the energy unchanged.
-psi4.set_options({"si_reks_report_states": [5, 8], "molden_write": False})
+# one file set per pair: a second run stores 8 states of cassette 1 (28 pairs, not 153);
+# the store count leaves the energy unchanged.
+psi4.set_options({"si_reks_store_states": [5, 8], "molden_write": False})
 E_capped, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
-compare_values(E, E_capped, 1.0e-10, "SI_REKS_REPORT_STATES leaves the energy unchanged")  #TEST
+compare_values(E, E_capped, 1.0e-10, "SI_REKS_STORE_STATES leaves the energy unchanged")  #TEST
 C = arr("REKS C PATH B")
 C_core = C[:, :ncore]
 C_act = C[:, ncore:ncore + N]

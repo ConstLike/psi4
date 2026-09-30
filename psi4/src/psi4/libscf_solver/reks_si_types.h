@@ -39,13 +39,13 @@ namespace reks {
 /// Max columns per block when printing wide SI matrices.
 inline constexpr int kSIBlockColumns = 18;
 
-/// Default report cap of an SI cassette when SI_REKS_REPORT_STATES is absent: cassettes of
-/// kReportCapMinActive or more active orbitals whose dimension exceeds kReportCapStates
-/// present their first kReportCapStates states; every other cassette presents all of them.
-/// The per-state arrays (adiabatic 1-RDM n_rep^2 N_act^2, its n_rep x n_si x N_act^2 build
-/// temporary, dipoles, naturals) and the state tables scale with the presented count.
-inline constexpr int kReportCapMinActive = 8;
-inline constexpr int kReportCapStates    = 50;
+/// Default store count of an SI cassette when SI_REKS_STORE_STATES is absent: cassettes of
+/// kStoreCapMinActive or more active orbitals whose dimension exceeds kStoreCapStates
+/// store their first kStoreCapStates states; every other cassette stores all of them.
+/// The per-state arrays (adiabatic 1-RDM n^2 N_act^2, its n x n_si x N_act^2 build
+/// temporary, dipoles, naturals) scale with the stored count.
+inline constexpr int kStoreCapMinActive = 8;
+inline constexpr int kStoreCapStates    = 50;
 
 /// Position of pair (I < J) in the upper-triangular packing over n states.
 inline int si_pair_index(int I, int J, int n) { return I * n - I * (I + 1) / 2 + (J - I - 1); }
@@ -99,7 +99,6 @@ struct BlockedMatrix {
 /// summand; distinct = different values of the channel read by the terms.
 struct HamiltonianStats {
     static constexpr int kChannels = 4;
-    int n_microstates = 0;             ///< microstates of the cassette's configurations
     long long diag_terms = 0;          ///< summands C_L(K) E_L of the diagonal elements
     int n_coupled = 0;                 ///< configuration pairs with a catalog entry
     int n_damped = 0;                  ///< pairs coupled through (pq|rs) alone
@@ -121,24 +120,30 @@ struct SIResult {
     int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
                                      ///< (more than SI_GHOST_WINDOW above the lowest root).
     std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
-    std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_show(n_states) * n_states]
+    std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_vec * n_states]
                                      ///< (row = presented state, col = config)
     std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states]
     BlockedMatrix overlap;           ///< S; nonzero only inside the catalog's overlap blocks
-    HamiltonianStats stats;          ///< how H was built (filled at REKS_REPORT_LEVEL >= 2)
+    HamiltonianStats stats;          ///< how H was built (filled at REKS_REPORT_LEVEL >= 3)
 
-    int report_cap = 0;             ///< Cap on presented states; 0 = no cap
-
-    /// Number of states to present out of `full`, honouring the cap.
-    int n_show(int full) const { return report_cap > 0 ? std::min(full, report_cap) : full; }
-
-    /// Adiabatic states carried past the eigensolve: the physical roots under the cap.
-    /// This is the state-axis size; n_states remains the config-axis size.
-    int n_report() const { return n_show(n_physical); }
+    // State-axis counts (n_states is the config-axis size), resolved from the
+    // cassette's StateRequest once n_physical is known:
+    int n_store = 0;  ///< states whose properties are stored on the wavefunction
+    int n_print = 0;  ///< states whose property tables are printed
+    int n_prop  = 0;  ///< max(n_store, n_print): states the properties are computed for; the
+                      ///< packing count of every per-state and per-pair property array
+    int n_vec   = 0;  ///< eigenvector rows kept in coeffs: n_prop, the ordered roots, >= 1
 };
 
-/// Natural occupations + orbitals (active basis) of the reported states, row-major
-/// with n_states = SIResult::n_report(), N = n_active:
+/// State counts an SI cassette asks for before the eigensolve; -1 = every physical root.
+struct StateRequest {
+    int store  = -1;  ///< SI_REKS_STORE_STATES entry
+    int print  = 5;   ///< SI_REKS_PRINT_STATES
+    int rows   = 0;   ///< 1 + highest root ordered by SI_REKS_GRAD / _NAC / _PROPERTY_FOR
+};
+
+/// Natural occupations + orbitals (active basis) of the property states, row-major
+/// with n_states = SIResult::n_prop, N = n_active:
 ///   occupations[k*N + alpha]          descending occ
 ///   orbitals   [k*N*N + p*N + alpha]  column alpha = u_alpha
 ///   rdm        [k*N*N + p*N + q]      pre-diag rho^(k)

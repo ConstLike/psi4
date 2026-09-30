@@ -69,27 +69,28 @@ const char* kind_name(SweepKind k) {
     return "?";
 }
 
-// Largest component, rms over the 3 natom components and |sum over atoms| of a
-// natom x 3 vector field.
+// Largest component, rms over the 3 natom components, sum over atoms comp[k] = sum_A g_Ak
+// and its norm |comp| of a natom x 3 vector field.
 struct FieldStats {
     double max = 0.0;
     double rms = 0.0;
+    double comp[3] = {0.0, 0.0, 0.0};
     double sum = 0.0;
 };
 
 FieldStats field_stats(const Matrix& g) {
     FieldStats s;
     const int natom = g.rowdim(0);
-    double ss = 0.0, sx[3] = {0.0, 0.0, 0.0};
+    double ss = 0.0;
     for (int A = 0; A < natom; ++A)
         for (int k = 0; k < 3; ++k) {
             const double v = g.get(0, A, k);
             s.max = std::max(s.max, std::abs(v));
             ss += v * v;
-            sx[k] += v;
+            s.comp[k] += v;
         }
     s.rms = natom > 0 ? std::sqrt(ss / (3.0 * natom)) : 0.0;
-    s.sum = std::sqrt(sx[0] * sx[0] + sx[1] * sx[1] + sx[2] * sx[2]);
+    s.sum = std::sqrt(s.comp[0] * s.comp[0] + s.comp[1] * s.comp[1] + s.comp[2] * s.comp[2]);
     return s;
 }
 
@@ -492,11 +493,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             const int lo = std::min(I, J), hi = std::max(I, J);
             const int row = reks::si_pair_index(lo, hi, n_rep);
             const double sgn = (I < J) ? 1.0 : -1.0;
-            double sum_d[3] = {0.0, 0.0, 0.0};
-            for (int A = 0; A < natom; ++A)
-                for (int k = 0; k < 3; ++k) sum_d[k] += d_full->get(0, A, k);
-            put("    Translational sum rule:  sum_A d_A      = (%+.3e, %+.3e, %+.3e)\n", sum_d[0],
-                sum_d[1], sum_d[2]);
+            const FieldStats st = field_stats(*d_full);
+            put("    Translational sum rule:  sum_A d_A      = (%+.3e, %+.3e, %+.3e)\n", st.comp[0],
+                st.comp[1], st.comp[2]);
             put("                             -<%s|nabla|%s> = (%+.3e, %+.3e, %+.3e)   (must agree)\n",
                 lI.c_str(), lJ.c_str(), -sgn * P->get(0, row, 0), -sgn * P->get(0, row, 1),
                 -sgn * P->get(0, row, 2));

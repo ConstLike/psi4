@@ -1688,27 +1688,36 @@ def _reks_sector_psivar(s: int, name: str) -> str:
     return f"REKS SECTOR {s} {tail}"
 
 
-def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int]]:
-    """(cassette e, run sector s) of every SI cassette whose state natural orbitals
-    *wfn* holds, ascending in e. The K-suffixed names are matched, so the bare
-    cassette-0 aliases are not counted twice."""
+def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int, int]]:
+    """(cassette e, run sector s, stored states n) of every SI cassette of *wfn* that
+    stores state properties (SI_REKS_STORE_STATES > 0), ascending in e: "SSR SI LIST",
+    "SSR CASSETTE SECTOR K=e", "SSR STORED STATES K=e"."""
+    if not wfn.has_array_variable("SSR SI LIST"):
+        return []
     found = []
-    for name in wfn.array_variables():
-        m = re.fullmatch(r"(?:REKS SECTOR (\d+) )?SSR NATURAL OCCUPATIONS K=(\d+)", name)
-        if m:
-            found.append((int(m.group(2)), int(m.group(1) or 0)))
-    return sorted(found)
+    for e in (int(round(x)) for x in wfn.array_variable("SSR SI LIST").np.ravel()):
+        n = int(round(wfn.scalar_variable(f"SSR STORED STATES K={e}")))
+        if n > 0:
+            found.append((e, int(round(wfn.scalar_variable(f"SSR CASSETTE SECTOR K={e}"))), n))
+    return found
+
+
+def _reks_ssr_array(wfn: core.Wavefunction, e: int, s: int, base: str, task: str) -> np.ndarray:
+    """Array "<base> K=e" of SI cassette e in run sector s; a missing array is an error
+    naming the SI_REKS_ANALYSIS task that stores it."""
+    name = _reks_sector_psivar(s, f"{base} K={e}")
+    if not wfn.has_array_variable(name):
+        raise ValidationError(f"REKS: '{name}' is not on the wavefunction; add {task} to "
+                              f"SI_REKS_ANALYSIS.")
+    return wfn.array_variable(name).np
 
 
 def _reks_state_label(wfn: core.Wavefunction, e: int, k: int) -> str:
-    """Label of root k (0-based) of SI cassette e (C++ reks::report::state_label): S{k}
-    for a singlet cassette, X{k+1} otherwise, X the letter of its 2S ("SSR CASSETTE 2S
-    K=e"): T, Q, Sp, N, U, Tr for 2S = 2 .. 12."""
+    """Label of root k (0-based) of SI cassette e, core.REKS.state_label of its 2S
+    ("SSR CASSETTE 2S K=e"): S{k} for a singlet cassette, X{k+1} otherwise, X = T, Q,
+    Sp, N, U, Tr for 2S = 2 .. 12."""
     spin2 = int(round(wfn.scalar_variable(f"SSR CASSETTE 2S K={e}")))
-    letters = ("S", "T", "Q", "Sp", "N", "U", "Tr")
-    if spin2 < 0 or spin2 % 2 or spin2 // 2 >= len(letters):
-        raise ValidationError(f"REKS: no state label for 2S = {spin2} (cassette {e})")
-    return f"{letters[spin2 // 2]}{k if spin2 == 0 else k + 1}"
+    return core.REKS.state_label(spin2, k)
 
 
 def _reks_ssr_core_active(wfn: core.Wavefunction, e: int, s: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -1717,7 +1726,7 @@ def _reks_ssr_core_active(wfn: core.Wavefunction, e: int, s: int) -> Tuple[np.nd
     cassette's active 1-RDMs and natural orbitals are expressed in."""
     C = wfn.array_variable(_reks_sector_psivar(s, f"REKS C PATH B K={e}")).np
     ncore = int(round(wfn.array_variable(_reks_sector_psivar(s, f"REKS NCORE K={e}")).np[0, 0]))
-    n_act = wfn.array_variable(_reks_sector_psivar(s, f"SSR NATURAL OCCUPATIONS K={e}")).np.shape[1]
+    n_act = int(round(wfn.scalar_variable(f"SSR ACTIVE ORBITALS K={e}")))
     return C[:, :ncore], C[:, ncore:ncore + n_act]
 
 

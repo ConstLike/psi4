@@ -63,6 +63,9 @@ struct BondViews {
     SharedMatrix HC_act;  ///< S^1/2 C_act
 };
 
+/// Columns [c0, c0 + n) of C as an nso x n matrix.
+SharedMatrix column_block(const Matrix& C, int c0, int n);
+
 /// BondViews of the orbitals C (nso x nmo): core = columns [0, n_core), active =
 /// columns [n_core, n_core + n_act).
 BondViews make_bond_views(const Matrix& C, int n_core, int n_act, const Matrix& S,
@@ -78,8 +81,9 @@ std::vector<double> atom_operators(const Matrix& X, const Matrix& W,
 /// Atomic diagonal sums t_A = sum_{mu in A} M_mumu.
 std::vector<double> atom_traces(const Matrix& M, const std::vector<std::vector<int>>& atom_to_ao);
 
-/// Views of D_I = 2 D_core + C_act rho C_act^T, rho the N x N row-major active 1-RDM.
-DensityViews state_views(const BondViews& bv, const double* rho);
+/// Views of D_I = 2 D_core + C_act rho C_act^T, rho the N x N row-major active 1-RDM,
+/// written into v (its matrices allocated on first use, reused on later calls).
+void state_views(const BondViews& bv, const double* rho, DensityViews& v);
 
 /// Views of a full AO density P.
 DensityViews ao_views(const Matrix& S, const Matrix& S_half, const Matrix& P);
