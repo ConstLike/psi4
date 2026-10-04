@@ -53,6 +53,7 @@
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libqt/qt.h"
 #include "psi4/libmints/basisset.h"
+#include "psi4/libmints/gshell.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/mintshelper.h"
 #include "psi4/libmints/multipoles.h"
@@ -66,11 +67,14 @@
 #include <array>
 #include <limits>
 #include <set>
+#include <unordered_set>
 #include <cassert>
 #include <chrono>
 #include <tuple>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 
 namespace psi {
 namespace scf {
@@ -84,6 +88,393 @@ namespace {
 constexpr double kBondIndexPrintMin = 0.1;
 // Leading NTO weights printed per transition.
 constexpr int kNtoPrintWeights = 3;
+// NTO weights, PR and exciton shape descriptors print "-" for a transition with Omega below
+// this (no orbital picture).
+constexpr double kOrbitalPictureOmegaMin = 0.05;
+// A fragment coupling prints "-" when the two states differ by less than this in fragment
+// charge (FCD, e) or excitation (FED), |D_II - D_JJ|: the two-state formula
+// V = dE D_IJ / sqrt((D_II - D_JJ)^2 + 4 D_IJ^2) then tends to dE/2 or divides noise.
+constexpr double kFragmentContrastMin = 0.1;
+// An FCD row is marked ill-conditioned when its Lowdin and Mulliken V_F differ in sign or
+// in magnitude by more than this factor.
+constexpr double kFragmentPartitionRatio = 2.0;
+
+// Writes a finished table buffer to outfile, "-0.0..0" values without their sign.
+void print_text(std::string& buf) {
+    reks::report::strip_negative_zeros(buf);
+    outfile->Printf(buf);
+}
+
+// Orbital energy list of Post-Iterations: "header", then "<rank><irrep> <energy>" entries,
+// three per line; "header (none)" when empty.
+void print_orbital_list(const std::string& header,
+                        const std::vector<std::pair<double, std::pair<std::string, int>>>& orbs) {
+    if (orbs.empty()) {
+        outfile->Printf("      %s (none)\n\n", header.c_str());
+        return;
+    }
+    std::string buf = "      " + header + "\n\n";
+    for (size_t i = 0; i < orbs.size(); ++i) {
+        buf += i % 3 == 0 ? "      " : "  ";
+        reks::report::append_printf(buf, "%4d%-4s%11.6f", orbs[i].second.second,
+                                    orbs[i].second.first.c_str(), orbs[i].first);
+        if (i % 3 == 2 || i + 1 == orbs.size()) buf.push_back('\n');
+    }
+    buf.push_back('\n');
+    outfile->Printf(buf);
+}
+
+// Length- and velocity-form oscillator strengths of one pair disagree: either exceeds 1e-3 and
+// f_vel / f_len lies outside [1/3, 3].
+bool gauge_mismatch(double f_len, double f_vel) {
+    constexpr double kGaugeFlagMin = 1.0e-3;
+    constexpr double kGaugeFlagRatio = 3.0;
+    return (f_len > kGaugeFlagMin || f_vel > kGaugeFlagMin) &&
+           (f_vel * kGaugeFlagRatio < f_len || f_vel > kGaugeFlagRatio * f_len);
+}
+
+// Legend clause of the "*" gauge flag on f_len and f_vel.
+const char* const kGaugeFlagLegend =
+    "* = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):\n"
+    "the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.";
+
+// Sign clause of every transition quantity (state-vector signs carry no convention).
+const std::string kStateSignClause =
+    "sign set by the arbitrary phases of the state vectors (Adiabatic states)";
+
+// Origin of every unrelaxed state or transition property.
+const std::string kModelDensityClause =
+    "densities of the model wavefunction (Adiabatic states)";
+
+// Main configurations of a State summary row: the one of largest |w_j| when |w_j| >= 0.1 %,
+// then every further one of |w_j| >= 25 %.
+constexpr double kSummaryLeadFloor = 0.1;
+constexpr double kSummaryLeadMin = 25.0;
+
+// `exc` with the active letter after each active MO label: "8A->9A" -> "8A(b)->9A(c)" for
+// active_mo_indices = {6, 7, 8, 9} (MO p + 1 labelled "<p + 1>A", letter orbital_label).
+std::string with_active_letters(const std::string& exc, const std::vector<int>& active_mo_indices) {
+    std::string out;
+    const size_t n = exc.size();
+    for (size_t i = 0; i < n;) {
+        const bool starts = std::isdigit(static_cast<unsigned char>(exc[i])) &&
+                            (i == 0 || !std::isalnum(static_cast<unsigned char>(exc[i - 1])));
+        if (!starts) {
+            out.push_back(exc[i++]);
+            continue;
+        }
+        size_t j = i;
+        while (j < n && std::isdigit(static_cast<unsigned char>(exc[j]))) ++j;
+        if (j == n || exc[j] != 'A') {
+            out.append(exc, i, j - i);
+            i = j;
+            continue;
+        }
+        const int mo = std::stoi(exc.substr(i, j - i)) - 1;
+        out.append(exc, i, j + 1 - i);
+        const auto it = std::find(active_mo_indices.begin(), active_mo_indices.end(), mo);
+        if (it != active_mo_indices.end())
+            out += "(" +
+                   reks::report::orbital_label(static_cast<int>(it - active_mo_indices.begin())) +
+                   ")";
+        i = j + 1;
+    }
+    return out;
+}
+
+// Active-orbital content of configuration K of cassette c when its catalog definition is a
+// combination of pair products (config_excitation covers the single products): the pairs of
+// one pairing scheme, the scheme of the geminals whose FONs K reads (scheme 0 when it reads
+// none). A read geminal (p,q) is closed shell: Phi_0 (nothing printed) or, for a DES type,
+// Phi_2 "p,p->q,q"; every other pair of the scheme is a triplet pair "p->q".
+// Active orbital p is MO active_mo_indices[p] (0-based), printed 1-based with irrep "A". ""
+// unless every pair has two orbitals, the name has no open-shell singlet pair and
+// 2 x (triplet pairs) = spin2.
+std::string combination_excitation(const reks::studio::Cassette& c, int K, int spin2,
+                                   const std::vector<int>& active_mo_indices) {
+    const char* def = c.config_definition(K);
+    if (def == nullptr || std::string(def).compare(0, 2, "A[") == 0) return "";
+    const std::string name = reks::report::si_config_name(c, K);
+    if (name.find("OSS") != std::string::npos) return "";
+    const reks::studio::GeminalTemplate* tpl = c.geminal_templates();
+    if (tpl == nullptr) return "";
+    const reks::studio::ConfigDepView dep = c.config_dep(K);
+    std::vector<int> closed;
+    for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
+        for (int g : dep.geminal_reads[gen])
+            if (std::find(closed.begin(), closed.end(), g) == closed.end()) closed.push_back(g);
+    const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
+    for (int g : closed)
+        if (tpl[g].scheme != scheme) return "";
+    const int n_act = static_cast<int>(active_mo_indices.size());
+    auto mo = [&](int p) { return std::to_string(active_mo_indices[p] + 1) + "A"; };
+    const bool excited = name.find("DES") != std::string::npos;
+    std::string doubles, triplets;
+    int n_triplet = 0;
+    for (int g = 0; g < c.n_geminals(); ++g) {
+        if (tpl[g].scheme != scheme) continue;
+        if (tpl[g].orb_n != 2) return "";
+        const int p = c.geminal_orbital(g, 0);
+        const int q = c.geminal_orbital(g, 1);
+        if (p < 0 || q < 0 || p >= n_act || q >= n_act) return "";
+        if (std::find(closed.begin(), closed.end(), g) != closed.end()) {
+            if (excited)
+                doubles += (doubles.empty() ? "" : ", ") + mo(p) + "," + mo(p) + "->" + mo(q) +
+                           "," + mo(q);
+        } else {
+            triplets += (triplets.empty() ? "" : ", ") + mo(p) + "->" + mo(q);
+            ++n_triplet;
+        }
+    }
+    if (n_triplet == 0 || 2 * n_triplet != spin2) return "";
+    return doubles + (doubles.empty() ? "" : ", ") + triplets;
+}
+
+// One row of the State summary: a printed SI state, its energy E, the lowest energy E_low of
+// its cassette K, root k; lambda and f_len of the absorption from the reference state (empty
+// off the reference cassette); lead = its leading configurations; weights = (catalog index,
+// max(w_j, 0)) of each of its configurations, w_j the Chirgwin-Coulson weight as a fraction;
+// alt = K is a later cassette of its spin; gauge_flag = f_len carries the "*" of
+// gauge_mismatch (f_len then ends in " *" or two blanks).
+struct StateSummaryRow {
+    double E = 0.0;
+    double E_low = 0.0;
+    int K = 0;
+    int k = 0;
+    bool alt = false;
+    bool gauge_flag = false;
+    std::string label, spin, lambda, f_len, lead;
+    std::vector<std::pair<int, double>> weights;
+};
+
+// Configurations of one SI cassette with overlap |S| >= kTwinOverlapMin count as one class in
+// the weight similarity; an alternative-list state without a first-list state of similarity
+// >= kClosestMin has no closest state.
+constexpr double kTwinOverlapMin = 0.95;
+constexpr double kClosestMin = 0.5;
+
+// Pairs of catalog indices (K_a, K_b) of the configurations of `cassette` with
+// |S_ab| >= kTwinOverlapMin, S = the SI overlap matrix of `sir`.
+std::vector<std::pair<int, int>> twin_configurations(const reks::studio::Cassette& cassette,
+                                                     const reks::SIResult& sir) {
+    std::vector<std::pair<int, int>> twins;
+    const reks::BlockedMatrix& S = sir.overlap;
+    for (int c = 0; c < S.n_blocks(); ++c) {
+        const std::vector<int>& idx = S.blocks[c];
+        const int b = S.dim(c);
+        const double* tile = S.tile(c);
+        for (int r = 0; r < b; ++r)
+            for (int s = r + 1; s < b; ++s)
+                if (std::abs(tile[static_cast<size_t>(r) * b + s]) >= kTwinOverlapMin)
+                    twins.emplace_back(cassette.K_indices[idx[r]], cassette.K_indices[idx[s]]);
+    }
+    return twins;
+}
+
+// Twin classes of the cassettes of rows a and b: catalog indices K joined by the twin pairs of
+// either cassette (union-find); class ids 0..n-1 ascend with the root index. of_a[j] = class of
+// a.weights[j], of_b[j] = class of b.weights[j]; every row of a cassette lists its
+// configurations in the same order, so the classes serve all row pairs of the two cassettes.
+struct TwinClasses {
+    int n = 0;
+    std::vector<int> of_a, of_b;
+};
+
+TwinClasses twin_classes(const StateSummaryRow& a, const StateSummaryRow& b,
+                         const std::vector<std::pair<int, int>>& twins_a,
+                         const std::vector<std::pair<int, int>>& twins_b) {
+    std::map<int, int> parent;
+    for (const auto& w : a.weights) parent[w.first] = w.first;
+    for (const auto& w : b.weights) parent[w.first] = w.first;
+    auto root = [&](int K) {
+        while (parent[K] != K) K = parent[K] = parent[parent[K]];
+        return K;
+    };
+    for (const auto* twins : {&twins_a, &twins_b})
+        for (const auto& [Ka, Kb] : *twins) {
+            if (parent.count(Ka) == 0 || parent.count(Kb) == 0) continue;
+            parent[root(Ka)] = root(Kb);
+        }
+    std::map<int, int> id;
+    for (const auto& w : a.weights) id[root(w.first)] = 0;
+    for (const auto& w : b.weights) id[root(w.first)] = 0;
+    TwinClasses out;
+    for (auto& kv : id) kv.second = out.n++;
+    out.of_a.reserve(a.weights.size());
+    out.of_b.reserve(b.weights.size());
+    for (const auto& w : a.weights) out.of_a.push_back(id[root(w.first)]);
+    for (const auto& w : b.weights) out.of_b.push_back(id[root(w.first)]);
+    return out;
+}
+
+// Weight similarity of states a and b over the twin classes C of their cassettes:
+//   sim = sum_C min(W_a(C), W_b(C)),   W_x(C) = sum_{K in C} weights_x[K].
+double weight_similarity(const StateSummaryRow& a, const StateSummaryRow& b,
+                         const TwinClasses& classes) {
+    std::vector<double> Wa(classes.n, 0.0), Wb(classes.n, 0.0);
+    for (size_t j = 0; j < a.weights.size(); ++j) Wa[classes.of_a[j]] += a.weights[j].second;
+    for (size_t j = 0; j < b.weights.size(); ++j) Wb[classes.of_b[j]] += b.weights[j].second;
+    double sim = 0.0;
+    for (int c = 0; c < classes.n; ++c) sim += std::min(Wa[c], Wb[c]);
+    return sim;
+}
+
+// Text table of `cells` under `heads` at the six-space indent: columns separated by two
+// spaces (three before the free-text last column), left[c] = left-aligned; rules as wide as
+// the widest of header and rows.
+std::string summary_table(const std::vector<std::string>& heads, const std::vector<bool>& left,
+                          const std::vector<std::vector<std::string>>& cells) {
+    std::vector<size_t> w(heads.size());
+    for (size_t c = 0; c + 1 < heads.size(); ++c) {
+        w[c] = heads[c].size();
+        for (const auto& row : cells) w[c] = std::max(w[c], row[c].size());
+    }
+    auto line = [&](std::string& out, const std::vector<std::string>& v) {
+        out += "      ";
+        for (size_t c = 0; c < v.size(); ++c) {
+            if (c > 0) out += c + 1 == v.size() ? "   " : "  ";
+            if (c + 1 == v.size())
+                out += v[c];
+            else
+                reks::report::append_printf(out, left[c] ? "%-*s" : "%*s", static_cast<int>(w[c]),
+                                            v[c].c_str());
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        out.push_back('\n');
+    };
+    std::string head, body;
+    line(head, heads);
+    for (const auto& row : cells) line(body, row);
+    const std::string rule = reks::report::fitted_rule(head + body);
+    return head + rule + body + rule;
+}
+
+// "State summary": the states of the first cassette of each spin sorted by energy (ties by
+// cassette, then root), E - E_ref in eV and kcal/mol from the reference state ref_label; then
+// "Alternative configuration lists": the states of later cassettes of a spin, by cassette and
+// root, with E - E_ref, E - E_low and the closest first-list state: the printed state of the
+// first cassette of the same spin of largest weight_similarity (twins[K] = the
+// twin_configurations of cassette K), none below kClosestMin.
+void print_state_summary(std::vector<StateSummaryRow> rows, double E_ref,
+                         const std::string& ref_label,
+                         const std::vector<std::vector<std::pair<int, int>>>& twins) {
+    if (rows.empty()) return;
+    std::vector<StateSummaryRow> main_rows, alt_rows;
+    for (auto& r : rows) (r.alt ? alt_rows : main_rows).push_back(std::move(r));
+    std::stable_sort(main_rows.begin(), main_rows.end(),
+                     [](const StateSummaryRow& a, const StateSummaryRow& b) {
+                         if (a.E != b.E) return a.E < b.E;
+                         if (a.K != b.K) return a.K < b.K;
+                         return a.k < b.k;
+                     });
+    std::stable_sort(alt_rows.begin(), alt_rows.end(),
+                     [](const StateSummaryRow& a, const StateSummaryRow& b) {
+                         if (a.K != b.K) return a.K < b.K;
+                         return a.k < b.k;
+                     });
+    auto ev = [](double dE) {
+        std::string s;
+        reks::report::append_printf(s, "%.3f", dE * pc_hartree2ev);
+        return s;
+    };
+    auto eh = [](double E) {
+        std::string s;
+        reks::report::append_printf(s, "%.12f", E);
+        return s;
+    };
+    auto kcal = [](double dE) {
+        std::string s;
+        reks::report::append_printf(s, "%.2f", dE * pc_hartree2kcalmol);
+        return s;
+    };
+    const std::string de_head = "E-E(" + ref_label + ") [eV]";
+    const std::string dk_head = "E-E(" + ref_label + ") [kcal/mol]";
+    const std::string lead_head = "Main configurations (w_j in %)";
+    const bool gauge_flag = std::any_of(main_rows.begin(), main_rows.end(),
+                                        [](const StateSummaryRow& r) { return r.gauge_flag; });
+    // f_len cells of a gauge-checked cassette end in the flag column (" *" or two blanks); the
+    // header and the "-" cells then carry two blanks there so they align with the digits.
+    const bool f_flag_col =
+        std::any_of(main_rows.begin(), main_rows.end(), [](const StateSummaryRow& r) {
+            return !r.f_len.empty() && (r.f_len.back() == '*' || r.f_len.back() == ' ');
+        });
+    const std::string f_pad = f_flag_col ? "  " : "";
+
+    // Closest first-list state of each alternative state (index into main_rows, -1 = none):
+    // the state of the same spin of largest weight_similarity >= kClosestMin; d_exc = (E - E_low)
+    // of the alternative state minus that of its closest state.
+    // first_K = the first cassette of the alternative rows' spins when it is one cassette, -1
+    // otherwise.
+    std::vector<int> closest_of(alt_rows.size(), -1);
+    std::vector<double> closest_sim(alt_rows.size(), 0.0), d_exc(alt_rows.size(), 0.0);
+    int first_K = -2;
+    std::map<std::pair<int, int>, TwinClasses> classes;
+    for (size_t a = 0; a < alt_rows.size(); ++a) {
+        const StateSummaryRow& s = alt_rows[a];
+        double best = kClosestMin;
+        for (size_t m = 0; m < main_rows.size(); ++m) {
+            const StateSummaryRow& r = main_rows[m];
+            if (r.spin != s.spin) continue;
+            first_K = first_K == -2 || first_K == r.K ? r.K : -1;
+            auto it = classes.find({s.K, r.K});
+            if (it == classes.end())
+                it = classes.emplace(std::make_pair(s.K, r.K),
+                                     twin_classes(s, r, twins[s.K], twins[r.K]))
+                         .first;
+            const double sim = weight_similarity(s, r, it->second);
+            if (sim >= best && (closest_of[a] < 0 || sim > best)) {
+                closest_of[a] = static_cast<int>(m);
+                best = sim;
+            }
+        }
+        if (closest_of[a] < 0) continue;
+        const StateSummaryRow& c = main_rows[closest_of[a]];
+        closest_sim[a] = best;
+        d_exc[a] = (s.E - s.E_low) - (c.E - c.E_low);
+    }
+
+    std::vector<std::vector<std::string>> cells;
+    for (const StateSummaryRow& s : main_rows)
+        cells.push_back({s.label, eh(s.E), ev(s.E - E_ref), kcal(s.E - E_ref),
+                         s.lambda.empty() ? "-" : s.lambda, s.f_len.empty() ? "-" + f_pad : s.f_len,
+                         s.lead});
+    std::string buf = "\n  ==> State summary <==\n\n" +
+                      summary_table({"State", "E [Eh]", de_head, dk_head, "lambda [nm]",
+                                     "f_len" + f_pad, lead_head},
+                                    {true, false, false, false, false, false, true}, cells);
+    reks::report::append_legend(
+        buf, "Printed states of the first cassette of each spin multiplicity, ordered by energy.\n"
+             "lambda, f_len: - for a spin multiplicity other than " + ref_label + "'s (no spin-orbit coupling).\n"
+             "Main configurations: the largest |w_j| (>= 0.1 %), then every further |w_j| >= 25 %." +
+                 (gauge_flag ? "\n" + std::string(kGaugeFlagLegend) : std::string()));
+
+    if (!alt_rows.empty()) {
+        cells.clear();
+        for (size_t a = 0; a < alt_rows.size(); ++a) {
+            const StateSummaryRow& s = alt_rows[a];
+            std::string closest_cell = "-", d_cell = "-";
+            if (closest_of[a] >= 0) {
+                closest_cell.clear();
+                reks::report::append_printf(closest_cell, "%s (%.0f %%)",
+                                            main_rows[closest_of[a]].label.c_str(),
+                                            100.0 * closest_sim[a]);
+                d_cell = ev(d_exc[a]);
+            }
+            cells.push_back({s.label, eh(s.E), ev(s.E - E_ref), kcal(s.E - E_ref),
+                             ev(s.E - s.E_low), closest_cell, d_cell, s.lead});
+        }
+        const std::string in_first =
+            first_K >= 0 ? "cassette " + std::to_string(first_K) : "the first list of its spin";
+        reks::report::append_subsection(buf, "Alternative configuration lists");
+        buf += summary_table({"State", "E [Eh]", de_head, dk_head, "E-E(own lowest) [eV]",
+                              "Closest in " + in_first, "dE_exc - closest [eV]", lead_head},
+                             {true, false, false, false, false, true, false, true}, cells);
+        reks::report::append_legend(
+            buf, "Closest = state of the first list of largest weight overlap sum_j min(w_j(A), w_j(B)) >= 50 %\n"
+                 "(configurations of |S| >= 0.95 merged); dE_exc = E-E(own lowest).");
+    }
+    print_text(buf);
+}
 
 // nrow x ncol matrix from the row-major array v[r * ncol + c].
 SharedMatrix flat_matrix(const std::string& name, const double* v, int nrow, int ncol) {
@@ -320,7 +711,7 @@ std::vector<int> parse_state_list(Data& list, int spin2, int cassette) {
         while (d < tok.size() && std::isalpha(static_cast<unsigned char>(tok[d]))) ++d;
         const std::string num = tok.substr(d);
         if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos)
-            reks::report::input_error(where + ": '" + tok + "' is neither a root index nor a "
+            reks::report::input_error(where + ": '" + tok + "' is neither a state index nor a "
                                       "state label.");
         const int k = std::stoi(num);
         if (d == 0) return k;
@@ -690,6 +1081,9 @@ void REKS::guess() {
     // (0, 2); a column-count mismatch clears that generation's guess.
     if (catalog_.data) {
         constexpr double fon_bnd_margin = 1e-8;
+        // One entry "n: n_a = 1.970714, n_b = 1.390406" per restored FON set, each value
+        // labelled by its active orbital.
+        std::vector<std::string> restored;
         auto restore_fon_layer = [&](int s, int gen, SharedMatrix& src) {
             if (!src) return;
             const auto& act = sa_cassette_.geminals_active(s, gen);
@@ -699,16 +1093,15 @@ void REKS::guess() {
             if (src->ncol() != n) {
                 if (reports(2))
                     outfile->Printf(
-                        "  REKS READ: WARNING -- %s-FON guess columns %d do not match active "
-                        "count %d; falling back to default FON=1.0.\n", chan.c_str(), src->ncol(), n);
+                        "      Warning: saved FON set %s has %d columns, the active space %d "
+                        "geminals; FON set %s starts from 1.0.\n\n",
+                        chan.c_str(), src->ncol(), n, chan.c_str());
                 src.reset();
                 return;
             }
             double** Gp = src->pointer(0);
             const bool narrate = reports(2);
-            if (narrate)
-                outfile->Printf("  REKS READ: restoring %s-FON from saved wavefunction:\n",
-                                chan.c_str());
+            if (narrate) restored.push_back(chan + ":");
             int fv = 0;
             for (int k = 0; k < n; ++k) {
                 const int g = act[k];
@@ -724,11 +1117,12 @@ void REKS::guess() {
                     reel_.fon_state[s].layers[gen][g].n[r] = f;
                     sum += f;
                     if (narrate) {
+                        reks::report::append_printf(
+                            restored.back(), "%s %c_%s = %.6f", fv ? "," : "", chan[0],
+                            reks::report::orbital_label(sa_cassette_.geminal_orbital(g, r)).c_str(),
+                            f);
                         if (clamped)
-                            outfile->Printf("    %s[%d] = %.12f  (clamped from %.12f)\n",
-                                            chan.c_str(), fv, f, f_raw);
-                        else
-                            outfile->Printf("    %s[%d] = %.12f\n", chan.c_str(), fv, f);
+                            reks::report::append_printf(restored.back(), " (clamped from %.6f)", f_raw);
                     }
                     ++fv;
                 }
@@ -752,6 +1146,13 @@ void REKS::guess() {
             for (int gen = 1; gen < sa_cassette_.n_generations(); ++gen)
                 if (s < static_cast<int>(guess_fon_upper_.size()))
                     restore_fon_layer(s, gen, guess_fon_upper_[s][gen]);
+        }
+        if (!restored.empty()) {
+            // Heading line, then one FON set per line.
+            std::string buf = "      FON sets restored from the saved wavefunction:\n";
+            for (size_t i = 0; i < restored.size(); ++i)
+                buf += "      " + restored[i] + (i + 1 < restored.size() ? ";\n" : ".\n");
+            outfile->Printf("%s\n", buf.c_str());
         }
     }
 
@@ -1023,6 +1424,10 @@ void REKS::finalize() {
         e_ref.n_cassettes = static_cast<int>(si_cassettes_.size());
         post_si_reuse_ = PostSiReuse{};
         post_si_reuse_.rho_adiab.resize(si_cassettes_.size());
+        post_si_reuse_.active_occ.resize(si_cassettes_.size());
+        si_velocity_moments_.assign(si_cassettes_.size(), VelocityMoments{});
+        std::vector<StateSummaryRow> state_summary;
+        std::vector<std::vector<std::pair<int, int>>> summary_twins(si_cassettes_.size());
         // Cassettes in typed order.
         for (const int ic : si_print_order_) {
             const size_t i = static_cast<size_t>(ic);
@@ -1058,6 +1463,7 @@ void REKS::finalize() {
 
             const SIProperties props =
                 compute_state_properties(sir, rho_adiab, prop_ints, bond_views);
+            si_velocity_moments_[i] = VelocityMoments{sir.n_prop, props.vel_dipole};
             StateNTO nto;
             if (tasks.needs(an::kNto)) nto = compute_state_nto(sir, rho_adiab);
             // Exciton descriptors: their own block, or the Omega column of a printed NTO table.
@@ -1095,11 +1501,12 @@ void REKS::finalize() {
                         sa_cassette_, reel_.lagrangians, active_eri_pool_);
                     print_si_hamiltonian_overlap(cassette, sir);
                 }
-                reks::report::print_si_hamiltonian(sir, cassette, cassette_spin2(cassette),
-                                                   functional_->x_alpha() < 1.0 - 1e-10);
+                reks::report::print_si_hamiltonian(sir, cassette, si_cassette_pos, e_ref.n_cassettes);
                 reks::report::print_si_eigenproblem(sir);
-                reks::report::print_adiabatic_states(sir, cassette, si_cassette_pos,
+                const std::vector<double> wts = reks::si::state_weights(sir);
+                reks::report::print_adiabatic_states(sir, wts, cassette, si_cassette_pos,
                                                      cassette_spin2(cassette), e_ref);
+                if (sir.n_vec > 0) mark_printed(kPrintedChirgwinCoulson);
                 print_state_transitions(props, cassette, sir, n_print);
                 if (tasks.wants(an::kNoOccupations))
                     print_state_natural(nos, si_cassette_pos, cassette, sir, rho_diab, n_print);
@@ -1111,6 +1518,78 @@ void REKS::finalize() {
                                         fragment_skip);
                 if (tasks.wants(an::kFragmentCouplings))
                     print_fragment_couplings(cpl, cassette, n_print);
+
+                // State-summary rows: the Adiabatic states rows of this cassette.
+                if (e_ref.n_cassettes > 1) {
+                    const int spin2 = cassette_spin2(cassette);
+                    const int n_cfg = sir.n_states;
+                    const bool absorption =
+                        tasks.wants(an::kTransitionDipole) && !props.osc_str.empty();
+                    // f_len carries the "*" of the velocity table when that table is printed.
+                    const bool gauge = absorption &&
+                                       (tasks.wants(an::kETdmVel) || tasks.wants(an::kMTdm)) &&
+                                       !props.vel_dipole.empty() && !props.osc_vel.empty();
+                    summary_twins[i] = twin_configurations(cassette, sir);
+                    // First cassette of its spin: the plain root label.
+                    const bool alt = reks::report::state_label(spin2, 0, si_cassette_pos) !=
+                                     reks::report::state_label(spin2, 0);
+                    const bool from_ref = si_cassette_pos == e_ref.K;
+                    std::vector<int> order(n_cfg);
+                    for (int k = 0; k < std::min(sir.n_vec, n_print); ++k) {
+                        StateSummaryRow row;
+                        row.E = sir.energies[k];
+                        row.E_low = sir.energies[0];
+                        row.K = si_cassette_pos;
+                        row.k = k;
+                        row.alt = alt;
+                        row.label = reks::report::state_label(spin2, k, si_cassette_pos);
+                        row.spin = reks::report::spin_name(spin2);
+                        if (from_ref && k > 0) {
+                            const double dE = sir.energies[k] - sir.energies[0];
+                            if (dE * pc_hartree2ev >= 5.0e-4)
+                                reks::report::append_printf(row.lambda, "%.1f",
+                                                            1.0e7 / (dE * pc_hartree2wavenumbers));
+                            else
+                                row.lambda = "-";
+                            if (absorption) {
+                                const int idx = reks::si_pair_index(0, k, sir.n_prop);
+                                reks::report::append_printf(row.f_len, "%.5f", props.osc_str[idx]);
+                                if (gauge) {
+                                    row.gauge_flag =
+                                        gauge_mismatch(props.osc_str[idx], props.osc_vel[idx]);
+                                    row.f_len += row.gauge_flag ? " *" : "  ";
+                                }
+                            }
+                        }
+                        // Configurations by |w_j|, largest first: the first of |w_j| >=
+                        // kSummaryLeadFloor %, the others of |w_j| >= kSummaryLeadMin %.
+                        const double* wk = wts.data() + static_cast<size_t>(k) * n_cfg;
+                        std::iota(order.begin(), order.end(), 0);
+                        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+                            return std::abs(wk[a]) > std::abs(wk[b]);
+                        });
+                        row.weights.reserve(n_cfg);
+                        for (int j = 0; j < n_cfg; ++j)
+                            row.weights.emplace_back(cassette.K_indices[j], std::max(wk[j], 0.0));
+                        for (int r = 0; r < n_cfg; ++r) {
+                            const int j = order[r];
+                            const double w = 100.0 * std::abs(wk[j]);
+                            if (r == 0 ? w < kSummaryLeadFloor : w < kSummaryLeadMin) continue;
+                            const int K_cfg = cassette.K_indices[j];
+                            std::string exc =
+                                reks::report::config_excitation(cassette, K_cfg, active_mo_indices_);
+                            if (exc.empty())
+                                exc = combination_excitation(cassette, K_cfg, spin2,
+                                                             active_mo_indices_);
+                            reks::report::append_printf(
+                                row.lead, "%s%s(%.1f)", row.lead.empty() ? "" : "; ",
+                                reks::report::si_config_name(cassette, K_cfg).c_str(), 100.0 * wk[j]);
+                            if (!exc.empty())
+                                row.lead += " " + with_active_letters(exc, active_mo_indices_);
+                        }
+                        state_summary.push_back(std::move(row));
+                    }
+                }
             }
 
             const int s = cassette.sector();
@@ -1132,10 +1611,23 @@ void REKS::finalize() {
                                                bond_views.C_act, alias);
             if (tasks.wants(an::kRadical))
                 register_radical_wfn_variables(si_cassette_pos, s, rad, sir.n_store, alias);
+            if (!rho_adiab.empty()) {
+                const int N = sa_cassette_.n_active_orbitals();
+                const size_t N2 = static_cast<size_t>(N) * N;
+                std::vector<double>& occ = post_si_reuse_.active_occ[i];
+                occ.resize(static_cast<size_t>(sir.n_prop) * N);
+                for (int k = 0; k < sir.n_prop; ++k)
+                    for (int p = 0; p < N; ++p)
+                        occ[static_cast<size_t>(k) * N + p] =
+                            rho_adiab[(static_cast<size_t>(k) * sir.n_prop + k) * N2 +
+                                      static_cast<size_t>(p) * N + p];
+            }
             post_si_reuse_.rho_adiab[i] = std::move(rho_adiab);
         }
         post_si_reuse_.ao_dipole = std::move(prop_ints.ao_dipole);
         post_si_reuse_.ao_quadrupole = std::move(prop_ints.ao_quadrupole);
+        print_state_summary(std::move(state_summary), e_ref.E,
+                            reks::report::state_label(e_ref.spin2, 0, e_ref.K), summary_twins);
 
         // Heisenberg J between neighbouring spin manifolds: lowest reported root of each
         // 2S over its cassettes.
@@ -1145,8 +1637,12 @@ void REKS::finalize() {
             if (sir.n_physical < 1) continue;
             const int spin2 = cassette_spin2(si_cassettes_[i]);
             const auto it = low_of.find(spin2);
-            if (it == low_of.end() || sir.energies[0] < it->second.E)
-                low_of[spin2] = {spin2, static_cast<int>(i), sir.energies[0]};
+            if (it == low_of.end() || sir.energies[0] < it->second.E) {
+                const size_t n = static_cast<size_t>(sir.n_states);
+                double e_cfg = sir.hamiltonian[0];
+                for (size_t j = 1; j < n; ++j) e_cfg = std::min(e_cfg, sir.hamiltonian[j * n + j]);
+                low_of[spin2] = {spin2, static_cast<int>(i), sir.energies[0], e_cfg};
+            }
         }
         std::vector<reks::report::SpinManifoldLow> lows;
         for (const auto& kv : low_of) lows.push_back(kv.second);
@@ -1465,16 +1961,21 @@ void REKS::print_orbitals() {
                   return std::get<2>(x) < std::get<2>(y);
               });
 
-    outfile->Printf("    Orbital Energies [Eh]\n    ---------------------\n\n");
+    {
+        std::string buf;
+        reks::report::append_legend(buf, "Orbital energies [Eh] = diagonal of the SA-REKS coupling "
+                                         "Fock matrix in the MO basis.");
+        outfile->Printf(buf + "\n");
+    }
 
     char hdr[80];
-    std::snprintf(hdr, sizeof(hdr), "Core Doubly Occupied (%d):", static_cast<int>(core.size()));
-    print_orbital_pairs(hdr, core);
+    std::snprintf(hdr, sizeof(hdr), "Core, doubly occupied (%d):", static_cast<int>(core.size()));
+    print_orbital_list(hdr, core);
 
     if (!active.empty()) {
-        std::snprintf(hdr, sizeof(hdr), "Active Fractionally Occupied (%d):",
+        std::snprintf(hdr, sizeof(hdr), "Active, fractionally occupied (%d):",
                       static_cast<int>(active.size()));
-        outfile->Printf("    %s\n\n", hdr);
+        outfile->Printf("      %s\n\n", hdr);
 
         // One column per (sector, generation, scheme) with an active geminal; a
         // (sector, generation) with none is skipped. A single global scheme labels
@@ -1560,15 +2061,15 @@ void REKS::print_orbitals() {
             // all generations, else a per-scheme legend.
             if (!multi_scheme) {
                 std::string slots, ranks;
-                if (partition_strings(all_schemes[0], slots, ranks) > 1)
-                    outfile->Printf("      Geminal Pairs Scheme: %s  =  %s\n\n",
+                if (partition_strings(all_schemes[0], slots, ranks) > 0)
+                    outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
                                     slots.c_str(), ranks.c_str());
             } else {
                 for (size_t i = 0; i < all_schemes.size(); ++i) {
                     std::string slots, ranks;
                     partition_strings(all_schemes[i], slots, ranks);
-                    outfile->Printf("      %-14s Scheme %d: %s\n",
-                                    i == 0 ? "Geminal Pairs" : "", all_schemes[i], slots.c_str());
+                    outfile->Printf("        Pairing scheme %d: %s = %s\n", all_schemes[i],
+                                    slots.c_str(), ranks.c_str());
                 }
                 outfile->Printf("\n");
             }
@@ -1601,8 +2102,8 @@ void REKS::print_orbitals() {
                 const int apos = std::get<2>(it);
                 const std::string orb = reks::report::orbital_label(apos);
                 char prefix[64];
-                std::snprintf(prefix, sizeof(prefix), "    %4d%-4s(%s) %9.6f",
-                              rk, labels_irrep[h].c_str(), orb.c_str(), e);
+                std::snprintf(prefix, sizeof(prefix), "      %4d%-4s%11.6f  (%s)",
+                              rk, labels_irrep[h].c_str(), e, orb.c_str());
                 std::string row = prefix;
                 for (const auto& c : cols) {
                     row += std::string(col_gap, ' ');
@@ -1625,8 +2126,8 @@ void REKS::print_orbitals() {
             }
             if (!all_schemes.empty()) {
                 std::string slots, ranks;
-                if (partition_strings(all_schemes[0], slots, ranks) > 1)
-                    outfile->Printf("      Geminal Pairs Scheme: %s  =  %s\n\n",
+                if (partition_strings(all_schemes[0], slots, ranks) > 0)
+                    outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
                                     slots.c_str(), ranks.c_str());
             }
 
@@ -1635,8 +2136,8 @@ void REKS::print_orbitals() {
                 const int rk = std::get<1>(it);
                 const int apos = std::get<2>(it);
                 const std::string lbl = reks::report::orbital_label(apos);
-                outfile->Printf("    %4d%-4s(%s) %9.6f    n_%s = %9.6f\n",
-                                rk, labels_irrep[h].c_str(), lbl.c_str(), e, lbl.c_str(),
+                outfile->Printf("      %4d%-4s%11.6f  (%s)    n_%s = %9.6f\n",
+                                rk, labels_irrep[h].c_str(), e, lbl.c_str(), lbl.c_str(),
                                 fon_of_active_pos[apos]);
             }
         }
@@ -1644,7 +2145,7 @@ void REKS::print_orbitals() {
     }
 
     std::snprintf(hdr, sizeof(hdr), "Virtual (%d):", static_cast<int>(vir.size()));
-    print_orbital_pairs(hdr, vir);
+    print_orbital_list(hdr, vir);
 }
 
 // rank[mo] = position of mo when all MOs are sorted by (epsilon_a_, mo_index)
@@ -1674,13 +2175,24 @@ std::string REKS::si_array_name(int K, const std::string& base) const {
     return sector_psivar_name(si_cassettes_[K].sector(), base + " K=" + std::to_string(K));
 }
 
+bool REKS::si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) const {
+    if (K < 0 || K >= static_cast<int>(si_velocity_moments_.size()) || I == J) return false;
+    const VelocityMoments& v = si_velocity_moments_[K];
+    const int lo = std::min(I, J), hi = std::max(I, J);
+    if (v.p.empty() || lo < 0 || hi >= v.n) return false;
+    const auto& q = v.p[reks::si_pair_index(lo, hi, v.n)];
+    const double sign = I < J ? 1.0 : -1.0;
+    for (int a = 0; a < 3; ++a) p[a] = sign * q[a];
+    return true;
+}
+
 std::vector<std::string> REKS::mo_labels() const {
     const auto rank = mo_energy_rank();
     const std::string irrep = molecule_->irrep_labels()[0];
     std::vector<std::string> out(rank.size());
     for (size_t p = 0; p < rank.size(); ++p) out[p] = mo_rank_label(rank[p], irrep);
     for (size_t k = 0; k < active_mo_indices_.size(); ++k)
-        out[active_mo_indices_[k]] += " (" + reks::report::orbital_label(static_cast<int>(k)) + ")";
+        out[active_mo_indices_[k]] += "(" + reks::report::orbital_label(static_cast<int>(k)) + ")";
     return out;
 }
 
@@ -3076,7 +3588,7 @@ void REKS::reks_common_init() {
             }
             if (n_e != n_active_elec) {
                 reks::report::input_error(
-                    "SA_REKS_EXTRA[" + std::to_string(i) + "]: determinant has " +
+                    "SA_REKS_EXTRA[" + std::to_string(i) + "]: microstate has " +
                     std::to_string(n_e) + " electrons but the active space holds N=" +
                     std::to_string(n_active_elec) + ".");
             }
@@ -3091,7 +3603,7 @@ void REKS::reks_common_init() {
     if (n_pool == 0) {
         reks::report::input_error(
             "The REKS SA ensemble is empty: SA_REKS_CONFIGS selected no configurations "
-            "and SA_REKS_EXTRA supplied no determinants. The SA ensemble needs at least one.");
+            "and SA_REKS_EXTRA supplied no microstates. The SA ensemble needs at least one.");
     }
     std::vector<double> sa_weights;
     std::vector<double> extra_weights;
@@ -3171,7 +3683,7 @@ void REKS::reks_common_init() {
             }
             if (reports(2))
                 outfile->Printf("  REKS: SA_REKS_EXTRA[%zu] excluded from the SA pool: zero weight "
-                                "(extra determinants are not SI members).\n", e);
+                                "(extra microstates are not SI members).\n", e);
         }
         extra_microstates = std::move(kept_m);
         extra_weights = std::move(kept_ew);
@@ -3444,6 +3956,13 @@ void REKS::reks_common_init() {
         }
         si_cassettes_.push_back(std::move(c));
     }
+    {
+        std::vector<int> spin2_of_cassette;
+        spin2_of_cassette.reserve(si_cassettes_.size());
+        for (const reks::studio::Cassette& c : si_cassettes_)
+            spin2_of_cassette.push_back(cassette_spin2(c));
+        reks::report::set_cassette_spins(spin2_of_cassette);
+    }
 
     call_sheet_ = reks::studio::build_call_sheet(sa_cassette_, si_cassettes_);
 
@@ -3488,8 +4007,10 @@ void REKS::reks_common_init() {
         const double shift = options_.get_double("LEVEL_SHIFT");
         if (shift > 0.0) {
             std::string s;
-            reks::report::append_printf(s, ",  level shift %.2f%s", shift,
-                                        options_.get_bool("LEVEL_SHIFT_ADAPT") ? " adaptive" : "");
+            reks::report::append_printf(s, ", level shift %.2f Eh%s", shift,
+                                        options_.get_bool("LEVEL_SHIFT_ADAPT")
+                                            ? ", adaptive (decreases as the SCF stabilizes)"
+                                            : "");
             orbital += s;
         }
         std::string fon = (use_trah_ && !use_gvb_diis_) ? "joint with the orbitals (TRAH)"
@@ -3497,17 +4018,18 @@ void REKS::reks_common_init() {
         reks::report::append_printf(fon, ", interpolation delta %.2f", reks::delta_interp);
         std::vector<std::pair<std::string, std::string>> solver = {{"Orbital solver", orbital},
                                                                    {"FON solver", fon}};
-        if (uv_potential_) solver.emplace_back("XC evaluation", uv_potential_->xc_split_description());
+        if (uv_potential_) {
+            std::string xc = uv_potential_->xc_split_description();
+            // The evaluation granularity (per spin string / per microstate key) is shown at
+            // report level 3 and above.
+            if (!reks::report::reports(3))
+                for (const std::string tag : {" per string", " per key"})
+                    for (size_t pos; (pos = xc.find(tag)) != std::string::npos;) xc.erase(pos, tag.size());
+            reks::report::append_printf(xc, ", exact exchange x %.2f", functional_->x_alpha());
+            solver.emplace_back("XC evaluation", xc);
+        }
         reks::report::print_studio_setup(sa_cassette_, declared_2S[0], Ncore_, active_mo_indices_,
                                          solver);
-    }
-    if (n_run_sectors > 1) {
-        std::vector<int> si_counts(n_run_sectors, 0);
-        for (int s : si_sectors) ++si_counts[s];
-        std::vector<int> ngen(n_run_sectors);
-        for (int s = 0; s < n_run_sectors; ++s)
-            ngen[s] = catalog_.sector_entry(run_to_blob_[s]).n_generations;
-        reks::report::print_sector_map(declared_2S, sa_sector_counts, si_counts, ngen);
     }
     const bool show_triplet =
         std::any_of(declared_2S.begin(), declared_2S.end(), [](int s2) { return s2 > 0; });
@@ -4034,18 +4556,18 @@ REKS::ResponseRequest REKS::parse_response_request() const {
                                [](unsigned char c) { return std::toupper(c); });
                 if (s != "ALL")
                     reks::report::input_error("SI_REKS_NAC: unknown entry '" + src[i].to_string() +
-                                              "'; entries are [I, J] root pairs or the single "
+                                              "'; entries are [I, J] state pairs or the single "
                                               "entry ALL.");
                 req.nac_all = true;
             } else if (t == "array") {
                 if (src[i].size() != 2)
                     reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(i) + " has " +
                                               std::to_string(src[i].size()) +
-                                              " element(s); a root pair is [I, J].");
+                                              " element(s); a state pair is [I, J].");
                 req.nac_orders.push_back({src[i][0].to_integer(), src[i][1].to_integer()});
             } else {
                 reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(i) +
-                                          " is neither an [I, J] root pair nor ALL.");
+                                          " is neither an [I, J] state pair nor ALL.");
             }
         }
         if (req.nac_all && n > 1)
@@ -4059,47 +4581,79 @@ void REKS::print_requests(const ResponseRequest& req) const {
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
-    // SI_REKS_ANALYSIS: blocks printed and stored, then blocks computed only as inputs.
-    if (!si_cassettes_.empty() && reks::studio::has_diabatic_rdm(catalog_)) {
-        namespace an = reks::analysis;
-        const an::Request& tasks = si_analysis_;
-        std::string wanted, inputs;
-        bool all = tasks.multipole_order == 0;
-        for (const auto& t : an::task_names()) {
-            if (tasks.wants(t.task))
-                wanted += (wanted.empty() ? "" : ", ") + std::string(t.name);
-            else if (tasks.needs(t.task))
-                inputs += (inputs.empty() ? "" : ", ") + std::string(t.name);
-            all = all && tasks.wants(t.task);
-        }
-        if (tasks.multipole_order > 0)
-            wanted += ", MULTIPOLE(" + std::to_string(tasks.multipole_order) + ")";
-        reks::report::append_subsection(buf, "State analysis (SI_REKS_ANALYSIS)");
-        put("      %-12s%s\n", "requested", all ? "ALL" : wanted.c_str());
-        if (!inputs.empty()) put("      %-12s%s\n", "inputs only", inputs.c_str());
-    }
     auto label = [&](int e, int k) {
-        return reks::report::state_label(cassette_spin2(si_cassettes_[e]), k);
+        return reks::report::state_label(cassette_spin2(si_cassettes_[e]), k, e);
     };
-    auto states = [&](int e, const std::vector<int>& roots) {
+    auto states =[&](int e, const std::vector<int>& roots) {
         if (roots.size() == 1 && roots[0] == -1) return std::string("all");
         std::string s;
         for (size_t i = 0; i < roots.size(); ++i) s += (i ? ", " : "") + label(e, roots[i]);
         return s;
     };
 
-    if (req.any_properties()) {
-        reks::report::append_subsection(buf, "Property request");
-        put("      %-11s%-11s%s\n", "cassette", "states", "properties");
-        for (size_t e = 0; e < req.prop_orders.size(); ++e) {
-            if (req.prop_orders[e].empty()) continue;
-            const std::string s = states(static_cast<int>(e), req.prop_orders[e]);
-            const int w = std::max(11, static_cast<int>(s.size()) + 2);
-            put("      %-11d%-*s%s\n", static_cast<int>(e), w, s.c_str(),
-                "dipole and quadrupole moments, atomic charges (relaxed density)");
-            if (options_.get_bool("REKS_EKT"))
-                put("      %-11d%-*s%s\n", static_cast<int>(e), w, s.c_str(),
-                    "EKT ionization energies, Dyson orbitals (REKS_EKT)");
+    // Request table: header, rule, rows, rule; column 0 (Cassette) right-aligned, the others
+    // left-aligned, the last one free text; two spaces between columns.
+    auto request_table = [&](const std::vector<std::string>& head,
+                             const std::vector<std::vector<std::string>>& rows) {
+        std::vector<size_t> w(head.size());
+        for (size_t c = 0; c + 1 < head.size(); ++c) {
+            w[c] = head[c].size();
+            for (const auto& r : rows) w[c] = std::max(w[c], r[c].size());
+        }
+        auto line = [&](std::string& out, const std::vector<std::string>& v) {
+            out += "      ";
+            for (size_t c = 0; c < v.size(); ++c) {
+                if (c > 0) out += "  ";
+                if (c + 1 == v.size())
+                    out += v[c];
+                else
+                    reks::report::append_printf(out, c == 0 ? "%*s" : "%-*s",
+                                                static_cast<int>(w[c]), v[c].c_str());
+            }
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            out.push_back('\n');
+        };
+        std::string h, body;
+        line(h, head);
+        for (const auto& r : rows) line(body, r);
+        const std::string rule = reks::report::fitted_rule(h + body);
+        buf += h + rule + body + rule;
+    };
+
+    // State analysis: one line per option name as typed in the input, struck through (each
+    // character followed by U+0336, as psi4 prints its addons) when not run; then the states
+    // of SI_REKS_PROPERTY_FOR.
+    const bool analysis = !si_cassettes_.empty() && reks::studio::has_diabatic_rdm(catalog_);
+    if (analysis || req.any_properties()) {
+        reks::report::append_subsection(buf, "State analysis");
+        auto option = [&](const std::string& name, const std::string& what, bool on) {
+            std::string shown = name;
+            if (!on) {
+                shown.clear();
+                for (char ch : name) (shown += ch) += "\xcc\xb6";
+            }
+            buf += "      " + shown + std::string(name.size() < 24 ? 24 - name.size() : 1, ' ') +
+                   what + "\n";
+        };
+        if (analysis) {
+            namespace an = reks::analysis;
+            for (const auto& t : an::task_names()) option(t.name, t.covers, si_analysis_.wants(t.task));
+            const int n = si_analysis_.multipole_order;
+            option(n > 0 ? "MULTIPOLE(" + std::to_string(n) + ")" : std::string("MULTIPOLE(n)"),
+                   "multipoles of order 3..n of the states and transitions", n > 0);
+        }
+        const bool props = req.any_properties();
+        option("SI_REKS_PROPERTY_FOR",
+               "relaxed dipole, quadrupole and atomic charges (density P^r) of the states below", props);
+        option("REKS_EKT", "ionization energies and Dyson orbitals (EKT) of the states below",
+               props && options_.get_bool("REKS_EKT"));
+        if (props) {
+            buf.push_back('\n');
+            std::vector<std::vector<std::string>> rows;
+            for (size_t e = 0; e < req.prop_orders.size(); ++e)
+                if (!req.prop_orders[e].empty())
+                    rows.push_back({std::to_string(e), states(static_cast<int>(e), req.prop_orders[e])});
+            request_table({"Cassette", "States"}, rows);
         }
     }
 
@@ -4114,7 +4668,8 @@ void REKS::print_requests(const ResponseRequest& req) const {
         std::vector<int> partners;
         if (req.nac_all) pairs = "all pairs of the gradient states";
         for (const auto& p : req.nac_orders) {
-            pairs += (pairs.empty() ? "(" : ", (") + label(e_nac, p[0]) + ", " + label(e_nac, p[1]) + ")";
+            pairs += (pairs.empty() ? "" : ", ") +
+                     reks::report::nac_label(cassette_spin2(si_cassettes_[e_nac]), p[0], p[1], e_nac);
             for (int m : p) {
                 const auto& g = e_nac < static_cast<int>(req.grad_orders.size())
                                     ? req.grad_orders[e_nac] : std::vector<int>{};
@@ -4125,30 +4680,51 @@ void REKS::print_requests(const ResponseRequest& req) const {
             }
         }
         reks::report::append_subsection(buf, "Gradient request");
-        if (nac)
-            put("      %-11s%-11s%s\n", "cassette", "states", "NAC pairs");
-        else
-            put("      %-11s%s\n", "cassette", "states");
         const int n_rows = std::max(static_cast<int>(req.grad_orders.size()), e_nac + 1);
-        for (int e = 0; e < n_rows; ++e) {
-            const std::vector<int> roots =
-                e < static_cast<int>(req.grad_orders.size()) ? req.grad_orders[e] : std::vector<int>{};
-            if (roots.empty() && !(nac && e == e_nac)) continue;
-            const std::string s = roots.empty() ? "-" : states(e, roots);
-            const int w = std::max(11, static_cast<int>(s.size()) + 2);
-            if (nac && e == e_nac)
-                put("      %-11d%-*s%s\n", e, w, s.c_str(), pairs.c_str());
-            else
-                put("      %-11d%s\n", e, s.c_str());
-        }
+        auto roots_of = [&](int e) {
+            return e < static_cast<int>(req.grad_orders.size()) ? req.grad_orders[e]
+                                                                 : std::vector<int>{};
+        };
+        // Followed state (make_grad_deck): the first root listed in the first nonempty
+        // order list (all -> the lowest), else the lowest root of the NAC pairs.
+        int follow_root = -1;
         if (e_first >= 0) {
-            const int k = req.grad_orders[e_first][0] == -1 ? 0 : req.grad_orders[e_first][0];
-            const std::string lab = label(e_first, k);
-            put("      gradient() returns the %s gradient; CURRENT ENERGY = E(%s).\n", lab.c_str(),
-                lab.c_str());
+            const int m = req.grad_orders[e_first][0];
+            follow_root = m == -1 ? 0 : m;
+        } else {
+            for (const auto& p : req.nac_orders)
+                for (int m : p) follow_root = follow_root < 0 ? m : std::min(follow_root, m);
         }
+        const int follow_e = e_first >= 0 ? e_first : e_nac;
+        auto marked_states = [&](int e, const std::vector<int>& roots) {
+            if (e != follow_e) return states(e, roots);
+            if (roots.size() == 1 && roots[0] == -1) return "all (" + label(e, follow_root) + " *)";
+            std::string s;
+            for (size_t i = 0; i < roots.size(); ++i)
+                s += (i ? ", " : "") + label(e, roots[i]) + (roots[i] == follow_root ? " *" : "");
+            return s;
+        };
+        std::vector<std::vector<std::string>> rows;
+        for (int e = 0; e < n_rows; ++e) {
+            const std::vector<int> roots = roots_of(e);
+            if (roots.empty() && !(nac && e == e_nac)) continue;
+            const std::string s = roots.empty() ? "-" : marked_states(e, roots);
+            if (nac)
+                rows.push_back({std::to_string(e), s, e == e_nac ? pairs : std::string()});
+            else
+                rows.push_back({std::to_string(e), s});
+        }
+        if (nac)
+            request_table({"Cassette", "States", "NAC pairs"}, rows);
+        else
+            request_table({"Cassette", "States"}, rows);
+        reks::report::append_legend(
+            buf, std::string("States = SI states whose nuclear gradient is computed.") +
+                     (follow_root >= 0 ? " * = followed state, returned by gradient()."
+                                       : ""));
         for (int m : partners)
-            put("      %s joins the gradient targets (NAC partner).\n", label(e_nac, m).c_str());
+            put("      %s%s (cassette %d) added to the gradient targets (NAC partner).\n",
+                label(e_nac, m).c_str(), e_first < 0 && m == follow_root ? " *" : "", e_nac);
     }
     if (!buf.empty()) buf.push_back('\n');
     outfile->Printf(buf);
@@ -4170,6 +4746,35 @@ void REKS::compute_si() {
 
     si_results_.assign(si_cassettes_.size(), reks::SIResult{});
     const bool needs_xc = functional_->needs_xc();
+
+    // One-line record of each stage over the union of the SI cassettes, printed with the
+    // FON table after the active-MO ERIs are built.
+    std::string setup_buf;
+    auto setup_line = [&](const char* stage, const std::string& text) {
+        reks::report::append_printf(setup_buf, "      %-30s%s\n", stage, text.c_str());
+    };
+    {
+        std::set<int> si_micro;
+        for (const reks::studio::Cassette& c : si_cassettes_)
+            si_micro.insert(c.microstates().begin(), c.microstates().end());
+        const std::set<int> sa_micro(sa_cassette_.microstates().begin(),
+                                     sa_cassette_.microstates().end());
+        int n_shared = 0;
+        for (int L : si_micro) n_shared += static_cast<int>(sa_micro.count(L));
+        const int n_si_only = static_cast<int>(si_micro.size()) - n_shared;
+        std::string t;
+        reks::report::append_printf(t, "%zu: %d in the SA ensemble, %d SI-only", si_micro.size(),
+                                    n_shared, n_si_only);
+        setup_line("Microstates", t);
+        t.clear();
+        reks::report::append_printf(t, "%zu: %zu from the SCF, %zu built",
+                                    call_sheet_.sa_referenced_bitmask.size() +
+                                        call_sheet_.si_only_bitmask.size(),
+                                    call_sheet_.sa_referenced_bitmask.size(),
+                                    call_sheet_.si_only_bitmask.size());
+        setup_line("Spin-string densities", t);
+        setup_line("Fock matrices, energies", std::to_string(n_si_only) + " SI-only microstates");
+    }
 
     // SCF form_D built only the SA-referenced patterns; build the SI-only patterns
     // here from the Reel's Fock-snapshot orbitals. The live Ca_ carries the
@@ -4208,10 +4813,18 @@ void REKS::compute_si() {
     // Per-sector SI FON: one relaxation over the union of the sector's SI cassettes.
     // One FON per sector, invariant under the pool partition. Sectors decouple at
     // frozen orbitals -- exact block decomposition. Reads only allocated E_L scalars.
+    std::string fon_buf;
     {
         timer_on("REKS: fon_relax");
         ScopedStage _ss_fr(reports(4) ? &post_scf_times_ : nullptr, "fon_relax");
         const int n_run_sectors = static_cast<int>(reel_.fon_state.size());
+        // Convergence rows of the relaxed FON sets: set, geminals, sweeps, last change,
+        // KKT residual; tol = the sweep stopping threshold.
+        std::vector<std::array<std::string, 5>> relax_rows;
+        double relax_tol = 0.0;
+        // relaxed_occ[g] = (row of relax_rows, "n_p/n_q") of geminal slot g per relaxed set,
+        // the SA geminals of that set marked "*".
+        std::map<int, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
         for (int s = 0; s < n_run_sectors; ++s) {
             std::vector<const reks::studio::Cassette*> in_sector;
             for (const reks::studio::Cassette& cassette : si_cassettes_)
@@ -4243,8 +4856,88 @@ void REKS::compute_si() {
             auto post = reks::fon_relax::optimize(
                 *pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
             reel_.fon_state[s].layers = std::move(post.layers);
+            for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
+                const auto& cv = post.convergence[gen];
+                if (cv.n_groups < 1) continue;
+                std::array<std::string, 5> row{reks::studio::fon_channel_name(gen, s),
+                                               std::to_string(cv.n_geminals),
+                                               std::to_string(cv.sweeps), "", ""};
+                reks::report::append_printf(row[3], "%.1e", cv.max_delta);
+                reks::report::append_printf(row[4], "%.1e", cv.max_residual);
+                // Occupations n_p/n_q/... of each relaxed and each SA geminal, in window order.
+                auto occupations = [&](int g, const char* mark) {
+                    std::string occ;
+                    for (int j = 0; j < sa_cassette_.geminal_orbital_span(g).size(); ++j)
+                        reks::report::append_printf(occ, "%s%.6f", j ? "/" : "",
+                                                    reel_.fon_state[s].layers[gen][g].n[j]);
+                    relaxed_occ[g].emplace_back(relax_rows.size(), occ + mark);
+                };
+                for (int g : cv.geminals) occupations(g, "");
+                for (int g : sa_cassette_.geminals_active(s, gen)) occupations(g, "*");
+                relax_rows.push_back(std::move(row));
+                relax_tol = cv.tol;
+            }
         }
         timer_off("REKS: fon_relax");
+        setup_line("FON optimization", relax_rows.empty()
+                                           ? std::string("none (no SI-only geminals)")
+                                           : std::to_string(relax_rows.size()) + " FON sets, table below");
+        if (reports(2) && !relax_rows.empty()) {
+            std::string head, body;
+            reks::report::append_printf(head, "      %-6s%10s%12s%14s%14s\n", "Set", "Geminals",
+                                        "Iterations", "Last change", "Residual");
+            for (const auto& r : relax_rows)
+                reks::report::append_printf(body, "      %-6s%10s%12s%14s%14s\n", r[0].c_str(),
+                                            r[1].c_str(), r[2].c_str(), r[3].c_str(), r[4].c_str());
+            std::string rule = reks::report::fitted_rule(head + body);
+            std::string buf;
+            reks::report::append_subsection(buf, "FON optimization after the SCF");
+            buf += head + rule + body + rule;
+
+            // Occupations: one row per relaxed geminal (scheme, orbitals), one column per set.
+            size_t occ_w = 0;
+            for (const auto& r : relax_rows) occ_w = std::max(occ_w, r[0].size());
+            for (const auto& [g, cells] : relaxed_occ)
+                for (const auto& cell : cells) occ_w = std::max(occ_w, cell.second.size());
+            std::string occ_head, occ_body;
+            bool dashed = false;
+            reks::report::append_printf(occ_head, "      %6s  %-10s", "Scheme", "Geminal");
+            for (const auto& r : relax_rows)
+                reks::report::append_printf(occ_head, "  %-*s", static_cast<int>(occ_w),
+                                            r[0].c_str());
+            for (const auto& [g, cells] : relaxed_occ) {
+                std::string pair = "(";
+                const auto span = sa_cassette_.geminal_orbital_span(g);
+                for (int j = 0; j < span.size(); ++j)
+                    pair += (j ? "," : "") + reks::report::orbital_label(span[j]);
+                pair += ")";
+                std::vector<std::string> col(relax_rows.size(), "-");
+                for (const auto& cell : cells) col[cell.first] = cell.second;
+                dashed = dashed || std::find(col.begin(), col.end(), "-") != col.end();
+                std::string line;
+                reks::report::append_printf(line, "      %6d  %-10s",
+                                            sa_cassette_.geminal_templates()[g].scheme,
+                                            pair.c_str());
+                for (const auto& c : col)
+                    reks::report::append_printf(line, "  %-*s", static_cast<int>(occ_w), c.c_str());
+                while (!line.empty() && line.back() == ' ') line.pop_back();
+                occ_body += line + "\n";
+            }
+            while (!occ_head.empty() && occ_head.back() == ' ') occ_head.pop_back();
+            occ_head += "\n";
+            rule = reks::report::fitted_rule(occ_head + occ_body);
+            buf += "\n" + occ_head + rule + occ_body + rule;
+
+            std::string tol;
+            reks::report::append_printf(tol, "%.0e", relax_tol);
+            reks::report::append_legend(
+                buf, "Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.\n"
+                     "Iterations = passes until no occupation changes by more than " + tol +
+                     "; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual.\n"
+                     "Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF" +
+                     std::string(dashed ? "; - = not in that set." : "."));
+            fon_buf = std::move(buf);
+        }
     }
 
     // Sorted, deduplicated union of call_sheet_.eri_pairs and, when sa_ran
@@ -4265,6 +4958,14 @@ void REKS::compute_si() {
             active_mo_indices_,
             std::vector<std::pair<int,int>>(pair_set.begin(), pair_set.end()),
             &post_scf_times_);
+        setup_line("Active-MO ERIs (pq|rs)", std::to_string(pair_set.size()) + " active MO pairs pq");
+    }
+    if (reports(2)) {
+        reks::report::append_legend(
+            setup_buf, "Spin-string densities = densities of the microstate occupation bitmasks.");
+        outfile->Printf("\n  ==> State interaction: setup over the union of the SI cassettes <==\n\n");
+        outfile->Printf(setup_buf);
+        outfile->Printf(fon_buf);
     }
 
     const ResponseRequest response_req = parse_response_request();
@@ -4300,7 +5001,10 @@ void REKS::compute_si() {
                     reel_.lagrangians, functional_->x_alpha(), H_si, S_si, n_out,
                     &active_eri_pool_);
                 timer_off("REKS: si_build_hamiltonian_overlap");
-                if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
+                if (reports(3)) {
+                    h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
+                    h_stats.n_damped = reks::si::damped_pairs(cassette);
+                }
             }
             {
                 ScopedStage _ss_dg(reports(4) ? &post_scf_times_ : nullptr,
@@ -4442,12 +5146,115 @@ void pack_two_electron_entries(
 
 }  // namespace
 
-std::string REKS::response_header(const reks::studio::grad::GradDeck& deck) const {
+std::string REKS::references_block(bool nac) const {
+    if (!reports(3)) return "";
+    // (method, reference) in the order the methods build on each other; an empty method
+    // continues the one above.
+    const std::string ssr44 = "Filatov, M.; Martinez, T. J.; Kim, K. S. J. Chem. Phys. 2017, 147, 064104.";
+    const bool ssr = !si_cassettes_.empty();
+    const bool four_orbitals = sa_cassette_.n_active_orbitals() >= 4;
+    // Three or more GVB pairs in the active space (N_act / 2 >= 3): the (4,4) papers give the
+    // form this run generalizes.
+    const bool several_pairs = sa_cassette_.n_active_orbitals() >= 6;
+    // Some cassette damped at least one coupled pair.
+    bool damped = false;
+    for (const auto& sir : si_results_) damped = damped || sir.stats.n_damped > 0;
+    std::vector<std::pair<std::string, std::string>> refs;
+    refs.emplace_back("REKS", "Filatov, M.; Shaik, S. Chem. Phys. Lett. 1999, 304, 429.");
+    if (sa_cassette_.K_indices.size() >= 2)
+        refs.emplace_back("SA-REKS", "Kazaryan, A.; Heuver, J.; Filatov, M. J. Phys. Chem. A 2008, 112, 12980.");
+    if (four_orbitals)
+        refs.emplace_back(several_pairs ? "Several GVB pairs (REKS(4,4) form)" : "REKS(4,4)",
+                          "Filatov, M.; Liu, F.; Kim, K. S.; Martinez, T. J. J. Chem. Phys. 2016, 145, 244104.");
+    if (ssr) {
+        refs.emplace_back("SSR", "Filatov, M. J. Chem. Theory Comput. 2013, 9, 4526.");
+        refs.emplace_back("", "Huix-Rotllant, M.; Filatov, M.; Gozem, S.; Schapiro, I.; Olivucci, M.; Ferre, N. "
+                              "J. Chem. Theory Comput. 2013, 9, 3917.");
+        if (four_orbitals)
+            refs.emplace_back(several_pairs ? "SSR, several pairs (SSR(4,4) form)" : "SSR(4,4)", ssr44);
+        // The B50 damping condition of the SI Hamiltonian.
+        if (functional_->x_alpha() < 1.0 - 1e-10 && damped) {
+            refs.emplace_back("Coupling damping (DFT)", "Eq. (B50) of " + ssr44);
+            bool high_spin = false;
+            for (const auto& c : si_cassettes_) high_spin = high_spin || cassette_spin2(c) > 0;
+            refs.emplace_back("", std::string(high_spin ? "constants (one set for all spins) from "
+                                                        : "constants from ") +
+                                      "Grimme, S.; Waletzke, M. J. Chem. Phys. 1999, 111, 5645.");
+        }
+    }
+    if (zvector_rounds_ > 0)
+        refs.emplace_back("CP-REKS, gradients",
+                          "Filatov, M.; Liu, F.; Martinez, T. J. J. Chem. Phys. 2017, 147, 034113.");
+    if (nac)
+        refs.emplace_back("NAC", "Filatov, M.; Min, S. K.; Kim, K. S. J. Chem. Theory Comput. 2018, 14, 4499.");
+    if (options_.get_bool("REKS_EKT"))
+        refs.emplace_back("EKT", "Filatov, M.; Lee, S.; Choi, C. H. J. Chem. Theory Comput. 2020, 16, 4489.");
+    // Analysis methods whose tables this run printed.
+    std::vector<std::pair<std::string, std::string>> analysis;
+    auto printed = [&](PrintedAnalysis a) { return printed_analysis_[a]; };
+    if (printed(kPrintedChirgwinCoulson))
+        analysis.emplace_back("Chirgwin-Coulson weights",
+                              "Chirgwin, B. H.; Coulson, C. A. Proc. R. Soc. London, Ser. A 1950, "
+                              "201, 196.");
+    if (printed(kPrintedMayer))
+        analysis.emplace_back("Mayer bond index", "Mayer, I. Chem. Phys. Lett. 1983, 97, 270.");
+    if (printed(kPrintedWiberg))
+        analysis.emplace_back("Wiberg bond index", "Wiberg, K. B. Tetrahedron 1968, 24, 1083.");
+    if (printed(kPrintedRadical)) {
+        analysis.emplace_back("N_D", "Takatsuka, K.; Fueno, T.; Yamaguchi, K. Theor. Chim. Acta "
+                                     "1978, 48, 175.");
+        analysis.emplace_back("N_U, N_U,nl", "Head-Gordon, M. Chem. Phys. Lett. 2003, 372, 508.");
+    }
+    if (printed(kPrintedNto))
+        analysis.emplace_back("Natural transition orbitals",
+                              "Martin, R. L. J. Chem. Phys. 2003, 118, 4775.");
+    if (printed(kPrintedExciton)) {
+        analysis.emplace_back("Exciton descriptors",
+                              "Plasser, F.; Wormit, M.; Dreuw, A. J. Chem. Phys. 2014, 141, 024106.");
+        analysis.emplace_back("", "Bappler, S. A.; Plasser, F.; Wormit, M.; Dreuw, A. Phys. Rev. A "
+                                  "2014, 90, 052521.");
+    }
+    if (printed(kPrintedFragmentCt)) {
+        analysis.emplace_back("Fragment CT descriptors",
+                              "Plasser, F.; Lischka, H. J. Chem. Theory Comput. 2012, 8, 2777.");
+        analysis.emplace_back("", "Plasser, F. J. Chem. Phys. 2020, 152, 084108.");
+    }
+    if (printed(kPrintedFcd))
+        analysis.emplace_back("FCD", "Voityuk, A. A.; Rosch, N. J. Chem. Phys. 2002, 117, 5607.");
+    if (printed(kPrintedFed))
+        analysis.emplace_back("FED", "Hsu, C.-P.; You, Z.-Q.; Chen, H.-C. J. Phys. Chem. C 2008, "
+                                     "112, 1204.");
+    if (printed(kPrintedEkt)) {
+        analysis.emplace_back("Extended Koopmans' theorem",
+                              "Smith, D. W.; Day, O. W. J. Chem. Phys. 1975, 62, 113.");
+        analysis.emplace_back("", "Morrell, M. M.; Parr, R. G.; Levy, M. J. Chem. Phys. 1975, 62, "
+                                  "549.");
+    }
+    // One line per reference, never wrapped; method column as wide as its longest name.
+    int width = 0;
+    for (const auto* list : {&refs, &analysis})
+        for (const auto& r : *list) width = std::max(width, static_cast<int>(r.first.size()));
+    std::string buf = "\n  ==> References <==\n\n";
+    for (const auto& r : refs)
+        reks::report::append_printf(buf, "      %-*s  %s\n", width, r.first.c_str(), r.second.c_str());
+    if (!analysis.empty()) {
+        buf += "\n      Analysis\n";
+        for (const auto& r : analysis)
+            reks::report::append_printf(buf, "      %-*s  %s\n", width, r.first.c_str(),
+                                        r.second.c_str());
+    }
+    buf.push_back('\n');
+    reks::report::append_legend(
+        buf, "Primary references of the REKS/SSR methods used in this run" +
+                 std::string(analysis.empty() ? "" : " and, under Analysis, of the analysis\n"
+                                                     "methods whose tables were printed") +
+                 " (ACS style).");
+    return buf;
+}
+
+std::string REKS::response_header(const reks::studio::grad::GradDeck& deck,
+                                  bool gradient_follows) const {
     if (!reports(2)) return "";
-    outfile->Printf("\n         ------------------------------------------------------------\n");
-    outfile->Printf("                                REKS Studio\n");
-    outfile->Printf("                       SI-SA-REKS RELAXED PROPERTIES\n");
-    outfile->Printf("         ------------------------------------------------------------\n\n");
     // "S0, S4 (cassette 1); T1 (cassette 2)": the deck is cassette-ascending.
     auto join = [&](const std::vector<std::pair<int, std::string>>& items) {
         std::string out;
@@ -4461,19 +5268,35 @@ std::string REKS::response_header(const reks::studio::grad::GradDeck& deck) cons
         }
         return out;
     };
-    std::vector<std::pair<int, std::string>> states, pairs;
-    for (const auto& tg : deck.targets)
-        states.emplace_back(tg.cassette,
-                            reks::report::state_label(cassette_spin2(si_cassettes_[tg.cassette]),
-                                                      tg.root));
+    std::vector<std::pair<int, std::string>> states, pairs, prop_states, grad_states;
+    for (const auto& tg : deck.targets) {
+        const std::pair<int, std::string> item(
+            tg.cassette, reks::report::state_label(cassette_spin2(si_cassettes_[tg.cassette]),
+                                                   tg.root, tg.cassette));
+        states.push_back(item);
+        if (tg.properties) prop_states.push_back(item);
+        if (gradient_follows && tg.gradient) grad_states.push_back(item);
+    }
     for (const auto& pr : deck.nac_pairs) {
         const int spin2 = cassette_spin2(si_cassettes_[pr.cassette]);
-        pairs.emplace_back(pr.cassette, reks::report::nac_label(spin2, pr.I, pr.J));
+        pairs.emplace_back(pr.cassette, reks::report::nac_label(spin2, pr.I, pr.J, pr.cassette));
     }
+    // What the solve serves, one class per line: relaxed properties, gradients, NAC vectors.
+    std::vector<std::string> serves;
+    if (!prop_states.empty()) serves.push_back("relaxed properties of " + join(prop_states));
+    if (!grad_states.empty()) serves.push_back("gradients of " + join(grad_states));
+    if (!pairs.empty()) serves.push_back("NAC " + join(pairs));
+    // "States" only when some target serves none of the above (a state read by a NAC
+    // alone); "For" already names the NAC pairs.
+    size_t n_served = 0;
+    for (const auto& tg : deck.targets)
+        if (tg.properties || (gradient_follows && tg.gradient)) ++n_served;
     std::string h;
-    reks::report::append_printf(h, "    %-20s=      %s\n", "States", join(states).c_str());
-    if (!pairs.empty())
-        reks::report::append_printf(h, "    %-20s=      %s\n", "NAC pairs", join(pairs).c_str());
+    for (size_t i = 0; i < serves.size(); ++i)
+        reks::report::append_printf(h, "    %-20s=      %s%s\n", i ? "" : "For", serves[i].c_str(),
+                                    i + 1 < serves.size() ? ";" : "");
+    if (serves.empty() || n_served < states.size())
+        reks::report::append_printf(h, "    %-20s=      %s\n", "States", join(states).c_str());
     return h;
 }
 
@@ -4504,7 +5327,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         deck.nac_pairs.clear();
         deck.followed = -1;
     }
-    const std::string zvector_header = response_header(deck);
+    const std::string zvector_header = response_header(deck, gradient_follows);
 
     // (ij|kl) tiles: the compute_si() pool covers every pair the response
     // reads (its keys are a superset of call_sheet_.eri_pairs).
@@ -4730,6 +5553,18 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     }
     std::vector<reks::cpreks::PairResidual> pair_resids;
 
+    // Equation names of the solver printout: one per state target, then one per NAC pair.
+    std::vector<std::string> target_labels;
+    for (const auto& tg : deck.targets)
+        target_labels.push_back(
+            reks::report::state_label(cassette_spin2(si_cassettes_[tg.cassette]), tg.root,
+                                      tg.cassette) +
+            " (cassette " + std::to_string(tg.cassette) + ")");
+    for (const auto& pr : deck.nac_pairs)
+        target_labels.push_back(reks::report::nac_label(cassette_spin2(si_cassettes_[pr.cassette]),
+                                                        pr.I, pr.J, pr.cassette) +
+                                " (cassette " + std::to_string(pr.cassette) + ")");
+
     // Every target's CP-REKS response system solved in one batched Krylov run.
     ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
     if (uv_potential_) uv_potential_->reset_response_split();
@@ -4738,7 +5573,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
         pair_w, &pair_resids, options_.get_double("REKS_CPREKS_CONV"),
         options_.get_int("REKS_CPREKS_MAXITER"), options_.get_int("PRINT"),
-        reports(4) ? 1 : 0, zvector_header);
+        reports(4) ? 1 : 0, zvector_header, target_labels);
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
     if (reports(4) && uv_potential_) {
@@ -4930,77 +5765,100 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         if (i > 0 && props[i - 1].cassette == ce) continue;
         size_t i_end = i;
         while (i_end < props.size() && props[i_end].cassette == ce) ++i_end;
-        const int spin2 = cassette_spin2(si_cassettes_[ce]);
-        auto lab = [&](size_t j) { return reks::report::state_label(spin2, props[j].root); };
+        const reks::studio::Cassette& cassette = si_cassettes_[ce];
+        const int spin2 = cassette_spin2(cassette);
+        auto lab = [&](size_t j) { return reks::report::state_label(spin2, props[j].root, ce); };
+        int lab_w = 0;
+        for (size_t j = i; j < i_end; ++j) lab_w = std::max(lab_w, static_cast<int>(lab(j).size()));
         std::string buf;
         auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
-        std::string rule = reks::report::table_rule(83);
-        put("\n  ==> Dipole Moment (relaxed density), cassette %d <==\n\n", ce);
-        put("      %-6s%18s%19s%19s%19s%10s\n", "State", "X", "Y", "Z", "|mu|", "[D]");
+        put("\n  ==> Relaxed properties, cassette %d <==\n", ce);
+
+        // Row = label (w) + 5 x 13.
+        const int w_mu = std::max(8, lab_w + 2);
+        std::string rule = reks::report::table_rule(w_mu + 5 * 13);
+        reks::report::append_subsection(buf, cassette_title(cassette, "Dipole moment (relaxed density matrix P^r)"));
+        put("      %-*s%13s%13s%13s%13s%13s\n", w_mu, "State", "mu_x [e a0]", "mu_y [e a0]",
+            "mu_z [e a0]", "|mu| [e a0]", "|mu| [D]");
         buf.append(rule);
         for (size_t j = i; j < i_end; ++j) {
             const auto& m = props[j].mu;
             const double norm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-            put("      %-6s%18.12f%19.12f%19.12f%19.12f%10.4f\n", lab(j).c_str(), m[0], m[1], m[2],
-                norm, norm * pc_dipmom_au2debye);
+            put("      %-*s%13.6f%13.6f%13.6f%13.6f%13.6f\n", w_mu, lab(j).c_str(), m[0], m[1],
+                m[2], norm, norm * pc_dipmom_au2debye);
         }
         buf.append(rule);
-        reks::report::append_legend(buf, "Dipole moment of each state with orbital relaxation "
-                                         "(e a0 and Debye, origin 0): the physical one, equal to "
-                                         "-dE/dField.");
+        reks::report::append_legend(buf, "Dipole moment of each state with orbital relaxation, mu = -dE/d(field).");
 
-        rule = reks::report::table_rule(16 + 6 * 12);
-        put("\n  ==> Quadrupole Moment (relaxed density), cassette %d <==\n\n", ce);
-        put("      %-16s%12s%12s%12s%12s%12s%12s\n", "State", "xx", "xy", "xz", "yy", "yz", "zz");
+        // Row = state label (w) + tensor label (10) + 6 x 12.
+        const int w_q = std::max(6, lab_w + 2);
+        rule = reks::report::table_rule(w_q + 10 + 6 * 12);
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Quadrupole moment (relaxed density matrix P^r)"));
+        put("      %-*s%12s%12s%12s%12s%12s%12s\n", w_q + 10, "State", "xx", "xy", "xz", "yy", "yz",
+            "zz");
         buf.append(rule);
         for (size_t j = i; j < i_end; ++j) {
             const auto& q = props[j].quad;
             const auto t = traceless(q);
-            put("      %-6s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", lab(j).c_str(), "Q", q[0],
-                q[1], q[2], q[3], q[4], q[5]);
-            put("      %-6s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", "", "Theta", t[0], t[1],
-                t[2], t[3], t[4], t[5]);
+            put("      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w_q, lab(j).c_str(),
+                "Q_ij", q[0], q[1], q[2], q[3], q[4], q[5]);
+            put("      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w_q, "", "Q_tl_ij", t[0],
+                t[1], t[2], t[3], t[4], t[5]);
         }
         buf.append(rule);
-        reks::report::append_legend(buf, "Quadrupole moment of each state with orbital relaxation "
-                                         "(a.u., origin 0). Q = full tensor (nuclei + electrons), "
-                                         "Theta = traceless Q - tr(Q)/3.");
+        reks::report::append_legend(buf, "Quadrupole moment of each state with orbital relaxation (e a0^2). Q_ij = full Cartesian\n"
+                                         "tensor (nuclei + electrons); Q_tl = traceless part, Q_tl_ij = Q_ij - tr(Q)/3 delta_ij.");
 
-        put("\n  ==> Atomic Charges (relaxed density), cassette %d <==\n\n", ce);
+        reks::report::append_subsection(buf,
+                                        cassette_title(cassette, "Atomic charges (relaxed density matrix P^r)"));
         std::vector<std::string> head;
-        std::vector<std::pair<size_t, bool>> col;  // (props entry, Lowdin)
-        for (size_t j = i; j < i_end; ++j)
-            for (const bool lowdin : {false, true}) {
-                head.push_back(lab(j) + (lowdin ? " Lowdin" : " Mull."));
-                col.emplace_back(j, lowdin);
-            }
-        reks::report::append_value_table(buf, "Atom", atom_labels(*molecule_), head,
-                                         [&](int A, int c) {
-                                             const auto& q = props[col[c].first].charges;
-                                             return col[c].second ? q.lowdin[A] : q.mulliken[A];
-                                         });
-        reks::report::append_legend(buf, "Partial charge of each atom (e) with orbital relaxation, "
-                                         "Mulliken (Mull.) and Lowdin partition.");
-        outfile->Printf(buf);
+        for (size_t j = i; j < i_end; ++j) head.push_back(lab(j));
+        const std::vector<std::string> atom = atom_labels(*molecule_);
+        for (const bool lowdin : {false, true}) {
+            if (lowdin) buf.push_back('\n');
+            put("      %s\n", lowdin ? "Lowdin" : "Mulliken");
+            reks::report::append_value_table(buf, "Atom", atom, head, [&](int A, int c) {
+                const auto& q = props[i + static_cast<size_t>(c)].charges;
+                return lowdin ? q.lowdin[A] : q.mulliken[A];
+            });
+        }
+        print_text(buf);
     }
     // EKT-SSR of each property state on its own energy-derivative pair (W~, D);
-    // Filatov, M. et al. J. Chem. Theory Comput. 2020, 16, 4276, Eq. 15-16.
+    // Filatov, M. et al. J. Chem. Theory Comput. 2020, 16, 4489, Eq. 15-16.
     if (options_.get_bool("REKS_EKT")) {
         const std::vector<std::string> ekt_mo_labels = mo_labels();
+        // Reference of the cation scale: the lowest state of the first printed cassette.
+        const int K_ref = si_print_order_.front();
+        const double E_ref = si_results_[K_ref].energies.front();
+        const std::string ref_label =
+            reks::report::state_label(cassette_spin2(si_cassettes_[K_ref]), 0, K_ref);
+        std::vector<reks::ekt::EktState> section;
+        reks::rdm::DiabaticRdm rho_diab;
         for (size_t i = 0; i < props.size(); ++i) {
             const auto& ps = props[i];
             const auto& cassette = si_cassettes_[ps.cassette];
+            if (i > 0 && props[i - 1].cassette != ps.cassette) rho_diab = {};
             if ((i == 0 || props[i - 1].cassette != ps.cassette) && reports(2))
-                outfile->Printf("\n  ==> EKT Ionization Energies and Dyson Orbitals (relaxed pair W, "
-                                "P^r), cassette %d <==\n", ps.cassette);
+                outfile->Printf(
+                    "\n  ==> Ionization energies (EKT) and Dyson orbitals, cassette %d <==\n\n",
+                    ps.cassette);
             const std::string tail =
                 " ROOT " + std::to_string(ps.root) + " CASSETTE " + std::to_string(ps.cassette);
-            publish_ekt(ps.W_mo, ps.P_mo, cassette.sector(),
-                        reks::report::state_label(cassette_spin2(cassette), ps.root), "P^r",
-                        ekt_mo_labels, [&](const std::string& what) { return "SSR " + what + tail; });
-            if (i + 1 == props.size() || props[i + 1].cassette != ps.cassette)
-                reks::ekt::print_legend(sa_cassette_.n_active_orbitals());
+            section.push_back(publish_ekt(
+                ps.W_mo, ps.P_mo, cassette.sector(),
+                reks::report::state_label(cassette_spin2(cassette), ps.root, ps.cassette),
+                [&](const std::string& what) { return "SSR " + what + tail; }));
+            section.back().mo_occ = state_mo_occupations(ps.cassette, ps.root, ps.P_mo->rowdim(0), rho_diab);
+            section.back().E_rel = si_results_[ps.cassette].energies[ps.root] - E_ref;
+            if (i + 1 == props.size() || props[i + 1].cassette != ps.cassette) {
+                reks::ekt::print_section(section, ekt_mo_labels, "P^r", active_mo_indices_,
+                                         ref_label, functional_->needs_xc());
+                section.clear();
+                if (reports(2)) mark_printed(kPrintedEkt);
+            }
         }
     }
 
@@ -7776,14 +8634,45 @@ void REKS::print_si_block_header(const reks::studio::Cassette& cassette, int K) 
     std::string ml = reks::report::method_label(sa_cassette_,
                                                 static_cast<int>(cassette.K_indices.size()));
     // Multi-sector runs tag the title with the cassette's spin manifold.
-    if (sa_cassette_.n_sectors() > 1) ml += "  " + reks::report::spin_tag(cassette_spin2(cassette));
-    outfile->Printf("\n\n  ==> State Interaction: cassette %d, %s <==\n", K, ml.c_str());
+    if (sa_cassette_.n_sectors() > 1) ml += ", " + reks::report::spin_tag(cassette_spin2(cassette));
+    outfile->Printf("\n  ==> State interaction: cassette %d, %s <==\n", K, ml.c_str());
+    // A later cassette of a spin: its configuration count against the first cassette of it.
+    const int spin2 = cassette_spin2(cassette);
+    for (int j = 0; j < K; ++j) {
+        if (cassette_spin2(si_cassettes_[j]) != spin2) continue;
+        const size_t n = cassette.K_indices.size();
+        const size_t n0 = si_cassettes_[j].K_indices.size();
+        const char* length = n < n0 ? "shorter" : n > n0 ? "longer" : "equal-length";
+        std::string note;
+        reks::report::append_printf(note,
+                                    "Same spin multiplicity as cassette %d: alternative, %s configuration "
+                                    "list (%zu vs %zu configurations);\nthe State summary reports cassette %d.",
+                                    j, length, n, n0, j);
+        std::string buf = "\n";
+        reks::report::append_legend(buf, note);
+        outfile->Printf(buf);
+        break;
+    }
 }
 
-int REKS::pair_label_width(int spin2, int n_print) const {
+int REKS::pair_label_width(int spin2, int n_print, int K) const {
     if (n_print < 2) return 10;
-    const int w = static_cast<int>(reks::report::pair_label(spin2, n_print - 2, n_print - 1).size());
+    const int w =
+        static_cast<int>(reks::report::pair_label(spin2, n_print - 2, n_print - 1, K).size());
     return std::max(10, w + 2);
+}
+
+int REKS::si_cassette_index(const reks::studio::Cassette& cassette) const {
+    const std::ptrdiff_t K = &cassette - si_cassettes_.data();
+    if (K < 0 || K >= static_cast<std::ptrdiff_t>(si_cassettes_.size()))
+        throw PSIEXCEPTION("REKS::si_cassette_index: cassette is not an SI cassette of this run.");
+    return static_cast<int>(K);
+}
+
+std::string REKS::cassette_title(const reks::studio::Cassette& cassette,
+                                 const std::string& title) const {
+    if (si_cassettes_.size() < 2) return title;
+    return title + ", cassette " + std::to_string(si_cassette_index(cassette));
 }
 
 void REKS::print_state_transitions(const SIProperties& props,
@@ -7796,31 +8685,49 @@ void REKS::print_state_transitions(const SIProperties& props,
                           !props.vel_dipole.empty();
     if (n_print < 2 || !(length || velocity)) return;
     const int spin2 = cassette_spin2(cassette);
-    const int w = pair_label_width(spin2, n_print);
+    const int K = si_cassette_index(cassette);
+    const int w = pair_label_width(spin2, n_print, K);
     auto norm = [](const std::array<double, 3>& v) {
         return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     };
-    const std::string cap = reks::report::print_cap_note(spin2, n_print, n_rep);
     std::string buf;
-    auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
+
+    // f_len and f_vel carry "*" (gauge_mismatch) when both tables are printed.
+    const bool gauge = length && velocity && !props.osc_vel.empty();
+    bool flagged = false;
+    for (int I = 0; gauge && I < n_print; ++I)
+        for (int J = I + 1; J < n_print; ++J) {
+            const int idx = reks::si_pair_index(I, J, n_rep);
+            flagged = flagged || gauge_mismatch(props.osc_str[idx], props.osc_vel[idx]);
+        }
 
     // Electric transition dipole and length-form oscillator strength.
     if (length) {
-        const std::string rule = reks::report::table_rule(w + 10 + 4 * 12 + 11);
-        reks::report::append_subsection(buf, "Transitions");
-        put("      %-*s%10s%12s%12s%12s%12s%11s\n", w, "Pair", "dE [eV]", "mu_x", "mu_y", "mu_z",
-            "|mu|", "f_len");
-        buf.append(rule);
-        reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
+        std::string head, body;
+        reks::report::append_printf(head, "      %-*s%10s%13s%13s%13s%13s%13s%11s%11s\n", w, "Transition",
+                                    "dE [eV]", "lambda [nm]", "mu_x [e a0]", "mu_y [e a0]",
+                                    "mu_z [e a0]", "|mu| [e a0]", "|mu| [D]", "f_len");
+        reks::report::append_pair_rows(body, n_print, [&](int I, int J) {
             const int idx = reks::si_pair_index(I, J, n_rep);
             const auto& mu = props.trans_dipole[idx];
-            put("      %-*s%10.3f%12.6f%12.6f%12.6f%12.6f%11.5f\n", w,
-                reks::report::pair_label(spin2, I, J).c_str(),
-                (sir.energies[J] - sir.energies[I]) * pc_hartree2ev, mu[0], mu[1], mu[2],
-                norm(mu), props.osc_str[idx]);
+            const double dE = sir.energies[J] - sir.energies[I];
+            reks::report::append_printf(body, "      %-*s%10.3f", w,
+                                        reks::report::pair_label(spin2, I, J, K).c_str(),
+                                        dE * pc_hartree2ev);
+            // lambda = 1e7 / (dE in cm^-1); "-" for a gap that prints as 0.000 eV.
+            if (dE * pc_hartree2ev >= 5.0e-4)
+                reks::report::append_printf(body, "%13.1f", 1.0e7 / (dE * pc_hartree2wavenumbers));
+            else
+                reks::report::append_printf(body, "%13s", "-");
+            reks::report::append_printf(body, "%13.6f%13.6f%13.6f%13.6f%11.6f%11.5f", mu[0], mu[1],
+                                        mu[2], norm(mu), norm(mu) * pc_dipmom_au2debye,
+                                        props.osc_str[idx]);
+            if (gauge && gauge_mismatch(props.osc_str[idx], props.osc_vel[idx])) body += " *";
+            body += '\n';
         });
-        buf.append(rule);
-        const std::string lab0 = reks::report::state_label(spin2, 0);
+        const std::string rule = reks::report::fitted_rule(head + body);
+        reks::report::append_subsection(buf, cassette_title(cassette, "Transitions"));
+        buf += head + rule + body + rule;
         std::string kind = "Absorption";
         if (spin2 != 0) {
             kind = reks::report::spin_name(spin2);
@@ -7828,37 +8735,44 @@ void REKS::print_state_transitions(const SIProperties& props,
             kind += "-" + reks::report::spin_name(spin2) + " absorption";
         }
         reks::report::append_legend(
-            buf, kind + " between the printed states: from " + lab0 +
-                     " and from each excited state upwards. dE = E_J - E_I; mu = transition "
-                     "dipole <I|r|J> (e a0); f_len = oscillator strength, length form, 2/3 dE "
-                     "|mu|^2 (bright: f > ~0.01). " + cap);
+            buf, kind + " between the printed states. dE = E_J - E_I, lambda = hc/dE; "
+                        "mu = <I|mu|J>, mu = -sum_i r_i,\n"
+                        "from the unrelaxed transition densities of the model wavefunction "
+                        "(adiabatic states); |mu| in e a0 and D;\n"
+                        "f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01)." +
+                     (flagged ? "\n" + std::string(kGaugeFlagLegend) : std::string()));
     }
 
     // Velocity and magnetic transition moments, velocity-form f and rotatory strength.
     if (velocity) {
-        const std::string rule = reks::report::table_rule(w + 6 * 10 + 10 + 11);
-        reks::report::append_subsection(buf, "Velocity and magnetic transition moments");
-        put("      %-*s%10s%10s%10s%10s%10s%10s%10s%11s\n", w, "Pair", "p_x", "p_y", "p_z", "m_x",
-            "m_y", "m_z", "f_vel", "R_vel");
-        buf.append(rule);
-        reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
+        std::string head, body;
+        reks::report::append_printf(head, "      %-*s%12s%12s%12s%12s%12s%12s%12s  %12s\n", w,
+                                    "Transition", "p_x", "p_y", "p_z", "m_x", "m_y", "m_z", "f_vel",
+                                    "R_vel");
+        reks::report::append_pair_rows(body, n_print, [&](int I, int J) {
             const int idx = reks::si_pair_index(I, J, n_rep);
             const auto& p = props.vel_dipole[idx];
             const auto& m = props.mag_dipole[idx];
-            put("      %-*s%10.6f%10.6f%10.6f%10.6f%10.6f%10.6f%10.5f%11.6f\n", w,
-                reks::report::pair_label(spin2, I, J).c_str(), p[0], p[1], p[2], m[0], m[1], m[2],
-                props.osc_vel[idx], props.rot_vel[idx]);
+            const double fv = props.osc_vel[idx];
+            const bool flag = gauge && gauge_mismatch(props.osc_str[idx], fv);
+            reks::report::append_printf(
+                body, "      %-*s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f %c%12.6f\n", w,
+                reks::report::pair_label(spin2, I, J, K).c_str(), p[0], p[1], p[2], m[0], m[1],
+                m[2], fv, flag ? '*' : ' ', props.rot_vel[idx]);
         });
-        buf.append(rule);
+        const std::string rule = reks::report::fitted_rule(head + body);
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Velocity and magnetic transition moments"));
+        buf += head + rule + body + rule;
         reks::report::append_legend(
-            buf, std::string(length ? "Same transitions" : "Transitions between the printed "
-                                                           "states") +
-                     ", a.u. p = velocity transition moment <I|nabla|J>; m = magnetic one "
-                     "1/2 <I|-(r x nabla)|J> (origin 0); f_vel = oscillator strength, velocity "
-                     "form 2/(3 dE) |p|^2 (close to f_len in a good basis); R_vel = rotatory "
-                     "strength (CD) -(p.m)/dE." + (length ? std::string() : " " + cap));
+            buf, std::string("p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> "
+                             "= magnetic transition moment (a.u.).\n"
+                             "f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; "
+                             "f_len is the reported oscillator strength.\n"
+                             "R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).") +
+                     (flagged ? "\n" + std::string(kGaugeFlagLegend) : std::string()));
     }
-    outfile->Printf(buf);
+    print_text(buf);
 }
 
 void REKS::print_state_populations(const SIProperties& props,
@@ -7876,35 +8790,64 @@ void REKS::print_state_populations(const SIProperties& props,
     const int n_atom = molecule_->natom();
     const std::vector<std::string> atom = atom_labels(*molecule_);
     const int spin2 = cassette_spin2(cassette);
-    const int w = pair_label_width(spin2, n_print);
-    auto lab = [&](int k) { return reks::report::state_label(spin2, k); };
-    const std::string cap = reks::report::print_cap_note(spin2, n_print, n_rep);
+    const int K = si_cassette_index(cassette);
+    const int w = pair_label_width(spin2, n_print, K);
+    auto lab = [&](int k) { return reks::report::state_label(spin2, k, K); };
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
     std::vector<int> pair_row;
     std::vector<std::string> pair_head;
-    reks::report::pair_columns(spin2, n_print, n_rep, pair_row, pair_head);
+    reks::report::pair_columns(spin2, n_print, n_rep, pair_row, pair_head, K);
 
     if (tr_quad && n_print > 1) {
         const std::string rule = reks::report::table_rule(w + 6 * 12);
-        reks::report::append_subsection(buf, "Transition quadrupole moments");
-        put("      %-*s%12s%12s%12s%12s%12s%12s\n", w, "Pair", "xx", "xy", "xz", "yy", "yz", "zz");
+        reks::report::append_subsection(buf, cassette_title(cassette, "Transition second moments"));
+        put("      %-*s%12s%12s%12s%12s%12s%12s\n", w, "Transition", "xx", "xy", "xz", "yy", "yz", "zz");
         buf.append(rule);
         reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
             const auto& q = props.tr_quad[reks::si_pair_index(I, J, n_rep)];
             put("      %-*s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w,
-                reks::report::pair_label(spin2, I, J).c_str(), q[0], q[1], q[2], q[3], q[4], q[5]);
+                reks::report::pair_label(spin2, I, J, K).c_str(), q[0], q[1], q[2], q[3], q[4],
+                q[5]);
         });
         buf.append(rule);
-        reks::report::append_legend(buf, "Transition quadrupole <I|Q|J> (a.u., origin 0): drives "
-                                         "quadrupole-allowed transitions that are dark in f_len. " +
-                                             cap);
+        reks::report::append_legend(buf, "Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.\n"
+                                         "Its traceless part governs electric-quadrupole transitions, not contained in f_len.");
     }
 
     // Charges: rows atoms, columns printed states (or pairs).
     std::vector<std::string> state_head(n_print);
     for (int k = 0; k < n_print; ++k) state_head[k] = lab(k);
+    // Changes X(j, r) - X(i, r) between printed states i < j: one table per i, columns
+    // Si->Sj; rows with |change| >= change_min (SI_REKS_ANALYSIS_CHANGE_MIN) in some column,
+    // smaller changes "-"; a table without such a row is omitted.
+    const double change_min = options_.get_double("SI_REKS_ANALYSIS_CHANGE_MIN");
+    auto change_table = [&](const char* method, const char* corner,
+                            const std::vector<std::string>& labels,
+                            const std::function<double(int, int)>& x) {
+        if (n_print < 2) return;
+        put("\n      %s, change X(Sj) - X(Si); - = |change| < %g; unchanged rows and tables omitted\n",
+            method, change_min);
+        for (int i = 0; i + 1 < n_print; ++i) {
+            std::vector<std::string> head, rows;
+            std::vector<int> rows_r;
+            for (int j = i + 1; j < n_print; ++j)
+                head.push_back(reks::report::pair_label(spin2, i, j, K));
+            for (int r = 0; r < static_cast<int>(labels.size()); ++r)
+                for (int j = i + 1; j < n_print; ++j)
+                    if (std::abs(x(r, j) - x(r, i)) >= change_min) {
+                        rows.push_back(labels[r]);
+                        rows_r.push_back(r);
+                        break;
+                    }
+            if (rows.empty()) continue;
+            reks::report::append_value_table(buf, corner, rows, head, [&](int q, int c) {
+                const double d = x(rows_r[q], i + 1 + c) - x(rows_r[q], i);
+                return std::abs(d) >= change_min ? d : std::numeric_limits<double>::quiet_NaN();
+            });
+        }
+    };
     auto charges = [&](const char* method, const std::vector<double>& q, bool pairs) {
         put("      %s\n", method);
         reks::report::append_value_table(buf, "Atom", atom, pairs ? pair_head : state_head,
@@ -7912,27 +8855,24 @@ void REKS::print_state_populations(const SIProperties& props,
                                              const int row = pairs ? pair_row[c] : c;
                                              return q[static_cast<size_t>(row) * n_atom + A];
                                          });
+        if (!pairs)
+            change_table(method, "Atom", atom,
+                         [&](int A, int k) { return q[static_cast<size_t>(k) * n_atom + A]; });
     };
     if (mulliken || lowdin) {
-        reks::report::append_subsection(buf, "Atomic charges (unrelaxed state 1-RDM)");
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Atomic charges (unrelaxed state density matrix)"));
         if (mulliken) charges("Mulliken", props.charges_M, false);
         if (mulliken && lowdin) buf.push_back('\n');
         if (lowdin) charges("Lowdin", props.charges_L, false);
-        const std::string by = mulliken && lowdin ? "the Mulliken and the Lowdin partition"
-                               : mulliken         ? "the Mulliken partition"
-                                                  : "the Lowdin partition";
-        reks::report::append_legend(buf, "Partial charge of each atom in each state (e): nuclear "
-                                         "charge minus electrons assigned to the atom, by " +
-                                             by + ". " + cap);
     }
     if (tr_charges && n_print > 1) {
-        reks::report::append_subsection(buf, "Transition charges");
+        reks::report::append_subsection(buf, cassette_title(cassette, "Transition charges"));
         charges("Mulliken", props.tr_charges_M, true);
         buf.push_back('\n');
         charges("Lowdin", props.tr_charges_L, true);
-        reks::report::append_legend(buf, "Transition charge of each atom for I -> J (e): where "
-                                         "the transition density sits. Sums to 0 over atoms. " +
-                                             cap);
+        reks::report::append_legend(buf, "Transition charge of each atom for I -> J (e); measures "
+                                         "the localization of the transition density.");
     }
 
     // Bond indices: rows atom pairs with a printed index >= kBondIndexPrintMin in a printed
@@ -7952,26 +8892,40 @@ void REKS::print_state_populations(const SIProperties& props,
             bond_ab.push_back(ab);
         }
     if (!bond.empty()) {
-        reks::report::append_subsection(buf, "Bond indices (unrelaxed state 1-RDM)");
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Bond indices (unrelaxed state density matrix)"));
+        // Index table of each printed state, then its state-to-state changes.
         auto bonds = [&](const char* method, const std::vector<double>& x) {
+            auto index = [&](int r, int k) { return x[k * n_atom2 + bond_ab[r]]; };
             put("      %s\n", method);
-            reks::report::append_value_table(buf, "Pair", bond, state_head, [&](int r, int k) {
-                return x[k * n_atom2 + bond_ab[r]];
-            });
+            reks::report::append_value_table(buf, "Bond", bond, state_head, index);
+            change_table(method, "Bond", bond, index);
         };
-        if (mayer) bonds("Mayer", props.mayer);
+        if (mayer) {
+            bonds("Mayer", props.mayer);
+            mark_printed(kPrintedMayer);
+        }
         if (mayer && wiberg) buf.push_back('\n');
-        if (wiberg) bonds("Wiberg-Lowdin", props.wiberg);
+        if (wiberg) {
+            bonds("Wiberg-Lowdin", props.wiberg);
+            mark_printed(kPrintedWiberg);
+        }
         std::string min;
         reks::report::append_printf(min, "%.2f", kBondIndexPrintMin);
-        reks::report::append_legend(buf, "Bond order of each atom pair in each state (~1 single, "
-                                         "~2 double bond)" +
-                                             std::string(mayer && wiberg ? ", two definitions" : "") +
-                                             "; pairs with an index >= " + min +
-                                             " in some state. Small or negative = no bond "
-                                             "(possible for a correlated density). " + cap);
+        const std::string indices = mayer && wiberg ? "Mayer and Wiberg-Lowdin indices"
+                                    : mayer         ? "Mayer index"
+                                                    : "Wiberg-Lowdin index";
+        reks::report::append_legend(
+            buf, "Bond order of each atom pair in each state: " + indices + "; pairs with index >= " +
+                     min + " in any state.\n" +
+                     "Qualitative for correlated states; compare between states, not with integer bond orders.");
+    } else if (mayer || wiberg) {
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Bond indices (unrelaxed state density matrix)"));
+        reks::report::append_printf(buf, "      Bond indices: no pair >= %.2f (none printed)\n",
+                                    kBondIndexPrintMin);
     }
-    outfile->Printf(buf);
+    print_text(buf);
 }
 
 void REKS::register_si_wfn_variables(int K, int s,
@@ -8289,32 +9243,46 @@ void REKS::print_state_nto(const StateNTO& nto,
                            const std::vector<reks::pop::ExcitonDescriptors>& exc,
                            const reks::studio::Cassette& cassette, int n_print) const {
     if (nto.n_trans < 1 || exc.empty() || n_print < 2) return;
+    mark_printed(kPrintedNto);
     const int N = nto.n_active;
     const int n_show = std::min(N, kNtoPrintWeights);
     const int spin2 = cassette_spin2(cassette);
-    const int w = pair_label_width(spin2, n_print);
+    const int K = si_cassette_index(cassette);
+    const int w = pair_label_width(spin2, n_print, K);
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     const std::string rule = reks::report::table_rule(w + 11 * (n_show + 2));
-    reks::report::append_subsection(buf, "Natural transition orbitals");
-    put("      %-*s", w, "Pair");
+    reks::report::append_subsection(buf, cassette_title(cassette, "Natural transition orbitals (NTO)"));
+    put("      %-*s", w, "Transition");
     for (int k = 0; k < n_show; ++k) put("%11s", ("w_" + std::to_string(k + 1)).c_str());
     put("%11s%11s\n", "PR", "Omega");
     buf.append(rule);
+    bool dashed = false;
+    std::string omega_min;
+    reks::report::append_printf(omega_min, "%g", kOrbitalPictureOmegaMin);
     reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
         const int t = reks::si_pair_index(I, J, nto.n_rep);
-        put("      %-*s", w, reks::report::pair_label(spin2, I, J).c_str());
-        for (int k = 0; k < n_show; ++k) put("%11.6f", nto.weights[static_cast<size_t>(t) * N + k]);
-        put("%11.4f%11.6f\n", nto.pr[t], exc[t].moments[reks::pop::kExcOmega]);
+        const double omega = exc[t].moments[reks::pop::kExcOmega];
+        put("      %-*s", w, reks::report::pair_label(spin2, I, J, K).c_str());
+        if (omega < kOrbitalPictureOmegaMin) {
+            for (int k = 0; k < n_show; ++k) put("%11s", "-");
+            put("%11s", "-");
+            dashed = true;
+        } else {
+            for (int k = 0; k < n_show; ++k) put("%11.6f", nto.weights[static_cast<size_t>(t) * N + k]);
+            put("%11.6f", nto.pr[t]);
+        }
+        put("%11.6f\n", omega);
     });
     buf.append(rule);
     reks::report::append_legend(
-        buf, "The transition as hole -> particle orbital pairs (natural transition orbitals). "
-             "w_1..w_" + std::to_string(n_show) + " = share of the leading pairs; PR = how many "
-             "pairs it takes (1 = one orbital picture); Omega = size of the transition (1 = one "
-             "electron excited, ~0 = weak). " +
-             reks::report::print_cap_note(spin2, n_print, nto.n_rep));
-    outfile->Printf(buf);
+        buf, "NTO decomposition of each transition into hole -> electron orbital pairs.\n"
+             "w_1..w_" + std::to_string(n_show) + " = weights of the leading NTO pairs; PR = participation ratio;\n"
+             "PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.\n"
+             "Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude\n"
+             "of the one-electron transition density." +
+             std::string(dashed ? "\n- = Omega < " + omega_min + ", NTO decomposition not meaningful." : ""));
+    print_text(buf);
 }
 
 void REKS::register_nto_wfn_variables(int K, int s, const StateNTO& nto, int n_store,
@@ -8367,34 +9335,46 @@ void REKS::print_state_natural(
         return reks::report::si_config_name(sa_cassette_, idx);
     };
 
-    // Natural orbital alpha (descending occupation) = column alpha of the state's block,
-    // over the active MOs a, b, ...
+    // Natural orbital a (descending occupation, NO a+1) = column a of the state's block, over
+    // the active MOs p = a, b, ... Rows are ordered so the dominant coefficients sit on the
+    // diagonal: (MO p, NO a) cells are claimed by decreasing |C_pa| (ties in row-major order),
+    // row p shows the NO claimed with MO p; the occ header follows the row order.
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
-    reks::report::append_subsection(buf, "Natural orbitals of the active space");
-    buf.append("    (u_alpha rows = expansion of NO alpha in active SCF MOs)\n");
+    reks::report::append_subsection(buf,
+                                    cassette_title(cassette, "Natural orbitals of the active space"));
+    const std::string rule = std::string(8, ' ') + std::string(8 + 12 * N, '-') + "\n";
+    std::vector<int> cells(static_cast<size_t>(N) * N), order(N);
+    std::vector<char> no_taken(N);
     for (int k = 0; k < n_print; ++k) {
-        put("\n      SSR state %s:\n", reks::report::state_label(spin2, k).c_str());
-        put("        %-12s", "n_alpha:");
-        for (int alpha = 0; alpha < N; ++alpha)
-            put("%12.6f", nos.occupations[static_cast<size_t>(k) * N + alpha]);
-        buf.push_back('\n');
-        for (int alpha = 0; alpha < N; ++alpha) {
-            put("        %-11s", ("u_alpha[" + std::to_string(alpha) + "]:").c_str());
-            for (int p = 0; p < N; ++p) {
-                put("   %+.4f %s", nos.orbitals[static_cast<size_t>(k) * N * N + p * N + alpha],
-                    reks::report::orbital_label(p).c_str());
+        const double* C = &nos.orbitals[static_cast<size_t>(k) * N * N];
+        std::iota(cells.begin(), cells.end(), 0);
+        std::stable_sort(cells.begin(), cells.end(),
+                         [&](int x, int y) { return std::abs(C[x]) > std::abs(C[y]); });
+        std::fill(order.begin(), order.end(), -1);
+        std::fill(no_taken.begin(), no_taken.end(), 0);
+        for (int cell : cells) {
+            const int p = cell / N, a = cell % N;
+            if (order[p] < 0 && !no_taken[a]) {
+                order[p] = a;
+                no_taken[a] = 1;
             }
+        }
+        put("%s      %s\n", k ? "\n" : "", reks::report::state_label(spin2, k, K).c_str());
+        put("        %-8s", "occ");
+        for (int r = 0; r < N; ++r) put("%12.6f", nos.occupations[static_cast<size_t>(k) * N + order[r]]);
+        buf.push_back('\n');
+        buf += rule;
+        for (int r = 0; r < N; ++r) {
+            const int a = order[r];
+            put("        %-8s", ("NO " + std::to_string(a + 1)).c_str());
+            for (int p = 0; p < N; ++p) put("%10.4f %s", C[p * N + a], reks::report::orbital_label(p).c_str());
             buf.push_back('\n');
         }
     }
     buf.push_back('\n');
-    reks::report::append_legend(
-        buf, "Natural orbitals of each state's active density. n_alpha = occupation (0..2, both "
-             "spins; 2 / 0 closed shell, ~1 unpaired electron); u_alpha[k] = natural orbital k as "
-             "a combination of the active MOs a.." + reks::report::orbital_label(N - 1) +
-             " (Post-Iterations). " + reks::report::print_cap_note(spin2, n_print, n_rep));
-    outfile->Printf(buf);
+    reks::report::append_legend(buf, "occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.");
+    print_text(buf);
 
     if (reports(5)) {
         outfile->Printf("\n  [DEBUG rho^(k) before diag, K=%d]\n", K);
@@ -8534,16 +9514,18 @@ void REKS::print_state_radical(const reks::naturals::RadicalIndices& rad,
                                const reks::studio::Cassette& cassette, int n_print) const {
     const int n = std::min(n_print, rad.n_states);
     if (n < 1) return;
+    mark_printed(kPrintedRadical);
     const int spin2 = cassette_spin2(cassette);
+    const int K = si_cassette_index(cassette);
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     const std::string rule = reks::report::table_rule(8 + 12 * reks::naturals::kRadColumns);
-    reks::report::append_subsection(buf, "Radical character");
+    reks::report::append_subsection(buf, cassette_title(cassette, "Radical character"));
     put("      %-8s%12s%12s%12s%12s%12s\n", "State", "y0", "y1", "N_D", "N_U", "N_U,nl");
     buf.append(rule);
     for (int k = 0; k < n; ++k) {
         const double* r = &rad.indices[static_cast<size_t>(k) * reks::naturals::kRadColumns];
-        put("      %-8s", reks::report::state_label(spin2, k).c_str());
+        put("      %-8s", reks::report::state_label(spin2, k, K).c_str());
         for (int c = 0; c < reks::naturals::kRadColumns; ++c) {
             if (c < reks::naturals::kRadND && c >= rad.n_y)
                 put("%12s", "-");
@@ -8553,17 +9535,17 @@ void REKS::print_state_radical(const reks::naturals::RadicalIndices& rad,
         buf.push_back('\n');
     }
     buf.append(rule);
-    const std::string y =
-        spin2 == 0 ? "How radical each state is, from the occupations n_alpha above. y0, y1 = "
-                     "diradical and tetraradical index (occupation of LUNO, LUNO+1; 0 closed "
-                     "shell, 1 pure radical);"
-                   : "How radical each state is, from its natural occupations. y0, y1 = "
-                     "occupation of LUNO, LUNO+1 (singlet definition, so a " +
-                         reks::report::spin_name(spin2) + " has y0 ~ 1 by its unpaired spins);";
-    reks::report::append_legend(buf, y + " N_D, N_U, N_U,nl = effective number of unpaired "
-                                         "electrons (three common definitions). " +
-                                         reks::report::print_cap_note(spin2, n, rad.n_states));
-    outfile->Printf(buf);
+    const std::string y_dash = rad.n_y == 1   ? "- in y1 = no LUNO+1 in the active space.\n"
+                               : rad.n_y == 0 ? "- in y0, y1 = no LUNO in the active space.\n"
+                                              : "";
+    reks::report::append_legend(buf, "Radical character of each state. y0, y1 = diradical/tetraradical indices\n"
+                                     "from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).\n" +
+                                         y_dash +
+                                         "N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the\n"
+                                         "active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),\n"
+                                         "N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2\n"
+                                         "(Head-Gordon, nonlinear).");
+    print_text(buf);
 }
 
 void REKS::register_radical_wfn_variables(int K, int s, const reks::naturals::RadicalIndices& rad,
@@ -8591,6 +9573,17 @@ std::vector<reks::pop::ExcitonDescriptors> REKS::compute_state_exciton(
     ScopedStage _ss_exc(reports(4) ? &post_scf_times_ : nullptr, "state_exciton");
     const int n_frag = atom_fragment.empty() ? 1 : molecule_->nfragments();
     std::vector<double> delta(N2);
+    // Fragment populations of each state, pops[I * n_frag + F], for dN_F of every pair.
+    std::vector<double> pops;
+    if (n_frag >= 2) {
+        pops.resize(static_cast<size_t>(n_rep) * n_frag);
+        for (int I = 0; I < n_rep; ++I) {
+            const std::vector<double> p = reks::pop::fragment_populations(
+                &rho_adiab[static_cast<size_t>(I * n_rep + I) * N2], N, ints.gL, atom_fragment, n_frag);
+            std::copy(p.begin(), p.end(), pops.begin() + static_cast<size_t>(I) * n_frag);
+        }
+    }
+    auto pop_of = [&](int I) { return pops.empty() ? nullptr : &pops[static_cast<size_t>(I) * n_frag]; };
     out.reserve(static_cast<size_t>(n_rep) * (n_rep - 1) / 2);
     // Pairs I < J in row-major order: entry si_pair_index(I, J, n_rep).
     for (int I = 0; I < n_rep; ++I) {
@@ -8601,7 +9594,8 @@ std::vector<reks::pop::ExcitonDescriptors> REKS::compute_state_exciton(
             const double* rhoJJ = &rho_adiab[static_cast<size_t>(J * n_rep + J) * N2];
             for (size_t pq = 0; pq < N2; ++pq) delta[pq] = rhoJJ[pq] - rhoII[pq];
             out.push_back(reks::pop::exciton_descriptors(T, delta.data(), N, ints.gL, ints.d_act,
-                                                         ints.q_act, atom_fragment, n_frag));
+                                                         ints.q_act, atom_fragment, n_frag,
+                                                         pop_of(I), pop_of(J)));
         }
     }
     _ss_exc.release();
@@ -8614,38 +9608,45 @@ void REKS::print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>&
                                const std::vector<int>& atom_fragment,
                                const std::string& fragment_skip) const {
     if (exc.empty() || n_print < 2) return;
+    mark_printed(kPrintedExciton);
     const int spin2 = cassette_spin2(cassette);
-    const int w = pair_label_width(spin2, n_print);
-    const std::string cap = reks::report::print_cap_note(spin2, n_print, n_rep);
+    const int K = si_cassette_index(cassette);
+    const int w = pair_label_width(spin2, n_print, K);
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
     std::vector<int> entry;
     std::vector<std::string> head;
-    reks::report::pair_columns(spin2, n_print, n_rep, entry, head);
+    reks::report::pair_columns(spin2, n_print, n_rep, entry, head, K);
 
     std::string rule = reks::report::table_rule(w + 6 * 10);
-    reks::report::append_subsection(buf, "Exciton descriptors");
-    put("      %-*s%10s%10s%10s%10s%10s%10s\n", w, "Pair", "d_h->e", "sigma_h", "sigma_e", "d_exc",
+    reks::report::append_subsection(buf, cassette_title(cassette, "Exciton descriptors"));
+    put("      %-*s%10s%10s%10s%10s%10s%10s\n", w, "Transition", "d_h->e", "sigma_h", "sigma_e", "d_exc",
         "R_eh", "p_prom");
     buf.append(rule);
+    bool dashed = false;
+    std::string omega_min;
+    reks::report::append_printf(omega_min, "%g", kOrbitalPictureOmegaMin);
     reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
         const auto& e = exc[reks::si_pair_index(I, J, n_rep)];
-        put("      %-*s", w, reks::report::pair_label(spin2, I, J).c_str());
+        put("      %-*s", w, reks::report::pair_label(spin2, I, J, K).c_str());
+        const bool shown = e.defined && e.moments[reks::pop::kExcOmega] >= kOrbitalPictureOmegaMin;
+        dashed = dashed || !shown;
         for (int c = reks::pop::kExcDhe; c < reks::pop::kExcPromotion; ++c) {
-            if (e.defined)
+            if (shown)
                 put("%10.4f", e.moments[c]);
             else
                 put("%10s", "-");
         }
-        put("%10.6f\n", e.moments[reks::pop::kExcPromotion]);
+        put("%10.4f\n", e.moments[reks::pop::kExcPromotion]);
     });
     buf.append(rule);
     reks::report::append_legend(
-        buf, "Shape of the excited electron-hole pair (bohr). d_h->e = distance hole -> electron "
-             "(large = charge transfer); sigma_h, sigma_e = their sizes; d_exc = electron-hole "
-             "distance; R_eh = their correlation (-1..1); p_prom = electrons moved I -> J; - = "
-             "undefined for a vanishing transition. " + cap);
+        buf, "Exciton descriptors (a0): d_h->e = hole-electron centroid distance\n"
+             "(large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;\n"
+             "d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);\n"
+             "p_prom = number of electrons promoted I -> J." +
+             std::string(dashed ? "\n- = Omega < " + omega_min + ", descriptors not meaningful." : ""));
 
     // Populations: rows atoms (or fragments), columns pairs.
     auto populations = [&](const char* title, const char* corner,
@@ -8656,19 +9657,19 @@ void REKS::print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>&
                                          [&](int A, int c) { return (exc[entry[c]].*field)[A]; });
     };
     const std::vector<std::string> atom = atom_labels(*molecule_);
-    reks::report::append_subsection(buf, "Hole and particle populations");
+    reks::report::append_subsection(buf, cassette_title(cassette, "Hole and electron populations"));
     populations("Hole h_A", "Atom", atom, &reks::pop::ExcitonDescriptors::hole_atoms);
     buf.push_back('\n');
-    populations("Particle e_A", "Atom", atom, &reks::pop::ExcitonDescriptors::particle_atoms);
-    std::string legend = "Where the transition takes the electron from (hole h_A) and puts it "
-                         "(particle e_A), per atom (Lowdin); each column sums to Omega of the NTO "
-                         "table. " + cap;
+    populations("Electron e_A", "Atom", atom, &reks::pop::ExcitonDescriptors::particle_atoms);
+    std::string legend = "Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):\n"
+                         "origin and destination of the excited electron; each column sums to Omega of the NTO table.";
     if (!fragment_skip.empty())
-        legend += " CT fragment descriptors skipped: " + fragment_skip +
-                  " (atom-resolved Omega_AB is still published).";
+        legend += "\nCT fragment descriptors not computed: " + fragment_skip +
+                  " (atom-resolved Omega_AB stored as variables).";
     reks::report::append_legend(buf, legend);
 
     if (has_fragments(exc)) {
+        mark_printed(kPrintedFragmentCt);
         const int n_frag = molecule_->nfragments();
         // "F1 = atoms 1-6, F2 = atoms 7-12": 1-based atom runs of each fragment.
         std::string where;
@@ -8689,39 +9690,62 @@ void REKS::print_state_exciton(const std::vector<reks::pop::ExcitonDescriptors>&
             where += (F ? ", F" : "F") + std::to_string(F + 1) + " = atoms " + runs;
         }
 
-        rule = reks::report::table_rule(w + 10 * reks::pop::kFragColumns);
-        reks::report::append_subsection(buf, "Fragments: charge-transfer descriptors");
-        put("      %-*s%10s%10s%10s%10s%10s%10s\n", w, "Pair", "CT", "PRi", "PRf", "PR", "DEL", "POS");
-        buf.append(rule);
-        reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
+        // q_moved (14 wide), the CT column (kFragCT, 16 wide under its longer head), then the
+        // rest; the Omega-normalized columns are "-" below kOrbitalPictureOmegaMin.
+        static_assert(reks::pop::kFragCT == 0, "CT is the first fragment column");
+        std::string ct_head, ct_body;
+        reks::report::append_printf(ct_head, "      %-*s%14s%16s%10s%10s%10s%10s%10s\n", w,
+                                    "Transition", "q_moved [e]", "h/e split", "PR_i", "PR_f", "PR_F",
+                                    "DEL", "POS");
+        reks::report::append_pair_rows(ct_body, n_print, [&](int I, int J) {
             const auto& e = exc[reks::si_pair_index(I, J, n_rep)];
-            put("      %-*s", w, reks::report::pair_label(spin2, I, J).c_str());
-            for (int c = 0; c < reks::pop::kFragColumns; ++c) {
-                if (!e.fragment.empty())
-                    put("%10.6f", e.fragment[c]);
-                else
-                    put("%10s", "-");
+            reks::report::append_printf(ct_body, "      %-*s", w,
+                                        reks::report::pair_label(spin2, I, J, K).c_str());
+            // q_moved = sum_F max(0, dN_F), dN_F = pop_F(J) - pop_F(I).
+            double moved = 0.0;
+            for (double dn : e.charge_fragments) moved += std::max(0.0, dn);
+            reks::report::append_printf(ct_body, "%14.6f", moved);
+            const bool shown = e.defined && e.moments[reks::pop::kExcOmega] >= kOrbitalPictureOmegaMin;
+            if (e.fragment.empty() || !shown) {
+                reks::report::append_printf(ct_body, "%16s", "-");
+                for (int c = 1; c < reks::pop::kFragColumns; ++c)
+                    reks::report::append_printf(ct_body, "%10s", "-");
+            } else {
+                reks::report::append_printf(ct_body, "%16.6f", e.fragment[0]);
+                for (int c = 1; c < reks::pop::kFragColumns; ++c)
+                    reks::report::append_printf(ct_body, "%10.6f", e.fragment[c]);
             }
-            buf.push_back('\n');
+            ct_body.push_back('\n');
         });
-        buf.append(rule);
+        rule = reks::report::fitted_rule(ct_head + ct_body);
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Fragments: charge-transfer descriptors"));
+        buf += ct_head + rule + ct_body + rule;
         reks::report::append_legend(
-            buf, "Local vs charge-transfer character; " + where + ". CT = share of the electron "
-                 "moved to another fragment (0 local, 1 full CT); PRi, PRf, PR, DEL = over how "
-                 "many fragments the hole, the electron, both, the exciton spread; POS = where it "
-                 "sits (1 = F1, 2 = F2, ...). " + cap);
+            buf, "q_moved = sum_F max(0, dN_F) (e) = charge transferred between fragments from I to J;\n"
+                 "dN_F = Lowdin population of F in (J - I). h/e split = TheoDORE CT number: fraction of\n"
+                 "the excitation with hole and electron on different fragments (both directions summed).\n"
+                 "PR_i, PR_f, PR_F, DEL = participation ratios for hole, electron, both, and exciton delocalization.\n"
+                 "POS = fragment where the excitation is localized (1 = F1, 2 = F2, ...).\n" +
+                 where + ".");
 
         std::vector<std::string> frag(n_frag);
         for (int F = 0; F < n_frag; ++F) frag[F] = "F" + std::to_string(F + 1);
-        reks::report::append_subsection(buf, "Fragments: hole and particle populations");
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Fragments: hole and electron populations"));
         populations("Hole h_F", "Fragment", frag, &reks::pop::ExcitonDescriptors::hole_fragments);
         buf.push_back('\n');
-        populations("Particle e_F", "Fragment", frag,
+        populations("Electron e_F", "Fragment", frag,
                     &reks::pop::ExcitonDescriptors::particle_fragments);
-        reks::report::append_legend(buf, "Per fragment: where the electron is taken from (hole) "
-                                         "and put (particle). " + cap);
+        buf.push_back('\n');
+        put("      %s\n", "Net dN_F");
+        reks::report::append_value_table(buf, "Fragment", frag, head, [&](int F, int c) {
+            return exc[entry[c]].charge_fragments[F];
+        });
+        reks::report::append_legend(buf, "h_F, e_F = hole and electron populations of the "
+                                         "transition density (Lowdin).");
     }
-    outfile->Printf(buf);
+    print_text(buf);
 }
 
 void REKS::register_exciton_wfn_variables(int K, int s,
@@ -8808,59 +9832,146 @@ void REKS::print_fragment_couplings(const std::vector<reks::pop::FragmentCouplin
                                     const reks::studio::Cassette& cassette, int n_print) const {
     if (cpl.empty() || n_print < 2) return;
     const int spin2 = cassette_spin2(cassette);
-    const int w = pair_label_width(spin2, n_print);
+    const int K = si_cassette_index(cassette);
+    // A coupling is symmetric in its two states: nac_label form "S0/S1".
+    auto pair = [&](int m, int n) { return reks::report::nac_label(spin2, m, n, K); };
+    const int w = std::max(10, static_cast<int>(pair(n_print - 2, n_print - 1).size()) + 2);
+    std::string lim;
+    reks::report::append_printf(lim, "%g", kFragmentContrastMin);
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
-    // V in Eh and meV; "-" where the two states do not differ between the fragments.
-    auto value = [&](double v) {
-        if (std::isfinite(v))
-            put("%18.8f%12.3f", v, v * pc_hartree2ev * 1000.0);
-        else
-            put("%18s%12s", "-", "-");
+    // A V_F is printed when it is defined and its contrast |D_mm - D_nn| reaches
+    // kFragmentContrastMin; each partition is decided separately.
+    auto shown = [](double v, double contrast) {
+        return std::isfinite(v) && contrast >= kFragmentContrastMin;
+    };
+    auto value = [&](double v, double contrast) {
+        if (shown(v, contrast)) {
+            put("%18.6f%20.3f", v, v * pc_hartree2ev * 1000.0);
+        } else {
+            put("%18s%20s", "-", "-");
+        }
+    };
+    // Table lines of the pairs in `pairs` (m < n, grouped by m with a blank line between
+    // groups): header, rule, rows, rule.
+    auto table = [&](const std::string& head, const std::vector<std::pair<int, int>>& pairs,
+                     const std::function<void(int, int)>& cells) {
+        std::string rows;
+        std::swap(buf, rows);
+        for (size_t t = 0; t < pairs.size(); ++t) {
+            if (t > 0 && pairs[t].first != pairs[t - 1].first) buf.push_back('\n');
+            put("      %-*s", w, pair(pairs[t].first, pairs[t].second).c_str());
+            cells(pairs[t].first, pairs[t].second);
+            buf.push_back('\n');
+        }
+        std::swap(buf, rows);
+        const std::string rule = reks::report::fitted_rule(head + rows);
+        buf += head + rule + rows + rule;
     };
     for (const auto& c : cpl) {
         const int n_rep = c.n_rep;
         const int n_exc = n_rep - 1;
-        reks::report::append_subsection(buf, "Fragment couplings F" + std::to_string(c.F + 1) +
-                                                 " - F" + std::to_string(c.G + 1));
-        std::string rule = reks::report::table_rule(w + 60);
-        buf.append("      FCD (fragment charge difference)\n");
-        put("      %-*s%18s%12s%18s%12s\n", w, "Pair", "V Lowdin [Eh]", "[meV]", "V Mulliken [Eh]",
-            "[meV]");
-        buf.append(rule);
-        reks::report::append_pair_rows(buf, n_print, [&](int m, int n) {
-            put("      %-*s", w, reks::report::pair_label(spin2, m, n).c_str());
-            value(c.fcd_lowdin[static_cast<size_t>(m) * n_rep + n]);
-            value(c.fcd_mulliken[static_cast<size_t>(m) * n_rep + n]);
-            buf.push_back('\n');
-        });
-        buf.append(rule);
-        // FED is built from <S0|E_pq|m>: pairs of excited states only.
-        if (!c.fed.empty() && n_print > 2) {
-            rule = reks::report::table_rule(w + 30);
-            buf.append("\n      FED (fragment excitation difference), pairs of excited states\n");
-            put("      %-*s%18s%12s\n", w, "Pair", "V [Eh]", "[meV]");
-            buf.append(rule);
-            for (int m = 1; m + 1 < n_print; ++m) {
-                if (m > 1) buf.push_back('\n');
-                for (int n = m + 1; n < n_print; ++n) {
-                    put("      %-*s", w, reks::report::pair_label(spin2, m, n).c_str());
-                    value(c.fed[static_cast<size_t>(m - 1) * n_exc + (n - 1)]);
-                    buf.push_back('\n');
+        const std::string fg = "q(F" + std::to_string(c.F + 1) + ") - q(F" + std::to_string(c.G + 1) + ")";
+        const std::string fx = "x(F" + std::to_string(c.F + 1) + ") - x(F" + std::to_string(c.G + 1) + ")";
+        // Ill-conditioned FCD pair: Lowdin and Mulliken V_F both printed, of opposite sign or
+        // differing in magnitude by more than a factor kFragmentPartitionRatio.
+        auto ill = [&](size_t mn) {
+            const double l = c.fcd_lowdin[mn], u = c.fcd_mulliken[mn];
+            if (!shown(l, c.fcd_lowdin_contrast[mn]) || !shown(u, c.fcd_mulliken_contrast[mn]))
+                return false;
+            const double lo = std::min(std::abs(l), std::abs(u));
+            const double hi = std::max(std::abs(l), std::abs(u));
+            return l * u < 0.0 || hi > kFragmentPartitionRatio * lo;
+        };
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Fragment couplings F" + std::to_string(c.F + 1) + " - F" +
+                                              std::to_string(c.G + 1)));
+
+        // FCD: pairs with a V_F in at least one partition.
+        std::vector<std::pair<int, int>> fcd_pairs;
+        bool flagged = false;
+        for (int m = 0; m < n_print; ++m)
+            for (int n = m + 1; n < n_print; ++n) {
+                const size_t mn = static_cast<size_t>(m) * n_rep + n;
+                if (shown(c.fcd_lowdin[mn], c.fcd_lowdin_contrast[mn]) ||
+                    shown(c.fcd_mulliken[mn], c.fcd_mulliken_contrast[mn])) {
+                    fcd_pairs.emplace_back(m, n);
+                    flagged = flagged || ill(mn);
                 }
             }
-            buf.append(rule);
+        const int n_fcd = n_print * (n_print - 1) / 2;
+        // A note line (not a table rule) ends the block: one blank line before the legend.
+        bool note_last = true;
+        if (fcd_pairs.empty()) {
+            reks::report::append_legend(buf, "FCD (fragment charge difference): no pair of states "
+                                             "with |D_I - D_J| >= " + lim + " e,\nD = " + fg +
+                                             " (none printed)");
+        } else {
+            mark_printed(kPrintedFcd);
+            buf.append("      FCD (fragment charge difference), all pairs of states\n");
+            std::string head;
+            reks::report::append_printf(head, "      %-*s%18s%20s  %18s%20s\n", w, "Coupling",
+                                        "V_F Lowdin [Eh]", "V_F Lowdin [meV]", "V_F Mulliken [Eh]",
+                                        "V_F Mulliken [meV]");
+            table(head, fcd_pairs, [&](int m, int n) {
+                const size_t mn = static_cast<size_t>(m) * n_rep + n;
+                value(c.fcd_lowdin[mn], c.fcd_lowdin_contrast[mn]);
+                buf.append("  ");
+                value(c.fcd_mulliken[mn], c.fcd_mulliken_contrast[mn]);
+                if (ill(mn)) buf.append("  *");
+            });
+            note_last = static_cast<int>(fcd_pairs.size()) < n_fcd;
+            if (note_last)
+                put("      %d of %d pairs not printed (|D_I - D_J| < %s)\n",
+                    n_fcd - static_cast<int>(fcd_pairs.size()), n_fcd, lim.c_str());
         }
+
+        // FED is built from <S0|E_pq|m>: pairs of excited states only.
+        if (!c.fed.empty() && n_print > 2) {
+            std::vector<std::pair<int, int>> fed_pairs;
+            for (int m = 1; m + 1 < n_print; ++m)
+                for (int n = m + 1; n < n_print; ++n) {
+                    const size_t mn = static_cast<size_t>(m - 1) * n_exc + (n - 1);
+                    if (shown(c.fed[mn], c.fed_contrast[mn])) fed_pairs.emplace_back(m, n);
+                }
+            const int n_fed = (n_print - 1) * (n_print - 2) / 2;
+            buf.push_back('\n');
+            note_last = true;
+            if (fed_pairs.empty()) {
+                reks::report::append_legend(buf, "FED (fragment excitation difference): no pair of "
+                                                 "excited states with |D_I - D_J| >= " + lim + ",\nD = " +
+                                                 fx + " (none printed)");
+            } else {
+                mark_printed(kPrintedFed);
+                buf.append("      FED (fragment excitation difference), pairs of excited states\n");
+                std::string head;
+                reks::report::append_printf(head, "      %-*s%18s%20s\n", w, "Coupling",
+                                            "V_F Lowdin [Eh]", "V_F Lowdin [meV]");
+                table(head, fed_pairs, [&](int m, int n) {
+                    value(c.fed[static_cast<size_t>(m - 1) * n_exc + (n - 1)],
+                          c.fed_contrast[static_cast<size_t>(m - 1) * n_exc + (n - 1)]);
+                });
+                note_last = static_cast<int>(fed_pairs.size()) < n_fed;
+                if (note_last)
+                    put("      %d of %d pairs not printed (|D_I - D_J| < %s)\n",
+                        n_fed - static_cast<int>(fed_pairs.size()), n_fed, lim.c_str());
+            }
+        }
+        if (note_last) buf.push_back('\n');
         std::string legend =
-            "Diabatic coupling V between F" + std::to_string(c.F + 1) + " and F" +
-            std::to_string(c.G + 1) + " for each pair of states: FCD for charge (electron / hole) "
-            "transfer, FED for excitation (energy) transfer. |V| large = strong transfer; - = the "
-            "two states do not differ between the fragments.";
-        if (c.fed.empty()) legend += " FED needs >= 3 reported states.";
-        reks::report::append_legend(buf, legend + " " +
-                                             reks::report::print_cap_note(spin2, n_print, n_rep));
+            "Diabatic coupling V_F between F" + std::to_string(c.F + 1) + " and F" +
+            std::to_string(c.G + 1) + ": FCD = charge-transfer coupling, D = " + fg + ";\n"
+            "FED = excitation-transfer coupling, D = " + fx + ". Larger |V_F| = stronger\n"
+            "inter-fragment coupling. Printed: pairs with |D_I - D_J| >= " + lim + ".";
+        if (flagged)
+            reks::report::append_printf(legend,
+                                        "\n* = Lowdin and Mulliken V_F differ in sign or by more "
+                                        "than a factor %g:\nthe pair is ill-conditioned, V_F not usable.",
+                                        kFragmentPartitionRatio);
+        if (c.fed.empty() || n_print < 3) legend += "\nFED requires >= 3 printed states.";
+        reks::report::append_legend(buf, legend);
     }
-    outfile->Printf(buf);
+    print_text(buf);
 }
 
 void REKS::register_coupling_wfn_variables(int K, int s,
@@ -8884,17 +9995,55 @@ void REKS::register_coupling_wfn_variables(int K, int s,
     }
 }
 
-void REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
-                       const std::string& state_label, const std::string& density,
-                       const std::vector<std::string>& mo_label,
-                       const std::function<std::string(const std::string&)>& name_of) {
+std::vector<double> REKS::state_mo_occupations(int K, int root, int nmo,
+                                               reks::rdm::DiabaticRdm& rho_diab) const {
+    const reks::studio::Cassette& cassette = si_cassettes_[K];
+    const reks::SIResult& sir = si_results_[K];
+    const int N = sa_cassette_.n_active_orbitals();
+    std::vector<double> diag(N, 0.0);
+    const bool stored = K < static_cast<int>(post_si_reuse_.active_occ.size()) &&
+                        root < sir.n_prop &&
+                        post_si_reuse_.active_occ[K].size() >= static_cast<size_t>(root + 1) * N;
+    if (stored) {
+        const std::vector<double>& kept = post_si_reuse_.active_occ[K];
+        std::copy(kept.begin() + static_cast<size_t>(root) * N,
+                  kept.begin() + static_cast<size_t>(root + 1) * N, diag.begin());
+    } else if (reks::studio::has_diabatic_rdm(catalog_)) {
+        // rho^(rr)_pp = sum_L c_rL t_Lp,  t_Lp = sum_K c_rK rho^(KL)_pp.
+        if (rho_diab.empty()) rho_diab = reks::rdm::diabatic(reel_, cassette);
+        const int n_si = rho_diab.n_si;
+        const double* c = sir.coeffs.data() + static_cast<size_t>(root) * sir.n_states;
+        std::vector<double> t(static_cast<size_t>(n_si) * N, 0.0);
+        for (int Kc = 0; Kc < n_si; ++Kc)
+            for (size_t z = rho_diab.row_ptr[Kc]; z < rho_diab.row_ptr[Kc + 1]; ++z) {
+                const int pq = rho_diab.col_pq[z];
+                if (pq % (N + 1) == 0)
+                    t[static_cast<size_t>(rho_diab.col_L[z]) * N + pq / (N + 1)] +=
+                        c[Kc] * rho_diab.val[z];
+            }
+        for (int L = 0; L < n_si; ++L)
+            for (int p = 0; p < N; ++p) diag[p] += c[L] * t[static_cast<size_t>(L) * N + p];
+    } else {
+        return {};
+    }
+    std::vector<double> occ(nmo, 0.0);
+    for (int p = 0; p < std::min(Ncore_, nmo); ++p) occ[p] = 2.0;
+    for (int p = 0; p < N; ++p)
+        if (active_mo_indices_[p] < nmo) occ[active_mo_indices_[p]] = diag[p];
+    return occ;
+}
+
+reks::ekt::EktState REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo,
+                                      int sector, const std::string& state_label,
+                                      const std::function<std::string(const std::string&)>& name_of) {
     ScopedTimer _st_ekt("REKS: ekt");
     // Occupied space = core + active window (contiguous, active_mo_indices_[i] = Ncore_ + i).
     const int n_occ = active_mo_indices_.empty() ? Ncore_ : active_mo_indices_.back() + 1;
-    const reks::ekt::EktResult res =
-        reks::ekt::solve(W_mo, D_mo, n_occ, options_.get_double("REKS_EKT_OCC_TOL"));
-    const int spin2 = catalog_.sector_entry(run_to_blob_[sector]).spin2;
-    reks::ekt::print_table(res, state_label, mo_label, density, spin2 != 0);
+    reks::ekt::EktState st;
+    st.label = state_label;
+    st.res = reks::ekt::solve(W_mo, D_mo, n_occ, options_.get_double("REKS_EKT_OCC_TOL"));
+    st.spin_averaged = catalog_.sector_entry(run_to_blob_[sector]).spin2 != 0;
+    const reks::ekt::EktResult& res = st.res;
 
     auto row = [&](const std::string& what, const std::vector<double>& v) {
         const std::string name = name_of(what);
@@ -8907,6 +10056,7 @@ void REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int s
     auto dyson_ao = linalg::doublet(reel_.Ca_fock_transform, res.dyson_mo);
     dyson_ao->set_name("EKT Dyson orbitals (AO)");
     set_array_variable(name_of("DYSON ORBITALS AO"), dyson_ao);
+    return st;
 }
 
 void REKS::publish_ensemble_ekt() {
@@ -8930,12 +10080,16 @@ void REKS::publish_ensemble_ekt() {
     for (int p = 0; p < nmo; ++p) D->set(0, p, p, 2.0 * f_sa[p]);
 
     if (reports(2))
-        outfile->Printf("\n  ==> EKT Ionization Energies and Dyson Orbitals (SA-REKS ensemble) <==\n");
-    publish_ekt(W, D, sa_sector(), "SA-REKS", "D", mo_labels(),
-                [&](const std::string& what) {
-                    return sector_psivar_name(sa_sector(), "REKS " + what);
-                });
-    reks::ekt::print_legend(sa_cassette_.n_active_orbitals());
+        outfile->Printf("\n  ==> Ionization energies (EKT) and Dyson orbitals, SA-REKS ensemble <==\n\n");
+    reks::ekt::EktState st = publish_ekt(W, D, sa_sector(), "SA-REKS", [&](const std::string& what) {
+        return sector_psivar_name(sa_sector(), "REKS " + what);
+    });
+    // Unrelaxed MO occupations of the ensemble: the diagonal of D.
+    st.mo_occ.resize(nmo);
+    for (int p = 0; p < nmo; ++p) st.mo_occ[p] = 2.0 * f_sa[p];
+    reks::ekt::print_section({std::move(st)}, mo_labels(), "D", active_mo_indices_, "",
+                             functional_->needs_xc());
+    if (reports(2)) mark_printed(kPrintedEkt);
 }
 
 void REKS::print_mo_consistency() const {

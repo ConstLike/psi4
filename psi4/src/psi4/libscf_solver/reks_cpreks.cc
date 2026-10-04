@@ -30,6 +30,7 @@
 #include "reks_fon_relax.h"
 #include "reks_fon_solver.h"
 #include "reks_math.h"
+#include "reks_report.h"
 #include "reks_report_level.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/v.h"
@@ -40,10 +41,9 @@
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <ctime>
-#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -2915,6 +2915,30 @@ struct TargetTrace {
     bool lam_seen = false;
     bool saddle_reported = false;
 };
+
+/// The "key = value" lines of `text` as trimmed (key, value) pairs; a line with an empty key
+/// continues the value above on a new line; lines without '=' are skipped.
+std::vector<std::pair<std::string, std::string>> header_fields(const std::string& text) {
+    auto trim = [](const std::string& s) {
+        const size_t b = s.find_first_not_of(' ');
+        if (b == std::string::npos) return std::string();
+        return s.substr(b, s.find_last_not_of(' ') - b + 1);
+    };
+    std::vector<std::pair<std::string, std::string>> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = trim(line.substr(0, eq)), value = trim(line.substr(eq + 1));
+        if (key.empty() && !out.empty())
+            out.back().second += "\n" + value;
+        else
+            out.emplace_back(std::move(key), std::move(value));
+    }
+    return out;
+}
+
 }  // namespace
 
 std::vector<std::vector<double>> solve_gcr_block(
@@ -2998,19 +3022,28 @@ std::vector<std::vector<double>> solve_gcr_block(
         }
     };
 
-    // Convergence table: one row per round.
-    const std::time_t start = std::time(nullptr);
+    // Settings (header fields and the solver's own, one key column), then the
+    // convergence table: one row per round, rule as wide as its header line.
+    const auto start = std::chrono::steady_clock::now();
+    const std::string table_head = [] {
+        std::string h;
+        report::append_printf(h, "%4s  %12s  %12s  %7s  %9s", "Iter", "Mean |R|", "Max |R|",
+                              "Remain", "Time [s]");
+        return h;
+    }();
+    const std::string rule = report::table_rule(static_cast<int>(table_head.size()));
     if (print_lvl) {
-        outfile->Printf("\n");
-        outfile->Printf("  ==> Coupled-Perturbed REKS (Z-Vector) Solver <==\n\n");
-        outfile->Printf("%s", header.c_str());
-        outfile->Printf("    Maxiter             = %11d\n", max_iter);
-        outfile->Printf("    Convergence         = %11.3E\n", tol);
-        outfile->Printf("    Orbital rotations   = %11d\n", n);
-        outfile->Printf("   -----------------------------------------------------\n");
-        outfile->Printf("     %4s %14s %12s  %6s  %6s\n", "Iter", "Mean |R|",
-                        "Max |R|", "Remain", "Time [s]");
-        outfile->Printf("   -----------------------------------------------------\n");
+        auto fields = header_fields(header);
+        std::string conv;
+        report::append_printf(conv, "%.3e", tol);
+        fields.emplace_back("Maxiter", std::to_string(max_iter));
+        fields.emplace_back("Convergence", conv);
+        fields.emplace_back("Orbital rotations", std::to_string(n));
+        // Key/value lines on the Setup grid; a long value wraps under the value column.
+        std::string buf = "\n  ==> Coupled-perturbed REKS (CP-REKS, Z-vector) solver <==\n\n";
+        for (const auto& f : fields) report::append_key_value(buf, f.first, f.second);
+        buf += "\n      " + table_head + "\n" + rule;
+        outfile->Printf("%s", buf.c_str());
     }
 
     std::vector<TargetTrace> tr(static_cast<size_t>(nT));
@@ -3100,9 +3133,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             ++s.applies;
             std::vector<double>& d = D[k];
             std::vector<double>& q = AD[k];
-            // Rayleigh quotient of the unit direction (diagnostic). A_eff is
-            // PSD at a joint SA minimum; negative curvature along a search
-            // direction = saddle-type SA solution.
+            // Rayleigh quotient of the unit direction (debug profile only).
             const double rq = C_DDOT(n, d.data(), 1, q.data(), 1);
             if (!s.lam_seen) {
                 s.lam_min = s.lam_max = rq;
@@ -3111,12 +3142,7 @@ std::vector<std::vector<double>> solve_gcr_block(
                 s.lam_min = std::min(s.lam_min, rq);
                 s.lam_max = std::max(s.lam_max, rq);
             }
-            if (rq < 0.0 && !s.saddle_reported) {
-                s.saddle_reported = true;
-                if (print_lvl)
-                    outfile->Printf(
-                        "      (equation %d: negative A_eff curvature, saddle-type SA solution)\n", t);
-            }
+            if (rq < 0.0) s.saddle_reported = true;
             // A direction whose image is dependent on span{Q} adds nothing:
             // the residual is already minimal along it, and its normalized
             // remainder would be roundoff amplified by 1/remainder. A unit
@@ -3164,21 +3190,16 @@ std::vector<std::vector<double>> solve_gcr_block(
                 sum_r += r;
                 max_r = std::max(max_r, r);
             }
-            outfile->Printf("    %5d %14.3e %12.3e %7zu %9ld\n", round,
+            outfile->Printf("      %4d  %12.3e  %12.3e  %7zu  %9.2f\n", round,
                             sum_r / static_cast<double>(act.size()), max_r,
                             active_targets().size(),
-                            static_cast<long>(std::time(nullptr) - start));
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+                                .count());
         }
     }
     n_rounds = round;
-    if (print_lvl) {
-        double max_r = 0.0;
-        for (int t = 0; t < nT; ++t) max_r = std::max(max_r, resid_norms[t]);
-        outfile->Printf("   -----------------------------------------------------\n");
-        outfile->Printf("    Z-vectors converged in %d iterations, max |R| = %.3e.\n", round, max_r);
-        outfile->Printf("    |R| = residual of the response equations (mean / largest over the "
-                        "states); Remain =\n    states not yet below the convergence threshold.\n");
-    }
+
+    if (print_lvl) outfile->Printf("%s      Z-vectors converged in %d iterations.\n", rule.c_str(), round);
 
     // Z-vector profile (reks_debug > 0): applies = columns of A_eff, rounds =
     // batched applies, the search-space dimension, the RHS Gram spectrum and
@@ -3249,7 +3270,8 @@ std::vector<TargetSolution> solve_targets(
     int solve_max_iter,
     int print_lvl,
     int reks_debug,
-    const std::string& header) {
+    const std::string& header,
+    const std::vector<std::string>& target_labels) {
     const int n_sa = fsys.n_sa();
     const int nT = static_cast<int>(xrs.size());
     const int nmo = reel.Ca_fock_transform->colspi()[0];
@@ -3356,6 +3378,24 @@ std::vector<TargetSolution> solve_targets(
         }
     }
 
+    // Equations line: the state targets, then two equations per coupling pair (transition
+    // column = the last n_pairs deck targets, and the residual column).
+    const int n_state_eqs = nT - n_pairs;
+    std::string solve_header = header;
+    report::append_printf(solve_header, "Equations = %d: %d state%s", nT + n_pairs, n_state_eqs,
+                          n_state_eqs == 1 ? "" : "s");
+    if (n_pairs > 0) {
+        std::string pairs;
+        for (int t = n_state_eqs; t < nT; ++t) {
+            if (!pairs.empty()) pairs += ", ";
+            pairs += static_cast<size_t>(t) < target_labels.size()
+                         ? target_labels[t]
+                         : "pair " + std::to_string(t - n_state_eqs + 1);
+        }
+        report::append_printf(solve_header, " + %d for NAC %s", 2 * n_pairs, pairs.c_str());
+    }
+    solve_header += "\n";
+
     // Block solve: one A_eff application per round serves every target; the
     // solver hands back B(Z) of every column with its Z.
     {
@@ -3364,7 +3404,7 @@ std::vector<TargetSolution> solve_targets(
         std::vector<SharedMatrix> BZs;
         int rounds = 0;
         auto Zs = solve_gcr_block(A, RHSs, solve_tol, solve_max_iter, applies, resids, BZs,
-                                  rounds, print_lvl, reks_debug, header);
+                                  rounds, print_lvl, reks_debug, solve_header);
         for (int ti = 0; ti < nT; ++ti) {
             sols[ti].Z = std::move(Zs[ti]);
             sols[ti].B = std::move(BZs[ti]);

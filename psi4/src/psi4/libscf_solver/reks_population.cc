@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace psi {
@@ -56,6 +57,10 @@ SharedMatrix column_block(const Matrix& C, int c0, int n) {
 }
 
 namespace {
+
+// Two-state denominator sqrt((D_mm - D_nn)^2 + 4 D_mn^2) below which V_mn is undefined (NaN),
+// in electrons: D entries carry ~1e-13 roundoff, so a smaller denominator is roundoff over roundoff.
+constexpr double kTwoStateDenFloor = 1.0e-10;
 
 // M (nso x n) = A (nso x nso) B (nso x n).
 SharedMatrix left_apply(const Matrix& A, const Matrix& B) {
@@ -185,11 +190,26 @@ BondIndices bond_indices(const DensityViews& v, const std::vector<int>& atom_of,
     return b;
 }
 
+std::vector<double> fragment_populations(const double* rho, int N, const std::vector<double>& gL,
+                                         const std::vector<int>& atom_fragment, int n_frag) {
+    const size_t N2 = static_cast<size_t>(N) * N;
+    const int n_atom = N > 0 ? static_cast<int>(gL.size() / N2) : 0;
+    std::vector<double> pop(n_frag, 0.0);
+    for (int A = 0; A < n_atom; ++A) {
+        const double* g = &gL[static_cast<size_t>(A) * N2];
+        double p = 0.0;
+        for (size_t pq = 0; pq < N2; ++pq) p += rho[pq] * g[pq];
+        pop[atom_fragment[A]] += p;
+    }
+    return pop;
+}
+
 ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int N,
                                        const std::vector<double>& gL,
                                        const std::array<std::vector<double>, 3>& d_act,
                                        const std::array<std::vector<double>, 6>& q_act,
-                                       const std::vector<int>& atom_fragment, int n_frag) {
+                                       const std::vector<int>& atom_fragment, int n_frag,
+                                       const double* pop_I, const double* pop_J) {
     ExcitonDescriptors out;
     const size_t N2 = static_cast<size_t>(N) * N;
     const int n_atom = N > 0 ? static_cast<int>(gL.size() / N2) : 0;
@@ -205,22 +225,33 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
     for (double lambda : out.delta_eigenvalues)
         if (lambda > 0.0) out.moments[kExcPromotion] += lambda;
 
+    if (n_frag >= 2) {
+        out.charge_fragments.resize(n_frag);
+        for (int F = 0; F < n_frag; ++F) out.charge_fragments[F] = pop_J[F] - pop_I[F];
+    }
+
     double norm2 = 0.0;
     for (size_t pq = 0; pq < N2; ++pq) norm2 += T[pq] * T[pq];
     out.moments[kExcOmega] = 0.5 * norm2;
     out.defined = norm2 > 0.0;
     if (!out.defined) return out;
 
-    // Y = [gL^A T]_A stacked (n_atom N x N), M_A = T^T (gL^A T), Omega_AB = <M_A, gL^B>_F / 2.
+    // Y = [gL^A T]_A and W = [gL^B T^T]_B stacked (n_atom N x N); gL^B is symmetric, so
+    // T gL^B = W_B^T and Omega_AB = <gL^A T, T gL^B>_F / 2 = <Y_A, W_B^T>_F / 2.
     if (n_atom > 0) {
         std::vector<double> Y(static_cast<size_t>(n_atom) * N2);
-        std::vector<double> M(static_cast<size_t>(n_atom) * N2);
+        std::vector<double> W(static_cast<size_t>(n_atom) * N2);
         C_DGEMM('N', 'N', n_atom * N, N, N, 1.0, const_cast<double*>(gL.data()), N,
                 const_cast<double*>(T), N, 0.0, Y.data(), N);
-        for (int A = 0; A < n_atom; ++A)
-            C_DGEMM('T', 'N', N, N, N, 1.0, const_cast<double*>(T), N, &Y[A * N2], N, 0.0, &M[A * N2], N);
-        C_DGEMM('N', 'T', n_atom, n_atom, static_cast<int>(N2), 0.5, M.data(), static_cast<int>(N2),
-                const_cast<double*>(gL.data()), static_cast<int>(N2), 0.0, out.omega_atoms.data(), n_atom);
+        C_DGEMM('N', 'T', n_atom * N, N, N, 1.0, const_cast<double*>(gL.data()), N,
+                const_cast<double*>(T), N, 0.0, W.data(), N);
+        for (int B = 0; B < n_atom; ++B) {
+            double* w = &W[static_cast<size_t>(B) * N2];
+            for (int p = 0; p < N; ++p)
+                for (int q = p + 1; q < N; ++q) std::swap(w[p * N + q], w[q * N + p]);
+        }
+        C_DGEMM('N', 'T', n_atom, n_atom, static_cast<int>(N2), 0.5, Y.data(), static_cast<int>(N2), W.data(),
+                static_cast<int>(N2), 0.0, out.omega_atoms.data(), n_atom);
         for (int A = 0; A < n_atom; ++A)
             for (int B = 0; B < n_atom; ++B) {
                 const double om = out.omega_atoms[static_cast<size_t>(A) * n_atom + B];
@@ -318,20 +349,23 @@ std::vector<FragmentCouplings> fragment_couplings(
     const size_t N2 = static_cast<size_t>(N) * N;
 
     // V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2) over the n states s0..s0+n-1,
-    // D row-major n x n.
-    auto two_state = [&](const std::vector<double>& D, int n, int s0) {
-        std::vector<double> V(static_cast<size_t>(n) * n, 0.0);
+    // D row-major n x n; contrast[m * n + k] = |D_mm - D_kk|, both symmetric.
+    auto two_state = [&](const std::vector<double>& D, int n, int s0, std::vector<double>& V,
+                         std::vector<double>& contrast) {
+        V.assign(static_cast<size_t>(n) * n, 0.0);
+        contrast.assign(static_cast<size_t>(n) * n, 0.0);
         for (int m = 0; m < n; ++m)
             for (int k = m + 1; k < n; ++k) {
                 const double dmk = D[static_cast<size_t>(m) * n + k];
                 const double diff = D[static_cast<size_t>(m) * n + m] - D[static_cast<size_t>(k) * n + k];
                 const double den = std::sqrt(diff * diff + 4.0 * dmk * dmk);
-                const double v = den > 0.0 ? (energies[s0 + k] - energies[s0 + m]) * dmk / den
+                const double v = den >= kTwoStateDenFloor ? (energies[s0 + k] - energies[s0 + m]) * dmk / den
                                            : std::numeric_limits<double>::quiet_NaN();
                 V[static_cast<size_t>(m) * n + k] = v;
                 V[static_cast<size_t>(k) * n + m] = v;
+                contrast[static_cast<size_t>(m) * n + k] = std::abs(diff);
+                contrast[static_cast<size_t>(k) * n + m] = std::abs(diff);
             }
-        return V;
     };
 
     // Fragment sums q^F_mn, [F][m * n_rep + n].
@@ -387,13 +421,13 @@ std::vector<FragmentCouplings> fragment_couplings(
             c.n_rep = n_rep;
             D.resize(nq);
             for (size_t k = 0; k < nq; ++k) D[k] = qL[F * nq + k] - qL[G * nq + k];
-            c.fcd_lowdin = two_state(D, n_rep, 0);
+            two_state(D, n_rep, 0, c.fcd_lowdin, c.fcd_lowdin_contrast);
             for (size_t k = 0; k < nq; ++k) D[k] = qM[F * nq + k] - qM[G * nq + k];
-            c.fcd_mulliken = two_state(D, n_rep, 0);
+            two_state(D, n_rep, 0, c.fcd_mulliken, c.fcd_mulliken_contrast);
             if (!xf.empty()) {
                 D.resize(nx);
                 for (size_t k = 0; k < nx; ++k) D[k] = xf[F * nx + k] - xf[G * nx + k];
-                c.fed = two_state(D, n_exc, 1);
+                two_state(D, n_exc, 1, c.fed, c.fed_contrast);
             }
             out.push_back(std::move(c));
         }

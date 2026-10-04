@@ -303,7 +303,10 @@ for key in ("NTO reconstruction", "NTO orthonormality", "NTO sum w"):
 
 # (d) Molden files (MOLDEN_WRITE): one natural-orbital file per reported state, one NTO and
 # one NDO file per pair I < J of each cassette, none from the bare cassette-0 aliases.
-prefix = psi4.core.get_writer_file_prefix(mol.name())
+prefix = psi4.driver.p4util.molden_file_prefix(mol.name())
+compare_strings(os.path.splitext(psi4.core.get_output_file())[0], prefix,
+                "Molden prefix = output file stem, no process id")  #TEST
+compare_integers(1, int(os.path.isfile(prefix + ".molden")), "SA-REKS Molden file <stem>.molden")  #TEST
 n_elec = wfn.nalpha() + wfn.nbeta()
 TOL_MOLDEN = 1.0e-8
 

@@ -55,7 +55,11 @@ also used to pass information between |PSIfour| and WebMO, if |PSIfour|
 computations are invoked using the WebMO GUI.  The filename of the 
 Molden file ends in ".molden", and the prefix is determined by 
 |globals__writer_file_label| (if set), or else by the name of the output
-file plus the name of the current molecule. If |globals__molden_with_virtual|
+file without its extension plus the name of the current molecule when the
+molecule is named (not ``default``); the prefix carries no process id, so
+``scf.out`` writes ``scf.molden``. REKS runs add the state files
+``<prefix>.no.*``, ``.nto.*``, ``.ndo.*`` and ``.dyson.*.molden`` with the same
+prefix. If |globals__molden_with_virtual|
 is set to false, the unoccupied orbitals are not written to the Molden
 file.
 

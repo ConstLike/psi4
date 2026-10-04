@@ -137,13 +137,15 @@ int find_primary_K(const studio::Cassette&  si_cassette,
 // comps: x[d] = n[c] of geminal gs[i] for c < w-1, w = geminal_width(gs[i]), with the
 // dependent n[w-1] = 2 - sum_{c<w-1} n[c] recomputed on every write. Simplex-vertex
 // multistart (each geminal's w corners, cartesian product, + the current point) with the
-// projected Newton solver enforcing the simplex. Returns max_d |x_new - x_old|.
+// projected Newton solver enforcing the simplex. Returns max_d |x_new - x_old|; residual
+// receives the KKT residual of the winning seed.
 double run_nd_group_wide(const studio::Cassette&      si_cassette,
                          int                        K,
                          const std::vector<int>&    gs,
                          const SideOps&             side,
                          const std::vector<double>& E_L,
-                         studio::FONSnapshot&         snap) {
+                         studio::FONSnapshot&         snap,
+                         double&                    residual) {
     const int N   = static_cast<int>(gs.size());
     const int gen = side.gen;
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
@@ -260,7 +262,9 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         FONMicroSolver solver(M);
         results.push_back(solver.solve(obj, seed, mcfg));
     }
-    const std::vector<double>& best_x = multistart_winner(results, side, K, gs).fon;
+    const MicroSolverResult& win = multistart_winner(results, side, K, gs);
+    const std::vector<double>& best_x = win.fon;
+    residual = win.residual;
 
     write_x(best_x);
     double max_delta = 0.0;
@@ -273,9 +277,8 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
 // x[i] = side_fons[gs[i]].n[0]; every geminal of gs is 2 orbitals wide, wider
 // groups are handed to run_nd_group_wide.
 // Multistart from the 2^N corners of the box (cap corners inset by kSeedInset) +
-// start point; keeps the lowest-energy result. Returns max_i |x_new[i] - x_old[i]|
-// as the outer-GS termination delta.
-//
+// start point; keeps the lowest-energy result. Returns max_i |x_new[i] - x_old[i]|;
+// residual receives the KKT residual of the winning seed.
 // Hessian diag d2E/dx_i^2 via compute_weight_derivs, off-diag d2E/dx_i dx_j
 // via compute_mixed_weight_derivs.
 double run_nd_group(const studio::Cassette&      si_cassette,
@@ -283,11 +286,12 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     const std::vector<int>&    gs,
                     const SideOps&             side,
                     const std::vector<double>& E_L,
-                    studio::FONSnapshot&         snap) {
+                    studio::FONSnapshot&         snap,
+                    double&                    residual) {
     const int N       = static_cast<int>(gs.size());
     for (int i = 0; i < N; ++i)
         if (si_cassette.geminal_width(gs[i]) > 2)
-            return run_nd_group_wide(si_cassette, K, gs, side, E_L, snap);
+            return run_nd_group_wide(si_cassette, K, gs, side, E_L, snap, residual);
     const int n_micro = static_cast<int>(E_L.size());
     // compute_C_L / weight_derivs touch only config_dep(K).microstate_writes;
     // elsewhere outputs are 0. Sum only over that set.
@@ -447,7 +451,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
     }
 
-    const std::vector<double>& best_x = multistart_winner(results, side, K, gs).fon;
+    const MicroSolverResult& win = multistart_winner(results, side, K, gs);
+    const std::vector<double>& best_x = win.fon;
+    residual = win.residual;
     {
         auto& fons = side.fons(snap);
         for (int i = 0; i < N; ++i) fons[gs[i]].set_pair(best_x[i]);
@@ -460,26 +466,38 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 }
 
 // One side (generation): outer Gauss-Seidel sweeps over the primary-K groups
-// relax_groups() built for this side, until max_delta < OUTER_TOL. Every group
-// leaves its solve at its own KKT point, so a sweep that moves nothing leaves
-// every group stationary against the others' final FONs.
-void optimize_side(const studio::Cassette&      si_cassette,
-                   const SideOps&             side,
-                   const std::map<int, std::vector<int>>& groups,
-                   const std::vector<double>& E_L,
-                   studio::FONSnapshot&         snap) {
-    if (groups.empty()) return;
+// relax_groups() built for this side, until max_delta < OUTER_TOL.
+// Returns the side's convergence record.
+SideConvergence optimize_side(const studio::Cassette&      si_cassette,
+                              const SideOps&             side,
+                              const std::map<int, std::vector<int>>& groups,
+                              const std::vector<double>& E_L,
+                              studio::FONSnapshot&         snap) {
+    SideConvergence conv;
+    conv.tol = OUTER_TOL;
+    if (groups.empty()) return conv;
+    conv.n_groups = static_cast<int>(groups.size());
+    for (const auto& kv : groups)
+        conv.geminals.insert(conv.geminals.end(), kv.second.begin(), kv.second.end());
+    std::sort(conv.geminals.begin(), conv.geminals.end());
+    conv.n_geminals = static_cast<int>(conv.geminals.size());
 
     for (int outer = 0; ; ++outer) {
         double max_delta = 0.0;
+        double max_residual = 0.0;
         for (const auto& kv : groups) {
+            double residual = 0.0;
             max_delta = std::max(max_delta,
-                run_nd_group(si_cassette, kv.first, kv.second, side, E_L, snap));
+                run_nd_group(si_cassette, kv.first, kv.second, side, E_L, snap, residual));
+            max_residual = std::max(max_residual, residual);
         }
         if (report::reports(4)) {
             outfile->Printf("  fon_relax %s outer=%d max_delta=%.2e\n",
                             side.name.c_str(), outer, max_delta);
         }
+        conv.sweeps = outer + 1;
+        conv.max_delta = max_delta;
+        conv.max_residual = max_residual;
         if (max_delta < OUTER_TOL) break;
         if (outer + 1 >= OUTER_MAX) {
             char buf[64];
@@ -490,6 +508,7 @@ void optimize_side(const studio::Cassette&      si_cassette,
                 buf + " after " + std::to_string(OUTER_MAX) + " sweeps.");
         }
     }
+    return conv;
 }
 
 }  // namespace
@@ -524,13 +543,14 @@ Result optimize(const studio::Cassette&      si_cassette,
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen)
         frozen[gen] = sa_cassette.geminals_active(sa_sector, gen);
     const auto groups = relax_groups(si_cassette, frozen);
-    // Relax every FON generation the SI cassette carries (n, m, u, ...): each is
-    // an independent block-coordinate side, all driven by the same N-dim NR.
+    // Every FON generation of the SI cassette is an independent block-coordinate side.
+    Result out;
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
         SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()) };
-        optimize_side(si_cassette, side, groups[gen], E_L, snap);
+        out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], E_L, snap);
     }
-    return Result{ std::move(snap.layers) };
+    out.layers = std::move(snap.layers);
+    return out;
 }
 
 }  // namespace fon_relax

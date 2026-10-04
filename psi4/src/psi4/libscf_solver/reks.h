@@ -48,6 +48,7 @@
 #include "reks_diis_state.h"
 #include "reks_scf.h"
 #include "reks_si.h"
+#include "reks_ekt.h"
 #include "reks_naturals.h"
 #include "reks_population.h"
 #include "reks_report.h"
@@ -288,7 +289,8 @@ class REKS : public HF {
     };
     [[nodiscard]] ResponseRequest parse_response_request() const;
 
-    /// "Property request" and "Gradient request" subsections of the Setup.
+    /// "State analysis" (SI_REKS_ANALYSIS tasks, SI_REKS_PROPERTY_FOR, REKS_EKT, the property
+    /// states) and "Gradient request" subsections of the Setup.
     void print_requests(const ResponseRequest& req) const;
 
     /// True when the driver ordered a first derivative (global DERTYPE FIRST,
@@ -325,9 +327,11 @@ class REKS : public HF {
     /// collocation cache alive; throws for MGGA functionals.
     std::vector<SweepTarget> build_response_data(bool gradient_follows);
 
-    /// Prints the RELAXED PROPERTIES banner (reports(2)) and returns the Z-vector solver's
-    /// header lines naming the deck's states and NAC pairs; empty below reports(2).
-    std::string response_header(const reks::studio::grad::GradDeck& deck) const;
+    /// The Z-vector solver's "key = value" header lines: what the solve serves (relaxed
+    /// properties, gradients when gradient_follows, NAC), the deck's states and NAC pairs;
+    /// empty below reports(2).
+    std::string response_header(const reks::studio::grad::GradDeck& deck,
+                                bool gradient_follows) const;
 
     /// Packed by the response run of a gradient deck, which always carries a
     /// swept target, so empty means "no gradient response was run".
@@ -600,6 +604,23 @@ class REKS : public HF {
     bool gvb_gate_dE_valid_ = false;               ///< A previous-iteration energy exists
     int gvb_gate_E_iter_ = -1;                     ///< iteration_ of the last energy record
 
+    /// Analysis methods with a printed table.
+    enum PrintedAnalysis : int {
+        kPrintedChirgwinCoulson = 0,
+        kPrintedMayer,
+        kPrintedWiberg,
+        kPrintedRadical,
+        kPrintedNto,
+        kPrintedExciton,
+        kPrintedFragmentCt,
+        kPrintedFcd,
+        kPrintedFed,
+        kPrintedEkt,
+        kPrintedAnalysisCount
+    };
+    mutable std::array<bool, kPrintedAnalysisCount> printed_analysis_{};
+    void mark_printed(PrintedAnalysis a) const { printed_analysis_[a] = true; }
+
     /// Restore the best iterate (orbitals, FONs, engine frame), flush the engine's DIIS history,
     /// flag the null step, record the landing iteration and the witness.
     /// retain_history keeps the subspace minus its newest vector instead of flushing; for the
@@ -784,12 +805,24 @@ class REKS : public HF {
 
     /// Post-SI results the CP-REKS response (build_response_data) reads again, kept from
     /// the property pass in finalize() and released by the response: the adiabatic 1-RDM
-    /// of every SI cassette (empty without a diabatic RDM) and the AO multipole integrals.
+    /// of every SI cassette (empty without a diabatic RDM), the diagonal of each property
+    /// state's active 1-RDM (active_occ[K][k * N_act + p], k < n_prop of cassette K) and the
+    /// AO multipole integrals.
     struct PostSiReuse {
         std::vector<std::vector<double>> rho_adiab;
+        std::vector<std::vector<double>> active_occ;
         std::vector<SharedMatrix> ao_dipole, ao_quadrupole;
     };
     PostSiReuse post_si_reuse_;
+
+    /// Velocity transition moments p = <I|nabla|J> of each SI cassette (canonical index)
+    /// from the property pass in finalize(), packed over the pairs I < J < n of its property
+    /// states (si_pair_index); p empty when not computed.
+    struct VelocityMoments {
+        int n = 0;
+        std::vector<std::array<double, 3>> p;
+    };
+    std::vector<VelocityMoments> si_velocity_moments_;
 
     /// Build the cassette-independent property integrals the blocks of si_analysis_
     /// read; bv supplies the metric views of the same orbitals for the population
@@ -850,12 +883,21 @@ class REKS : public HF {
     /// Debug-only F_REKS_MO block (off-diag occ/act -> 0 at convergence).
     void print_f_reks_mo_debug() const;
 
-    /// `==> State Interaction: cassette K, METHOD <==` banner of an SI block; the label
-    /// reflects the cassette's own pool dimension.
+    /// `==> State interaction: cassette K, METHOD <==` banner of an SI block; the label
+    /// reflects the cassette's own pool dimension. A later cassette of a spin adds one line
+    /// comparing its configuration count with the first cassette of that spin.
     void print_si_block_header(const reks::studio::Cassette& cassette, int K) const;
 
-    /// Width of the "Pair" column of the pair tables over the first n_print states.
-    int pair_label_width(int spin2, int n_print) const;
+    /// Width of the "Pair" column of the pair tables over the first n_print states of SI
+    /// cassette K (labels of report::pair_label with the cassette argument).
+    int pair_label_width(int spin2, int n_print, int K) const;
+
+    /// Index K of `cassette` in si_cassettes_; `cassette` must be an element of it.
+    int si_cassette_index(const reks::studio::Cassette& cassette) const;
+
+    /// Subsection title inside the block of `cassette`: `title`, plus ", cassette K" when
+    /// the run has more than one SI cassette.
+    std::string cassette_title(const reks::studio::Cassette& cassette, const std::string& title) const;
 
     /// Print the SI Hamiltonian + Overlap matrices.
     void print_si_hamiltonian_overlap(const reks::studio::Cassette& cassette,
@@ -970,20 +1012,25 @@ class REKS : public HF {
                                          const std::vector<reks::pop::FragmentCouplings>& cpl,
                                          int n_store);
 
+    /// Occupation (0..2) of each of the nmo MOs in the unrelaxed density of state `root` of SI
+    /// cassette K: 2 for core MOs, the diagonal of the state's active 1-RDM for active MOs
+    /// (post_si_reuse_.active_occ, else contracted from rho_diab, the diabatic RDM of cassette
+    /// K, built here when empty), 0 for virtual MOs; empty when the catalog has no diabatic RDM.
+    std::vector<double> state_mo_occupations(int K, int root, int nmo,
+                                             reks::rdm::DiabaticRdm& rho_diab) const;
+
     /// Extended Koopmans' theorem of one state from its energy-derivative pair
     /// (W, D) in the reel_.Ca_fock_transform MO basis (reks_ekt.h): solve at
-    /// REKS_EKT_OCC_TOL, print the table, and export the arrays named by
+    /// REKS_EKT_OCC_TOL and export the arrays named by
     /// name_of("EKT IONIZATION ENERGIES" | "EKT POLE STRENGTHS" |
     /// "EKT NATURAL OCCUPATIONS" | "DYSON ORBITALS MO" | "DYSON ORBITALS AO").
-    /// sector selects the spin manifold (a non-singlet one is spin-averaged); the table
-    /// is the subsection state_label, `density` names D in its footer, its rows carry
-    /// mo_label (= mo_labels()).
-    void publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
-                     const std::string& state_label, const std::string& density,
-                     const std::vector<std::string>& mo_label,
-                     const std::function<std::string(const std::string&)>& name_of);
+    /// sector selects the spin manifold (a non-singlet one is spin-averaged). Returns the
+    /// result under the caption state_label for reks::ekt::print_section.
+    reks::ekt::EktState publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector,
+                                    const std::string& state_label,
+                                    const std::function<std::string(const std::string&)>& name_of);
 
-    /// MO labels "<energy rank><irrep>", active MOs with their letter: "8A (b)".
+    /// MO labels "<energy rank><irrep>", active MOs with their letter: "8A(b)".
     std::vector<std::string> mo_labels() const;
 
     /// EKT of the SA-REKS ensemble (REKS_EKT without an SI gradient deck): the
@@ -1210,6 +1257,11 @@ class REKS : public HF {
     /// 2S of SI cassette K (canonical index).
     [[nodiscard]] int si_cassette_spin2(int K) const { return cassette_spin2(si_cassettes_[K]); }
 
+    /// Velocity transition moment p = <I|nabla|J> (1/a0) of states I != J of SI cassette K
+    /// (canonical index), from the energy phase (SI_REKS_ANALYSIS E_TDM_VEL or M_TDM);
+    /// p_JI = -p_IJ. False (p untouched) when it was not computed for this pair.
+    bool si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) const;
+
     /// Name of SI cassette K's array variable `base`: "<base> K=K", sector-qualified.
     [[nodiscard]] std::string si_array_name(int K, const std::string& base) const;
 
@@ -1256,6 +1308,10 @@ class REKS : public HF {
     /// the energy phase when no gradient sweep follows, else right after that sweep.
     void release_uv_potential();
 
+    /// The "==> References <==" output block (one blank line before the heading), empty below
+    /// REKS_REPORT_LEVEL 3: the primary reference of each method this run used, ACS style;
+    /// nac = nonadiabatic couplings were computed.
+    [[nodiscard]] std::string references_block(bool nac) const;
     /// IPR delocalization-penalty strength; 0.0 = penalty off.
     [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }
 

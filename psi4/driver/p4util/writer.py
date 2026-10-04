@@ -26,13 +26,15 @@
 # @END LICENSE
 #
 """Module for writing input files to external codes (e.g., Molden, NBO).
-Only contains extensions to the :py:class:`psi4.core.Wavefunction` class.
+Contains extensions to the :py:class:`psi4.core.Wavefunction` class and the
+Molden file prefix.
 
 """
 
-__all__ = []
+__all__ = ["molden_file_prefix"]
 
 import itertools
+import os
 import re
 from typing import List, Optional
 
@@ -44,6 +46,20 @@ from ..constants import constants
 from .exceptions import ValidationError
 from .python_helpers import (_reks_sector_psivar, _reks_ssr_cassettes, _reks_ssr_core_active,
                              _reks_state_label)
+
+
+def molden_file_prefix(molecule_name: str) -> str:
+    """Prefix of the Molden files of a run: WRITER_FILE_LABEL when set, else the output
+    file name without its extension plus ``.<molecule_name>`` for a named molecule (not
+    ``default``). No process id: ``scf.out`` writes ``scf.molden``, ``scf.no.S1_cassette0.molden``.
+    """
+    label = core.get_global_option("WRITER_FILE_LABEL")
+    if label:
+        return label
+    prefix = os.path.splitext(core.get_output_file())[0]
+    if molecule_name and molecule_name != "default":
+        prefix += "." + molecule_name
+    return prefix
 
 
 def _write_nbo(self, name: str):
@@ -299,7 +315,7 @@ def _write_molden(
 
     """
     if filename is None:
-        filename = core.get_writer_file_prefix(self.molecule().name()) + ".molden"
+        filename = molden_file_prefix(self.molecule().name()) + ".molden"
 
     if do_virtual is None:
         do_virtual = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
@@ -475,11 +491,11 @@ def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -
     from "<P> EKT POLE STRENGTHS<S>". File names ``<prefix>.dyson.<state>.molden``
     with state ``<label>_cassette<e>`` for SI root r (label S<r> for a singlet cassette,
     T<r+1>, Q<r+1>, ... otherwise), ``sa`` for the SA ensemble
-    (``sector<s>_sa`` beyond sector 0); *prefix* defaults to the writer file
-    prefix of the molecule. Returns the file names written (none without EKT data).
+    (``sector<s>_sa`` beyond sector 0); *prefix* defaults to
+    ``molden_file_prefix`` of the molecule. Returns the file names written (none without EKT data).
     """
     if prefix is None:
-        prefix = core.get_writer_file_prefix(self.molecule().name())
+        prefix = molden_file_prefix(self.molecule().name())
     key = "DYSON ORBITALS AO"
     written = []
     for name in sorted(n for n in self.array_variables() if key in n):
@@ -527,11 +543,11 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
     its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO, EXCITON).
     ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette, T<k+1>,
     Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e"), as in the printout. *prefix* defaults to
-    the writer file prefix of the molecule. Returns the file names written (none without
+    ``molden_file_prefix`` of the molecule. Returns the file names written (none without
     SSR data).
     """
     if prefix is None:
-        prefix = core.get_writer_file_prefix(self.molecule().name())
+        prefix = molden_file_prefix(self.molecule().name())
     written = []
     for e, s, n in _reks_ssr_cassettes(self):
         name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")

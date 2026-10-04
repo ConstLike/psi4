@@ -600,6 +600,8 @@ class AEffEngine {
 /// below tol continues from the explicit one). n_applies[t] counts that
 /// target's columns in the applies, n_rounds the rounds to convergence.
 /// max_iter caps the rounds (throws).
+/// print_lvl > 0 prints header ("key = value" lines), solver settings, the
+/// convergence table and the number of rounds.
 std::vector<std::vector<double>> solve_gcr_block(
     const AEffEngine& A,
     const std::vector<std::vector<double>>& RHSs,
@@ -657,6 +659,12 @@ struct PairResidual {
 /// is the N_act*N_act antisymmetric transition-RDM block, pair_w[k] the
 /// sa-space FON weight. Their solutions are written to *pair_resids (resized to
 /// the pair count). Empty pair lists leave the state solve byte-identical.
+///
+/// The last pair_M_active.size() entries of xrs are the pairs' transition columns;
+/// the solve has nT + n_pairs equations (states, transition columns, residual
+/// columns). header ("key = value" lines) gains an "Equations" line; target_labels
+/// (one per xrs entry, e.g. "S1 (cassette 0)", "S0-S1 (cassette 0)" for a pair)
+/// name the equations in the printout; missing entries get positional names.
 std::vector<TargetSolution> solve_targets(
     const RotationSpace& rot,
     const FonSystem& fsys,
@@ -677,7 +685,8 @@ std::vector<TargetSolution> solve_targets(
     int solve_max_iter = 200,
     int print_lvl = 1,
     int reks_debug = 0,
-    const std::string& header = "");
+    const std::string& header = "",
+    const std::vector<std::string>& target_labels = {});
 
 }  // namespace cpreks
 }  // namespace reks

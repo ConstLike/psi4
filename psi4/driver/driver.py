@@ -80,7 +80,7 @@ def _filter_renamed_methods(compute, method):
     pass
 
 
-def _stage_restart_npy(molecule, restart_file, caller):
+def _stage_restart_npy(molecule, restart_file, caller, announce=True):
     """Stage a user orbital .npy into the checkpoint the first SCF reads, set GUESS=READ.
 
     findif points run as separate tasks that bypass energy()'s restart_file path, so
@@ -99,7 +99,8 @@ def _stage_restart_npy(molecule, restart_file, caller):
         src = item if item.endswith(".npy") else item + ".npy"
         shutil.copy(src, os.path.join(psi_scratch, prefix + ".180.npy"))
         core.set_local_option('SCF', 'GUESS', 'READ')
-        core.print_out(f"  {caller}: seeding orbital guess from {src} (GUESS set to READ).\n")
+        if announce:
+            core.print_out(f"  {caller}: seeding orbital guess from {src} (GUESS set to READ).\n")
 
 
 def _clear_guess_mo_swaps(caller):
@@ -770,9 +771,11 @@ def gradient(name, **kwargs):
     # Orbital restart for finite differences: stage the user file before planning so
     # every displacement reads it. Pin the label so the points resolve the staged
     # checkpoint. Skipped for many-body (BSSE) per-fragment checkpoints.
+    label_pinned = False
     if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
         if core.get_global_option('WRITER_FILE_LABEL') == '':
             core.set_global_option('WRITER_FILE_LABEL', molecule.name() or 'gradient')
+            label_pinned = True
         _stage_restart_npy(molecule, kwargs['restart_file'], 'gradient')
 
     # Are we planning?
@@ -793,6 +796,12 @@ def gradient(name, **kwargs):
         return plan.get_psi_results(return_wfn=return_wfn)
 
     else:
+        # A single analytic computation writes its files under the output-file prefix, as
+        # energy() does: the pin is dropped and the checkpoint staged under that prefix.
+        if label_pinned:
+            core.set_global_option('WRITER_FILE_LABEL', '')
+            _stage_restart_npy(molecule, kwargs['restart_file'], 'gradient', announce=False)
+
         # We have unpacked to an AtomicInput
         lowername = plan.method
         basis = plan.basis
@@ -1971,7 +1980,7 @@ def vibanal_wfn(
             json.dump(vibrec, handle, sort_keys=True, indent=4)
 
     if core.get_option('FINDIF', 'NORMAL_MODES_WRITE'):
-        filename = core.get_writer_file_prefix(mol.name()) + ".molden_normal_modes"
+        filename = p4util.molden_file_prefix(mol.name()) + ".molden_normal_modes"
         with open(filename, 'w') as handle:
             handle.write(qcdb.vib.print_molden_vibs(vibinfo, symbols, geom, standalone=True))
 

@@ -44,8 +44,8 @@ inline constexpr int kSIBlockColumns = 18;
 /// store their first kStoreCapStates states; every other cassette stores all of them.
 /// The per-state arrays (adiabatic 1-RDM n^2 N_act^2, its n x n_si x N_act^2 build
 /// temporary, dipoles, naturals) scale with the stored count.
-inline constexpr int kStoreCapMinActive = 8;
-inline constexpr int kStoreCapStates    = 50;
+inline constexpr int kStoreCapMinActive = 6;
+inline constexpr int kStoreCapStates    = 10;
 
 /// Position of pair (I < J) in the upper-triangular packing over n states.
 inline int si_pair_index(int I, int J, int n) { return I * n - I * (I + 1) / 2 + (J - I - 1); }

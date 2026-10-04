@@ -40,7 +40,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <string>
 #include <vector>
 
@@ -52,6 +51,180 @@ namespace {
 
 /// Poles below this are flagged in the table.
 constexpr double kWeakPole = 0.05;
+
+/// Smallest margin outside [0, 1] a strength may take before its row is flagged unphysical.
+constexpr double kStrengthMargin = 1.0e-2;
+
+/// Poles whose leading MO has an unrelaxed occupation below this are flagged.
+constexpr double kLowOccupation = 0.1;
+
+/// Header of the Dyson-composition column.
+const std::string kDysonHead = "Dyson orbital (MO share [%])";
+
+/// Row groups of an EKT table, in print order: numbered peaks, low-occupation poles,
+/// unphysical poles.
+enum RowGroup { kPeak = 0, kLowOcc, kUnphysical, kGroups };
+
+/// One pole of an EKT table: IP (Eh), strength, occ cell, flag text, Dyson composition.
+struct Row {
+    double ip = 0.0;
+    double pole = 0.0;
+    std::string occ, flag, comp;
+    RowGroup group = kPeak;
+};
+
+/// EKT table of one state: rows by IP, foot text, e_rel = EktState::E_rel; unphysical /
+/// low_occ = a row is in that group; active / off_half / weak = a row carries that flag.
+struct Table {
+    std::vector<Row> rows;
+    std::string foot;
+    double e_rel = 0.0;
+    bool unphysical = false;
+    bool low_occ = false;
+    bool active = false;
+    bool off_half = false;
+    bool weak = false;
+};
+
+// Rows by IP ascending. occ of pole k = st.mo_occ[p] of the MO p with the largest |d_pk| (the
+// leading MO of its Dyson orbital); group kLowOcc for occ < kLowOccupation, kUnphysical for
+// IP < 0 or a strength outside [0, 1] by more than the margin. A row that is not unphysical is
+// flagged "active" when its leading MO is active (is_active[p] != 0), and "off occ/2" when in
+// addition |strength - occ/2| exceeds the margin.
+Table format_table(const EktState& st, const std::vector<std::string>& mo_labels, int label_w,
+                   const std::vector<char>& is_active, const std::string& density) {
+    const EktResult& res = st.res;
+    const int n_kept = static_cast<int>(res.ip.size());
+    const int nmo = res.nat_orb->rowdim(0);
+    Table t;
+    t.e_rel = st.E_rel;
+    double** d = res.dyson_mo->pointer(0);
+    std::vector<int> order;
+    order.reserve(nmo);
+    double pole_sum = 0.0;
+    // Eigenvalues below -tau are genuinely negative; |p| <= tau is the zero band.
+    int n_neg = 0;
+    double min_dropped = 0.0;
+    for (double p : res.dropped_occ) {
+        if (p < -res.tau) ++n_neg;
+        min_dropped = std::min(min_dropped, p);
+    }
+    // Strengths leave [0, 1] by up to the most negative eigenvalue of a non-N-representable
+    // density; a row is flagged beyond that margin (at least kStrengthMargin) or for IP < 0.
+    const double margin = std::max(kStrengthMargin, -min_dropped);
+    for (int k = 0; k < n_kept; ++k) {
+        pole_sum += res.pole[k];
+        // MO weights of the Dyson orbital, w_p = d_pk^2 / pole_k: the largest (first index on a
+        // tie), then the others above 5 % by |d_pk| descending, index order on ties.
+        auto weight = [&](int p) {
+            return res.pole[k] > 0.0 ? 100.0 * d[p][k] * d[p][k] / res.pole[k] : 0.0;
+        };
+        int lead = 0;
+        for (int p = 1; p < nmo; ++p)
+            if (std::abs(d[p][k]) > std::abs(d[lead][k])) lead = p;
+        order.clear();
+        order.push_back(lead);
+        for (int p = 0; p < nmo; ++p)
+            if (p != lead && weight(p) > 5.0) order.push_back(p);
+        std::stable_sort(order.begin() + 1, order.end(),
+                         [&](int a, int b) { return std::abs(d[a][k]) > std::abs(d[b][k]); });
+        std::string comp;
+        report::append_printf(comp, "%-*s %5.1f", label_w, mo_labels[lead].c_str(), weight(lead));
+        for (size_t r = 1; r < order.size(); ++r)
+            report::append_printf(comp, ", %s %.1f", mo_labels[order[r]].c_str(), weight(order[r]));
+        const bool known = !st.mo_occ.empty();
+        const double occ = known ? st.mo_occ[order[0]] : 0.0;
+        std::string occ_cell = "-";
+        if (known) {
+            occ_cell.clear();
+            report::append_printf(occ_cell, "%.5f", occ);
+        }
+        Row row;
+        row.ip = res.ip[k];
+        row.pole = res.pole[k];
+        row.occ = occ_cell;
+        row.comp = comp;
+        auto add_flag = [&](const char* f) {
+            row.flag += (row.flag.empty() ? "" : " + ") + std::string(f);
+        };
+        if (res.ip[k] < 0.0 || res.pole[k] < -margin || res.pole[k] > 1.0 + margin) {
+            row.group = kUnphysical;
+            add_flag("unphysical");
+        } else {
+            if (known && occ < kLowOccupation) {
+                row.group = kLowOcc;
+                add_flag("low-occ");
+            }
+            if (is_active[order[0]]) {
+                add_flag("active");
+                t.active = true;
+            }
+            if (known && is_active[order[0]] && std::abs(res.pole[k] - 0.5 * occ) > margin) {
+                add_flag("off occ/2");
+                t.off_half = true;
+            }
+            if (res.pole[k] < kWeakPole) {
+                add_flag("weak");
+                t.weak = true;
+            }
+        }
+        t.unphysical = t.unphysical || row.group == kUnphysical;
+        t.low_occ = t.low_occ || row.group == kLowOcc;
+        t.rows.push_back(std::move(row));
+    }
+    double tr_kept = 0.0;
+    for (double p : res.nat_occ) tr_kept += p;
+    report::append_printf(t.foot,
+                          "%d rows = one per natural orbital of %s with occupation > %.0e; sum of strengths = %.5f "
+                          "(sum rule: half the sum of these occupations).",
+                          n_kept, density.c_str(), res.tau, pole_sum);
+    if (std::abs(pole_sum - 0.5 * tr_kept) > 1e-8)
+        report::append_printf(t.foot, "\nSum rule violated: half the sum of occupations = %.10f.", 0.5 * tr_kept);
+    if (n_neg > 0)
+        report::append_printf(t.foot,
+                              "\n%s has %d negative natural occupations (lowest %.3e): the relaxed density is not "
+                              "N-representable;\nstrengths may lie outside 0..1 by up to %.3e.",
+                              density.c_str(), n_neg, min_dropped, margin);
+    if (st.spin_averaged) t.foot += "\nNon-singlet state: spin-averaged EKT.";
+    return t;
+}
+
+// Header and body of table t: Peak (4) + IP (11) + E(cation)-E(<ref_label>) (cat_w, when
+// ref_label is not empty and t.e_rel != 0, i.e. not the reference state's own table:
+// IP + t.e_rel) + eps (13) + Strength (10) + occ(MO) (9) + Dyson
+// composition (comp_w) + Flag. Groups in RowGroup order, by IP within a group; kPeak rows
+// numbered 1, 2, ..., the others Peak "-".
+void render_table(const Table& t, const std::string& ref_label, int comp_w, std::string& head,
+                  std::string& body) {
+    const std::string cat_head = "E(cation)-E(" + ref_label + ") [eV]";
+    const int cat_w = ref_label.empty() || t.e_rel == 0.0 ? 0 : static_cast<int>(cat_head.size()) + 2;
+    auto line = [&](std::string& out, const std::string& s) {
+        out += s;
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        out.push_back('\n');
+    };
+    std::string h;
+    report::append_printf(h, "      %4s%11s", "Peak", "IP [eV]");
+    if (cat_w > 0) report::append_printf(h, "%*s", cat_w, cat_head.c_str());
+    report::append_printf(h, "%13s%10s%9s   %-*s", "eps [Eh]", "Strength", "occ(MO)", comp_w,
+                          kDysonHead.c_str());
+    h += "   Flag";
+    line(head, h);
+    int peak = 0;
+    for (int g = kPeak; g < kGroups; ++g)
+        for (const Row& r : t.rows) {
+            if (r.group != g) continue;
+            const std::string peak_cell = g == kPeak ? std::to_string(++peak) : "-";
+            std::string s;
+            report::append_printf(s, "      %4s%11.3f", peak_cell.c_str(), r.ip * pc_hartree2ev);
+            if (cat_w > 0)
+                report::append_printf(s, "%*.3f", cat_w, (r.ip + t.e_rel) * pc_hartree2ev);
+            report::append_printf(s, "%13.6f%10.5f%9s   %-*s", -r.ip, r.pole, r.occ.c_str(), comp_w,
+                                  r.comp.c_str());
+            s += "   " + r.flag;
+            line(body, s);
+        }
+}
 
 }  // namespace
 
@@ -173,80 +346,85 @@ EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double 
     return res;
 }
 
-void print_table(const EktResult& res, const std::string& state_label,
-                 const std::vector<std::string>& mo_labels, const std::string& density,
-                 bool spin_averaged) {
-    if (!report::reports(2)) return;
-    const int n_kept = static_cast<int>(res.ip.size());
-    const int nmo = res.nat_orb->rowdim(0);
-    std::string buf;
-    auto put = [&](const char* fmt, auto... args) { report::append_printf(buf, fmt, args...); };
-    const std::string rule = report::table_rule(68);
+void print_section(const std::vector<EktState>& states, const std::vector<std::string>& mo_labels,
+                   const std::string& density, const std::vector<int>& active_mos,
+                   const std::string& ref_label, bool xc_functional) {
+    if (!report::reports(2) || states.empty()) return;
+    std::vector<char> is_active(mo_labels.size(), 0);
+    for (int p : active_mos) is_active[p] = 1;
+    std::vector<Table> tables;
+    tables.reserve(states.size());
+    bool unphysical = false;
+    bool low_occ = false;
+    bool active = false;
+    bool off_half = false;
+    bool weak = false;
+    int comp_w = static_cast<int>(kDysonHead.size());
+    // The leading MO label is padded to the widest label so its share lines up across rows.
+    int label_w = 0;
+    for (const auto& l : mo_labels) label_w = std::max(label_w, static_cast<int>(l.size()));
+    for (const EktState& st : states) {
+        tables.push_back(format_table(st, mo_labels, label_w, is_active, density));
+        const Table& t = tables.back();
+        unphysical = unphysical || t.unphysical;
+        low_occ = low_occ || t.low_occ;
+        active = active || t.active;
+        off_half = off_half || t.off_half;
+        weak = weak || t.weak;
+        for (const Row& r : t.rows) comp_w = std::max(comp_w, static_cast<int>(r.comp.size()));
+    }
+    // One rule for every table of the section, as wide as its widest line.
+    std::vector<std::string> heads(states.size()), bodies(states.size());
+    std::string all_lines;
+    for (size_t i = 0; i < states.size(); ++i) {
+        render_table(tables[i], ref_label, comp_w, heads[i], bodies[i]);
+        all_lines += heads[i] + bodies[i];
+    }
+    const std::string rule = report::fitted_rule(all_lines);
 
-    report::append_subsection(buf, state_label);
-    buf.append("      k     IP [eV]         -IP [Eh]      pole   Dyson orbital (weight [%])\n");
-    buf.append(rule);
-    double** d = res.dyson_mo->pointer(0);
-    std::vector<int> order(nmo);
-    double pole_sum = 0.0;
-    for (int k = 0; k < n_kept; ++k) {
-        pole_sum += res.pole[k];
-        // MO weights of the Dyson orbital, w_p = d_pk^2 / pole_k: the largest, then any above 5 %.
-        std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(),
-                         [&](int a, int b) { return std::abs(d[a][k]) > std::abs(d[b][k]); });
-        std::string comp;
-        for (int r = 0; r < nmo; ++r) {
-            const int p = order[r];
-            const double w = res.pole[k] > 0.0 ? 100.0 * d[p][k] * d[p][k] / res.pole[k] : 0.0;
-            if (r > 0 && w <= 5.0) break;
-            report::append_printf(comp, "%s%s %.1f", r ? ", " : "", mo_labels[p].c_str(), w);
+    for (size_t i = 0; i < states.size(); ++i) {
+        const Table& t = tables[i];
+        std::string buf = std::string(i ? "\n" : "") + "      " + states[i].label + "\n";
+        buf.append(heads[i]).append(rule).append(bodies[i]).append(rule);
+        report::append_legend(buf, t.foot);
+        report::strip_negative_zeros(buf);
+        outfile->Printf(buf);
+        const EktResult& res = states[i].res;
+        if (report::reports(3) && !res.dropped_occ.empty()) {
+            outfile->Printf("      dropped eigenvalues:");
+            for (size_t j = 0; j < res.dropped_occ.size(); ++j)
+                outfile->Printf("%s %.3e", (j && j % 6 == 0) ? "\n                          " : "",
+                                res.dropped_occ[j]);
+            outfile->Printf("\n");
         }
-        put("      %-2d%11.3f%17.10f%10.5f   %s%s\n", k + 1, res.ip[k] * pc_hartree2ev, -res.ip[k],
-            res.pole[k], comp.c_str(), res.pole[k] < kWeakPole ? "   weak" : "");
+        if (report::reports(3)) res.dyson_mo->print();
     }
-    buf.append(rule);
-    double tr_kept = 0.0;
-    for (double p : res.nat_occ) tr_kept += p;
-    // Eigenvalues below -tau are genuinely negative; |p| <= tau is the zero band.
-    int n_neg = 0;
-    double min_dropped = 0.0;
-    for (double p : res.dropped_occ) {
-        if (p < -res.tau) ++n_neg;
-        min_dropped = std::min(min_dropped, p);
-    }
-    std::string foot;
-    report::append_printf(foot, "Sum of poles %.5f = tr(%s)/2 over the %d kept natural orbitals of "
-                                "%s (of %d: %d exact null, %zu dropped below REKS_EKT_OCC_TOL %.0e",
-                          pole_sum, density.c_str(), n_kept, density.c_str(), nmo, res.n_null,
-                          res.dropped_occ.size(), res.tau);
-    if (n_neg > 0) report::append_printf(foot, ", %d of those negative, min %.3e", n_neg, min_dropped);
-    foot += ").";
-    if (std::abs(pole_sum - 0.5 * tr_kept) > 1e-8)
-        report::append_printf(foot, " tr(%s_kept)/2 = %.10f differs.", density.c_str(), 0.5 * tr_kept);
-    if (spin_averaged) foot += " Non-singlet ensemble: spin-averaged EKT.";
-    report::append_legend(buf, foot);
-    outfile->Printf(buf);
-    if (report::reports(3) && !res.dropped_occ.empty()) {
-        outfile->Printf("      dropped eigenvalues:");
-        for (size_t i = 0; i < res.dropped_occ.size(); ++i)
-            outfile->Printf("%s %.3e", (i && i % 6 == 0) ? "\n                          " : "",
-                            res.dropped_occ[i]);
-        outfile->Printf("\n");
-    }
-    if (report::reports(3)) res.dyson_mo->print();
-}
 
-void print_legend(int n_active) {
-    if (!report::reports(2)) return;
+    std::string legend = "IP = EKT vertical ionization energy";
+    const bool cat_col = !ref_label.empty() && std::any_of(tables.begin(), tables.end(),
+                                                           [](const Table& t) { return t.e_rel != 0.0; });
+    if (cat_col)
+        legend += "; E(cation)-E(" + ref_label + ") = IP + E(state) - E(" + ref_label + ")";
+    legend += "; eps = -IP.\n"
+              "Strength = pole strength per spin orbital (0..1), ~ occ(MO)/2 for a Dyson orbital dominated by one MO;\n"
+              "occ(MO) = unrelaxed occupation of the leading MO; Dyson orbital = MO shares d_p^2/Strength in %.";
+    std::vector<std::string> flag_items;
+    if (active) flag_items.push_back("active = ionization from an active MO, IP error of order 1 eV possible");
+    if (off_half) flag_items.push_back("off occ/2 = strength differs from occ(MO)/2");
+    if (low_occ) flag_items.push_back("low-occ = ionization from a weakly occupied MO (occ(MO) < 0.1), not numbered");
+    if (weak) flag_items.push_back("weak = strength < 0.05");
+    if (unphysical) flag_items.push_back("unphysical = IP < 0 or strength outside 0..1, not numbered");
+    // One flag per line, aligned after "Flag: ".
+    for (size_t i = 0; i < flag_items.size(); ++i)
+        legend += (i ? ";\n      " : "\nFlag: ") + flag_items[i];
+    if (!flag_items.empty()) legend += ".";
+    legend += density == "D"
+                  ? "\nW, D = generalized Fock matrix and fractional-occupation density of the SA-REKS ensemble."
+                  : "\nW, " + density + " = relaxed energy-weighted density and relaxed density of the state.";
+    legend += xc_functional ? "\nAbsolute IPs carry a functional-dependent shift; only peak spacings are reliable."
+                            : "\nHF exchange: absolute IPs need no shift (Koopmans' theorem).";
     std::string buf("\n");
-    std::string legend = "Ionization of the state, peak k of its photoelectron spectrum. IP = "
-                         "ionization energy; pole = intensity of the peak (0..1, weak below 0.05); "
-                         "Dyson orbital = the MOs the electron leaves from, with their share in %";
-    if (n_active > 0)
-        legend += "; (a).." + std::string("(") + report::orbital_label(n_active - 1) +
-                  ") = active labels of Post-Iterations";
-    report::append_legend(buf, legend + ".");
+    report::append_legend(buf, legend);
     outfile->Printf(buf);
 }
 

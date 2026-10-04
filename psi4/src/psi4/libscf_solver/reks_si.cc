@@ -279,7 +279,7 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
             }
         }
         if (reports(4)) {
-            outfile->Printf("  Physical: %d / %d states, null-space: %d (s < sigma)\n",
+            outfile->Printf("  Linearly independent: %d / %d states, null space: %d (s < sigma)\n",
                             n - n_near_null, n, n_near_null);
             outfile->Printf("  s_min = %.6e, s_max = %.6e\n", s_min, s_max);
         }
@@ -305,8 +305,8 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
            evals[result.n_physical - 1] - evals[0] > constants::SI_GHOST_WINDOW) {
         const int i = result.n_physical - 1;
         if (reports(4))
-            outfile->Printf("  Ghost root %d: E = %.6f Ha, %.1f Ha above the lowest root "
-                            "(nearly dependent configuration) -- removed from the physical states\n",
+            outfile->Printf("  Ghost state %d: E = %.6f Eh, %.1f Eh above the lowest state "
+                            "(nearly dependent configurations), removed from the states\n",
                             i, evals[i], evals[i] - evals[0]);
         evals[i] = constants::SI_SENTINEL_ENERGY;
         --result.n_physical;
@@ -397,7 +397,6 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                 if (si_cassette.local_index(key_j[p]) < 0) continue;
                 const cp::PairShape& sh = *si_cassette.pair_ref(p).sh;
                 ++s.n_coupled;
-                if (sh.damped) ++s.n_damped;
                 if (sh.n_overlap_ref > 0) {
                     ++s.overlap_pairs;
                     s.overlap_terms += sh.n_overlap_ref;
@@ -438,7 +437,6 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     for (size_t t = 0; t < part.size(); ++t) {
         const HamiltonianStats& s = part[t];
         st.n_coupled += s.n_coupled;
-        st.n_damped += s.n_damped;
         st.fon_factors += s.fon_factors;
         st.overlap_pairs += s.overlap_pairs;
         st.overlap_terms += s.overlap_terms;
@@ -453,6 +451,22 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     for (int c = 0; c < kC; ++c)
         st.distinct[c] = static_cast<int>(std::count(all[c].begin(), all[c].end(), uint8_t{1}));
     return st;
+}
+
+/// Coupled pairs of the cassette states whose catalog shape carries the damped flag.
+int damped_pairs(const studio::Cassette& si_cassette) {
+    const int n = static_cast<int>(si_cassette.K_indices.size());
+    const int* row_ptr = si_cassette.pair_row_ptr();
+    const int* key_j = si_cassette.pair_key_j();
+    if (row_ptr == nullptr || key_j == nullptr) return 0;
+    int n_damped = 0;
+    for (int i = 0; i < n; ++i) {
+        const int K_i = si_cassette.K_indices[i];
+        for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p)
+            if (si_cassette.local_index(key_j[p]) >= 0 && si_cassette.pair_ref(p).sh->damped)
+                ++n_damped;
+    }
+    return n_damped;
 }
 
 /// w[i*n + j] = c_ij (S c_i)_j for the first n_vec states, n = n_states.

@@ -180,14 +180,18 @@ compare_values(0.0, dev_sum, TOL, "sum_F h_F = sum_G e_G = Omega")  #TEST
 # (g) FCD / FED two-state couplings of fragments 1, 2 against numpy: Dq from the published
 # state/transition charges, Dx from x^F_mn = 1/2 [tr(T_m^T G T_n) + tr(T_m G T_n^T)],
 # T_m = rho^(0m), G = sum_{A in F} X_A^T X_A; V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2
-# + 4 D_mn^2); diag(Dx) = h_F + e_F of the pair 0 -> m.
+# + 4 D_mn^2), NaN below DEN_FLOOR (roundoff; the symmetric H2 puts every Dx entry there);
+# diag(Dx) = h_F + e_F of the pair 0 -> m.
+DEN_FLOOR = 1.0e-10
+
+
 def two_state(D, E):
     n = len(E)
     V = np.zeros((n, n))
     for m in range(n):
         for k in range(m + 1, n):
             den = np.sqrt((D[m, m] - D[k, k])**2 + 4 * D[m, k]**2)
-            V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den if den > 0 else np.nan
+            V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den if den >= DEN_FLOOR else np.nan
     return V
 
 

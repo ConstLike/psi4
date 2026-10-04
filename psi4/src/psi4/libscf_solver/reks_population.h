@@ -139,7 +139,10 @@ enum FragmentColumn { kFragCT = 0, kFragPRi, kFragPRf, kFragPR, kFragDEL, kFragP
 /// ascending, natural difference orbitals V, promotion number p = sum_{lambda > 0} lambda
 /// = tr A = tr D with attachment A = sum_{lambda > 0} lambda v v^T and detachment
 /// D = -sum_{lambda < 0} lambda v v^T (Head-Gordon, M. et al. J. Phys. Chem. 1995, 99, 14261).
-/// T = 0 exactly leaves every moment, population and fragment descriptor 0 (defined = false).
+/// State population change of fragment F (Lowdin; core cancels), filled for >= 2 fragments:
+///   dN_F = N_F(J) - N_F(I) = sum_{A in F} <Delta, gL^A>_F   (electrons gained by F from I to J)
+/// T = 0 exactly leaves every moment, population and fragment descriptor 0 (defined = false);
+/// dN_F, p and the difference-density eigenpairs are still set.
 struct ExcitonDescriptors {
     bool defined = false;
     std::array<double, kExcColumns> moments{};  ///< ExcitonColumn order, bohr
@@ -149,19 +152,27 @@ struct ExcitonDescriptors {
     std::vector<double> fragment;               ///< FragmentColumn order; empty for < 2 fragments
     std::vector<double> hole_fragments;         ///< [F] h_F; empty for < 2 fragments
     std::vector<double> particle_fragments;     ///< [G] e_G; empty for < 2 fragments
+    std::vector<double> charge_fragments;       ///< [F] dN_F; empty for < 2 fragments
     std::vector<double> delta_eigenvalues;      ///< [N] ascending
     std::vector<double> delta_eigenvectors;     ///< [p * N + k] component p of NDO k
 };
 
+/// Active Lowdin population of each fragment in the N x N row-major 1-RDM rho:
+///   N_F = sum_{A in F} <rho, gL^A>_F,   [F], n_frag entries.
+std::vector<double> fragment_populations(const double* rho, int N, const std::vector<double>& gL,
+                                         const std::vector<int>& atom_fragment, int n_frag);
+
 /// Descriptors of one transition; T and delta are N x N row-major, gL [A * N^2 + pq],
 /// d_act / q_act the active dipole and quadrupole blocks [comp][pq] (electron charge
 /// included), atom_fragment[A] the 0-based fragment of atom A (empty: no fragments),
-/// n_frag the fragment count.
+/// n_frag the fragment count, pop_I / pop_J the fragment_populations of states I and J
+/// (read for n_frag >= 2 only).
 ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int N,
                                        const std::vector<double>& gL,
                                        const std::array<std::vector<double>, 3>& d_act,
                                        const std::array<std::vector<double>, 6>& q_act,
-                                       const std::vector<int>& atom_fragment, int n_frag);
+                                       const std::vector<int>& atom_fragment, int n_frag,
+                                       const double* pop_I, const double* pop_J);
 
 /// Two-state diabatic couplings between fragments F < G (0-based), fragment charge
 /// difference (FCD) and fragment excitation difference (FED):
@@ -174,13 +185,18 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
 ///   Dx_mn = x^F_mn - x^G_mn   (x^F_mm = h_F + e_F of the pair 0 -> m).
 /// Coupling of m < n with D = Dq or Dx, stored symmetric (V_nm = V_mn), diagonal 0:
 ///   V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2),
-/// NaN where the denominator is 0.
+/// NaN where the denominator is below 1e-10 e (roundoff). Each V has a contrast
+/// |D_mm - D_nn| at the same index: the difference of the two states in fragment
+/// charge (FCD) or excitation (FED).
 struct FragmentCouplings {
     int F = 0, G = 0;
     int n_rep = 0;
-    std::vector<double> fcd_lowdin;   ///< [m * n_rep + n]
+    std::vector<double> fcd_lowdin;    ///< [m * n_rep + n]
     std::vector<double> fcd_mulliken;  ///< [m * n_rep + n]
     std::vector<double> fed;           ///< [(m-1) * (n_rep-1) + (n-1)]; empty for n_rep < 3
+    std::vector<double> fcd_lowdin_contrast;    ///< |D_mm - D_nn|, indexed as fcd_lowdin
+    std::vector<double> fcd_mulliken_contrast;  ///< |D_mm - D_nn|, indexed as fcd_mulliken
+    std::vector<double> fed_contrast;           ///< |D_mm - D_nn|, indexed as fed
 };
 
 /// Couplings of every fragment pair F < G. charges_* are [n_rep * n_atom] state charges,

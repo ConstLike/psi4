@@ -754,8 +754,9 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     // batch, the longer the products' long side); a narrow one goes through
     // project_class_rows at most kRowCap rows per run, which bounds the per-thread Q tables.
     constexpr int kRowCap = 512;
-    const int key_cap = shared_core ? std::max(1, CoreRowWork::sets_within(max_points, max_functions, Ncore) / 2)
-                                    : kRowCap / (2 * Ncore);
+    const int key_cap = !want_rows    ? 0
+                        : shared_core ? std::max(1, CoreRowWork::sets_within(max_points, max_functions, Ncore) / 2)
+                                      : kRowCap / (2 * Ncore);
     const int key_chunk = want_rows ? std::max(1, std::min(n_canon, key_cap)) : 0;
     const int n_rows = 2 * key_chunk * Ncore;
     std::vector<double> rows_ao(want_rows ? (size_t)2 * n_canon * Ncore * nbf_ : 0, 0.0);

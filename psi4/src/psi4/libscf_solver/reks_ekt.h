@@ -40,7 +40,7 @@ namespace ekt {
 /// Extended Koopmans' theorem of one REKS/SSR state from its energy-derivative
 /// pair (W, D): the energy-weighted (Pulay) density W and the relaxed density D
 /// of the analytic gradient (Filatov, M.; Lee, S.; Choi, C. H. J. Chem. Theory
-/// Comput. 2020, 16, 4276, Eq. 15-16; Cioslowski, J.; Piskorz, P.; Liu, G. J.
+/// Comput. 2020, 16, 4489, Eq. 15-16; Cioslowski, J.; Piskorz, P.; Liu, G. J.
 /// Chem. Phys. 1997, 107, 6804). Both are spin-summed nmo x nmo symmetric
 /// matrices in one MO basis.
 ///
@@ -73,17 +73,34 @@ double max_asymmetry(const Matrix& A);
 /// the projected W. Neither input is modified.
 EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double tau);
 
-/// EKT table of one state as the subsection "=> state_label <=": one row per pole in
-/// ascending IP with the MO composition of its Dyson orbital (mo_labels[p] names MO p),
-/// the pole sum against tr(D_kept)/2 and the dropped-eigenvalue summary in words
-/// (`density` names D). spin_averaged marks a non-singlet ensemble (the pair is
-/// spin-summed, so the poles are the spin average). Level 3 adds the dropped eigenvalues.
-void print_table(const EktResult& res, const std::string& state_label,
-                 const std::vector<std::string>& mo_labels, const std::string& density,
-                 bool spin_averaged);
+/// EKT result of one state with its caption label; spin_averaged marks a non-singlet state
+/// (the pair is spin-summed, so the poles are the spin average); mo_occ[p] = occupation
+/// (0..2) of MO p in the unrelaxed density of the state (empty: not known); E_rel = E(state) -
+/// E(reference state) [Eh], read when print_section gets a reference label.
+struct EktState {
+    std::string         label;
+    EktResult           res;
+    bool                spin_averaged = false;
+    std::vector<double> mo_occ;
+    double              E_rel = 0.0;
+};
 
-/// Legend under the EKT tables of one section; n_active names the active letters a.. .
-void print_legend(int n_active);
+/// EKT tables of one section, one per state under its caption line: one row per pole in
+/// ascending IP, numbered peaks first, then low-occupation and unphysical poles unnumbered,
+/// with IP + E_rel when ref_label is not empty (column E(cation)-E(ref_label)), mo_occ of the
+/// leading MO of its Dyson orbital ("-" when unknown), the MO composition of the Dyson orbital
+/// (mo_labels[p] names MO p) and the Flag column last (unphysical / low-occ, active, off occ/2,
+/// weak, joined by " + "); then a foot line: the pole sum, the kept natural orbitals of D
+/// (`density` names D) and its most negative dropped eigenvalue. All rules of the section
+/// share the width of the widest table. Level 3 adds the dropped eigenvalues and the Dyson
+/// orbitals. Then the section legend. active_mos = MO indices of the active orbitals a, b, ...
+/// in order: they select the rows flagged active and checked against occ/2; density "D" is the
+/// SA-REKS ensemble density, any other name a relaxed state density (the legend names W and D).
+/// xc_functional = the run uses an XC functional (not HF exchange only): the legend then
+/// states the offset of absolute IPs. Prints nothing below report level 2.
+void print_section(const std::vector<EktState>& states, const std::vector<std::string>& mo_labels,
+                   const std::string& density, const std::vector<int>& active_mos,
+                   const std::string& ref_label, bool xc_functional);
 
 }  // namespace ekt
 }  // namespace reks

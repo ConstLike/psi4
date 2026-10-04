@@ -52,10 +52,26 @@ constexpr double kUpperBound   = 2.0 - 1e-8;
 constexpr double kPairFloor    = 1.0;
 constexpr double kSimplexFloor = 1e-8;
 
+/// Convergence record of one generation's relaxation: primary-K groups and geminals
+/// relaxed (their slots, ascending), outer Gauss-Seidel sweeps run, the last sweep's
+/// max |x_new - x_old| with its stopping threshold, and the largest KKT residual of that
+/// sweep's group solves.
+struct SideConvergence {
+    int n_groups = 0;
+    int n_geminals = 0;
+    std::vector<int> geminals;
+    int sweeps = 0;
+    double max_delta = 0.0;
+    double tol = 0.0;
+    double max_residual = 0.0;
+};
+
 /// Per-SI-cassette FON output.
-/// layers[gen] is the relaxed FON vector of generation gen (n, m, u, ...).
+/// layers[gen] is the relaxed FON vector of generation gen (n, m, u, ...);
+/// convergence[gen] its record (n_groups = 0: nothing relaxed in that generation).
 struct Result {
     std::array<std::vector<studio::GeminalFON>, studio::kMaxGen> layers;
+    std::array<SideConvergence, studio::kMaxGen> convergence;
 };
 
 /// Geminal slots held fixed while an SI cassette relaxes, one list per FON

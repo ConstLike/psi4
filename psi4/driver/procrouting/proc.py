@@ -2322,7 +2322,7 @@ def scf_helper(name, post_scf=True, **kwargs):
             ssr_energies = scf_wfn.array_variable(key).to_array().flatten()
             if k < 0 or k >= ssr_energies.size:
                 raise ValidationError(
-                    f"SI_REKS_GRAD root {k} of cassette {cassette} out of range, "
+                    f"SI_REKS_GRAD state {k} of cassette {cassette} out of range, "
                     f"valid 0..{ssr_energies.size - 1}")
             # SSR ENERGIES are electronic; the additive -D correction (geometry-only,
             # state-independent) shifts every adiabatic state equally. finalize_energy
@@ -2368,25 +2368,19 @@ def scf_helper(name, post_scf=True, **kwargs):
     # REKS: CURRENT DIPOLE follows the CURRENT ENERGY redirect. The followed SI root
     # carries a relaxed dipole when SI_REKS_PROPERTY_FOR lists it; without it, and on an
     # SA-REKS target, no dipole pairs with the energy, so CURRENT DIPOLE is unset.
-    if is_reks and reks_followed is None:
+    reks_end = []
+    if is_reks:
+        mu = None
+        if reks_followed is not None:
+            cassette, k, _ = reks_followed
+            key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"
+            if scf_wfn.has_array_variable(key):
+                mu = scf_wfn.array_variable(key).np.ravel()
         for obj in [core, scf_wfn]:
-            obj.del_variable("CURRENT DIPOLE")
-    if reks_followed is not None:
-        cassette, k, e_state = reks_followed
-        label = _reks_state_label(scf_wfn, cassette, k)
-        state = f"{label} (cassette {cassette})"
-        core.print_out(f"\n  REKS: CURRENT ENERGY = E({label}, cassette {cassette}) = "
-                       f"{e_state:.10f} Eh; SCF TOTAL ENERGY = E[SA-REKS].\n")
-        key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"
-        if scf_wfn.has_array_variable(key):
-            mu = scf_wfn.array_variable(key).np.ravel()
-            for obj in [core, scf_wfn]:
-                obj.set_variable("CURRENT DIPOLE", mu)
-            core.print_out(f"        CURRENT DIPOLE = relaxed dipole of {state}.\n")
-        else:
-            for obj in [core, scf_wfn]:
+            if mu is None:
                 obj.del_variable("CURRENT DIPOLE")
-            core.print_out(f"        CURRENT DIPOLE unset: {state} is not in SI_REKS_PROPERTY_FOR.\n")
+            else:
+                obj.set_variable("CURRENT DIPOLE", mu)
 
     # Write out MO's
     if core.get_option("SCF", "PRINT_MOS"):
@@ -2395,19 +2389,43 @@ def scf_helper(name, post_scf=True, **kwargs):
 
     # Write out a molden file
     if core.get_option("SCF", "MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(scf_molecule.name()) + ".molden"
+        prefix = p4util.molden_file_prefix(scf_molecule.name())
         dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
-        scf_wfn.write_molden(filename, dovirt, False)
-        prefix = core.get_writer_file_prefix(scf_molecule.name())
+        scf_wfn.write_molden(prefix + ".molden", dovirt, False)
         # REKS_EKT Dyson orbitals, one file per state, when the run produced them.
         written = scf_wfn.write_dyson_molden(prefix)
         # SI-REKS state natural orbitals, NTOs and NDOs of every state pair.
         written += scf_wfn.write_ssr_molden(prefix)
-        if written:
-            counts = [(sum(f".{kind}." in f for f in written), label)
-                      for kind, label in (("no", "NO"), ("nto", "NTO"), ("ndo", "NDO"), ("dyson", "Dyson"))]
-            core.print_out("\n  Files: " + " + ".join(f"{n} {label}" for n, label in counts if n) +
-                           f" Molden, prefix {prefix}\n")
+        if is_reks:
+            kinds = (("no", "Natural orbitals"), ("nto", "NTO pairs"), ("ndo", "NDO pairs"),
+                     ("dyson", "Dyson orbitals"))
+            # One group per file kind: what the files hold, then each file name.
+            reks_end.append(f"Files: Molden, directory {os.path.dirname(prefix) or '.'}:")
+            reks_end.append("  SA-REKS orbitals; Occup of the active MOs = FONs of set n, not natural occupations")
+            reks_end.append(f"    {os.path.basename(prefix)}.molden")
+            for kind, label in kinds:
+                # By cassette, then name: <kind>.<state>_cassette<e>.molden.
+                names = sorted((os.path.basename(f) for f in written if f.startswith(f"{prefix}.{kind}.")),
+                               key=lambda n: (int(m.group(1)) if (m := re.search(r"_cassette(\d+)", n)) else -1, n))
+                if names:
+                    reks_end.append(f"  {label}")
+                    reks_end += [f"    {name}" for name in names]
+            state_kinds = ("no", "nto", "ndo")
+            if scf_wfn.has_array_variable("SSR SI LIST") and not any(
+                    f.startswith(f"{prefix}.{kind}.") for f in written for kind in state_kinds):
+                reks_end.append("  Natural orbitals, NTO, NDO of the SI states: not written; require "
+                                "SI_REKS_STORE_STATES > 0")
+                reks_end.append("  and SI_REKS_ANALYSIS NO_OCCUPATIONS / NTO / EXCITON")
+
+    # REKS: References block (energy run only), then the Molden file summary.
+    if is_reks:
+        energy_run = core.get_global_option('DERTYPE') != 'FIRST'
+        if energy_run:
+            core.print_out(scf_wfn.references_block())
+        if reks_end:
+            title = "Summary" if energy_run else "Summary of the energy phase"
+            text = ["", f"  ==> {title} <==", ""] + ["      " + s for s in reks_end]
+            core.print_out("\n".join(text) + "\n")
 
     # Write checkpoint file (orbitals and basis); Can be disabled, e.g., for findif displacements
     if write_checkpoint_file and isinstance(_chkfile, str):
@@ -2648,7 +2666,7 @@ def run_dfocc(name, **kwargs):
     dfocc_wfn = core.dfocc(ref_wfn)
 
     if core.get_local_option("DFOCC", "MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
+        filename = p4util.molden_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
         dfocc_wfn.write_molden(filename, True, True)
 
     # Shove variables into global space
@@ -2754,7 +2772,7 @@ def run_dfocc_gradient(name, **kwargs):
     dfocc_wfn.set_variable(f"{name.upper()} TOTAL GRADIENT", dfocc_wfn.gradient())
 
     if core.get_local_option("DFOCC", "MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
+        filename = p4util.molden_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
         dfocc_wfn.write_molden(filename, True, True)
 
     # Shove variables into global space
@@ -2831,7 +2849,7 @@ def run_dfocc_property(name, **kwargs):
             core.set_variable(k, v)
 
     if core.get_local_option("DFOCC", "MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
+        filename = p4util.molden_file_prefix(dfocc_wfn.molecule().name()) + "_dfocc.molden"
         dfocc_wfn.write_molden(filename, True, True)
 
     optstash.restore()
@@ -5200,7 +5218,7 @@ def run_dmrgscf(name, **kwargs):
         core.set_variable(k, v)
 
     if core.get_option("DMRG", "DMRG_MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(dmrg_wfn.molecule().name()) + "_pseudocanonical.molden"
+        filename = p4util.molden_file_prefix(dmrg_wfn.molecule().name()) + "_pseudocanonical.molden"
         dmrg_wfn.write_molden(filename, True, False)
 
     return dmrg_wfn
@@ -5233,7 +5251,7 @@ def run_dmrgci(name, **kwargs):
         core.set_variable(k, v)
 
     if core.get_option("DMRG", "DMRG_MOLDEN_WRITE"):
-        filename = core.get_writer_file_prefix(dmrg_wfn.molecule().name()) + "_pseudocanonical.molden"
+        filename = p4util.molden_file_prefix(dmrg_wfn.molecule().name()) + "_pseudocanonical.molden"
         dmrg_wfn.write_molden(filename, True, True)
 
     return dmrg_wfn

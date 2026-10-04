@@ -36,11 +36,15 @@
 #include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <map>
 #include <numeric>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,18 +81,18 @@ std::string input_usage_examples() {
 "\n"
 "  Optional: sa_reks_configs and si_reks_configs default to the variant's\n"
 "  built-in pool; sa_reks_weights defaults to a uniform average; sa_reks_extra\n"
-"  adds raw determinants [alpha(M)|beta(M)] to the SA ensemble only.\n"
+"  adds raw microstates [alpha(M)|beta(M)] to the SA ensemble only.\n"
 "\n"
 "  Bulk tokens (in place of indices/names): 'full' selects the whole manifold\n"
 "  config block, a config type ('PPS', 'OSS', ...) selects every config of that\n"
 "  type, e.g. si_reks_configs [['full']] or [['PPS', 'OSS']].\n"
 "  'single-scheme:N' selects the configs of pairing scheme N and 'mixed-scheme:N'\n"
 "  the SSR state set on scheme N (open-shell singlets from every scheme); the\n"
-"  spin-projected configs are the base and ride along with either. Both default to 0\n"
+"  orthogonalized _SPS configs are the base and are included with either. Both default to 0\n"
 "  and take several indices ('single-scheme-1-2-3' unions the three). Quote them, and\n"
 "  in a PSithon input write the indices behind '-' or '_', since the PSithon array\n"
 "  parser splits an element on ':'.\n"
-"  'sps' selects the spin-projected base and a pattern with '*' or '?' the names\n"
+"  'sps' selects the orthogonalized _SPS base and a pattern with '*' or '?' the names\n"
 "  it matches. In an SI cassette, 'exclude:X' subtracts what X names from the rest\n"
 "  of the cassette, e.g. si_reks_configs [[['full', 'exclude:sps']]].\n";
 }
@@ -180,12 +184,10 @@ std::string si_config_name(const studio::Cassette& cassette, int K) {
 std::string method_label(const studio::Cassette& sa_cassette, int n_si) {
     const int n_sa = static_cast<int>(sa_cassette.K_indices.size())
                    + sa_cassette.n_extra_microstates();
-    // Assumes REKS(N,N): the (M,M) label uses n_active_orbitals as electron count.
-    const int M = sa_cassette.n_active_orbitals();
     std::string s;
-    if (n_si > 0 && n_si != n_sa) s = std::to_string(n_si) + "SI-";
-    s += std::to_string(n_sa) + "SA-REKS(" + std::to_string(M) + "," +
-         std::to_string(M) + ")";
+    if (n_si > 0) s = std::to_string(n_si) + "SI-";
+    s += std::to_string(n_sa) + "SA-REKS(" + std::to_string(sa_cassette.n_electrons()) + "," +
+         std::to_string(sa_cassette.n_active_orbitals()) + ")";
     return s;
 }
 
@@ -210,40 +212,343 @@ std::string state_label(int spin2, int k) {
 }
 
 std::string pair_label(int spin2, int I, int J) {
-    return state_label(spin2, I) + " -> " + state_label(spin2, J);
+    return state_label(spin2, I) + "->" + state_label(spin2, J);
 }
 
 std::string nac_label(int spin2, int I, int J) {
-    return state_label(spin2, I) + "-" + state_label(spin2, J);
+    return state_label(spin2, I) + "/" + state_label(spin2, J);
+}
+
+namespace {
+
+// Spin 2S of each SI cassette by canonical index (set_cassette_spins).
+std::vector<int> g_cassette_spins;
+
+}  // namespace
+
+void set_cassette_spins(const std::vector<int>& spin2_of_cassette) {
+    g_cassette_spins = spin2_of_cassette;
+}
+
+std::string state_label(int spin2, int k, int cassette) {
+    const std::string plain = state_label(spin2, k);
+    if (cassette < 0 || cassette >= static_cast<int>(g_cassette_spins.size())) return plain;
+    for (int e = 0; e < cassette; ++e)
+        if (g_cassette_spins[e] == spin2) return plain + "[" + std::to_string(cassette) + "]";
+    return plain;
+}
+
+std::string pair_label(int spin2, int I, int J, int cassette) {
+    return state_label(spin2, I, cassette) + "->" + state_label(spin2, J, cassette);
+}
+
+std::string nac_label(int spin2, int I, int J, int cassette) {
+    return state_label(spin2, I, cassette) + "/" + state_label(spin2, J, cassette);
 }
 
 void pair_columns(int spin2, int n_print, int n_rep, std::vector<int>& row,
-                  std::vector<std::string>& head) {
+                  std::vector<std::string>& head, int cassette) {
     row.clear();
     head.clear();
     for (int I = 0; I < n_print; ++I)
         for (int J = I + 1; J < n_print; ++J) {
             row.push_back(reks::si_pair_index(I, J, n_rep));
-            head.push_back(state_label(spin2, I) + "->" + state_label(spin2, J));
+            head.push_back(pair_label(spin2, I, J, cassette));
         }
 }
 
 std::string spin_tag(int spin2) {
-    std::string name = spin_name(spin2);
-    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z')
-        name[0] = static_cast<char>(name[0] - 'a' + 'A');
-    return "2S=" + std::to_string(spin2) + " (" + name + ")";
+    return "2S=" + std::to_string(spin2) + " (" + spin_name(spin2) + ")";
+}
+
+std::string cassette_suffix(int K, int n_cassettes) {
+    return n_cassettes > 1 ? ", cassette " + std::to_string(K) : std::string();
+}
+
+void strip_negative_zeros(std::string& text) {
+    const size_t n = text.size();
+    auto digit = [&](size_t i) { return i < n && text[i] >= '0' && text[i] <= '9'; };
+    for (size_t i = 0; i < n; ++i) {
+        if (text[i] != '-' || !digit(i + 1)) continue;
+        if (i > 0) {
+            const unsigned char p = static_cast<unsigned char>(text[i - 1]);
+            if (std::isalnum(p) || p == '_' || p == '.') continue;
+        }
+        size_t j = i + 1;
+        bool zero = true;
+        for (; digit(j); ++j) zero = zero && text[j] == '0';
+        if (j < n && text[j] == '.')
+            for (++j; digit(j); ++j) zero = zero && text[j] == '0';
+        if (!zero) {
+            i = j - 1;
+            continue;
+        }
+        if (j < n && (text[j] == 'e' || text[j] == 'E')) {
+            size_t k = j + 1;
+            if (k < n && (text[k] == '+' || text[k] == '-')) ++k;
+            if (digit(k)) {
+                while (digit(k)) ++k;
+                j = k;
+            }
+        }
+        text[i] = ' ';
+        i = j - 1;
+    }
 }
 
 namespace {
 
-std::string config_def(const studio::Cassette& c, int K) {
-    const char* d = c.config_definition(K);
-    return (d != nullptr) ? std::string(d) : std::string();
+// Number of doubly occupied core orbitals; -1 until set.
+int g_n_core = -1;
+
+// Definition text as printed: "A[(core) X ]" -> "A[(core) X]", and "A[X]" when the run has
+// no core orbitals.
+std::string display_definition(std::string d) {
+    for (size_t p = d.find(" ]"); p != std::string::npos; p = d.find(" ]", p)) d.erase(p, 1);
+    // Geminals print as Phi_ (the catalog writes Psi_).
+    for (size_t p = d.find("Psi_"); p != std::string::npos; p = d.find("Psi_", p + 4))
+        d.replace(p, 4, "Phi_");
+    if (g_n_core == 0)
+        for (size_t p = d.find("(core) "); p != std::string::npos; p = d.find("(core) ", p))
+            d.erase(p, 7);
+    return d;
 }
 
-// Overlapping configuration pairs: upper-triangle entries |S_ij| >= 1e-12 of the S tiles
-// (the S = I test of si::diagonalize).
+std::string config_def(const studio::Cassette& c, int K) {
+    const char* d = c.config_definition(K);
+    return (d != nullptr) ? display_definition(d) : std::string();
+}
+
+// config_def without the catalog tag " <spin-projected>" of an orthogonalized (_SPS) member.
+std::string untagged_def(const studio::Cassette& c, int K) {
+    std::string def = config_def(c, K);
+    const std::string tag = " <spin-projected>";
+    if (def.size() >= tag.size() && def.compare(def.size() - tag.size(), tag.size(), tag) == 0)
+        def.resize(def.size() - tag.size());
+    return def;
+}
+
+// Member index k of an orthogonalized set, read off the name suffix "_SPS_<k>"; -1 otherwise.
+int sps_member(const std::string& name) {
+    const size_t p = name.find("_SPS_");
+    if (p == std::string::npos) return -1;
+    const std::string k = name.substr(p + 5);
+    if (k.empty() || k.size() > 6 || k.find_first_not_of("0123456789") != std::string::npos)
+        return -1;
+    return std::stoi(k);
+}
+
+// Closing words of the definition of an orthogonalized-set member k > 0.
+std::string sps_tail(const std::string& name) {
+    return sps_member(name) > 0 ? " (orthogonalized to the preceding members)" : std::string();
+}
+
+// Unit counts of a configuration type read off its catalog name (generator naming, width-2
+// geminals): '_'-separated words, PPS = the remaining pairs perfectly paired (Phi_0);
+// <m>OSS = m open-shell singlet pairs (Phi_1) and <m>DES = m doubly excited pairs (Phi_2),
+// multiplier m = "", D, T, Q, Qu, S, Sp, O, N for 1..9; a word of k letters T = k triplet
+// pairs. The closing index, or "_SPS_<k>" of an orthogonalized set, is not part of the type.
+struct ConfigType {
+    bool ok = false;
+    bool sps = false;
+    bool pps = false;
+    int n_triplet = 0;
+    int n_open = 0;
+    int n_excited = 0;
+};
+
+int family_multiplier(const std::string& prefix) {
+    static const char* const prefixes[] = {"", "D", "T", "Q", "Qu", "S", "Sp", "O", "N"};
+    for (int m = 0; m < 9; ++m)
+        if (prefix == prefixes[m]) return m + 1;
+    return 0;
+}
+
+ConfigType config_type(const std::string& name) {
+    ConfigType t;
+    std::string s = name;
+    const size_t sps = s.find("_SPS_");
+    if (sps != std::string::npos) {
+        t.sps = true;
+        s.resize(sps);
+    } else {
+        while (!s.empty() && std::isdigit(static_cast<unsigned char>(s.back()))) s.pop_back();
+    }
+    if (s.empty()) return ConfigType{};
+    auto ends_with = [](const std::string& w, const std::string& suffix) {
+        return w.size() >= suffix.size() &&
+               w.compare(w.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t end = s.find('_', start);
+        if (end == std::string::npos) end = s.size();
+        const std::string word = s.substr(start, end - start);
+        start = end + 1;
+        if (word == "PPS") {
+            t.pps = true;
+            continue;
+        }
+        if (!word.empty() && word.find_first_not_of('T') == std::string::npos) {
+            t.n_triplet += static_cast<int>(word.size());
+            continue;
+        }
+        const bool open = ends_with(word, "OSS");
+        if (!open && !ends_with(word, "DES")) return ConfigType{};
+        const int m = family_multiplier(word.substr(0, word.size() - 3));
+        if (m == 0) return ConfigType{};
+        (open ? t.n_open : t.n_excited) += m;
+    }
+    t.ok = true;
+    return t;
+}
+
+// "2 triplet pairs and 1 open-shell singlet pair" from the unit counts of t.
+std::string unit_counts_text(const ConfigType& t) {
+    std::vector<std::string> parts;
+    auto add = [&](int n, const char* what) {
+        if (n > 0) parts.push_back(std::to_string(n) + " " + what + (n == 1 ? " pair" : " pairs"));
+    };
+    add(t.n_triplet, "triplet");
+    add(t.n_open, "open-shell singlet");
+    add(t.n_excited, "doubly excited");
+    std::string s;
+    for (size_t i = 0; i < parts.size(); ++i)
+        s += (i == 0 ? "" : (i + 1 == parts.size() ? " and " : ", ")) + parts[i];
+    return s;
+}
+
+// Signed coefficient and component name of each "+c*NAME" word of a combination definition;
+// false when a word does not read that way.
+struct CombinationTerm {
+    double c;
+    std::string name;
+};
+
+bool parse_combination(const std::string& def, std::vector<CombinationTerm>& terms) {
+    terms.clear();
+    size_t start = 0;
+    while (start < def.size()) {
+        size_t end = def.find(' ', start);
+        if (end == std::string::npos) end = def.size();
+        const std::string word = def.substr(start, end - start);
+        start = end + 1;
+        if (word.empty()) continue;
+        if (word[0] != '+' && word[0] != '-') return false;
+        char* stop = nullptr;
+        const double c = std::strtod(word.c_str(), &stop);
+        if (stop == nullptr || *stop != '*' || stop[1] == '\0') return false;
+        terms.push_back({c, std::string(stop + 1)});
+    }
+    return !terms.empty();
+}
+
+// Projections (m_1 .. m_n), m_i in {-1, 0, +1}, with sum 0, in ascending lexicographic
+// order: the component order of a catalog coupling of n triplet pairs to M_S = 0.
+void ms_zero_tuples(int n, std::vector<int>& prefix, int sum,
+                    std::vector<std::vector<int>>& out) {
+    const int left = n - static_cast<int>(prefix.size());
+    if (left == 0) {
+        if (sum == 0) out.push_back(prefix);
+        return;
+    }
+    for (int m = -1; m <= 1; ++m) {
+        if (std::abs(sum + m) > left - 1) continue;
+        prefix.push_back(m);
+        ms_zero_tuples(n, prefix, sum + m, out);
+        prefix.pop_back();
+    }
+}
+
+// |c| of the product of triplet pairs with projections m in the stretched state
+// |S = n, M_S = 0> of n coupled triplet pairs:
+//   |c| = sqrt( prod_i binom(2, 1 + m_i) / binom(2n, n) ).
+double stretched_coefficient(const std::vector<int>& m) {
+    const int n = static_cast<int>(m.size());
+    double num = 1.0, den = 1.0;
+    for (int i : m) num *= (i == 0) ? 2.0 : 1.0;
+    for (int k = 1; k <= n; ++k) den *= static_cast<double>(n + k) / k;
+    return std::sqrt(num / den);
+}
+
+// Definition of config K of cassette c (spin 2S), one line per summand. An antisymmetrized
+// product prints as the catalog gives it. A combination of pair products, whose components
+// the catalog names only by generator-internal configurations, prints one product per line:
+// the pairing scheme is the one of the geminals whose FONs the config reads (Phi_0, or
+// Phi_2 for a DES type), the other pairs of the scheme are its triplet pairs, and the
+// components are the M_S = 0 projections of the stretched coupling 2S = 2 n_T, checked
+// against the catalog coefficients. An orthogonalized (_SPS) set of triplet pairs only is
+// the unique state of spin n_T over all active orbitals and prints on scheme 0. Anything
+// else prints its unit counts. The catalog tag " <spin-projected>" is dropped.
+std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int spin2) {
+    const std::string def = untagged_def(c, K);
+    if (def.empty() || def.compare(0, 2, "A[") == 0) return {def};
+
+    std::vector<CombinationTerm> terms;
+    if (!parse_combination(def, terms)) return {def};
+    const ConfigType t = config_type(si_config_name(c, K));
+    const studio::GeminalTemplate* tpl = c.geminal_templates();
+
+    auto rebuild = [&]() -> std::vector<std::string> {
+        if (!t.ok || t.n_open > 0 || 2 * t.n_triplet != spin2 || tpl == nullptr) return {};
+        const studio::ConfigDepView dep = c.config_dep(K);
+        std::vector<int> closed;
+        for (int gen = 0; gen < studio::kMaxGen; ++gen)
+            for (int g : dep.geminal_reads[gen])
+                if (std::find(closed.begin(), closed.end(), g) == closed.end()) closed.push_back(g);
+        if (closed.empty() && !t.sps) return {};
+        const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
+        for (int g : closed)
+            if (tpl[g].scheme != scheme) return {};
+        std::vector<int> units;
+        for (int g = 0; g < c.n_geminals(); ++g) {
+            if (tpl[g].scheme != scheme) continue;
+            if (tpl[g].orb_n != 2) return {};
+            units.push_back(g);
+        }
+        const int n_closed = static_cast<int>(closed.size());
+        if (static_cast<int>(units.size()) != n_closed + t.n_triplet) return {};
+        if (t.n_excited != 0 && t.n_excited != n_closed) return {};
+        std::vector<std::vector<int>> tuples;
+        std::vector<int> prefix;
+        ms_zero_tuples(t.n_triplet, prefix, 0, tuples);
+        if (tuples.size() != terms.size()) return {};
+        for (size_t i = 0; i < terms.size(); ++i)
+            if (std::abs(std::abs(terms[i].c) - stretched_coefficient(tuples[i])) > 1e-4) return {};
+
+        const char* closed_fn = t.n_excited > 0 ? "Phi_2" : "Phi_0";
+        std::vector<std::string> lines;
+        for (size_t i = 0; i < terms.size(); ++i) {
+            std::string line;
+            append_printf(line, "%+.4f A[(core) ", terms[i].c);
+            int k = 0;
+            for (size_t u = 0; u < units.size(); ++u) {
+                const int g = units[u];
+                const bool is_closed = std::find(closed.begin(), closed.end(), g) != closed.end();
+                std::string fn = closed_fn;
+                if (!is_closed) {
+                    const int m = tuples[i][k++];
+                    fn = m > 0 ? "Phi_Tp" : (m < 0 ? "Phi_Tm" : "Phi_To");
+                }
+                line += (u ? " * " : "") + fn + "(" + orbital_label(c.geminal_orbital(g, 0)) +
+                        "," + orbital_label(c.geminal_orbital(g, 1)) + ")";
+            }
+            line += "]";
+            lines.push_back(display_definition(line));
+        }
+        return lines;
+    };
+
+    std::vector<std::string> lines = rebuild();
+    if (!lines.empty()) return lines;
+    std::string text = "combination of " + std::to_string(terms.size()) + " pair products";
+    if (t.ok) text += " of " + unit_counts_text(t);
+    text += ", coupled to 2S=" + std::to_string(spin2) +
+            " (the catalog does not name its pair products)";
+    return {text};
+}
+
+// Number of upper-triangle entries |S_ij| >= 1e-12 over the S tiles.
 int overlapping_pairs(const reks::BlockedMatrix& S) {
     int n = 0;
     for (int c = 0; c < S.n_blocks(); ++c) {
@@ -258,55 +563,96 @@ int overlapping_pairs(const reks::BlockedMatrix& S) {
 
 }  // namespace
 
+std::string config_excitation(const studio::Cassette& c, int K,
+                              const std::vector<int>& active_mo_indices) {
+    const std::string def = untagged_def(c, K);
+    if (def.compare(0, 2, "A[") != 0) return "";
+    const int n_act = static_cast<int>(active_mo_indices.size());
+    auto mo = [&](char letter) -> std::string {
+        const int p = letter - 'a';
+        if (p < 0 || p >= n_act) return "";
+        return std::to_string(active_mo_indices[p] + 1) + "A";
+    };
+    std::string out;
+    const std::string key = "Phi_";
+    for (size_t pos = def.find(key); pos != std::string::npos; pos = def.find(key, pos)) {
+        pos += key.size();
+        const size_t open = def.find('(', pos);
+        if (open == std::string::npos || open + 5 > def.size() || def[open + 2] != ',' ||
+            def[open + 4] != ')')
+            return "";
+        const std::string fn = def.substr(pos, open - pos);
+        const std::string p = mo(def[open + 1]);
+        const std::string q = mo(def[open + 3]);
+        if (p.empty() || q.empty()) return "";
+        pos = open + 5;
+        std::string unit;
+        if (fn == "0") continue;
+        if (fn == "1" || fn == "To" || fn == "Tp" || fn == "Tm")
+            unit = p + "->" + q;
+        else if (fn == "2")
+            unit = p + "," + p + "->" + q + "," + q;
+        else
+            return "";
+        out += (out.empty() ? "" : ", ") + unit;
+    }
+    return out;
+}
+
+std::string banner_text(const std::vector<std::string>& lines) {
+    constexpr int kLeft = 3;
+    constexpr int kWidth = 73;
+    const std::string rule = std::string(kLeft, ' ') + std::string(kWidth, '=') + "\n";
+    std::string buf = "\n" + rule + "\n";
+    for (const std::string& s : lines) {
+        if (s.empty()) {
+            buf += "\n";
+            continue;
+        }
+        const int pad = kLeft + std::max(0, (kWidth - static_cast<int>(s.size())) / 2);
+        buf += std::string(pad, ' ') + s + "\n";
+    }
+    return buf + "\n" + rule;
+}
+
 void print_studio_banner() {
     if (!reports(2)) return;
-    outfile->Printf(
-        "   =========================================================================\n\n");
-    outfile->Printf("                                REKS Studio\n\n");
-    outfile->Printf("           Spin-Restricted Ensemble-referenced Kohn-Sham DFT\n");
-    outfile->Printf("             State-Averaged (SA) and State-Interaction (SI)\n\n");
-    outfile->Printf("            Konstantin Komarov, Michael Filatov, Seung Kyu Min\n\n");
-    outfile->Printf(
-        "    Ulsan National Institute of Science and Technology (UNIST), South Korea\n");
-    outfile->Printf(
-        "   =========================================================================\n\n");
+    outfile->Printf(banner_text({"REKS Studio", "",
+                                 "Spin-Restricted Ensemble-referenced Kohn-Sham DFT",
+                                 "State-Averaged (SA-REKS) and "
+                                 "State-Interaction (SI-SA-REKS = SSR)",
+                                 "", "Konstantin Komarov, Michael Filatov, Seung Kyu Min", "",
+                                 "Ulsan National Institute of Science and Technology (UNIST), "
+                                 "South Korea"}));
 }
 
 void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<std::pair<std::string, std::string>>& solver) {
+    g_n_core = n_core;
     if (!reports(2)) return;
     const int N = sa.n_electrons();
     const int M = sa.n_active_orbitals();
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    buf.append("  ==> REKS Studio Setup <==\n\n");
-    put("    %-20sREKS(%d,%d)  spin %d  (%s)\n", "Variant", N, M, spin, spin_name(spin).c_str());
-    put("    %-20s%d electrons in %d orbitals,  core %d\n", "Active space", N, M, n_core);
-    // 1-based MO index + irrep ("A": REKS forces C1).
+    buf.append("\n  ==> REKS Studio setup <==\n\n");
+    put("      %-22sREKS(%d,%d), %s\n", "SA ensemble", N, M, spin_tag(spin).c_str());
+    if (!g_cassette_spins.empty()) {
+        std::string spins;
+        for (size_t e = 0; e < g_cassette_spins.size(); ++e)
+            spins += (e ? ", " : "") + std::to_string(g_cassette_spins[e]);
+        put("      %-22s2S = %s (SI pools)\n", "SI cassettes", spins.c_str());
+    }
+    put("      %-22s%d electrons in %d orbitals, %d doubly occupied core orbitals\n",
+        "Active space", N, M, n_core);
+    // 1-based MO index + irrep ("A": REKS forces C1), then the active-orbital letter.
     std::string mos;
     for (size_t i = 0; i < active_mo_indices.size(); ++i)
-        mos += (i ? " " : "") + std::to_string(active_mo_indices[i] + 1) + "A";
-    put("    %-20s%s\n", "Active MO indices", mos.c_str());
-    for (const auto& [key, value] : solver) put("    %-20s%s\n", key.c_str(), value.c_str());
+        mos += (i ? ", " : "") + std::to_string(active_mo_indices[i] + 1) + "A(" +
+               orbital_label(static_cast<int>(i)) + ")";
+    put("      %-22s%s\n", "Active MO indices", mos.c_str());
+    for (const auto& [key, value] : solver) append_key_value(buf, key, value);
     outfile->Printf(buf);
-}
-
-void print_sector_map(const std::vector<int>& sector_2S,
-                      const std::vector<int>& sa_counts,
-                      const std::vector<int>& si_counts,
-                      const std::vector<int>& n_generations) {
-    if (!reports(2)) return;
-    outfile->Printf("\n   => Spin sectors <=\n\n");
-    for (size_t s = 0; s < sector_2S.size(); ++s) {
-        const std::string sa = sa_counts[s] > 0
-            ? "SA configs " + std::to_string(sa_counts[s]) : std::string("SA-empty");
-        const std::string si = si_counts[s] > 0 ? std::to_string(si_counts[s])
-                                                : std::string("-");
-        outfile->Printf("      sector %d : 2S=%d  %-13s SI cassettes %-3s generations %d\n",
-                        static_cast<int>(s), sector_2S[s], sa.c_str(), si.c_str(),
-                        n_generations[s]);
-    }
 }
 
 void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
@@ -332,25 +678,27 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
                      orbital_label(sa.geminal_orbital(g, 1)) + ")";
             first = false;
         }
-        outfile->Printf("      scheme %d : %s\n", s, pairs.c_str());
+        outfile->Printf("      Scheme %d: %s\n", s, pairs.c_str());
     }
-    outfile->Printf("\n");
 
-    outfile->Printf("        GVB(2,2) wavefunctions for pair (p,q)\n");
-    outfile->Printf("          Singlet closed-shell\n");
-    outfile->Printf("            Psi_0(p,q) = +1/sqrt(2.0) * sqrt(n0_p) * |p,p_|\n");
-    outfile->Printf("                         -1/sqrt(2.0) * sqrt(n0_q) * |q,q_|\n");
-    outfile->Printf("            Psi_2(p,q) = +1/sqrt(2.0) * sqrt(n0_q) * |p,p_|\n");
-    outfile->Printf("                         +1/sqrt(2.0) * sqrt(n0_p) * |q,q_|\n");
-    outfile->Printf("          Singlet open-shell\n");
-    outfile->Printf("            Psi_1(p,q) = +1/sqrt(2.0) * |p,q_|\n");
-    outfile->Printf("                         +1/sqrt(2.0) * |q,p_|\n");
-    if (show_triplet) {
-        outfile->Printf("          Triplet open-shell\n");
-        outfile->Printf("            Psi_To(p,q) = +1/sqrt(2.0) * |p,q_|\n");
-        outfile->Printf("                          -1/sqrt(2.0) * |q,p_|  [ms=0]\n");
-    }
-    outfile->Printf("          FON constraint: n_p + n_q = 2.0\n\n");
+    std::string buf = "\n      Geminals of the pair (p,q)\n"
+                      "        Singlet, paired (two closed-shell microstates)\n"
+                      "          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|\n"
+                      "                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|\n"
+                      "          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|\n"
+                      "                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|\n"
+                      "        Singlet open-shell\n"
+                      "          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|\n"
+                      "                        +1/sqrt(2.0) * |q,p_|\n";
+    if (show_triplet)
+        buf += "        Triplet open-shell\n"
+               "          Phi_Tp(p,q) = |p,q|                        [M_S=+1]\n"
+               "          Phi_To(p,q) = +1/sqrt(2.0) * |p,q_|\n"
+               "                        -1/sqrt(2.0) * |q,p_|        [M_S=0]\n"
+               "          Phi_Tm(p,q) = |p_,q_|                      [M_S=-1]\n";
+    buf += "        FON constraint: n_p + n_q = 2.0\n\n";
+    append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).");
+    outfile->Printf(buf);
 }
 
 void print_sa_pool(const studio::Cassette& sa_cassette) {
@@ -366,31 +714,44 @@ void print_sa_pool(const studio::Cassette& sa_cassette) {
         const double w = sa.w_configs[K];
         wsum += w;
         const std::string name = si_config_name(sa, K);
-        rows.push_back({std::to_string(K), name, config_def(sa, K), name, w});
+        rows.push_back({std::to_string(K), name, untagged_def(sa, K) + sps_tail(name), name, w});
     }
     for (int e = 0; e < sa_cassette.n_extra_microstates(); ++e) {
         const double w = sa_cassette.extra_weights[e];
         wsum += w;
         const std::string label = microstate_label(sa_cassette, sa_cassette.n_catalog_microstates() + e);
         rows.push_back({"", "Extra" + std::to_string(e + 1),
-                        "A[(core) " + label + "]", label, w});
+                        display_definition("A[(core) " + label + "]"), label, w});
     }
 
-    int wname = 6;  // at least as wide as the "config" header
+    int wname = 6;  // at least as wide as the "Config" header
     for (const Row& r : rows) wname = std::max(wname, static_cast<int>(r.name.size()));
 
-    outfile->Printf("      %-4s %-*s %-11s %s\n", "K", wname, "config", "weight", "definition");
+    std::string buf;
+    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
+    // Weight column as wide as the "sum = w" line under the bottom rule, values right-aligned
+    // to it.
+    std::string sum;
+    append_printf(sum, "sum = %.6f", wsum);
+    const int ww = static_cast<int>(sum.size());
+    std::string head, body;
+    append_printf(head, "      %4s  %-*s  %*s  %s\n", "Cat", wname, "Config", ww, "SA weight",
+                  "Definition");
     for (const Row& r : rows)
-        outfile->Printf("      %-4s %-*s %-11.6f %s\n", r.k.c_str(), wname, r.name.c_str(),
-                        r.w, r.def.c_str());
-    outfile->Printf("      %-4s %-*s ------------\n", "", wname, "");
-    outfile->Printf("      %-4s %-*s sum = %.6f\n\n", "", wname, "", wsum);
+        append_printf(body, "      %4s  %-*s  %*.6f  %s\n", r.k.c_str(), wname, r.name.c_str(), ww,
+                      r.w, r.def.c_str());
+    const std::string rule = fitted_rule(head + body);
+    buf += head + rule + body + rule;
+    put("      %4s  %-*s  %s\n\n", "", wname, "", sum.c_str());
 
     for (size_t i = 0; i < rows.size(); ++i)
-        outfile->Printf(i == 0 ? "      E[SA-REKS] = %.6f * E(%s)\n"
-                               : "                 + %.6f * E(%s)\n",
-                        rows[i].w, rows[i].ename.c_str());
-    outfile->Printf("\n");
+        put(i == 0 ? "      E[SA-REKS] = %.6f * E(%s)\n" : "                 + %.6f * E(%s)\n",
+            rows[i].w, rows[i].ename.c_str());
+    buf.push_back('\n');
+    append_legend(buf, std::string("Cat = catalog index of the configuration. A[...] = antisymmetrized product\n"
+                                   "of the geminals (pairing schemes above)") +
+                           (g_n_core > 0 ? " and the doubly occupied core orbitals (core)." : "."));
+    outfile->Printf(buf);
 }
 
 void print_sa_energy_decomposition(const studio::Cassette&    sa_cassette,
@@ -413,99 +774,167 @@ void print_sa_energy_decomposition(const studio::Cassette&    sa_cassette,
     }
     if (rows.empty()) return;
 
-    int wname = 6;  // at least as wide as the "config" header
+    int wname = 10;  // at least as wide as the "E[SA-REKS]" row label
     for (const Row& r : rows) wname = std::max(wname, static_cast<int>(r.name.size()));
 
-    // Field widths: name(wname) sp weight(11) sp E(20) sp w*E(20).
+    // Field widths: name(wname) sp weight(11) sp E(20) sp w*E(22); the totals sit under w*E.
     const int prefix_w = wname + 1 + 11 + 1 + 20 + 1;
-    const int rule_w   = prefix_w + 20;
-    const std::string rule(rule_w, '-');
-
-    outfile->Printf("\n   => SA-REKS Energy Decomposition <=\n\n");
-    outfile->Printf("    %-*s %11s %20s %20s\n", wname, "config", "weight",
-                    "E(config) [Eh]", "w * E(config)");
-    outfile->Printf("    %s\n", rule.c_str());
+    std::string head, body;
+    append_printf(head, "      %-*s %11s %20s %22s\n", wname, "Config", "SA weight",
+                  "E(config) [Eh]", "w_SA * E(config) [Eh]");
     for (const Row& r : rows)
-        outfile->Printf("    %-*s %11.6f %20.12f %20.12f\n", wname, r.name.c_str(),
-                        r.w, r.e, r.w * r.e);
-    outfile->Printf("    %s\n", rule.c_str());
-    outfile->Printf("    %-*s%20.12f\n", prefix_w, "E[SA-REKS]", e_sa);
+        append_printf(body, "      %-*s %11.6f %20.12f %22.12f\n", wname, r.name.c_str(), r.w,
+                      r.e, r.w * r.e);
+    const std::string rule = fitted_rule(head + body);
 
+    std::string buf;
+    append_subsection(buf, "SA-REKS energy decomposition");
+    buf += head + rule + body + rule;
+    append_printf(buf, "      %-*s%22.12f\n", prefix_w, "E[SA-REKS]", e_sa);
     if (e_pen != 0.0) {
-        outfile->Printf("    %-*s%20.12f\n", prefix_w, "IPR Penalty Energy", e_pen);
-        outfile->Printf("    %s\n", rule.c_str());
-        outfile->Printf("    %-*s%20.12f\n", prefix_w, "Total Energy", e_sa + e_pen);
+        append_printf(buf, "      %-*s%22.12f\n", prefix_w, "IPR penalty energy", e_pen);
+        buf += rule;
+        append_printf(buf, "      %-*s%22.12f\n", prefix_w, "Total energy", e_sa + e_pen);
     }
-    outfile->Printf("\n");
+    strip_negative_zeros(buf);
+    outfile->Printf(buf);
 }
 
 void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                    const std::vector<int>& print_order, const studio::Cassette& sa_cassette,
                    const std::vector<int>& sector_2S) {
-    if (!reports(2)) return;
-    std::vector<int> sa_set(sa_cassette.K_indices);
-    std::sort(sa_set.begin(), sa_set.end());
-    const bool multi_sector = sa_cassette.n_sectors() > 1;
-
-    std::vector<size_t> show;
-    for (int ei : print_order) {
-        const size_t e = static_cast<size_t>(ei);
-        std::vector<int> ks(si_cassettes[e].K_indices);
-        std::sort(ks.begin(), ks.end());
-        if (ks != sa_set) show.push_back(e);
-    }
-    if (show.empty()) return;
-
-    outfile->Printf("\n   => SI pool <=\n\n");
-    for (size_t e : show) {
-        const studio::Cassette& c = si_cassettes[e];
+    if (!reports(2) || print_order.empty()) return;
+    auto spin_of = [&](const studio::Cassette& c) {
+        const int s = c.sector();
+        return (s >= 0 && s < static_cast<int>(sector_2S.size())) ? sector_2S[s] : 0;
+    };
+    auto storage = [](const studio::Cassette& c) -> std::string {
         const int dim = static_cast<int>(c.K_indices.size());
-        std::string label = method_label(sa_cassette, dim);
-        if (multi_sector) {
-            const int s = c.sector();
-            const int spin2 = (s >= 0 && s < static_cast<int>(sector_2S.size()))
-                                  ? sector_2S[s] : 0;
-            label += "  " + spin_tag(spin2);
-        }
-        std::string cap_note;
-        if (c.store_states == 0)
-            cap_note = "  store: no state properties";
-        else if (c.store_states > 0)
-            cap_note = "  store: first " + std::to_string(c.store_states) + " state(s)";
-        outfile->Printf("      cassette  dim  label\n");
-        outfile->Printf("      %-8zu  %-4d %s%s\n", e, dim, label.c_str(), cap_note.c_str());
+        if (c.store_states < 0 || c.store_states >= dim) return "all states";
+        if (c.store_states == 0) return "none";
+        return "first " + std::to_string(c.store_states) +
+               (c.store_states == 1 ? " state" : " states");
+    };
 
-        int wname = 6;  // at least as wide as the "config" header
-        for (int K : c.K_indices)
+    // Cassette table.
+    int w_spin = 4, w_method = 6;
+    for (int e : print_order) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
+        w_spin = std::max(w_spin, static_cast<int>(spin_tag(spin_of(c)).size()));
+        w_method = std::max(w_method, static_cast<int>(method_label(
+                                          sa_cassette, static_cast<int>(c.K_indices.size())).size()));
+    }
+    std::string head, rows;
+    append_printf(head, "      %8s  %-*s%7s  %-*s  %s\n", "Cassette", w_spin, "Spin", "Configs",
+                  w_method, "Method", "Wfn storage");
+    for (int e : print_order) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
+        const int dim = static_cast<int>(c.K_indices.size());
+        append_printf(rows, "      %8d  %-*s%7d  %-*s  %s\n", e, w_spin,
+                      spin_tag(spin_of(c)).c_str(), dim, w_method,
+                      method_label(sa_cassette, dim).c_str(), storage(c).c_str());
+    }
+    const std::string rule = fitted_rule(head + rows);
+    std::string buf;
+    append_subsection(buf, "SI pools");
+    buf += head + rule + rows + rule;
+    append_legend(buf, "kSI-lSA-REKS = SSR over k configurations in the orbitals of the "
+                       "l-configuration SA ensemble;\n"
+                       "Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file "
+                       "(SI_REKS_STORE_STATES).");
+
+    // Config tables: one name column for every cassette, each table ruled to its own rows; a
+    // config defined by an earlier cassette names that cassette.
+    // FON set and pairing scheme of the geminals the energy of configuration K reads
+    // (fon_channel_name: n0 = set n, scheme 0; "-" for none).
+    auto fon_sets = [](const studio::Cassette& c, int K) {
+        const studio::ConfigDepView d = c.config_dep(K);
+        const studio::GeminalTemplate* tpl = c.geminal_templates();
+        std::string s;
+        for (int gen = 0; gen < studio::kMaxGen; ++gen) {
+            std::set<int> schemes;
+            for (int g : d.geminal_reads[gen]) schemes.insert(tpl[g].scheme);
+            for (int scheme : schemes)
+                s += (s.empty() ? "" : ",") + studio::fon_channel_name(gen, c.sector(), scheme);
+        }
+        return s.empty() ? std::string("-") : s;
+    };
+    int wname = 6;  // at least as wide as the "Config" header
+    int wset = 7;   // at least as wide as the "FON set" header
+    for (int e : print_order) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
+        for (int K : c.K_indices) {
             wname = std::max(wname, static_cast<int>(si_config_name(c, K).size()));
-        outfile->Printf("\n      %-4s %-*s %s\n", "K", wname, "config", "definition");
-        for (int K : c.K_indices)
-            outfile->Printf("      %-4d %-*s %s\n", K, wname, si_config_name(c, K).c_str(),
-                            config_def(c, K).c_str());
-        outfile->Printf("\n");
+            wset = std::max(wset, static_cast<int>(fon_sets(c, K).size()));
+        }
+    }
+    const std::string cont(6 + 4 + 2 + static_cast<size_t>(wname) + 2 + wset + 2, ' ');
+    std::map<int, int> defined_in;
+    std::vector<std::string> titles, bodies;
+    std::string chead;
+    append_printf(chead, "      %4s  %-*s  %-*s  %s\n", "Cat", wname, "Config", wset, "FON set",
+                  "Definition");
+    for (int e : print_order) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
+        const int spin2 = spin_of(c);
+        std::string title, cbody;
+        append_printf(title, "\n      Cassette %d, %s\n", e, spin_tag(spin2).c_str());
+        std::vector<int> ks = c.K_indices;
+        std::sort(ks.begin(), ks.end());
+        for (int K : ks) {
+            const std::string name = si_config_name(c, K);
+            append_printf(cbody, "      %4d  %-*s  %-*s  ", K, wname, name.c_str(), wset,
+                          fon_sets(c, K).c_str());
+            const auto it = defined_in.find(K);
+            if (it != defined_in.end()) {
+                append_printf(cbody, "(as in cassette %d)\n", it->second);
+                continue;
+            }
+            defined_in.emplace(K, e);
+            std::vector<std::string> lines = definition_lines(c, K, spin2);
+            lines.back() += sps_tail(name);
+            for (size_t l = 0; l < lines.size(); ++l)
+                cbody += (l ? cont : std::string()) + lines[l] + "\n";
+        }
+        titles.push_back(title);
+        bodies.push_back(cbody);
+    }
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const std::string crule = fitted_rule(chead + bodies[i]);
+        buf += titles[i] + chead + crule + bodies[i] + crule;
+    }
+    outfile->Printf(buf);
+}
+
+namespace {
+
+// Append text split at its '\n': the first line starts with `head`, the others with
+// head.size() spaces; trailing blanks of each line dropped.
+void append_lines(std::string& buf, const std::string& head, const std::string& text) {
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        size_t last = end;
+        while (last > pos && text[last - 1] == ' ') --last;
+        if (pos == 0) buf.append(head);
+        else buf.append(head.size(), ' ');
+        buf.append(text, pos, last - pos);
+        buf.push_back('\n');
+        pos = end + 1;
     }
 }
 
-// Appends text word-wrapped to 94 columns with a 6-space indent, one '\n' per line.
+}  // namespace
+
 void append_legend(std::string& buf, const std::string& text) {
-    constexpr size_t kIndent = 6;
-    constexpr size_t kWidth = 94 - kIndent;
-    size_t pos = 0;
-    size_t n = text.size();
-    while (n > 0 && text[n - 1] == ' ') --n;
-    while (pos < n) {
-        while (pos < n && text[pos] == ' ') ++pos;
-        if (pos >= n) break;
-        size_t end = std::min(n, pos + kWidth);
-        if (end < n) {
-            const size_t brk = text.rfind(' ', end);
-            if (brk != std::string::npos && brk > pos) end = brk;
-        }
-        buf.append(kIndent, ' ');
-        buf.append(text, pos, end - pos);
-        buf.push_back('\n');
-        pos = end;
-    }
+    append_lines(buf, std::string(6, ' '), text);
+}
+
+void append_key_value(std::string& buf, const std::string& key, const std::string& value) {
+    std::string head;
+    append_printf(head, "      %-22s", key.c_str());
+    append_lines(buf, head, value);
 }
 
 void append_subsection(std::string& buf, const std::string& title) {
@@ -513,6 +942,20 @@ void append_subsection(std::string& buf, const std::string& title) {
 }
 
 std::string table_rule(int width) { return "      " + std::string(width, '-') + "\n"; }
+
+std::string fitted_rule(const std::string& lines) {
+    constexpr int kIndent = 6;
+    size_t widest = 0, start = 0;
+    while (start < lines.size()) {
+        size_t end = lines.find('\n', start);
+        if (end == std::string::npos) end = lines.size();
+        size_t last = end;
+        while (last > start && lines[last - 1] == ' ') --last;
+        widest = std::max(widest, last - start);
+        start = end + 1;
+    }
+    return table_rule(std::max(0, static_cast<int>(widest) - kIndent));
+}
 
 void append_pair_rows(std::string& buf, int n, const std::function<void(int, int)>& row) {
     for (int I = 0; I + 1 < n; ++I) {
@@ -526,29 +969,72 @@ void append_value_table(std::string& buf, const std::string& corner,
                         const std::function<double(int, int)>& value) {
     const int n_row = static_cast<int>(rows.size());
     const int n_col = static_cast<int>(cols.size());
-    const std::string rule = table_rule(10 + 12 * n_col);
-    append_printf(buf, "      %-10s", corner.c_str());
-    for (int c = 0; c < n_col; ++c) append_printf(buf, "%12s", cols[c].c_str());
-    buf.push_back('\n');
-    buf.append(rule);
+    // Label column >= 10 and value columns >= 12 wide, each at least 2 blanks wider than its
+    // widest text.
+    int wl = std::max(10, static_cast<int>(corner.size()) + 2);
+    for (const std::string& r : rows) wl = std::max(wl, static_cast<int>(r.size()) + 2);
+    int wc = 12;
+    for (const std::string& c : cols) wc = std::max(wc, static_cast<int>(c.size()) + 2);
+    std::string head, body;
+    append_printf(head, "      %-*s", wl, corner.c_str());
+    for (int c = 0; c < n_col; ++c) append_printf(head, "%*s", wc, cols[c].c_str());
+    head.push_back('\n');
     for (int r = 0; r < n_row; ++r) {
-        append_printf(buf, "      %-10s", rows[r].c_str());
-        for (int c = 0; c < n_col; ++c) append_printf(buf, "%12.6f", value(r, c));
-        buf.push_back('\n');
+        append_printf(body, "      %-*s", wl, rows[r].c_str());
+        for (int c = 0; c < n_col; ++c) {
+            const double v = value(r, c);
+            if (std::isnan(v))
+                append_printf(body, "%*s", wc, "-");
+            else
+                append_printf(body, "%*.6f", wc, v);
+        }
+        body.push_back('\n');
     }
-    buf.append(rule);
+    strip_negative_zeros(body);
+    const std::string rule = fitted_rule(head + body);
+    buf += head + rule + body + rule;
 }
 
-void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int spin2,
-                          bool damping) {
+namespace {
+// Nearly dependent configuration pairs: |S_ij| above this bound.
+constexpr double kNearDependent = 0.99;
+
+// Largest |V_ij|, V_ij = H_ij - S_ij (H_ii + H_jj)/2, over the configuration pairs with
+// |S_ij| > kNearDependent and the pair (i, j); i = -1 when no pair is that close.
+struct NearDependentCoupling {
+    double v = 0.0;
+    int i = -1, j = -1;
+};
+
+NearDependentCoupling near_dependent_coupling(const reks::SIResult& sir) {
+    NearDependentCoupling out;
+    const reks::BlockedMatrix& S = sir.overlap;
+    const std::vector<double>& H = sir.hamiltonian;
+    const size_t n = static_cast<size_t>(sir.n_states);
+    for (int c = 0; c < S.n_blocks(); ++c) {
+        const int b = S.dim(c);
+        const double* tile = S.tile(c);
+        for (int r = 0; r < b; ++r)
+            for (int s = r + 1; s < b; ++s) {
+                const double s_ij = tile[static_cast<size_t>(r) * b + s];
+                if (std::abs(s_ij) <= kNearDependent) continue;
+                const size_t i = S.blocks[c][r], j = S.blocks[c][s];
+                const double v = std::abs(H[i * n + j] - s_ij * 0.5 * (H[i * n + i] + H[j * n + j]));
+                if (out.i < 0 || v > out.v) out = {v, static_cast<int>(i), static_cast<int>(j)};
+            }
+    }
+    return out;
+}
+}  // namespace
+
+void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int K,
+                          int n_cassettes) {
     if (!reports(2)) return;
     // Catalog counters (sir.stats) are filled and printed from REKS_REPORT_LEVEL 3 up.
     const bool counters = reports(3);
     const reks::HamiltonianStats& st = sir.stats;
     const int n = sir.n_states;
     const int n_pairs = n * (n - 1) / 2;
-    const std::vector<double>& H = sir.hamiltonian;
-    constexpr double kMilli = 1000.0;
     long long off_terms = 0;
     int reuse = 0;
     for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c) {
@@ -559,145 +1045,36 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
 
-    // Counter column as wide as its largest entry, at least 6.
-    const long long widest = counters ? st.diag_terms + off_terms : n + n_pairs;
-    const int wc = std::max(6, static_cast<int>(std::to_string(widest).size()));
-    append_subsection(buf, "Hamiltonian");
-    put("      %-20s%*d\n", "Configurations", wc, n);
-    put("      %-20s%*d\n", "Microstates", wc,
-        static_cast<int>(cassette.microstates_active.size()));
-    if (counters) {
-        put("      %-20s%*d     diagonal %d, off-diagonal %d (%d coupled, %d zero)\n",
-            "Matrix elements", wc, n + n_pairs, n, n_pairs, st.n_coupled, n_pairs - st.n_coupled);
-        put("      %-20s%*lld     diagonal %lld, off-diagonal %lld (%lld FON factors)\n", "Terms",
-            wc, st.diag_terms + off_terms, st.diag_terms, off_terms, st.fon_factors);
-    } else {
-        put("      %-20s%*d     diagonal %d, off-diagonal %d\n", "Matrix elements", wc,
-            n + n_pairs, n, n_pairs);
-    }
-    if (n < 2) {
-        outfile->Printf(buf);
-        return;
-    }
-
-    std::string damping_note;
-    if (damping && (!counters || st.n_damped > 0)) {
-        append_printf(damping_note, " DFT damping %.3f exp(-%.2f dE^4) on the ",
-                      reks::si::kDampScale, reks::si::kDampExponent);
-        if (counters) append_printf(damping_note, "%d ", st.n_damped);
-        damping_note += "pairs coupled through (pq|rs) alone.";
-    }
-    if (counters) {
-        static const char* const channel[reks::HamiltonianStats::kChannels] = {
-            "microstate energies E_L", "spin-Fock differences (F^a - F^b)_pq",
-            "Lagrangians eps_pq", "active ERI (pq|rs)"};
-        const std::string rule = table_rule(71);
-        put("\n      %-38s%7s%10s%17s\n", "off-diagonal channel", "pairs", "terms",
-            "distinct values");
-        buf.append(rule);
-        for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c)
-            put("      %-38s%7d%10lld%17d\n", channel[c], st.pairs[c], st.terms[c],
-                st.distinct[c]);
-        buf.append(rule);
-        append_legend(buf, "What the off-diagonal elements H_ij are built from. pairs = "
-                           "configuration pairs using the channel (a pair may use several), "
-                           "terms = summands, distinct values = different numbers read." +
-                               damping_note);
-    }
-
-    // Reduced coupling V_ij = H_ij - S_ij (H_ii + H_jj) / 2 (= H_ij when S = I).
-    std::vector<double> d(n);
-    for (int i = 0; i < n; ++i) d[i] = H[static_cast<size_t>(i) * n + i];
-    const bool s_is_i = overlapping_pairs(sir.overlap) == 0;
-    auto V = [&](int i, int j) {
-        return H[static_cast<size_t>(i) * n + j] - sir.overlap.at(i, j) * 0.5 * (d[i] + d[j]);
+    // Grid of every cassette: key column 22 at the body indent, value column 7, annotation
+    // column after a gutter of 2 (a longer value keeps the gutter).
+    auto grid = [&](const char* key, const std::string& value, const std::string& note) {
+        put("      %-22s%-7s  %s\n", key, value.c_str(), note.c_str());
     };
-    constexpr double kZero = 1e-9;
-    // Pairs with |dH| <= kDegenerate are degenerate (equal-diagonal configurations up to
-    // roundoff) and are left out of the |V/dH| maximum.
-    constexpr double kDegenerate = 1e-6;
-    int best = 0, worst = 0;
-    for (int i = 1; i < n; ++i) {
-        if (d[i] < d[best]) best = i;
-        if (d[i] > d[worst]) worst = i;
+    append_subsection(buf, "Hamiltonian" + cassette_suffix(K, n_cassettes));
+    put("      %-22s%d\n", "Configurations", n);
+    grid("Microstates", std::to_string(cassette.microstates_active.size()),
+         "entering the matrix elements of this cassette");
+    {
+        std::string note;
+        append_printf(note, "diagonal %d, off-diagonal %d", n, n_pairs);
+        if (counters)
+            append_printf(note, " (%d coupled, %d zero)", st.n_coupled, n_pairs - st.n_coupled);
+        grid("Matrix elements", std::to_string(n + n_pairs), note);
     }
-    int ci = 0, cj = 1, mi = -1, mj = -1, oi = -1, oj = -1, n_vanish = 0;
-    double vmax = -1.0, rmax = -1.0, smax = 0.0;
-    std::vector<int> deg(n, 0);
-    for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) {
-            const double v = std::abs(V(i, j));
-            if (v > vmax) {
-                vmax = v;
-                ci = i;
-                cj = j;
-            }
-            if (v <= kZero) {
-                ++n_vanish;
-            } else {
-                ++deg[i];
-                ++deg[j];
-                const double gap = std::abs(d[i] - d[j]);
-                if (gap > kDegenerate && v / gap > rmax) {
-                    rmax = v / gap;
-                    mi = i;
-                    mj = j;
-                }
-            }
-            const double s = std::abs(sir.overlap.at(i, j));
-            if (s > smax) {
-                smax = s;
-                oi = i;
-                oj = j;
-            }
-        }
-    // Pairs absent from the catalog are zero anyway; split off when the counters are known.
-    const int n_absent = counters ? n_pairs - st.n_coupled : 0;
-    n_vanish -= n_absent;
-    const std::string lab0 = state_label(spin2, 0);
-    const double lower = d[best] - sir.energies[0];
-    put("\n      SI lowers %s by %.3f mEh (%.3f eV) below the best configuration, %s.\n",
-        lab0.c_str(), lower * kMilli, lower * pc_hartree2ev, name(best).c_str());
-    put("      %-22s%-25s %.3f mEh (%.3f eV)\n", "strongest coupling",
-        (name(ci) + " - " + name(cj)).c_str(), vmax * kMilli, vmax * pc_hartree2ev);
-    if (mi >= 0)
-        put("      %-22s%-25s |V/dH| = %.2f (V %.3f mEh, dH %.3f eV)\n", "strongest mixing",
-            (name(mi) + " - " + name(mj)).c_str(), rmax, std::abs(V(mi, mj)) * kMilli,
-            std::abs(d[mi] - d[mj]) * pc_hartree2ev);
-    const auto dmin = std::min_element(deg.begin(), deg.end());
-    const auto dmax = std::max_element(deg.begin(), deg.end());
-    if (*dmin == n - 1)
-        put("      %-22severy configuration couples to all %d others\n", "connectivity", n - 1);
-    else
-        put("      %-22s%s couples to %d of %d others, %s to %d\n", "connectivity",
-            name(static_cast<int>(dmax - deg.begin())).c_str(), *dmax, n - 1,
-            name(static_cast<int>(dmin - deg.begin())).c_str(), *dmin);
-    if (counters && n_absent + n_vanish > 0)
-        put("      %-22s%d of %d: %d absent from the catalog, %d vanish at this geometry\n",
-            "zero couplings", n_absent + n_vanish, n_pairs, n_absent, n_vanish);
-    else if (n_vanish > 0)
-        put("      %-22s%d of %d\n", "zero couplings", n_vanish, n_pairs);
-    if (oi >= 0)
-        put("      %-22s<%s|%s> = %.6f\n", "largest overlap", name(oi).c_str(), name(oj).c_str(),
-            sir.overlap.at(oi, oj));
-    const int n_rep = sir.n_vec;
-    put("      %-22sconfigurations %.3f eV (%s .. %s), states %.3f eV\n", "span",
-        (d[worst] - d[best]) * pc_hartree2ev, name(best).c_str(), name(worst).c_str(),
-        (sir.energies[n_rep - 1] - sir.energies[0]) * pc_hartree2ev);
-    if (counters)
-        put("      %-22s%lld off-diagonal terms read %d distinct numbers\n", "reuse", off_terms,
+    if (counters) {
+        std::string note;
+        append_printf(note, "diagonal %lld, off-diagonal %lld (%lld FON factors)", st.diag_terms,
+                      off_terms, st.fon_factors);
+        grid("Terms", std::to_string(st.diag_terms + off_terms), note);
+    }
+    const NearDependentCoupling nd = near_dependent_coupling(sir);
+    if (nd.i >= 0)
+        put("      %-22smax |V| = %.4f mEh over pairs with |S_ij| > %.2f (%s / %s)\n", "Consistency",
+            nd.v * 1000.0, kNearDependent, name(nd.i).c_str(), name(nd.j).c_str());
+    if (counters && n > 1)
+        put("      %-22s%lld off-diagonal terms read %d distinct values\n", "Reuse", off_terms,
             reuse);
-    append_legend(buf, std::string(s_is_i
-                                       ? "V = coupling H_ij of two configurations, dH = H_ii - "
-                                         "H_jj; |V/dH| > 1 = strong mixing (pairs with |dH| "
-                                         "below 1e-6 Eh, degenerate, left out)."
-                                       : "V = coupling of two configurations, H_ij - S_ij (H_ii "
-                                         "+ H_jj)/2 (overlap removed), zero below 1e-9 Eh; dH = "
-                                         "H_ii - H_jj; |V/dH| > 1 = strong mixing (pairs with "
-                                         "|dH| below 1e-6 Eh, degenerate, left out); overlap = "
-                                         "<i|j> of two configurations of different pairing "
-                                         "schemes.") +
-                           (counters ? "" : damping_note));
+    strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
 
@@ -709,109 +1086,157 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     const int n_pairs = n * (n - 1) / 2;
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    buf.push_back('\n');
     if (n_overlap == 0) {
-        put("    %-20sS = I (no overlapping pair)\n", "Overlap");
-        put("    %-20sH c = E c, dimension %d\n", "Eigenproblem", n);
+        put("      %-22sS = I (no overlapping pair)\n", "Overlap");
+        put("      %-22sH c = E c, dimension %d\n", "Eigenproblem", n);
     } else {
-        put("    %-20sS != I: %d of %d pairs overlap", "Overlap", n_overlap, n_pairs);
+        put("      %-22sS != I: %d of %d pairs overlap", "Overlap", n_overlap, n_pairs);
         if (reports(3)) put(" (%lld terms)", sir.stats.overlap_terms);
-        put(", %d blocks\n", S.n_blocks());
-        put("    %-20sH c = E S c, dimension %d\n", "Eigenproblem", n);
+        buf.push_back('\n');
+        put("      %-22sH c = E S c, dimension %d\n", "Eigenproblem", n);
     }
     const int n_null = sir.n_states - sir.n_physical - sir.n_ghost;
-    if (n_null > 0)
-        put("    %-20srank-revealing Lowdin, sigma = %.0e: %d null mode%s removed\n", "Regularization",
-            reks::constants::SI_OVERLAP_SIGMA, n_null, n_null == 1 ? "" : "s");
-    if (sir.n_ghost > 0)
-        put("    %-20s%d root%s more than %.0f Eh above the lowest removed (nearly dependent "
-            "configurations)\n",
-            "Ghost roots", sir.n_ghost, sir.n_ghost == 1 ? "" : "s",
-            reks::constants::SI_GHOST_WINDOW);
-    put("    %-20s%d\n", "Physical states", sir.n_physical);
+    if (n_null > 0) {
+        std::string value;
+        append_printf(value,
+                      "rank-revealing Lowdin, sigma = %.0e: the %d configurations\n"
+                      "span %d dimensions (%d overlap null mode%s removed)",
+                      reks::constants::SI_OVERLAP_SIGMA, n, n - n_null, n_null,
+                      n_null == 1 ? "" : "s");
+        append_key_value(buf, "Regularization", value);
+    }
+    if (sir.n_ghost > 0) {
+        std::string value;
+        append_printf(value,
+                      "%d state%s more than %.0f Eh above the lowest state removed (near-linearly dependent\n"
+                      "configurations, overlap eigenvalue slightly above sigma = %.0e)",
+                      sir.n_ghost, sir.n_ghost == 1 ? "" : "s", reks::constants::SI_GHOST_WINDOW,
+                      reks::constants::SI_OVERLAP_SIGMA);
+        append_key_value(buf, "Ghost states", value);
+    }
+    put("      %-22s%d\n", "Independent states", sir.n_physical);
+
+    // Catalog counters (sir.stats) are filled and printed from REKS_REPORT_LEVEL 3 up.
+    if (n > 1 && reports(3)) {
+        const reks::HamiltonianStats& st = sir.stats;
+        static const char* const channel[reks::HamiltonianStats::kChannels] = {
+            "microstate energies E_L", "spin-Fock differences (F^a - F^b)_pq",
+            "Lagrangians eps_pq", "active ERI (pq|rs)"};
+        std::string head, rows;
+        append_printf(head, "      %-38s%7s%10s%17s\n", "Off-diagonal channel", "Pairs", "Terms",
+                      "Distinct values");
+        for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c)
+            append_printf(rows, "      %-38s%7d%10lld%17d\n", channel[c], st.pairs[c],
+                          st.terms[c], st.distinct[c]);
+        const std::string rule = fitted_rule(head + rows);
+        buf += "\n" + head + rule + rows + rule;
+        append_legend(buf, "Channel table = quantities entering the off-diagonal H_ij; Pairs = configuration pairs whose\n"
+                           "H_ij uses the channel (one pair may use several), Terms = summands, Distinct values = distinct values read.");
+    }
+    strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
 
-
-std::string print_cap_note(int spin2, int n_print, int n_rep) {
-    if (n_print >= n_rep) return "";
-    const int more = n_rep - n_print;
-    return std::to_string(more) + (more == 1 ? " more state (" : " more states (") +
-           state_label(spin2, n_print) +
-           (more == 1 ? "" : " .. " + state_label(spin2, n_rep - 1)) +
-           "): raise SI_REKS_PRINT_STATES.";
-}
-
-void print_adiabatic_states(const reks::SIResult& sir, const studio::Cassette& cassette, int K,
-                            int spin2, const EnergyReference& ref) {
+void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>& w,
+                            const studio::Cassette& cassette, int K, int spin2,
+                            const EnergyReference& ref) {
     if (!reports(2)) return;
     const int n_rep = sir.n_vec;
     if (n_rep < 1) return;
     const int n = sir.n_states;
-    const std::vector<double> w = si::state_weights(sir);
 
-    std::string buf;
-    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    const std::string rule = table_rule(92);
-    const std::string ref_label = state_label(ref.spin2, 0);
+    const std::string ref_label = state_label(ref.spin2, 0, ref.K);
     const bool is_ref = (K == ref.K);
 
-    buf.append("\n   => Adiabatic states <=\n\n");
-    buf.append("      State        E [Eh]   dE [eV]   leading configurations (w_j[%])\n");
-    buf.append(rule);
+    // Rows as cells {label, E, dE, leading configurations}; columns sized to header and rows.
+    struct Row {
+        std::string label, e, de, comp;
+    };
+    std::vector<Row> rows;
+    auto cell = [](const char* fmt, double v) {
+        std::string s;
+        append_printf(s, fmt, v);
+        return s;
+    };
     if (!is_ref)
-        put("      %-4s%17.12f%9.3f   reference: %s of cassette %d\n", ref_label.c_str(), ref.E,
-            0.0, ref_label.c_str(), ref.K);
+        rows.push_back({"ref", cell("%.12f", ref.E), cell("%.3f", 0.0),
+                        ref_label + " of cassette " + std::to_string(ref.K)});
     std::vector<int> order(n);
+    // Pairs (i, j), i < j, of configurations listed in one row with |S_ij| > kOverlapNote.
+    constexpr double kOverlapNote = 0.5;
+    std::vector<std::pair<int, int>> overlapping;
     for (int k = 0; k < n_rep; ++k) {
         const double* wk = w.data() + static_cast<size_t>(k) * n;
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
                          [&](int a, int b) { return std::abs(wk[a]) > std::abs(wk[b]); });
+        // The three largest |w_j| of at least 0.1 %, then every further one above 5 %.
         std::string comp;
+        int n_listed = 0;
         for (int r = 0; r < n; ++r) {
             const int j = order[r];
-            if (r >= 3 && std::abs(wk[j]) <= 0.05) break;
+            if (std::abs(wk[j]) < 0.001 || (r >= 3 && std::abs(wk[j]) <= 0.05)) break;
             append_printf(comp, "%s%s(%.1f)", r ? " " : "",
                           si_config_name(cassette, cassette.K_indices[j]).c_str(), 100.0 * wk[j]);
+            ++n_listed;
         }
-        put("      %-4s%17.12f%9.3f   %s\n", state_label(spin2, k).c_str(), sir.energies[k],
-            (sir.energies[k] - ref.E) * pc_hartree2ev, comp.c_str());
+        for (int a = 0; a < n_listed; ++a)
+            for (int b = a + 1; b < n_listed; ++b) {
+                const std::pair<int, int> p = std::minmax(order[a], order[b]);
+                if (std::abs(sir.overlap.at(p.first, p.second)) > kOverlapNote &&
+                    std::find(overlapping.begin(), overlapping.end(), p) == overlapping.end())
+                    overlapping.push_back(p);
+            }
+        rows.push_back({state_label(spin2, k, K), cell("%.12f", sir.energies[k]),
+                        cell("%.3f", (sir.energies[k] - ref.E) * pc_hartree2ev), comp});
     }
-    buf.append(rule);
+    const std::string de_head = "E-E(" + ref_label + ") [eV]";
+    // "State", "E [Eh]", de_head
+    size_t wl = 5, we = 6, wd = de_head.size();
+    for (const Row& r : rows) {
+        wl = std::max(wl, r.label.size());
+        we = std::max(we, r.e.size());
+        wd = std::max(wd, r.de.size());
+    }
+    std::string head, body;
+    auto line = [&](std::string& out, const Row& r) {
+        append_printf(out, "      %-*s  %*s  %*s   %s\n", static_cast<int>(wl), r.label.c_str(),
+                      static_cast<int>(we), r.e.c_str(), static_cast<int>(wd), r.de.c_str(),
+                      r.comp.c_str());
+    };
+    line(head, {"State", "E [Eh]", de_head, "Leading configurations (w_j in %)"});
+    for (const Row& r : rows) line(body, r);
+    const std::string rule = fitted_rule(head + body);
 
-    const std::string wj =
-        "w_j = weight of configuration j in the state (c_j (S c)_j, sum 1), the three largest "
-        "always, further ones above 5%.";
-    std::string legend = "SI eigenstates of this cassette";
-    if (is_ref) {
-        legend += ". E = energy, dE = E - E(" + ref_label + ")";
-        if (ref.n_cassettes > 1)
-            legend += ", " + ref_label + " being the energy reference of every further cassette";
-    } else {
-        if (spin2 != ref.spin2) legend += " (" + spin_name(spin2) + "s)";
-        legend += ". E = energy, dE = E - E(" + ref_label + " of cassette " +
-                  std::to_string(ref.K) + "), the first row";
-        if (spin2 != ref.spin2)
-            legend += ", so dE(" + state_label(spin2, 0) + ") is the " + spin_name(ref.spin2) +
-                      "-" + spin_name(spin2) + " gap";
+    std::string buf;
+    append_subsection(buf, "Adiabatic states" + cassette_suffix(K, ref.n_cassettes));
+    buf += head + rule + body + rule;
+    append_legend(buf, "w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;\n"
+                       "listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.");
+    // Pairs of overlapping listed configurations, four per row ("PPS1 / PPS3   1.00"), under
+    // the legend.
+    if (!overlapping.empty()) {
+        buf.push_back('\n');
+        append_printf(buf, "      Overlap S_ij of configuration pairs listed in the same row "
+                           "with |S_ij| > %.1f:\n", kOverlapNote);
+        constexpr size_t kPerRow = 4;
+        int wa = 0, wb = 0;
+        for (const auto& [i, j] : overlapping) {
+            wa = std::max(wa, static_cast<int>(si_config_name(cassette, cassette.K_indices[i]).size()));
+            wb = std::max(wb, static_cast<int>(si_config_name(cassette, cassette.K_indices[j]).size()));
+        }
+        for (size_t p = 0; p < overlapping.size(); ++p) {
+            const auto [i, j] = overlapping[p];
+            append_printf(buf, p % kPerRow == 0 ? "      " : "    ");
+            append_printf(buf, "%-*s / %-*s  %5.2f", wa,
+                          si_config_name(cassette, cassette.K_indices[i]).c_str(), wb,
+                          si_config_name(cassette, cassette.K_indices[j]).c_str(),
+                          sir.overlap.at(i, j));
+            if (p % kPerRow == kPerRow - 1 || p + 1 == overlapping.size()) buf.push_back('\n');
+        }
+        buf.push_back('\n');
     }
-    legend += "; " + wj;
-    const int n_null = sir.n_states - sir.n_physical - sir.n_ghost;
-    if (n_null > 0)
-        legend += " " + std::to_string(n_null) + " of " + std::to_string(sir.n_states) +
-                  " configurations are linearly dependent (overlap null space): " +
-                  std::to_string(sir.n_physical) + " physical states.";
-    if (sir.n_ghost > 0) {
-        std::string win;
-        append_printf(win, "%.0f", reks::constants::SI_GHOST_WINDOW);
-        legend += " " + std::to_string(sir.n_ghost) + " root(s) more than " + win +
-                  " Eh above the lowest one removed as ghosts of nearly dependent configurations.";
-    }
-    if (n_rep < sir.n_physical)
-        legend += " First " + std::to_string(n_rep) + " of " + std::to_string(sir.n_physical) +
-                  " physical states (SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES).";
-    append_legend(buf, legend);
+    strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
 
@@ -832,26 +1257,31 @@ std::vector<HeisenbergCoupling> heisenberg(const std::vector<SpinManifoldLow>& l
 void print_spin_state_energetics(const std::vector<SpinManifoldLow>& lows,
                                  const std::vector<HeisenbergCoupling>& couplings) {
     if (!reports(2) || lows.size() < 2) return;
-    std::string buf;
-    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
     auto state = [](const SpinManifoldLow& m) {
-        return state_label(m.spin2, 0) + " (cassette " + std::to_string(m.K) + ")";
+        return state_label(m.spin2, 0, m.K) + " (cassette " + std::to_string(m.K) + ")";
     };
-    const std::string rule = table_rule(77);
+    int ws = 15;  // "Low-spin state", "High-spin state"
+    for (const SpinManifoldLow& m : lows) ws = std::max(ws, static_cast<int>(state(m).size()));
 
-    buf.append("\n  ==> Spin-state energetics <==\n\n");
-    put("      %-9s%-20s%-15s%15s%13s\n", "pair", "lower state", "upper state", "J [Eh]",
-        "J [cm^-1]");
-    buf.append(rule);
+    auto spins = [](int lo2, int hi2) { return state_letter(lo2) + "/" + state_letter(hi2); };
+    std::string head, rows;
+    append_printf(head, "      %-7s%-*s  %-*s  %18s  %18s  %10s  %12s  %10s  %17s  %17s\n", "Spins", ws,
+                  "Low-spin state", ws, "High-spin state", "E(low spin) [Eh]", "E(high spin) [Eh]", "Gap [eV]",
+                  "J [Eh]", "J [cm^-1]", "Lowering(lo) [eV]", "Lowering(hi) [eV]");
     size_t c = 0;
+    bool quintet_up = false;
     for (size_t i = 0; i + 1 < lows.size(); ++i) {
         const SpinManifoldLow& lo = lows[i];
         const SpinManifoldLow& hi = lows[i + 1];
-        const std::string pair = state_letter(lo.spin2) + " -> " + state_letter(hi.spin2);
+        quintet_up = quintet_up || lo.spin2 >= 4 || hi.spin2 >= 4;
+        const std::string pair = spins(lo.spin2, hi.spin2);
         if (hi.spin2 == lo.spin2 + 2) {
             const double J = couplings[c++].J;
-            put("      %-9s%-20s%-15s%15.8f%13.2f\n", pair.c_str(), state(lo).c_str(),
-                state(hi).c_str(), J, J * pc_hartree2wavenumbers);
+            append_printf(rows,
+                          "      %-7s%-*s  %-*s  %18.12f  %18.12f  %10.3f  %12.6f  %10.2f  %17.3f  %17.3f\n",
+                          pair.c_str(), ws, state(lo).c_str(), ws, state(hi).c_str(), lo.E, hi.E,
+                          (hi.E - lo.E) * pc_hartree2ev, J, J * pc_hartree2wavenumbers,
+                          (lo.E_config - lo.E) * pc_hartree2ev, (hi.E_config - hi.E) * pc_hartree2ev);
             continue;
         }
         std::string missing, needs = std::to_string(lo.spin2);
@@ -860,22 +1290,32 @@ void print_spin_state_energetics(const std::vector<SpinManifoldLow>& lows,
             needs += ", " + std::to_string(s2);
         }
         needs += ", " + std::to_string(hi.spin2);
-        put("      no %s cassette: J(%s) needs 2S = %s\n", missing.c_str(), pair.c_str(),
-            needs.c_str());
+        append_printf(rows, "      %-7sno %s cassette: J requires 2S = %s\n", pair.c_str(),
+                      missing.c_str(), needs.c_str());
     }
-    buf.append(rule);
+    const std::string rule = fitted_rule(head + rows);
+
+    std::string buf = "\n  ==> Spin-state energetics <==\n\n" + head + rule + rows + rule;
+    // J of every further spin pair over J of the first.
+    if (couplings.size() >= 2 && std::abs(couplings[0].J) > 1e-12) {
+        const HeisenbergCoupling& c0 = couplings[0];
+        std::string ratios;
+        for (size_t k = 1; k < couplings.size(); ++k)
+            append_printf(ratios, "%sJ(%s) / J(%s) = %.2f", k > 1 ? ", " : "",
+                          spins(couplings[k].lo.spin2, couplings[k].hi.spin2).c_str(),
+                          spins(c0.lo.spin2, c0.hi.spin2).c_str(), couplings[k].J / c0.J);
+        append_legend(buf, ratios + ": ratio 1 = one J for all spin pairs (Lande interval rule).");
+        buf.push_back('\n');
+    }
     std::string legend =
-        "Magnetic exchange coupling J from the gap between the lowest states of neighbouring "
-        "spins (Heisenberg H = -2J sum S_i.S_j). J < 0 = antiferromagnetic (low spin below), "
-        "J > 0 = ferromagnetic. Lowest state of each spin over all its cassettes:";
-    for (size_t i = 0; i < lows.size(); ++i) {
-        std::string e;
-        append_printf(e, "%.12f", lows[i].E);
-        legend += (i ? ", E(" : " E(") + state_label(lows[i].spin2, 0) + ", cassette " +
-                  std::to_string(lows[i].K) + ") = " + e + " Eh";
-    }
-    legend += ".";
+        "Spins = the two spin multiplicities compared (S/T = singlet/triplet). Low-/high-spin state = lowest "
+        "state of each multiplicity over all cassettes.\n"
+        "Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.\n"
+        "J = -Gap/(2 S_high), for H = -2J S_A.S_B. J is a spin-coupling constant only if\n"
+        "the two states have the same open-shell orbitals and similar SI lowering.";
+    if (quintet_up) legend += "\nQ = quintet (not quartet), Sp = septet.";
     append_legend(buf, legend);
+    strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
 
@@ -938,19 +1378,18 @@ CITopography ci_topography(const std::vector<double>& G_A, const std::vector<dou
 }
 
 void print_ci_topography(const CITopography& t, const std::string& label_A,
-                         const std::string& label_B, int cassette) {
+                         const std::string& label_B, int cassette, double gap) {
     if (!reports(2)) return;
     const std::string pair = label_A + "/" + label_B;
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    if (std::abs(t.dE) > kCITopographyGap) {
-        std::string line;
-        append_printf(line, "CI topography %s: E(%s) - E(%s) = %.3f eV > %g Eh, far from an "
-                            "intersection; the cone model does not apply, table not printed.",
-                      pair.c_str(), label_B.c_str(), label_A.c_str(), t.dE * pc_hartree2ev,
-                      kCITopographyGap);
+    if (std::abs(t.dE) > gap) {
         buf.push_back('\n');
-        append_legend(buf, line);
+        append_printf(buf,
+                      "      CI topography %s: not printed, E(%s) - E(%s) = %.3f eV > %.3f eV (%g mEh, "
+                      "REKS_CI_TOPOGRAPHY_GAP).\n",
+                      pair.c_str(), label_B.c_str(), label_A.c_str(), t.dE * pc_hartree2ev,
+                      gap * pc_hartree2ev, gap * 1000.0);
         outfile->Printf(buf);
         return;
     }
@@ -961,11 +1400,10 @@ void print_ci_topography(const CITopography& t, const std::string& label_A,
         append_printf(s, "%.6e", v);
         return s;
     };
-    put("\n  ==> CI Topography %s (cassette %d)  E(%s) - E(%s) = %.3e Eh <==\n\n", pair.c_str(),
+    put("\n  ==> Conical-intersection (CI) topography %s (cassette %d), E(%s) - E(%s) = %.3e Eh <==\n\n", pair.c_str(),
         cassette, label_B.c_str(), label_A.c_str(), t.dE);
-    const std::string rule = table_rule(54);
-    put("      %-33s%14s\n", "quantity", "value");
-    buf.append(rule);
+    std::string head, body;
+    append_printf(head, "      %-25s%-8s%14s\n", "Quantity", "Unit", "Value");
     struct Row {
         const char* name;
         const char* unit;
@@ -986,14 +1424,18 @@ void print_ci_topography(const CITopography& t, const std::string& label_A,
         {"B", "", t.B,
          std::isfinite(t.B) ? (t.B < 1.0 ? "bifurcating (B < 1)" : "single path (B > 1)") : ""}};
     for (const auto& r : rows)
-        put("      %-25s%-8s%14s%s%s\n", r.name, r.unit, val(r.v).c_str(), r.note.empty() ? "" : "    ",
-            r.note.c_str());
-    buf.append(rule);
-    append_legend(buf, "Shape of the " + pair + " cone. g~, h~ = the two directions that lift the "
-                       "degeneracy (gradient difference, coupling), made orthogonal by angle phi; "
-                       "s_x, s_y = tilt of the cone along them; pitch = steepness, asymmetry = "
-                       "ellipticity, sigma, theta_s = tilt size and direction; P: peaked < 1 < "
-                       "sloped; B: bifurcating < 1 < single path.");
+        append_printf(body, "      %-25s%-8s%14s%s%s\n", r.name, r.unit, val(r.v).c_str(),
+                      r.note.empty() ? "" : "    ", r.note.c_str());
+    const std::string rule = fitted_rule(head + body);
+    buf += head + rule + body + rule;
+    append_legend(buf, "g = (G_B - G_A)/2,  h = (E_B - E_A) d_AB,  s = (G_A + G_B)/2;  A = " + label_A +
+                       ", B = " + label_B + ", G = state gradient.\n"
+                       "g~, h~ = g, h rotated by phi to mutual orthogonality (SSR CI G, SSR CI H);  s_x, s_y = s "
+                       "along g~/|g~|, h~/|h~|.\n"
+                       "delta_gh = sqrt((|g~|^2 + |h~|^2)/2),  Delta_gh = (|g~|^2 - |h~|^2)/(|g~|^2 + |h~|^2),\n"
+                       "sigma = sqrt(s_x^2 + s_y^2)/delta_gh,  theta_s = atan2(|s_y|, |s_x|).\n"
+                       "P < 1 peaked, > 1 sloped;  B < 1 bifurcating, > 1 single path.");
+    strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
 
@@ -1018,15 +1460,20 @@ void print_microstate_energies(const studio::Cassette&      sa_cassette,
         max_w = std::max(max_w, static_cast<int>(labels[k].size()));
     }
 
-    outfile->Printf("    %s Microstate Energies (sorted by energy)\n", next_table_tag().c_str());
-    outfile->Printf("    --------------------------------------\n");
-    for (int k = 0; k < n_rows; ++k) {
-        outfile->Printf("      E[%-*s] = %20.12f Ha\n",
-                        max_w, labels[k].c_str(), E_L[studio_L_indices[order[k]]]);
-    }
+    std::string body;
+    for (int k = 0; k < n_rows; ++k)
+        append_printf(body, "      E[%-*s] = %20.12f Eh\n", max_w, labels[k].c_str(),
+                      E_L[studio_L_indices[order[k]]]);
+    const std::string rule = fitted_rule(body);
+    std::string buf;
+    append_printf(buf, "\n      %s Microstate energies (sorted by energy)\n",
+                  next_table_tag().c_str());
+    buf += rule + body;
     if (n_rows < n)
-        outfile->Printf("      ... %d more not shown; needs REKS_REPORT_LEVEL 3\n", n - n_rows);
-    outfile->Printf("    --------------------------------------\n\n");
+        append_printf(buf, "      ... %d more not shown; needs REKS_REPORT_LEVEL 3\n", n - n_rows);
+    buf += rule;
+    strip_negative_zeros(buf);
+    outfile->Printf(buf);
 }
 
 void print_lagrangian_eri_table(const studio::Cassette&               cassette,
@@ -1062,41 +1509,32 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
 
     const bool have_eris = !pair_eris.empty() && pair_eris.n_active() == N;
 
-    const int eri_cell_w = 11;
-    const int header_w = 2 + 4 + 4 + 10 + 3 + eri_cell_w * M + 1;
-    const int rule_w = std::max(85, header_w);
-    std::string rule(rule_w, '-');
-
-    outfile->Printf("\n    %s Lagrangian eps_pq and ERI (pq|st) for building SSR(%d,%d) Hamiltonian matrix\n",
-                    next_table_tag().c_str(), N, N);
-    outfile->Printf("    %s\n", rule.c_str());
-    outfile->Printf("      pq      eps_pq    st:");
-    for (int j = 0; j < M; ++j) outfile->Printf(" %10s", pair_label[j].c_str());
-    outfile->Printf("\n");
-    outfile->Printf("    %s\n", rule.c_str());
+    std::string head, body;
+    head = "      pq      eps_pq    st:";
+    for (int j = 0; j < M; ++j) append_printf(head, " %10s", pair_label[j].c_str());
+    head.push_back('\n');
     for (int i = 0; i < M; ++i) {
         const int p = pairs[i].first;
         const int q = pairs[i].second;
-        const double eps_pq = eps_orb[p * N + q];
-        outfile->Printf("      %-2s  %10.6f      ", pair_label[i].c_str(), eps_pq);
+        append_printf(body, "      %-2s  %10.6f      ", pair_label[i].c_str(), eps_orb[p * N + q]);
         for (int j = 0; j < M; ++j) {
-            if (i == j) {
-                outfile->Printf("     --    ");
-            } else if (have_eris) {
-                const int s = pairs[j].first;
-                const int t = pairs[j].second;
-                const double v = pair_eris.at(p, q, s, t);
-                outfile->Printf(" %10.6f", v);
-            } else {
-                outfile->Printf("        - ");
-            }
+            if (i == j)
+                body += "     --    ";
+            else if (have_eris)
+                append_printf(body, " %10.6f", pair_eris.at(p, q, pairs[j].first, pairs[j].second));
+            else
+                body += "          -";
         }
-        outfile->Printf("\n");
+        body.push_back('\n');
     }
-    outfile->Printf("    %s\n", rule.c_str());
-    if (!have_eris) {
-        outfile->Printf("    (ERI (pq|st) not provided; showing eps_pq column only)\n");
-    }
+    strip_negative_zeros(body);
+    const std::string rule = fitted_rule(head + body);
+    std::string buf;
+    append_printf(buf, "\n    %s Lagrangian eps_pq and ERI (pq|st) for building SSR(%d,%d) Hamiltonian matrix\n",
+                  next_table_tag().c_str(), N, N);
+    buf += rule + head + rule + body + rule;
+    if (!have_eris) buf += "      (ERI (pq|st) not available; eps_pq column only)\n";
+    outfile->Printf(buf);
 }
 
 namespace {
@@ -1124,47 +1562,46 @@ void print_si_matrix_body(const studio::Cassette&   cassette,
     const bool use_slice = static_cast<int>(K_indices.size()) == nsi;
 
     std::vector<std::string> labels(nsi);
-    for (int i = 0; i < nsi; ++i)
+    int wl = 12;  // label column and value cells: at least 12, as wide as the widest label
+    for (int i = 0; i < nsi; ++i) {
         labels[i] = si_config_name(cassette, use_slice ? K_indices[i] : i);
+        wl = std::max(wl, static_cast<int>(labels[i].size()));
+    }
 
     // PsiOutStream::Printf flushes the stream on every call; each row is assembled
     // into one string, then Printf'd once.
     std::string line;
-    line.reserve(static_cast<size_t>(ncol + 1) * 16 + 8);
-    char cell[64];
+    line.reserve(static_cast<size_t>(ncol + 1) * (wl + 4) + 8);
     auto pad_label = [&](const std::string& lbl) {
         line.append(lbl);
-        if (lbl.size() < 12) line.append(12 - lbl.size(), ' ');
+        line.append(static_cast<size_t>(wl) - lbl.size(), ' ');
     };
 
+    // Rule as wide as the widest block: label column wl, then 2 + wl per matrix column.
+    const std::string rule = table_rule(wl + (2 + wl) * std::min(ncol, nsi));
     outfile->Printf("\n    %s %s (%dx%d)\n", next_table_tag().c_str(), title, nsi, nsi);
-    outfile->Printf("    -----------------------------------------\n");
+    outfile->Printf(rule);
     for (int b = 0; b < nblocks; ++b) {
         const int j0 = b * ncol;
         const int j1 = std::min(j0 + ncol, nsi);
 
         line.assign("      ");
-        line.append(12, ' ');
-        for (int j = j0; j < j1; ++j) {
-            snprintf(cell, sizeof(cell), "  %12s", labels[j].c_str());
-            line.append(cell);
-        }
+        line.append(static_cast<size_t>(wl), ' ');
+        for (int j = j0; j < j1; ++j) append_printf(line, "  %*s", wl, labels[j].c_str());
         line.push_back('\n');
         outfile->Printf(line);
 
         for (int i = 0; i < nsi; ++i) {
             line.assign("      ");
             pad_label(labels[i]);
-            for (int j = j0; j < j1; ++j) {
-                snprintf(cell, sizeof(cell), "  %+12.6f", elem(i, j));
-                line.append(cell);
-            }
+            for (int j = j0; j < j1; ++j) append_printf(line, "  %+*.6f", wl, elem(i, j));
             line.push_back('\n');
+            strip_negative_zeros(line);
             outfile->Printf(line);
         }
         if (b + 1 < nblocks) outfile->Printf("\n");
     }
-    outfile->Printf("    -----------------------------------------\n");
+    outfile->Printf(rule);
 }
 
 }  // namespace

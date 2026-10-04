@@ -79,10 +79,19 @@ std::string microstate_label(const studio::Cassette& sa_cassette, int L);
 std::string si_config_name(const studio::Cassette& cassette, int K);
 std::string si_config_name(const studio::Catalog& catalog, int K);
 
-/// Compound method label "<K>SI-<L>SA-REKS(N,M)", e.g. "18SI-3SA-REKS(4,4)".
-/// n_si = SI cassette dimension; n_sa = SA cassette configs + runtime extra
-/// determinants (extras carry an SA weight and count as SA states).
-/// Drops the SI prefix when n_si == 0 or n_si == n_sa.
+/// Orbital transitions of config K of cassette c relative to all pairs Phi_0, read off its
+/// displayed catalog definition; active orbital p is MO active_mo_indices[p] (0-based),
+/// printed 1-based with irrep "A". Per non-Phi_0 pair (p,q), joined by ", ":
+///   Phi_1, Phi_To/Tp/Tm -> "8A->10A",  Phi_2 -> "8A,8A->10A,10A".
+/// "" for an all-Phi_0 config, a combination of pair products, a config without a catalog
+/// definition, or a definition not of this form.
+std::string config_excitation(const studio::Cassette& c, int K,
+                              const std::vector<int>& active_mo_indices);
+
+/// Compound method label "<k>SI-<l>SA-REKS(N_e,N_o)", e.g. "18SI-3SA-REKS(4,4)", with
+/// N_e active electrons in N_o active orbitals. k = n_si, the SI cassette dimension;
+/// l = SA cassette configs + runtime extra determinants (extras carry an SA weight).
+/// Drops the SI prefix when n_si == 0.
 std::string method_label(const studio::Cassette& sa_cassette, int n_si);
 
 /// Multiplicity name for total spin given as 2S (mult = 2S + 1): "singlet",
@@ -96,24 +105,53 @@ std::string state_letter(int spin2);
 /// (T1 = lowest triplet).
 std::string state_label(int spin2, int k);
 
-/// Label "<state_label(I)> -> <state_label(J)>" of the state pair (I, J), e.g. "S0 -> S1".
+/// Label "<state_label(I)>-><state_label(J)>" of the directed state pair (I, J), e.g. "S0->S1".
 std::string pair_label(int spin2, int I, int J);
 
-/// Label "<state_label(I)>-<state_label(J)>" of a coupled pair, e.g. "S0-S1".
+/// Label "<state_label(I)>/<state_label(J)>" of a symmetric pair quantity (NAC, CI
+/// topography, fragment coupling), e.g. "S0/S1".
 std::string nac_label(int spin2, int I, int J);
 
-/// Pairs I < J < n_print in row-major order: row[t] = si_pair_index(I, J, n_rep) and
-/// head[t] = "<state_label(I)>-><state_label(J)>".
-void pair_columns(int spin2, int n_print, int n_rep, std::vector<int>& row,
-                  std::vector<std::string>& head);
+/// Spin 2S of every SI cassette of the run, indexed by canonical cassette index; read by the
+/// cassette forms of state_label / pair_label / nac_label.
+void set_cassette_spins(const std::vector<int>& spin2_of_cassette);
 
-/// Spin tag "2S=<2S> (<Multiplicity>)", multiplicity name capitalized,
-/// e.g. "2S=2 (Triplet)".
+/// Unique label of root k of SI cassette `cassette` (spin 2S): state_label(spin2, k) when
+/// the cassette is the first (lowest canonical index) of its spin, or when cassette < 0 or
+/// set_cassette_spins has not covered it; otherwise that label followed by "[cassette]",
+/// e.g. "S0[1]".
+std::string state_label(int spin2, int k, int cassette);
+
+/// "<state_label(I, cassette)>-><state_label(J, cassette)>", e.g. "S0[1]->S1[1]".
+std::string pair_label(int spin2, int I, int J, int cassette);
+
+/// "<state_label(I, cassette)>/<state_label(J, cassette)>", e.g. "S0[1]/S1[1]".
+std::string nac_label(int spin2, int I, int J, int cassette);
+
+/// Pairs I < J < n_print in row-major order: row[t] = si_pair_index(I, J, n_rep) and
+/// head[t] = pair_label(spin2, I, J, cassette).
+void pair_columns(int spin2, int n_print, int n_rep, std::vector<int>& row,
+                  std::vector<std::string>& head, int cassette = -1);
+
+/// Spin tag "2S=<2S> (<multiplicity>)", e.g. "2S=2 (triplet)".
 std::string spin_tag(int spin2);
 
-/// Append `text` to buf as a legend: broken at spaces into lines of at most 94 columns,
-/// each indented by six spaces.
+/// Title suffix ", cassette K" of a subsection inside cassette K's block; empty when the
+/// run has one SI cassette (n_cassettes <= 1).
+std::string cassette_suffix(int K, int n_cassettes);
+
+/// Rewrite every number token that reads as a negative zero, "-0", "-0.000", "-0.00e+00",
+/// into the same token with a blank in place of the sign (width kept). A token starts at a
+/// '-' not preceded by a letter, digit, '_' or '.'; digits other than 0 keep the sign.
+void strip_negative_zeros(std::string& text);
+
+/// Append `text` to buf as a legend: one output line per '\n'-separated line of text, each
+/// indented by six spaces; no automatic wrapping.
 void append_legend(std::string& buf, const std::string& text);
+
+/// Append a key/value line "      key<pad to 22>value" to buf; each further '\n'-separated
+/// line of value continues indented to the value column (28).
+void append_key_value(std::string& buf, const std::string& key, const std::string& value);
 
 /// Subsection header "   => title <=" between blank lines.
 void append_subsection(std::string& buf, const std::string& title);
@@ -121,31 +159,33 @@ void append_subsection(std::string& buf, const std::string& title);
 /// Rule of `width` dashes at the table indent, newline-terminated.
 std::string table_rule(int width);
 
+/// table_rule as wide as the widest line of `lines` (newline-separated table lines at the
+/// six-space table indent; trailing blanks not counted).
+std::string fitted_rule(const std::string& lines);
+
 /// row(I, J) for every pair I < J < n, grouped by I; a blank line between groups.
 void append_pair_rows(std::string& buf, int n, const std::function<void(int, int)>& row);
 
-/// Rows x columns table: a header line (corner, then %12s column heads), a rule, the rows
-/// (%-10s label, %12.6f values), a rule.
+/// Rows x columns table: a header line (corner, then the column heads right-aligned), a
+/// rule, the rows (label, values %.6f, NaN as "-", negative zeros unsigned), a rule; rules as
+/// wide as the widest line. Label column max(10, widest corner/row label + 2), value columns
+/// max(12, widest column head + 2).
 void append_value_table(std::string& buf, const std::string& corner,
                         const std::vector<std::string>& rows, const std::vector<std::string>& cols,
                         const std::function<double(int, int)>& value);
 
-/// "Hamiltonian" subsection of an SI cassette (spin 2S): dimensions and the facts read off
-/// H and S (SI lowering, strongest coupling and mixing, connectivity, zero couplings,
-/// largest overlap, span); from REKS_REPORT_LEVEL 3 also the catalog counters of sir.stats
-/// (terms, off-diagonal channel table, reuse); `damping` = the B50 damping of (pq|rs)-only
-/// pairs is active.
-void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int spin2,
-                          bool damping);
+/// "Hamiltonian" subsection of SI cassette K (n_cassettes SI cassettes in the run): key/value
+/// lines of the dimensions (configurations, microstates, matrix elements), the largest
+/// |V_ij| = |H_ij - S_ij (H_ii + H_jj)/2| over pairs with |S_ij| > 0.99 when there is one;
+/// from REKS_REPORT_LEVEL 3 also the catalog counters of sir.stats (terms, reuse).
+/// print_si_eigenproblem continues the list and closes the subsection.
+void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cassette, int K = 0,
+                          int n_cassettes = 1);
 
-/// "Overlap / Eigenproblem / Regularization / Ghost roots / Physical states" lines of an
-/// SI cassette: whether S = I, the problem solved, the null modes and ghosts removed.
+/// Closing lines of the "Hamiltonian" subsection: the Overlap / Eigenproblem /
+/// Regularization / Ghost states / Independent states lines on the grid of
+/// print_si_hamiltonian, from REKS_REPORT_LEVEL 3 the off-diagonal channel table and its legend.
 void print_si_eigenproblem(const reks::SIResult& sir);
-
-
-/// Legend note of a table capped at n_print of n_rep states, e.g. "11 more states
-/// (S5 .. S15): raise SI_REKS_PRINT_STATES."; empty when nothing is capped.
-std::string print_cap_note(int spin2, int n_print, int n_rep);
 
 /// Energy reference of the Adiabatic states tables: the lowest root of the first typed SI
 /// cassette (canonical index K, spin 2S, energy E); n_cassettes = SI cassettes of the run.
@@ -157,17 +197,22 @@ struct EnergyReference {
 };
 
 /// "Adiabatic states" of SI cassette K (spin 2S), one row per reported state: label, E,
-/// dE = E - ref.E, leading configurations by weight w_j = c_j (S c)_j (the three largest
-/// |w_j|, further ones above 5 %). A cassette other than ref.K opens with the reference row.
-void print_adiabatic_states(const reks::SIResult& sir, const studio::Cassette& cassette, int K,
-                            int spin2, const EnergyReference& ref);
+/// E - ref.E, leading configurations by weight
+/// w_j = c_j (S c)_j (the three largest |w_j| of at least 0.1 %, further ones above 5 %).
+/// A cassette other than ref.K opens with the reference row, labelled "ref". State labels
+/// are the cassette forms of state_label. Under the table the w_j legend, then a grid of
+/// every pair of configurations listed in one row with |S_ij| > 0.5. w = si::state_weights(sir).
+void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>& w,
+                            const studio::Cassette& cassette, int K, int spin2,
+                            const EnergyReference& ref);
 
 /// Lowest SI root of one spin manifold over all its cassettes: energy E, found in
-/// cassette K.
+/// cassette K; E_config = lowest configuration energy (min H_ii) of cassette K.
 struct SpinManifoldLow {
     int spin2 = 0;
     int K = 0;
     double E = 0.0;
+    double E_config = 0.0;
 };
 
 /// Effective Heisenberg coupling between neighbouring spin manifolds S_lo, S_hi = S_lo + 1,
@@ -185,9 +230,10 @@ struct HeisenbergCoupling {
 /// (ascending, distinct 2S); pairs with a gap in S are skipped.
 std::vector<HeisenbergCoupling> heisenberg(const std::vector<SpinManifoldLow>& lows);
 
-/// "Spin-state energetics": one row per coupling, one line per spin gap
-/// between consecutive manifolds of `lows`, the energy and cassette of each manifold's
-/// lowest state in the legend. No-op for fewer than two manifolds.
+/// "Spin-state energetics": one row per pair of consecutive manifolds of `lows` ("S/T") with
+/// the two lowest states, their energies, their gap in eV, J and the SI lowering
+/// E_config - E of each state in eV; one line per spin gap; with two or more couplings a
+/// line of the ratios J(k)/J(0). No-op for fewer than two manifolds.
 void print_spin_state_energetics(const std::vector<SpinManifoldLow>& lows,
                                  const std::vector<HeisenbergCoupling>& couplings);
 
@@ -229,14 +275,11 @@ struct CITopography {
 CITopography ci_topography(const std::vector<double>& G_A, const std::vector<double>& G_B,
                            const std::vector<double>& d_AB, double E_A, double E_B);
 
-/// Gap above which the first-order cone model does not apply (Eh).
-inline constexpr double kCITopographyGap = 1.0e-3;
-
 /// Topography of one pair of cassette `cassette`, states A < B by energy
-/// (labels label_A, label_B): the table when E_B - E_A <= kCITopographyGap, one line
-/// otherwise. Non-finite cells print "inf" / "-".
+/// (labels label_A, label_B): the table when E_B - E_A <= gap (Eh, REKS_CI_TOPOGRAPHY_GAP),
+/// one line otherwise. Non-finite cells print "inf" / "-".
 void print_ci_topography(const CITopography& t, const std::string& label_A,
-                         const std::string& label_B, int cassette);
+                         const std::string& label_B, int cassette, double gap);
 
 /// Microstate energies sorted ascending. E_L is the global microstate energy
 /// array (indexed by global L); the k-th row reads E_L[studio_L_indices[k]].
@@ -253,34 +296,31 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
                                 const std::vector<double>&          lagrangians,
                                 const ActiveEriTiles&               pair_eris);
 
-/// Static masthead: title, method line, authors, institution.
+/// Banner of the REKS output: a blank line, a rule of 73 '=' at indent 3, a blank line,
+/// each of `lines` centred on the rule ("" = blank line), a blank line, the rule.
+std::string banner_text(const std::vector<std::string>& lines);
+
+/// Static masthead (banner_text): title, method line, authors, institution.
 void print_studio_banner();
 
-/// "REKS Studio Setup": variant (N,M,spin), active space + core, active MO indices, then
+/// "REKS Studio setup": variant (N,M,spin), active space + core, active MO indices, then
 /// one line per (key, value) of `solver` (orbital and FON solvers, XC evaluation).
-/// `spin` is 2S of the SA sector; `n_core` the doubly-occupied core.
+/// `spin` is 2S of the SA sector; `n_core` the number of doubly-occupied core orbitals.
 void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<std::pair<std::string, std::string>>& solver);
 
-/// "REKS Sector Map": one line per run sector with its 2S, SA config count
-/// ("SA-empty" for 0), SI cassette count ("-" for 0), and FON generations.
-/// All vectors are indexed by run sector ordinal.
-void print_sector_map(const std::vector<int>& sector_2S,
-                      const std::vector<int>& sa_counts,
-                      const std::vector<int>& si_counts,
-                      const std::vector<int>& n_generations);
-
 /// "Pairing schemes": each scheme's geminal orbital pairs followed by the
-/// canonical GVB(2,2) wavefunction legend. `show_triplet` adds the ms=0 triplet
-/// geminal Psi_To legend.
+/// canonical GVB(2,2) wavefunction legend. `show_triplet` adds the triplet
+/// geminals Phi_Tp, Phi_To, Phi_Tm (M_S = +1, 0, -1).
 void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet);
 
-/// "SA pool": the K|config|weight|definition table over the SCF pool, runtime
-/// extra determinants as inline rows, weight sum, and the E[SA-REKS] equation.
+/// "SA pool": the Cat|config|weight|definition table over the SCF pool, runtime
+/// extra determinants as inline rows, weight sum, the E[SA-REKS] equation, and a legend
+/// (Cat, A[...]).
 void print_sa_pool(const studio::Cassette& sa_cassette);
 
-/// "=> SA-REKS Energy Decomposition <=": one row per config (and per runtime extra
+/// "=> SA-REKS energy decomposition <=": one row per config (and per runtime extra
 /// determinant) with weight, E(config) = sum_L C_L^{K} E_L, and w * E(config);
 /// the contributions sum to E[SA-REKS] = e_sa. `e_config` is parallel to
 /// sa_cassette.K_indices, `e_extra` parallel to the extra determinants. When e_pen
@@ -290,12 +330,13 @@ void print_sa_energy_decomposition(const studio::Cassette&    sa_cassette,
                                    const std::vector<double>& e_extra,
                                    double e_sa, double e_pen);
 
-/// "SI pool": per SI cassette, a header (index, pool dim, method label via the
-/// cassette's OWN dim) and its K|config|definition table. A cassette whose config
-/// set equals the SA pool is skipped; the whole section is suppressed when no
-/// genuine SI cassette remains. Cassettes are listed in `print_order` (canonical indices).
-/// `sector_2S` (indexed by run sector) tags each cassette header with its 2S and
-/// multiplicity in multi-sector runs.
+/// "SI pool": a table of every SI cassette (index, spin, dimension, method label via the
+/// cassette's own dimension, wavefunction storage) with its legend, then per cassette its
+/// Cat|config|FON set|definition table, FON set = fon_channel_name of each generation and
+/// pairing scheme whose geminals the configuration reads ("-" for none); a config listed by
+/// an earlier cassette names that cassette instead of repeating its definition. Cassettes
+/// are listed in `print_order` (canonical indices); `sector_2S` (indexed by run sector)
+/// gives each cassette's spin. No-op without SI cassettes.
 void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                    const std::vector<int>& print_order, const studio::Cassette& sa_cassette,
                    const std::vector<int>& sector_2S);

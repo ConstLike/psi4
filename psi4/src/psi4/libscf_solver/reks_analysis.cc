@@ -57,7 +57,7 @@ const std::array<TaskName, kTaskCount>& task_names() {
         {kDensities, "DENSITIES", "active 1-RDMs of the states and the adiabatic 1-RDM"},
         {kRadical, "RADICAL", "radical indices, unpaired atomic populations"},
         {kNto, "NTO", "natural transition orbitals"},
-        {kExciton, "EXCITON", "exciton and CT descriptors, hole/particle populations, NDOs"},
+        {kExciton, "EXCITON", "exciton and CT descriptors, hole/electron populations, NDOs"},
         {kFragmentCouplings, "FRAGMENT_COUPLINGS", "FCD and FED fragment couplings"},
     }};
     return table;

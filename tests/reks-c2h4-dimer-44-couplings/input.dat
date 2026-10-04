@@ -7,10 +7,11 @@
 #!       Dq from the published state/transition charges, Dx from
 #!       x^F_mn = 1/2 [tr(T_m^T G^F T_n) + tr(T_m G^F T_n^T)], T_m = rho^(0m),
 #!       G^F = sum_{A in F} X_A^T X_A, X = S^1/2 C_act, and
-#!       V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2);
+#!       V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), NaN for den < 1e-10
+#!       (dark states put both D entries at roundoff), the NaN pattern equal;
 #!       diag(Dx) = (h_F + e_F) - (h_G + e_G) of the pair 0 -> m; 1e-10 on the pairs with
 #!       den = sqrt((D_mm - D_nn)^2 + 4 D_mn^2) >= 1e-3, 1e-10 + |E_n - E_m| 1e-13 / den on
-#!       every pair (dark states put both D entries at roundoff), |V_mn| <= |E_n - E_m| / 2;
+#!       every finite pair, |V_mn| <= |E_n - E_m| / 2;
 #!   (b) states by character from the fragment hole/particle populations (> 0.9 Omega):
 #!       LE_F (hole and particle on F) and CT_FG (hole on F, particle on G);
 #!   (c) physics: FED(LE_1, LE_2) decays as the dipole-dipole R^-3 (scan R = 5..10 A:
@@ -63,21 +64,25 @@ OPTS = {
 }
 
 
+# V_mn is NaN for den < DEN_FLOOR (den ~ 1e-12 for dark states, Omega < 1e-4: roundoff).
+DEN_FLOOR = 1.0e-10
+
+
 def two_state(D, E):
     n = len(E)
     V, den = np.zeros((n, n)), np.zeros((n, n))
     for m in range(n):
         for k in range(m + 1, n):
             den[m, k] = den[k, m] = np.sqrt((D[m, m] - D[k, k])**2 + 4 * D[m, k]**2)
-            V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den[m, k] if den[m, k] > 0 else np.nan
+            V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den[m, k] if den[m, k] >= DEN_FLOOR else np.nan
     return V, den
 
 
 # D entries are differences of O(1) products, reproducible to EPS_D absolute; the error
-# propagates as |dV| <~ |E_n - E_m| EPS_D / den, so pair (m, n) is held to
-# TOL + |E_n - E_m| EPS_D / den (den ~ 1e-12 for dark states, Omega < 1e-4, whose V_mn is
-# roundoff). Returns max |V - V_ref| over pairs with den >= 1e-3 and the worst ratio
-# |V - V_ref| / allowance over all pairs. Every pair obeys |V_mn| <= |E_n - E_m| / 2.
+# propagates as |dV| <~ |E_n - E_m| EPS_D / den, so a finite pair (m, n) is held to
+# TOL + |E_n - E_m| EPS_D / den. Returns max |V - V_ref| over pairs with den >= 1e-3 and the
+# worst ratio |V - V_ref| / allowance over the finite pairs. Every pair obeys
+# |V_mn| <= |E_n - E_m| / 2.
 EPS_D = 1.0e-13
 
 

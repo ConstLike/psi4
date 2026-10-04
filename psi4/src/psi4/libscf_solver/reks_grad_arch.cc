@@ -278,12 +278,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 const double gap = std::abs(res.energies[m] - res.energies[k]);
                 if (gap < degen_tol)
                     outfile->Printf(
-                        "\n  Warning: %s of SI cassette %zu is quasi-degenerate with %s "
-                        "(|dE| = %.3e < REKS_GRAD_DEGEN_TOL %.1e Eh); its gradient and relaxed "
+                        "\n  Warning: %s (cassette %zu) is quasi-degenerate with %s "
+                        "(|dE| = %.3e Eh < REKS_GRAD_DEGEN_TOL = %.1e Eh); its gradient and relaxed "
                         "properties depend on the eigenvector chosen inside the degenerate "
                         "subspace.\n",
-                        report::state_label(spin2, m).c_str(), e,
-                        report::state_label(spin2, k).c_str(), gap, degen_tol);
+                        report::state_label(spin2, m, static_cast<int>(e)).c_str(), e,
+                        report::state_label(spin2, k, static_cast<int>(e)).c_str(), gap, degen_tol);
             }
             deck.targets.push_back(std::move(tg));
         }

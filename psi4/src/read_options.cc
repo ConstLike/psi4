@@ -1530,8 +1530,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_bool("GUESS_MIX", false);
         /*- Do write a MOLDEN output file?  If so, the filename will end in
         .molden, and the prefix is determined by |globals__writer_file_label|
-        (if set), or else by the name of the output file plus the name of
-        the current molecule. -*/
+        (if set), or else by the name of the output file without its extension
+        plus the name of the current molecule when it is named (not default),
+        with no process id. -*/
         options.add_bool("MOLDEN_WRITE", false);
         /*- Write a MOLDEN snapshot every N SCF iterations (0 = disabled). Filename:
         ``<prefix>.iter_<NNN>.molden``. Uses |scf__molden_with_virtual|. Independent of
@@ -1839,10 +1840,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             HAMILTONIAN, SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are
             exported from REKS_REPORT_LEVEL 3 up. An entry may not exceed its
             cassette's dimension; every count is clamped to the physical state
-            count. Absent: all states, except that a cassette of 8 or more
-            active orbitals whose dimension exceeds 50 stores its first 50
-            states (an (8,8) full board has 1934 configurations; its adiabatic
-            1-RDM alone is 0.5 GB for all of them). Roots ordered in
+            count. Absent: all states, except that a cassette of 6 or more
+            active orbitals whose dimension exceeds 10 stores its first 10
+            states (the per-pair AO arrays of all 161 states of a (6,6) full
+            board grow as nbf and reach gigabytes at large nbf). Roots ordered in
             SI_REKS_GRAD, SI_REKS_NAC and SI_REKS_PROPERTY_FOR need not lie
             below it: their eigenvectors are always kept.
             Alias: REKS_SI_STORE_STATES (specify only one of the two; throws if
@@ -1894,6 +1895,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             transition charges, NTO the exciton Omega, M_TDM the transition
             dipoles. Config-space arrays follow REKS_REPORT_LEVEL 3. -*/
         options.add("SI_REKS_ANALYSIS", new ArrayType());
+        /*- Smallest |X(Sj) - X(Si)| printed in the state-to-state change tables
+            of the bond indices (MAYER_INDICES, WIBERG_LOWDIN_INDICES) and atomic
+            charges (MULLIKEN_CHARGES, LOWDIN_CHARGES, e); smaller changes print
+            "-", rows and tables without such a change are omitted. -*/
+        options.add_double("SI_REKS_ANALYSIS_CHANGE_MIN", 0.1);
         /*- SI state targeting, the single REKS surface-selection option:
             list-of-lists mirroring SI_REKS_CONFIGS. Inner list e = the
             0-indexed adiabatic physical roots of SI cassette e (sorted by
@@ -1976,9 +1982,17 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             delta_gh, asymmetry Delta_gh, relative tilt sigma, tilt heading
             theta_s, P (< 1 peaked), B (< 1 bifurcating), E_B - E_A) and the
             natom x 3 vectors "SSR CI G I J CASSETTE e" and
-            "SSR CI H I J CASSETTE e"; the printed table carries a warning
-            when E_B - E_A > 1e-3 Eh. -*/
+            "SSR CI H I J CASSETTE e". The topography table is printed when
+            E_B - E_A <= REKS_CI_TOPOGRAPHY_GAP, one line otherwise; the psivars
+            are published at any gap. -*/
         options.add("SI_REKS_NAC", new ArrayType());
+        /*- Largest gap E_B - E_A (Eh) of a SI_REKS_NAC pair at which the
+            conical-intersection topography table is printed. The parameters
+            assume a first-order (linear g, h) cone; at the default 5e-3 Eh
+            (0.14 eV) a typical point lies a few hundredths of a bohr from the
+            seam, where the second-order terms of the two surfaces stay a small
+            fraction of the gap. -*/
+        options.add_double("REKS_CI_TOPOGRAPHY_GAP", 5e-3);
         /*- Extended Koopmans' theorem ionization energies, pole strengths and
             Dyson orbitals (EKT-SSR; Filatov, M. et al. J. Chem. Theory Comput.
             2020, 16, 4276, Eq. 15-16), from the energy-derivative pair of the
@@ -2005,8 +2019,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Eigenvalues of the (relaxed) density at or below this are dropped
             from the EKT metric, negative ones included (the paper's threshold). -*/
         options.add_double("REKS_EKT_OCC_TOL", 1e-6);
-        /*- SA-REKS extra determinants: list-of-lists. Each inner list is one
-            Slater determinant's occupation vector [alpha(M) | beta(M)] of length
+        /*- SA-REKS extra microstates: list-of-lists. Each inner list is one
+            microstate's (Slater determinant's) occupation vector [alpha(M) | beta(M)] of length
             2*M (M = active orbitals), entries 0 or 1, summing to the active
             electron count. Each enters the SA ensemble (orbital optimization)
             with a fixed weight from SA_REKS_WEIGHTS but is absent from the SI
@@ -3638,7 +3652,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Do write a file containing the normal modes in Molden format?
        If so, the filename will end in .molden_normal_modes, and the prefix is
        determined by |globals__writer_file_label| (if set), or else by the name
-       of the output file plus the name of the current molecule. -*/
+       of the output file without its extension plus the name of the current
+       molecule when it is named (not default), with no process id. -*/
         options.add_bool("NORMAL_MODES_WRITE", false);
         /*- Do discount rotational degrees of freedom in a finite difference
         frequency calculation. Turned off at non-stationary geometries and
@@ -3920,8 +3935,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_bool("CC_LAMBDA", false);
         /*- Do write a MOLDEN output file?  If so, the filename will end in
         .molden, and the prefix is determined by |globals__writer_file_label|
-        (if set), or else by the name of the output file plus the name of
-        the current molecule. -*/
+        (if set), or else by the name of the output file without its extension
+        plus the name of the current molecule when it is named (not default),
+        with no process id. -*/
         options.add_bool("MOLDEN_WRITE", false);
         /*- Do Cholesky decomposition of the ERI tensor -*/
         options.add_bool("CHOLESKY", false);

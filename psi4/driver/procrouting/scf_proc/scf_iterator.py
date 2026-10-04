@@ -94,7 +94,8 @@ def scf_compute_energy(self):
         else:
             core.print_out("  Energy and/or wave function did not converge, but proceeding anyway.\n\n")
     else:
-        core.print_out("  Energy and wave function converged.\n\n")
+        core.print_out("\n  Energy and wave function converged.\n" if isinstance(self, core.REKS)
+                       else "  Energy and wave function converged.\n\n")
 
     scf_energy = self.finalize_energy()
     return scf_energy
@@ -255,8 +256,9 @@ def scf_initialize(self):
     is_dfjk = core.get_global_option('SCF_TYPE').endswith('DF')
     diis_rms = core.get_option('SCF', 'DIIS_RMS_ERROR')
     core.print_out("  ==> Iterations <==\n\n")
-    core.print_out("%s                        Total Energy        Delta E     %s |[F,P]|\n\n" %
-                   ("   " if is_dfjk else "", "RMS" if diis_rms else "MAX"))
+    core.print_out("%s                        Total Energy        Delta E     %s %s\n\n" %
+                   ("   " if is_dfjk else "", "RMS" if diis_rms else "MAX",
+                    "|[F,D]|" if isinstance(self, core.REKS) else "|[F,P]|"))
 
 
 def scf_iterate(self, e_conv=None, d_conv=None):
@@ -379,7 +381,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
 
     # Pre-loop MOLDEN dump of GUESS state. SAD path has no Ca yet, so skip.
     if molden_interval > 0 and not self.sad_:
-        molden_prefix = core.get_writer_file_prefix(self.molecule().name())
+        molden_prefix = p4util.molden_file_prefix(self.molecule().name())
         molden_dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
         self.write_molden(f"{molden_prefix}.iter_guess.molden", molden_dovirt, False)
 
@@ -547,7 +549,11 @@ def scf_iterate(self, e_conv=None, d_conv=None):
                 if hasattr(self, "get_iter_accel_labels"):
                     status.extend(self.get_iter_accel_labels())
                 if level_shift > 0 and Dnorm > core.get_option('SCF', 'LEVEL_SHIFT_CUTOFF'):
-                    status.append("SHIFT")
+                    # REKS::form_C applies no shift at iteration <= 0 nor on an ORB-GVB-DIIS
+                    # step (orbital rotation without Fock diagonalization).
+                    if not (isinstance(self, core.REKS) and
+                            (self.iteration_ <= 0 or "ORB-GVB-DIIS" in status)):
+                        status.append("SHIFT")
                     self.form_C(level_shift)
                 else:
                     self.form_C()
@@ -583,7 +589,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
 
         # Per-iteration MOLDEN snapshot. >=0 because HF::guess sets iteration_=-1 for READ/SAD.
         if molden_interval > 0 and self.iteration_ >= 0 and self.iteration_ % molden_interval == 0:
-            molden_prefix = core.get_writer_file_prefix(self.molecule().name())
+            molden_prefix = p4util.molden_file_prefix(self.molecule().name())
             molden_dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
             self.write_molden(f"{molden_prefix}.iter_{self.iteration_:03d}.molden", molden_dovirt, False)
 
@@ -930,8 +936,10 @@ def scf_print_energies(self):
 
 def scf_print_preiterations(self,small=False):
     # small version does not print Nalpha,Nbeta,Ndocc,Nsocc, e.g. for SAD guess where they are not
-    # available
+    # available; REKS prints it with its core / active / virtual partition instead
     ct = self.molecule().point_group().char_table()
+    is_reks = isinstance(self, core.REKS)
+    small = small or is_reks
 
     if not small:
         core.print_out("   -------------------------------------------------------\n")
@@ -963,6 +971,11 @@ def scf_print_preiterations(self,small=False):
             f"    Total  {self.nso():6d}  {self.nmo():6d}\n"
         )
         core.print_out("   -------------------------\n\n")
+        if is_reks:
+            n_core, n_act = self.get_Ncore(), self.n_active_orbitals()
+            n_act_e = int(round(core.get_option("SCF", "REKS")[0]))
+            core.print_out(f"    REKS orbitals: core {n_core} / active {n_act} ({n_act_e} electrons) / "
+                           f"virtual {self.nmo() - n_core - n_act}\n\n")
 
 
 # Bind functions to core.HF class

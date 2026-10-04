@@ -470,7 +470,7 @@ void export_wavefunction(py::module& m) {
              "must have that generation's active-geminal entries. Boundary clamping identical "
              "to guess_fon.",
              "gen"_a, "fon"_a, "s"_a = 0)
-        .def_static("state_label", &reks::report::state_label,
+        .def_static("state_label", static_cast<std::string (*)(int, int)>(&reks::report::state_label),
                     "Label of 0-based root k of a cassette of spin 2S = spin2: S<k> for a singlet, "
                     "T<k+1>, Q<k+1>, Sp, N, U, Tr for 2S = 2 .. 12.",
                     "spin2"_a, "k"_a)
@@ -538,6 +538,10 @@ void export_wavefunction(py::module& m) {
              "Returns the kept SI eigenvectors of cassette 0 as Matrix (rows = states: the "
              "stored, printed and ordered ones; columns = configs, always n)")
         .def("SI_overlap", &scf::REKS::SI_overlap, "Returns SI overlap matrix as Matrix (n x n)")
+        .def("references_block", &scf::REKS::references_block,
+             "The '==> References <==' output block (REKS_REPORT_LEVEL 3): the primary reference "
+             "of each method this run used, ACS style; nac = nonadiabatic couplings were computed",
+             "nac"_a = false)
         .def("mintshelper", &Wavefunction::mintshelper, "The MintsHelper object");
 
     m.def(
