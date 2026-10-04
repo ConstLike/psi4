@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace psi {
 namespace reks {
@@ -56,31 +57,32 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
 
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
 
-    // FON factors depend only on the snapshot, not on the block; cache once.
+    // FON factors depend only on the snapshot, not on the block.
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
                             fons, &f_interp, fon_cache);
 
-    // blk_ptr becomes the CSR row-pointer of a local-row adjacency: for each local
-    // row i (K_indices[i]), count the gamma blocks whose partner key_j also maps
-    // to a local index, once per direction (i->j and j->i).
-    const studio::GammaBlock* rdm_rows = si_cassette.gamma_block();
-    const int*                row_ptr  = si_cassette.gamma_row_ptr();
+    // blk_ptr: CSR row pointer of the local-row adjacency. Row i (K_indices[i]) counts
+    // the gamma blocks r in [row_ptr[K], row_ptr[K+1]) whose partner key_j maps to a
+    // local index, once per direction (i->j and j->i).
+    const studio::GammaBlocks rdm_rows = si_cassette.gamma_block();
+    const int64_t*            row_ptr  = si_cassette.gamma_row_ptr();
 
     // An entry lands in the row of both its ends, so a thread walking row i writes
     // into row j as well; the counters are per thread and reduced after the region.
     std::vector<size_t> blk_ptr(static_cast<size_t>(n_si) + 1, 0);
-    if (rdm_rows != nullptr && row_ptr != nullptr) {
+    if (!rdm_rows.empty() && row_ptr != nullptr) {
 #pragma omp parallel
         {
             std::vector<size_t> local(static_cast<size_t>(n_si), 0);
 #pragma omp for schedule(dynamic, 32) nowait
             for (int i = 0; i < n_si; ++i) {
                 const int K = si_cassette.K_indices[i];
-                for (int r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
-                    if (rdm_rows[r].key_j == K) continue;
-                    const int j = si_cassette.local_index(rdm_rows[r].key_j);
+                for (int64_t r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
+                    const int key_j = rdm_rows.key_j(r);
+                    if (key_j == K) continue;
+                    const int j = si_cassette.local_index(key_j);
                     if (j < 0) continue;
                     ++local[i];
                     ++local[j];
@@ -92,27 +94,27 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     }
     for (int i = 0; i < n_si; ++i) blk_ptr[i + 1] += blk_ptr[i];
 
-    // Entry packs local partner j (high bits) with gamma block r (low bits); an
-    // ascending sort per row slice orders the partners and carries r along. Keys are
-    // unique within a row, so the sorted slice does not depend on the fill order.
-    std::vector<uint64_t> blk(blk_ptr[n_si]);
-    if (rdm_rows != nullptr && row_ptr != nullptr) {
+    // Entry (local partner j, gamma block r); an ascending sort per row slice orders
+    // the partners and carries r along. Keys are unique within a row, so the sorted
+    // slice does not depend on the fill order.
+    std::vector<std::pair<int, int64_t>> blk(blk_ptr[n_si]);
+    if (!rdm_rows.empty() && row_ptr != nullptr) {
         std::vector<size_t> cur(blk_ptr.begin(), blk_ptr.end() - 1);
 #pragma omp parallel for schedule(dynamic, 32)
         for (int i = 0; i < n_si; ++i) {
             const int K = si_cassette.K_indices[i];
-            for (int r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
-                if (rdm_rows[r].key_j == K) continue;
-                const int j = si_cassette.local_index(rdm_rows[r].key_j);
+            for (int64_t r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
+                const int key_j = rdm_rows.key_j(r);
+                if (key_j == K) continue;
+                const int j = si_cassette.local_index(key_j);
                 if (j < 0) continue;
-                const uint64_t row = static_cast<uint64_t>(r);
                 size_t at_i, at_j;
 #pragma omp atomic capture
                 at_i = cur[i]++;
-                blk[at_i] = (static_cast<uint64_t>(j) << 32) | row;
+                blk[at_i] = {j, r};
 #pragma omp atomic capture
                 at_j = cur[j]++;
-                blk[at_j] = (static_cast<uint64_t>(i) << 32) | row;
+                blk[at_j] = {i, r};
             }
         }
     }
@@ -131,7 +133,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
         for (int i = 0; i < n_si; ++i) {
             size_t cnt = static_cast<size_t>(N_act);
             for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
-                const studio::GammaBlock& br = rdm_rows[static_cast<int>(blk[z] & 0xffffffffu)];
+                const studio::GammaBlock br = rdm_rows[blk[z].second];
                 cnt += static_cast<size_t>(
                     si_cassette.count_RDM_cells(br.cell_off, br.cell_n, N_act, seen.data()));
             }
@@ -175,13 +177,12 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
             size_t at = out.row_ptr[i];
             bool diagonal_done = false;
             for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
-                const int L = static_cast<int>(blk[z] >> 32);
-                const int r = static_cast<int>(blk[z] & 0xffffffffu);
+                const int L = blk[z].first;
                 if (!diagonal_done && L > i) {
                     emit_diagonal(i, at);
                     diagonal_done = true;
                 }
-                const studio::GammaBlock& br = rdm_rows[r];
+                const studio::GammaBlock br = rdm_rows[blk[z].second];
                 // The catalog stores the block under its lower key with the partner as
                 // key_j; a row reached through the partner end holds the transpose.
                 const bool transpose = br.key_j != si_cassette.K_indices[L];

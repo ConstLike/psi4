@@ -1,6 +1,6 @@
 {
-  "_doc": "REKS Studio merged multi-sector catalog ABI for Psi4 (reksMM.bin); hashed into REKS_LAYOUT_FINGERPRINT, loader fails closed on mismatch. One blob holds every spin sector of one (N,M): a global microstate table, sector-blocked configurations, and a SectorEntry per sector giving its spin, config span and pool origins; ids into the sector-local pools are counted from those origins. Absolute offsets are 64-bit, pool indices int32; an empty pool has offset 0. The header carries the offset of every pool and a count only where nothing else gives it: a pool's extent is what its references reach -- the last selector id, the last window end, the last CSR boundary -- so a count that equals a neighbour or a reachable end is not stored. Coefficients live once in coeff_palette; a value row is one packed int64 of (coefficient id, factor window length, window start) to the widths in value_meta. Term and cell windows tile their pool, so each is one CSR boundary array. A weight cell is keyed by its row number, one per configuration; a gamma block's key_i is a CSR pointer over the configurations, and a pair may carry a gamma block without a pair record. A geminal is a window into geminal_orbitals, of any width. The transition 1-RDM is signed and directed: a cell is (p, q) holding gamma^{jk}_{pq} with its sign, gamma^{kj} is the transpose, and the symmetric matrix is 0.5*(G + G^T). The shared-determinant table is held BY determinant: shared_det_row_ptr is a CSR pointer over the microstates, and a holder under microstate L says config K expands over it with the coefficient in shared_det_term[term] -- one term, because a determinant fixes the orbital occupancies and those fix the FON monomial. The pair form of the same thing -- the determinants two configs share -- is what a consumer builds from it, summing sum_D c_{jD} nabla c_{kD} for the derivative coupling's FON channel; storing it that way instead would spell a determinant m configs hold m(m-1)/2 times over. A configuration's structure travels as numbers in config_meta -- its type, pairing scheme and Psi_1/Psi_2 counts -- so selecting on it never reads the label back apart; the labels themselves stay because they are what a user types and what a report prints. There is no Psi_T count because it would be a third copy of one number: a configuration's triplet-coupled units are the sector's spin, so it equals SectorEntry.spin2 / 2 for every configuration of the sector. tile_palette is the run's active MO-ERI tiles, the whole of what a pair's four-orbital couplings ask of the integrals.",
-  "format_version": 14,
+  "_doc": "REKS Studio merged multi-sector catalog ABI for Psi4 (reksMM.bin); hashed into REKS_LAYOUT_FINGERPRINT, loader fails closed on mismatch. One blob holds every spin sector of one (N,M): a global microstate table, sector-blocked configurations, and a SectorEntry per sector giving its spin, config span and pool origins; ids into the sector-local pools are counted from those origins. An integer that counts or indexes a pool growing with the configuration pairs -- value rows, windows, factor references, CSR boundaries, byte offsets -- is 64-bit; an integer naming a table bounded by the active space (orbitals, microstates, configurations, coefficients, FON values, factors, tiles) is int32. An empty pool has offset 0. The header carries the offset of every pool, and a count wherever reaching the extent otherwise means decoding a varint stream or scanning a pair-scaling pool; a count equal to a neighbouring field, to the last boundary of a CSR array of known length, or to what a scan of an active-space-bounded pool reaches is not stored. Coefficients live once in coeff_palette; a value row names its coefficient by id and its FON monomial by the id of a window of factor_window. Term and cell windows tile their pool, so each is one CSR boundary array. A weight cell is keyed by its row number, one per configuration; a gamma block's key_i is a CSR pointer over the configurations, and a pair may carry a gamma block without a pair record. A geminal is a window into geminal_orbitals, of any width. The transition 1-RDM is signed and directed: a cell is (p, q) holding gamma^{jk}_{pq} with its sign, gamma^{kj} is the transpose, and the symmetric matrix is 0.5*(G + G^T). The shared-determinant table is held BY determinant: shared_det_row_ptr is a CSR pointer over the microstates, and a holder under microstate L says config K expands over it with the coefficient and FON window of shared_det_term[term] -- one term, because a determinant fixes the orbital occupancies and those fix the FON monomial. The pair form of the same thing -- the determinants two configs share -- is what a consumer builds from it, summing sum_D c_{jD} nabla c_{kD} for the derivative coupling's FON channel; storing it that way instead would spell a determinant m configs hold m(m-1)/2 times over. A configuration's structure travels as numbers in config_meta -- its type, pairing scheme and Psi_1/Psi_2 counts -- so selecting on it never reads the label back apart; the labels themselves stay because they are what a user types and what a report prints. There is no Psi_T count because it would be a third copy of one number: a configuration's triplet-coupled units are the sector's spin, so it equals SectorEntry.spin2 / 2 for every configuration of the sector. tile_palette is the run's active MO-ERI tiles, the whole of what a pair's four-orbital couplings ask of the integrals.",
+  "format_version": 18,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -8,8 +8,31 @@
       "kFactorInterp": 2
     }
   },
-  "_pair_windows_doc": "Each pair owns one contiguous block of the pair stream starting at pair_stream_off[p]; the blocks lie back to back in pair order, so the stream runs from pair_stream_off[0] to the end of the last block and the header names no extent for it. The block opens with one plain LEB128 (no zigzag) giving the byte length of the dependency windows that follow it; `dependency_windows` says how many of `order` those are, and the value windows follow them. Windows come in `order` with the element counts the pair's PairShape gives -- past damped, PairShape holds one count per window in that same order, the geminal reads taking one field per generation -- so the block is read by decoding it and no per-window offset is stored. A reader wanting only the values skips the dependencies by the prefix instead of decoding them; a reader wanting only the dependencies stops after them. microstate_dep, geminal_dep and tile_dep hold global ids (microstates, geminals, tile_palette rows); the five ref windows hold ids local to the sector owning key_i, counted from that sector's SectorEntry origins. n_msenergy_ref counts ELEMENTS, not ints: an element is (microstate, value id), two ints, so the window holds msenergy_ref_ints_per_element * n_msenergy_ref ints.",
+  "_pair_windows_doc": "Each pair owns one contiguous block of the pair stream starting at pair_stream_off[p]; the blocks lie back to back in pair order, filling the pair_stream_bytes from off_pair_stream. The block opens with one plain LEB128 (no zigzag) giving the byte length of the dependency windows that follow it; `dependency_windows` says how many of `order` those are, and the value windows follow them. Windows come in `order` with the element counts the pair's PairShape gives -- past damped, PairShape holds one count per window in that same order, the geminal reads taking one field per generation -- so the block is read by decoding it and no per-window offset is stored. A reader wanting only the values skips the dependencies by the prefix instead of decoding them; a reader wanting only the dependencies stops after them. microstate_dep, geminal_dep and tile_dep hold global ids (microstates, geminals, tile_palette rows); the five ref windows hold 64-bit ids local to the sector owning key_i, counted from that sector's SectorEntry origins. n_msenergy_ref counts ELEMENTS, not ints: an element is (microstate, value id), two ints, so the window holds msenergy_ref_ints_per_element * n_msenergy_ref ints. A `lag2_delta_coded` window keeps its ints interleaved per element and codes each against the same int of the previous element: ms_0, id_0, ms_1 - ms_0, id_1 - id_0, ..., the chain restarting at zero per window; element k is (ms_k, id_k), in stored order. Each window has a mode, the PairShape field `m_` plus its name (one per generation for the geminal reads), named by `window_modes`: own is coded as above; copy equals the window's reference and takes no bytes; shift is the reference plus one constant c != 0 added to every int of it (both ints of a msenergy_ref element), stored as one zigzag LEB128 c. The reference of a pair's window is the last non-empty window of the same kind earlier in the same CSR row (same key_i), each geminal generation being its own kind; a window with no reference is own, an empty window is own and holds no bytes, and a copy or shift window has the reference's element count. So a pair is decodable from the start of its row, not on its own: a reader that skips pairs still keeps each kind's reference current through them. Dependency windows reference only dependency windows and value windows only value windows, so a reader of the values alone skips the dependencies by the prefix, which counts the dependency windows' bytes as stored, and needs no dependency state.",
   "_pack_columns_doc": "threeorb_selector and fourorb_selector are selector rows (index id, value id) indexed by the row id threeorb_ref/fourorb_ref carry. Each is stored as two delta+zigzag varint columns, the whole index column then the whole value column, n_*_selector values each, spanning *_selector_bytes from off_*_selector. The delta chain runs continuously down the whole column, across sectors; the decoded ids are sector-local, counted from the origins of the sector owning the row, and a row's sector is where its index falls among the sectors' base_*_selector.",
+  "_columns_doc": "The flat integer arrays of the blob. A column with a struct pack holds each element as the one little-endian integer its pack spells; the element's width and alignment follow from it, and one indexing a growing pool (pair_row_ptr, gamma_row_ptr, shared_det_row_ptr) is 64-bit. A column whose row count grows with the pairs has pack `for` and is stored frame-of-reference as a one-field FOR pool, see `_for_doc`.",
+  "_for_doc": "A FOR pool of n rows and fields f_1..f_k (k >= 1: a `for_structs` pool has its struct's fields, a column of pack `for` one field) is two regions. records: n records of S = w_1 + ... + w_k bytes, no padding, starting 8-aligned; record r holds o_j(r) = f_j[r] - bases[r / B][j] (mod 2^64) as a little-endian unsigned integer of w_j bytes, j = 1..k in field order, B = for_block. bases: int64[nb][k], nb = ceil(n / B), 8-aligned, interleaved per block: bases[b][j] = min of f_j over rows bB .. min(bB + B, n) - 1. So f_j[r] = bases[r / B][j] + o_j(r) (mod 2^64), exact for every int64 value. w_j in 1, 2, 4, 8 is the narrowest width holding field j's largest block spread (max - min, as unsigned 64-bit) over the pool. Header fields per pool: off_<pool> (records), offb_<pool> (bases), and w_<pool>_<field> per field of a struct pool, w_<pool> for a column. Its row count is the one the header already gives the column or pool. An empty pool has its offsets and widths zero.",
+  "for_block": 4096,
+  "columns": {
+    "pair_row_ptr": {"pack": "<q"},
+    "pair_key_j": {"pack": "for"},
+    "pair_shape_ref": {"pack": "for"},
+    "pair_stream_off": {"pack": "for"},
+    "gamma_row_ptr": {"pack": "<q"},
+    "cell_window": {"pack": "for"},
+    "term_window": {"pack": "for"},
+    "factor_ref": {"pack": "for"},
+    "factor_window": {"pack": "for"},
+    "diag_factor_ref": {"pack": "for"},
+    "fon_value_ref": {"pack": "<i"},
+    "sa_default": {"pack": "<i"},
+    "config_label": {"pack": "<I"},
+    "config_definition": {"pack": "<I"},
+    "config_types": {"pack": "<I"},
+    "config_dep_windows": {"pack": "<i"},
+    "geminal_orbitals": {"pack": "<i"},
+    "shared_det_row_ptr": {"pack": "<q"}
+  },
   "pack_columns": {
     "order": [
       "index_id",
@@ -17,6 +40,7 @@
     ],
     "codec": "leb128_zigzag",
     "plain_coded": [],
+    "lag2_delta_coded": [],
     "delta_coded": [
       "index_id",
       "value_id"
@@ -35,8 +59,14 @@
     ],
     "dependency_windows": 3,
     "msenergy_ref_ints_per_element": 2,
+    "window_modes": {
+      "own": 0,
+      "copy": 1,
+      "shift": 2
+    },
     "codec": "leb128_zigzag",
-    "plain_coded": [
+    "plain_coded": [],
+    "lag2_delta_coded": [
       "msenergy_ref"
     ],
     "delta_coded": [
@@ -49,14 +79,9 @@
       "overlap_ref"
     ]
   },
-  "_value_meta_doc": "The five coupling value pools and the diagonal term pool name their coefficient by its id in coeff_palette instead of carrying the double. A row is one int64 word: bits [0, coeff_bits) the id, the next fon_n_bits the length of the row's factor window in factor_ref, the next fon_off_bits its start, the sign bit clear. Every ceiling already bounds the generator's own key -- the id at coeff_bits is the width the emission's value-pool key packs it in, a window holds at most 2*(2*8+1) = 34 factors, and the start addresses 5.5e11 factor rows -- so the record narrows nothing.",
-  "value_meta": {
-    "coeff_bits": 18,
-    "fon_n_bits": 6,
-    "fon_off_bits": 39
-  },
+  "_value_rows_doc": "A value row names its FON window (window, sector-local) and its coefficient (coeff, an index into coeff_palette); a one-orbital row adds its Lagrangian pair. The value pools are `for_structs` pools: row k of fourorb_value is record k of off_fourorb_value, (window, coeff) as offsets of w_fourorb_value_window and w_fourorb_value_coeff bytes, each added to its field's base of block k / for_block at offb_fourorb_value. Window g = base_factor_window + window spans factor_ref[factor_window[g] : factor_window[g + 1]); window 0 of every sector is the empty product. factor_window holds n_factor_window + 1 entries, the last being the extent of factor_ref.",
   "header": {
-    "size": 512,
+    "size": 976,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -82,48 +107,144 @@
       "n_pairs",
       "off_pair_row_ptr",
       "off_pair_key_j",
+      "offb_pair_key_j",
+      "w_pair_key_j",
       "off_pair_shape_ref",
+      "offb_pair_shape_ref",
+      "w_pair_shape_ref",
       "off_pair_stream_off",
+      "offb_pair_stream_off",
+      "w_pair_stream_off",
       "n_pair_shape",
       "off_pair_shape",
+      "off_pair_stream",
+      "pair_stream_bytes",
       "n_factor",
       "off_factor",
       "off_factor_ref",
+      "offb_factor_ref",
+      "w_factor_ref",
+      "n_factor_window",
+      "off_factor_window",
+      "offb_factor_window",
+      "w_factor_window",
+      "n_threeorb_index",
       "off_threeorb_index",
+      "n_threeorb_value",
       "off_threeorb_value",
+      "offb_threeorb_value",
+      "w_threeorb_value_window",
+      "w_threeorb_value_coeff",
       "n_threeorb_selector",
       "off_threeorb_selector",
       "threeorb_selector_bytes",
+      "n_fourorb_index",
       "off_fourorb_index",
+      "n_fourorb_value",
       "off_fourorb_value",
+      "offb_fourorb_value",
+      "w_fourorb_value_window",
+      "w_fourorb_value_coeff",
       "n_fourorb_selector",
       "off_fourorb_selector",
       "fourorb_selector_bytes",
       "n_oneorb_row",
       "off_oneorb_row",
+      "offb_oneorb_row",
+      "w_oneorb_row_window",
+      "w_oneorb_row_coeff",
+      "w_oneorb_row_pair",
+      "n_msenergy_value",
       "off_msenergy_value",
+      "offb_msenergy_value",
+      "w_msenergy_value_window",
+      "w_msenergy_value_coeff",
+      "n_overlap_value",
       "off_overlap_value",
+      "offb_overlap_value",
+      "w_overlap_value_window",
+      "w_overlap_value_coeff",
       "off_weight_cell",
       "n_gamma_block",
       "off_gamma_row_ptr",
       "off_gamma_block",
+      "offb_gamma_block",
+      "w_gamma_block_cell_off",
+      "w_gamma_block_key_j",
+      "w_gamma_block_cell_n",
       "n_shared_det_rows",
       "off_shared_det_row_ptr",
       "off_shared_det_holder",
+      "n_shared_det_term",
       "off_shared_det_term",
-      "off_shared_det_factor",
       "off_fon_value",
       "off_fon_value_ref",
       "off_diag_factor_ref",
+      "offb_diag_factor_ref",
+      "w_diag_factor_ref",
+      "n_cell_index",
       "off_cell_index",
+      "n_cell_window",
       "off_cell_window",
+      "offb_cell_window",
+      "w_cell_window",
+      "n_cell_ref",
       "off_cell_ref",
+      "offb_cell_ref",
+      "w_cell_ref_window",
+      "w_cell_ref_cell_index",
+      "n_coeff_palette",
       "off_coeff_palette",
+      "n_term_window",
       "off_term_window",
+      "offb_term_window",
+      "w_term_window",
+      "n_term_ref",
       "off_term_ref",
+      "offb_term_ref",
+      "w_term_ref_window",
+      "w_term_ref_coeff",
       "n_sectors",
       "off_sectors"
     ]
+  },
+  "for_structs": {
+    "ValueRow": {
+      "fields": [
+        "window",
+        "coeff"
+      ]
+    },
+    "OneOrbRow": {
+      "_doc": "One one-orbital eps_pq row: its FON window and coefficient as in ValueRow, and the Lagrangian pair it belongs to.",
+      "fields": [
+        "window",
+        "coeff",
+        "pair"
+      ]
+    },
+    "CellRef": {
+      "_doc": "One diagonal cell: its term window, whose boundaries cell_window[window], cell_window[window + 1] span term_ref, and its (p, q) as a row of cell_index.",
+      "fields": [
+        "window",
+        "cell_index"
+      ]
+    },
+    "TermRef": {
+      "_doc": "One diagonal term: its FON window, whose boundaries term_window[window], term_window[window + 1] span diag_factor_ref, and its coefficient as a row of coeff_palette.",
+      "fields": [
+        "window",
+        "coeff"
+      ]
+    },
+    "GammaBlock": {
+      "_doc": "One 1-RDM block of a pair: its cell window (cell_off, cell_n) and its second config key_j; key_i is the CSR row of gamma_row_ptr covering it.",
+      "fields": [
+        "cell_off",
+        "key_j",
+        "cell_n"
+      ]
+    }
   },
   "structs": {
     "OccupationFactor": {
@@ -164,24 +285,6 @@
       "fields": [
         "p",
         "q"
-      ]
-    },
-    "ValueRow": {
-      "pack": "<q",
-      "size": 8,
-      "align": 8,
-      "fields": [
-        "word"
-      ]
-    },
-    "OneOrbRow": {
-      "_doc": "One one-orbital eps_pq row: the Lagrangian pair it belongs to and its value word, index and value in one record.",
-      "pack": "<iq",
-      "size": 12,
-      "align": 4,
-      "fields": [
-        "pair",
-        "word"
       ]
     },
     "GeminalTemplate": {
@@ -225,8 +328,8 @@
       ]
     },
     "WeightCell": {
-      "pack": "<2i",
-      "size": 8,
+      "pack": "<qi",
+      "size": 12,
       "align": 4,
       "fields": [
         "cell_off",
@@ -234,32 +337,22 @@
       ]
     },
     "SharedDetHolder": {
-      "pack": "<2i",
-      "size": 8,
+      "pack": "<qi",
+      "size": 12,
       "align": 4,
       "fields": [
-        "config",
-        "term"
+        "term",
+        "config"
       ]
     },
     "SharedDetTerm": {
-      "pack": "<3i",
+      "_doc": "A shared-determinant term: the global id of its FON window in factor_window (no sector origin is added to it) and its coefficient as a row of coeff_palette.",
+      "pack": "<qi",
       "size": 12,
       "align": 4,
       "fields": [
-        "coeff",
-        "fon_off",
-        "fon_n"
-      ]
-    },
-    "GammaBlock": {
-      "pack": "<3i",
-      "size": 12,
-      "align": 4,
-      "fields": [
-        "key_j",
-        "cell_off",
-        "cell_n"
+        "window",
+        "coeff"
       ]
     },
     "Microstate": {
@@ -272,7 +365,7 @@
       ]
     },
     "ConfigDep": {
-      "_doc": "A configuration's dependency closure: the window of microstates its weight cells write and, per generation, the geminals they read. Each window is an absolute offset into an int32 run written ahead of the records, plus its length.",
+      "_doc": "A configuration's dependency closure: the window of microstates its weight cells write and, per generation, the geminals they read. Each window is an absolute offset into the config_dep_windows run written ahead of the records, plus its length.",
       "pack": "<{2 + 2*n_generations}Q",
       "size": "16 + 16*n_generations",
       "align": 8,
@@ -283,10 +376,10 @@
       ]
     },
     "PairShape": {
-      "pack": "<{8 + n_generations}i",
-      "size": "32 + 4*n_generations",
+      "pack": "<{15 + 2*n_generations}i",
+      "size": "60 + 8*n_generations",
       "align": 4,
-      "_doc": "damped flags a pair coupled through the four-orbital channel alone, whose contribution the consumer damps. Past it, one count per pair window, in `pair_windows.order` and named `n_` plus that window -- the geminal reads spending one field per generation. Reading the two declarations against each other is what turns a window's name into an index into this record. Every count is in elements: n_msenergy_ref counts (microstate, value id) elements of two ints each, every other window one int per element.",
+      "_doc": "damped flags a pair coupled through the four-orbital channel alone, whose contribution the consumer damps. Past it, one count per pair window, in `pair_windows.order` and named `n_` plus that window -- the geminal reads spending one field per generation -- then one mode per pair window in the same order, named `m_` plus that window, valued as `pair_windows.window_modes`. Reading the two declarations against each other is what turns a window's name into an index into this record. Every count is in elements: n_msenergy_ref counts (microstate, value id) elements of two ints each, every other window one int per element.",
       "fields": [
         "damped",
         "n_microstate_dep",
@@ -296,7 +389,15 @@
         "n_threeorb_ref",
         "n_oneorb_ref",
         "n_fourorb_ref",
-        "n_overlap_ref"
+        "n_overlap_ref",
+        "m_microstate_dep",
+        "m_geminal_dep[n_generations]",
+        "m_tile_dep",
+        "m_msenergy_ref",
+        "m_threeorb_ref",
+        "m_oneorb_ref",
+        "m_fourorb_ref",
+        "m_overlap_ref"
       ]
     },
     "Tile": {
@@ -322,8 +423,8 @@
     },
     "SectorEntry": {
       "_doc": "spin2 is 2S; config_start/config_count the sector's block of configurations; n_sa_default/off_sa_default its default SA ensemble as an int32 array. The base_* fields are where this sector's ids into each sector-local pool are counted from, in that pool's own rows; sectors ascend, so a sector's rows are the slice between its origin and the next sector's.",
-      "pack": "<5i4x11Q",
-      "size": 112,
+      "pack": "<5i4x12Q",
+      "size": 120,
       "align": 8,
       "fields": [
         "spin2",
@@ -341,7 +442,8 @@
         "base_fourorb_selector",
         "base_oneorb_row",
         "base_overlap_value",
-        "base_factor_ref"
+        "base_factor_ref",
+        "base_factor_window"
       ]
     }
   }

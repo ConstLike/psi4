@@ -68,23 +68,6 @@ const WeightCell* weight_row(const Catalog& cat, const uint8_t* base, int K) {
     return &rows[K];
 }
 
-// Index of the ordered config pair (K_i < K_j) in the CSR pair columns, -1 when the
-// catalog holds no coupling record for it. K_j ascends inside a row, so the row bisects.
-long long find_pair_index(const Catalog& cat, int K_i, int K_j) {
-    const int* row_ptr = cat.pair_row_ptr();
-    const int* key_j   = cat.pair_key_j();
-    if (row_ptr == nullptr || key_j == nullptr) return -1;
-    if (K_i < 0 || K_i >= cat.data->n_configs) return -1;
-    const long long end = row_ptr[K_i + 1];
-    long long lo = row_ptr[K_i], hi = end;
-    while (lo < hi) {
-        const long long mid = lo + (hi - lo) / 2;
-        if (key_j[mid] < K_j) lo = mid + 1;
-        else hi = mid;
-    }
-    return (lo < end && key_j[lo] == K_j) ? lo : -1;
-}
-
 }  // namespace
 
 // Dependency closure of K_indices: diagonal H[K,K] deps for every K, plus
@@ -136,8 +119,6 @@ Cassette make_cassette(Catalog                 catalog,
     // tiles. Pairs are stored once, in the CSR row of the lower key; one pass over
     // K_indices' rows reaches every pair with both ends in the cassette.
     if (role == CassetteRole::SI) {
-        const int* key_j   = catalog.pair_key_j();
-        const int* row_ptr = catalog.pair_row_ptr();
         const int n = static_cast<int>(c.K_indices.size());
 
         // A row's pairs are independent and every pair is reached once, so rows split
@@ -149,15 +130,15 @@ Cassette make_cassette(Catalog                 catalog,
             std::array<std::vector<uint8_t>, kMaxGen> gem_local;
             for (auto& stamps : gem_local) stamps.assign(n_gem_stamps, 0);
             std::vector<uint8_t> tile_local(n_tile_stamps, 0);
-            // Dependency windows are varint-coded in the blob; one buffer serves every pair.
-            std::vector<int> deps_scratch;
+            // Dependency windows are varint-coded in the blob; one cursor serves every row.
+            PairRowCursor cur(catalog, PairRowCursor::kDeps);
 
 #pragma omp for schedule(dynamic, 8)
             for (int i = 0; i < n; ++i) {
-                const int K_i = c.K_indices[i];
-                for (long long q = row_ptr[K_i]; q < row_ptr[K_i + 1]; ++q) {
-                    if (c.local_index(key_j[q]) < 0) continue;
-                    const PairDepsView pd = catalog.pair_deps(q, deps_scratch);
+                cur.seek_row(c.K_indices[i]);
+                while (cur.next()) {
+                    if (c.local_index(cur.key_j()) < 0) continue;
+                    const PairDepsView& pd = cur.deps();
                     for (int L : pd.microstate_dep) ms_local[L] = 1;
                     for (int gen = 0; gen < kMaxGen; ++gen)
                         for (int g : pd.geminal_dep[gen]) gem_local[gen][g] = 1;
@@ -297,7 +278,7 @@ void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
                             gen_i, g_i, c_i, gen_j, g_j, c_j, d2C_mixed);
 }
 
-int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons,
+int Cassette::compute_RDM_cells(int64_t cell_off, int cell_n, const FONSnapshot& fons,
                                 int N_active, bool transpose, RdmCell* out,
                                 const double* fon_cache) const {
     const BlockPools bp = catalog_.block_pools(catalog_.base);
@@ -305,7 +286,7 @@ int Cassette::compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fon
     return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, transpose, out);
 }
 
-int Cassette::count_RDM_cells(int cell_off, int cell_n, int N_active, unsigned char* seen) const {
+int Cassette::count_RDM_cells(int64_t cell_off, int cell_n, int N_active, unsigned char* seen) const {
     return count_rdm_cells(catalog_.block_pools(catalog_.base), cell_off, cell_n, N_active, seen);
 }
 
@@ -315,31 +296,26 @@ double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) co
     int a = K_i, b = K_j;
     if (a > b) std::swap(a, b);
     if (a == b) return 1.0;
-    const long long p = find_pair_index(catalog_, a, b);
-    if (p < 0) return 0.0;
-    const coupling::PairRef pr = catalog_.pair_ref(p);
-    if (pr.sh->n_overlap_ref == 0) return 0.0;
-    std::vector<int> scratch;
-    const coupling::PairValues win = catalog_.pair_values(p, scratch);
-    return coupling::eval_pair_S(win.overlap_ref, catalog_.factor(catalog_.base),
-                                 catalog_.factor_ref(catalog_.base),
-                                 catalog_.fon_value(catalog_.base),
-                                 catalog_.fon_value_ref(catalog_.base),
-                                 catalog_.coeff_palette(catalog_.base),
-                                 catalog_.overlap_value(catalog_.base), fons, nullptr);
+    if (a < 0 || a >= catalog_.data->n_configs) return 0.0;
+    // A pair decodes from the start of its row: walk row a up to partner b.
+    PairRowCursor cur(catalog_, PairRowCursor::kValues);
+    cur.seek_row(a);
+    if (!cur.find(b) || cur.shape().n_overlap_ref == 0) return 0.0;
+    return coupling::eval_pair_S(cur.values().overlap_ref, catalog_.coupling_pools(), fons,
+                                 nullptr);
 }
 
 int Cassette::n_shared_det_rows() const { return static_cast<int>(catalog_.data->n_shared_det_rows); }
-const int*             Cassette::shared_det_row_ptr() const { return catalog_.shared_det_row_ptr(catalog_.base); }
+const int64_t*         Cassette::shared_det_row_ptr() const { return catalog_.shared_det_row_ptr(catalog_.base); }
 const SharedDetHolder* Cassette::shared_det_holder()  const { return catalog_.shared_det_holder(catalog_.base); }
 
-void Cassette::eval_shared_det_coeff_jet(int term, const FONSnapshot& fons,
+void Cassette::eval_shared_det_coeff_jet(int64_t term, const FONSnapshot& fons,
                                          int gen, int g, int comp, double& value, double& deriv) const {
     const uint8_t* base = catalog_.base;
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_shared_det_term_jet(catalog_.shared_det_term(base)[term],
-                             catalog_.shared_det_factor(base),
+    eval_shared_det_term_jet(catalog_.shared_det_term(base)[term], catalog_.factor(base),
+                             catalog_.factor_ref(base), catalog_.factor_window(base),
                              catalog_.coeff_palette(base), catalog_.fon_value(base),
                              catalog_.fon_value_ref(base), fons, dctx,
                              gen, g, comp, value, deriv);

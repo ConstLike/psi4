@@ -68,17 +68,14 @@ std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette
         return x;
     };
 
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j   = si_cassette.pair_key_j();
-    if (row_ptr != nullptr && key_j != nullptr) {
-        for (int i = 0; i < n; ++i) {
-            const int K_i = si_cassette.K_indices[i];
-            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-                const int j = si_cassette.local_index(key_j[p]);
-                if (j < 0 || si_cassette.pair_ref(p).sh->n_overlap_ref == 0) continue;
-                const int ri = find(i), rj = find(j);
-                if (ri != rj) parent[ri] = rj;
-            }
+    studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
+    for (int i = 0; i < n; ++i) {
+        cur.seek_row(si_cassette.K_indices[i]);
+        while (cur.next()) {
+            const int j = si_cassette.local_index(cur.key_j());
+            if (j < 0 || cur.shape().n_overlap_ref == 0) continue;
+            const int ri = find(i), rj = find(j);
+            if (ri != rj) parent[ri] = rj;
         }
     }
 
@@ -145,59 +142,49 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // diagonal filled above and the pair's damped flag.
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
 
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j   = si_cassette.pair_key_j();
-    thread_local std::vector<int> win_scratch;
+    const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
 
     // One visit per pair, one window decode for both channels; writes disjoint
     // across iterations. Row lengths vary widely -- dynamic scheduling.
-#pragma omp parallel for schedule(dynamic, 8)
-    for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        double* const H_row_i = H_data + static_cast<size_t>(i) * stride;
-        const int c = S.block_of[i];
-        const int b = S.dim(c);
-        double* const tile = S.tile(c);
-        for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-            const int j = si_cassette.local_index(key_j[p]);
-            if (j < 0) continue;
+#pragma omp parallel
+    {
+        studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
+#pragma omp for schedule(dynamic, 8)
+        for (int i = 0; i < n; ++i) {
+            double* const H_row_i = H_data + static_cast<size_t>(i) * stride;
+            const int c = S.block_of[i];
+            const int b = S.dim(c);
+            double* const tile = S.tile(c);
+            cur.seek_row(si_cassette.K_indices[i]);
+            while (cur.next()) {
+                const int j = si_cassette.local_index(cur.key_j());
+                if (j < 0) continue;
 
-            const studio::coupling::PairRef pr = si_cassette.pair_ref(p);
-            const studio::coupling::PairValues win =
-                si_cassette.pair_values(p, win_scratch);
-            double H_ij = studio::coupling::eval_pair_H(
-                win, si_cassette.factor(),
-                si_cassette.factor_ref(),
-                si_cassette.fon_value(), si_cassette.fon_value_ref(),
-                si_cassette.coeff_palette(), si_cassette.msenergy_value(),
-                si_cassette.threeorb_index(), si_cassette.threeorb_value(),
-                packs.threeorb.data(),
-                si_cassette.fourorb_index(), si_cassette.fourorb_value(),
-                packs.fourorb.data(),
-                si_cassette.oneorb_row(), fons, E_L,
-                reel.fock_aa_row, reel.fock_aa, si_cassette.n_active_orbitals(),
-                *active_eri, lagrangians, fon_cache.data());
+                const studio::coupling::PairShape& sh = cur.shape();
+                const studio::coupling::PairValues& win = cur.values();
+                double H_ij = studio::coupling::eval_pair_H(
+                    win, cp, packs, fons, E_L,
+                    reel.fock_aa_row, reel.fock_aa, si_cassette.n_active_orbitals(),
+                    *active_eri, lagrangians, fon_cache.data());
 
-            // H_ii, H_jj: written by the earlier loop, already final here.
-            if (b50_active && pr.sh->damped) {
-                const double dE = H_row_i[i] - H_data[static_cast<size_t>(j) * stride + j];
-                const double dE4 = dE * dE * dE * dE;
-                H_ij *= kDampScale * std::exp(-kDampExponent * dE4);
+                // H_ii, H_jj: written by the earlier loop, already final here.
+                if (b50_active && sh.damped) {
+                    const double dE = H_row_i[i] - H_data[static_cast<size_t>(j) * stride + j];
+                    const double dE4 = dE * dE * dE * dE;
+                    H_ij *= kDampScale * std::exp(-kDampExponent * dE4);
+                }
+
+                H_row_i[j] = H_ij;
+                H_data[static_cast<size_t>(j) * stride + i] = H_ij;
+
+                // No overlap channel: the sum is the tile's preset 0.0. Otherwise i and j
+                // share this block (overlap_blocks), so pos_of[j] indexes within the tile.
+                if (sh.n_overlap_ref == 0) continue;
+                const double S_ij =
+                    studio::coupling::eval_pair_S(win.overlap_ref, cp, fons, fon_cache.data());
+                tile[static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j]] = S_ij;
+                tile[static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i]] = S_ij;
             }
-
-            H_row_i[j] = H_ij;
-            H_data[static_cast<size_t>(j) * stride + i] = H_ij;
-
-            // No overlap channel: the sum is the tile's preset 0.0. Otherwise i and j
-            // share this block (overlap_blocks), so pos_of[j] indexes within the tile.
-            if (pr.sh->n_overlap_ref == 0) continue;
-            const double S_ij = studio::coupling::eval_pair_S(
-                win.overlap_ref, si_cassette.factor(),
-                si_cassette.factor_ref(), si_cassette.fon_value(),
-                si_cassette.fon_value_ref(), si_cassette.coeff_palette(),
-                si_cassette.overlap_value(), fons, fon_cache.data());
-            tile[static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j]] = S_ij;
-            tile[static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i]] = S_ij;
         }
     }
 }
@@ -355,13 +342,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     HamiltonianStats st;
     for (int K : si_cassette.K_indices) st.diag_terms += si_cassette.config_microstate_writes(K).n;
 
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j = si_cassette.pair_key_j();
-    if (row_ptr == nullptr || key_j == nullptr) return st;
-    const cp::ValueRow* ms_value = si_cassette.msenergy_value();
-    const cp::ValueRow* three_value = si_cassette.threeorb_value();
-    const cp::ValueRow* four_value = si_cassette.fourorb_value();
-    const cp::OneOrbRow* one_row = si_cassette.oneorb_row();
+    const cp::CouplingPools pools = si_cassette.coupling_pools();
 
     // Per thread: counts, and one mark per value index of each channel (grown on demand),
     // OR-merged afterwards into the distinct counts.
@@ -384,24 +365,24 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
 #endif
         HamiltonianStats& s = part[tid];
         auto& mark = seen[tid];
-        auto hit = [&](int c, int id) {
+        auto hit = [&](int c, int64_t id) {
             auto& m = mark[c];
-            if (id >= static_cast<int>(m.size())) m.resize(static_cast<size_t>(id) + 1, 0);
+            if (id >= static_cast<int64_t>(m.size())) m.resize(static_cast<size_t>(id) + 1, 0);
             m[id] = 1;
         };
-        std::vector<int> scratch;
+        studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
 #pragma omp for schedule(dynamic, 8)
         for (int i = 0; i < n; ++i) {
-            const int K_i = si_cassette.K_indices[i];
-            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-                if (si_cassette.local_index(key_j[p]) < 0) continue;
-                const cp::PairShape& sh = *si_cassette.pair_ref(p).sh;
+            cur.seek_row(si_cassette.K_indices[i]);
+            while (cur.next()) {
+                if (si_cassette.local_index(cur.key_j()) < 0) continue;
+                const cp::PairShape& sh = cur.shape();
                 ++s.n_coupled;
                 if (sh.n_overlap_ref > 0) {
                     ++s.overlap_pairs;
                     s.overlap_terms += sh.n_overlap_ref;
                 }
-                const cp::PairValues win = si_cassette.pair_values(p, scratch);
+                const cp::PairValues& win = cur.values();
                 const int n_ms = win.msenergy_ref.n / 2;
                 const int counts[kC] = {n_ms, win.threeorb_ref.n, win.oneorb_ref.n,
                                         win.fourorb_ref.n};
@@ -412,22 +393,24 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                 }
                 for (int t = 0; t < n_ms; ++t) {
                     hit(0, win.msenergy_ref[2 * t]);
-                    s.fon_factors += cp::word_fon_n(ms_value[win.msenergy_ref[2 * t + 1]].word);
+                    s.fon_factors += pools.val(pools.msenergy_value, win.msenergy_ref[2 * t + 1]).fon_n;
                 }
                 for (int t = 0; t < win.threeorb_ref.n; ++t) {
-                    const int sel = win.threeorb_ref[t];
-                    hit(1, packs.threeorb[2 * sel]);
-                    s.fon_factors += cp::word_fon_n(three_value[packs.threeorb[2 * sel + 1]].word);
+                    const cp::ThreeOrbTerm f =
+                        cp::gather_threeorb(pools, packs.threeorb.data(), win.threeorb_ref[t]);
+                    hit(1, f.index);
+                    s.fon_factors += f.fon_n;
                 }
                 for (int t = 0; t < win.oneorb_ref.n; ++t) {
-                    const cp::OneOrbRow& w = one_row[win.oneorb_ref[t]];
-                    hit(2, w.pair);
-                    s.fon_factors += cp::word_fon_n(w.word);
+                    const int64_t r = win.oneorb_ref[t];
+                    hit(2, pools.oneorb_row.pair(r));
+                    s.fon_factors += pools.val(pools.oneorb_row, r).fon_n;
                 }
                 for (int t = 0; t < win.fourorb_ref.n; ++t) {
-                    const int sel = win.fourorb_ref[t];
-                    hit(3, packs.fourorb[2 * sel]);
-                    s.fon_factors += cp::word_fon_n(four_value[packs.fourorb[2 * sel + 1]].word);
+                    const cp::FourOrbTerm g =
+                        cp::gather_fourorb(pools, packs.fourorb.data(), win.fourorb_ref[t]);
+                    hit(3, g.index);
+                    s.fon_factors += g.fon_n;
                 }
             }
         }
@@ -456,15 +439,12 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
 /// Coupled pairs of the cassette states whose catalog shape carries the damped flag.
 int damped_pairs(const studio::Cassette& si_cassette) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j = si_cassette.pair_key_j();
-    if (row_ptr == nullptr || key_j == nullptr) return 0;
+    studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
     int n_damped = 0;
     for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p)
-            if (si_cassette.local_index(key_j[p]) >= 0 && si_cassette.pair_ref(p).sh->damped)
-                ++n_damped;
+        cur.seek_row(si_cassette.K_indices[i]);
+        while (cur.next())
+            if (si_cassette.local_index(cur.key_j()) >= 0 && cur.shape().damped) ++n_damped;
     }
     return n_damped;
 }

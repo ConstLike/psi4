@@ -67,28 +67,6 @@ namespace psi {
 namespace reks {
 namespace studio {
 
-namespace coupling {
-
-// Reassemble a three-orbital row from its index and value pools, selected by the
-// (index id, value id) selector row, with the coefficient resolved through the palette.
-inline ThreeOrbTerm gather_threeorb(const ThreeOrbIndex* index, const ValueRow* value,
-                                    const int* selector, const Coeff* coeffs, int t) {
-    const ThreeOrbIndex& ip = index[selector[2 * t]];
-    const ValueRow&      vp = value[selector[2 * t + 1]];
-    return ThreeOrbTerm{ip.microstate, ip.p, ip.q, coeffs[word_coeff_id(vp.word)].coeff,
-                        word_fon_off(vp.word), word_fon_n(vp.word)};
-}
-
-inline FourOrbTerm gather_fourorb(const FourOrbIndex* index, const ValueRow* value,
-                                  const int* selector, const Coeff* coeffs, int t) {
-    const FourOrbIndex& ip = index[selector[2 * t]];
-    const ValueRow&     vp = value[selector[2 * t + 1]];
-    return FourOrbTerm{ip.p, ip.q, ip.r, ip.s, coeffs[word_coeff_id(vp.word)].coeff,
-                       word_fon_off(vp.word), word_fon_n(vp.word)};
-}
-
-}  // namespace coupling
-
 namespace {
 
 std::filesystem::path catalog_dir() {
@@ -160,13 +138,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 14u;
+constexpr uint32_t kBlobVersion   = 18u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x6467be6e307279b9ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x16a8b21e331065e3ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -197,11 +175,11 @@ void validate_preamble(const uint8_t* base, size_t size) {
 
 // Byte stride of the three record pools, sized from the header's own dimensions:
 // one occupation byte per active orbital per spin string, one window slot per FON
-// generation, one geminal count per FON generation. Mirrors reks_layout.json
-// Microstate/ConfigDep/PairShape.
+// generation, one geminal count and one geminal mode per FON generation. Mirrors
+// reks_layout.json Microstate/ConfigDep/PairShape.
 size_t microstate_stride(const CatalogData* h) { return 2u * h->n_active_orbitals; }
 size_t config_dep_stride(const CatalogData* h) { return 16u + 16u * h->n_generations; }
-size_t pair_shape_stride(const CatalogData* h) { return 32u + 4u * h->n_generations; }
+size_t pair_shape_stride(const CatalogData* h) { return 60u + 8u * h->n_generations; }
 
 // One LEB128 varint: seven value bits per byte, low group first, bit 7 set on every
 // byte but the last; `off` advances past the element.
@@ -223,16 +201,35 @@ long long varint_read(const uint8_t* data, uint64_t& off) {
     return static_cast<long long>((acc >> 1) ^ (~(acc & 1ull) + 1ull));
 }
 
-// `n` values of one varint window appended to `out`; `delta` decodes first
-// differences, the mode every ascending window is written in.
-void varint_window(const uint8_t* data, uint64_t& off, long long n, bool delta,
-                   std::vector<int>& out) {
-    int prev = 0;
-    for (long long k = 0; k < n; ++k) {
-        int v = static_cast<int>(varint_read(data, off));
-        if (delta) { v += prev; prev = v; }
-        out.push_back(v);
+// One pair window of n ints at `off`, decoded over its kind's reference `buf` (ref_n
+// ints): own codes each int against the one `lag` before it (v_i = d_i + v_{i-lag},
+// v_{i<lag} = d_i), copy is the reference, shift is the reference plus one zigzag
+// constant. An empty window takes no bytes and keeps the reference. Returns the
+// window's data, null when empty.
+template <class T>
+const T* pair_window(const uint8_t* data, uint64_t& off, int n, int mode, int lag,
+                     std::vector<T>& buf, int& ref_n) {
+    if (n == 0) return nullptr;
+    if (mode == coupling::kWindowOwn) {
+        if (static_cast<int>(buf.size()) < n) buf.resize(static_cast<size_t>(n));
+        T* v = buf.data();
+        for (int i = 0; i < n; ++i) {
+            const T d = static_cast<T>(varint_read(data, off));
+            v[i] = i >= lag ? d + v[i - lag] : d;
+        }
+        ref_n = n;
+        return v;
     }
+    if (ref_n != n)
+        throw PSIEXCEPTION("REKS catalog blob: a pair window of " + std::to_string(n) +
+                           " ints refers to a reference of " + std::to_string(ref_n) +
+                           " in its row");
+    if (mode == coupling::kWindowShift) {
+        const T c = static_cast<T>(varint_read(data, off));
+        T* v = buf.data();
+        for (int i = 0; i < n; ++i) v[i] += c;
+    }
+    return buf.data();
 }
 
 
@@ -313,13 +310,6 @@ void copy_occupations(std::array<int8_t, kMaxActiveOrb>& dst, const uint8_t* src
     for (int k = 0; k < n; ++k) dst[k] = static_cast<int8_t>(src[k]);
 }
 
-// Elements the five value channels occupy: msenergy_ref is plain-coded at two ints
-// per element, the other four are one each.
-long long pair_value_elements(const coupling::PairShape& sh) {
-    return 2ll * sh.n_msenergy_ref + sh.n_threeorb_ref + sh.n_oneorb_ref + sh.n_fourorb_ref +
-           sh.n_overlap_ref;
-}
-
 // Widen the three variable-stride pools into the fixed-layout records the runtime
 // indexes. The blob carries n_active_orbitals occupations per spin string and one
 // window slot per FON generation it declares; the tail up to kMaxActiveOrb / kMaxGen
@@ -349,29 +339,77 @@ void decode_records(CatalogRegistryEntry& e) {
             std::memcpy(&d.geminal[g], r + 16 + 16 * g, 2 * sizeof(uint64_t));
     }
 
-    // Shape palette, one count per pair window in pair-window order: damped, the
-    // microstate count, one geminal count per generation, the tile count, then the
-    // five value-channel counts.
+    // Shape palette, one count per pair window in pair-window order -- damped, the
+    // microstate count, one geminal count per generation, the tile count, the five
+    // value-channel counts -- then one mode per window in the same order.
     const size_t shape_stride = pair_shape_stride(h);
-    const auto* shapes = h->n_pair_shape > 0
-                             ? reinterpret_cast<const int*>(base + h->off_pair_shape)
-                             : nullptr;
+    const uint8_t* shapes = h->n_pair_shape > 0 ? base + h->off_pair_shape : nullptr;
     e.pair_shape.assign(static_cast<size_t>(h->n_pair_shape), coupling::PairShape{});
+    const int n_win = 7 + n_gen;   // windows past damped: microstate, n_gen geminals, tile, five values
     for (long long s = 0; s < h->n_pair_shape; ++s) {
-        const int* row = reinterpret_cast<const int*>(
-            reinterpret_cast<const uint8_t*>(shapes) + s * shape_stride);
-        // Widen the blob's n_gen geminal counts to kMaxGen; the tail reads as empty.
+        int row[15 + 2 * kMaxGen];
+        std::memcpy(row, shapes + s * shape_stride, shape_stride);
+        const int* mode = row + 1 + n_win;
+        for (int k = 0; k < n_win; ++k)
+            if (mode[k] != coupling::kWindowOwn && mode[k] != coupling::kWindowCopy &&
+                mode[k] != coupling::kWindowShift)
+                throw PSIEXCEPTION("REKS catalog blob: pair shape " + std::to_string(s) +
+                                   " carries window mode " + std::to_string(mode[k]));
+        // Widen the blob's n_gen geminal counts and modes to kMaxGen; the tail reads as
+        // empty, own windows.
         coupling::PairShape& ps = e.pair_shape[s];
         ps.damped = row[0];
         ps.deps.microstate_n = static_cast<uint32_t>(row[1]);
-        for (int g = 0; g < n_gen; ++g)
-            ps.deps.geminal_n[g] = static_cast<uint32_t>(row[2 + g]);
-        ps.deps.tile_n   = static_cast<uint32_t>(row[2 + n_gen]);
+        ps.dep_mode[0]       = static_cast<int8_t>(mode[0]);
+        for (int g = 0; g < n_gen; ++g) {
+            ps.deps.geminal_n[g]  = static_cast<uint32_t>(row[2 + g]);
+            ps.dep_mode[1 + g]    = static_cast<int8_t>(mode[1 + g]);
+        }
+        ps.deps.tile_n            = static_cast<uint32_t>(row[2 + n_gen]);
+        ps.dep_mode[1 + kMaxGen]  = static_cast<int8_t>(mode[1 + n_gen]);
         ps.n_msenergy_ref = row[3 + n_gen];
         ps.n_threeorb_ref = row[4 + n_gen];
         ps.n_oneorb_ref   = row[5 + n_gen];
         ps.n_fourorb_ref  = row[6 + n_gen];
         ps.n_overlap_ref  = row[7 + n_gen];
+        for (int c = 0; c < coupling::kValueKinds; ++c)
+            ps.value_mode[c] = static_cast<int8_t>(mode[2 + n_gen + c]);
+    }
+}
+
+// Offset widths of every non-empty FOR pool must be ones ForPool reads.
+void validate_for_widths(const CatalogData* h) {
+    struct Pool { const char* name; uint64_t off; int k; int64_t w[kForMaxFields]; };
+    const Pool pools[] = {
+        {"pair_key_j", h->off_pair_key_j, 1, {h->w_pair_key_j}},
+        {"pair_shape_ref", h->off_pair_shape_ref, 1, {h->w_pair_shape_ref}},
+        {"pair_stream_off", h->off_pair_stream_off, 1, {h->w_pair_stream_off}},
+        {"factor_ref", h->off_factor_ref, 1, {h->w_factor_ref}},
+        {"factor_window", h->off_factor_window, 1, {h->w_factor_window}},
+        {"threeorb_value", h->off_threeorb_value, 2,
+         {h->w_threeorb_value_window, h->w_threeorb_value_coeff}},
+        {"fourorb_value", h->off_fourorb_value, 2,
+         {h->w_fourorb_value_window, h->w_fourorb_value_coeff}},
+        {"oneorb_row", h->off_oneorb_row, 3,
+         {h->w_oneorb_row_window, h->w_oneorb_row_coeff, h->w_oneorb_row_pair}},
+        {"msenergy_value", h->off_msenergy_value, 2,
+         {h->w_msenergy_value_window, h->w_msenergy_value_coeff}},
+        {"overlap_value", h->off_overlap_value, 2,
+         {h->w_overlap_value_window, h->w_overlap_value_coeff}},
+        {"gamma_block", h->off_gamma_block, 3,
+         {h->w_gamma_block_cell_off, h->w_gamma_block_key_j, h->w_gamma_block_cell_n}},
+        {"diag_factor_ref", h->off_diag_factor_ref, 1, {h->w_diag_factor_ref}},
+        {"cell_window", h->off_cell_window, 1, {h->w_cell_window}},
+        {"cell_ref", h->off_cell_ref, 2, {h->w_cell_ref_window, h->w_cell_ref_cell_index}},
+        {"term_window", h->off_term_window, 1, {h->w_term_window}},
+        {"term_ref", h->off_term_ref, 2, {h->w_term_ref_window, h->w_term_ref_coeff}},
+    };
+    for (const Pool& p : pools) {
+        if (p.off == 0) continue;
+        for (int j = 0; j < p.k; ++j)
+            if (const int64_t w = p.w[j]; w != 1 && w != 2 && w != 4 && w != 8)
+                throw PSIEXCEPTION(std::string("REKS catalog blob: FOR pool ") + p.name +
+                                   " has a field of offset width " + std::to_string(w));
     }
 }
 
@@ -554,58 +592,75 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     return p;
 }
 
-coupling::PairValues decode_pair_values(const uint8_t* base, uint64_t off,
-                                        const coupling::PairShape& sh,
-                                        std::vector<int>& scratch) {
-    scratch.clear();
-    scratch.reserve(static_cast<size_t>(pair_value_elements(sh)));
-    // The block opens with the byte length of its dependency windows, which the value
-    // reader steps over. Channel order is the one reks_layout.json pair_windows fixes:
-    // msenergy_ref is plain-coded and holds two ints per element, every other window
-    // is a delta-coded ascending run.
-    off += varint_read_u(base, off);
-    varint_window(base, off, 2 * sh.n_msenergy_ref, false, scratch);
-    varint_window(base, off, sh.n_threeorb_ref, true, scratch);
-    varint_window(base, off, sh.n_oneorb_ref, true, scratch);
-    varint_window(base, off, sh.n_fourorb_ref, true, scratch);
-    varint_window(base, off, sh.n_overlap_ref, true, scratch);
+PairRowCursor::PairRowCursor(const Catalog& cat, unsigned what)
+    : base_(cat.base),
+      row_ptr_(cat.pair_row_ptr()),
+      key_j_col_(cat.pair_key_j()),
+      shape_ref_(cat.pair_shape_ref()),
+      stream_off_(cat.pair_stream_off()),
+      shapes_(cat.pair_shapes()),
+      what_(what) {}
 
-    size_t at = 0;
-    auto take = [&](int n) {
-        const IntSpan sp{ n ? scratch.data() + at : nullptr, n };
-        at += static_cast<size_t>(n);
-        return sp;
-    };
-    coupling::PairValues v;
-    v.msenergy_ref = take(2 * sh.n_msenergy_ref);
-    v.threeorb_ref = take(sh.n_threeorb_ref);
-    v.oneorb_ref   = take(sh.n_oneorb_ref);
-    v.fourorb_ref  = take(sh.n_fourorb_ref);
-    v.overlap_ref  = take(sh.n_overlap_ref);
-    return v;
+void PairRowCursor::seek_row(int K_i) {
+    // A blob without pairs has no row pointer: every row is empty.
+    p_   = row_ptr_ != nullptr ? row_ptr_[K_i] : 0;
+    end_ = row_ptr_ != nullptr ? row_ptr_[K_i + 1] : 0;
+    --p_;
+    dep_ref_n_.fill(0);
+    val_ref_n_.fill(0);
 }
 
-PairDepsView decode_pair_deps(const uint8_t* base, uint64_t off,
-                              const coupling::PairShape& sh, std::vector<int>& scratch) {
-    scratch.clear();
-    // The dependency windows follow the block's length prefix directly.
-    varint_read_u(base, off);
-    varint_window(base, off, sh.deps.microstate_n, true, scratch);
-    for (int g = 0; g < kMaxGen; ++g)
-        varint_window(base, off, sh.deps.geminal_n[g], true, scratch);
-    varint_window(base, off, sh.deps.tile_n, true, scratch);
+bool PairRowCursor::next() {
+    if (++p_ >= end_) return false;
+    key_j_ = static_cast<int>(key_j_col_[p_]);
+    sh_    = shapes_ + shape_ref_[p_];
+    if ((what_ & (kDeps | kValues)) == 0) return true;
 
-    size_t at = 0;
-    auto take = [&](uint32_t n) {
-        const IntSpan sp{ n ? scratch.data() + at : nullptr, static_cast<int>(n) };
-        at += n;
-        return sp;
-    };
-    PairDepsView v;
-    v.microstate_dep = take(sh.deps.microstate_n);
-    for (int g = 0; g < kMaxGen; ++g) v.geminal_dep[g] = take(sh.deps.geminal_n[g]);
-    v.tile_dep = take(sh.deps.tile_n);
-    return v;
+    using namespace coupling;
+    const PairShape& sh = *sh_;
+    uint64_t off = static_cast<uint64_t>(stream_off_[p_]);
+    // The block opens with the byte length of its dependency windows; the value windows
+    // follow them. Window order and codecs are reks_layout.json pair_windows': the
+    // dependency windows and four value windows delta-coded (lag 1), msenergy_ref
+    // lag-2 delta over its interleaved (L, value id) ints.
+    const uint64_t dep_bytes = varint_read_u(base_, off);
+    const uint64_t dep_end   = off + dep_bytes;
+    if (what_ & kDeps) {
+        auto dep = [&](int kind, uint32_t n) {
+            const int* d = pair_window(base_, off, static_cast<int>(n), sh.dep_mode[kind], 1,
+                                       dep_buf_[kind], dep_ref_n_[kind]);
+            return IntSpan{d, static_cast<int>(n)};
+        };
+        deps_.microstate_dep = dep(0, sh.deps.microstate_n);
+        for (int g = 0; g < kMaxGen; ++g) deps_.geminal_dep[g] = dep(1 + g, sh.deps.geminal_n[g]);
+        deps_.tile_dep = dep(1 + kMaxGen, sh.deps.tile_n);
+        if (off != dep_end)
+            throw PSIEXCEPTION("REKS catalog blob: pair " + std::to_string(p_) +
+                               " dependency windows end off their length prefix");
+    }
+    if (what_ & kValues) {
+        off = dep_end;
+        auto val = [&](int kind, int n, int lag) {
+            const int64_t* d = pair_window(base_, off, n, sh.value_mode[kind], lag,
+                                           val_buf_[kind], val_ref_n_[kind]);
+            return I64Span{d, n};
+        };
+        values_.msenergy_ref = val(0, 2 * sh.n_msenergy_ref, 2);
+        values_.threeorb_ref = val(1, sh.n_threeorb_ref, 1);
+        values_.oneorb_ref   = val(2, sh.n_oneorb_ref, 1);
+        values_.fourorb_ref  = val(3, sh.n_fourorb_ref, 1);
+        values_.overlap_ref  = val(4, sh.n_overlap_ref, 1);
+    }
+    return true;
+}
+
+bool PairRowCursor::find(int K_j) {
+    // K_j ascends inside a row.
+    while (next()) {
+        if (key_j_ == K_j) return true;
+        if (key_j_ > K_j) return false;
+    }
+    return false;
 }
 
 char generation_letter(int gen) {
@@ -678,6 +733,7 @@ static Catalog load_catalog_blob(int N, int M, const std::vector<int>& units) {
             throw PSIEXCEPTION("REKS catalog blob: n_generations exceeds kMaxGen");
         if (entry.hdr.n_active_orbitals > kMaxActiveOrb)
             throw PSIEXCEPTION("REKS catalog blob: n_active_orbitals exceeds kMaxActiveOrb");
+        validate_for_widths(&entry.hdr);
         decode_records(entry);
 
         // A throw above must not cache a bad catalog.
@@ -987,19 +1043,8 @@ namespace coupling {
 // H_{KL} for one SI coupling pair: sum over the msenergy/threeorb/oneorb/fourorb
 // channels, each term c_t * prod(FONs_t) * X_t, X_t in {E_L, F_pq, lagrangian, (pq|rs)}.
 double eval_pair_H(const PairValues& win,
-                   const OccupationFactor* factor,
-                   const int* factor_ref,
-                   const FonValue* fon_value,
-                   const int* fon_value_ref,
-                   const Coeff* coeff_palette,
-                   const ValueRow* msenergy_value,
-                   const ThreeOrbIndex* threeorb_index,
-                   const ValueRow* threeorb_value,
-                   const int* threeorb_selector,
-                   const FourOrbIndex* fourorb_index,
-                   const ValueRow* fourorb_value,
-                   const int* fourorb_selector,
-                   const OneOrbRow* oneorb_row,
+                   const CouplingPools& cp,
+                   const SelectorPacks& packs,
                    const FONSnapshot& fons,
                    const std::vector<double>& E_L,
                    const std::vector<int>& fock_aa_row,
@@ -1008,48 +1053,46 @@ double eval_pair_H(const PairValues& win,
                    const reks::ActiveEriTiles& active_eri,
                    const std::vector<double>& lagrangians,
                    const double* fon_cache) {
+    auto fonp = [&](int64_t off, int n) {
+        return studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref,
+                                   off, n, fons, &f_interp, fon_cache);
+    };
     double v = 0.0;
     const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
     for (int t = 0; t < n_e; ++t) {
-        const int L = win.msenergy_ref[2 * t];
-        const ValueRow& e = msenergy_value[win.msenergy_ref[2 * t + 1]];
-        v += coeff_palette[word_coeff_id(e.word)].coeff
-               * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, word_fon_off(e.word), word_fon_n(e.word), fons, &f_interp, fon_cache)
-               * E_L[L];
+        const int64_t L = win.msenergy_ref[2 * t];
+        const ValTerm e = cp.val(cp.msenergy_value, win.msenergy_ref[2 * t + 1]);
+        v += e.coeff * fonp(e.fon_off, e.fon_n) * E_L[L];
     }
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
-        const ThreeOrbTerm f = gather_threeorb(threeorb_index, threeorb_value, threeorb_selector,
-                                               coeff_palette, win.threeorb_ref[t]);
+        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb.data(), win.threeorb_ref[t]);
         // Active block of F_MO_a - F_MO_b: row = f.p, column = f.q, both in active order.
         const double fval = fock_aa[static_cast<size_t>(fock_aa_row[f.microstate]) * n_active * n_active
                                     + static_cast<size_t>(f.p) * n_active + f.q];
-        v += f.coeff * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, f.fon_off, f.fon_n, fons, &f_interp, fon_cache) * fval;
+        v += f.coeff * fonp(f.fon_off, f.fon_n) * fval;
     }
     for (int t = 0; t < win.oneorb_ref.n; ++t) {
-        const OneOrbRow& w = oneorb_row[win.oneorb_ref[t]];
-        v += coeff_palette[word_coeff_id(w.word)].coeff
-               * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, word_fon_off(w.word), word_fon_n(w.word), fons, &f_interp, fon_cache)
-               * lagrangians[w.pair];
+        const int64_t r = win.oneorb_ref[t];
+        const ValTerm w = cp.val(cp.oneorb_row, r);
+        v += w.coeff * fonp(w.fon_off, w.fon_n) * lagrangians[cp.oneorb_row.pair(r)];
     }
     for (int t = 0; t < win.fourorb_ref.n; ++t) {
-        const FourOrbTerm g = gather_fourorb(fourorb_index, fourorb_value, fourorb_selector,
-                                             coeff_palette, win.fourorb_ref[t]);
-        v += g.coeff * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, g.fon_off, g.fon_n, fons, &f_interp, fon_cache)
+        const FourOrbTerm g = gather_fourorb(cp, packs.fourorb.data(), win.fourorb_ref[t]);
+        v += g.coeff * fonp(g.fon_off, g.fon_n)
                * active_eri.at(g.p, g.q, g.r, g.s);
     }
     return v;
 }
 
 // S_{KL} for one SI overlap pair: sum over pure-FON terms, each term c_t * prod(FONs_t).
-double eval_pair_S(const IntSpan& overlap_ref, const OccupationFactor* factor,
-                   const int* factor_ref, const FonValue* fon_value, const int* fon_value_ref,
-                   const Coeff* coeff_palette, const ValueRow* overlap_value,
+double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
                    const FONSnapshot& fons, const double* fon_cache) {
     double v = 0.0;
     for (int t = 0; t < overlap_ref.n; ++t) {
-        const ValueRow& s = overlap_value[overlap_ref[t]];
-        v += coeff_palette[word_coeff_id(s.word)].coeff
-               * studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, word_fon_off(s.word), word_fon_n(s.word), fons, &f_interp, fon_cache);
+        const ValTerm s = cp.val(cp.overlap_value, overlap_ref[t]);
+        v += s.coeff * studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref,
+                                           cp.fon_value_ref, s.fon_off, s.fon_n, fons,
+                                           &f_interp, fon_cache);
     }
     return v;
 }

@@ -137,13 +137,13 @@ struct Cassette {
     /// coefficient c_{config,D}. The config pairs of the derivative-coupling channel are
     /// the holder pairs of one row.
     int                    n_shared_det_rows()  const;   ///< determinants, one CSR row each
-    const int*             shared_det_row_ptr() const;
+    const int64_t*         shared_det_row_ptr() const;
     const SharedDetHolder* shared_det_holder()  const;
 
     /// Value and FON derivative of one holder's coefficient:
     ///   value = c_{config,D}(fons),  deriv = dc_{config,D}/dx,  x the FON DOF
     /// (gen, g, comp), over the shared-det term the holder names.
-    void eval_shared_det_coeff_jet(int term, const FONSnapshot& fons,
+    void eval_shared_det_coeff_jet(int64_t term, const FONSnapshot& fons,
                                    int gen, int g, int comp, double& value, double& deriv) const;
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
@@ -171,60 +171,40 @@ struct Cassette {
     /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
 
-    /// Off-diagonal SI-Hamiltonian coupling tables: pair coupling records and the
-    /// FON-factor pools they reference. Mapped blob root for offset resolution.
+    /// Root of the mapped blob; offsets in the catalog tables resolve against it.
     const uint8_t* base() const { return catalog_.base; }
 
-    /// Partner key of every pair, in CSR order; pair p of row K lies in
-    /// [pair_row_ptr()[K], pair_row_ptr()[K+1]), with K_j ascending inside a row.
-    const int*                    pair_key_j()   const { return catalog_.pair_key_j(); }
-    const int*                    pair_row_ptr() const { return catalog_.pair_row_ptr(); }
-    /// Join pair p to its palette row; the counts and the damping flag live there.
-    coupling::PairRef pair_ref(long long p) const { return catalog_.pair_ref(p); }
-    /// Value channels of pair p, decoded from the blob into `scratch`; the spans stay
-    /// valid until the next call on the same scratch.
-    coupling::PairValues pair_values(long long p, std::vector<int>& scratch) const {
-        return catalog_.pair_values(p, scratch);
-    }
-    /// factor_ref()[k] and fon_value_ref()[k] are row ids into factor()/fon_value().
-    /// factor, fon_value and fon_value_ref number rows over the whole catalog;
-    /// factor_ref() alone rebases to the catalog's bound sector.
+    /// Cursor over the catalog's pair rows (see PairRowCursor): row K holds the pairs
+    /// (K, K_j), K_j ascending, each decoded with the window groups `what` names.
+    PairRowCursor pair_cursor(unsigned what) const { return PairRowCursor(catalog_, what); }
+    /// fon_value_ref()[k] are row ids into fon_value(); factor, fon_value and
+    /// fon_value_ref number rows over the whole catalog.
     const OccupationFactor*       factor() const;
     int                           n_factor() const;
-    const int*                    factor_ref() const { return catalog_.factor_ref(catalog_.base); }
     const FonValue* fon_value()     const { return catalog_.fon_value(catalog_.base); }
     const int*      fon_value_ref() const { return catalog_.fon_value_ref(catalog_.base); }
 
-    /// Per-channel DISTINCT-row pools, nullptr when the variant has no terms of that
-    /// channel. The three- and four-orbital channels are column-decomposed into index
-    /// and value pools joined by a per-row selector.
-    const coupling::ThreeOrbIndex* threeorb_index() const { return catalog_.threeorb_index(catalog_.base); }
-    const coupling::ValueRow*      threeorb_value() const { return catalog_.threeorb_value(catalog_.base); }
-    const coupling::FourOrbIndex*  fourorb_index()  const { return catalog_.fourorb_index(catalog_.base); }
-    const coupling::ValueRow*      fourorb_value()  const { return catalog_.fourorb_value(catalog_.base); }
-    const coupling::OneOrbRow*     oneorb_row()     const { return catalog_.oneorb_row(catalog_.base); }
-    const coupling::ValueRow*      msenergy_value() const { return catalog_.msenergy_value(catalog_.base); }
-    const coupling::ValueRow*      overlap_value()  const { return catalog_.overlap_value(catalog_.base); }
-    /// Coefficient palette, numbered over the whole catalog (not per-channel).
-    const Coeff*                   coeff_palette()  const { return catalog_.coeff_palette(catalog_.base); }
+    /// Coupling tables of the bound sector: factor selector and windows, per-channel
+    /// value and index pools, coefficient palette.
+    coupling::CouplingPools coupling_pools() const { return catalog_.coupling_pools(); }
 
     /// Ordered (signed) transition-RDM block index, CSR over key_i: row K spans
     /// [gamma_row_ptr()[K], gamma_row_ptr()[K+1]) with key_j ascending inside it.
     /// Blocks absent from it are identically zero, in both the ordered and the
     /// symmetric reading.
-    const GammaBlock* gamma_block()   const { return catalog_.gamma_block(catalog_.base); }
-    const int*        gamma_row_ptr() const { return catalog_.gamma_row_ptr(catalog_.base); }
+    GammaBlocks    gamma_block()   const { return catalog_.gamma_block(catalog_.base); }
+    const int64_t* gamma_row_ptr() const { return catalog_.gamma_row_ptr(catalog_.base); }
     /// Evaluate one gamma block's cells, gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>, into
     /// positions p*N_active + q (transpose=false, the row K_i) or q*N_active + p
     /// (transpose=true, the partner row K_j holding the transposed block); `out` must
     /// hold cell_n. Returns how many were written. A null fon_cache evaluates each FON
     /// factor directly.
-    int compute_RDM_cells(int cell_off, int cell_n, const FONSnapshot& fons, int N_active,
+    int compute_RDM_cells(int64_t cell_off, int cell_n, const FONSnapshot& fons, int N_active,
                           bool transpose, RdmCell* out, const double* fon_cache = nullptr) const;
     /// Number of distinct positions compute_RDM_cells writes for the same window (either
     /// direction), without evaluating a term. `seen` is N_active^2 scratch, zero on entry
     /// and on return.
-    int count_RDM_cells(int cell_off, int cell_n, int N_active, unsigned char* seen) const;
+    int count_RDM_cells(int64_t cell_off, int cell_n, int N_active, unsigned char* seen) const;
 
     int sector() const { return run_sector; }
 

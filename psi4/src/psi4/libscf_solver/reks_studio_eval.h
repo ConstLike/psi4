@@ -99,7 +99,7 @@ inline void build_fon_cache(const OccupationFactor* fp, int n_factor, const FonV
 // Product of n FON factors indexed by factor_ref[off, off+n).
 template <typename FonsT>
 inline double fon_product(const OccupationFactor* fp, const FonValue* fv,
-                          const int* factor_ref, const int* value_ref,
+                          const ForPool& factor_ref, const int* value_ref,
                           int64_t off, int n,
                           const FonsT& fons, double (*f_interp)(double),
                           const double* fac = nullptr) {
@@ -121,7 +121,7 @@ struct EvalCtx {
 
 template <typename FonsT>
 inline double eval_term(const Term& tm, const OccupationFactor* fp, const FonValue* fv,
-                        const int* factor_ref, const int* value_ref,
+                        const ForPool& factor_ref, const int* value_ref,
                         const FonsT& fons, const EvalCtx& ctx) {
     return tm.coeff * fon_product(fp, fv, factor_ref, value_ref, tm.fon_off, tm.fon_n, fons,
                                   ctx.f_interp, ctx.fac);
@@ -134,7 +134,7 @@ inline double eval_term(const Term& tm, const OccupationFactor* fp, const FonVal
 // q*N+p instead, which yields gamma^{K_j,K_i} = (gamma^{K_i,K_j})^T for the partner
 // row. Returns the count written (== cell_n).
 template <typename FonsT>
-inline int eval_rdm_cells(const BlockPools& bp, int cell_off, int cell_n,
+inline int eval_rdm_cells(const BlockPools& bp, int64_t cell_off, int cell_n,
                           const FonsT& fons, const EvalCtx& ctx, int N, bool transpose,
                           RdmCell* out) {
     for (int c = 0; c < cell_n; ++c) {
@@ -151,23 +151,24 @@ inline int eval_rdm_cells(const BlockPools& bp, int cell_off, int cell_n,
 // Number of distinct positions eval_rdm_cells writes for the window, without
 // evaluating a term; the same for both directions, transposition being a bijection
 // of positions. `seen` is N*N scratch, zero on entry and on return.
-inline int count_rdm_cells(const BlockPools& bp, int cell_off, int cell_n, int N,
+inline int count_rdm_cells(const BlockPools& bp, int64_t cell_off, int cell_n, int N,
                            unsigned char* seen) {
     int n = 0;
     for (int c = 0; c < cell_n; ++c) {
-        const Cell cell = load_cell(bp, cell_off + c);
+        const CellIndex& cell = bp.cell_index[bp.cell_ref.at(cell_off + c, 1)];
         const int pq = cell.p * N + cell.q;
         if (!seen[pq]) { seen[pq] = 1; ++n; }
     }
     for (int c = 0; c < cell_n; ++c) {
-        const Cell cell = load_cell(bp, cell_off + c);
+        const CellIndex& cell = bp.cell_index[bp.cell_ref.at(cell_off + c, 1)];
         seen[cell.p * N + cell.q] = 0;
     }
     return n;
 }
 
+// C_L[cell.p] = sum_t coeff_t prod_k factor_k over each cell's terms of a weight row.
 template <typename FonsT>
-inline void eval_weight(const BlockPools& bp, int cell_off, int cell_n, const FonsT& fons,
+inline void eval_weight(const BlockPools& bp, int64_t cell_off, int cell_n, const FonsT& fons,
                         const EvalCtx& ctx, std::vector<double>& C_L) {
     for (int c = 0; c < cell_n; ++c) {
         const Cell cell = load_cell(bp, cell_off + c);
@@ -294,7 +295,7 @@ inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValu
 
 // dC_L/dx and d2C_L/dx2 over a weight row's cells; x = FON DOF (gen, g, comp).
 template <typename FonsT>
-inline void eval_weight_deriv(const BlockPools& bp, int cell_off, int cell_n,
+inline void eval_weight_deriv(const BlockPools& bp, int64_t cell_off, int cell_n,
                               const FonsT& fons, const DerivCtx& ctx,
                               int gen, int g, int comp,
                               std::vector<double>& dC, std::vector<double>& d2C) {
@@ -319,19 +320,21 @@ inline void eval_weight_deriv(const BlockPools& bp, int cell_off, int cell_n,
     }
 }
 
-// Value and FON derivative of one shared-determinant coefficient c_{K,D}: its term, a
-// palette coefficient times a monomial over the shared-det factor pool, whose factors
-// are stored outright rather than by index.
+// Value and FON derivative of one shared-determinant coefficient c_{K,D}: a palette
+// coefficient times the FON monomial of factor window tm.window,
+//   prod_k factor[factor_ref[k]],  k in [factor_window[w], factor_window[w + 1]).
 template <typename FonsT>
-inline void eval_shared_det_term_jet(const SharedDetTerm& tm,
-                                     const OccupationFactor* shared_det_factor,
+inline void eval_shared_det_term_jet(const SharedDetTerm& tm, const OccupationFactor* factor,
+                                     const ForPool& factor_ref, const ForPool& factor_window,
                                      const Coeff* coeff_palette, const FonValue* fon_value,
                                      const int* fon_value_ref,
                                      const FonsT& fons, const DerivCtx& ctx,
                                      int gen, int g, int comp, double& value, double& deriv) {
+    const int64_t lo = factor_window[tm.window];
+    const int64_t hi = factor_window[tm.window + 1];
     double P = 1.0, dP = 0.0;               // product, d/dx by Horner fold
-    for (int k = 0; k < tm.fon_n; ++k) {
-        const FacJet j = fon_factor_jet(shared_det_factor[tm.fon_off + k], fon_value,
+    for (int64_t k = lo; k < hi; ++k) {
+        const FacJet j = fon_factor_jet(factor[factor_ref[k]], fon_value,
                                         fon_value_ref, fons, gen, g, comp, ctx);
         dP = dP * j.v + P * j.d1;
         P  = P  * j.v;
@@ -343,7 +346,7 @@ inline void eval_shared_det_term_jet(const SharedDetTerm& tm,
 
 // d2C_L/(dx_i dx_j) over a weight row's cells; x_i,x_j = FON DOFs (gen_i,g_i,c_i),(gen_j,g_j,c_j).
 template <typename FonsT>
-inline void eval_weight_mixed_deriv(const BlockPools& bp, int cell_off, int cell_n,
+inline void eval_weight_mixed_deriv(const BlockPools& bp, int64_t cell_off, int cell_n,
                                     const FonsT& fons, const DerivCtx& ctx,
                                     int gen_i, int g_i, int c_i, int gen_j, int g_j, int c_j,
                                     std::vector<double>& d2C_mixed) {
@@ -372,23 +375,13 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, int cell_off, int cell
 namespace coupling {
 
 /// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. `win` carries the pair's
-/// four value channels (msenergy, threeorb, oneorb, fourorb). A null fon_cache
+/// four value channels (msenergy, threeorb, oneorb, fourorb), read through the bound
+/// sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
 /// evaluates each FON factor directly. The per-microstate Fock enters only as the
 /// active block of its spin difference, row fock_aa_row[L] of fock_aa.
 double eval_pair_H(const PairValues& win,
-                   const OccupationFactor* factor,
-                   const int* factor_ref,
-                   const FonValue* fon_value,
-                   const int* fon_value_ref,
-                   const Coeff* coeff_palette,
-                   const ValueRow* msenergy_value,
-                   const ThreeOrbIndex* threeorb_index,
-                   const ValueRow* threeorb_value,
-                   const int* threeorb_selector,
-                   const FourOrbIndex* fourorb_index,
-                   const ValueRow* fourorb_value,
-                   const int* fourorb_selector,
-                   const OneOrbRow* oneorb_row,
+                   const CouplingPools& cp,
+                   const SelectorPacks& packs,
                    const FONSnapshot& fons,
                    const std::vector<double>& E_L,
                    const std::vector<int>& fock_aa_row,
@@ -400,9 +393,7 @@ double eval_pair_H(const PairValues& win,
 
 /// S_ij = <K_i|K_j> pure-FON SI overlap over the pair's overlap channel. A null
 /// fon_cache evaluates each FON factor directly.
-double eval_pair_S(const IntSpan& overlap_ref, const OccupationFactor* factor,
-                   const int* factor_ref, const FonValue* fon_value, const int* fon_value_ref,
-                   const Coeff* coeff_palette, const ValueRow* overlap_value,
+double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
                    const FONSnapshot& fons, const double* fon_cache = nullptr);
 
 }  // namespace coupling

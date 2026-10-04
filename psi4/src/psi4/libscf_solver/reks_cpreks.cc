@@ -463,38 +463,23 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         }
     }
 
-    // Coupled pairs of this cassette: row K_i of the catalog CSR, partner mapped to
-    // its local index (absent from the pool -> skipped). A pair is stored once,
-    // under the lower key, so every unordered (i, j) is visited exactly once.
+    // Pair rows are read per config K_i; a pair is stored once, under the lower
+    // key, and a partner absent from the pool is skipped.
     const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j   = si_cassette.pair_key_j();
 
     const int n_micro = si_cassette.n_catalog_microstates();
     std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
 
-    // Bind the interned coupling pool pointers once; the FON-derivative
-    // evaluators below read these tables. The three- and four-orbital selector
-    // columns are varint-coded and decoded for the sector.
-    const uint8_t* base = cat.base;
-    const auto* factor         = cat.factor(base);
-    const auto* factor_ref     = cat.factor_ref(base);
-    const auto* fon_value      = cat.fon_value(base);
-    const auto* fon_value_ref  = cat.fon_value_ref(base);
-    const auto* coeff_palette  = cat.coeff_palette(base);
-    const auto* msenergy_value = cat.msenergy_value(base);
-    const auto* threeorb_index = cat.threeorb_index(base);
-    const auto* threeorb_value = cat.threeorb_value(base);
-    const auto* fourorb_index  = cat.fourorb_index(base);
-    const auto* fourorb_value  = cat.fourorb_value(base);
-    const auto* oneorb_row     = cat.oneorb_row(base);
-    const auto* overlap_value  = cat.overlap_value(base);
+    // Bind the coupling tables once; the FON-derivative evaluators below read them.
+    // The three- and four-orbital selector columns are varint-coded and decoded for
+    // the sector.
+    const studio::coupling::CouplingPools cp = cat.coupling_pools();
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     const int n_active = si_cassette.n_active_orbitals();
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
     std::vector<double> fon_cache;
-    studio::build_fon_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
+    studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
                             fons, &f_interp, fon_cache);
 
     // Response variables in the flat Y order (sa, then relax) keyed by FON DOF;
@@ -516,17 +501,15 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // Every pool factor's derivative over the variables it reads, once; the
     // pair terms are windows over this pool.
     studio::grad::FonDerivCache fon_deriv;
-    studio::grad::build_fon_deriv_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
-                                        index, fons, &f_interp, &df_interp, fon_deriv);
+    studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
+                                        cp.fon_value_ref, index, fons, &f_interp, &df_interp,
+                                        fon_deriv);
     auto dEH = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
-        studio::grad::eval_pair_dH_dn_all(win, factor_ref, coeff_palette, msenergy_value,
-            threeorb_index, threeorb_value, packs.threeorb.data(), fourorb_index,
-            fourorb_value, packs.fourorb.data(), oneorb_row, E_L, fock_aa_row, fock_aa,
+        studio::grad::eval_pair_dH_dn_all(win, cp, packs, E_L, fock_aa_row, fock_aa,
             n_active, active_eri, lagrangians, dW, fon_cache.data(), fon_deriv, acc);
     };
     auto dES = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
-        studio::grad::eval_pair_dS_dn_all(win.overlap_ref, factor_ref, coeff_palette,
-            overlap_value, fon_cache.data(), fon_deriv, acc);
+        studio::grad::eval_pair_dS_dn_all(win.overlap_ref, cp, fon_cache.data(), fon_deriv, acc);
     };
 
     // Diagonal values once (damping arguments) and the diagonal derivatives of
@@ -632,7 +615,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     {
         studio::grad::FonDerivAcc dH(n_var);
         studio::grad::FonDerivAcc dS(n_var);
-        std::vector<int> win_scratch;
+        studio::PairRowCursor cur(cat, studio::PairRowCursor::kValues);
         std::vector<int> pair_vars;
         std::vector<int> pair_seen(static_cast<size_t>(n_var), 0);
         int pair_stamp = 0;
@@ -641,13 +624,12 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<double> corr_ij(static_cast<size_t>(nT), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
-            const int K_i = si_cassette.K_indices[i];
             const double* dHd_i = dHdiag.data() + static_cast<size_t>(i) * n_var;
-            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-                const int j = si_cassette.local_index(key_j[p]);
+            cur.seek_row(si_cassette.K_indices[i]);
+            while (cur.next()) {
+                const int j = si_cassette.local_index(cur.key_j());
                 if (j < 0) continue;
-                const studio::coupling::PairValues win =
-                    si_cassette.pair_values(p, win_scratch);
+                const studio::coupling::PairValues& win = cur.values();
                 dEH(win, dH);
                 dES(win, dS);
                 // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
@@ -659,7 +641,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                     const double* pv = p_vec.data() + static_cast<size_t>(t) * n;
                     corr_ij[t] = 2.0 * (rn[i] * pv[j] + rn[j] * pv[i]);
                 }
-                const bool damped = damping_live && si_cassette.pair_ref(p).sh->damped;
+                const bool damped = damping_live && cur.shape().damped;
                 ++pair_stamp;
                 pair_vars.clear();
                 auto collect = [&](const std::vector<int>& vars) {
@@ -789,20 +771,19 @@ std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
     const int n_si = sir.n_states;                 // coeffs row stride
     std::vector<double> w(sa.size(), 0.0);
 
-    // The shared-determinant rows are keyed by GLOBAL config index; local_index maps
-    // one to its SI position (coeffs column), -1 outside this pool, so a pair with
-    // either config absent from the pool carries zero amplitude and is skipped.
-    const int*                     n_dets  = si_cassette.shared_det_row_ptr();
+    // Holders carry GLOBAL config indices; local_index maps one to its SI position
+    // (coeffs column), -1 outside this pool.
+    const int64_t*                n_dets  = si_cassette.shared_det_row_ptr();
     const studio::SharedDetHolder* holders = si_cassette.shared_det_holder();
     if (n_dets == nullptr || holders == nullptr) return w;
 
     // The table is held by determinant: the configs sharing determinant D are the holders
     // of D's row, so the channel's config pairs are that row's holder pairs. A holder
     // whose config is outside the SI pool carries zero amplitude and is skipped.
-    std::vector<int> local;   // in-pool holders of the current determinant
+    std::vector<int64_t> local;   // in-pool holders of the current determinant
     for (int d = 0; d < si_cassette.n_shared_det_rows(); ++d) {
         local.clear();
-        for (int hIdx = n_dets[d]; hIdx < n_dets[d + 1]; ++hIdx)
+        for (int64_t hIdx = n_dets[d]; hIdx < n_dets[d + 1]; ++hIdx)
             if (si_cassette.local_index(holders[hIdx].config) >= 0) local.push_back(hIdx);
         if (local.size() < 2) continue;   // one holder shares this determinant with nobody
 
@@ -933,35 +914,20 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                               static_cast<int>(active_mo_indices.size()));
     }
 
-    // Bind the interned coupling pool pointers once; the three- and four-orbital
-    // selector columns are varint-coded and decoded for the sector.
+    // Bind the coupling tables once; the three- and four-orbital selector columns are
+    // varint-coded and decoded for the sector.
     const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
-    const uint8_t* base = cat.base;
-    const auto* factor         = cat.factor(base);
-    const auto* factor_ref     = cat.factor_ref(base);
-    const auto* fon_value      = cat.fon_value(base);
-    const auto* fon_value_ref  = cat.fon_value_ref(base);
-    const auto* coeff_palette  = cat.coeff_palette(base);
-    const auto* msenergy_value = cat.msenergy_value(base);
-    const auto* threeorb_index = cat.threeorb_index(base);
-    const auto* threeorb_value = cat.threeorb_value(base);
-    const auto* fourorb_index  = cat.fourorb_index(base);
-    const auto* fourorb_value  = cat.fourorb_value(base);
-    const auto* oneorb_row     = cat.oneorb_row(base);
+    const studio::coupling::CouplingPools cp = cat.coupling_pools();
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
     std::vector<double> fon_cache;
-    studio::build_fon_cache(factor, si_cassette.n_factor(), fon_value, fon_value_ref,
+    studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
                             fons, &f_interp, fon_cache);
     auto fonp = [&](int64_t off, int nf) {
-        return studio::fon_product(factor, fon_value, factor_ref, fon_value_ref, off, nf,
-                                   fons, &f_interp, fon_cache.data());
+        return studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref,
+                                   off, nf, fons, &f_interp, fon_cache.data());
     };
 
-    // Coupled pairs of this cassette (see assemble_Y): CSR row K_i, partner mapped
-    // to its local index, each unordered pair visited once under its lower key.
-    const int* row_ptr = si_cassette.pair_row_ptr();
-    const int* key_j   = si_cassette.pair_key_j();
     // Config weights and diagonal energies once; the damping chain of every
     // damped pair reads its two configs' windows.
     const ConfigWeights cw = config_weights(si_cassette, fons, reel.E_L, fon_cache.data());
@@ -1016,7 +982,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // sums into its own tables, folded after the region.
 #pragma omp parallel
     {
-        std::vector<int> win_scratch;
+        studio::PairRowCursor cur(cat, studio::PairRowCursor::kValues);
         std::vector<double> cc(static_cast<size_t>(nT), 0.0);
         std::vector<double> W_L_t(W_L.size(), 0.0);
         std::vector<double> wcfg_t(wcfg.size(), 0.0);
@@ -1025,16 +991,15 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         std::vector<double> w4_t(w4.size(), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
-            const int K_i = si_cassette.K_indices[i];
-            for (long long p = row_ptr[K_i]; p < row_ptr[K_i + 1]; ++p) {
-                const int j = si_cassette.local_index(key_j[p]);
+            cur.seek_row(si_cassette.K_indices[i]);
+            while (cur.next()) {
+                const int j = si_cassette.local_index(cur.key_j());
                 if (j < 0) continue;
-                const studio::coupling::PairValues win =
-                    si_cassette.pair_values(p, win_scratch);
+                const studio::coupling::PairValues& win = cur.values();
                 for (int t = 0; t < nT; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
 
                 double D = 1.0;
-                if (damping_live && si_cassette.pair_ref(p).sh->damped) {
+                if (damping_live && cur.shape().damped) {
                     const double dE = Hdiag[i] - Hdiag[j];
                     D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                     // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
@@ -1053,9 +1018,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 // E terms: occupation-difference channel at the term's microstate.
                 const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
                 for (int k = 0; k < n_e; ++k) {
-                    const int L = win.msenergy_ref[2 * k];
-                    const studio::grad::ValTerm e = studio::grad::load_val(
-                        coeff_palette, msenergy_value[win.msenergy_ref[2 * k + 1]].word);
+                    const int64_t L = win.msenergy_ref[2 * k];
+                    const studio::grad::ValTerm e =
+                        cp.val(cp.msenergy_value, win.msenergy_ref[2 * k + 1]);
                     const double val = D * e.coeff * fonp(e.fon_off, e.fon_n);
                     double* w = W_L_t.data() + static_cast<size_t>(L) * nT;
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
@@ -1063,32 +1028,29 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 
                 // Three-orbital terms (K2b quartets): the weight of their index row.
                 for (int k = 0; k < win.threeorb_ref.n; ++k) {
-                    const int row = win.threeorb_ref[k];
-                    const studio::grad::ValTerm f = studio::grad::load_val(
-                        coeff_palette, threeorb_value[packs.threeorb[2 * row + 1]].word);
+                    const studio::coupling::ThreeOrbTerm f = studio::coupling::gather_threeorb(
+                        cp, packs.threeorb.data(), win.threeorb_ref[k]);
                     const double val = D * f.coeff * fonp(f.fon_off, f.fon_n);
-                    double* w = w3_t.data() + static_cast<size_t>(packs.threeorb[2 * row]) * nT;
+                    double* w = w3_t.data() + static_cast<size_t>(f.index) * nT;
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
                 }
 
                 // One-orbital terms: the weight of the lagrangian pair they name; the
                 // per-L expansion follows once per pair after the loop.
                 for (int k = 0; k < win.oneorb_ref.n; ++k) {
-                    const studio::coupling::OneOrbRow& row = oneorb_row[win.oneorb_ref[k]];
-                    const studio::grad::ValTerm w =
-                        studio::grad::load_val(coeff_palette, row.word);
+                    const int64_t row = win.oneorb_ref[k];
+                    const studio::grad::ValTerm w = cp.val(cp.oneorb_row, row);
                     const double val = D * w.coeff * fonp(w.fon_off, w.fon_n);
-                    double* wq = w1_t.data() + static_cast<size_t>(row.pair) * nT;
+                    double* wq = w1_t.data() + static_cast<size_t>(cp.oneorb_row.pair(row)) * nT;
                     for (int t = 0; t < nT; ++t) wq[t] += cc[t] * val;
                 }
 
                 // Four-orbital (K2c ERI) terms: the weight of their index row.
                 for (int k = 0; k < win.fourorb_ref.n; ++k) {
-                    const int row = win.fourorb_ref[k];
-                    const studio::grad::ValTerm g = studio::grad::load_val(
-                        coeff_palette, fourorb_value[packs.fourorb[2 * row + 1]].word);
+                    const studio::coupling::FourOrbTerm g = studio::coupling::gather_fourorb(
+                        cp, packs.fourorb.data(), win.fourorb_ref[k]);
                     const double val = D * g.coeff * fonp(g.fon_off, g.fon_n);
-                    double* w = w4_t.data() + static_cast<size_t>(packs.fourorb[2 * row]) * nT;
+                    double* w = w4_t.data() + static_cast<size_t>(g.index) * nT;
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
                 }
             }
@@ -1118,7 +1080,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int r = 0; r < n_idx3; ++r) {
             const double w = w3[static_cast<size_t>(r) * nT + t];
             if (w == 0.0) continue;
-            const studio::coupling::ThreeOrbIndex& ip = threeorb_index[r];
+            const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
             res.carriers.add_fock(ip.microstate, 0, ip.p, ip.q, w);
             res.carriers.add_fock(ip.microstate, 1, ip.p, ip.q, -w);
         }
@@ -1127,7 +1089,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int r = 0; r < n_idx4; ++r) {
             const double w = w4[static_cast<size_t>(r) * nT + t];
             if (w == 0.0) continue;
-            const studio::coupling::FourOrbIndex& ip = fourorb_index[r];
+            const studio::coupling::FourOrbIndex& ip = cp.fourorb_index[r];
             res.carriers.add_eri(ip.p, ip.q, ip.r, ip.s, w);
         }
 
