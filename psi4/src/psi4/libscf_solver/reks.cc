@@ -8786,7 +8786,8 @@ void REKS::print_state_populations(const SIProperties& props,
     const bool tr_charges = tasks.wants(an::kTransitionCharges) && !props.tr_charges_M.empty();
     const bool mayer = tasks.wants(an::kMayerIndices) && !props.mayer.empty();
     const bool wiberg = tasks.wants(an::kWibergLowdinIndices) && !props.wiberg.empty();
-    if (n_print < 1 || !(tr_quad || mulliken || lowdin || tr_charges || mayer || wiberg)) return;
+    const bool mpole = !props.mpole.empty();
+    if (n_print < 1 || !(tr_quad || mulliken || lowdin || tr_charges || mayer || wiberg || mpole)) return;
     const int n_atom = molecule_->natom();
     const std::vector<std::string> atom = atom_labels(*molecule_);
     const int spin2 = cassette_spin2(cassette);
@@ -8816,9 +8817,45 @@ void REKS::print_state_populations(const SIProperties& props,
                                          "Its traceless part governs electric-quadrupole transitions, not contained in f_len.");
     }
 
-    // Charges: rows atoms, columns printed states (or pairs).
     std::vector<std::string> state_head(n_print);
     for (int k = 0; k < n_print; ++k) state_head[k] = lab(k);
+
+    // Multipoles of order l >= 3: states and pairs I < J, components x^a y^b z^c (a + b + c = l)
+    // in lexicographic order, the order of props.mpole[l - 3].
+    for (size_t o = 0; o < props.mpole.size(); ++o) {
+        const int l = static_cast<int>(o) + 3;
+        std::vector<std::string> comp;
+        for (int a = l; a >= 0; --a)
+            for (int c = 0; c <= l - a; ++c)
+                comp.push_back(std::string(a, 'x') + std::string(l - a - c, 'y') + std::string(c, 'z'));
+        const int nc = static_cast<int>(comp.size());
+        reks::report::append_subsection(
+            buf, cassette_title(cassette, "Multipole moments of order " + std::to_string(l) +
+                                              " (unrelaxed state density matrix)"));
+        reks::report::append_value_table(buf, "State", state_head, comp, [&](int k, int c) {
+            return props.mpole[o][static_cast<size_t>(k) * nc + c];
+        });
+        if (n_print > 1) {
+            std::vector<std::string> pair_lab;
+            std::vector<int> pair_idx;
+            for (int I = 0; I < n_print; ++I)
+                for (int J = I + 1; J < n_print; ++J) {
+                    pair_lab.push_back(reks::report::pair_label(spin2, I, J, K));
+                    pair_idx.push_back(reks::si_pair_index(I, J, n_rep));
+                }
+            buf.push_back('\n');
+            reks::report::append_value_table(buf, "Transition", pair_lab, comp, [&](int p, int c) {
+                return props.tr_mpole[o][static_cast<size_t>(pair_idx[p]) * nc + c];
+            });
+        }
+        reks::report::append_legend(
+            buf, "Cartesian multipole moment of order " + std::to_string(l) + " (e a0^" + std::to_string(l) +
+                     ", origin 0), column x^a y^b z^c (e.g. xxy = x^2 y), trace included:\n"
+                     "state M = sum_A Z_A x_A^a y_A^b z_A^c - <I|sum_i x_i^a y_i^b z_i^c|I>" +
+                     (n_print > 1 ? "; transition <I|-sum_i x_i^a y_i^b z_i^c|J>." : "."));
+    }
+
+    // Charges: rows atoms, columns printed states (or pairs).
     // Changes X(j, r) - X(i, r) between printed states i < j: one table per i, columns
     // Si->Sj; rows with |change| >= change_min (SI_REKS_ANALYSIS_CHANGE_MIN) in some column,
     // smaller changes "-"; a table without such a row is omitted.
