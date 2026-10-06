@@ -13,11 +13,8 @@ MODES      = ["cold", "read"]
 
 ATOL_E   = 1e-07
 ATOL_FON = 1e-05
-# SI state energies are linear (not stationary) in the converged density and track
-# d_convergence, not its square: the same tolerance the zvalide grid applies.
-ATOL_E_SI = 1e-05
 
-REF = {'cold': {'R=0.8000': {'E_sa': -0.9289120399299138, 'n_iter': 13, 'fon': {'n0_0_1': 1.9999996636962205}, 'E_si': {'K0_S0': -1.1616416091447017, 'K0_S1': -0.6961824707151334, 'K0_S2': -0.1667452549709448}}, 'R=0.8500': {'E_sa': -0.9355548517853974, 'n_iter': 13, 'fon': {'n0_0_1': 1.9999990628531628}, 'E_si': {'K0_S0': -1.158184704644361, 'K0_S1': -0.7129249989264529, 'K0_S2': -0.2276216917909463}}}, 'read': {'R=0.8500': {'E_sa': -0.935554851823414, 'n_iter': 10, 'fon': {'n0_0_1': 1.9999990631350377}, 'E_si': {'K0_S0': -1.1581843172947992, 'K0_S1': -0.7129253863520317, 'K0_S2': -0.22761468694112438}}}}
+REF = {'cold': {'R=0.8000': {'E_sa': -0.9289120399663104, 'n_iter': 15, 'fon': {'n0_0_1': 1.9999996637532214}, 'E_si': {'K0_S0': -1.1616413501767493, 'K0_S1': -0.6961827297558717, 'K0_S2': -0.1667407142306668}}, 'R=0.8500': {'E_sa': -0.9355548518296768, 'n_iter': 15, 'fon': {'n0_0_1': 1.9999990630150435}, 'E_si': {'K0_S0': -1.1581844344985663, 'K0_S1': -0.7129252691607869, 'K0_S2': -0.22761682798135305}}}, 'read': {'R=0.8500': {'E_sa': -0.9355548518294878, 'n_iter': 11, 'fon': {'n0_0_1': 1.999999063135041}, 'E_si': {'K0_S0': -1.158184401066742, 'K0_S1': -0.7129253025922337, 'K0_S2': -0.22761621593814801}}}}
 
 
 def make_mol(R):
@@ -122,7 +119,7 @@ def _check(prefix, rec, ref):
         got = rec["E_si"].get(k)
         if got is None:
             raise AssertionError(f"{prefix} E_si[{k}] missing")
-        compare_values(v, got, ATOL_E_SI, f"{prefix} E_si[{k}]")  #TEST
+        compare_values(v, got, ATOL_E, f"{prefix} E_si[{k}]")  #TEST
 
 
 def main():

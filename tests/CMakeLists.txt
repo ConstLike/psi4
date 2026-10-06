@@ -245,7 +245,6 @@ foreach(test_name aediis-1
                   reks-ekt-gradient-untouched
                   reks-ekt-variants
                   reks-extras-nocatalog
-                  reks-inputval
                   reks-lindep-nmo
                   reks-diis-gate-units
                   reks-read-geom

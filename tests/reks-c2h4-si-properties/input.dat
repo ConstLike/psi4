@@ -13,7 +13,7 @@ ref = {                                                                         
     "open": (-78.0551622829973, [1.1583003451, 1.0242929908],                                            #TEST
              [-78.242598018, -78.185891475, -78.164055659, -78.145701771, -78.142198325, -78.075869351,   #TEST
               -78.060914996, -78.011343782, -77.983918435, -77.976174263, -77.974160460, -77.973019010,  #TEST
-              -77.943257785, -77.894891657, -77.335537535, -77.330304377],                               #TEST
+              -77.943257784, -77.894891657, -77.335537535, -77.330304377],                               #TEST
              [0.0, 0.0, 0.0, 7.07e-05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0663291, 0.0, 0.0016824, 0.0, 0.0, 0.0,  #TEST
               0.0050497]),                                                                               #TEST
 }                                                                                                       #TEST
@@ -69,6 +69,7 @@ for regime in ("opening", "open"):
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
         compare_values(fon_ref, wfn.array_variable("REKS FON").np.ravel(), 3.0e-5, f"{tag}: sigma, pi FONs")  #TEST
         compare_values(ssr_ref, variable("SSR ENERGIES").np.ravel(), 5, f"{tag}: SSR energies")  #TEST
+        # SSR OSCILLATOR STRENGTHS: one row per pair I < J; rows 0 .. n-2 are the pairs (0, J).
         compare_values(osc_ref[1:], variable("SSR OSCILLATOR STRENGTHS").np[:len(osc_ref) - 1, 0], 5.0e-5,  #TEST
                        f"{tag}: oscillator strengths")  #TEST
         compare_values(0.0, np.abs(variable("SSR PERMANENT DIPOLES").np).max(), 4.0e-4,  #TEST
