@@ -37,7 +37,6 @@
 #include "psi4/libreks/reks_reel.h"
 #include "psi4/libreks/reks_rdm.h"
 #include "psi4/libreks/reks_convergence.h"
-#include "psi4/libreks/reks_trah_solver.h"
 #include "psi4/libreks/reks_gradient_engine.h"
 #include "psi4/libreks/reks_fon_solver.h"
 #include "psi4/libreks/reks_diis_step.h"
@@ -66,6 +65,7 @@ namespace reks {
 struct FONObjective;
 class GvbDiisDriver;
 class FonStep;
+class TrahDriver;
 }
 namespace scf {
 
@@ -497,22 +497,11 @@ class REKS : public HF {
     /// True only while GVB-DIIS has not activated; use_trah_ itself never resets after a
     /// TRAH warmup hands off.
     bool trah_live() const;
-    reks::TRAHState trah_state_;               ///< Trust region persistent state
-    bool trah_kappa_disabled_ = false;         ///< Kappa rotations disabled after persistent cycle
+    /// TRAH joint kappa+FON step driver; exists from init whenever use_trah_.
+    std::unique_ptr<reks::TrahDriver> trah_;
 
     double trah_gorb_norm_ = 0.0;              ///< ||g_orb||_F at the current Fock
-    double trah_gfon_norm_ = 0.0;              ///< kkt_fon_gradient_norm() at the current Fock
-
-    /// ||dE/dn|| over the free FON DOFs of every FON block, a DOF at its bound with the
-    /// gradient pointing outward excluded: n >= 2 - 1e-8 with g < 0, n <= lo + 1e-8 with g > 0.
-    double kkt_fon_gradient_norm() const;
-
-    /// READ guess with all FON pinned at boundary -> zero TRAH step (KKT-OK but
-    /// wrong basin). On detection, CI-init restarts FON to escape the trap.
-    bool read_boundary_trap_ = false;
-
-    /// TRAH combined FON+orbital step.
-    void combined_step();
+    double trah_gfon_norm_ = 0.0;              ///< reks::kkt_fon_gradient_norm at the current Fock
 
     /// Fixed base-sector ordinal of the SA cassette; the default sector for calls
     /// that take no explicit run-sector argument.
@@ -585,9 +574,6 @@ class REKS : public HF {
     /// Frobenius norm of the role blocks' off-diagonal part.
     SharedMatrix same_role_canonicalizer(std::vector<double>* eigs = nullptr,
                                          double* offdiag_norm = nullptr) const;
-
-    /// Ca_(active) <- Ca_(active) U, U n_act x n_act; scratch reel_.trah_Ca_act_rot.
-    void rotate_active_columns(const Matrix& U);
 
     /// Ca_(active) <- Ca_(active) V of same_role_canonicalizer(); active eps <- Fock diagonal
     /// c_a^T Fa c_a. No-op when the canonicalizer is null.
