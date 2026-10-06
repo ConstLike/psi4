@@ -210,6 +210,9 @@ std::string cassette_suffix(int K, int n_cassettes);
 /// '-' not preceded by a letter, digit, '_' or '.'; digits other than 0 keep the sign.
 void strip_negative_zeros(std::string& text);
 
+/// Writes a finished table buffer to outfile, "-0.0..0" values without their sign.
+void print_text(std::string& buf);
+
 /// Append `text` to buf as a legend: one output line per '\n'-separated line of text, each
 /// indented by six spaces; no automatic wrapping.
 void append_legend(std::string& buf, const std::string& text);

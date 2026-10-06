@@ -11,6 +11,7 @@ list(APPEND sources
   reks_naturals.cc
   reks_objectives.cc
   reks_population.cc
+  reks_properties.cc
   reks_rdm.cc
   reks_reel.cc
   reks_report.cc

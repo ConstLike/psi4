@@ -305,6 +305,11 @@ void strip_negative_zeros(std::string& text) {
     }
 }
 
+void print_text(std::string& buf) {
+    strip_negative_zeros(buf);
+    outfile->Printf(buf);
+}
+
 namespace {
 
 // Number of doubly occupied core orbitals; -1 until set.
