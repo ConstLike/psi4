@@ -103,18 +103,14 @@ def _stage_restart_npy(molecule, restart_file, caller, announce=True):
             core.print_out(f"  {caller}: seeding orbital guess from {src} (GUESS set to READ).\n")
 
 
-def _clear_guess_mo_swaps(caller):
-    """Clear the SCF READ-guess MO reorderings, GUESS_MO_SWAPS and GUESS_ACTIVE_WINDOW.
+def _clear_guess_active_window(caller):
+    """Clear the SCF READ-guess active window, GUESS_ACTIVE_WINDOW.
 
-    Both are one-time permutations applied on GUESS=READ; left set, they
-    re-permute already-ordered orbitals and flip-flop the active space at
+    It is a one-time permutation applied on GUESS=READ; left set, it
+    re-permutes already-ordered orbitals and flip-flops the active space at
     every findif point. A single analytic computation reads the restart file
-    once and keeps them.
+    once and keeps it.
     """
-    if core.get_global_option('GUESS_MO_SWAPS').strip():
-        core.print_out(f"  {caller}: clearing SCF GUESS_MO_SWAPS "
-                       "(orbitals are reused already-ordered each point).\n")
-        core.set_local_option('SCF', 'GUESS_MO_SWAPS', '')
     if core.get_global_option('GUESS_ACTIVE_WINDOW'):
         core.print_out(f"  {caller}: clearing SCF GUESS_ACTIVE_WINDOW "
                        "(orbitals are reused already-ordered each point).\n")
@@ -791,7 +787,7 @@ def gradient(name, **kwargs):
         # Advanced "Computer" active: many points read the staged checkpoint in turn,
         # so the one-time READ-guess reorderings are dropped before the first.
         if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            _clear_guess_mo_swaps('gradient')
+            _clear_guess_active_window('gradient')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
@@ -1373,7 +1369,6 @@ def optimize(name, **kwargs):
         ['OPTKING', 'CART_HESS_READ'],
         ['SCF', 'GUESS_PERSIST'],  # handle on behalf of cbs()
         ['SCF', 'GUESS'],
-        ['SCF', 'GUESS_MO_SWAPS'],
         ['SCF', 'GUESS_ACTIVE_WINDOW'],
         ['WRITER_FILE_LABEL'])
 
@@ -1406,7 +1401,7 @@ def optimize(name, **kwargs):
         if 'restart_file' in kwargs:
             _stage_restart_npy(molecule, kwargs.pop('restart_file'), 'optimize')
 
-    _clear_guess_mo_swaps('optimize')
+    _clear_guess_active_window('optimize')
 
     if core.get_option('OPTKING', 'OPT_RESTART'):
         # Recreate all of optking's internal classes to restart an optimization
@@ -1668,7 +1663,7 @@ def hessian(name, **kwargs):
         # Advanced "Computer" active: many points read the staged checkpoint in turn,
         # so the one-time READ-guess reorderings are dropped before the first.
         if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            _clear_guess_mo_swaps('hessian')
+            _clear_guess_active_window('hessian')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 

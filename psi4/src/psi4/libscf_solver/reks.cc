@@ -1066,7 +1066,7 @@ void REKS::guess() {
             "  REKS READ: WARNING -- %s irrep %d: %d of %d loaded MOs were linearly "
             "dependent in the current AO metric and were dropped; refilled from the\n"
             "    canonical orthogonalizer. Columns after the first drop shifted, so the\n"
-            "    active-window layout may no longer match guess_mo_swaps.\n",
+            "    active-window layout may no longer match guess_active_window.\n",
             label, h, n_loaded - kept, n_loaded);
     };
     for (int h = 0; h < nirrep_; ++h) {
