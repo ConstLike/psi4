@@ -595,6 +595,7 @@ class REKS : public HF {
     int gvb_landing_count_ = 0;                    ///< Executed landings this SCF (any path)
     bool gvb_null_step_ = false;                   ///< One-shot: this iteration takes no step
     int gvb_landed_iter_ = -1;                     ///< iteration of the last executed landing; -1 = none
+    bool gvb_fock_redefined_ = false;              ///< Fock definition changed since the last form_F
     double gvb_best_E_ = 0.0;                      ///< E_SA at the best iterate (valid when best is set)
     int gvb_best_iter_ = -1;                       ///< iteration of the best capture; -1 = none
     std::map<std::string, double> gvb_best_energies_;  ///< energy components of the best iterate
@@ -1400,6 +1401,9 @@ class REKS : public HF {
         return ctrl_state_.is_active() &&
                (ctrl_state_.gate_streak() < gvb_gate_streak_req_ || gvb_landed_iter_ == iteration_);
     }
+
+    /// Marks the GVB-DIIS state for re-arming at the next form_F.
+    void fock_definition_changed() override { gvb_fock_redefined_ = true; }
 };
 
 }  // namespace scf

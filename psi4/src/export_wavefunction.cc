@@ -406,7 +406,9 @@ void export_wavefunction(py::module& m) {
         .def("iteration_labels", &scf::HF::iteration_labels,
              "Labels appended to the status column of the current SCF iteration")
         .def("convergence_held", &scf::HF::convergence_held,
-             "True while convergence is held back although the energy and density criteria are met");
+             "True while convergence is held back although the energy and density criteria are met")
+        .def("fock_definition_changed", &scf::HF::fock_definition_changed,
+             "The Fock build changed definition; history built on the previous one is dropped");
 
     /// HF Functions
     py::class_<scf::RHF, std::shared_ptr<scf::RHF>, scf::HF>(m, "RHF", "docstring")

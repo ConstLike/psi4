@@ -3227,10 +3227,11 @@ void REKS::reks_common_init() {
     const bool extras_only = set_and_empty("SA_REKS_CONFIGS", "REKS_SA_CONFIGS", 1) &&
                              set_and_empty("SI_REKS_CONFIGS", "REKS_SI_CONFIGS", 2) &&
                              alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
-    timer_on("REKS: make_catalog");
     if (extras_only) {
+        ScopedTimer timer("REKS: make_catalog");
         catalog_ = reks::studio::make_empty_catalog(reks_N, reks_M);
     } else {
+        ScopedTimer timer("REKS: make_catalog");
         if (!reks::studio::variant_supported(reks_N, reks_M, reks_geminal_widths_)) {
             reks::report::input_error(
                 "REKS active space [N=" + std::to_string(reks_N) + ", M=" + std::to_string(reks_M) +
@@ -3245,7 +3246,6 @@ void REKS::reks_common_init() {
         // SA_REKS_2SPIN / SI_REKS_2SPIN and resolved against that same table.
         catalog_ = reks::studio::make_catalog(reks_N, reks_M, 0, reks_geminal_widths_);
     }
-    timer_off("REKS: make_catalog");
 
     // Core = Ncore doubly occupied orbitals holding nelectron - N electrons:
     // require (nelectron - N) even and >= 0, and Ncore + M <= nmo.
@@ -7374,6 +7374,7 @@ void REKS::form_F() {
             gvb_landing_count_ = 0;
             gvb_null_step_ = false;
             gvb_landed_iter_ = -1;
+            gvb_fock_redefined_ = false;
             gvb_report_witness_ = GvbReportWitness::CURRENT;
             gvb_report_E_override_armed_ = false;
             outcome_guard_.arm();
@@ -7437,6 +7438,21 @@ void REKS::form_F() {
         ctx.Ca_ref = &Ca_ref_;
         ctx.cum_kappa = &orbital_diis_cum_kappa_;
         ctx.orb_base_map_damp = diis_orb_base_map_damp_;
+
+        // Fock definition changed: best iterate, guard references and DIIS history belong to the
+        // previous objective; re-arm them and restart the base map from the current frame.
+        if (gvb_fock_redefined_) {
+            gvb_fock_redefined_ = false;
+            clear_gvb_best();
+            outcome_guard_.arm();
+            diis_controller_.active()->restart(ctx);
+            ctrl_state_.on_landing_or_restart(iteration_);
+            ctrl_state_.set_rung(QuiesceLadder::ARMED);
+            ctrl_state_.set_gate_streak(0);
+            if (reports(4))
+                outfile->Printf("  [DIIS-CTRL] iter=%d FOCK REDEFINED: best iterate and DIIS history "
+                                "dropped, base map restarted\n", iteration_);
+        }
 
         // e_sa_cur = SA energy of the current frame;
         // fon_disp = max_{b,i} |fon_cur[b][i] - fon_best[b][i]|, 0 until a best exists.

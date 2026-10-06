@@ -340,6 +340,10 @@ class HF : public Wavefunction {
     /// True while convergence is held back although the energy and density criteria are met
     virtual bool convergence_held() const { return false; }
 
+    /// The Fock build changed definition (e.g. the COSX grid switch); iteration history built on
+    /// the previous definition is no longer comparable
+    virtual void fock_definition_changed() {}
+
     /** Compute the orbital gradient */
     virtual double compute_orbital_gradient(bool save_diis, int max_diis_vectors) { return 0.0; }
 

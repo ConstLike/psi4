@@ -614,6 +614,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
                 # the change in the screening spoils the linearity in the density matrix
                 if hasattr(self.jk(), 'clear_D_prev'):
                     self.jk().clear_D_prev()
+                self.fock_definition_changed()
 
                 if scf_maxiter_post_screening == 0:
                     break
