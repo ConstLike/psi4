@@ -362,6 +362,20 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                         int                                N,
                         SharedMatrix                       F_reks_MO);
 
+/// Two-electron Hessian diagonals gamma_aa (n_act*(n_act-1)/2, i<j packing) and gamma_ca
+/// (Ncore*n_act, c-major), 2 sum_L C_L A2e(L,pq) over the pair ERIs (pp|kk) and (pk|pk):
+/// the MO diagonals of the J_act/K_act Fock slots on reel.slot_diag, or (pk|pk) off the DF
+/// tensor (reel.pair_k) when no K slot exists; a wcombine JK leaves no plain K to read and
+/// throws. iteration labels the reports(5) print.
+void compute_gamma_vectors(int                        Ncore,
+                           int                        n_act,
+                           const studio::Reel&        reel,
+                           const studio::Cassette&    sa_cassette,
+                           double                     x_alpha,
+                           int                        iteration,
+                           std::vector<double>&       gamma_aa,
+                           std::vector<double>&       gamma_ca);
+
 }  // namespace scf
 }  // namespace reks
 }  // namespace psi

@@ -6,6 +6,7 @@ list(APPEND sources
   reks_ekt.cc
   reks_fon_relax.cc
   reks_grad_arch.cc
+  reks_gvb_driver.cc
   reks_naturals.cc
   reks_objectives.cc
   reks_population.cc

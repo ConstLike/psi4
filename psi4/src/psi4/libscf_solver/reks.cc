@@ -31,6 +31,7 @@
 #include "psi4/libreks/reks_cpreks.h"
 #include "psi4/libreks/reks_grad_arch.h"
 #include "psi4/libreks/reks_diis_step.h"
+#include "psi4/libreks/reks_gvb_driver.h"
 #include "psi4/libreks/reks_objectives.h"
 #include "psi4/libreks/reks_response.h"
 #include "psi4/libreks/reks_ekt.h"
@@ -1233,11 +1234,11 @@ void REKS::finalize() {
                         pr_min, static_cast<int>(active_mo_indices_.size()),
                         ipr_method_.c_str());
 
-    if (use_gvb_diis_ && gvb_verdict_trips_ > 0 && reports(4))
+    if (gvb_ && gvb_->verdict_trips() > 0 && reports(4))
         outfile->Printf("  [GVB-VERDICT] iter=%d rollbacks=%d best_gorb=%.3e\n", iteration_,
-                        gvb_verdict_trips_, gvb_best_gorb_);
+                        gvb_->verdict_trips(), gvb_->best_gorb());
 
-    if (use_gvb_diis_) report_convergence_quality();
+    if (gvb_) report_convergence_quality();
 
     reel_.lagrangians_frozen = true;
 
@@ -1624,11 +1625,7 @@ void REKS::finalize() {
     J_.reset();
     K_.reset();
     wK_.reset();
-    gvb_diis_.reset();
-    orbital_diis_.reset();
-    gvb_best_Ca_.reset();
-    gvb_best_eps_.reset();
-    Ca_ref_.reset();
+    if (gvb_) gvb_->release();
     stage_Ca_.reset();
     stage_eps_.reset();
     stage_fons_.clear();
@@ -1878,7 +1875,7 @@ double REKS::kkt_fon_gradient_norm() const {
         const double lo = reks_fon_lower_[blk.gen] >= 0.0 ? reks_fon_lower_[blk.gen] : 0.0;
         const auto g = reks::REKSGradientEngine::compute_fon_gradient(
             blk.s, blk.gen, sa_cassette_, reel_.fon_state[blk.s], reel_.E_L);
-        const auto fon = fon_vector(blk.s, blk.gen);
+        const auto fon = reks::fon_vector(reel_, sa_cassette_, blk.s, blk.gen);
         for (int k = 0; k < blk.count; ++k) {
             const bool locked = (fon[k] >= 2.0 - 1e-8 && g[k] < 0.0) || (fon[k] <= lo + 1e-8 && g[k] > 0.0);
             if (!locked) norm_sq += g[k] * g[k];
@@ -2379,7 +2376,7 @@ void REKS::combined_step() {
                         trah_state_.initialized ? 1 : 0, trah_state_.trust_radius);
         outfile->Printf("  [COMBINED_STEP]   guess_Ca_=%s  kappa_disabled=%d gvb_diis_active=%d\n",
                         guess_Ca_ ? "SET" : "nullptr",
-                        trah_kappa_disabled_ ? 1 : 0, ctrl_state_.is_active() ? 1 : 0);
+                        trah_kappa_disabled_ ? 1 : 0, (gvb_ && gvb_->active()) ? 1 : 0);
         outfile->Printf("  [E_MICRO] iter=%d", iteration_);
         { int shown = 0;
           for (int L : sa_cassette_.microstates()) {
@@ -2432,7 +2429,7 @@ void REKS::combined_step() {
                 outfile->Printf(
                     "  [TRAH] iter=%d CI-init SKIPPED: FON restored from READ guess, keeping",
                     iteration_);
-                auto fv = n_fon_vector();
+                auto fv = reks::fon_vector(reel_, sa_cassette_, sa_sector(), 0);
                 for (size_t k = 0; k < fv.size(); ++k)
                     outfile->Printf(" %.10f", fv[k]);
                 outfile->Printf("\n");
@@ -2505,7 +2502,7 @@ void REKS::combined_step() {
     // x_current = [kappa=0..., FON blocks in (s, gen) order...].
     std::vector<double> x_current(N, 0.0);
     for (const auto& blk : blocks) {
-        const auto fv = fon_vector(blk.s, blk.gen);
+        const auto fv = reks::fon_vector(reel_, sa_cassette_, blk.s, blk.gen);
         for (int k = 0; k < blk.count; ++k) x_current[blk.offset + k] = fv[k];
     }
 
@@ -2761,7 +2758,7 @@ void REKS::combined_step() {
             }
             fon_post[bi][k] = new_fon;
         }
-        set_fon_vector(blk.s, blk.gen, fon_post[bi]);
+        reks::set_fon_vector(reel_, sa_cassette_, blk.s, blk.gen, fon_post[bi]);
     }
 
     // Apply orbital rotation Ca_ <- Ca_ * exp(K) (antisymmetric K).
@@ -3954,43 +3951,19 @@ void REKS::reks_common_init() {
         dcfg.cycle_window      = options_.get_int("REKS_DIIS_MON_CYCLE_WINDOW");
         dcfg.cycle_cap_streak  = options_.get_int("REKS_DIIS_MON_CYCLE_CAP_STREAK");
         dcfg.orb_base_map_damp = options_.get_double("REKS_DIIS_ORB_BASE_MAP_DAMP");
-        gvb_diis_ = reks::GVBDIISEngine(dcfg);
-        gvb_diis_.reset();
-        gvb_diis_start_ = options_.get_int("REKS_GVB_DIIS_START");
-        diis_orb_base_map_damp_ = dcfg.orb_base_map_damp;
-        diis_controller_.configure(dcfg);
-        diis_controller_.bind(&cfm_adapter_, &orb_adapter_);
-        gvb_d_conv_ = options_.get_double("D_CONVERGENCE");
-        gvb_e_conv_ = options_.get_double("E_CONVERGENCE");
-        gvb_scf_maxiter_ = options_.get_int("MAXITER");
-        gvb_gate_streak_req_ = options_.get_int("REKS_GVB_GATE_STREAK");
-        if (gvb_gate_streak_req_ < 1)
+        reks::GvbDriverConfig gcfg;
+        gcfg.diis = dcfg;
+        gcfg.start_iteration = options_.get_int("REKS_GVB_DIIS_START");
+        gcfg.d_convergence = options_.get_double("D_CONVERGENCE");
+        gcfg.e_convergence = options_.get_double("E_CONVERGENCE");
+        gcfg.maxiter = options_.get_int("MAXITER");
+        gcfg.gate_streak = options_.get_int("REKS_GVB_GATE_STREAK");
+        if (gcfg.gate_streak < 1)
             reks::report::input_error("REKS_GVB_GATE_STREAK must be >= 1.", false);
-        // The adjudication band is the quadratic-model energy of one Newton step at
-        // curvature guard_band_B, the guard's own threshold.
-        outcome_guard_.configure(options_.get_double("E_CONVERGENCE"), dcfg.fon_branch_tol,
-                                 dcfg.guard_band_B, dcfg.guard_latch_grace, dcfg.restart_budget,
-                                 dcfg.mon_progress_eps, dcfg.guard_landing_rtol,
-                                 dcfg.mon_nonmonotone_m);
-
-        // ORBITAL (default; Ionova, I. V.; Carter, E. A. J. Chem. Phys. 1995, 102, 1251;
-        // Sethio, D. et al. J. Phys. Chem. A 2024, 128, 2472) vs CFM (Muller, R. P. et al.
-        // J. Chem. Phys. 1994, 100, 1226).
-        std::string diis_form = options_.get_str("REKS_DIIS_FORMULATION");
-        diis_formulation_ = (diis_form == "ORBITAL") ? DIISFormulation::ORBITAL
-                                                     : DIISFormulation::CFM;
-        orbital_runtime_active_ = false;
-        orbital_cap_fired_this_iter_ = false;
-        if (diis_formulation_ == DIISFormulation::ORBITAL) {
-            if (reports(4)) {
-                outfile->Printf("  GVB-DIIS formulation: ORBITAL (Ionova & Carter 1995; Sethio et al. 2024) "
-                                "with limit-cycle re-anchored restart\n");
-            }
-            orbital_diis_ = reks::OrbitalDIISEngine(dcfg);
-            orbital_diis_.reset();
-            orbital_diis_cum_kappa_.clear();
-            Ca_ref_.reset();
-        }
+        gcfg.orbital_formulation = options_.get_str("REKS_DIIS_FORMULATION") == "ORBITAL";
+        gcfg.cfm_activation_gorb = options_.get_double("REKS_DIIS_CFM_ACTIVATION_GORB");
+        gvb_ = std::make_unique<reks::GvbDiisDriver>();
+        gvb_->configure(gcfg);
     }
 
     active_mo_indices_.resize(catalog_.data->n_active_orbitals);
@@ -4141,7 +4114,7 @@ void REKS::reks_common_init() {
             orbital = "plain F_reks diagonalization";
         else if (use_gvb_diis_) {
             orbital = std::string(use_trah_ ? "TRAH warmup + " : "") + "GVB-DIIS (" +
-                      (diis_formulation_ == DIISFormulation::ORBITAL ? "ORBITAL" : "CFM") + ")";
+                      (gvb_->orbital_formulation() ? "ORBITAL" : "CFM") + ")";
         } else {
             orbital = "TRAH (orbitals and FON jointly)";
         }
@@ -6370,107 +6343,6 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     return H;
 }
 
-void REKS::compute_gamma_vectors(std::vector<double>& gamma_aa,
-                                 std::vector<double>& gamma_ca) const {
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-    const int n_p = reel_.slot_diag_stride;
-
-    // J(p,k) = (pp|kk), K(p,k) = (pk|pk) over the core+active MOs p and the active k:
-    // MO-diagonal slices of the J_act/K_act Fock slots (reks_reel.h), or, for a
-    // functional without exact exchange on a DF backend, the pair exchange read off the
-    // backend's half transform (reel_.pair_k).
-    const bool pair_from_slots = reel_.slot_diag_K >= 0;
-    if (!pair_from_slots && reel_.pair_k.empty())
-        throw PSIEXCEPTION(
-            "compute_gamma_vectors: no plain (pk|pk) available. A wcombine JK folds "
-            "exact exchange into wK, leaving no K to read; set WCOMBINE false.");
-    if (n_p != Ncore_ + n_act)
-        throw PSIEXCEPTION(
-            "compute_gamma_vectors: the SA Fock MO transform formed no curvature this "
-            "iteration, so no slot diagonals cover the core+active MOs.");
-    auto J_pk = [&](int p, int k) {
-        return reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_J + k) * n_p + p];
-    };
-    auto K_pk = [&](int p, int k) {
-        return pair_from_slots ? reel_.slot_diag[static_cast<size_t>(reel_.slot_diag_K + k) * n_p + p]
-                               : reel_.pair_k[static_cast<size_t>(k) * reel_.pair_k_stride + p];
-    };
-
-    // loc < Ncore -> core (1,1); else active occupations.
-    auto get_occ = [&](int L, int loc) -> std::pair<int, int> {
-        if (loc < Ncore_) return {1, 1};
-        int act = loc - Ncore_;
-        return {sa_cassette_.microstate(L).alpha[act], sa_cassette_.microstate(L).beta[act]};
-    };
-
-    // Diagonal of the 2e orbital Hessian on the pair (i,j), SA-averaged over the
-    // microstates with weight C_L. Setting r2 = r1 in A2e (reks_gradient_engine.h)
-    // collapses its ERIs onto the pair quantities held here, (ij|ij) = K_ij and
-    // (ii|jj) = J_ij, so with dna = na_i - na_j and dnb = nb_i - nb_j:
-    //   coul = K_ij,  exch = x_alpha (J_ij + K_ij) / 2
-    //   gamma_ij = 2 sum_L C_L [ (dna^2 + dnb^2)(coul - exch) + 2 dna dnb coul ]
-    // coul carries full weight for every functional; exact exchange enters the energy
-    // at x_alpha and leaves the curvature scaled the same way. Not represented: the
-    // erf-attenuated exchange of a range-separated functional (no (pp|kk)_omega slot),
-    // and the XC kernel -- the same limits A2e itself carries.
-    const double x_alpha = functional_ ? functional_->x_alpha() : 1.0;
-    auto compute_gamma = [&](int i_loc, int j_loc, double J_ij, double K_ij) -> double {
-        const double coul = K_ij;
-        const double exch = 0.5 * x_alpha * (J_ij + K_ij);
-        double h2e = 0.0;
-
-        for (int L : sa_cassette_.microstates()) {
-            const double CL = reel_.C_L[L];
-            if (std::abs(CL) < 1e-14) continue;
-
-            auto [na_i, nb_i] = get_occ(L, i_loc);
-            auto [na_j, nb_j] = get_occ(L, j_loc);
-            const double dna = na_i - na_j;
-            const double dnb = nb_i - nb_j;
-
-            h2e += CL * ((dna * dna + dnb * dnb) * (coul - exch) + 2.0 * dna * dnb * coul);
-        }
-
-        return 2.0 * h2e;
-    };
-
-    int n_rot_aa = n_act * (n_act - 1) / 2;
-    gamma_aa.resize(n_rot_aa);
-    {
-        int idx = 0;
-        for (int i = 0; i < n_act; ++i) {
-            for (int j = i + 1; j < n_act; ++j) {
-                gamma_aa[idx++] = compute_gamma(Ncore_ + i, Ncore_ + j,
-                                                J_pk(Ncore_ + i, j), K_pk(Ncore_ + i, j));
-            }
-        }
-    }
-
-    // Core orbitals carry (na, nb) = (1, 1) in every microstate, so the SA-averaged
-    // coefficients of a core-active pair depend on the active index alone: one core row
-    // fixes them for all of them, and only the pair ERIs vary with c.
-    gamma_ca.resize(Ncore_ * n_act);
-    if (Ncore_ > 0) {
-        for (int k = 0; k < n_act; ++k) {
-            const double g_J = compute_gamma(0, Ncore_ + k, 1.0, 0.0);
-            const double g_K = compute_gamma(0, Ncore_ + k, 0.0, 1.0);
-            for (int c = 0; c < Ncore_; ++c)
-                gamma_ca[c * n_act + k] = g_J * J_pk(c, k) + g_K * K_pk(c, k);
-        }
-    }
-
-    if (reports(5)) {
-        outfile->Printf("  [GVB-DIIS] iter=%d gamma_aa (%d pairs):", iteration_, n_rot_aa);
-        for (int i = 0; i < n_rot_aa; ++i) outfile->Printf(" %.6f", gamma_aa[i]);
-        outfile->Printf("\n");
-        if (Ncore_ > 0) {
-            outfile->Printf("  [GVB-DIIS] iter=%d gamma_ca (%d pairs): min=%.6f max=%.6f\n", iteration_, Ncore_ * n_act,
-                            *std::min_element(gamma_ca.begin(), gamma_ca.end()),
-                            *std::max_element(gamma_ca.begin(), gamma_ca.end()));
-        }
-    }
-}
-
 void REKS::compute_sa_energies() {
     timer_on("REKS: compute_sa_energies");
     ScopedStage _ss_csae(reports(4) ? &scf_iter_times_ : nullptr, "compute_sa_energies");
@@ -6600,7 +6472,7 @@ void REKS::gvb_fon_step() {
         // reflect would mutate a pre-SCF-seeded higher-generation FON. Snapshot
         // before the fgap loop and re-check after.
         std::vector<std::vector<double>> dbg_fon_pre;
-        if (n_sec == 1) dbg_fon_pre = capture_all_fons();
+        if (n_sec == 1) dbg_fon_pre = reks::capture_fons(reel_, sa_cassette_, fon_blocks_);
 #endif
         // Pre-NR fgap inv-swap: order each active geminal's Ca_ columns by eps
         // ascending (a READ guess carried across a state boundary arrives inverted).
@@ -6636,7 +6508,7 @@ void REKS::gvb_fon_step() {
                         double e_tmp = eps[i_idx];
                         eps[i_idx] = eps[j_idx];
                         eps[j_idx] = e_tmp;
-                        gvb_diis_had_swaps_ = true;
+                        if (gvb_) gvb_->note_swaps();
                         any_swap = true;
                         // The two columns just traded places, so the occupations naming
                         // them must trade too -- for any width, not only for a pair.
@@ -6655,7 +6527,7 @@ void REKS::gvb_fon_step() {
         }
 #ifndef NDEBUG
         if (n_sec == 1)
-            assert(capture_all_fons() == dbg_fon_pre &&
+            assert(reks::capture_fons(reel_, sa_cassette_, fon_blocks_) == dbg_fon_pre &&
                    "site-1 fgap swap reflected a FON in a single-sector run");
 #endif
 
@@ -6784,7 +6656,7 @@ void REKS::gvb_fon_step() {
                                 best_interior_fon.empty() ? "no interior found, using best E" : "interior preferred");
             }
 
-            set_fon_vector(sec, 0, best_fon);
+            reks::set_fon_vector(reel_, sa_cassette_, sec, 0, best_fon);
             if (reports(4)) {
                 outfile->Printf("  [GVB-FON] iter=%d init: FON=(", iteration_);
                 for (int p = 0; p < n_dof_s; ++p)
@@ -6829,7 +6701,7 @@ void REKS::gvb_fon_step() {
             const int n_dof_gen = n_free_fon_dofs(sec, gen, sa_cassette_);
 
             const double lo = fon_lower(gen);
-            std::vector<double> x0 = fon_vector(sec, gen);
+            std::vector<double> x0 = reks::fon_vector(reel_, sa_cassette_, sec, gen);
 
             auto snap = std::make_shared<reks::studio::FONSnapshot>(reel_.fon_state[sec]);
             auto obj  = reks::build_geminal_objective(sec, gen, sa_cassette_, snap, reel_.E_L);
@@ -6857,7 +6729,7 @@ void REKS::gvb_fon_step() {
                     res.fon[k] = lo;
             }
 
-            set_fon_vector(sec, gen, res.fon);
+            reks::set_fon_vector(reel_, sa_cassette_, sec, gen, res.fon);
 
             // A width-2 gen-0 FON crossing 1.0 flags the shared pair for an orbital
             // swap; wider geminals are reordered by the descending-occupation
@@ -6914,7 +6786,7 @@ void REKS::gvb_fon_step() {
                     outfile->Printf("  [GVB-FON] iter=%d relabel geminal %d (descending occupation)\n",
                                     iteration_, g0);
                 relabel_wide_geminal(g0, perm);
-                gvb_diis_had_swaps_ = true;
+                if (gvb_) gvb_->note_swaps();
             }
             continue;
         }
@@ -6933,7 +6805,7 @@ void REKS::gvb_fon_step() {
             Ca_->set(row, i_idx, Ca_->get(row, j_idx));
             Ca_->set(row, j_idx, tmp);
         }
-        gvb_diis_had_swaps_ = true;
+        if (gvb_) gvb_->note_swaps();
         permute_geminal_fons(g0, {1, 0}, p);
     }
 
@@ -7043,7 +6915,7 @@ void REKS::evaluate_frame() {
 void REKS::form_G() {
     timer_on("REKS: form_G");
     // The stand-on-best energy override lives one iteration.
-    gvb_report_E_override_armed_ = false;
+    if (gvb_) gvb_->disarm_report_override();
     // New SCF iteration: reset the per-iteration timers.
     if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
         if (n_iters_logged_ == 0) {
@@ -7105,7 +6977,7 @@ void REKS::form_G() {
 
     // FON relaxation: TRAH already moved it in combined_step -> refresh weights only;
     // otherwise gvb_fon_step (a Newton solver despite the GVB name) relaxes it.
-    const bool trah_owns_fon = use_trah_ && !ctrl_state_.is_active();
+    const bool trah_owns_fon = trah_live();
     if (trah_owns_fon) {
         compute_weighting_factors();
     } else {
@@ -7119,7 +6991,7 @@ void REKS::form_G() {
         for (int sec = 0; sec < n_sec; ++sec) {
             const int np = n_free_fon_dofs(sec, 0, sa_cassette_);
             if (np == 0) continue;
-            auto fon_vec = fon_vector(sec, 0);
+            auto fon_vec = reks::fon_vector(reel_, sa_cassette_, sec, 0);
             auto fon_grad = reks::REKSGradientEngine::compute_fon_gradient(
                 sec, 0, sa_cassette_, reel_.fon_state[sec], reel_.E_L);
             auto fon_hess = reks::REKSGradientEngine::compute_fon_hessian(
@@ -7160,84 +7032,23 @@ void REKS::form_G() {
 //   crossing  CLEAN   the final iterate cleared both gates with margin
 //             GRAZING it landed within a decade of one of them
 void REKS::report_convergence_quality() {
-    const double gorb_fro = gvb_report_gorb_;
-    const double rms = gorb_rms(gorb_fro);
-    const int rung = static_cast<int>(ctrl_state_.rung());
+    const reks::GvbDiisDriver::Quality q = gvb_->quality(nmopi_[0]);
 
-    const bool grazing = (gvb_gate_dE_valid_ && std::abs(gvb_gate_dE_) > 0.1 * gvb_e_conv_) ||
-                         (rms > 0.1 * gvb_d_conv_);
-
-    set_scalar_variable("REKS QUALITY GORB FRO", gorb_fro);
-    set_scalar_variable("REKS QUALITY GORB RMS", rms);
-    set_scalar_variable("REKS QUALITY LANDINGS", static_cast<double>(gvb_landing_count_));
-    set_scalar_variable("REKS QUALITY VERDICT TRIPS", static_cast<double>(gvb_verdict_trips_));
-    set_scalar_variable("REKS QUALITY MAX RUNG", static_cast<double>(rung));
-    set_scalar_variable("REKS QUALITY BASIN FIRES",
-                        static_cast<double>(outcome_guard_.b_fire_count()));
-    set_scalar_variable("REKS QUALITY GRAZING", grazing ? 1.0 : 0.0);
+    set_scalar_variable("REKS QUALITY GORB FRO", q.gorb_fro);
+    set_scalar_variable("REKS QUALITY GORB RMS", q.gorb_rms);
+    set_scalar_variable("REKS QUALITY LANDINGS", static_cast<double>(q.landings));
+    set_scalar_variable("REKS QUALITY VERDICT TRIPS", static_cast<double>(q.verdict_trips));
+    set_scalar_variable("REKS QUALITY MAX RUNG", static_cast<double>(q.rung));
+    set_scalar_variable("REKS QUALITY BASIN FIRES", static_cast<double>(q.basin_fires));
+    set_scalar_variable("REKS QUALITY GRAZING", q.grazing ? 1.0 : 0.0);
 
     if (reports(4)) {
         static const char* kRung[] = {"ARMED", "RETAIN", "FALLBACK"};
         outfile->Printf(
             "  [QUALITY] iter=%d gorb_fro=%.3e gorb_rms=%.3e landings=%d trips=%d rung=%s "
             "basin_fires=%d crossing=%s\n",
-            iteration_, gorb_fro, rms, gvb_landing_count_, gvb_verdict_trips_, kRung[rung],
-            outcome_guard_.b_fire_count(), grazing ? "GRAZING" : "CLEAN");
-    }
-}
-
-// Rejected step = null step (Conn, A. R.; Gould, N. I. M.; Toint, P. L. Trust-Region
-// Methods; SIAM: Philadelphia, 2000).
-void REKS::execute_landed_rewind(GvbReportWitness witness, bool retain_history) {
-    Ca_->copy(gvb_best_Ca_);
-    Cb_->copy(gvb_best_Ca_);
-    epsilon_a_->copy(*gvb_best_eps_);
-    restore_all_fons(gvb_best_fons_);
-    reks::StepContext ctx;
-    ctx.Ca = &Ca_;
-    ctx.Ca_ref = &Ca_ref_;
-    ctx.cum_kappa = &orbital_diis_cum_kappa_;
-    ctx.Ncore = Ncore_;
-    // Frame guard: a frame-relative (ORB) history survives only in its own anchor frame,
-    // compared by frame identity (epoch) and evaluated before restore().
-    bool retain = retain_history;
-    if (retain && gvb_best_engine_memento_.Ca_ref &&
-        gvb_best_engine_memento_.epoch != diis_controller_.active()->epoch())
-        retain = false;
-    diis_controller_.active()->restore(gvb_best_engine_memento_, ctx);
-    if (retain)
-        diis_controller_.active()->on_rewind_retain(ctx);
-    else
-        diis_controller_.active()->on_rewind(ctx);
-    ctrl_state_.on_landing_or_restart(iteration_);
-    ++gvb_landing_count_;
-    gvb_null_step_ = true;
-    gvb_landed_iter_ = iteration_;
-    gvb_report_witness_ = witness;
-}
-
-void REKS::clear_gvb_best() {
-    gvb_best_gorb_ = -1.0;
-    gvb_best_E_ = 0.0;
-    gvb_best_iter_ = -1;
-    gvb_best_Ca_.reset();
-    gvb_best_eps_.reset();
-    gvb_best_fons_.clear();
-    gvb_best_engine_memento_ = reks::EngineMemento{};
-    diis_controller_.arm();
-}
-
-void REKS::gvb_report_pair(GvbReportWitness witness) {
-    switch (witness) {
-        case GvbReportWitness::CURRENT:
-        case GvbReportWitness::REJECTED:
-            gvb_report_gorb_ = gvb_diis_gorb_norm_;
-            gvb_report_E_override_armed_ = false;
-            break;
-        case GvbReportWitness::BEST:
-            gvb_report_gorb_ = gvb_best_gorb_;
-            gvb_report_E_override_armed_ = true;
-            break;
+            iteration_, q.gorb_fro, q.gorb_rms, q.landings, q.verdict_trips, kRung[q.rung],
+            q.basin_fires, q.grazing ? "GRAZING" : "CLEAN");
     }
 }
 
@@ -7255,7 +7066,7 @@ void REKS::form_initial_F() {
 }
 
 // Builds the REKS coupling Fock (reel_.F_reks_MO/F_reks); once GVB-DIIS is active
-// (ctrl_state_) also runs the orbital-update step, else leaves Fa_/Fb_ = F_reks.
+// also runs the orbital-update step, else leaves Fa_/Fb_ = F_reks.
 void REKS::form_F() {
     timer_on("REKS: form_F");
     ScopedStage _ss_form_F(reports(4) ? &scf_iter_times_ : nullptr, "form_F");
@@ -7333,8 +7144,12 @@ void REKS::form_F() {
     }
 
     // TRAH gate: ||g_orb|| over TRAH's variational rotations, ||g_fon|| over the free FON DOFs.
+    // F_gen_ built here stays valid for the GVB-DIIS gate: assemble_F_reks writes only F_reks_MO.
+    bool f_gen_fresh = false;
     if (trah_live() && iteration_ > 0) {
-        trah_gorb_norm_ = compute_full_gradient_norm(build_generalized_fock(), same_role_aa_frozen());
+        F_gen_ = build_generalized_fock();
+        f_gen_fresh = true;
+        trah_gorb_norm_ = compute_full_gradient_norm(F_gen_, same_role_aa_frozen());
         trah_gfon_norm_ = kkt_fon_gradient_norm();
     }
 
@@ -7343,356 +7158,61 @@ void REKS::form_F() {
     // SC = S*Ca, the AO<-MO map: F_AO = SC F_MO SC^T.
     auto SC = linalg::doublet(S_, Ca_, false, false);
 
-    // Activation gate: ORBITAL activates immediately; CFM waits for gorb < gorb_thresh
-    // unless TRAH is off. f_gen_current: the gate already built this iteration's
-    // generalized Fock into F_gen_ (single-writer workspace of build_generalized_fock).
-    bool f_gen_current = false;
-    if (use_gvb_diis_ && !ctrl_state_.is_active() && iteration_ >= gvb_diis_start_) {
-        bool gate_passes = false;
-        double gorb_check = 0.0;
-        if (diis_formulation_ == DIISFormulation::ORBITAL) {
-            gate_passes = true;
-        } else {
-            F_gen_ = build_generalized_fock();
-            f_gen_current = true;
-            gorb_check = compute_full_gradient_norm(F_gen_, same_role_aa_frozen());
-            const double gorb_thresh = options_.get_double("REKS_DIIS_CFM_ACTIVATION_GORB");
-            gate_passes = (gorb_check < gorb_thresh || !use_trah_);
-            if (!gate_passes && reports(4)) {
-                outfile->Printf("  [GVB-DIIS] iter=%d WAITING: gorb=%.3e > thresh=%.3e\n",
-                                iteration_, gorb_check, gorb_thresh);
-            }
+    // GVB-DIIS: activation gate and, once active, the orbital-update step on this Fock.
+    bool gvb_stepped = false;
+    if (gvb_) {
+        std::function<void(const SharedMatrix&)> ipr_report;
+        if (reports(4) && lambda_ipr_ > 0.0) {
+            ipr_report = [this](const SharedMatrix& F_gen) {
+                double** Fg_ptr = F_gen->pointer(0);
+                int n_act_loc = static_cast<int>(active_mo_indices_.size());
+                double g_orb_max = 0.0;
+                for (int i = 0; i < n_act_loc; ++i)
+                    for (int j = i + 1; j < n_act_loc; ++j) {
+                        int ai = active_mo_indices_[i];
+                        int aj = active_mo_indices_[j];
+                        double g = -2.0 * (Fg_ptr[ai][aj] - Fg_ptr[aj][ai]);
+                        g_orb_max = std::max(g_orb_max, std::abs(g));
+                    }
+                print_ipr_iteration_diagnostic(iteration_, g_orb_max);
+            };
         }
-
-        if (gate_passes) {
-            // Activation resets both axes and the landing accounting in one place.
-            ctrl_state_.activate();
-            cfm_adapter_.reset();
-            clear_gvb_best();
-            gvb_prev_did_extrap_ = false;
-            gvb_verdict_trips_ = 0;
-            gvb_landing_count_ = 0;
-            gvb_null_step_ = false;
-            gvb_landed_iter_ = -1;
-            gvb_fock_redefined_ = false;
-            gvb_report_witness_ = GvbReportWitness::CURRENT;
-            gvb_report_E_override_armed_ = false;
-            outcome_guard_.arm();
-
-            if (diis_formulation_ == DIISFormulation::ORBITAL) {
-                int nmo_act = Ca_->colspi()[0];
-                int n_act = static_cast<int>(active_mo_indices_.size());
-                int first_virt = (n_act > 0) ? active_mo_indices_.back() + 1 : Ncore_;
-                int n_virt = nmo_act - first_virt;
-                orb_adapter_.reset();
-                orbital_diis_cum_kappa_.assign(
-                    reks::OrbAdapter::n_nonred(Ncore_, n_act, n_virt), 0.0);
-                // Mints the activation anchor through the adapter: same epoch owner
-                // and projection as every other anchor event.
-                {
-                    reks::StepContext anchor_ctx;
-                    anchor_ctx.Ca = &Ca_;
-                    anchor_ctx.Ca_ref = &Ca_ref_;
-                    anchor_ctx.cum_kappa = &orbital_diis_cum_kappa_;
-                    anchor_ctx.Ncore = Ncore_;
-                    orb_adapter_.anchor_here(anchor_ctx);
-                }
-                orbital_runtime_active_ = true;
-                orbital_cap_fired_this_iter_ = false;
-                if (reports(4)) {
-                    outfile->Printf(
-                        "  [GVB-DIIS] iter=%d SWITCH: %s -> ORBITAL-DIIS (n_kappa=%d)\n",
-                        iteration_, use_trah_ ? "TRAH" : "burn-in",
-                        static_cast<int>(orbital_diis_cum_kappa_.size()));
-                }
-            } else if (reports(4)) {
-                outfile->Printf("  [GVB-DIIS] iter=%d SWITCH: %s -> GVB-DIIS (gorb=%.3e)\n",
-                                iteration_, use_trah_ ? "TRAH" : "burn-in", gorb_check);
-            }
-        }
+        reks::GvbFockContext ctx{iteration_,
+                                 use_trah_,
+                                 active_mo_indices_,
+                                 Ncore_,
+                                 nmopi_[0],
+                                 sa_cassette_,
+                                 reel_,
+                                 fon_blocks_,
+                                 Ca_,
+                                 Cb_,
+                                 epsilon_a_,
+                                 Fa_,
+                                 Fb_,
+                                 SC,
+                                 functional_ ? functional_->x_alpha() : 1.0,
+                                 [this, &f_gen_fresh]() {
+                                     if (!f_gen_fresh) F_gen_ = build_generalized_fock();
+                                     f_gen_fresh = true;
+                                     return F_gen_;
+                                 },
+                                 [this]() { return same_role_aa_frozen(); },
+                                 [this]() { return ipr_basin_guard_prestep(); },
+                                 [this](std::vector<double>& diag) { ipr_hessian_diag_aa(diag); },
+                                 ipr_report};
+        gvb_stepped = gvb_->on_fock(ctx);
     }
 
-    if (ctrl_state_.is_active()) {
-        timer_on("REKS: gvb_diis_step");
-        // Orbital swaps change MO ordering, invalidating the stored error vectors and the
-        // cumulative kappa.
-        const bool swap_detected = gvb_diis_had_swaps_;
-        gvb_diis_had_swaps_ = false;
-        if (swap_detected && reports(4))
-            outfile->Printf("  [GVB-DIIS] iter=%d RESET: orbital swap detected\n", iteration_);
-
-        diis_controller_.select(orbital_runtime_active_);
-
-        if (!f_gen_current) F_gen_ = build_generalized_fock();
-        int nmo = Ca_->colspi()[0];
-
-        // Orbital gradient at the current point (= the result of the previous step).
-        reks::GradientBlocks gblocks;
-        gvb_diis_gorb_norm_ = compute_full_gradient_norm(F_gen_, {}, &gblocks);
-        gvb_report_witness_ = GvbReportWitness::CURRENT;
-
-        // Frame handles only: the verdict path passes ctx to restart(). The build inputs are
-        // filled in the solve branch, which a null step skips.
-        reks::StepContext ctx;
-        ctx.Ca = &Ca_;
-        ctx.Ca_ref = &Ca_ref_;
-        ctx.cum_kappa = &orbital_diis_cum_kappa_;
-        ctx.orb_base_map_damp = diis_orb_base_map_damp_;
-
-        // Fock definition changed: best iterate, guard references and DIIS history belong to the
-        // previous objective; re-arm them and restart the base map from the current frame.
-        if (gvb_fock_redefined_) {
-            gvb_fock_redefined_ = false;
-            clear_gvb_best();
-            outcome_guard_.arm();
-            diis_controller_.active()->restart(ctx);
-            ctrl_state_.on_landing_or_restart(iteration_);
-            ctrl_state_.set_rung(QuiesceLadder::ARMED);
-            ctrl_state_.set_gate_streak(0);
-            if (reports(4))
-                outfile->Printf("  [DIIS-CTRL] iter=%d FOCK REDEFINED: best iterate and DIIS history "
-                                "dropped, base map restarted\n", iteration_);
-        }
-
-        // e_sa_cur = SA energy of the current frame;
-        // fon_disp = max_{b,i} |fon_cur[b][i] - fon_best[b][i]|, 0 until a best exists.
-        const double e_sa_cur = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L);
-        double fon_disp = 0.0;
-        if (gvb_best_gorb_ >= 0.0) {
-            const auto fons_cur = capture_all_fons();
-            for (size_t b = 0; b < fons_cur.size() && b < gvb_best_fons_.size(); ++b)
-                for (size_t i = 0; i < fons_cur[b].size() && i < gvb_best_fons_[b].size(); ++i)
-                    fon_disp =
-                        std::max(fon_disp, std::abs(fons_cur[b][i] - gvb_best_fons_[b][i]));
-        }
-        outcome_guard_.observe(e_sa_cur, fon_disp);
-
-        // Convergence refusal: the D-gate would pass at a localization signature (a FON-silent
-        // lower well against a stationary-grade best) -- land on best (null step) and restart the
-        // accelerator instead. Supersedes the iterate, so the monitor review below is skipped.
-        bool s_adjudicated = false;
-        if (gorb_rms(gvb_diis_gorb_norm_) < gvb_d_conv_ && outcome_guard_.localization_signature()) {
-            const double gorb_refused = gvb_diis_gorb_norm_;
-            execute_landed_rewind(GvbReportWitness::BEST);
-            // Past the restart budget the refusal keeps the rewind but drops the accelerator
-            // restart and the budget count.
-            if (!outcome_guard_.budget_exhausted()) {
-                diis_controller_.active()->restart(ctx);
-                outcome_guard_.on_monitor_restart();
-            }
-            s_adjudicated = true;
-            if (reports(4))
-                outfile->Printf(
-                    "  [DIIS-CTRL] iter=%d CONVERGENCE REFUSED: orbital symmetry breaking detected "
-                    "(gorb %.3e, E_sa %.10f below stationary best %.10f, fon_disp %.3e)\n",
-                    iteration_, gorb_refused, e_sa_cur, gvb_best_E_, fon_disp);
-        }
-
-        // Basin transition: the FON branch moved off the tracked one -- invalidate best (capture
-        // re-seeds on the current iterate this iteration) and re-arm detection. Structural
-        // directive: the base map restarts from the current frame, with no rewind.
-        bool basin_fire = false;
-        if (!s_adjudicated && outcome_guard_.basin_transition_fire()) {
-            basin_fire = true;
-            clear_gvb_best();
-            outcome_guard_.on_best_invalidated();
-            ctrl_state_.set_rung(QuiesceLadder::ARMED);
-            if (reports(4))
-                outfile->Printf(
-                    "  [DIIS-CTRL] iter=%d BASIN TRANSITION #%d: FON branch moved (fon_disp %.3e), "
-                    "re-baseline from current frame\n",
-                    iteration_, outcome_guard_.b_fire_count(), fon_disp);
-        }
-
-        // Trajectory verdict on the step just applied: VerdictMonitor rewinds to the best iterate
-        // on a ||g_orb|| increase beyond rho and escalates a rewind streak to a restart;
-        // CycleMonitor restarts the base map on a no-progress stall or an ORB cap-streak.
-        // Pre-step directives (basin transition, orbital swap, IPR basin guard) are evaluated
-        // before the review and compose rewind-before-restart.
-        if (!s_adjudicated) {
-            reks::TrajectoryView traj;
-            traj.iteration = iteration_;
-            traj.gorb = gvb_diis_gorb_norm_;
-            traj.best_gorb = gvb_best_gorb_;
-            traj.prev_did_extrap = gvb_prev_did_extrap_;
-            traj.best_available = (gvb_best_Ca_ != nullptr);
-            traj.cap_fired = orbital_runtime_active_ && orbital_cap_fired_this_iter_;
-            traj.last_rollback_iter = ctrl_state_.last_rollback_iter();
-            traj.energy_descent = outcome_guard_.energy_descent();
-
-            reks::MonitorAction pre = diis_controller_.pre_step_directive(
-                swap_detected, ipr_basin_guard_prestep(), basin_fire);
-            const reks::ResolvedAction act = diis_controller_.review(traj);
-
-            // Quiescence ladder: past the restart budget, monitor verdicts escalate
-            // deterministically. RETAIN: rewind to best keeping the DIIS subspace minus its
-            // newest vector (damped base map) -- the surviving history breaks the rewind
-            // replay. FALLBACK: once a landing recurs on an unchanged best in RETAIN, DIIS
-            // keeps running with monitor verdicts discarded until convergence or MAXITER.
-            // Structural directives (basin transition, swap, IPR) stay live throughout.
-            reks::QuiesceInputs qin;
-            qin.rung = ctrl_state_.rung();
-            qin.quiesced = outcome_guard_.budget_exhausted();
-            qin.landing_repeat = outcome_guard_.landing_repeat(gvb_best_E_, gvb_best_gorb_);
-            qin.best_below_current = (gvb_best_Ca_ != nullptr) && gvb_best_gorb_ >= 0.0 &&
-                                     gvb_best_gorb_ < gvb_diis_gorb_norm_;
-
-            const reks::ResolvedAction dec = diis_controller_.apply_quiescence(act, qin);
-
-            const double gorb_bad = gvb_diis_gorb_norm_;
-
-            if (dec.set_rung) ctrl_state_.set_rung(dec.rung_target);
-            if (dec.rewind)
-                execute_landed_rewind(
-                    dec.landed_on_best ? GvbReportWitness::BEST : GvbReportWitness::REJECTED,
-                    dec.retain_history);
-            if (dec.record_landing) outcome_guard_.record_landing(gvb_best_E_, gvb_best_gorb_);
-            if (dec.count_toward_budget) outcome_guard_.on_monitor_restart();
-            if (dec.verdict_trip) ++gvb_verdict_trips_;
-
-            if (dec.set_rung && dec.rung_target == QuiesceLadder::FALLBACK) {
-                if (reports(4))
-                    outfile->Printf(
-                        "  [DIIS-CTRL] iter=%d QUIESCE FALLBACK: retain restart landed on an "
-                        "unchanged best; monitor verdicts discarded until convergence or "
-                        "MAXITER (%s)\n",
-                        iteration_, dec.reason);
-            } else if (dec.set_rung && dec.rung_target == QuiesceLadder::RETAIN) {
-                if (reports(4))
-                    outfile->Printf(
-                        "  [DIIS-CTRL] iter=%d QUIESCE RETAIN: restart budget exhausted (%d); "
-                        "rewind to best keeping DIIS history (%s)\n",
-                        iteration_, outcome_guard_.restarts_since_improvement(), dec.reason);
-            } else if (dec.rewind) {
-                if (dec.repeat_landing && reports(4))
-                    outfile->Printf(
-                        "  [DIIS-CTRL] iter=%d REWIND_REPEAT: landing on unchanged best "
-                        "(gorb %.3e) counted toward restart budget (%d)\n",
-                        iteration_, gvb_best_gorb_, outcome_guard_.restarts_since_improvement());
-                if (reports(4))
-                    outfile->Printf(
-                        "  [DIIS-CTRL] iter=%d REWIND_TO_BEST (%s): gorb %.3e "
-                        "-> best %.3e (null step)\n",
-                        iteration_, dec.reason, gorb_bad, gvb_best_gorb_);
-            }
-
-            if (dec.restart) {
-                diis_controller_.active()->restart(ctx);
-                ctrl_state_.on_landing_or_restart(iteration_);
-                if (reports(4))
-                    outfile->Printf("  [DIIS-CTRL] iter=%d RESTART_BASE_MAP (%s)\n", iteration_,
-                                    dec.reason);
-            }
-
-            // Structural directives run regardless of the monitor verdict: idempotent history
-            // flush + re-anchor from the current frame.
-            if (pre.verdict == reks::MonitorVerdict::RESTART_BASE_MAP) {
-                diis_controller_.active()->restart(ctx);
-                ctrl_state_.on_landing_or_restart(iteration_);
-                ctrl_state_.set_gate_streak(0);
-                if (reports(4))
-                    outfile->Printf("  [DIIS-CTRL] iter=%d RESTART_BASE_MAP (%s)\n", iteration_,
-                                    pre.reason);
-            }
-        }
-
-        // Terminal MAXITER landing: exhaustion without convergence ends on the best iterate in a
-        // consistent frame.
-        if (iteration_ >= gvb_scf_maxiter_ && gorb_rms(gvb_diis_gorb_norm_) >= gvb_d_conv_ &&
-            gvb_best_Ca_ && gvb_best_gorb_ >= 0.0) {
-            if (gvb_null_step_) {
-                gvb_report_witness_ = GvbReportWitness::BEST;
-            } else if (gvb_best_gorb_ < gvb_diis_gorb_norm_) {
-                const double gorb_last = gvb_diis_gorb_norm_;
-                execute_landed_rewind(GvbReportWitness::BEST);
-                if (reports(4))
-                    outfile->Printf("  [DIIS-CTRL] iter=%d MAXITER: landing on best (gorb %.3e -> %.3e)\n",
-                                    iteration_, gorb_last, gvb_best_gorb_);
-            }
-        }
-
-        // Best-iterate capture (lowest gorb seen this SCF): the rewind target. Skipped on a null
-        // step -- the reported gorb belongs to the rejected iterate, not the restored frame.
-        if (!gvb_null_step_ && !outcome_guard_.refuse_capture() &&
-            (gvb_best_gorb_ < 0.0 || gvb_diis_gorb_norm_ < gvb_best_gorb_)) {
-            gvb_best_gorb_ = gvb_diis_gorb_norm_;
-            gvb_best_E_ = e_sa_cur;
-            gvb_best_iter_ = iteration_;
-            if (!gvb_best_Ca_) gvb_best_Ca_ = Ca_->clone();
-            else gvb_best_Ca_->copy(Ca_);
-            if (!gvb_best_eps_) gvb_best_eps_ = std::make_shared<Vector>(*epsilon_a_);
-            else gvb_best_eps_->copy(*epsilon_a_);
-            gvb_best_fons_ = capture_all_fons();
-            reks::StepContext snap_ctx;
-            snap_ctx.Ca_ref = &Ca_ref_;
-            snap_ctx.cum_kappa = &orbital_diis_cum_kappa_;
-            gvb_best_engine_memento_ = diis_controller_.active()->snapshot(snap_ctx);
-            outcome_guard_.on_capture(gvb_best_E_, gvb_best_gorb_);
-        }
-
-        if (reports(4) && lambda_ipr_ > 0.0) {
-            double** Fg_ptr = F_gen_->pointer(0);
-            int n_act_loc = static_cast<int>(active_mo_indices_.size());
-            double g_orb_max = 0.0;
-            for (int i = 0; i < n_act_loc; ++i)
-                for (int j = i + 1; j < n_act_loc; ++j) {
-                    int ai = active_mo_indices_[i];
-                    int aj = active_mo_indices_[j];
-                    double g = -2.0 * (Fg_ptr[ai][aj] - Fg_ptr[aj][ai]);
-                    g_orb_max = std::max(g_orb_max, std::abs(g));
-                }
-            print_ipr_iteration_diagnostic(iteration_, g_orb_max);
-        }
-
-        if (!gvb_null_step_) {
-            // Collapsed solve through the active adapter: build payload + error, store,
-            // extrapolate (else base map), apply -- CFM diagonalizes F^opt, ORB accumulates
-            // kappa for the deferred expm rotation.
-            std::vector<double> gamma_aa, gamma_ca;
-            compute_gamma_vectors(gamma_aa, gamma_ca);
-            std::vector<double> ipr_diag_aa;
-            ipr_hessian_diag_aa(ipr_diag_aa);
-
-            std::vector<double> fon_dbg;
-            if (reports(4) && !orbital_runtime_active_) fon_dbg = n_fon_vector();
-
-            ctx.F_gen             = F_gen_;
-            ctx.curv_diag         = &reel_.curv_diag;
-            ctx.active_mo_indices = &active_mo_indices_;
-            ctx.Ncore             = Ncore_;
-            ctx.nmo               = nmo;
-            ctx.gamma_aa          = &gamma_aa;
-            ctx.gamma_ca          = &gamma_ca;
-            ctx.ipr_diag_aa       = &ipr_diag_aa;
-            ctx.SC                = SC;
-            ctx.F_reks_MO         = reel_.F_reks_MO;
-            ctx.reel_F_reks       = reel_.F_reks;
-            ctx.Fa                = &Fa_;
-            ctx.Fb                = &Fb_;
-            ctx.iteration         = iteration_;
-            ctx.gorb              = gvb_diis_gorb_norm_;
-            ctx.n_fon_dbg         = fon_dbg.empty() ? nullptr : &fon_dbg;
-
-            reks::StepResult sr = diis_controller_.step(ctx);
-            gvb_prev_did_extrap_         = sr.extrap_ok;
-            orbital_cap_fired_this_iter_ = sr.cap_fired;
-        } else {
-            // Null step: no solve.
-            gvb_prev_did_extrap_ = false;
-            orbital_cap_fired_this_iter_ = false;
-        }
-        gvb_report_pair(gvb_report_witness_);
-
+    if (gvb_stepped) {
         // Landing at MAXITER: re-evaluate the landed frame; its gorb becomes the reported gorb.
-        if (gvb_landed_iter_ == iteration_ && iteration_ >= gvb_scf_maxiter_) {
+        if (gvb_->terminal_landing(iteration_)) {
             evaluate_frame();
             build_F_acc_MO();
             assemble_F_reks();
             F_gen_ = build_generalized_fock();
-            gvb_report_gorb_ = compute_full_gradient_norm(F_gen_);
-            gvb_report_E_override_armed_ = false;
+            gvb_->set_terminal_report(compute_full_gradient_norm(F_gen_));
         }
-        timer_off("REKS: gvb_diis_step");
     } else {
         auto F_reks_AO = linalg::triplet(SC, reel_.F_reks_MO, SC, false, false, true);
         reel_.F_reks->copy(F_reks_AO);
@@ -7826,20 +7346,13 @@ SharedMatrix REKS::form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) {
     // GVB-DIIS: rescale the commutator so rms(result) == ||g_orb||_F / nmo
     // (stock D_CONVERGENCE units). Gate: current gorb. Exported: witnessed gorb; the
     // returned rms takes it on a landing at MAXITER.
-    if (ctrl_state_.is_active() && gvb_diis_gorb_norm_ > 0.0) {
-        const double gate_rms = gorb_rms(gvb_diis_gorb_norm_);
-        // Streak advances once per iteration_; repeat calls this iteration_ are no-ops.
-        if (gvb_gate_streak_iter_ != iteration_) {
-            gvb_gate_streak_iter_ = iteration_;
-            const bool joint = gvb_gate_dE_valid_ && std::abs(gvb_gate_dE_) < gvb_e_conv_ &&
-                               gate_rms < gvb_d_conv_;
-            ctrl_state_.set_gate_streak(joint ? ctrl_state_.gate_streak() + 1 : 0);
-        }
-        const double report_rms = gorb_rms(gvb_report_gorb_);
-        set_scalar_variable("REKS GORB FRO", gvb_report_gorb_);
+    if (gvb_ && gvb_->active() && gvb_->gorb() > 0.0) {
+        const double gate_rms = gorb_rms(gvb_->gorb());
+        gvb_->advance_gate(iteration_, gate_rms);
+        const double report_rms = gorb_rms(gvb_->report_gorb());
+        set_scalar_variable("REKS GORB FRO", gvb_->report_gorb());
         set_scalar_variable("REKS GATE RMS", report_rms);
-        const bool terminal_landing = gvb_landed_iter_ == iteration_ && iteration_ >= gvb_scf_maxiter_;
-        const double true_rms = terminal_landing ? report_rms : gate_rms;
+        const double true_rms = gvb_->terminal_landing(iteration_) ? report_rms : gate_rms;
         double current_rms = result->rms();
         if (current_rms > 1e-15) {
             result->scale(true_rms / current_rms);
@@ -7891,8 +7404,7 @@ void REKS::form_C(double shift) {
     }
 
     // Null step: form_F already restored the state -- hold Ca_/Cb_/epsilons untouched.
-    if (ctrl_state_.is_active() && gvb_null_step_) {
-        gvb_null_step_ = false;
+    if (gvb_ && gvb_->take_null_step()) {
         if (reports(4))
             outfile->Printf("  [GVB-DIIS] iter=%d form_C: null step, orbitals held\n", iteration_);
         timer_off("REKS: form_C");
@@ -7934,9 +7446,9 @@ void REKS::stage_out() {
 // Orbital step on the live state: ORB-DIIS rotation, or TRAH step and F_MO diag with staircase shift, SwapOrbs.
 void REKS::form_C_step(double shift) {
     // ORBITAL-DIIS path (Ionova-Carter): cumulative kappa rotates Ca_, bypassing Fock-diag.
-    if (ctrl_state_.is_active() && orbital_runtime_active_) {
+    if (gvb_ && gvb_->active() && gvb_->orbital_runtime_active()) {
         const int N_orb = Ca_->colspi()[0];
-        orb_adapter_.apply_rotation(Ca_ref_, Ca_, orbital_diis_cum_kappa_, active_mo_indices_, Ncore_, N_orb);
+        gvb_->apply_orbital_rotation(Ca_, active_mo_indices_, Ncore_, N_orb);
 
         // eps_i = (Ca_^T Fa_ Ca_)_ii via Y = Fa_ Ca_ and a column dot per i.
         {
@@ -7954,7 +7466,7 @@ void REKS::form_C_step(double shift) {
         find_occupation();
         if (reports(4)) {
             double max_kappa = 0.0;
-            for (double v : orbital_diis_cum_kappa_) max_kappa = std::max(max_kappa, std::abs(v));
+            for (double v : gvb_->cum_kappa()) max_kappa = std::max(max_kappa, std::abs(v));
             outfile->Printf("  [ORB-DIIS] iter=%d form_C: applied expm(K), max|kappa_cum|=%.4f\n",
                             iteration_, max_kappa);
         }
@@ -7972,7 +7484,7 @@ void REKS::form_C_step(double shift) {
     auto F_MO_diis = linalg::triplet(Ca_, Fa_, Ca_, true, false, false);
 
     // Freeze active-active off-diag so Fock diag does not undo TRAH rotations.
-    if (use_trah_ && iteration_ > 0 && !trah_kappa_disabled_ && !ctrl_state_.is_active()) {
+    if (trah_live() && iteration_ > 0 && !trah_kappa_disabled_) {
         int n_act = static_cast<int>(active_mo_indices_.size());
         double** Fmo = F_MO_diis->pointer(0);
         for (int i = 0; i < n_act; ++i)
@@ -8109,8 +7621,8 @@ void REKS::form_C_step(double shift) {
         }
     }
 
-    if (use_gvb_diis_ && mixing.n_swaps > 0) {
-        gvb_diis_had_swaps_ = true;
+    if (gvb_ && mixing.n_swaps > 0) {
+        gvb_->note_swaps();
     }
 
     if (reports(4)) {
@@ -8147,7 +7659,7 @@ void REKS::form_C_step(double shift) {
     // eps already shift-clean: level-shift undo + reorder applied.
     double* eps_p = eps->pointer();
     double* eps_a = epsilon_a_->pointer(0);
-    if (ctrl_state_.is_active() && !orbital_runtime_active_ && reel_.F_reks_MO) {
+    if (gvb_ && gvb_->active() && !gvb_->orbital_runtime_active() && reel_.F_reks_MO) {
         // CFM runtime (native CFM or ORBITAL fallen back to CFM): Fa_=F^g carries an
         // artificial diag i*ls, so take eps from F_reks projected to the new MO basis:
         // F_phys_new = U^T reel_.F_reks_MO U, eps_i = u_i . (F_reks_MO U)[:,i]. Only the
@@ -8362,22 +7874,7 @@ double REKS::compute_E() {
         outfile->Printf("  E_total = %20.12f\n", E_total);
     }
 
-    // Stand-on-best: the best iterate's components and total replace this iteration's, so the
-    // reported energy is the best's and its components sum to it.
-    if (iteration_ == gvb_best_iter_) gvb_best_energies_ = energies_;
-    if (gvb_report_E_override_armed_) energies_ = gvb_best_energies_;
-    const double E_report = energies_["Total Energy"];
-
-    // dE latch: shifts prev <- cur only on the first compute_E() call of a new iteration_.
-    if (gvb_gate_E_iter_ != iteration_) {
-        gvb_gate_dE_valid_ = (gvb_gate_E_iter_ >= 0);
-        gvb_gate_E_prev_ = gvb_gate_E_cur_;
-        gvb_gate_E_iter_ = iteration_;
-    }
-    gvb_gate_E_cur_ = E_report;
-    if (gvb_gate_dE_valid_) gvb_gate_dE_ = E_report - gvb_gate_E_prev_;
-
-    return E_report;
+    return gvb_ ? gvb_->report_energy(energies_, iteration_) : energies_["Total Energy"];
 }
 
 void REKS::print_sa_diagnostics() {
@@ -8412,7 +7909,7 @@ void REKS::print_iteration_diagnostics() {
     std::vector<double> cur_fon;
     int flat = 0;
     for (int sec = 0; sec < n_sec; ++sec) {
-        const auto fv = fon_vector(sec, 0);
+        const auto fv = reks::fon_vector(reel_, sa_cassette_, sec, 0);
         if (fv.empty()) continue;
         if (n_sec > 1) outfile->Printf(" sector%d", sec);
         for (size_t p = 0; p < fv.size(); ++p) {
@@ -10829,8 +10326,8 @@ void REKS::print_ipr_iteration_diagnostic(int iter, double g_orb_max) const {
         basin, ipr_can_ref, ipr_loc_ref);
 
     if (catalog_.data) {
-        auto n_fon_vec = n_fon_vector();
-        auto m_fon_vec = m_fon_vector();
+        auto n_fon_vec = reks::fon_vector(reel_, sa_cassette_, sa_sector(), 0);
+        auto m_fon_vec = reks::fon_vector(reel_, sa_cassette_, sa_sector(), 1);
         outfile->Printf("  [IPR] iter=%d n-FON=(", iter);
         for (size_t k = 0; k < n_fon_vec.size(); ++k)
             outfile->Printf("%.6f%s", n_fon_vec[k],
@@ -11122,20 +10619,25 @@ std::vector<std::string> REKS::iteration_labels() const {
     std::vector<std::string> labels;
     if (iteration_ <= 0) return labels;
 
-    if (ctrl_state_.is_active()) {
-        if (diis_formulation_ != DIISFormulation::ORBITAL) {
-            labels.emplace_back("CFM-GVB-DIIS");
-        } else if (orbital_runtime_active_) {
-            labels.emplace_back("ORB-GVB-DIIS");
-        } else {
-            labels.emplace_back("CFM-GVB-DIIS");
-        }
+    if (gvb_ && gvb_->active()) {
+        labels.emplace_back(gvb_->orbital_formulation() && gvb_->orbital_runtime_active() ? "ORB-GVB-DIIS"
+                                                                                           : "CFM-GVB-DIIS");
     } else if (use_trah_) {
         labels.emplace_back("TRAH");
     } else if (use_plain_) {
         labels.emplace_back("PLAIN");
     }
     return labels;
+}
+
+bool REKS::trah_live() const { return use_trah_ && !(gvb_ && gvb_->active()); }
+
+bool REKS::convergence_held() const {
+    return gvb_ && gvb_->active() && (gvb_->gate_confirm_pending() || gvb_->landed_iter() == iteration_);
+}
+
+void REKS::fock_definition_changed() {
+    if (gvb_) gvb_->note_fock_redefined();
 }
 
 }  // namespace scf

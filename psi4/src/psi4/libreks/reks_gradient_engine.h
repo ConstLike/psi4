@@ -88,6 +88,50 @@ inline std::vector<studio::FonDof> sector_fon_dofs(int s, int gen,
     return dofs;
 }
 
+/// Free FON occupations of block (sector s, generation gen), in sector_fon_dofs order:
+/// position i <-> occupation d.comp of geminal d.g in reel.fon_state[s].
+inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Cassette& sa_cassette,
+                                      int s, int gen) {
+    const auto dofs = sector_fon_dofs(s, gen, sa_cassette);
+    const auto& layer = reel.fon_state[s].layers[gen];
+    std::vector<double> v;
+    v.reserve(dofs.size());
+    for (const auto& d : dofs) v.push_back(layer[d.g].n[d.comp]);
+    return v;
+}
+
+/// Writes the free FONs of block (s, gen) and sets every geminal's dependent occupation
+/// n[width-1] = 2 - sum of its free ones.
+inline void set_fon_vector(studio::Reel& reel, const studio::Cassette& sa_cassette, int s, int gen,
+                           const std::vector<double>& fons) {
+    const auto dofs = sector_fon_dofs(s, gen, sa_cassette);
+    if (fons.size() != dofs.size())
+        throw PSIEXCEPTION("set_fon_vector: size does not match FON DOF count");
+    auto& layer = reel.fon_state[s].layers[gen];
+    for (size_t i = 0; i < dofs.size(); ++i) layer[dofs[i].g].n[dofs[i].comp] = fons[i];
+    for (int g : sa_cassette.geminals_active(s, gen)) {
+        const int w = sa_cassette.geminal_width(g);
+        double sum = 0.0;
+        for (int c = 0; c < w - 1; ++c) sum += layer[g].n[c];
+        layer[g].n[w - 1] = 2.0 - sum;
+    }
+}
+
+/// FON snapshot indexed by FON block: entry b = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen).
+inline std::vector<std::vector<double>> capture_fons(const studio::Reel& reel, const studio::Cassette& sa_cassette,
+                                                     const std::vector<studio::FonBlock>& blocks) {
+    std::vector<std::vector<double>> out(blocks.size());
+    for (size_t b = 0; b < blocks.size(); ++b) out[b] = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen);
+    return out;
+}
+
+/// Inverse of capture_fons over the blocks both carry.
+inline void restore_fons(studio::Reel& reel, const studio::Cassette& sa_cassette,
+                         const std::vector<studio::FonBlock>& blocks, const std::vector<std::vector<double>>& fons) {
+    for (size_t b = 0; b < fons.size() && b < blocks.size(); ++b)
+        set_fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen, fons[b]);
+}
+
 /// Result of combined gradient+Hessian computation.
 ///
 /// Layout of g (size N = n_rot + sum_blocks block.count):
