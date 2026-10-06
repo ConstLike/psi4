@@ -285,7 +285,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
 
     // Microstate set over the SA cassette's global L space, on the
     // Fock-snapshot orbitals.
-    UV::MicrostateSet set;
+    reks::xc::MicrostateSet set;
     set.Ca = wfn->sa_orbitals();
     set.Ncore = Ncore;
     set.nact = n_active;
@@ -323,41 +323,36 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     // Channel (C) XC gradient of the union microstates and the XC response of
     // the (D)+(E) bilinears, every target in ONE grid sweep (basis-function
     // derivatives + grid response). The SI path reuses the wavefunction's
-    // energy-phase potential (its live grid and point workers) and its f_xc
-    // memo from the response run; the SA path builds its own polarized
-    // potential. The sweep precedes the JK derivative engine and releases
-    // the potential and the memo, so the grid never coexists with the
-    // engine's working set.
+    // energy-phase microstate XC (its live grid and point workers) and its f_xc
+    // memo from the response run; the SA path builds its own on a fresh RV host.
+    // The sweep precedes the JK derivative engine and releases the microstate XC
+    // and the memo, so the grid never coexists with the engine's working set.
     reks::StageBucket* const stages = wfn->stage_bucket();
     std::vector<SharedMatrix> gxc(targets.size());
     if (needs_xc) {
         reks::ScopedStage _ss_xcg(stages, "grad_xc_gradient");
-        std::shared_ptr<UV> uv_xc = wfn->uv_potential();
-        const bool own_uv = !uv_xc;
-        if (own_uv) {
-            auto pol = wfn->polarized_functional();
-            if (!pol) throw PSIEXCEPTION("reks_gradient: polarized functional not built");
-            uv_xc = std::make_shared<UV>(pol, basisset, options);
-            uv_xc->initialize();
+        reks::xc::MicrostateXC* ms_xc = wfn->microstate_xc();
+        std::unique_ptr<reks::xc::MicrostateXC> own_xc;
+        if (!ms_xc) {
+            auto host = std::make_shared<RV>(wfn->functional(), basisset, options);
+            host->initialize();
+            own_xc = std::make_unique<reks::xc::MicrostateXC>(host, options);
+            ms_xc = own_xc.get();
         }
-        std::vector<UV::GradientTarget> gtargets(targets.size());
+        std::vector<reks::xc::GradientTarget> gtargets(targets.size());
         for (size_t t = 0; t < targets.size(); ++t) {
             gtargets[t].C_eff = targets[t].C_eff;
             gtargets[t].resp = targets[t].has_response() ? &targets[t].resp : nullptr;
         }
-        gxc = uv_xc->compute_gradient_microstates_mo(set, gtargets, wfn->kernel_memo().get());
+        gxc = ms_xc->compute_gradient(set, gtargets, ms_xc->kernel_memo().get());
         if (reks::report::reports(4)) {
-            const auto& s = uv_xc->gradient_split();
+            const auto& s = ms_xc->gradient_split();
             outfile->Printf(
                 "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d1=%.2f xc_d2=%.2f "
                 "energy=%.2f response=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
                 s.prologue, s.strings, s.xc_d1, s.xc_d2, s.energy, s.response, s.contract, s.weights, s.xc_x);
         }
-        if (own_uv) {
-            uv_xc->finalize();
-        } else {
-            wfn->release_uv_potential();
-        }
+        if (!own_xc) wfn->release_microstate_xc();
     }
 
     // => One derivative sweep for channels (C) + (D) + (E) + (F) <= //

@@ -627,23 +627,23 @@ std::vector<int> parse_state_list(Data& list, int spin2, int cassette) {
     return roots;
 }
 
-// Phases of the microstate MO sweeps (UV::compute_V_microstates_mo) run since the last
+// Phases of the microstate MO sweeps (MicrostateXC::compute_mo) run since the last
 // reset, then the counter starts over for the next phase's sweeps.
-void log_mo_sweep_split(psi::UV* uv, const char* label) {
-    if (!uv) return;
-    const psi::UV::MoSweepSplit& s = uv->mo_sweep_split();
+void log_mo_sweep_split(reks::xc::MicrostateXC* xc, const char* label) {
+    if (!xc) return;
+    const reks::xc::MicrostateXC::MoSweepSplit& s = xc->mo_sweep_split();
     if (s.calls == 0) return;
     outfile->Printf("[TIME] %s microstate sweeps (%d calls, thread-summed s): prologue=%.2f xc_x=%.2f "
                     "xc_d1=%.2f tap=%.2f flush=%.2f (scatter %.2f) meta=%.2f e1=%.2f | proj wall=%.2f\n",
                     label, s.calls, s.prologue, s.xc_x, s.xc_d1, s.tap, s.flush, s.scatter, s.meta, s.e1,
                     s.proj);
-    uv->reset_mo_sweep_split();
-    const psi::UV::ResponseSplit& r = uv->response_split();
+    xc->reset_mo_sweep_split();
+    const reks::xc::MicrostateXC::ResponseSplit& r = xc->response_split();
     if (r.calls == 0) return;
     outfile->Printf("[TIME] %s kernel response sweeps (%d calls, thread-summed s): prologue=%.2f strings=%.2f "
                     "xc_eval=%.2f xc_copy=%.2f pieces=%.2f kernel=%.2f project=%.2f\n",
                     label, r.calls, r.prologue, r.strings, r.xc_eval, r.xc_copy, r.pieces, r.kernel, r.project);
-    uv->reset_response_split();
+    xc->reset_response_split();
 }
 
 }  // anonymous namespace
@@ -660,9 +660,7 @@ REKS::REKS(SharedWavefunction ref_wfn, std::shared_ptr<SuperFunctional> func, Op
 }
 
 REKS::~REKS() {
-    if (uv_potential_) {
-        uv_potential_->finalize();
-    }
+    ms_xc_.reset();
     if (rv_potential_) {
         rv_potential_->finalize();
     }
@@ -685,32 +683,17 @@ void REKS::setup_potential() {
                 "VV10 nonlocal correlation (" + functional_->name() + ") is not available "
                 "with REKS: no per-microstate VV10 energy or potential; choose a "
                 "functional without the -V/NL term.", false);
-        polarized_functional_ = functional_->build_polarized();
-        uv_potential_ = std::make_shared<psi::UV>(polarized_functional_, basisset_, options_);
-        uv_potential_->initialize();
-        uv_potential_->xc_split();
-
-        // Both potentials integrate the same molecule with the same options, so one grid serves both.
         rv_potential_ = std::make_shared<psi::RV>(functional_, basisset_, options_);
-        rv_potential_->set_grid(uv_potential_->grid());
         rv_potential_->initialize();
-
-        uv_potential_->share_collocation_cache_from(*rv_potential_);
+        // The microstate XC sweeps the RV grid with the RV point workers (and their
+        // collocation cache) at the spin-polarized functional.
+        ms_xc_ = std::make_unique<reks::xc::MicrostateXC>(rv_potential_, options_);
 
         if (reports(4)) {
-            outfile->Printf("\n  REKS: Initialized UV potential for spin-polarized XC\n");
-            outfile->Printf("        Functional: %s -> %s (polarized)\n", functional_->name().c_str(),
-                            polarized_functional_->name().c_str());
-            outfile->Printf("  REKS: Initialized RV potential for closed-shell XC on Da_\n");
+            outfile->Printf("\n  REKS: Initialized RV potential for closed-shell XC on Da_\n");
+            outfile->Printf("  REKS: Initialized microstate XC for spin-polarized %s on the RV grid\n",
+                            functional_->name().c_str());
         }
-    }
-}
-
-void REKS::release_uv_potential() {
-    kernel_memo_.reset();
-    if (uv_potential_) {
-        uv_potential_->finalize();
-        uv_potential_.reset();
     }
 }
 
@@ -1538,13 +1521,13 @@ void REKS::finalize() {
     C_occ_cache_.reset();
     F_gen_.reset();
     F_gen_workspace_.reset();
-    // If the SI gradient sweep follows, uv_potential_ only drops its sweep
-    // scratch: the grid, point workers and f_xc memo stay for the gradient's
-    // own XC sweep and release right after it. Otherwise it releases now.
-    if (si_gradient_follows && uv_potential_) {
-        uv_potential_->release_sweep_scratch();
+    // If the SI gradient sweep follows, ms_xc_ only drops its sweep scratch: the
+    // grid, point workers and f_xc memo stay for the gradient's own XC sweep and
+    // release right after it. Otherwise it releases now.
+    if (si_gradient_follows && ms_xc_) {
+        ms_xc_->release_sweep_scratch();
     } else {
-        release_uv_potential();
+        release_microstate_xc();
     }
     // rv_potential_ is finalized but not reset: the driver clears its
     // collocation cache through V_potential() after finalize() returns.
@@ -3287,8 +3270,8 @@ void REKS::reks_common_init() {
         reks::report::append_printf(fon, ", interpolation delta %.2f", reks::delta_interp);
         std::vector<std::pair<std::string, std::string>> solver = {{"Orbital solver", orbital},
                                                                    {"FON solver", fon}};
-        if (uv_potential_) {
-            std::string xc = uv_potential_->xc_split_description();
+        if (ms_xc_) {
+            std::string xc = ms_xc_->xc_split_description();
             // The evaluation granularity (per spin string / per microstate key) is shown at
             // report level 3 and above.
             if (!reks::report::reports(3))
@@ -3558,9 +3541,6 @@ void REKS::build_sa_focks() {
         rv_potential_->compute_V({Va_});
         G_->add(Va_);
         timer_off("REKS: xc_compute (sa rv)");
-    } else {
-        // This functional never sweeps RV; its point workers rebuild lazily if one is asked for.
-        if (rv_potential_) rv_potential_->release_point_workers();
     }
 
     // Snapshot Ca once per SCF iter so this iteration's XC build and the
@@ -3583,20 +3563,19 @@ void REKS::build_sa_focks() {
         ScopedStage _ss_uv(reports(4) ? &scf_iter_times_ : nullptr, "xc_compute_sa_uv");
         reks::scf::build_microstate_xc(
             reel_, sa_cassette_, sa_cassette_.microstates(), Ncore_, *functional_,
-            uv_potential_, reel_.Ca_fock_transform, active_mo_indices_, reel_.C_L,
+            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, reel_.C_L,
             /*mo_lo=*/0, /*mo_width=*/reel_.Ca_fock_transform->colspi()[0],
             /*want_v_acc=*/true, /*want_R_acc=*/want_curvature_diagonals());
     }
 
-    // Copies UV's converged RHO_A/RHO_B into RV's quadrature_values, since
-    // the RV branch above may have skipped its own compute_V pass.
-    if (functional_->needs_xc() && uv_potential_ && rv_potential_) {
-        const auto& uvq = uv_potential_->quadrature_values();
-        const auto it = uvq.find("RHO_A");
-        if (it != uvq.end()) {
+    // Copies the microstate grid-electron count into RV's quadrature_values
+    // (closed-shell RHO convention: RHO_A = RHO_B = total), since the RV branch
+    // above may have skipped its own compute_V pass.
+    if (functional_->needs_xc() && ms_xc_ && rv_potential_) {
+        if (const std::optional<double> nq = ms_xc_->grid_electrons()) {
             auto& rvq = rv_potential_->quadrature_values();
-            rvq["RHO_A"] = it->second;
-            rvq["RHO_B"] = uvq.at("RHO_B");
+            rvq["RHO_A"] = *nq;
+            rvq["RHO_B"] = *nq;
         }
     }
 
@@ -3963,10 +3942,10 @@ void REKS::compute_si() {
         ScopedStage _ss_xsi(reports(4) ? &post_scf_times_ : nullptr, "xc_compute_si");
         reks::scf::fill_missing_si_focks(
             reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
-            uv_potential_, reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_,
+            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_,
             /*keep_full_mo_rows=*/si_response_requested());
     }
-    if (reports(4)) log_mo_sweep_split(uv_potential_.get(), "compute_si");
+    if (reports(4)) log_mo_sweep_split(ms_xc_.get(), "compute_si");
 
 
     // E_L[L] is FON-independent and L-keyed, so filling it per real cassette
@@ -4249,7 +4228,7 @@ void pack_two_electron_entries(
     const reks::cpreks::CarrierAggregates& carriers,
     const reks::studio::Cassette& sa_cassette, int Ncore,
     const std::vector<int>& active_mo_indices, const char* rt_name,
-    UV::ResponseColumn& resp, SharedMatrix& tile_W) {
+    reks::xc::ResponseColumn& resp, SharedMatrix& tile_W) {
     const int nmo = Ca->colspi()[0];
     const int nso = Ca->rowspi()[0];
     const int n_active = static_cast<int>(active_mo_indices.size());
@@ -4293,7 +4272,7 @@ void pack_two_electron_entries(
     for (int L = 0; L < carriers.n_total(); ++L) {
         for (int s = 0; s < 2; ++s) {
             if (!carriers.fock_block_nonzero(L, s)) continue;
-            UV::ResponseColumn::Carrier car;
+            reks::xc::ResponseColumn::Carrier car;
             car.L = L;
             car.spin = s;
             car.A.resize(na2);
@@ -4590,13 +4569,13 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // stays with the solve workspaces) and, off the same potentials, the core rows
     // of the SA microstates, which the SCF does not hold (its iterations keep only
     // the active rows). The sweep reads the SCF collocation cache (built by the
-    // driver, shared RV -> UV), still alive here.
-    psi::UV::MicrostateSet set;
-    const psi::UV::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
+    // driver on the RV point workers the microstate XC sweeps with), still alive here.
+    reks::xc::MicrostateSet set;
+    const reks::xc::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
     if (functional_->needs_xc()) {
-        if (!uv_potential_)
+        if (!ms_xc_)
             throw PSIEXCEPTION(
-                "REKS::build_response_data: XC content needs the UV potential "
+                "REKS::build_response_data: XC content needs the microstate XC "
                 "of the energy phase for the pattern sweep (none alive).");
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
         // The window MO values on the grid, shared by this sweep (which fills it), every
@@ -4609,7 +4588,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             const uint64_t mem_limit = Process::environment.get_memory();
             const uint64_t used = reks::rss_now();
             const size_t chi_budget = (mem_limit > used ? mem_limit - used : 0) / 16;
-            uv_potential_->reserve_chi_cache(chi_key, chi_budget);
+            ms_xc_->reserve_chi_cache(chi_key, chi_budget);
         }
         const int n_total = sa_cassette_.n_total_microstates();
         set.Ca = Ca;
@@ -4625,7 +4604,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             set.occ_a.push_back(std::move(oa));
             set.occ_b.push_back(std::move(ob));
         }
-        std::vector<psi::UV::FockPattern> patterns(1);
+        std::vector<reks::xc::FockPattern> patterns(1);
         patterns[0].W = book.W[book.sa_full];
         std::vector<char> memo_key(n_total, 0), core_rows(n_total, 0);
         for (int L : sa_cassette_.microstates()) {
@@ -4635,8 +4614,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         const uint64_t mem_limit = Process::environment.get_memory();
         const uint64_t used = reks::rss_now();
         const size_t budget = (mem_limit > used ? mem_limit - used : 0) / 16;
-        psi::UV::PatternResult pr =
-            uv_potential_->compute_V_microstates_patterns(set, patterns, memo_key, budget, core_rows);
+        reks::xc::PatternResult pr = ms_xc_->compute_patterns(set, patterns, memo_key, budget, core_rows);
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
@@ -4645,7 +4623,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 s.prologue, s.strings, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.ao, s.rows, s.xc_x);
         }
         book.ao_xc = std::move(pr.ao[0]);
-        kernel_memo_ = pr.memo;
+        ms_xc_->set_kernel_memo(pr.memo);
         for (int L : sa_cassette_.microstates()) {
             reel_.Vxc_crows_a_L[L] = pr.crows_a[L];
             reel_.Vxc_crows_b_L[L] = pr.crows_b[L];
@@ -4655,9 +4633,9 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
-                                  active_mo_indices_, *jk_, uv_potential_, book, cache,
+                                  active_mo_indices_, *jk_, ms_xc_.get(), book, cache,
                                   std::move(set));
-    aeff.set_memo(kernel_memo_);
+    if (ms_xc_) aeff.set_memo(ms_xc_->kernel_memo());
     aeff.set_stage_bucket(stage_bucket());
     // The engine holds the SA pattern's XC matrices in MO form and the book its
     // class rows; the AO matrices and the key core rows they came from are done.
@@ -4737,7 +4715,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
 
     // Every target's CP-REKS response system solved in one batched Krylov run.
     ScopedStage _ss_gst(stage_bucket(), "grad_solve_targets");
-    if (uv_potential_) uv_potential_->reset_response_split();
+    if (ms_xc_) ms_xc_->reset_response_split();
     const auto sols = reks::cpreks::solve_targets(
         rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, std::move(cache),
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_, pair_M_active,
@@ -4746,8 +4724,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         reports(4) ? 1 : 0, zvector_header, target_labels);
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
-    if (reports(4) && uv_potential_) {
-        const auto& s = uv_potential_->response_split();
+    if (reports(4) && ms_xc_) {
+        const auto& s = ms_xc_->response_split();
         outfile->Printf(
             "  [TIME] response sweeps (%d calls, thread-summed s): prologue=%.2f strings=%.2f xc_eval=%.2f "
             "xc_copy=%.2f pieces=%.2f kernel=%.2f project=%.2f\n",
@@ -5262,9 +5240,9 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     const int n_act = static_cast<int>(active_mo_indices_.size());
     const int n_rot = n_act * (n_act - 1) / 2;
     if (!functional_->needs_xc() || n_rot == 0) return {};
-    if (!uv_potential_)
+    if (!ms_xc_)
         throw PSIEXCEPTION(
-            "compute_active_xc_hessian: the functional carries XC but no UV potential is alive.");
+            "compute_active_xc_hessian: the functional carries XC but no microstate XC is alive.");
     for (int i = 0; i < n_act; ++i)
         if (active_mo_indices_[i] != Ncore_ + i)
             throw PSIEXCEPTION(
@@ -5283,7 +5261,7 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     // The SA microstates as the kernel's base densities; every other global L has
     // weight zero and is never visited.
     const int n_total = sa_cassette_.n_total_microstates();
-    psi::UV::MicrostateSet set;
+    reks::xc::MicrostateSet set;
     set.Ca = Ca;
     set.Ncore = Ncore_;
     set.nact = n_act;
@@ -5300,7 +5278,7 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     // One response column per rotation (p,q): CY = Ca K_pq over the occupied window,
     // K_pq[ap][aq] = +1, so column ap = -phi_q and column aq = +phi_p; the sweep forms
     // the (L, s) trial densities C_L (CY N^s_L Ca_occ^T + transpose).
-    std::vector<psi::UV::ResponseColumn> cols(n_rot);
+    std::vector<reks::xc::ResponseColumn> cols(n_rot);
     {
         int r = 0;
         for (int p = 0; p < n_act; ++p) {
@@ -5320,7 +5298,7 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     // Windowed to {Ncore_, n_act}: CY_occ's core columns are zero and only active
     // rows are read below, so rows[c] row i is active MO i (no core row offset).
     std::vector<SharedMatrix> rows;
-    uv_potential_->compute_Vx_microstates_mo(set, cols, nullptr, rows, {Ncore_, n_act});
+    ms_xc_->compute_response(set, cols, nullptr, rows, {Ncore_, n_act});
 
     // H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji) with R the occupation-weighted
     // active rows of the kernel response, then symmetrized over the two rotations.
@@ -5385,7 +5363,7 @@ void REKS::compute_sa_energies() {
 
     // alpha_idx/beta_idx (from base_idx) key the base-density scalar table;
     // E_Fa_L/E_Fb_L, reel_.E_L and the XC scalars are indexed directly by L.
-    const bool apply_xc = needs_xc && uv_potential_;
+    const bool apply_xc = needs_xc && ms_xc_;
     for (int L : sa_cassette_.microstates()) {
         const int alpha_idx = base_idx(L, /*alpha=*/true);
         const int beta_idx  = base_idx(L, /*alpha=*/false);
@@ -6470,7 +6448,7 @@ double REKS::compute_E() {
         double E_2e_L_code = 0.5 * (E_Fa + E_Fb - E_1e_L);
 
         double tr_D_Vxc = 0.0;
-        if (needs_xc && uv_potential_) {
+        if (needs_xc && ms_xc_) {
             tr_D_Vxc = reel_.tr_D_Vxc_a_L[L] + reel_.tr_D_Vxc_b_L[L];
         }
         double E_2e_pure_L = E_2e_L_code - 0.5 * tr_D_Vxc;
@@ -7237,7 +7215,7 @@ void REKS::log_scf_summary_() const {
     }
     outfile->Printf("\n");
     log_jk_xc_summary_("SCF SUMMARY", scf_total_times_, scf_total);
-    log_mo_sweep_split(uv_potential_.get(), "SCF SUMMARY");
+    log_mo_sweep_split(ms_xc_.get(), "SCF SUMMARY");
     outfile->Printf("[MEM] SCF SUMMARY  rss=%.1fMiB  peak=%.1fMiB\n",
                     mib(reks::rss_now()), mib(reks::rss_peak()));
 }

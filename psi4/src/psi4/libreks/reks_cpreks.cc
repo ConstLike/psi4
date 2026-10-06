@@ -33,7 +33,6 @@
 #include "reks_report.h"
 #include "reks_report_level.h"
 #include "psi4/libfock/jk.h"
-#include "psi4/libfock/v.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -2280,22 +2279,22 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                        int Ncore,
                        const std::vector<int>& active_mo_indices,
                        psi::JK& jk,
-                       std::shared_ptr<psi::UV> uv_potential,
+                       xc::MicrostateXC* xc,
                        const FockPatternBook& book,
                        const FockCacheMO& cache,
-                       psi::UV::MicrostateSet set)
+                       xc::MicrostateSet set)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
       pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
       row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, pol)),
-      use_x_(pol.apply_K || pol.apply_wK), uv_(std::move(uv_potential)),
+      use_x_(pol.apply_K || pol.apply_wK), xc_(xc),
       kernel_xc_(!book.rows.empty()), set_(std::move(set)) {
     nmo_ = reel.Ca_fock_transform->colspi()[0];
     nso_ = reel.Ca_fock_transform->rowspi()[0];
     n_active_ = sa_cassette.n_active_orbitals();
 
-    if (kernel_xc_ && !uv_)
+    if (kernel_xc_ && !xc_)
         throw PSIEXCEPTION(
-            "REKS cpreks::AEffEngine: XC content needs a UV potential for "
+            "REKS cpreks::AEffEngine: XC content needs a microstate XC for "
             "the f_xc kernel (none supplied).");
     // The grid-direct kernel reads the active MOs as the contiguous block after the core.
     for (int i = 0; i < n_active_; ++i)
@@ -2549,12 +2548,12 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         std::vector<SharedMatrix> rows_xc;
         if (kernel_xc_) {
             ScopedStage stage_xc(stages_, "grad_cg_xc");
-            std::vector<UV::ResponseColumn> xc_cols(static_cast<size_t>(nY));
+            std::vector<xc::ResponseColumn> xc_cols(static_cast<size_t>(nY));
             for (int c = 0; c < nY; ++c) {
                 xc_cols[c].w = w_sa_;
                 xc_cols[c].CY_occ = CYs[c];
             }
-            uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
+            xc_->compute_response(set_, xc_cols, memo_.get(), rows_xc);
         }
 
         // Class fold on the occupied rows per column: rows [0, Ncore) of I_tot,
@@ -2654,7 +2653,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     // part {w = C^SA, CY_occ = [0 | Ca_act W^T]}; the pair weights of the JK
     // rows below read the same aggregates.
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
-    std::vector<UV::ResponseColumn> xc_cols(nT);
+    std::vector<xc::ResponseColumn> xc_cols(nT);
     std::vector<bool> has_fock(nT, false);
     std::vector<bool> has_eri(nT, false);
     bool any = false;
@@ -2663,7 +2662,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
         for (int L = 0; L < kc.n_total(); ++L) {
             for (int s = 0; s < 2; ++s) {
                 if (!kc.fock_block_nonzero(L, s)) continue;
-                UV::ResponseColumn::Carrier car;
+                xc::ResponseColumn::Carrier car;
                 car.L = L;
                 car.spin = s;
                 car.A.assign(kc.fock_block(L, s), kc.fock_block(L, s) + na2);
@@ -2710,7 +2709,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     std::vector<SharedMatrix> rows_xc;
     if (kernel_xc_) {
         ScopedStage stage_xc(stages_, "grad_rhs_xc");
-        uv_->compute_Vx_microstates_mo(set_, xc_cols, memo_.get(), rows_xc);
+        xc_->compute_response(set_, xc_cols, memo_.get(), rows_xc);
     }
 
     auto core_rows = std::make_shared<Matrix>("cr2", std::max(Ncore_, 1), nmo_);
@@ -2746,7 +2745,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
                 wJ_act[i].assign(static_cast<size_t>(P), 0.0);
                 wK_act[i].assign(static_cast<size_t>(P), 0.0);
             }
-            for (const UV::ResponseColumn::Carrier& car : xc_cols[t].carriers) {
+            for (const xc::ResponseColumn::Carrier& car : xc_cols[t].carriers) {
                 // sa_cassette dispatches the full global-L space (catalog + extras).
                 const auto& m = sa_cassette_.microstate(car.L);
                 for (int p = 0; p < n_active_; ++p) {

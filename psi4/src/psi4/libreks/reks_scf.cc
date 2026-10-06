@@ -30,10 +30,10 @@
 
 #include "reks_math.h"
 #include "reks_report_level.h"
+#include "reks_xc.h"
 
 #include "psi4/lib3index/dfhelper.h"
 #include "psi4/libfock/jk.h"
-#include "psi4/libfock/v.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -513,7 +513,7 @@ void build_microstate_xc(
     const std::vector<int>&         microstate_Ls,
     int                           Ncore,
     psi::SuperFunctional&         functional,
-    const std::shared_ptr<psi::UV>&  uv_potential,
+    xc::MicrostateXC*             xc,
     const SharedMatrix&           Ca_full,
     const std::vector<int>&       active_mo,
     const std::vector<double>&    C_L,
@@ -526,7 +526,7 @@ void build_microstate_xc(
     const int n_active = sa_cassette.n_active_orbitals();
     const int n_L      = static_cast<int>(microstate_Ls.size());
     const bool needs_xc = functional.needs_xc();
-    if (!needs_xc || !uv_potential || n_L == 0) {
+    if (!needs_xc || !xc || n_L == 0) {
         timer_off("REKS: build_microstate_xc");
         return;
     }
@@ -578,7 +578,7 @@ void build_microstate_xc(
     // AO back-projections: the C_L-weighted spin-summed potential, and per active
     // orbital k the potential of the microstates that occupy it, C_L n_k^s-weighted
     // per spin.
-    std::vector<psi::UV::MicrostateAccumulator> acc;
+    std::vector<xc::MicrostateAccumulator> acc;
     if (want_v_acc) acc.push_back({cl, cl, reel.V_acc_xc});
     if (want_R_acc) {
         const int nso = Ca_full->rowspi()[0];
@@ -586,7 +586,7 @@ void build_microstate_xc(
         for (int k = 0; k < n_active; ++k) {
             if (!reel.Vxc_R[k] || reel.Vxc_R[k]->rowspi()[0] != nso)
                 reel.Vxc_R[k] = std::make_shared<Matrix>("Vxc_R k=" + std::to_string(k), nso, nso);
-            psi::UV::MicrostateAccumulator a{std::vector<double>(n_L), std::vector<double>(n_L), reel.Vxc_R[k]};
+            xc::MicrostateAccumulator a{std::vector<double>(n_L), std::vector<double>(n_L), reel.Vxc_R[k]};
             for (int idx = 0; idx < n_L; ++idx) {
                 a.W_a[idx] = cl[idx] * occ_a[idx][Ncore + k];
                 a.W_b[idx] = cl[idx] * occ_b[idx][Ncore + k];
@@ -596,7 +596,7 @@ void build_microstate_xc(
     }
 
     // Closed-shell microstates (alpha==beta) go through the same unrestricted call.
-    uv_potential->compute_V_microstates_mo(
+    xc->compute_mo(
         Ca_full, Ncore, n_active, active_mo, occ_a, occ_b, cl,
         ar_a, ar_b, cr_a, cr_b, tra, trb, exc, acc, mo_lo);
 
@@ -910,7 +910,7 @@ void fill_missing_si_focks(
     const std::vector<studio::Cassette>&   si_cassettes,
     int                                Ncore,
     psi::SuperFunctional&              functional,
-    const std::shared_ptr<psi::UV>&    uv_potential,
+    xc::MicrostateXC*                  xc,
     const SharedMatrix&                Ca_full,
     const std::vector<int>&            active_mo,
     psi::JK&                           jk,
@@ -940,7 +940,7 @@ void fill_missing_si_focks(
     // assembles the XC class rows of its patterns from the stored rows and needs the
     // core rows too.
     build_microstate_xc(reel, sa_cassette, L_to_build, Ncore, functional,
-                              uv_potential, Ca_full, active_mo, reel.C_L,
+                              xc, Ca_full, active_mo, reel.C_L,
                               mo_lo, mo_width, /*want_v_acc=*/false, /*want_R_acc=*/false,
                               /*want_core_rows=*/keep_full_mo_rows);
 

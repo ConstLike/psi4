@@ -50,6 +50,7 @@
 #include "psi4/libreks/reks_fon_relax.h"
 #include "psi4/libreks/reks_grad_arch.h"
 #include "psi4/libreks/reks_stage.h"
+#include "psi4/libreks/reks_xc.h"
 #include "psi4/libfock/v.h"
 #include <algorithm>
 #include <vector>
@@ -228,7 +229,7 @@ class REKS : public HF {
         /// w = C^SA_L over the SA microstates, CY_occ = (Ca Zt)[:, 0:n_p] the response
         /// column over the occupied window, A^{L,s} the symmetric carrier aggregate
         /// (0.5 x weight both ways). Empty w and no carriers: no response.
-        UV::ResponseColumn resp;
+        reks::xc::ResponseColumn resp;
         [[nodiscard]] bool has_response() const {
             return (!resp.w.empty() && resp.CY_occ) || !resp.carriers.empty();
         }
@@ -363,12 +364,9 @@ class REKS : public HF {
     /// True between a form_C step and the head of the next form_G.
     bool staged_ = false;
 
-    /// UKS XC for microstates whose D_alpha may differ from D_beta.
-    std::shared_ptr<psi::UV> uv_potential_;
-
-    /// f_xc kernel slices at the weighted SA base densities; null when none fit
-    /// or without XC content.
-    std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo_;
+    /// Spin-polarized XC of the microstates over rv_potential_'s grid and point workers,
+    /// with the f_xc memo of the response run.
+    std::unique_ptr<reks::xc::MicrostateXC> ms_xc_;
 
     /// (A|B)^-1/2 of the SCF's DF fitting (MemDFJK's factor over its auxiliary basis and
     /// fitting condition), kept for the SI gradient's DF engine when it follows; null
@@ -377,9 +375,6 @@ class REKS : public HF {
 
     /// RKS XC for the closed-shell SCF density Da_ (Db_ aliases Da_).
     std::shared_ptr<psi::RV> rv_potential_;
-
-    /// Polarized (spin-unrestricted) version of the functional.
-    std::shared_ptr<SuperFunctional> polarized_functional_;
 
     /// Stage records (parallel to timer_on/off; gated by report level 4).
     mutable reks::StageBucket scf_iter_times_;
@@ -671,7 +666,7 @@ class REKS : public HF {
     /// Z = 0 limit of the SI-state pair, W = sym(generalized Fock), D = 2 f^SA.
     void publish_ensemble_ekt();
 
-    void setup_potential() override;  ///< Create UV potential instead of RV
+    void setup_potential() override;  ///< RV potential and the microstate XC on its grid
     void save_density_and_energy() override;
     double compute_initial_E() override;
     /// REKS-specific guess: READ propagates full Ca (incl. active virtuals)
@@ -687,13 +682,13 @@ class REKS : public HF {
                                       int n_loaded, int h);
     void form_D() override;           ///< form_frame_densities unless the live state is staged (already evaluated)
     void form_G() override;
-    void form_V() override;           ///< Use UV for spin-polarized XC
+    void form_V() override;           ///< RV XC of the closed-shell density Da_
     void form_F() override;
     void form_initial_F() override;  ///< SAD iteration: H + G of the SAD density; otherwise form_F()
     SharedMatrix form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) override;  ///< rms = TRAH / GVB-DIIS gate rms
     void form_C(double shift = 0.0) override;
     double compute_E() override;
-    void finalize() override;         ///< Clean up UV potential
+    void finalize() override;         ///< Releases workspaces; the microstate XC too unless the SI gradient follows
     void print_orbitals() override;   ///< 3-section print: Core / Active (with FON) / Virtual
 
     /// (ij|kl) MO ERI tiles for the canonical pairs (k<=l) in rank1_pairs.
@@ -706,8 +701,8 @@ class REKS : public HF {
 
     /// XC-kernel block of the act-act orbital Hessian, n_rot x n_rot row-major over the
     /// canonical rotation pairs (i<j), grid-direct through the SA microstate response
-    /// sweep (UV::compute_Vx_microstates_mo): the trial density of rotation (p,q) in
-    /// microstate L, spin s is C_L (n^s_q - n^s_p)(phi_p phi_q + phi_q phi_p), the
+    /// sweep (reks::xc::MicrostateXC::compute_response): the trial density of rotation
+    /// (p,q) in microstate L, spin s is C_L (n^s_q - n^s_p)(phi_p phi_q + phi_q phi_p), the
     /// kernel response rows of every rotation are antisymmetrized over (i,j) and
     ///   H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji),  R = sum_{L,s} n^s_{L,i} (C^T f_xc[rho_L] rho_trial C)_ij,
     /// the same second-derivative structure as the Coulomb part of A2e. Empty when the
@@ -910,27 +905,17 @@ class REKS : public HF {
     /// SA orbitals in the reel layout (AO x MO).
     [[nodiscard]] SharedMatrix sa_orbitals() const { return reel_.Ca_fock_transform; }
 
-    /// Polarized two-spin clone of the functional; null until built.
-    [[nodiscard]] std::shared_ptr<SuperFunctional> polarized_functional() const {
-        return polarized_functional_;
-    }
-
-    /// The energy-phase UV potential (grid and point workers), kept through the SI
-    /// gradient sweep when a response was run; null otherwise.
-    [[nodiscard]] std::shared_ptr<psi::UV> uv_potential() const { return uv_potential_; }
-
-    /// The f_xc memo of the response run, kept with the UV potential; null otherwise.
-    [[nodiscard]] std::shared_ptr<psi::UV::MicrostateKernelMemo> kernel_memo() const {
-        return kernel_memo_;
-    }
+    /// The energy-phase microstate XC (grid, point workers, f_xc memo), kept through the
+    /// SI gradient sweep when a response was run; null otherwise.
+    [[nodiscard]] reks::xc::MicrostateXC* microstate_xc() const { return ms_xc_.get(); }
 
     /// Hands the SCF's DF (A|B)^-1/2 to the gradient phase (null when the energy phase
     /// did not fit with MemDFJK or no SI gradient follows); the wavefunction drops it.
     [[nodiscard]] SharedMatrix take_df_metric_half_inverse() { return std::move(df_metric_half_inverse_); }
 
-    /// Drops the f_xc memo and finalizes and releases the UV potential: at the end of
-    /// the energy phase when no gradient sweep follows, else right after that sweep.
-    void release_uv_potential();
+    /// Releases the microstate XC with its f_xc memo: at the end of the energy phase
+    /// when no gradient sweep follows, else right after that sweep.
+    void release_microstate_xc() { ms_xc_.reset(); }
 
     /// The "==> References <==" output block (one blank line before the heading), empty below
     /// REKS_REPORT_LEVEL 3: the primary reference of each method this run used, ACS style;

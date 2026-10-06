@@ -23,7 +23,6 @@ list(APPEND sources
   solver.cc
   soscf.cc
   v.cc
-  v_microstates.cc
   wrapper.cc
   )
 

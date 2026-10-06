@@ -34,8 +34,7 @@
 #include "reks_reel.h"
 #include "reks_scf.h"
 #include "reks_stage.h"
-
-#include "psi4/libfock/v.h"
+#include "reks_xc.h"
 
 #include <array>
 #include <map>
@@ -222,7 +221,7 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 /// rank-structured: every weighted SA microstate L carries per spin the
 /// aggregate C^SA_L (N^s_L W + W^T N^s_L), N^s_L its active occupations, i.e.
 /// the density C^SA_L (Ca_act W^T N^s_L Ca_act^T + transpose) -- the shape of a
-/// UV::ResponseColumn with w = C^SA and CY_occ = [0_core | Ca_act W^T], and
+/// xc::ResponseColumn with w = C^SA and CY_occ = [0_core | Ca_act W^T], and
 /// every ensemble contraction of it is a pattern sum over C^SA_L n^s_{L,from}.
 ///
 /// eri_W: the K2c ERI terms' Coulomb weights, nact^2 x nact^2 row-major,
@@ -450,8 +449,8 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
 /// vectors (FON fold); H_nn itself stays in fsys and is re-solved per
 /// generation (DGESV, no cached factor) on every apply's Schur fold. The 2e
 /// channel runs one RowJK round per apply; with XC content (the book carries
-/// pattern rows) it adds the per-microstate f_xc kernel (UV::compute_Vx at
-/// each L's densities, alpha-beta coupled) to the same row aggregates over
+/// pattern rows) it adds the per-microstate f_xc kernel (xc::MicrostateXC::compute_response
+/// at each L's densities, alpha-beta coupled) to the same row aggregates over
 /// `set`, the microstates of the global L space.
 class AEffEngine {
    public:
@@ -463,10 +462,10 @@ class AEffEngine {
                int Ncore,
                const std::vector<int>& active_mo_indices,
                psi::JK& jk,
-               std::shared_ptr<psi::UV> uv_potential,
+               xc::MicrostateXC* xc,
                const FockPatternBook& book,
                const FockCacheMO& cache,
-               psi::UV::MicrostateSet set);
+               xc::MicrostateSet set);
 
     /// A_eff * Y per column of Ys, absolute: -2 x the crew-row antisym of
     /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
@@ -515,7 +514,7 @@ class AEffEngine {
     /// f_xc functional-derivative slices at the base densities of the
     /// weighted SA microstates (the pattern sweep's memo; null or partial):
     /// keys without a slab are evaluated per grid block in every response apply.
-    void set_memo(std::shared_ptr<psi::UV::MicrostateKernelMemo> memo) { memo_ = std::move(memo); }
+    void set_memo(std::shared_ptr<xc::MicrostateKernelMemo> memo) { memo_ = std::move(memo); }
 
     /// Occupation-pattern Lagrangian-Fock rows of the SA fold sum_v y_v
     /// dC^SA_L/dn_v (nmo x nmo): row u core = sum_v y_v R_v[u][:], row
@@ -543,14 +542,14 @@ class AEffEngine {
     std::vector<int> active_mo_;
     std::unique_ptr<RowJK> row_jk_;        ///< occupied JK rows of the 2e channels
     bool use_x_ = false;                   ///< the policy carries an exchange term
-    std::shared_ptr<psi::UV> uv_;          ///< f_xc kernel; null = HF content
+    xc::MicrostateXC* xc_ = nullptr;       ///< f_xc kernel; null = HF content
     bool kernel_xc_ = false;               ///< the book carries XC pattern rows
 
     /// Every global microstate L (catalog + extras) as occupation strings over
     /// the active window: the f_xc base densities, indexed by L.
-    psi::UV::MicrostateSet set_;
+    xc::MicrostateSet set_;
     /// f_xc slices memoized at the weighted SA base densities; null when none fit.
-    std::shared_ptr<psi::UV::MicrostateKernelMemo> memo_;
+    std::shared_ptr<xc::MicrostateKernelMemo> memo_;
 
     int nmo_ = 0;
     int nso_ = 0;

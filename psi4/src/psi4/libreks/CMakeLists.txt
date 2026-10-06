@@ -21,6 +21,8 @@ list(APPEND sources
   reks_si_types.cc
   reks_stage.cc
   reks_trah.cc
+  reks_xc.cc
+  reks_xc_mo.cc
   )
 
 # REKS_LAYOUT_FINGERPRINT derived from reks_layout.json; reks_arch.h includes the generated header

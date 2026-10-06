@@ -27,30 +27,34 @@
  */
 
 /// Grid-direct weighted potentials, f_xc response and XC nuclear gradient of
-/// microstate ensembles (UV::compute_V_microstates_patterns,
-/// UV::compute_Vx_microstates_mo, UV::compute_gradient_microstates_mo). Every density
-/// is rank-structured over the occupied MO window, so a block costs
-/// O(npoints x nlocal x n_p) in DGEMMs plus pointwise work per microstate; no
-/// AO-dense density is ever formed, and an AO potential only for the patterns that
-/// ask for one.
+/// microstate ensembles (MicrostateXC::compute_patterns, compute_response,
+/// compute_gradient). Every density is rank-structured over the occupied MO window,
+/// so a block costs O(npoints x nlocal x n_p) in DGEMMs plus pointwise work per
+/// microstate; no AO-dense density is ever formed, and an AO potential only for the
+/// patterns that ask for one.
 
-#include "v.h"
-#include "v_microstates.h"
-#include "cubature.h"
-#include "points.h"
+#include "reks_xc.h"
+#include "reks_xc_kernels.h"
+#include "reks_report_level.h"
 
+#include "psi4/libfock/cubature.h"
+#include "psi4/libfock/points.h"
+#include "psi4/libfock/v.h"
+#include "psi4/libfunctional/functional.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/vector.h"
+#include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/libpsi4util.h"
 #include "psi4/libqt/qt.h"
-#include "psi4/libreks/reks_report_level.h"
 #include "psi4/psi4-dec.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -61,6 +65,8 @@
 #endif
 
 namespace psi {
+namespace reks {
+namespace xc {
 
 using namespace vmicro;
 
@@ -95,7 +101,7 @@ struct SetView {
 };
 
 /// Resolves the set for the microstates flagged in use (every one when use is null).
-SetView view_set(const UV::MicrostateSet& set, int nbf, const std::vector<char>* use, const char* who) {
+SetView view_set(const MicrostateSet& set, int nbf, const std::vector<char>* use, const char* who) {
     SetView v;
     v.n_micro = static_cast<int>(set.occ_a.size());
     v.Ncore = set.Ncore;
@@ -148,14 +154,14 @@ SetView view_set(const UV::MicrostateSet& set, int nbf, const std::vector<char>*
     return v;
 }
 
-/// Preconditions of every microstate sweep: C1 symmetry (no AO2USO), no VV10.
-void check_functional(const SuperFunctional& functional, const SharedMatrix& AO2USO, const char* who) {
-    if (AO2USO) throw PSIEXCEPTION(std::string(who) + ": symmetry (AO2USO_) not supported; REKS runs C1.");
+/// Preconditions of every microstate sweep: C1 symmetry of the MO basis, no VV10.
+void check_functional(const SuperFunctional& functional, const SharedMatrix& Ca, const char* who) {
+    if (Ca && Ca->nirrep() != 1) throw PSIEXCEPTION(std::string(who) + ": symmetry not supported; REKS runs C1.");
     if (functional.needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
 }
 
 /// A memo handed to a sweep must have been built on this grid and functional.
-void check_memo(const UV::MicrostateKernelMemo* memo, size_t nblocks, int nslices, const char* who) {
+void check_memo(const MicrostateKernelMemo* memo, size_t nblocks, int nslices, const char* who) {
     if (memo && memo->block_offset.size() != nblocks)
         throw PSIEXCEPTION(std::string(who) + ": the memo does not match this grid.");
     if (memo && memo->nslices != nslices)
@@ -165,7 +171,7 @@ void check_memo(const UV::MicrostateKernelMemo* memo, size_t nblocks, int nslice
 /// Payload of one response column: whether it carries the rank-structured part (w, CY_occ),
 /// the carrier aggregates A^{L,s} by slot 2L + s, and the microstates it touches (a pair
 /// with neither contributes nothing); L_on accumulates the touched microstates over columns.
-void resolve_response_column(const UV::ResponseColumn& col, int n_micro, int nbf, int n_p, int nact, const char* who,
+void resolve_response_column(const ResponseColumn& col, int n_micro, int nbf, int n_p, int nact, const char* who,
                              std::vector<const double*>& A_of, std::vector<char>& pair_on, std::vector<char>& L_on,
                              char& has_Z) {
     if (!col.w.empty() && (int)col.w.size() != n_micro)
@@ -289,7 +295,7 @@ struct KeyRef {
 
 /// Resolves every key of the view against the memo (null: nothing memoized); keys without
 /// a slab share on-the-fly slots by canonical pair, listed in eval_pairs.
-std::vector<KeyRef> resolve_keys(const SetView& v, const UV::MicrostateKernelMemo* memo, const char* who,
+std::vector<KeyRef> resolve_keys(const SetView& v, const MicrostateKernelMemo* memo, const char* who,
                                  std::vector<std::pair<int, int>>& eval_pairs) {
     std::vector<KeyRef> key_ref(v.keys.size());
     eval_pairs.clear();
@@ -334,12 +340,12 @@ struct BlockBasis {
 };
 
 /// Where a sweep's chi lands on a block: the thread's own [ng][max_points][n_p] buffer
-/// with its row pointers, or, for a block the UV chi cache covers, the cache slice (read
+/// with its row pointers, or, for a block the chi cache covers, the cache slice (read
 /// when the cache is filled, formed into it otherwise).
 struct ChiSlot {
     double* scratch = nullptr;
     double** rows = nullptr;
-    UV::MicrostateChiCache* cache = nullptr;
+    MicrostateChiCache* cache = nullptr;
 };
 
 /// Per-block prologue of every microstate sweep: the collocation (from the cache unless
@@ -438,7 +444,62 @@ inline void bin_contraction(int npoints, int nlocal, const double* M, int ldm, c
 
 }  // namespace
 
-void UV::reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles) {
+MicrostateXC::MicrostateXC(std::shared_ptr<VBase> host, Options& options)
+    : host_(host),
+      primary_(host->basis()),
+      grid_(host->grid()),
+      point_workers_(host->properties()),
+      functional_(host->functional()->build_polarized()) {
+    if (!grid_ || point_workers_.empty())
+        throw PSIEXCEPTION("MicrostateXC: the host potential must be initialized.");
+    num_threads_ = static_cast<int>(point_workers_.size());
+    nbf_ = primary_->nbf();
+    v2_rho_cutoff_ = options["DFT_V2_RHO_CUTOFF"].has_changed() ? options.get_double("DFT_V2_RHO_CUTOFF")
+                                                                : functional_->density_tolerance();
+
+    std::shared_ptr<SuperFunctional> x, c;
+    if (!functional_->split_xc(x, c)) {
+        xc_split_description_ =
+            "functional evaluated per key (no exchange/correlation split of " + functional_->name() + ")";
+        return;
+    }
+    if (x->x_functionals().empty()) {
+        xc_split_description_ = "functional evaluated per key (no exchange component)";
+        return;
+    }
+    // Exchange is evaluated per spin string at its symmetric point, where the polarized
+    // functional at (rho_s, rho_s) equals the unpolarized one at 2 rho_s (the spin-scaling
+    // identity of exchange) at half the LibXC cost; ExchangeStrings maps the derivatives.
+    x_functional_ = x->build_unpolarized();
+    c_functional_ = c;
+
+    // "{LDA_X x 0.08 + GGA_X_B88 x 0.72}": the LibXC names upper-cased without psi4's XC_
+    // prefix, each with the component's alpha.
+    auto list = [](const std::vector<std::shared_ptr<Functional>>& parts) {
+        std::string out = "{";
+        for (size_t i = 0; i < parts.size(); i++) {
+            std::string name = to_upper_copy(parts[i]->name());
+            if (name.rfind("XC_", 0) == 0) name.erase(0, 3);
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%.10g", parts[i]->alpha());
+            std::string coef(buf);
+            if (coef.find_first_of(".e") == std::string::npos) coef += ".0";
+            out += (i ? " + " : "") + name + " x " + coef;
+        }
+        return out + "}";
+    };
+    xc_split_description_ = "exchange " + list(x->x_functionals()) + " per string, correlation " +
+                            list(c->c_functionals()) + " per key";
+}
+
+MicrostateXC::~MicrostateXC() = default;
+
+void MicrostateXC::release_sweep_scratch() {
+    ms_scratch_ = MicrostateScratch();
+    rx_scratch_ = ResponseScratch();
+}
+
+void MicrostateXC::reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles) {
     release_chi_cache();
     if (!set.Ca || !grid_) return;
     MicrostateChiCache& c = chi_cache_;
@@ -462,13 +523,13 @@ void UV::reserve_chi_cache(const MicrostateSet& set, size_t budget_doubles) {
                         nblocks, 8.0 * doubles / 1073741824.0, c.n_p);
 }
 
-UV::MicrostateChiCache* UV::chi_cache_for(const MicrostateSet& set, int n_p) {
+MicrostateChiCache* MicrostateXC::chi_cache_for(const MicrostateSet& set, int n_p) {
     MicrostateChiCache& c = chi_cache_;
     if (!c.n_blocks || c.Ca != set.Ca.get() || c.n_p != n_p || c.ansatz != functional_->ansatz()) return nullptr;
     return &c;
 }
 
-void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
+void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     ResponseScratch& sc = rx_scratch_;
     if (sc.shape == shape) return;
     sc.threads.clear();
@@ -597,14 +658,14 @@ void UV::build_response_scratch(const ResponseScratch::Shape& shape) {
                       bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
     const double mib = 8.0 / 1048576.0;
     if (reks::report::reports(4))
-        outfile->Printf("       UV %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
+        outfile->Printf("       XC %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
                         "%d kernel slices, %d coefficient channels\n",
                         response ? "response" : "pattern", shape.num_threads, mib * (points + xc),
                         mib * points, mib * xc, nslices, ng);
 }
 
-int UV::MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
-                                   bool& swapped) const {
+int MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
+                               bool& swapped) const {
     swapped = !(occ_a <= occ_b);
     const auto it = swapped ? key_slab.find({occ_b, occ_a}) : key_slab.find({occ_a, occ_b});
     return it == key_slab.end() ? -1 : it->second;
@@ -620,15 +681,12 @@ int UV::MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::
 // spins exchanged), the (a0, a) of every key and spin go into one table S, and the class
 // coefficients of every pattern are the DGEMM acc = CW S with the weight matrix CW built
 // before the sweep. The full AO class matrices follow by one DSYR2K per class.
-UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
-                                                     const std::vector<FockPattern>& patterns,
-                                                     const std::vector<char>& memo_key_of_L,
-                                                     size_t memo_budget_doubles,
-                                                     const std::vector<char>& core_rows_of_L) {
-    const char* who = "UV::compute_V_microstates_patterns";
-    check_functional(*functional_, AO2USO_, who);
+PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
+                                             const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
+                                             const std::vector<char>& core_rows_of_L) {
+    const char* who = "MicrostateXC::compute_patterns";
+    check_functional(*functional_, set.Ca, who);
     if (functional_->ansatz() >= 2) throw PSIEXCEPTION(std::string(who) + ": MGGA not supported.");
-    xc_split();
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int npat = static_cast<int>(patterns.size());
     const int nmo = set.Ca->colspi()[0];
@@ -800,13 +858,13 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
     // The AO class matrices are shared by the threads: a block's contribution is
     // scattered straight into out.ao under one lock per matrix, so only same-matrix
     // scatters collide (the scatter is nlocal^2 against the nlocal^2 npoints of the
-    // DSYR2K that precedes it). std::mutex rather than omp_lock_t, as in the SCF sweep.
+    // DSYR2K that precedes it).
     std::vector<std::mutex> ao_lock((size_t)npat * (1 + nact));
     std::vector<double**> ao_p(ao_lock.size());
     for (int p = 0; p < npat; ++p)
         for (int cls = 0; cls <= nact; ++cls) ao_p[(size_t)p * (1 + nact) + cls] = out.ao[p][cls]->pointer();
 
-    timer_on("UV: pattern sweep");
+    timer_on("REKS: xc pattern sweep");
     std::vector<PatternResult::Split> split_t(num_threads_);
 #pragma omp parallel num_threads(num_threads_)
     {
@@ -956,34 +1014,13 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
                 double** Vl = ts.Vloc->pointer();
                 for (int cls = 0; cls <= nact; ++cls) {
                     const double* a = acc + (size_t)p * set_stride + (size_t)cls * cls_stride;
-                    for (int P = 0; P < npoints; ++P) {
-                        const double a0 = a[P];
-                        const double* ph = phi[P];
-                        double* t = T[P];
-                        if (ansatz >= 1) {
-                            const double ax = a[max_points + P], ay = a[2 * max_points + P], az = a[3 * max_points + P];
-                            const double* px = phix[P];
-                            const double* py = phiy[P];
-                            const double* pz = phiz[P];
-                            for (int k = 0; k < nlocal; ++k) t[k] = a0 * ph[k] + ax * px[k] + ay * py[k] + az * pz[k];
-                        } else {
-                            for (int k = 0; k < nlocal; ++k) t[k] = a0 * ph[k];
-                        }
-                    }
+                    vmicro::tap_rows(npoints, nlocal, ansatz, a, a + max_points, a + 2 * max_points,
+                                     a + 3 * max_points, phi, phix, phiy, phiz, T);
                     C_DSYR2K('U', 'T', nlocal, npoints, 1.0, phi[0], b.coll_funcs, T[0], max_functions, 0.0, Vl[0],
                              max_functions);
                     const size_t m = (size_t)p * (1 + nact) + cls;
-                    double** Vf = ao_p[m];
                     std::lock_guard<std::mutex> guard(ao_lock[m]);
-                    for (int ml = 0; ml < nlocal; ++ml) {
-                        const int mg = function_map[ml];
-                        Vf[mg][mg] += Vl[ml][ml];
-                        for (int nl = ml + 1; nl < nlocal; ++nl) {
-                            const double val = Vl[ml][nl];
-                            Vf[mg][function_map[nl]] += val;
-                            Vf[function_map[nl]][mg] += val;
-                        }
-                    }
+                    vmicro::scatter_upper(nlocal, Vl, function_map, ao_p[m]);
                 }
             }
             split.ao += seconds_since(mark);
@@ -1027,20 +1064,17 @@ UV::PatternResult UV::compute_V_microstates_patterns(const MicrostateSet& set,
         }
         out.split.rows += seconds_since(mark);
     }
-    // One sweep per solve: its per-thread scratch (functional workers, point
-    // tables, AO accumulators) is released here rather than held through the
-    // response solve, which rebuilds the scratch for its own shape anyway.
+    // Releases the per-thread scratch (functional workers, point tables, AO accumulators).
     rx_scratch_ = ResponseScratch();
-    timer_off("UV: pattern sweep");
+    timer_off("REKS: xc pattern sweep");
     return out;
 }
 
-void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
-                                   const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
-                                   OccupiedWindow window) {
-    const char* who = "UV::compute_Vx_microstates_mo";
-    check_functional(*functional_, AO2USO_, who);
-    xc_split();
+void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
+                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
+                                    OccupiedWindow window) {
+    const char* who = "MicrostateXC::compute_response";
+    check_functional(*functional_, set.Ca, who);
     const int ncols = static_cast<int>(cols.size());
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int nmo = set.Ca->colspi()[0];
@@ -1147,7 +1181,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     std::vector<std::mutex> col_lock(ncols);
 
     std::vector<ResponseSplit> split_t(num_threads_);
-    timer_on("UV: Form Vx mo");
+    timer_on("REKS: xc response sweep");
 #pragma omp parallel num_threads(num_threads_)
     {
         int rank = 0;
@@ -1371,7 +1405,7 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
     for (int c = 0; c < ncols; ++c)
         C_DGEMM('N', 'N', win_n, nmo, nbf_, 1.0, wrows.data() + (size_t)c * win_n * nbf_, nbf_, Ca_p[0], nmo, 0.0,
                 rows[c]->pointer()[0], nmo);
-    timer_off("UV: Form Vx mo");
+    timer_off("REKS: xc response sweep");
 }
 
 // XC nuclear gradient of microstate ensembles. Every term has the shape
@@ -1396,14 +1430,12 @@ void UV::compute_Vx_microstates_mo(const MicrostateSet& set, const std::vector<R
 // first derivatives with the spins exchanged and the kernel slices through
 // kernel_slice_mirror): at deriv 1 for every key, except the keys without a memo slab
 // on which some target responds, whose kernel slices come from a deriv-2 call.
-std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSet& set,
-                                                              const std::vector<GradientTarget>& targets,
-                                                              const MicrostateKernelMemo* memo) {
-    const char* who = "UV::compute_gradient_microstates_mo";
-    if (AO2USO_) throw PSIEXCEPTION(std::string(who) + ": symmetry (AO2USO_) not supported; REKS runs C1.");
-    if (functional_->needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
+std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& set,
+                                                         const std::vector<GradientTarget>& targets,
+                                                         const MicrostateKernelMemo* memo) {
+    const char* who = "MicrostateXC::compute_gradient";
+    check_functional(*functional_, set.Ca, who);
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
-    xc_split();
     const int ansatz = functional_->ansatz();
     const int ntargets = static_cast<int>(targets.size());
     const int nmo = set.Ca->colspi()[0];
@@ -1645,7 +1677,7 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     for (int th = 0; th < num_threads_; ++th) point_workers_[th]->set_deriv(pderiv);
 
     std::vector<GradientSplit> split_t(num_threads_);
-    timer_on("UV: XC gradient mo");
+    timer_on("REKS: xc gradient sweep");
 #pragma omp parallel num_threads(num_threads_)
     {
         int rank = 0;
@@ -2071,8 +2103,10 @@ std::vector<SharedMatrix> UV::compute_gradient_microstates_mo(const MicrostateSe
     for (int t = 0; t < ntargets; ++t)
         for (int th = 0; th < num_threads_; ++th) G[t]->add(sc.threads[th].G[t]);
     for (int th = 0; th < num_threads_; ++th) point_workers_[th]->set_deriv(old_deriv);
-    timer_off("UV: XC gradient mo");
+    timer_off("REKS: xc gradient sweep");
     return G;
 }
 
+}  // namespace xc
+}  // namespace reks
 }  // namespace psi

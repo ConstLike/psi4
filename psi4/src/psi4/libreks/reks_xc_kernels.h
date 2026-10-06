@@ -26,10 +26,10 @@
  * @END LICENSE
  */
 
-#ifndef LIBFOCK_V_MICROSTATES_H
-#define LIBFOCK_V_MICROSTATES_H
+#ifndef LIBREKS_REKS_XC_KERNELS_H
+#define LIBREKS_REKS_XC_KERNELS_H
 
-/// Grid-block helpers shared by the microstate XC sweeps of UV: MO values on the
+/// Grid-block helpers shared by the sweeps of reks::xc::MicrostateXC: MO values on the
 /// block, per-string channel densities, stacked functional inputs, the batched
 /// functional evaluation of string pairs with the per-string exchange table, the
 /// pointwise potential and response kernels, and the class-row projection. Every
@@ -70,6 +70,37 @@ inline void gather_local_rows(int nlocal, int n_p, const std::vector<int>& funct
         const double* src = C_subset_p[function_map[ml]] + p0;
         double* dst = Cloc[ml] + c0;
         for (int p = 0; p < n_p; ++p) dst[p] = src[p];
+    }
+}
+
+// T[P][k] = a0[P] phi[P][k] + ax[P] phix[P][k] + ay[P] phiy[P][k] + az[P] phiz[P][k]
+// (gradient terms only for ansatz >= 1).
+inline void tap_rows(int npoints, int nlocal, int ansatz, const double* a0, const double* ax, const double* ay,
+                     const double* az, double** phi, double** phix, double** phiy, double** phiz, double** T) {
+    for (int P = 0; P < npoints; ++P) {
+        const double* ph = phi[P];
+        double* t = T[P];
+        if (ansatz >= 1) {
+            const double* px = phix[P];
+            const double* py = phiy[P];
+            const double* pz = phiz[P];
+            for (int k = 0; k < nlocal; ++k) t[k] = a0[P] * ph[k] + ax[P] * px[k] + ay[P] * py[k] + az[P] * pz[k];
+        } else {
+            for (int k = 0; k < nlocal; ++k) t[k] = a0[P] * ph[k];
+        }
+    }
+}
+
+// V[g(m)][g(n)] += Vloc[m][n] over the upper triangle m <= n of the local block, mirrored to n > m.
+inline void scatter_upper(int nlocal, double** Vloc, const std::vector<int>& function_map, double** V) {
+    for (int ml = 0; ml < nlocal; ++ml) {
+        const int mg = function_map[ml];
+        V[mg][mg] += Vloc[ml][ml];
+        for (int nl = ml + 1; nl < nlocal; ++nl) {
+            const double val = Vloc[ml][nl];
+            V[mg][function_map[nl]] += val;
+            V[function_map[nl]][mg] += val;
+        }
     }
 }
 
@@ -618,7 +649,7 @@ inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansat
 
 /// Pointwise f_xc response kernel of one (alpha, beta) trial density pair at one base
 /// density: the V and W terms of Johnson, B. G.; Fisch, M. J. J. Chem. Phys. 1994, 100,
-/// 7429 (DOI 10.1063/1.466887), in the symmetrized form of UV::compute_Vx. With rho_k the
+/// 7429 (DOI 10.1063/1.466887), in the symmetrized form of psi4's UV::compute_Vx. With rho_k the
 /// trial density of the spin and Gamma_k the trial gamma contractions
 ///   gamma_aak = 2 grad rho_ak . grad rho_a,  gamma_bbk = 2 grad rho_bk . grad rho_b,
 ///   gamma_abk = grad rho_ak . grad rho_b + grad rho_bk . grad rho_a,
