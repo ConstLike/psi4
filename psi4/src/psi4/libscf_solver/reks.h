@@ -1090,6 +1090,7 @@ class REKS : public HF {
     void form_G() override;
     void form_V() override;           ///< Use UV for spin-polarized XC
     void form_F() override;
+    void form_initial_F() override;  ///< SAD iteration: H + G of the SAD density; otherwise form_F()
     SharedMatrix form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) override;  ///< rms = TRAH / GVB-DIIS gate rms
     void form_C(double shift = 0.0) override;
     double compute_E() override;
@@ -1176,6 +1177,11 @@ class REKS : public HF {
         return reel_.E_L[L];
     }
 
+    /// Occupation label of microstate L, e.g. "|a,b,c,a_,b_,d_|" (active MOs a.., beta barred).
+    [[nodiscard]] std::string get_microstate_label(int L) const {
+        return reks::report::microstate_label(sa_cassette_, L);
+    }
+
     /// Get f_interp value for n-geminal g of run sector s.
     [[nodiscard]] double get_f_value(int g = 0, int s = 0) const {
         if (s < 0 || s >= static_cast<int>(reel_.fon_state.size())) return 0.0;
@@ -1213,9 +1219,9 @@ class REKS : public HF {
         return get_fon(g, 1, gen, s);
     }
 
-    /// Per-spin MO occupations (alpha=beta) with run sector s's n-FON written onto
-    /// its active n-geminal orbitals.
-    [[nodiscard]] SharedVector fon_occupation(int s = 0) const;
+    /// Per-spin MO occupations with sector 0's n-FON written onto its active n-geminal orbitals.
+    [[nodiscard]] SharedVector occupation_a() const override;
+    [[nodiscard]] SharedVector occupation_b() const override { return occupation_a(); }
 
     [[nodiscard]] double get_lagrangian(int idx) const {
         const auto& l = reel_.lagrangians;
@@ -1277,9 +1283,9 @@ class REKS : public HF {
         return active_mo_indices_;
     }
 
-    /// Active accelerators this SCF iter for `@REKS iter ...` status string;
-    /// labels in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN"}, empty at iter<=0.
-    [[nodiscard]] std::vector<std::string> get_iter_accel_labels() const;
+    /// Active accelerators of this SCF iteration, in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN"};
+    /// empty at iter<=0.
+    [[nodiscard]] std::vector<std::string> iteration_labels() const override;
 
     /// Asymmetric generalized Fock for orbital gradient G[i,a] = 2*(F_gen[i,a]-F_gen[a,i]):
     ///   F_gen[p,q] = sum_L C_L * (n_alpha_L[p] * Fa_L[p,q] + n_beta_L[p] * Fb_L[p,q]).
@@ -1360,7 +1366,7 @@ class REKS : public HF {
 
     /// True while the GVB-DIIS joint (dE, rms) gate still needs further consecutive iterations
     /// to reach REKS_GVB_GATE_STREAK; false whenever the controller is inactive.
-    [[nodiscard]] bool gvb_gate_confirm_pending() const {
+    [[nodiscard]] bool convergence_held() const override {
         return ctrl_state_.is_active() && ctrl_state_.gate_streak() < gvb_gate_streak_req_;
     }
 

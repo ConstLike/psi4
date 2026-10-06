@@ -345,11 +345,6 @@ void export_wavefunction(py::module& m) {
         .def("cphf_converged", &scf::HF::cphf_converged, "Adds occupied guess alpha orbitals.")
         .def("guess_Ca", &scf::HF::guess_Ca, "Sets the guess Alpha Orbital Matrix")
         .def("guess_Cb", &scf::HF::guess_Cb, "Sets the guess Beta Orbital Matrix")
-        .def("guess_Fa", &scf::HF::guess_Fa,
-             "Seed alpha Fock for the READ guess; HF::guess copies it into Fa_ "
-             "after Ca/Cb are loaded.")
-        .def("guess_Fb", &scf::HF::guess_Fb,
-             "Seed beta Fock for the READ guess (UHF/UKS only).")
         .def_property("reset_occ_", &scf::HF::reset_occ, &scf::HF::set_reset_occ,
                       "Do reset the occupation after the guess to the inital occupation.")
         .def_property("sad_", &scf::HF::sad, &scf::HF::set_sad,
@@ -407,7 +402,11 @@ void export_wavefunction(py::module& m) {
         .def("compute_spin_contamination", &scf::HF::compute_spin_contamination, "docstring")
         .def("semicanonicalize", &scf::HF::semicanonicalize, "Semicanonicalizes the orbitals for ROHF.")
         .def("print_stability_analysis", &scf::HF::print_stability_analysis, "docstring")
-        .def("openorbital_scf", &scf::HF::openorbital_scf, "Runs the SCF with OpenOrbitalOptimizer");
+        .def("openorbital_scf", &scf::HF::openorbital_scf, "Runs the SCF with OpenOrbitalOptimizer")
+        .def("iteration_labels", &scf::HF::iteration_labels,
+             "Labels appended to the status column of the current SCF iteration")
+        .def("convergence_held", &scf::HF::convergence_held,
+             "True while convergence is held back although the energy and density criteria are met");
 
     /// HF Functions
     py::class_<scf::RHF, std::shared_ptr<scf::RHF>, scf::HF>(m, "RHF", "docstring")
@@ -483,6 +482,8 @@ void export_wavefunction(py::module& m) {
              "gradient.")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
+        .def("get_microstate_label", &scf::REKS::get_microstate_label,
+             "Returns the occupation label of microstate L, e.g. |a,b,c,a_,b_,d_|", "L"_a)
         .def("get_f_value", &scf::REKS::get_f_value,
              "Returns f_interp value for n-geminal i of run sector s", "pair"_a = 0, "s"_a = 0)
         // Generation-indexed FON accessors (gen 0=n, 1=m, 2=u, ...; defaults to n, sector 0).
@@ -494,10 +495,6 @@ void export_wavefunction(py::module& m) {
              "pair"_a, "gen"_a = 0, "s"_a = 0)
         .def("get_n_scheme", &scf::REKS::get_n_scheme,
              "Returns scheme tag of geminal g (0 = SCF-optimized, >0 = post-SCF)", "g"_a)
-        .def("fon_occupation", &scf::REKS::fon_occupation,
-             "MO occupations (alpha=beta) with run sector s's FON weights on n-geminal actives; "
-             "equals occupation_a() if no active n-geminals. "
-             "Antibonding FON visible only with MOLDEN_WITH_VIRTUAL=True.", "s"_a = 0)
         .def("get_lagrangian", &scf::REKS::get_lagrangian, "Returns Lagrangian element by index", "idx"_a)
         .def("get_config_energy", &scf::REKS::get_config_energy,
              "Returns configuration energy by index K evaluated against run sector s",
@@ -521,14 +518,6 @@ void export_wavefunction(py::module& m) {
              "Returns number of active orbitals")
         .def("get_active_mo_indices", &scf::REKS::get_active_mo_indices,
              "Returns MO indices of active orbitals (length n_active_orbitals)")
-        .def("get_iter_accel_labels", &scf::REKS::get_iter_accel_labels,
-             "Returns REKS-specific accelerator labels active in the current SCF "
-             "iteration (CFM-GVB-DIIS, ORB-GVB-DIIS, TRAH, kDIIS). Consumed by "
-             "scf_iterator.py to populate the `@REKS iter ... SHIFT/...` status string.")
-        .def("gvb_gate_confirm_pending", &scf::REKS::gvb_gate_confirm_pending,
-             "True while the GVB-DIIS joint (dE, rms) convergence gate still needs further "
-             "consecutive crossings to reach REKS_GVB_GATE_STREAK. Consumed by scf_iterator.py "
-             "as a veto on the convergence decision; always False when GVB-DIIS is not active.")
         // SI accessors
         .def("SI_hamiltonian", &scf::REKS::SI_hamiltonian, "Returns SI Hamiltonian as Matrix (n x n)")
         .def("SI_energies", &scf::REKS::SI_energies,

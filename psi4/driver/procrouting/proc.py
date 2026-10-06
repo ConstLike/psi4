@@ -2083,21 +2083,6 @@ def scf_helper(name, post_scf=True, **kwargs):
         scf_wfn.guess_Ca(pCa)
         scf_wfn.guess_Cb(pCb)
 
-        # Seed Fa_/Fb_ for same-reference reads.
-        old_ref_for_fock = old_wfn.name().replace("KS", "").replace("HF", "")
-        new_ref_for_fock = scf_wfn.name().replace("KS", "").replace("HF", "")
-        if old_ref_for_fock == new_ref_for_fock:
-            try:
-                old_Fa = old_wfn.Fa()
-                if old_Fa is not None:
-                    scf_wfn.guess_Fa(old_Fa)
-                if new_ref_for_fock in ("U", "CU", "RO"):
-                    old_Fb = old_wfn.Fb()
-                    if old_Fb is not None:
-                        scf_wfn.guess_Fb(old_Fb)
-            except Exception as _fa_err:
-                core.print_out(f"  GUESS READ: Fa transport skipped: {_fa_err}\n")
-
         # REKS -> REKS hot restart: transport FON / m-FON / epsilon.
         if reks_guess and old_is_reks:
             try:

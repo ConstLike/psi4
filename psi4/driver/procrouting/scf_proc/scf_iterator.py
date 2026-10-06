@@ -287,24 +287,6 @@ def scf_iterate(self, e_conv=None, d_conv=None):
                                   "be polarized by the aufbau density, not the ensemble's.")
     cosx_enabled = "COSX" in core.get_option('SCF', 'SCF_TYPE')
     ooo_scf = core.get_option("SCF", "ORBITAL_OPTIMIZER_PACKAGE") in ["OOO", "OPENORBITALOPTIMIZER"]
-    molden_interval = core.get_option("SCF", "MOLDEN_WRITE_INTERVAL")
-    if molden_interval > 0 and ooo_scf:
-        ooo_falls_back_to_internal = (
-            reference in ["ROHF", "CUHF"] or soscf_enabled or self.MOM_excited_
-            or frac_enabled or efp_enabled
-            or core.get_option('SCF', 'PCM') or core.get_option('SCF', 'DDX')
-            or core.get_option('SCF', 'PE')
-            or core.get_option("SCF", "LEVEL_SHIFT") != 0.0
-            or core.get_option("SAPT", "SAPT_DFT_GRAC_COMPUTE") != "NONE"
-            or core.get_option("SCF", "GUESS_MIX")
-        )
-        if not ooo_falls_back_to_internal:
-            raise ValidationError(
-                f"MOLDEN_WRITE_INTERVAL>0 is incompatible with ORBITAL_OPTIMIZER_PACKAGE="
-                f"{core.get_option('SCF', 'ORBITAL_OPTIMIZER_PACKAGE')}: "
-                "OpenOrbitalOptimizer runs an internal C++ SCF loop with no Python-visible "
-                "per-iteration hook. Either set MOLDEN_WRITE_INTERVAL=0, or set "
-                "ORBITAL_OPTIMIZER_PACKAGE=INTERNAL.")
     if ooo_scf:
         pcm_enabled = core.get_option('SCF', 'PCM')
         ddx_enabled = core.get_option('SCF', 'DDX')
@@ -378,12 +360,6 @@ def scf_iterate(self, e_conv=None, d_conv=None):
     SCFE_old = 0.0
     Dnorm = 0.0
     scf_iter_post_screening = 0
-
-    # Pre-loop MOLDEN dump of GUESS state. SAD path has no Ca yet, so skip.
-    if molden_interval > 0 and not self.sad_:
-        molden_prefix = p4util.molden_file_prefix(self.molecule().name())
-        molden_dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
-        self.write_molden(f"{molden_prefix}.iter_guess.molden", molden_dovirt, False)
 
     while True:
         self.iteration_ += 1
@@ -546,8 +522,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
                 # frac, MOM invoked here from Wfn::HF::find_occupation
                 core.timer_on("HF: Form C")
                 level_shift = core.get_option("SCF", "LEVEL_SHIFT")
-                if hasattr(self, "get_iter_accel_labels"):
-                    status.extend(self.get_iter_accel_labels())
+                status.extend(self.iteration_labels())
                 if level_shift > 0 and Dnorm > core.get_option('SCF', 'LEVEL_SHIFT_CUTOFF'):
                     # REKS::form_C applies no shift at iteration <= 0 nor on an ORB-GVB-DIIS
                     # step (orbital rotation without Fock diagonalization).
@@ -587,12 +562,6 @@ def scf_iterate(self, e_conv=None, d_conv=None):
             self.damping_update(damping_percentage * 0.01)
             status.append("DAMP={}%".format(round(damping_percentage)))
 
-        # Per-iteration MOLDEN snapshot. >=0 because HF::guess sets iteration_=-1 for READ/SAD.
-        if molden_interval > 0 and self.iteration_ >= 0 and self.iteration_ % molden_interval == 0:
-            molden_prefix = p4util.molden_file_prefix(self.molecule().name())
-            molden_dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
-            self.write_molden(f"{molden_prefix}.iter_{self.iteration_:03d}.molden", molden_dovirt, False)
-
         if core.has_option_changed("SCF", "ORBITALS_WRITE"):
             filename = core.get_option("SCF", "ORBITALS_WRITE")
             self.to_file(filename)
@@ -626,7 +595,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
 
         # Call any postiteration callbacks
         if not ((self.iteration_ == 0) and self.sad_) and _converged(Ediff, Dnorm, e_conv=e_conv, d_conv=d_conv) \
-           and not (hasattr(self, "gvb_gate_confirm_pending") and self.gvb_gate_confirm_pending()):
+           and not self.convergence_held():
 
             if early_screening:
 

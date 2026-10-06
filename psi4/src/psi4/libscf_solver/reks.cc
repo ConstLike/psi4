@@ -1157,47 +1157,7 @@ void REKS::guess() {
         }
     }
 
-    if (reports(4) && catalog_.data) {
-        for (int s = 0; s < sa_cassette_.n_sectors(); ++s)
-            for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-                const auto& act = sa_cassette_.geminals_active(s, gen);
-                if (act.empty()) continue;
-                const char letter = reks::studio::generation_letter(gen);
-                const std::string chan = reks::studio::fon_channel_name(gen, s);
-                outfile->Printf("  [READ_DBG] REKS::guess() post-restore %s-FON:", chan.c_str());
-                for (int k = 0; k < static_cast<int>(act.size()); ++k) {
-                    const int w = sa_cassette_.geminal_width(act[k]);
-                    for (int j = 0; j < w; ++j)
-                        outfile->Printf(" %c%d.%d=%.15f", letter, k, j,
-                                        reel_.fon_state[s].layers[gen][act[k]].n[j]);
-                }
-                outfile->Printf("\n");
-            }
-    }
-
-    // Seed Fa_ from the saved wavefunction; skip on shape mismatch.
-    if (guess_Fa_) {
-        if (guess_Fa_->nirrep() == nirrep_ && guess_Fa_->rowspi() == nsopi_
-                && guess_Fa_->colspi() == nsopi_) {
-            Fa_->copy(guess_Fa_);
-            if (Fb_ && Fb_.get() != Fa_.get()) {
-                Fb_->copy(guess_Fa_);
-            }
-            if (reports(4)) {
-                // Fa_ is square (C1): rms() * nrow() = sqrt(sum A_ij^2) = ||Fa||_F.
-                outfile->Printf("  [READ_DBG] REKS::guess() seeded Fa_ from guess_Fa_, "
-                                "||Fa||_F=%.4e trace=%.6e\n",
-                                Fa_->rms() * Fa_->nrow(), Fa_->trace());
-            }
-        } else if (reports(2)) {
-            outfile->Printf(
-                "  REKS READ: WARNING -- guess_Fa_ shape (%dx%d) does not "
-                "match Fa_; Fa transport skipped.\n",
-                guess_Fa_->nrow(), guess_Fa_->ncol());
-        }
-    }
-
-    if (S_) {
+    if (S_ && reports(2)) {
         // Orthonormality in the AO metric: G = C^T S C must equal I.
         // Diagnostic only, no side effects on the wavefunction.
         auto G_ortho = linalg::triplet(Ca_, S_, Ca_, true, false, false);
@@ -1212,17 +1172,13 @@ void REKS::guess() {
             }
         }
         constexpr double ORTHO_TOL = 1e-8;
-        if ((max_diag_err > ORTHO_TOL || max_offdiag > ORTHO_TOL) && reports(2)) {
+        if (max_diag_err > ORTHO_TOL || max_offdiag > ORTHO_TOL) {
             outfile->Printf("  REKS READ: WARNING -- Ca is NOT orthonormal in the current "
                             "AO metric after re-orthonormalization:\n");
             outfile->Printf("    max|diag(C^T S C) - 1| = %.3e\n", max_diag_err);
             outfile->Printf("    max|offdiag(C^T S C)|  = %.3e\n", max_offdiag);
             outfile->Printf("    complete_orbital_basis failed to repair the guess metric; "
                             "the SCF cannot recover it.\n");
-        } else if (reports(4)) {
-            outfile->Printf("  [READ_DBG] REKS::guess() orthonormality check: "
-                            "max|diag-1|=%.2e  max|off|=%.2e (OK)\n",
-                            max_diag_err, max_offdiag);
         }
     }
 
@@ -6993,21 +6949,6 @@ void REKS::form_D() {
     // C_occ_cache_ stays valid for the rest of this SCF iter: Ca_ does not
     // change between form_D and build_sa_focks.
     C_occ_cache_ = Ca_subset("SO", "OCC");
-    if (reports(4) && iteration_ <= 1) {
-        outfile->Printf("  [READ_DBG] form_D iter=%d: C_occ cols=%d  nalphapi_[0]=%d  Ncore+n_active=%d\n",
-                        iteration_, C_occ_cache_->colspi()[0], nalphapi_[0],
-                        Ncore_ + sa_cassette_.n_active_orbitals());
-        int nso = Ca_->rowspi()[0];
-        int ncol = std::min(nmopi_[0], 8);
-        outfile->Printf("  [READ_DBG]   Ca_ col norms at form_D iter=%d:", iteration_);
-        double** Cp = Ca_->pointer(0);
-        for (int i = 0; i < ncol; ++i) {
-            double nn = 0.0;
-            for (int mu = 0; mu < nso; ++mu) nn += Cp[mu][i] * Cp[mu][i];
-            outfile->Printf(" c%d=%.4f", i, std::sqrt(nn));
-        }
-        outfile->Printf("\n");
-    }
     build_base_densities();
     form_Da_from_core();
 
@@ -7064,11 +7005,6 @@ void REKS::form_G() {
         iter_start_time_ = std::chrono::steady_clock::now();
     }
     ScopedStage _ss_form_G(reports(4) ? &scf_iter_times_ : nullptr, "form_G");
-    if (reports(4) && iteration_ <= 2) {
-        outfile->Printf("  [READ_DBG] form_G entry: iter=%d sad_=%d  Ca_subset(OCC).colspi=%d  nalphapi_[0]=%d\n",
-                        iteration_, sad_ ? 1 : 0,
-                        Ca_subset("SO", "OCC")->colspi()[0], nalphapi_[0]);
-    }
     // SAD guess iteration: inline JK build.
     if (sad_ && iteration_ <= 0) {
         auto C_occ_sad = Ca_subset("SO", "OCC");
@@ -7240,44 +7176,25 @@ void REKS::gvb_report_pair(GvbReportWitness witness) {
     }
 }
 
+// SAD iteration: Fa_ = H_ + G_ of the SAD density; any other start takes the REKS Fock.
+void REKS::form_initial_F() {
+    if (!sad_) {
+        form_F();
+        return;
+    }
+    timer_on("REKS: form_F");
+    if (reports(4)) outfile->Printf("\n  form_F: SAD iteration\n");
+    Fa_->copy(H_);
+    Fa_->add(G_);
+    timer_off("REKS: form_F");
+}
+
 // Builds the REKS coupling Fock (reel_.F_reks_MO/F_reks); once GVB-DIIS is active
 // (ctrl_state_) also runs the orbital-update step, else leaves Fa_/Fb_ = F_reks.
 void REKS::form_F() {
     timer_on("REKS: form_F");
     ScopedStage _ss_form_F(reports(4) ? &scf_iter_times_ : nullptr, "form_F");
-    // Snapshot INCOMING Fa_ on iter<=0 before form_F overwrites it.
-    if (reports(4) && iteration_ <= 0 && Fa_) {
-        int nmo = Ca_->colspi()[0];
-        int n_act = static_cast<int>(active_mo_indices_.size());
-        if (n_act > 0 && nmo >= n_act) {
-            auto F_MO_in = linalg::triplet(Ca_, Fa_, Ca_, true, false, false);
-            double** Fmo = F_MO_in->pointer(0);
-            double max_off_aa = 0.0;
-            for (int i = 0; i < n_act; ++i) {
-                for (int j = i + 1; j < n_act; ++j) {
-                    max_off_aa = std::max(max_off_aa,
-                                          std::abs(Fmo[active_mo_indices_[i]][active_mo_indices_[j]]));
-                }
-            }
-            double max_av_in = 0.0;
-            int last_active = active_mo_indices_.back();
-            for (int ai : active_mo_indices_) {
-                for (int v = last_active + 1; v < nmo; ++v) {
-                    max_av_in = std::max(max_av_in, std::abs(Fmo[ai][v]));
-                }
-            }
-            outfile->Printf("  [READ_DBG] form_F iter=%d INCOMING Fa_ in MO: "
-                            "max_off_aa=%.3e max_av=%.3e (sad=%d guess_Ca=%s)\n",
-                            iteration_, max_off_aa, max_av_in,
-                            sad_ ? 1 : 0, guess_Ca_ ? "SET" : "null");
-        }
-    }
-
     if (reports(4) && iteration_ <= 2) {
-        int n_act = static_cast<int>(active_mo_indices_.size());
-        outfile->Printf("  [READ_DBG] form_F entry: iter=%d sad_=%d guess_Ca_=%s\n",
-                        iteration_, sad_ ? 1 : 0, guess_Ca_ ? "SET" : "nullptr");
-        outfile->Printf("  [READ_DBG]   nalphapi_[0]=%d nbetapi_[0]=%d\n", nalphapi_[0], nbetapi_[0]);
         outfile->Printf("  [E_MICRO] iter=%d", iteration_);
         { int shown = 0;
           for (int L : sa_cassette_.microstates()) {
@@ -7308,34 +7225,6 @@ void REKS::form_F() {
             }
         }
         outfile->Printf("\n");
-        int nso = Ca_->rowspi()[0];
-        int nmo = Ca_->colspi()[0];
-        double** Cp = Ca_->pointer(0);
-        auto col_norm = [&](int a) {
-            double nn = 0.0;
-            for (int mu = 0; mu < nso; ++mu) nn += Cp[mu][a] * Cp[mu][a];
-            return std::sqrt(nn);
-        };
-        outfile->Printf("  [READ_DBG] iter=%d Ca_ col norms:", iteration_);
-        for (int c = 0; c < Ncore_; ++c)
-            outfile->Printf(" core[%d]=%.4f", c, col_norm(c));
-        for (int k = 0; k < n_act; ++k) {
-            int a = active_mo_indices_[k];
-            outfile->Printf(" act[%d]=%.4f", a, col_norm(a));
-        }
-        int first_virt = n_act > 0 ? active_mo_indices_.back() + 1 : Ncore_;
-        for (int v = first_virt; v < nmo; ++v)
-            outfile->Printf(" virt[%d]=%.4f", v, col_norm(v));
-        outfile->Printf("\n");
-    }
-    if (sad_ && iteration_ <= 0) {
-        if (reports(4)) {
-            outfile->Printf("\n  form_F: SAD iteration\n");
-        }
-        Fa_->copy(H_);
-        Fa_->add(G_);
-        timer_off("REKS: form_F");
-        return;
     }
 
     if (reports(4)) {
@@ -8464,16 +8353,16 @@ void REKS::print_iteration_diagnostics() {
     prev_fon_ = std::move(cur_fon);
 }
 
-SharedVector REKS::fon_occupation(int s) const {
-    SharedVector occ = occupation_a();
-    if (s < 0 || s >= static_cast<int>(reel_.fon_state.size())) return occ;
+SharedVector REKS::occupation_a() const {
+    SharedVector occ = HF::occupation_a();
+    if (reel_.fon_state.empty()) return occ;
     for (int g : sa_cassette_.geminals_active_gen(0)) {    // gen 0 = n
         const auto& tpl = sa_cassette_.geminal_templates()[g];
         if (tpl.scheme != 0) continue;                 // scheme 0 = canonical SCF pairs
         const int w = sa_cassette_.geminal_width(g);
         for (int k = 0; k < w; ++k)
             occ->set(0, active_mo_indices_[sa_cassette_.geminal_orbital(g, k)],
-                     0.5 * get_fon(g, k, 0, s));
+                     0.5 * get_fon(g, k, 0, 0));
     }
     return occ;
 }
@@ -11137,7 +11026,7 @@ void REKS::log_jk_xc_summary_(const char* phase_label,
     }
 }
 
-std::vector<std::string> REKS::get_iter_accel_labels() const {
+std::vector<std::string> REKS::iteration_labels() const {
     std::vector<std::string> labels;
     if (iteration_ <= 0) return labels;
 
