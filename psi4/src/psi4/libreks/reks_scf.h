@@ -65,16 +65,16 @@ double compute_E_SA(const studio::Cassette&      sa_cassette,
                     const std::vector<double>& C_L);
 
 struct MicrostateEnergy {
-    double total;          ///< E_1e + E_2e + E_nuc (+ xc_correction)
+    double total;          ///< E_1e + E_2e + E_const (+ xc_correction)
     double E_1e;           ///< tr(Da H) + tr(Db H)
     double E_2e;           ///< 1/2 (E_Fa + E_Fb - E_1e)
     double xc_correction;  ///< E_xc[L] - 1/2 tr(D V_xc)[L]; 0 when apply_xc is false
 };
 
 /// Energy of microstate L from the cached Fock scalars (reel.E_Fa_L/E_Fb_L) and
-/// one-electron traces (reel.base_density_e1[alpha_idx/beta_idx]).
+/// one-electron traces (reel.base_density_e1[alpha_idx/beta_idx]); E_const = E_nuc + E_-D.
 MicrostateEnergy microstate_energy(const studio::Reel& reel, int L,
-                                   int alpha_idx, int beta_idx, double E_nuc,
+                                   int alpha_idx, int beta_idx, double E_const,
                                    bool apply_xc);
 
 /// Refresh the core density and the one-electron trace of every referenced
@@ -341,7 +341,7 @@ void fill_missing_si_focks(
 void build_si_microstate_focks(const studio::Reel&                  reel,
                                const studio::Cassette&              cassette,
                                const studio::Cassette&              sa_cassette,
-                               double                             nuclear_repulsion,
+                               double                             E_const,
                                bool                               needs_xc,
                                std::vector<double>&               E_L);
 

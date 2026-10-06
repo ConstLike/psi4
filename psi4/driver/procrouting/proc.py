@@ -1956,13 +1956,7 @@ def scf_helper(name, post_scf=True, **kwargs):
                 raise ValidationError(
                     f"SI_REKS_GRAD state {k} of cassette {cassette} out of range, "
                     f"valid 0..{ssr_energies.size - 1}")
-            # SSR ENERGIES are electronic; the additive -D correction (geometry-only,
-            # state-independent) shifts every adiabatic state equally. finalize_energy
-            # consumed the transient "-D Energy" input and published the correction
-            # under "DISPERSION CORRECTION ENERGY".
             e_state = float(ssr_energies[k])
-            if hasattr(scf_wfn, "_disp_functor"):
-                e_state += scf_wfn.scalar_variable("DISPERSION CORRECTION ENERGY")
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT ENERGY", e_state)
             scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)

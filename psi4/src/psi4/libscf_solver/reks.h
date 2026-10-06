@@ -613,6 +613,10 @@ class REKS : public HF {
     /// report::print_memory_footprint over the reel, the wavefunction / HF matrices and jk_.
     void print_memory_footprint(const std::string& tag) const;
 
+    /// E_-D: the transient "-D Energy" input while it is set (energies_["-D"] keeps it),
+    /// energies_["-D"] after scf_print_energies has removed it.
+    double dispersion_energy();
+
     /// Compute microstate energies E_L
     void compute_sa_energies();
 

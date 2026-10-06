@@ -3954,7 +3954,7 @@ void REKS::compute_si() {
     for (const reks::studio::Cassette& cassette : si_cassettes_) {
         reks::scf::build_si_microstate_focks(
             reel_, cassette, sa_cassette_,
-            nuclearrep_, needs_xc, reel_.E_L);
+            nuclearrep_ + dispersion_energy(), needs_xc, reel_.E_L);
     }
 
     // Per-sector SI FON: one relaxation over the union of the sector's SI cassettes.
@@ -5346,19 +5346,24 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     return H;
 }
 
+double REKS::dispersion_energy() {
+    if (has_scalar_variable("-D Energy")) energies_["-D"] = scalar_variable("-D Energy");
+    return energies_["-D"];
+}
+
 void REKS::compute_sa_energies() {
     timer_on("REKS: compute_sa_energies");
     ScopedStage _ss_csae(reports(4) ? &scf_iter_times_ : nullptr, "compute_sa_energies");
-    // E_L = tr(Da H) + tr(Db H) + 1/2 [tr(Da Fa) + tr(Db Fb) - E_1e] + E_nuc
-    //       + (E_xc - 1/2 tr(D V_xc))   (DFT correction)
+    // E_L = tr(Da H) + tr(Db H) + 1/2 [tr(Da Fa) + tr(Db Fb) - E_1e] + E_const
+    //       + (E_xc - 1/2 tr(D V_xc))   (DFT correction),   E_const = E_nuc + E_-D
 
-    double E_nuc = nuclearrep_;
+    const double E_const = nuclearrep_ + dispersion_energy();
     bool needs_xc = functional_->needs_xc();
     double alpha = functional_->x_alpha();
 
     if (reports(5)) {
         outfile->Printf("\n  Microstate energy computation:\n");
-        outfile->Printf("  E_nuc = %.10f, needs_xc = %d, alpha = %.4f\n", E_nuc, needs_xc, alpha);
+        outfile->Printf("  E_const = %.10f, needs_xc = %d, alpha = %.4f\n", E_const, needs_xc, alpha);
     }
 
     // alpha_idx/beta_idx (from base_idx) key the base-density scalar table;
@@ -5368,13 +5373,13 @@ void REKS::compute_sa_energies() {
         const int alpha_idx = base_idx(L, /*alpha=*/true);
         const int beta_idx  = base_idx(L, /*alpha=*/false);
         const auto e = reks::scf::microstate_energy(
-            reel_, L, alpha_idx, beta_idx, E_nuc, apply_xc);
+            reel_, L, alpha_idx, beta_idx, E_const, apply_xc);
         reel_.E_L[L] = e.total;
 
         if (apply_xc && reports(5)) {
             const double tr_D_Vxc = reel_.tr_D_Vxc_a_L[L] + reel_.tr_D_Vxc_b_L[L];
-            outfile->Printf("  L=%d: E_1e=%.10f, E_2e=%.10f, E_nuc=%.10f\n", L, e.E_1e, e.E_2e, E_nuc);
-            outfile->Printf("        E_L(before XC)=%.10f\n", e.E_1e + e.E_2e + E_nuc);
+            outfile->Printf("  L=%d: E_1e=%.10f, E_2e=%.10f, E_const=%.10f\n", L, e.E_1e, e.E_2e, E_const);
+            outfile->Printf("        E_L(before XC)=%.10f\n", e.E_1e + e.E_2e + E_const);
             outfile->Printf("        E_xc=%.10f, tr(D*Vxc)=%.10f, 0.5*tr=%.10f\n", reel_.E_xc_L[L], tr_D_Vxc,
                             0.5 * tr_D_Vxc);
             outfile->Printf("        xc_correction=%.10f\n", e.xc_correction);
@@ -6382,7 +6387,7 @@ void REKS::form_C_read_guess_update() {
 }
 
 // SAD-guess branch returns the RHF-style component energy of Da_; otherwise the SA
-// total E_total = E_SA + E_pen + E_disp (E_SA = sum_L C_L E_L), or the best
+// total E_total = E_SA + E_pen (E_SA = sum_L C_L E_L, E_L carries E_-D), or the best
 // iterate's under a stand-on-best override.
 double REKS::compute_E() {
     if (sad_ && iteration_ <= 0) {
@@ -6410,14 +6415,13 @@ double REKS::compute_E() {
             }
         }
 
-        double dashD_E = scalar_variable("-D Energy");
+        double dashD_E = dispersion_energy();
 
         energies_["Nuclear"] = nuclearrep_;
         energies_["Kinetic"] = kinetic_E;
         energies_["One-Electron"] = one_electron_E;
         energies_["Two-Electron"] = coulomb_E + exchange_E;
         energies_["XC"] = XC_E;
-        energies_["-D"] = dashD_E;
 
         return nuclearrep_ + one_electron_E + coulomb_E + exchange_E + XC_E + dashD_E;
     }
@@ -6460,15 +6464,13 @@ double REKS::compute_E() {
         }
     }
 
-    double dashD_E = scalar_variable("-D Energy");
     double E_pen   = compute_ipr_penalty_energy();
-    double E_total = E_SA + E_pen + dashD_E;
+    double E_total = E_SA + E_pen;
 
     energies_["Nuclear"]      = nuclearrep_;
     energies_["One-Electron"] = one_electron_E;
     energies_["Two-Electron"] = two_electron_E;
     energies_["XC"]           = xc_E;
-    energies_["-D"]           = dashD_E;
     energies_["REKS SA"]      = E_SA;
     energies_["IPR Penalty"]  = E_pen;
     energies_["Total Energy"] = E_total;
