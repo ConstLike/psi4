@@ -47,15 +47,6 @@ namespace reks {
 // values must be written into it before any call.
 namespace {
 
-// Free FON degrees of freedom of run sector s in generation gen: every active
-// geminal carries its occupations n_0 .. n_{w-2}, the last one being fixed by
-// sum_c n_c = 2.
-int n_free_fon_dofs(int s, int gen, const studio::Cassette& cass) {
-    int n = 0;
-    for (int g : cass.geminals_active(s, gen)) n += cass.geminal_width(g) - 1;
-    return n;
-}
-
 // Run sector s's partial SA energy at a trial FON snapshot, over all generations
 // the snapshot carries:
 //   E = sum_L C_L E_L,  C_L = sum_{K in sector s} w_K C_L^(K)(fons)

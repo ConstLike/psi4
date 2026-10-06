@@ -88,6 +88,13 @@ inline std::vector<studio::FonDof> sector_fon_dofs(int s, int gen,
     return dofs;
 }
 
+/// Number of free FON DOFs of block (sector s, generation gen) = sector_fon_dofs(s, gen).size().
+inline int n_free_fon_dofs(int s, int gen, const studio::Cassette& sa_cassette) {
+    int n = 0;
+    for (int g : sa_cassette.geminals_active(s, gen)) n += sa_cassette.geminal_width(g) - 1;
+    return n;
+}
+
 /// Free FON occupations of block (sector s, generation gen), in sector_fon_dofs order:
 /// position i <-> occupation d.comp of geminal d.g in reel.fon_state[s].
 inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Cassette& sa_cassette,

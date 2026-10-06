@@ -65,6 +65,7 @@ namespace psi {
 namespace reks {
 struct FONObjective;
 class GvbDiisDriver;
+class FonStep;
 }
 namespace scf {
 
@@ -526,14 +527,11 @@ class REKS : public HF {
     std::unique_ptr<reks::GvbDiisDriver> gvb_;
     bool use_plain_ = false;                   ///< No accelerator: plain F_reks diag + FON Newton
     SharedMatrix F_gen_;                       ///< Cached generalized Fock for reuse within the iter
-    bool gvb_fon_initialized_ = false;         ///< First gvb_fon_step() call sets FON=1.0
+    /// FON Newton relaxation of the SCF iterations outside TRAH; exists from init.
+    std::unique_ptr<reks::FonStep> fon_step_;
 
-    /// Settings shared by both gvb_fon_step() micro-solves; block-local overrides are the
-    /// per-generation lower bound and the history switch.
+    /// FON micro-solver settings (REKS_FON_MICRO_*), shared by fon_step_ and the response.
     reks::MicroSolverConfig fon_micro_cfg_;
-    /// Distance from a FON bound inside which the gen-0 multi-start scan calls a minimum
-    /// boundary-trapped and prefers the interior one.
-    double fon_micro_boundary_skin_ = 0.05;
 
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
     double gorb_rms(double gorb_fro) const { return gorb_fro / nmopi_[0]; }
@@ -599,21 +597,6 @@ class REKS : public HF {
     /// ERIs of the gamma correction (reel_.slot_diag / pair_k) and the T / R_k
     /// diagonals of the Newton denominators over all nmo MOs (reel_.curv_diag).
     bool want_curvature_diagonals() const { return use_gvb_diis_; }
-
-    /// FON Newton solve with trust region + boundary guard (GVB-DIIS mode).
-    void gvb_fon_step();
-
-    /// Apply perm to the occupations of every run sector's and generation's geminal
-    /// sharing g0's orbital span, leaving the Ca columns alone. perm indexes
-    /// geminal_orbital_span(g0) positions, not MO indices: new slot k takes old slot
-    /// perm[k]. Use when the columns have already been permuted and only the
-    /// occupations still have to follow. pair_idx names the geminal in the trace.
-    void permute_geminal_fons(int g0, const std::vector<int>& perm, int pair_idx);
-
-    /// Relabel geminal g0's orbitals by perm: permutes the Ca columns of its orbital
-    /// span and, through permute_geminal_fons, the n[] of every generation's geminal
-    /// on that same span, leaving the energy invariant.
-    void relabel_wide_geminal(int g0, const std::vector<int>& perm);
 
     /// Track E_SA across iterations: update last_computed_dE_, flag sign-flip oscillations.
     void print_sa_diagnostics();
