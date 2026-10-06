@@ -4,57 +4,19 @@ list(APPEND sources
   hf.cc
   mom.cc
   reks.cc
-  reks_analysis.cc
-  reks_arch.cc
-  reks_cassette.cc
-  reks_rdm.cc
-  reks_scf.cc
-  reks_si.cc
-  reks_naturals.cc
-  reks_population.cc
-  reks_report.cc
-  reks_objectives.cc
-  reks_grad_arch.cc
-  reks_cpreks.cc
-  reks_response.cc
-  reks_ekt.cc
-  reks_reel.cc
-  reks_fon_relax.cc
-  reks_si_types.cc
-  reks_stage.cc
   rhf.cc
   rohf.cc
   sad.cc
   uhf.cc
   )
-# Single-source REKS catalog-blob layout fingerprint: gen_layout_hash.py derives
-# REKS_LAYOUT_FINGERPRINT from reks_layout.json; reks_arch.h includes the generated header
-# for the frame-of-reference block size and reks_arch.cc pins the fingerprint, while the ssr2
-# generator stamps the same value into each .bin (fail-closed at load). Because the include sits in
-# a header, the generated directory travels with the target: scfgrad reaches reks_arch.h
-# through reks.h and needs it too.
-set(_reks_layout_json ${PROJECT_SOURCE_DIR}/share/psi4/reks_catalog/reks_layout.json)
-set(_reks_layout_hash_h ${CMAKE_CURRENT_BINARY_DIR}/reks_layout_hash.h)
-add_custom_command(
-  OUTPUT ${_reks_layout_hash_h}
-  COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen_layout_hash.py --header
-          ${_reks_layout_json} ${_reks_layout_hash_h}
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gen_layout_hash.py
-          ${_reks_layout_json}
-  COMMENT "Generating reks_layout_hash.h from reks_layout.json"
-  VERBATIM)
-add_custom_target(reks_layout_hash DEPENDS ${_reks_layout_hash_h})
 
 psi4_add_module(lib scf_solver sources)
-add_dependencies(scf_solver reks_layout_hash)
-target_include_directories(scf_solver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
-                                      PUBLIC  ${CMAKE_CURRENT_BINARY_DIR})
 
 if(ENABLE_GTFOCK)
     add_dependencies(scf_solver INTERFACE GTFockInt GTFockCInt)
 endif()
 
-target_link_libraries(scf_solver PUBLIC diis)
+target_link_libraries(scf_solver PUBLIC diis reks)
 
 if(TARGET ECPINT::ecpint)
   target_compile_definitions(scf_solver

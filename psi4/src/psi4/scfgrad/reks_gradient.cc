@@ -30,7 +30,7 @@
 #include "jk_grad.h"
 
 #include "psi4/libscf_solver/reks.h"
-#include "psi4/libscf_solver/reks_report.h"
+#include "psi4/libreks/reks_report.h"
 #include "psi4/libfock/v.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/basisset.h"

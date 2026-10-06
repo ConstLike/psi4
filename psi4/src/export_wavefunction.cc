@@ -59,8 +59,8 @@
 #include "psi4/libscf_solver/rohf.h"
 #include "psi4/libscf_solver/cuhf.h"
 #include "psi4/libscf_solver/reks.h"
-#include "psi4/libscf_solver/reks_analysis.h"
-#include "psi4/libscf_solver/reks_report.h"
+#include "psi4/libreks/reks_analysis.h"
+#include "psi4/libreks/reks_report.h"
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libfock/v.h"
 
