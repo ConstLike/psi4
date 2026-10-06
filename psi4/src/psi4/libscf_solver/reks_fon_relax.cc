@@ -37,7 +37,6 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -105,7 +104,7 @@ const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>&
         char tail[96];
         std::snprintf(tail, sizeof(tail), "%d Newton iterations, KKT residual %.2e, E = %.10f",
                       win.nr_iterations, win.residual, win.energy);
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS fon_relax: the lowest-energy multistart seed of channel " + side.name +
             ", primary K " + std::to_string(K) + ", geminals [" + g_str +
             "] did not converge: " + tail);
@@ -502,7 +501,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
         if (outer + 1 >= OUTER_MAX) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.2e", max_delta);
-            throw std::runtime_error(
+            throw PSIEXCEPTION(
                 "REKS fon_relax: channel " + side.name + " Gauss-Seidel over " +
                 std::to_string(groups.size()) + " primary-K groups still moves max_delta = " +
                 buf + " after " + std::to_string(OUTER_MAX) + " sweeps.");

@@ -51,15 +51,24 @@
 #include <fstream>
 #include <limits>
 
+#ifdef _MSC_VER
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -392,7 +401,11 @@ class MappedBlob {
 
     void reset() {
         // own_ empty means p_ is an external mapping; an owned buffer needs no unmap.
+#ifdef _MSC_VER
+        if (p_ != nullptr && own_.empty()) ::UnmapViewOfFile(p_);
+#else
         if (p_ != nullptr && own_.empty()) ::munmap(const_cast<uint8_t*>(p_), n_);
+#endif
         own_.clear();
         p_ = nullptr;
         n_ = 0;
@@ -407,6 +420,28 @@ class MappedBlob {
 
     void map(const std::string& path) {
         reset();
+#ifdef _MSC_VER
+        const HANDLE file = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            throw PSIEXCEPTION("REKS catalog blob not found: " + path +
+                               " (PSI4_REKS_CATALOG overrides the catalog directory)");
+        LARGE_INTEGER size {};
+        if (!::GetFileSizeEx(file, &size) || size.QuadPart <= 0) {
+            ::CloseHandle(file);
+            throw PSIEXCEPTION("REKS catalog blob: cannot size " + path);
+        }
+        const HANDLE mapping = ::CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        ::CloseHandle(file);  // the mapping keeps its own reference
+        if (mapping == nullptr)
+            throw PSIEXCEPTION("REKS catalog blob: mmap failed: " + path);
+        void* addr = ::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        ::CloseHandle(mapping);  // the view keeps its own reference
+        if (addr == nullptr)
+            throw PSIEXCEPTION("REKS catalog blob: mmap failed: " + path);
+        p_ = static_cast<const uint8_t*>(addr);
+        n_ = static_cast<size_t>(size.QuadPart);
+#else
         const int fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0)
             throw PSIEXCEPTION("REKS catalog blob not found: " + path +
@@ -422,6 +457,7 @@ class MappedBlob {
             throw PSIEXCEPTION("REKS catalog blob: mmap failed: " + path);
         p_ = static_cast<const uint8_t*>(addr);
         n_ = static_cast<size_t>(st.st_size);
+#endif
     }
 
     const uint8_t* data() const { return p_; }

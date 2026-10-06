@@ -33,6 +33,7 @@
 #include "reks_report_level.h"
 #include "reks_studio_eval.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -40,7 +41,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -310,11 +310,11 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double
         constexpr double kSentinelFloor = 0.1 * constants::SI_SENTINEL_ENERGY;  // physical SI energies ~ -2 Ha
         for (int i = 0; i < result.n_physical; ++i)
             if (!(result.energies[i] < kSentinelFloor))
-                throw std::runtime_error("reks::si::diagonalize: physical state " +
+                throw PSIEXCEPTION("reks::si::diagonalize: physical state " +
                     std::to_string(i) + " carries sentinel energy -- ordering invariant broken");
         for (int i = result.n_physical; i < n; ++i)
             if (!(result.energies[i] > kSentinelFloor))
-                throw std::runtime_error("reks::si::diagonalize: null-space state " +
+                throw PSIEXCEPTION("reks::si::diagonalize: null-space state " +
                     std::to_string(i) + " lacks sentinel energy -- ordering invariant broken");
     }
 

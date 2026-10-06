@@ -35,6 +35,7 @@
 #include "reks_report.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/psi4-dec.h"
 
 #include <algorithm>
@@ -42,7 +43,6 @@
 #include <iterator>
 #include <cstddef>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -192,7 +192,7 @@ int nac_cassette(const std::vector<std::vector<int>>& orders) {
 // Root m's eigenvector: row m of the cassette's coeffs (n_vec rows, stride n_states).
 static std::vector<double> coeff_row(const SIResult& res, int m) {
     if (m >= res.n_vec)
-        throw std::runtime_error("REKS grad: root " + std::to_string(m) + " has no eigenvector "
+        throw PSIEXCEPTION("REKS grad: root " + std::to_string(m) + " has no eigenvector "
                                  "row (" + std::to_string(res.n_vec) + " kept).");
     const auto first = res.coeffs.begin() + static_cast<std::ptrdiff_t>(m) * res.n_states;
     return std::vector<double>(first, first + res.n_states);
@@ -209,13 +209,13 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::array<int, 2>>& nac_orders,
                         bool nac_all) {
     if (si_cassettes.size() != si_results.size()) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
             " SI cassette(s) but " + std::to_string(si_results.size()) + " SIResult(s).");
     }
     for (const auto* lists : {&orders, &prop_orders}) {
         if (lists->size() > si_cassettes.size()) {
-            throw std::runtime_error(
+            throw PSIEXCEPTION(
                 "REKS grad::make_grad_deck: " + std::to_string(lists->size()) +
                 " order list(s) but only " + std::to_string(si_cassettes.size()) +
                 " SI cassette(s).");
@@ -253,7 +253,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
             catalog.sector_entry(catalog.sector_of_config(si_cassettes[e].K_indices.front())).spin2;
         for (int m : roots) {
             if (m < 0 || m >= res.n_physical) {
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKS grad::make_grad_deck: ordered root " + std::to_string(m) +
                     " of SI cassette " + std::to_string(e) + " is outside the physical "
                     "range [0, " + std::to_string(res.n_physical) + ").");
@@ -281,7 +281,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
     const bool any_nac = nac_all || !nac_orders.empty();
     if (deck.targets.empty() && !any_nac) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: no ordered targets (every order list empty).");
     }
 
@@ -289,7 +289,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
     // order list, else cassette 0 (pair-only request).
     if (any_nac) {
         if (si_results.empty()) {
-            throw std::runtime_error(
+            throw PSIEXCEPTION(
                 "REKS grad::make_grad_deck: NAC pairs ordered but no SIResult.");
         }
         const int e_nac = nac_cassette(orders);
@@ -303,7 +303,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
             for (const GradTarget& t : deck.targets)
                 if (t.cassette == e_nac && t.gradient) ordered_roots.push_back(t.root);
             if (ordered_roots.size() < 2) {
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKS grad::make_grad_deck: SI_REKS_NAC ALL needs at least "
                     "two ordered roots in SI cassette " + std::to_string(e_nac) +
                     "; order the roots to couple via SI_REKS_GRAD.");
@@ -320,19 +320,19 @@ GradDeck make_grad_deck(const Catalog& catalog,
             const std::string tag = "REKS grad::make_grad_deck: NAC pair (" +
                 std::to_string(p[0]) + ", " + std::to_string(p[1]) + ")";
             if (p[0] == p[1]) {
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     tag + ": identical roots; a nonadiabatic coupling connects "
                     "two distinct roots.");
             }
             for (int m : p) {
                 if (m < 0 || m >= res.n_states) {
-                    throw std::runtime_error(
+                    throw PSIEXCEPTION(
                         tag + ": root " + std::to_string(m) + " is not a root "
                         "of SI cassette " + std::to_string(e_nac) + " (" +
                         std::to_string(res.n_states) + " roots).");
                 }
                 if (m >= res.n_physical) {
-                    throw std::runtime_error(
+                    throw PSIEXCEPTION(
                         tag + ": root " + std::to_string(m) + " of SI cassette " +
                         std::to_string(e_nac) + " is a null-space sentinel root "
                         "(physical range [0, " + std::to_string(res.n_physical) +
@@ -402,7 +402,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 deck.followed = static_cast<int>(t);
     }
     if (deck.followed < 0 && deck.has_gradient()) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: could not resolve the followed target.");
     }
 

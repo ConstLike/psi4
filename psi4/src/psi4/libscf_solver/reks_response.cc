@@ -30,9 +30,9 @@
 #include "psi4/psi4-dec.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 
 #include <cmath>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -214,7 +214,7 @@ TargetDensities build_target_densities(
             const double resid = std::sqrt(rn2);
             const double thr = 2.5 * sol.solve_resid + 1e-10;
             if (resid > thr) {
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKS response::build_target_densities: |antisym(M_total)| "
                     "= " + std::to_string(resid) + " over the rotation space "
                     "exceeds the solve-residual bound " + std::to_string(thr) +

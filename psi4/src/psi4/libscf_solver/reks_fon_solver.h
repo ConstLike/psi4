@@ -32,13 +32,13 @@
 #include "reks_report_level.h"
 #include "reks_math.h"
 #include "reks_simplex.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <functional>
 #include <cmath>
 #include <algorithm>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -371,7 +371,7 @@ private:
             std::vector<double> work(lwork);
             const int info = C_DSYEV('V', 'L', n, H.data(), n, w.data(), work.data(), lwork);
             if (info != 0)
-                throw std::runtime_error("REKS FONMicroSolver: DSYEV on the " + std::to_string(n) +
+                throw PSIEXCEPTION("REKS FONMicroSolver: DSYEV on the " + std::to_string(n) +
                                          "x" + std::to_string(n) + " FON Hessian failed, info = " +
                                          std::to_string(info));
             // d = V diag(-1/|w|) V^T g; V column-major in H after DSYEV.

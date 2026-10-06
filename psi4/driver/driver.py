@@ -50,6 +50,7 @@ from .constants import constants, nppp, nppp10, pp
 from .mdi_engine import mdi_run
 from .p4util.exceptions import *
 from .procrouting import *
+from .procrouting.scf_proc import reks_proc
 from .task_base import AtomicComputer
 
 # never import wrappers or aliases into this file
@@ -78,43 +79,6 @@ def _energy_is_invariant(gradient_rms, stationary_criterion=1.e-2):
 def _filter_renamed_methods(compute, method):
     r"""Raises UpgradeHelper when a method has been renamed."""
     pass
-
-
-def _stage_restart_npy(molecule, restart_file, caller, announce=True):
-    """Stage a user orbital .npy into the checkpoint the first SCF reads, set GUESS=READ.
-
-    findif points run as separate tasks that bypass energy()'s restart_file path, so
-    the file is copied to <prefix>.180.npy under the active WRITER_FILE_LABEL (caller
-    pins it). Non-.npy items ignored.
-    """
-    restart_items = restart_file
-    if not isinstance(restart_items, (list, tuple)):
-        restart_items = (restart_items, )
-    psi_scratch = core.IOManager.shared_object().get_default_path()
-    prefix = os.path.split(os.path.abspath(core.get_writer_file_prefix(molecule.name())))[1]
-    for item in restart_items:
-        is_numpy_file = (os.path.isfile(item) and item.endswith(".npy")) or os.path.isfile(item + ".npy")
-        if not is_numpy_file:
-            continue
-        src = item if item.endswith(".npy") else item + ".npy"
-        shutil.copy(src, os.path.join(psi_scratch, prefix + ".180.npy"))
-        core.set_local_option('SCF', 'GUESS', 'READ')
-        if announce:
-            core.print_out(f"  {caller}: seeding orbital guess from {src} (GUESS set to READ).\n")
-
-
-def _clear_guess_active_window(caller):
-    """Clear the SCF READ-guess active window, GUESS_ACTIVE_WINDOW.
-
-    It is a one-time permutation applied on GUESS=READ; left set, it
-    re-permutes already-ordered orbitals and flip-flops the active space at
-    every findif point. A single analytic computation reads the restart file
-    once and keeps it.
-    """
-    if core.get_global_option('GUESS_ACTIVE_WINDOW'):
-        core.print_out(f"  {caller}: clearing SCF GUESS_ACTIVE_WINDOW "
-                       "(orbitals are reused already-ordered each point).\n")
-        core.set_local_option('SCF', 'GUESS_ACTIVE_WINDOW', [])
 
 
 def energy(name, **kwargs):
@@ -772,7 +736,7 @@ def gradient(name, **kwargs):
         if core.get_global_option('WRITER_FILE_LABEL') == '':
             core.set_global_option('WRITER_FILE_LABEL', molecule.name() or 'gradient')
             label_pinned = True
-        _stage_restart_npy(molecule, kwargs['restart_file'], 'gradient')
+        reks_proc.stage_restart_npy(molecule, kwargs['restart_file'], 'gradient')
 
     # Are we planning?
     plan = task_planner.task_planner("gradient", lowername, molecule, **kwargs)
@@ -787,7 +751,7 @@ def gradient(name, **kwargs):
         # Advanced "Computer" active: many points read the staged checkpoint in turn,
         # so the one-time READ-guess reorderings are dropped before the first.
         if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            _clear_guess_active_window('gradient')
+            reks_proc.clear_guess_active_window('gradient')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
@@ -796,7 +760,7 @@ def gradient(name, **kwargs):
         # energy() does: the pin is dropped and the checkpoint staged under that prefix.
         if label_pinned:
             core.set_global_option('WRITER_FILE_LABEL', '')
-            _stage_restart_npy(molecule, kwargs['restart_file'], 'gradient', announce=False)
+            reks_proc.stage_restart_npy(molecule, kwargs['restart_file'], 'gradient', announce=False)
 
         # We have unpacked to an AtomicInput
         lowername = plan.method
@@ -1399,9 +1363,9 @@ def optimize(name, **kwargs):
         # Consume the seed once; the loop's n>1 GUESS=READ chains step to step. Leaving
         # it in kwargs would re-stage the initial file at every per-step gradient().
         if 'restart_file' in kwargs:
-            _stage_restart_npy(molecule, kwargs.pop('restart_file'), 'optimize')
+            reks_proc.stage_restart_npy(molecule, kwargs.pop('restart_file'), 'optimize')
 
-    _clear_guess_active_window('optimize')
+    reks_proc.clear_guess_active_window('optimize')
 
     if core.get_option('OPTKING', 'OPT_RESTART'):
         # Recreate all of optking's internal classes to restart an optimization
@@ -1648,7 +1612,7 @@ def hessian(name, **kwargs):
     if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
         if core.get_global_option('WRITER_FILE_LABEL') == '':
             core.set_global_option('WRITER_FILE_LABEL', molecule.name() or 'hessian')
-        _stage_restart_npy(molecule, kwargs['restart_file'], 'hessian')
+        reks_proc.stage_restart_npy(molecule, kwargs['restart_file'], 'hessian')
 
     # Are we planning?
     plan = task_planner.task_planner("hessian", lowername, molecule, **kwargs)
@@ -1663,7 +1627,7 @@ def hessian(name, **kwargs):
         # Advanced "Computer" active: many points read the staged checkpoint in turn,
         # so the one-time READ-guess reorderings are dropped before the first.
         if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            _clear_guess_active_window('hessian')
+            reks_proc.clear_guess_active_window('hessian')
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 

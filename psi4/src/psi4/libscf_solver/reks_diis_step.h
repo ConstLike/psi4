@@ -30,10 +30,10 @@
 #define REKS_DIIS_STEP_H
 
 #include "reks_diis_config.h"
+#include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 #include <vector>
 
 namespace psi {
@@ -104,7 +104,7 @@ class Composite1eProvider final : public CurvatureProvider {
         const int n_virt = in.n_virt;
         const auto& active_mo_indices = *in.active_mo_indices;
         if (in.curv_diag->size() < static_cast<size_t>(1 + n_act) * nmo)
-            throw std::runtime_error("Composite1eProvider: curvature diagonals were not formed "
+            throw PSIEXCEPTION("Composite1eProvider: curvature diagonals were not formed "
                                      "for this Fock build (want_curvature).");
         const double* T = in.curv_diag->data();
         auto R = [&](int k) { return T + static_cast<size_t>(1 + k) * nmo; };

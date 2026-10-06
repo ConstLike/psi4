@@ -28,12 +28,22 @@
 
 #include "reks_stage.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+#elif defined(__APPLE__)
 #include <sys/resource.h>
-
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 #else
+#include <sys/resource.h>
 #include <malloc.h>
 #include <unistd.h>
 #include <cstdio>
@@ -50,7 +60,14 @@
 namespace psi {
 namespace reks {
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+namespace {
+bool process_memory(PROCESS_MEMORY_COUNTERS_EX& pmc) {
+    return ::GetProcessMemoryInfo(::GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                                  sizeof(pmc)) != 0;
+}
+}  // namespace
+#elif defined(__APPLE__)
 namespace {
 // Physical footprint (resident + compressed + wired), the figure Activity
 // Monitor reports; the plain resident size drops whenever the kernel
@@ -104,7 +121,11 @@ bool arena_in_use(std::uint64_t& arena, std::uint64_t& mmapped) {
 #endif
 
 std::uint64_t rss_now() {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX pmc {};
+    if (!process_memory(pmc)) return 0;
+    return static_cast<std::uint64_t>(pmc.WorkingSetSize);
+#elif defined(__APPLE__)
     task_vm_info_data_t info;
     if (!task_footprint(info)) return 0;
     return static_cast<std::uint64_t>(info.phys_footprint);
@@ -122,7 +143,11 @@ std::uint64_t rss_now() {
 }
 
 std::uint64_t rss_peak() {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX pmc {};
+    if (!process_memory(pmc)) return 0;
+    return static_cast<std::uint64_t>(pmc.PeakWorkingSetSize);
+#elif defined(__APPLE__)
     task_vm_info_data_t info;
     if (!task_footprint(info)) return 0;
     return static_cast<std::uint64_t>(info.ledger_phys_footprint_peak);
@@ -134,7 +159,12 @@ std::uint64_t rss_peak() {
 }
 
 std::uint64_t heap_in_use() {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    // PrivateUsage: committed private bytes of the process (heap and private mappings).
+    PROCESS_MEMORY_COUNTERS_EX pmc {};
+    if (!process_memory(pmc)) return 0;
+    return static_cast<std::uint64_t>(pmc.PrivateUsage);
+#elif defined(__APPLE__)
     malloc_statistics_t st;
     malloc_zone_statistics(nullptr, &st);
     return static_cast<std::uint64_t>(st.size_in_use);

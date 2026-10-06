@@ -36,8 +36,8 @@
 #include <vector>
 #include <cmath>
 #include <string>
-#include <stdexcept>
 #include "reks_si_types.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 #include <algorithm>
 #include <climits>
@@ -280,7 +280,7 @@ inline void lapack_diagonalize(const double* A, int n,
         info = C_DSYEVD('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork,
                         iwork.data(), liwork);
         if (info != 0)
-            throw std::runtime_error("reks::lapack_diagonalize: C_DSYEVD failed, info=" +
+            throw PSIEXCEPTION("reks::lapack_diagonalize: C_DSYEVD failed, info=" +
                                      std::to_string(info));
     } else {
         double wkopt = 0.0;
@@ -289,7 +289,7 @@ inline void lapack_diagonalize(const double* A, int n,
         std::vector<double> work(lwork);
         info = C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork);
         if (info != 0)
-            throw std::runtime_error("reks::lapack_diagonalize: C_DSYEV failed, info=" +
+            throw PSIEXCEPTION("reks::lapack_diagonalize: C_DSYEV failed, info=" +
                                      std::to_string(info));
     }
 
@@ -338,7 +338,7 @@ inline bool diis_bordered_coefficients(const double* G, int m,
 
     int info = C_DGESV(dim, 1, A.data(), dim, ipiv.data(), rhs.data(), dim);
     if (info < 0)
-        throw std::runtime_error("reks::diis_bordered_coefficients: C_DGESV illegal argument, "
+        throw PSIEXCEPTION("reks::diis_bordered_coefficients: C_DGESV illegal argument, "
                                  "info=" + std::to_string(info));
     if (info > 0) return false;
 

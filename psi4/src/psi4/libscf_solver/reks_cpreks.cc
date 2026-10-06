@@ -37,6 +37,7 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/exception.h"
 #include "psi4/libpsi4util/process.h"
 #include "psi4/libqt/qt.h"
 
@@ -46,7 +47,6 @@
 #include <cstdint>
 #include <limits>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -131,7 +131,7 @@ inline void add_config_weights(const studio::Cassette& cassette, const ConfigWei
 studio::Catalog cassette_view(const studio::Catalog& cat,
                               const studio::Cassette& cassette) {
     if (cassette.K_indices.empty()) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS cpreks::cassette_view: the cassette carries no configs, so no "
             "catalog sector can be resolved for its coupling pools.");
     }
@@ -218,7 +218,7 @@ std::vector<double> hnn_solve(const FonSystem& fsys, const std::vector<double>& 
     std::vector<int> ipiv(static_cast<size_t>(n), 0);
     const int info = C_DGESV(n, 1, Hcopy.data(), n, ipiv.data(), x.data(), n);
     if (info != 0) {
-        throw std::runtime_error("REKS cpreks::hnn_solve: H_nn solve failed (info " +
+        throw PSIEXCEPTION("REKS cpreks::hnn_solve: H_nn solve failed (info " +
                                  std::to_string(info) + ").");
     }
     return x;
@@ -297,7 +297,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         fsys.sa.push_back(FonVar{gen, g, comp});
                         break;
                     case Kind::Unconverged:
-                        throw std::runtime_error(
+                        throw PSIEXCEPTION(
                             "REKS cpreks::build_fon_system: SA FON stationarity "
                             "residual |dE_SA/dn| = " + std::to_string(std::abs(g_sa)) +
                             " > " + std::to_string(stat_tol) + " * max(1, |H| = " +
@@ -338,7 +338,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                     fsys.relax_primary.push_back(cand.relax_primary[r]);
                     break;
                 case Kind::Unconverged:
-                    throw std::runtime_error(
+                    throw PSIEXCEPTION(
                         "REKS cpreks::build_fon_system: fon_relax stationarity residual "
                         "|G| = " + std::to_string(std::abs(G[r])) + " > " +
                         std::to_string(stat_tol) + " * max(1, |H| = " +
@@ -428,7 +428,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     for (int t = 0; t < nT; ++t) {
         const studio::grad::GradTarget& tg = deck.targets[target_idx[t]];
         if (static_cast<int>(tg.c.size()) != n)
-            throw std::runtime_error("REKS cpreks::assemble_Y: target coefficient row is not "
+            throw PSIEXCEPTION("REKS cpreks::assemble_Y: target coefficient row is not "
                                      "the cassette dimension.");
         c[t] = tg.c.data();
         is_pair[t] = !tg.c_bra.empty();
@@ -442,7 +442,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // eigenpairs.
     if (sir.n_states != n || static_cast<int>(sir.hamiltonian.size()) != n * n ||
         sir.overlap.n != n)
-        throw std::runtime_error("REKS cpreks::assemble_Y: the SI result does not carry the "
+        throw PSIEXCEPTION("REKS cpreks::assemble_Y: the SI result does not carry the "
                                  "cassette's Hamiltonian and overlap at its dimension.");
     const double* H_si = sir.hamiltonian.data();
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
@@ -455,7 +455,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         const double S_KK = si_cassette.compute_S_overlap(
             si_cassette.K_indices[i], si_cassette.K_indices[i], fons);
         if (std::abs(S_KK - 1.0) > 1e-10) {
-            throw std::runtime_error(
+            throw PSIEXCEPTION(
                 "REKS cpreks::assemble_Y: config K = " +
                 std::to_string(si_cassette.K_indices[i]) +
                 " is not self-normalized (S_KK = " + std::to_string(S_KK) +
@@ -699,7 +699,7 @@ std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
     std::vector<int> ipiv(static_cast<size_t>(n_rx), 0);
     const int info = C_DGESV(n_rx, 1, A.data(), n_rx, ipiv.data(), y1.data(), n_rx);
     if (info != 0) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS cpreks::solve_relax_multipliers: relax Jacobian solve failed "
             "(C_DGESV info = " + std::to_string(info) + ").");
     }
@@ -717,7 +717,7 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction) {
     if (si_results.size() != si_cassettes.size())
-        throw std::runtime_error("REKS cpreks::assemble_fon_rhs: one SI result per SI cassette.");
+        throw PSIEXCEPTION("REKS cpreks::assemble_fon_rhs: one SI result per SI cassette.");
     // FON state is per run sector; the SA side reads its own cassette's sector.
     const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_sa = fsys.n_sa();
@@ -877,7 +877,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const int nT = static_cast<int>(target_idx.size());
     const int n = static_cast<int>(si_cassette.K_indices.size());
     if (sir.n_states != n || static_cast<int>(sir.hamiltonian.size()) != n * n)
-        throw std::runtime_error("REKS cpreks::assemble_X: the SI result does not carry the "
+        throw PSIEXCEPTION("REKS cpreks::assemble_X: the SI result does not carry the "
                                  "cassette's Hamiltonian at its dimension.");
     const double* H_si = sir.hamiltonian.data();
     // Per target: ket row c and bra row cb (the ket itself for a state target,
@@ -888,7 +888,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     for (int t = 0; t < nT; ++t) {
         const studio::grad::GradTarget& tg = deck.targets[target_idx[t]];
         if (static_cast<int>(tg.c.size()) != n)
-            throw std::runtime_error("REKS cpreks::assemble_X: target coefficient row is not "
+            throw PSIEXCEPTION("REKS cpreks::assemble_X: target coefficient row is not "
                                      "the cassette dimension.");
         c[t] = tg.c.data();
         cb[t] = tg.c_bra.empty() ? c[t] : tg.c_bra.data();
@@ -1225,14 +1225,14 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const std::vector<XResult>& xrs,
                                     const std::vector<FonRhs>& rhs) {
     if (rhs.size() != xrs.size())
-        throw std::runtime_error("REKS cpreks::build_fock_patterns: one FON RHS per solve-deck target.");
+        throw PSIEXCEPTION("REKS cpreks::build_fock_patterns: one FON RHS per solve-deck target.");
     const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_total = sa_cassette.n_total_microstates();
     const int n_cat = sa_cassette.n_catalog_microstates();
     FockPatternBook book;
     auto add = [&](std::vector<double> W) {
         if (static_cast<int>(W.size()) != n_total)
-            throw std::runtime_error("REKS cpreks::build_fock_patterns: every pattern spans the global L space.");
+            throw PSIEXCEPTION("REKS cpreks::build_fock_patterns: every pattern spans the global L space.");
         book.W.push_back(std::move(W));
         return static_cast<int>(book.W.size()) - 1;
     };
@@ -1417,15 +1417,15 @@ class GenericRowJK final : public RowJK {
           k_scale_(pol.apply_K ? pol.k_scale : 0.0), wk_scale_(pol.apply_wK ? pol.wk_scale : 0.0),
           do_K_(pol.apply_K), do_wK_(pol.apply_wK) {
         if (do_K_ && !jk_.get_do_K())
-            throw std::runtime_error("REKS cpreks::GenericRowJK: the policy applies K but the JK object has no K.");
+            throw PSIEXCEPTION("REKS cpreks::GenericRowJK: the policy applies K but the JK object has no K.");
         if (do_wK_ && !jk_.get_do_wK())
-            throw std::runtime_error("REKS cpreks::GenericRowJK: the policy applies wK but the JK object has no wK.");
+            throw PSIEXCEPTION("REKS cpreks::GenericRowJK: the policy applies wK but the JK object has no wK.");
         nso_ = Ca->rowspi()[0];
         n_active_ = static_cast<int>(active_mo.size());
         // The column CY blocks are the window [0, Ncore + n_active): active i is column Ncore + i.
         for (int i = 0; i < n_active_; ++i)
             if (active_mo_[i] != Ncore_ + i)
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKS cpreks::GenericRowJK: active orbitals must be the contiguous "
                     "window [Ncore, Ncore + n_active).");
         Cocc_ = column_block(Ca, 0, Ncore + n_active_);
@@ -1599,7 +1599,7 @@ class DfRowJK final : public RowJK {
         naux_ = src_.naux;
         for (int i = 0; i < n_active_; ++i) {
             if (active_mo[i] != Ncore_ + i)
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKS cpreks::DfRowJK: the window must be the first Ncore + Na columns "
                     "of Ca (active_mo[i] == Ncore + i).");
         }
@@ -2294,13 +2294,13 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
     n_active_ = sa_cassette.n_active_orbitals();
 
     if (kernel_xc_ && !uv_)
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS cpreks::AEffEngine: XC content needs a UV potential for "
             "the f_xc kernel (none supplied).");
     // The grid-direct kernel reads the active MOs as the contiguous block after the core.
     for (int i = 0; i < n_active_; ++i)
         if (kernel_xc_ && active_mo_[i] != Ncore_ + i)
-            throw std::runtime_error(
+            throw PSIEXCEPTION(
                 "REKS cpreks::AEffEngine: the f_xc kernel needs contiguous active MOs "
                 "(active_mo[i] == Ncore + i).");
     cls_.assign(static_cast<size_t>(nmo_), 2);
@@ -3056,7 +3056,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             msg << "REKS cpreks::solve_gcr_block: no convergence in " << max_iter
                 << " rounds (n = " << n << ", " << act.size() << " target(s) open, max |R| = "
                 << max_r << " against threshold " << max_th << ").";
-            throw std::runtime_error(msg.str());
+            throw PSIEXCEPTION(msg.str());
         }
 
         // One preconditioned, unit-normalized residual per open target,
@@ -3141,7 +3141,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             msg << "REKS cpreks::solve_gcr_block: no new search direction at round " << round + 1
                 << " (A_eff singular on the search space; degenerate SA solution; max |R| = "
                 << max_r << " over " << act.size() << " open target(s)).";
-            throw std::runtime_error(msg.str());
+            throw PSIEXCEPTION(msg.str());
         }
         ++round;
 
@@ -3239,7 +3239,7 @@ std::vector<TargetSolution> solve_targets(
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const int n_active = sa_cassette.n_active_orbitals();
     if (static_cast<int>(rhs.size()) != nT || static_cast<int>(book.targets.size()) != nT)
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS cpreks::solve_targets: one XResult, one FON RHS and one target pattern "
             "per deck target.");
     const bool xc_rows = !book.rows.empty();
@@ -3317,7 +3317,7 @@ std::vector<TargetSolution> solve_targets(
     // (add_rot carries the sign).
     const int n_pairs = static_cast<int>(pair_M_active.size());
     if (static_cast<int>(pair_w.size()) != n_pairs) {
-        throw std::runtime_error(
+        throw PSIEXCEPTION(
             "REKS cpreks::solve_targets: pair_M_active / pair_w size mismatch.");
     }
     std::vector<std::vector<double>> resid_hinv_w(static_cast<size_t>(n_pairs));

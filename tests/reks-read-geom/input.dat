@@ -1,6 +1,6 @@
 #! REKS(4,4) READ across geometry at fixed basis (diabatic orbital transport).
 #! Independence principle: a projected READ guess must reproduce the cold (SAD)
-#! energy at the target geometry. Guards proc.py _geometry_follow_projection.
+#! energy at the target geometry. Guards reks_proc.py _geometry_follow_projection.
 
 import os
 

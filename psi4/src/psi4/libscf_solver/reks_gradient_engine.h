@@ -60,7 +60,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <stdexcept>
 #include <vector>
 
 #include "reks_arch.h"
@@ -69,6 +68,7 @@
 #include "reks_reel.h"
 #include "reks_si_types.h"
 #include "psi4/libmints/matrix.h"
+#include "psi4/libpsi4util/exception.h"
 
 namespace psi {
 namespace reks {
@@ -158,7 +158,7 @@ class REKSGradientEngine {
        private:
         void check() const {
             if (gen_ != sweep_generation())
-                throw std::runtime_error(
+                throw PSIEXCEPTION(
                     "REKSGradientEngine::WeightDerivs: read after a newer weight-derivative "
                     "sweep on the same thread");
         }
@@ -433,7 +433,7 @@ class REKSGradientEngine {
         }
         if (hoo_xc && !hoo_xc->empty()) {
             if (static_cast<int>(hoo_xc->size()) != n_rot * n_rot)
-                throw std::runtime_error("compute_orbital_hessian_exact: XC kernel block size mismatch.");
+                throw PSIEXCEPTION("compute_orbital_hessian_exact: XC kernel block size mismatch.");
             for (int k = 0; k < n_rot * n_rot; ++k) H_oo[k] += (*hoo_xc)[k];
         }
         return H_oo;
