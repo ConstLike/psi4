@@ -483,11 +483,7 @@ class REKS : public HF {
     std::array<double, reks::studio::kMaxGen> reks_fon_lower_{};
 
 
-    std::vector<double> prev_fon_;       ///< prev-iter gen-0 FON, all sectors concatenated, for the printed df delta
-    double prev_E_total_ = 0.0;          ///< prev-iter E_SA for dE / oscillation
-    double prev_dE_ = 0.0;               ///< prev dE for sign-flip detection
-    double last_computed_dE_ = 0.0;      ///< dE before prev_E_total_ is updated
-    int energy_oscillation_count_ = 0;   ///< cumulative dE sign-flip count
+    reks::ConvergenceTrace trace_;
 
     /// Adaptive level-shift + MOM-style reorder applied around the F_MO diagonalization.
     reks::OrbitalGuard orbital_guard_;
@@ -584,11 +580,8 @@ class REKS : public HF {
     /// diagonals of the Newton denominators over all nmo MOs (reel_.curv_diag).
     bool want_curvature_diagonals() const { return use_gvb_diis_; }
 
-    /// Track E_SA across iterations: update last_computed_dE_, flag sign-flip oscillations.
-    void print_sa_diagnostics();
-
-    /// One-line per-iter diagnostic: "[REKS] iter=.. E_SA=.. dE=.." + FON + Fock gaps (grep-friendly).
-    void print_iteration_diagnostics();
+    /// Const snapshot of the SCF state read by the reks::report printers.
+    reks::report::ReportFrame report_frame() const;
 
     /// READ-guess FON channel bypassing the reks_common_init reset of reel_.fon_state
     /// to FON=1.0: one gen-0 (n) matrix per run sector s. Presence of any sector's
@@ -634,8 +627,7 @@ class REKS : public HF {
     /// SA microstate count); throws on mismatch. Allocates nothing.
     void allocate_reks_matrices();
 
-    /// Print per-pool memory footprint of REKS-owned matrices.
-    /// `tag` is appended to the header.
+    /// report::print_memory_footprint over the reel, the wavefunction / HF matrices and jk_.
     void print_memory_footprint(const std::string& tag) const;
 
     /// Compute microstate energies E_L
@@ -786,12 +778,6 @@ class REKS : public HF {
     void register_nto_wfn_variables(int K, int s, const StateNTO& nto, int n_store,
                                     const SharedMatrix& C_act, bool primary_alias);
 
-    /// MO-consistency block: Ca vs Ca_fock_transform in a window around the active orbitals.
-    void print_mo_consistency() const;
-
-    /// Debug-only F_REKS_MO block (off-diag occ/act -> 0 at convergence).
-    void print_f_reks_mo_debug() const;
-
     /// `==> State interaction: cassette K, METHOD <==` banner of an SI block; the label
     /// reflects the cassette's own pool dimension. A later cassette of a spin adds one line
     /// comparing its configuration count with the first cassette of that spin.
@@ -807,15 +793,6 @@ class REKS : public HF {
     /// Subsection title inside the block of `cassette`: `title`, plus ", cassette K" when
     /// the run has more than one SI cassette.
     std::string cassette_title(const reks::studio::Cassette& cassette, const std::string& title) const;
-
-    /// Print the SI Hamiltonian + Overlap matrices.
-    void print_si_hamiltonian_overlap(const reks::studio::Cassette& cassette,
-                                      const reks::SIResult& sir) const;
-
-    /// Per-active-orbital occupations plus orbital energies and the geminal pair
-    /// partitioning of every scheme the cassette spans. One FON row per (active
-    /// generation, scheme) the cassette populates, labelled by generation_letter.
-    void print_fon_table(const reks::studio::Cassette& cassette) const;
 
     /// Transitions (dE, electric moment, f_len; TRANSITION_DIPOLE) and velocity / magnetic
     /// moments (f_vel, R_vel; E_TDM_VEL or M_TDM) of the pairs among the first n_print
@@ -939,9 +916,6 @@ class REKS : public HF {
                                     const std::string& state_label,
                                     const std::function<std::string(const std::string&)>& name_of);
 
-    /// MO labels "<energy rank><irrep>", active MOs with their letter: "8A(b)".
-    std::vector<std::string> mo_labels() const;
-
     /// EKT of the SA-REKS ensemble (REKS_EKT without an SI gradient deck): the
     /// Z = 0 limit of the SI-state pair, W = sym(generalized Fock), D = 2 f^SA.
     void publish_ensemble_ekt();
@@ -970,13 +944,6 @@ class REKS : public HF {
     double compute_E() override;
     void finalize() override;         ///< Clean up UV potential
     void print_orbitals() override;   ///< 3-section print: Core / Active (with FON) / Virtual
-
-    /// Global 0-based energy rank of every MO (irrep 0; REKS is C1).
-    std::vector<int> mo_energy_rank() const;
-
-    /// Energy-rank symmetry label ("5A","10A",...) for each active slot
-    /// k = 0..n_active_orbitals()-1.
-    std::vector<std::string> active_orbital_labels() const;
 
     /// (ij|kl) MO ERI tiles for the canonical pairs (k<=l) in rank1_pairs.
     /// Precondition: rank1_pairs canonical and strictly sorted.

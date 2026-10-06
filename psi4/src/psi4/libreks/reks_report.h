@@ -32,12 +32,18 @@
 #include "reks_si_types.h"
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_convergence.h"
+#include "reks_reel.h"
+
+#include "psi4/libmints/typedefs.h"
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace psi {
+class JK;
 namespace reks {
 namespace report {
 
@@ -50,6 +56,65 @@ inline constexpr int kSIMatrixReportDim = 150;
 
 /// Largest TRAH Hessian block (joint, and the raw XC act-act block) printed at level 4.
 inline constexpr int kTrahHessianReportDim = 25;
+
+/// Const snapshot of the SCF state behind one report call.
+struct ReportFrame {
+    const studio::Catalog&  catalog;
+    const studio::Cassette& sa_cassette;
+    const studio::Reel&     reel;
+    const std::vector<int>& active;      ///< active MO indices (absolute, 0-based)
+    int                     Ncore;
+    int                     nmo;         ///< irrep 0 (REKS is C1)
+    SharedMatrix            Ca;          ///< SCF MO coefficients; reel.Ca_fock_transform is the Fock-basis set
+    SharedVector            epsilon;     ///< orbital energies, may be null
+    std::string             irrep;       ///< irrep label of irrep 0
+};
+
+/// Variable name of run sector s: s = 0 keeps `name`, s > 0 gives
+/// "REKS SECTOR s <name without a leading 'REKS '>" ("REKS FON" -> "REKS SECTOR 1 FON";
+/// "SSR ENERGIES K=0" -> "REKS SECTOR 1 SSR ENERGIES K=0").
+std::string sector_psivar_name(int s, const std::string& name);
+
+/// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.
+std::vector<int> mo_energy_rank(const SharedVector& epsilon, int nmo);
+
+/// "<rank + 1><irrep>" of an MO of 0-based energy rank.
+std::string mo_rank_label(int rank, const std::string& irrep);
+
+/// Energy-rank label ("5A", "10A", ...) of each active slot k = 0..active.size()-1.
+std::vector<std::string> active_orbital_labels(const ReportFrame& frame);
+
+/// MO labels "<energy rank><irrep>" of every MO, active MOs with their letter: "8A(b)".
+std::vector<std::string> mo_labels(const ReportFrame& frame);
+
+/// Track E_SA across iterations: update trace.last_computed_dE, flag sign-flip oscillations.
+/// No-op for fewer than two SA microstates or before the microstate energies exist.
+void print_sa_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTrace& trace);
+
+/// One-line per-iter diagnostic: "[REKS] iter=.. E_SA=.. dE=.." + FON + Fock gaps.
+void print_iteration_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTrace& trace);
+
+/// Per-active-orbital occupations plus orbital energies and the geminal pair partitioning of
+/// every scheme the cassette spans. One FON row per (active generation, scheme) the cassette
+/// populates, labelled by its FON channel. Reports from level 2; no-op without epsilon.
+void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette);
+
+/// MO-consistency block: Ca vs reel.Ca_fock_transform in a window around the active orbitals.
+void print_mo_consistency(const ReportFrame& frame);
+
+/// F_REKS_MO block in a window around the active orbitals (off-diag occ/act -> 0 at convergence).
+void print_f_reks_mo_debug(const ReportFrame& frame);
+
+/// Pre-diagonalization SI Hamiltonian and overlap matrices of `cassette`.
+void print_si_hamiltonian_overlap(const ReportFrame& frame, const studio::Cassette& cassette,
+                                  const reks::SIResult& sir);
+
+/// Per-pool memory footprint: the reel arrays, the named matrices `wfn_rows` (one row each,
+/// in order) and the densities / results held by `jk` (may be null); `tag` is appended to the
+/// header, nso = AO basis dimension.
+void print_memory_footprint(const std::string& tag, const ReportFrame& frame, int nso,
+                            const std::vector<std::pair<const char*, SharedMatrix>>& wfn_rows,
+                            const JK* jk);
 
 /// REKS input templates for the Python API and the PSithon (.dat) front-ends.
 std::string input_usage_examples();
