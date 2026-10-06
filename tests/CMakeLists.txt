@@ -254,6 +254,15 @@ foreach(test_name aediis-1
                   reks-hf_h6_4sa_27si_gvbdiis_orb
                   reks-lrc-wpbe
                   reks-pbe-gvbdiis
+                  reks-c2h4-si-properties
+                  reks-config-pools
+                  reks-dft
+                  reks-guess
+                  reks-h2-fon-regimes
+                  reks-h4-fon-regimes
+                  reks-n2-gvbdiis-orb
+                  reks-scf-types
+                  reks-solver-paths
                   )
     add_subdirectory(${test_name})
 endforeach()
