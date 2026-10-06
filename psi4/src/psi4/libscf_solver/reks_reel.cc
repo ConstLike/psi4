@@ -114,7 +114,6 @@ void release_fock_workspace(Reel& reel) {
     reel.C_core_buffer.reset();
     reel.c_act_buffer.clear();
     reel.trah_K.reset();
-    reel.trah_Ca_act.reset();
     reel.trah_Ca_act_rot.reset();
 }
 

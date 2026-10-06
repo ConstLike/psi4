@@ -172,7 +172,6 @@ struct Reel {
 
     /// TRAH active-block rotation: run-constant shapes.
     SharedMatrix trah_K;           ///< antisymmetric K then exp(K_act) in place (n_act x n_act)
-    SharedMatrix trah_Ca_act;      ///< gathered active columns of Ca (nso x n_act)
     SharedMatrix trah_Ca_act_rot;  ///< rotated active columns Ca_act * U (nso x n_act)
 };
 

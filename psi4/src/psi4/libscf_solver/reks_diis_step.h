@@ -206,17 +206,22 @@ struct GradientBlocks {
 
 /// ||g_orb|| over the aa, ca, cv, av rotation blocks, g[p,q] = -2*(F_gen[p,q]-F_gen[q,p]).
 /// F_gen has zero virtual rows, so the virtual blocks collapse to g_cv = -2 F_gen[c,v] and
-/// g_av = -2 F_gen[a,v]. A non-null blocks receives the per-block breakdown of the same
-/// pass; norm_sq is never re-derived from it.
+/// g_av = -2 F_gen[a,v]. frozen[r] != 0 (r = i<j packing index of the aa pairs) drops that
+/// aa pair; pairs past its end are measured, so an empty frozen measures every rotation.
+/// A non-null blocks receives the per-block breakdown of the same pass.
 inline double orbital_gradient_norm(double* const* Fg, const std::vector<int>& active_mo_indices,
-                                    int Ncore, int nmo, GradientBlocks* blocks) {
+                                    int Ncore, int nmo, const std::vector<char>& frozen,
+                                    GradientBlocks* blocks) {
     const int n_act = static_cast<int>(active_mo_indices.size());
     const int first_virt = active_mo_indices.back() + 1;
+    const int n_frozen = static_cast<int>(frozen.size());
     double norm_sq = 0.0;
     double aa_sq = 0.0, ca_sq = 0.0, cv_sq = 0.0, av_sq = 0.0, g_max = 0.0;
 
+    int r = 0;
     for (int i = 0; i < n_act; ++i)
-        for (int j = i + 1; j < n_act; ++j) {
+        for (int j = i + 1; j < n_act; ++j, ++r) {
+            if (r < n_frozen && frozen[r]) continue;
             const int ai = active_mo_indices[i], aj = active_mo_indices[j];
             const double g = -2.0 * (Fg[ai][aj] - Fg[aj][ai]);
             norm_sq += g * g;

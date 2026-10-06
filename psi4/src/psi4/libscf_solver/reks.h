@@ -491,9 +491,12 @@ class REKS : public HF {
     reks::TRAHState trah_state_;               ///< Trust region persistent state
     bool trah_kappa_disabled_ = false;         ///< Kappa rotations disabled after persistent cycle
 
-    /// KKT-boundary convergence state (PGC).
-    bool pgc_boundary_stationary_ = false;      ///< All FON at KKT boundary
-    double pgc_gorb_norm_ = 1.0;               ///< ||g_orb|| at boundary
+    double trah_gorb_norm_ = 0.0;              ///< ||g_orb||_F at the current Fock
+    double trah_gfon_norm_ = 0.0;              ///< kkt_fon_gradient_norm() at the current Fock
+
+    /// ||dE/dn|| over the free FON DOFs of every FON block, a DOF at its bound with the
+    /// gradient pointing outward excluded: n >= 2 - 1e-8 with g < 0, n <= lo + 1e-8 with g > 0.
+    double kkt_fon_gradient_norm() const;
 
     /// READ guess with all FON pinned at boundary -> zero TRAH step (KKT-OK but
     /// wrong basin). On detection, CI-init restarts FON to escape the trap.
@@ -662,10 +665,42 @@ class REKS : public HF {
     /// Previous ORBITAL step's cap-fire flag.
     bool orbital_cap_fired_this_iter_ = false;
 
-    /// Orbital-gradient norm over all rotation pairs (aa, ca, cv, av). A non-null blocks
+    /// Orbital-gradient norm over the rotation pairs (aa, ca, cv, av); frozen flags aa pairs
+    /// to drop over the i<j packing, empty measures every rotation. A non-null blocks
     /// receives the per-block breakdown of the same pass.
-    double compute_full_gradient_norm(SharedMatrix F_gen,
+    double compute_full_gradient_norm(SharedMatrix F_gen, const std::vector<char>& frozen = {},
                                       reks::GradientBlocks* blocks = nullptr) const;
+
+    /// Role of every active slot: role_key[k] = (width, r) of the gen-0 geminal holding slot k,
+    /// r = rank of its SA occupation inside that geminal (0 = highest occupancy); -1 for a slot
+    /// outside every open geminal. Two slots share a role when their keys are equal.
+    /// unit, if non-null, receives the open-geminal index of every slot (-1 outside).
+    std::vector<int> active_role_keys(std::vector<int>* unit = nullptr) const;
+
+    /// Same-role inter-geminal rotations over the active i<j packing: 1 for a pair of slots
+    /// with equal role keys in two different geminals. Length n_act*(n_act-1)/2, all zero
+    /// below two open geminals.
+    std::vector<char> same_role_aa_frozen() const;
+
+    /// AO Fock of the uniform active density, invariant under every active-active rotation:
+    ///   F_avg = h + J[2 D_core + q sum_k D_k] - x K[D_core + (q/2) sum_k D_k],  q = N_act / n_act
+    /// from the reel J/K cache (no JK build). Null when that cache is absent.
+    SharedMatrix build_uniform_active_fock() const;
+
+    /// Active-space rotation V: identity outside the role blocks, eigenvectors of the active
+    /// block of build_uniform_active_fock() inside every role block, each eigenvector placed in
+    /// the slot of largest overlap, positive diagonal. Null below two open geminals or without
+    /// the reel J/K cache. eigs / offdiag_norm receive the role-block eigenvalues and the
+    /// Frobenius norm of the role blocks' off-diagonal part.
+    SharedMatrix same_role_canonicalizer(std::vector<double>* eigs = nullptr,
+                                         double* offdiag_norm = nullptr) const;
+
+    /// Ca_(active) <- Ca_(active) U, U n_act x n_act; scratch reel_.trah_Ca_act_rot.
+    void rotate_active_columns(const Matrix& U);
+
+    /// Ca_(active) <- Ca_(active) V of same_role_canonicalizer(); active eps <- Fock diagonal
+    /// c_a^T Fa c_a. No-op when the canonicalizer is null.
+    void canonicalize_same_role_frame();
 
     /// Whether the SCF Fock build also forms the GVB-DIIS curvature inputs: the pair
     /// ERIs of the gamma correction (reel_.slot_diag / pair_k) and the T / R_k
@@ -1055,7 +1090,7 @@ class REKS : public HF {
     void form_G() override;
     void form_V() override;           ///< Use UV for spin-polarized XC
     void form_F() override;
-    SharedMatrix form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) override;  ///< PGC: use ||g_orb|| for convergence at KKT boundary
+    SharedMatrix form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) override;  ///< rms = TRAH / GVB-DIIS gate rms
     void form_C(double shift = 0.0) override;
     double compute_E() override;
     void finalize() override;         ///< Clean up UV potential
