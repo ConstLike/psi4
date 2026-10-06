@@ -577,7 +577,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<double> s_evals;
         BlockedEigenvectors s_evecs;
         lapack_diagonalize_blocked(S_si, s_evals, s_evecs);
-        constexpr double sigma = constants::SI_OVERLAP_SIGMA;
+        const double sigma = sir.overlap_sigma;
         for (int k = 0; k < n; ++k) {
             if (s_evals[k] <= sigma) continue;
             const int b = s_evecs.block_of[k];

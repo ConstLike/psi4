@@ -84,12 +84,15 @@ std::string input_usage_examples() {
 "  adds raw microstates [alpha(M)|beta(M)] to the SA ensemble only.\n"
 "\n"
 "  Bulk tokens (in place of indices/names): 'full' selects the whole manifold\n"
-"  config block, a config type ('PPS', 'OSS', ...) selects every config of that\n"
+"  config block; a config type ('PPS', 'OSS', ...) selects every config of that\n"
 "  type, e.g. si_reks_configs [['full']] or [['PPS', 'OSS']].\n"
 "  'single-scheme:N' selects the configs of pairing scheme N and 'mixed-scheme:N'\n"
 "  the SSR state set on scheme N (open-shell singlets from every scheme); the\n"
 "  orthogonalized _SPS configs are the base and are included with either. Both default to 0\n"
-"  and take several indices ('single-scheme-1-2-3' unions the three). Quote them, and\n"
+"  and take several indices ('single-scheme-1-2-3' unions the three) or scheme\n"
+"  classes relative to scheme 0: 'T' (one transposition of antibonding partners),\n"
+"  'D<k>' (k disjoint transpositions), 'C<l>' (an l-cycle), e.g.\n"
+"  si_reks_configs [[['mixed-scheme', 'single-scheme-0-T-D2']]]. Quote them, and\n"
 "  in a PSithon input write the indices behind '-' or '_', since the PSithon array\n"
 "  parser splits an element on ':'.\n"
 "  'sps' selects the orthogonalized _SPS base and a pattern with '*' or '?' the names\n"
@@ -1099,9 +1102,9 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     if (n_null > 0) {
         std::string value;
         append_printf(value,
-                      "rank-revealing Lowdin, sigma = %.0e: the %d configurations\n"
+                      "rank-revealing Lowdin, sigma = %.2e: the %d configurations\n"
                       "span %d dimensions (%d overlap null mode%s removed)",
-                      reks::constants::SI_OVERLAP_SIGMA, n, n - n_null, n_null,
+                      sir.overlap_sigma, n, n - n_null, n_null,
                       n_null == 1 ? "" : "s");
         append_key_value(buf, "Regularization", value);
     }
@@ -1109,9 +1112,9 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
         std::string value;
         append_printf(value,
                       "%d state%s more than %.0f Eh above the lowest state removed (near-linearly dependent\n"
-                      "configurations, overlap eigenvalue slightly above sigma = %.0e)",
+                      "configurations, overlap eigenvalue slightly above sigma = %.2e)",
                       sir.n_ghost, sir.n_ghost == 1 ? "" : "s", reks::constants::SI_GHOST_WINDOW,
-                      reks::constants::SI_OVERLAP_SIGMA);
+                      sir.overlap_sigma);
         append_key_value(buf, "Ghost states", value);
     }
     put("      %-22s%d\n", "Independent states", sir.n_physical);

@@ -58,23 +58,14 @@ constexpr double FON_THRESHOLD = 1e-10;
 /// FON box-constraint slack: FON clamped to [eps, 2-eps]. 0.0 = full [0,2] box.
 constexpr double FON_BOUNDARY_EPS = 0.0;
 
-/// Null-space threshold on the SI overlap eigenvalues, shared by the SI eigensolver
-/// (truncation + sentinel) and the CP-REKS pseudoinverse of S. Kept at the numerical
-/// rank so that every representable direction of the configuration space stays
-/// variational: a nearly dependent direction (s ~ 1e-7) lowers the physical roots by
-/// a stable second-order amount while its own root, ~ c^T H c / s, is a ghost whose
-/// value moves with the FON/orbital convergence.
-constexpr double SI_OVERLAP_SIGMA = 1e-10;
-
 /// Sentinel energy (Hartree) of the SI roots that are not states: the null-space
 /// directions of S and the ghost roots above SI_GHOST_WINDOW.
 constexpr double SI_SENTINEL_ENERGY = 1e11;
 
-/// Ghost window (Hartree) above the lowest SI root of a module: a root that far above
-/// the manifold is the ghost of a nearly dependent configuration (overlap eigenvalue s
-/// just above SI_OVERLAP_SIGMA, energy ~ c^T H c / s, e.g. 3e4 Ha at s = 4e-7) and
-/// moves with the FON/orbital convergence; the direction itself stays in the
-/// variational space, only its root is demoted to the sentinel tail.
+/// Ghost window (Hartree) above the lowest SI root: a root that far above the manifold
+/// is the ghost of a nearly dependent configuration (overlap eigenvalue s just above the
+/// overlap cutoff sigma, energy ~ c^T H c / s). The direction stays in the variational
+/// space; only its root is demoted to the sentinel tail.
 constexpr double SI_GHOST_WINDOW = 100.0;
 }  // namespace constants
 

@@ -27,28 +27,20 @@ list(APPEND sources
   sad.cc
   uhf.cc
   )
-# REKS catalog blobs are runtime data (offset-ABI reks_catalog/*.bin loaded by make_catalog
-# from the data dir), no longer compiled C++. Install every blob to the data dir; a new
-# variant needs only its .bin dropped into reks_catalog/ -- no CMake edit (glob install).
-# Use CMAKE_INSTALL_DATADIR (win-conda remaps "share"). Keep the blobs in THIS source dir,
-# NOT under share/psi4/ source, whose bulk install excludes *.bin (psi4/CMakeLists.txt).
-install(DIRECTORY reks_catalog/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/psi4/reks_catalog
-        FILES_MATCHING PATTERN "*.bin")
-
 # Single-source REKS catalog-blob layout fingerprint: gen_layout_hash.py derives
 # REKS_LAYOUT_FINGERPRINT from reks_layout.json; reks_arch.h includes the generated header
 # for the frame-of-reference block size and reks_arch.cc pins the fingerprint, while the ssr2
 # generator stamps the same value into each .bin (fail-closed at load). Because the include sits in
 # a header, the generated directory travels with the target: scfgrad reaches reks_arch.h
 # through reks.h and needs it too.
+set(_reks_layout_json ${PROJECT_SOURCE_DIR}/share/psi4/reks_catalog/reks_layout.json)
 set(_reks_layout_hash_h ${CMAKE_CURRENT_BINARY_DIR}/reks_layout_hash.h)
 add_custom_command(
   OUTPUT ${_reks_layout_hash_h}
   COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen_layout_hash.py --header
-          ${CMAKE_CURRENT_SOURCE_DIR}/reks_catalog/reks_layout.json ${_reks_layout_hash_h}
+          ${_reks_layout_json} ${_reks_layout_hash_h}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gen_layout_hash.py
-          ${CMAKE_CURRENT_SOURCE_DIR}/reks_catalog/reks_layout.json
+          ${_reks_layout_json}
   COMMENT "Generating reks_layout_hash.h from reks_layout.json"
   VERBATIM)
 add_custom_target(reks_layout_hash DEPENDS ${_reks_layout_hash_h})

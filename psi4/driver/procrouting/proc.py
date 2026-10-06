@@ -1996,8 +1996,14 @@ def scf_helper(name, post_scf=True, **kwargs):
 
         Ca_in = old_wfn.Ca_subset("SO", subset_label)
         Cb_in = old_wfn.Cb_subset("SO", subset_label)
+        # Rows of the saved orbitals must match the source basis as rebuilt under this run's PUREAM.
+        if Ca_in.rowdim().sum() != old_wfn.basisset().nbf():
+            raise ValidationError(
+                f"GUESS READ: the saved orbitals have {Ca_in.rowdim().sum()} basis-function rows, but the "
+                f"source basis rebuilt under this run's PUREAM has {old_wfn.basisset().nbf()}; the file "
+                "was written with the other PUREAM setting. Use the PUREAM of the source calculation.")
 
-        window = core.get_option('SCF', 'GUESS_ACTIVE_WINDOW') if reks_guess else []
+        window =core.get_option('SCF', 'GUESS_ACTIVE_WINDOW') if reks_guess else []
         if window:
             dest = scf_wfn.get_active_mo_indices()
             swaps = _window_to_swaps(window, dest, old_wfn.nalpha(), Ca_in.coldim()[0])

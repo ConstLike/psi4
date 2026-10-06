@@ -119,7 +119,8 @@ struct SIResult {
                                      ///< S == I and no root lies above the ghost window.
     int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
                                      ///< (more than SI_GHOST_WINDOW above the lowest root).
-    std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
+    double overlap_sigma = 0.0;      ///< Null-space threshold on the S eigenvalues; 0 when S == I
+    std::vector<double> energies;   ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_vec * n_states]
                                      ///< (row = presented state, col = config)
     std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states]

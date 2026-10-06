@@ -200,7 +200,7 @@ void resolve_counts(const StateRequest& req, int n_physical, SIResult& r) {
 }
 }  // namespace
 
-reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
+reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double overlap_cutoff,
                            const StateRequest& states) {
     reks::SIResult result;
     result.n_states    = n;
@@ -241,37 +241,39 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
         lapack_diagonalize_blocked(S, s_evals, s_evecs);
         timer_off("REKS: si_diagonalize_overlap");
 
-        // Directions below the overlap threshold (reks_math.h, SI_OVERLAP_SIGMA) are
-        // truncated and marked by the sentinel energy mu/sigma.
-        constexpr double sigma = constants::SI_OVERLAP_SIGMA;
-        constexpr double mu    = constants::SI_SENTINEL_ENERGY * sigma;
-        double s_min = *std::min_element(s_evals.begin(), s_evals.end());
-        double s_max = *std::max_element(s_evals.begin(), s_evals.end());
+        // Directions below sigma = overlap_cutoff * s_max are truncated and marked by the
+        // sentinel energy mu/sigma.
+        const double s_min = *std::min_element(s_evals.begin(), s_evals.end());
+        const double s_max = *std::max_element(s_evals.begin(), s_evals.end());
+        const double sigma = overlap_cutoff * s_max;
+        const double mu    = constants::SI_SENTINEL_ENERGY * sigma;
+        result.overlap_sigma = sigma;
         int n_near_null = 0;
         for (int i = 0; i < n; ++i) {
-            if (s_evals[i] < sigma) ++n_near_null;
+            if (s_evals[i] <= sigma) ++n_near_null;
         }
 
         if (reports(4)) {
             outfile->Printf("\n  SI Eigenproblem: generalized (S != I), dimension %d\n", n);
             outfile->Printf("  Regularization: rank-revealing Lowdin, null-space truncation + "
-                            "sentinel penalty (sigma = %.0e, mu = %.0e, E_penalty = %.0f)\n",
-                            sigma, mu, mu / sigma);
+                            "sentinel penalty (sigma = %.2e = %.0e * s_max, mu = %.0e, "
+                            "E_penalty = %.0f)\n",
+                            sigma, sigma / s_max, mu, mu / sigma);
         }
         if (reports(4)) {
             outfile->Printf("  Overlap S eigenvalues:\n");
             for (int i = 0; i < n; ++i) {
-                const char* flag = (s_evals[i] < sigma) ? "  [NULL-SPACE]" : "";
+                const char* flag = (s_evals[i] <= sigma) ? "  [NULL-SPACE]" : "";
                 outfile->Printf("    s[%2d] = %14.6e%s\n", i, s_evals[i], flag);
             }
         }
         if (reports(4)) {
-            outfile->Printf("  Linearly independent: %d / %d states, null space: %d (s < sigma)\n",
+            outfile->Printf("  Linearly independent: %d / %d states, null space: %d (s <= sigma)\n",
                             n - n_near_null, n, n_near_null);
             outfile->Printf("  s_min = %.6e, s_max = %.6e\n", s_min, s_max);
         }
 
-        // n_physical = rank of S (eigenvalues >= sigma).
+        // n_physical = rank of S (eigenvalues > sigma).
         result.n_physical = n - n_near_null;
         resolve_counts(states, result.n_physical, result);
 

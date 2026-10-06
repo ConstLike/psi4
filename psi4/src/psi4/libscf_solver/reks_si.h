@@ -70,12 +70,13 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
 /// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
 /// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to
-/// rank-revealing Lowdin generalized diagonalization otherwise.
+/// rank-revealing Lowdin generalized diagonalization otherwise, whose null space is
+/// s_k <= sigma = overlap_cutoff * max_k s_k over the eigenvalues s_k of S (SIResult.overlap_sigma).
 ///
 /// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap;
 /// `states` sets its state-axis counts (n_store, n_print, n_prop, n_vec) and so the
 /// eigenvector rows kept.
-reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n,
+reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double overlap_cutoff,
                            const StateRequest& states);
 
 /// Counters of the SI Hamiltonian of si_cassette: diagonal and off-diagonal

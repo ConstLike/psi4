@@ -3073,9 +3073,9 @@ void REKS::reks_common_init() {
     // Micro-Newton FON solver defaults; lower_bound and collect_history are placeholders,
     // replaced per-generation and per-call before each solve.
     fon_micro_cfg_ = reks::MicroSolverConfig();
-    fon_micro_cfg_.max_nr_iter     = options_.get_int   ("REKS_FON_MICRO_MAX_NR_ITER");
-    fon_micro_cfg_.max_ls_iter     = options_.get_int   ("REKS_FON_MICRO_MAX_LS_ITER");
-    fon_micro_cfg_.convergence_tol = options_.get_double("REKS_FON_MICRO_CONV_TOL");
+    fon_micro_cfg_.max_nr_iter     = options_.get_int   ("REKS_FON_MICRO_NR_MAXITER");
+    fon_micro_cfg_.max_ls_iter     = options_.get_int   ("REKS_FON_MICRO_LS_MAXITER");
+    fon_micro_cfg_.convergence_tol = options_.get_double("REKS_FON_MICRO_CONVERGENCE");
     fon_micro_cfg_.min_eigenvalue  = options_.get_double("REKS_FON_MICRO_MIN_EIGENVALUE");
     fon_micro_cfg_.lower_bound     = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
     fon_micro_cfg_.upper_bound     = 2.0 - fon_micro_cfg_.lower_bound;
@@ -3900,6 +3900,12 @@ void REKS::reks_common_init() {
     }
     if (use_symmetric_proxy) find_occupation();
 
+    if (!(options_.get_double("SI_REKS_OVERLAP_CUTOFF") > 0.0)) {
+        reks::report::input_error(
+            "SI_REKS_OVERLAP_CUTOFF is " + std::to_string(options_.get_double("SI_REKS_OVERLAP_CUTOFF")) +
+            "; it must be positive (relative cutoff on the SI overlap eigenvalues, default 1e-10).", false);
+    }
+
     use_trah_ = options_.get_bool("REKS_USE_TRAH");
     if (use_trah_) {
         trah_state_ = reks::TRAHState();
@@ -3926,7 +3932,7 @@ void REKS::reks_common_init() {
         dcfg.max_vectors       = options_.get_int("DIIS_MAX_VECS");
         dcfg.level_shift       = options_.get_double("REKS_GVB_LEVEL_SHIFT");
         dcfg.cond_angle_filter = options_.get_bool("REKS_DIIS_COND_ANGLE_FILTER");
-        dcfg.angle_tol         = options_.get_double("REKS_DIIS_COND_ANGLE_TOL");
+        dcfg.angle_tol         = options_.get_double("REKS_DIIS_COND_ANGLE_CUTOFF");
         dcfg.stale_delta       = options_.get_double("REKS_DIIS_COND_STALE_DELTA");
         dcfg.kappa_bypass      = options_.get_double("REKS_DIIS_COND_KAPPA_BYPASS");
         dcfg.svd_rcond         = options_.get_double("REKS_DIIS_COND_SVD_RCOND");
@@ -3940,9 +3946,9 @@ void REKS::reks_common_init() {
         dcfg.mon_nonmonotone_m = options_.get_int("REKS_DIIS_MON_NONMONOTONE_M");
         dcfg.guard_latch_grace = options_.get_int("REKS_DIIS_GUARD_LATCH_GRACE");
         dcfg.guard_band_B      = options_.get_double("REKS_DIIS_GUARD_BAND_B");
-        dcfg.guard_landing_rtol = options_.get_double("REKS_DIIS_GUARD_LANDING_RTOL");
+        dcfg.guard_landing_rtol = options_.get_double("REKS_DIIS_GUARD_LANDING_TOLERANCE");
         dcfg.mon_progress_eps  = options_.get_double("REKS_DIIS_MON_PROGRESS_EPS");
-        dcfg.fon_branch_tol    = options_.get_double("REKS_DIIS_FON_BRANCH_TOL");
+        dcfg.fon_branch_tol    = options_.get_double("REKS_DIIS_FON_BRANCH_CUTOFF");
         dcfg.restart_budget    = options_.get_int("REKS_DIIS_RESTART_BUDGET");
         dcfg.mon_cycle         = options_.get_bool("REKS_DIIS_MON_CYCLE");
         dcfg.cycle_window      = options_.get_int("REKS_DIIS_MON_CYCLE_WINDOW");
@@ -5178,7 +5184,8 @@ void REKS::compute_si() {
                 const reks::StateRequest states{cassette.store_states, si_print_states_,
                                                 response_req.rows(k)};
                 si_results_[k] =
-                    reks::si::diagonalize(std::move(H_si), std::move(S_si), n_out, states);
+                    reks::si::diagonalize(std::move(H_si), std::move(S_si), n_out,
+                                          options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states);
                 si_results_[k].stats = h_stats;
             }
             timer_off("REKS: compute_SI_energies");

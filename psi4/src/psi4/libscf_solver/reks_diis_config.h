@@ -42,7 +42,7 @@ struct DiisConfig {
 
     // Conditioning chain.
     bool   cond_angle_filter = true;  ///< Pollock-Rebholz angle filter + Chupin stale-drop (REKS_DIIS_COND_ANGLE_FILTER)
-    double angle_tol     = 0.1;       ///< c_s: min sin(angle to kept span) to keep a vector (REKS_DIIS_COND_ANGLE_TOL)
+    double angle_tol     = 0.1;       ///< c_s: min sin(angle to kept span) to keep a vector (REKS_DIIS_COND_ANGLE_CUTOFF)
     double stale_delta   = 1e-4;      ///< Chupin stale-drop: drop error >= newest/sqrt(delta); 0 disables (REKS_DIIS_COND_STALE_DELTA)
     double kappa_bypass  = 1e9;       ///< decision cond(E) bypass boundary (raw-E SVD); above it -> engaged (REKS_DIIS_COND_KAPPA_BYPASS)
     double svd_rcond     = 1e-8;      ///< engaged SVD on F: drops sigma_k/sigma_max < svd_rcond (REKS_DIIS_COND_SVD_RCOND)
@@ -62,9 +62,9 @@ struct DiisConfig {
     int    mon_nonmonotone_m = 3;     ///< depth M of both nonmonotone references: max(gorb over last M iterates) and min(E_SA over last M observations) (REKS_DIIS_MON_NONMONOTONE_M)
     int    guard_latch_grace = 3;     ///< consecutive B-false iterations before the basin latch clears (REKS_DIIS_GUARD_LATCH_GRACE)
     double guard_band_B    = 0.1;     ///< curvature B in the adjudication band g_best^2 / (2 B) (REKS_DIIS_GUARD_BAND_B)
-    double guard_landing_rtol = 1e-12;  ///< relative tolerance of the rewind-landing fingerprint match (REKS_DIIS_GUARD_LANDING_RTOL)
+    double guard_landing_rtol = 1e-12;  ///< relative tolerance of the rewind-landing fingerprint match (REKS_DIIS_GUARD_LANDING_TOLERANCE)
     double mon_progress_eps = 1e-2;   ///< eps in new <= (1 - eps) * old, a relative sufficient-decrease test (REKS_DIIS_MON_PROGRESS_EPS)
-    double fon_branch_tol   = 0.1;    ///< theta_f: min FON displacement (vs best) of a branch transition (REKS_DIIS_FON_BRANCH_TOL)
+    double fon_branch_tol   = 0.1;    ///< theta_f: min FON displacement (vs best) of a branch transition (REKS_DIIS_FON_BRANCH_CUTOFF)
     int    restart_budget   = 2;      ///< monitor restarts without sufficient improvement before quiesce (REKS_DIIS_RESTART_BUDGET)
     bool   mon_cycle       = true;    ///< no-progress / cap-streak restart monitor (REKS_DIIS_MON_CYCLE)
     int    cycle_window    = 12;      ///< no-progress window: iters without sufficient decrease before restart (REKS_DIIS_MON_CYCLE_WINDOW)
