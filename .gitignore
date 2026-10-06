@@ -59,9 +59,6 @@ input.log
 *.json
 # REKS catalog-blob ABI single source: read at build time (CMake hash step), must ship.
 !psi4/share/psi4/reks_catalog/reks_layout.json
-# REKS(8,8) catalog blob: hundreds of MB, placed beside the tracked blobs by hand.
-psi4/share/psi4/reks_catalog/reks88*.bin
-
 # Special test cases
 tests/*/iter.dat
 tests/*/*.in
