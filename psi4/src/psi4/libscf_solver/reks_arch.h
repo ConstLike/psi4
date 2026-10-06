@@ -35,6 +35,8 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <new>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -122,18 +124,24 @@ static_assert((int64_t{1} << kForShift) == REKS_FOR_BLOCK, "REKS_FOR_BLOCK is a 
 /// Upper bound on the fields of one frame-of-reference record.
 inline constexpr int kForMaxFields = 3;
 
+/// The base every plain FOR field reads, for every block.
+inline constexpr int64_t kForZeroBase = 0;
+
 /// Frame-of-reference pool of k int64 fields, read in place from the blob:
-///   f_j(r) = bases[(r >> kForShift) * k + j] + o_j(r)   (mod 2^64),
-/// o_j(r) the little-endian unsigned w_j-byte integer at rec + r * stride + off_j.
+///   f_j(r) = base[j][(r >> kForShift) * bstride[j]] + o_j(r)   (mod 2^64),
+/// o_j(r) the little-endian unsigned w_j-byte integer at rec + r * stride + off_j. A based
+/// field j of base slot s (its rank among the kb based fields) has base[j] = bases + s and
+/// bstride[j] = kb; a plain field has base[j] = &kForZeroBase and bstride[j] = 0.
 /// row0 shifts a caller's row onto the pool's own rows (a sector origin).
 struct ForPool {
     const uint8_t* rec    = nullptr;
-    const int64_t* bases  = nullptr;
     int64_t        row0   = 0;
     int            stride = 0;
     int            k      = 0;
-    std::array<uint8_t, kForMaxFields> off{};
-    std::array<uint8_t, kForMaxFields> w{};
+    std::array<uint8_t, kForMaxFields>        off{};
+    std::array<uint8_t, kForMaxFields>        w{};
+    std::array<const int64_t*, kForMaxFields> base{};
+    std::array<int, kForMaxFields>            bstride{};
 
     bool empty() const { return rec == nullptr; }
 
@@ -147,7 +155,7 @@ struct ForPool {
             case 4: { uint32_t v; std::memcpy(&v, p, 4); o = v; break; }
             default: std::memcpy(&o, p, 8); break;
         }
-        return static_cast<int64_t>(static_cast<uint64_t>(bases[(r >> kForShift) * k + j]) + o);
+        return static_cast<int64_t>(static_cast<uint64_t>(base[j][(r >> kForShift) * bstride[j]]) + o);
     }
     /// Field j of rows r0 .. r0 + n - 1: out[i] = at(r0 + i, j), i < n.
     void gather(int64_t r0, int n, int j, int64_t* out) const {
@@ -175,13 +183,13 @@ struct ForPool {
         const uint8_t* p = rec + r * stride + off[j];
         for (int i = 0; i < n;) {
             const int64_t blk  = (r + i) >> kForShift;
-            const uint64_t base = static_cast<uint64_t>(bases[blk * k + j]);
+            const uint64_t b   = static_cast<uint64_t>(base[j][blk * bstride[j]]);
             const int64_t left = ((blk + 1) << kForShift) - r;
             const int end = left < n ? static_cast<int>(left) : n;
             for (; i < end; ++i, p += stride) {
                 U v;
                 std::memcpy(&v, p, sizeof(U));
-                out[i] = static_cast<int64_t>(base + static_cast<uint64_t>(v));
+                out[i] = static_cast<int64_t>(b + static_cast<uint64_t>(v));
             }
         }
     }
@@ -470,9 +478,9 @@ struct ThreeOrbIndex { int microstate; int p; int q; };
 // (index id, value id) selector row.
 struct FourOrbIndex { int p; int q; int r; int s; };
 
-/// The coupling tables of one bound sector. factor_ref rows are absolute; factor_window starts at the sector's
-/// base_factor_window, so a value row's window id indexes it directly; the value and
-/// index pools start at the sector's own first rows.
+/// The coupling tables of one bound sector. factor_ref rows are absolute; factor_window
+/// starts at the sector's base_factor_window, so a value row's window id indexes it
+/// directly; the value and index pools start at the sector's own first rows.
 struct CouplingPools {
     const OccupationFactor* factor        = nullptr;
     ForPool                 factor_ref;
@@ -514,9 +522,20 @@ inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const int* selector, 
     return FourOrbTerm{id, ip.p, ip.q, ip.r, ip.s, v.coeff, v.fon_off, v.fon_n};
 }
 
-/// Window modes of the pair stream (reks_layout.json pair_windows.window_modes): own is
-/// coded in place, copy repeats the window's reference, shift adds one constant to it.
-enum WindowMode : int8_t { kWindowOwn = 0, kWindowCopy = 1, kWindowShift = 2 };
+/// Window modes of the pair stream (reks_layout.json pair_windows.window_modes). A window's
+/// references are the last kWindowSlots non-empty windows of its kind earlier in the row,
+/// slot 0 the most recent. own is coded in place; copy of slot s (kWindowCopy +
+/// kWindowSlotStride * s) repeats that reference; shift of slot s (kWindowShift +
+/// kWindowSlotStride * s) adds one constant to it. msenergy_ref takes
+/// pair_windows.msenergy_ref_modes instead: own, or ms copy of slot s (kMsCopy + s), the
+/// reference's microstates with value ids of its own.
+inline constexpr int kWindowOwn        = 0;
+inline constexpr int kWindowCopy       = 1;
+inline constexpr int kWindowShift      = 2;
+inline constexpr int kWindowSlotStride = 2;
+inline constexpr int kWindowSlots      = 4;
+inline constexpr int kMsOwn            = 0;
+inline constexpr int kMsCopy           = 1;
 
 /// Dependency window kinds: [0] microstates, [1 + gen] geminals of generation gen,
 /// [1 + kMaxGen] tiles.
@@ -531,8 +550,8 @@ struct PairShape {
     PairDeps deps;            // the three dependency windows: microstates, geminals, tiles
     int n_msenergy_ref;       // (L, value id) elements; 2*n_msenergy_ref ints in the window
     int n_threeorb_ref, n_oneorb_ref, n_fourorb_ref, n_overlap_ref;
-    std::array<int8_t, kDepKinds>   dep_mode{};     // WindowMode per dependency kind
-    std::array<int8_t, kValueKinds> value_mode{};   // WindowMode per value kind
+    std::array<int8_t, kDepKinds>   dep_mode{};     // window mode per dependency kind
+    std::array<int8_t, kValueKinds> value_mode{};   // window mode per value kind (msenergy: kMs*)
 };
 
 /// The five value channels of one pair, decoded out of its varint block. Ids are
@@ -577,40 +596,53 @@ struct CatalogData {
     int64_t  n_config_types;  uint64_t off_config_types;   // u32[] of relative label offsets
     int64_t  n_tile_palette;  uint64_t off_tile_palette;
 
-    // A frame-of-reference (FOR) pool is three header entries: off_<pool> (records),
-    // offb_<pool> (int64 bases, k per REKS_FOR_BLOCK rows) and the byte width of each
-    // field's offset, w_<pool>_<field> (w_<pool> for a one-field column); see ForPool.
+    // A frame-of-reference (FOR) pool is four header entries: off_<pool> (records),
+    // offb_<pool> (int64 bases, kb per REKS_FOR_BLOCK rows; 0 when kb = 0), based_<pool>
+    // (bit j set iff field j is based, kb its popcount) and the byte width of each field's
+    // offset, w_<pool>_<field> (w_<pool> for a one-field column); see ForPool.
 
-    // Pair section: CSR row pointer and FOR columns over the n_pairs emitted config
-    // pairs, a palette of their count/mode tuples (PairShape), and one varint block per
-    // pair in the pair stream holding all of that pair's windows back to back.
+    // Pair section: CSR row pointer and columns over the n_pairs emitted config pairs, a
+    // palette of their count/mode tuples (PairShape), and one varint block per pair in the
+    // pair stream holding all of that pair's windows back to back. pair_key_j is a byte
+    // stream of pair_key_j_bytes from off_pair_key_j: per row, the unsigned LEB128 of its
+    // first K_j, then of K_j[t] - K_j[t-1] - 1; row K starts at byte row_off[K] of it,
+    // row_off the int64[n_configs + 1] column at off_pair_key_j_row_off.
     int64_t  n_pairs;
     uint64_t off_pair_row_ptr;       // int64[n_configs + 1], CSR over K_i
-    uint64_t off_pair_key_j;  uint64_t offb_pair_key_j;  int64_t w_pair_key_j;
-    uint64_t off_pair_shape_ref;  uint64_t offb_pair_shape_ref;  int64_t w_pair_shape_ref;
-    uint64_t off_pair_stream_off;  uint64_t offb_pair_stream_off;  int64_t w_pair_stream_off;
+    uint64_t off_pair_key_j;  uint64_t pair_key_j_bytes;  uint64_t off_pair_key_j_row_off;
+    uint64_t off_pair_shape_ref;  uint64_t offb_pair_shape_ref;  int64_t based_pair_shape_ref;
+    int64_t  w_pair_shape_ref;
+    uint64_t off_pair_stream_off;  uint64_t offb_pair_stream_off;  int64_t based_pair_stream_off;
+    int64_t  w_pair_stream_off;
     int64_t  n_pair_shape;    uint64_t off_pair_shape;    // (15 + 2*n_generations) int32 per shape
     uint64_t off_pair_stream;  uint64_t pair_stream_bytes;
 
     int64_t  n_factor;        uint64_t off_factor;        // OccupationFactor pool (coupling + block selectors)
-    uint64_t off_factor_ref;  uint64_t offb_factor_ref;  int64_t w_factor_ref;   // coupling selector into factor
+    uint64_t off_factor_ref;  uint64_t offb_factor_ref;  int64_t based_factor_ref;
+    int64_t  w_factor_ref;                                // coupling selector into factor
     int64_t  n_factor_window;                             // windows; the column holds one more boundary
-    uint64_t off_factor_window;  uint64_t offb_factor_window;  int64_t w_factor_window;
+    uint64_t off_factor_window;  uint64_t offb_factor_window;  int64_t based_factor_window;
+    int64_t  w_factor_window;
     int64_t  n_threeorb_index;  uint64_t off_threeorb_index;
     int64_t  n_threeorb_value;  uint64_t off_threeorb_value;  uint64_t offb_threeorb_value;
+    int64_t  based_threeorb_value;
     int64_t  w_threeorb_value_window;  int64_t w_threeorb_value_coeff;
-    // Selector rows (index id, value id), stored as two delta+zigzag varint columns of
-    // n_*_selector values spanning *_selector_bytes from off_*_selector.
+    // Selector rows (index id, value id), stored as two lz_rows token columns of
+    // n_*_selector rows spanning *_selector_bytes from off_*_selector.
     int64_t n_threeorb_selector; uint64_t off_threeorb_selector; int64_t threeorb_selector_bytes;
     int64_t  n_fourorb_index;  uint64_t off_fourorb_index;
     int64_t  n_fourorb_value;  uint64_t off_fourorb_value;  uint64_t offb_fourorb_value;
+    int64_t  based_fourorb_value;
     int64_t  w_fourorb_value_window;  int64_t w_fourorb_value_coeff;
     int64_t n_fourorb_selector;  uint64_t off_fourorb_selector;  int64_t fourorb_selector_bytes;
     int64_t  n_oneorb_row;  uint64_t off_oneorb_row;  uint64_t offb_oneorb_row;
+    int64_t  based_oneorb_row;
     int64_t  w_oneorb_row_window;  int64_t w_oneorb_row_coeff;  int64_t w_oneorb_row_pair;
     int64_t  n_msenergy_value;  uint64_t off_msenergy_value;  uint64_t offb_msenergy_value;
+    int64_t  based_msenergy_value;
     int64_t  w_msenergy_value_window;  int64_t w_msenergy_value_coeff;
     int64_t  n_overlap_value;  uint64_t off_overlap_value;  uint64_t offb_overlap_value;
+    int64_t  based_overlap_value;
     int64_t  w_overlap_value_window;  int64_t w_overlap_value_coeff;
     uint64_t off_weight_cell;                             // one WeightCell per config, in config order
 
@@ -621,7 +653,7 @@ struct CatalogData {
     // antisymmetric content, which is why the ordered form is the one kept.
     int64_t  n_gamma_block;
     uint64_t off_gamma_row_ptr;                           // int64[n_configs + 1], CSR over K_i
-    uint64_t off_gamma_block;  uint64_t offb_gamma_block;
+    uint64_t off_gamma_block;  uint64_t offb_gamma_block;  int64_t based_gamma_block;
     int64_t  w_gamma_block_cell_off;  int64_t w_gamma_block_key_j;  int64_t w_gamma_block_cell_n;
 
     // Shared-determinant tables, the derivative-coupling channel sum_D c_iD grad c_jD,
@@ -637,14 +669,17 @@ struct CatalogData {
     uint64_t off_fon_value_ref;
 
     // Block-evaluator (DIAG) pools. cell_window and term_window are CSR boundary arrays.
-    uint64_t off_diag_factor_ref;  uint64_t offb_diag_factor_ref;  int64_t w_diag_factor_ref;
+    uint64_t off_diag_factor_ref;  uint64_t offb_diag_factor_ref;  int64_t based_diag_factor_ref;
+    int64_t  w_diag_factor_ref;
     int64_t  n_cell_index;  uint64_t off_cell_index;
-    int64_t  n_cell_window;  uint64_t off_cell_window;  uint64_t offb_cell_window;  int64_t w_cell_window;
-    int64_t  n_cell_ref;  uint64_t off_cell_ref;  uint64_t offb_cell_ref;
+    int64_t  n_cell_window;  uint64_t off_cell_window;  uint64_t offb_cell_window;
+    int64_t  based_cell_window;  int64_t w_cell_window;
+    int64_t  n_cell_ref;  uint64_t off_cell_ref;  uint64_t offb_cell_ref;  int64_t based_cell_ref;
     int64_t  w_cell_ref_window;  int64_t w_cell_ref_cell_index;
     int64_t  n_coeff_palette;  uint64_t off_coeff_palette;    // coefficient palette, whole-catalog
-    int64_t  n_term_window;  uint64_t off_term_window;  uint64_t offb_term_window;  int64_t w_term_window;
-    int64_t  n_term_ref;  uint64_t off_term_ref;  uint64_t offb_term_ref;
+    int64_t  n_term_window;  uint64_t off_term_window;  uint64_t offb_term_window;
+    int64_t  based_term_window;  int64_t w_term_window;
+    int64_t  n_term_ref;  uint64_t off_term_ref;  uint64_t offb_term_ref;  int64_t based_term_ref;
     int64_t  w_term_ref_window;  int64_t w_term_ref_coeff;
 
     int64_t n_sectors;       uint64_t off_sectors;        // SectorEntry table; one per spin manifold
@@ -661,6 +696,10 @@ struct Catalog {
     const Microstate*             microstates_ = nullptr;
     const ConfigDep*              config_dep_  = nullptr;
     const coupling::PairShape*    pair_shape_  = nullptr;
+
+    // Blob offset of the value column of each selector region (past its index column).
+    uint64_t threeorb_value_off_ = 0;
+    uint64_t fourorb_value_off_  = 0;
 
     /// An empty pool is stored at offset 0 and reads as null.
     template <class T>
@@ -680,17 +719,23 @@ struct Catalog {
     }
 
     /// FOR pool whose records start at `off` and bases at `offb`, one field per entry
-    /// of `w` (its offset width in bytes); an empty pool (off 0) reads as empty.
-    ForPool for_pool_(const uint8_t* b, uint64_t off, uint64_t offb,
+    /// of `w` (its offset width in bytes), field j based iff bit j of `based` is set; an
+    /// empty pool (off 0) reads as empty.
+    ForPool for_pool_(const uint8_t* b, uint64_t off, uint64_t offb, int64_t based,
                       std::initializer_list<int64_t> w) const {
         ForPool p;
         if (off == 0) return p;
-        p.rec   = b + off;
-        p.bases = reinterpret_cast<const int64_t*>(b + offb);
+        p.rec = b + off;
+        const int64_t* bases = reinterpret_cast<const int64_t*>(b + offb);
+        const int kb = __builtin_popcountll(static_cast<unsigned long long>(based));
+        int s = 0;
         for (int64_t wj : w) {
-            p.off[p.k] = static_cast<uint8_t>(p.stride);
-            p.w[p.k]   = static_cast<uint8_t>(wj);
-            p.stride  += static_cast<int>(wj);
+            const bool is_based = (based >> p.k) & 1;
+            p.off[p.k]     = static_cast<uint8_t>(p.stride);
+            p.w[p.k]       = static_cast<uint8_t>(wj);
+            p.base[p.k]    = is_based ? bases + s++ : &kForZeroBase;
+            p.bstride[p.k] = is_based ? kb : 0;
+            p.stride      += static_cast<int>(wj);
             ++p.k;
         }
         return p;
@@ -698,19 +743,20 @@ struct Catalog {
 
     const Microstate*             microstates() const { return microstates_; }
 
-    /// Pair columns, one row per pair in CSR order: the partner key K_j (the row names
-    /// K_i), the palette id of its PairShape, and the absolute byte offset of its varint
-    /// block in the pair stream.
-    ForPool pair_key_j() const {
-        return for_pool_(base, data->off_pair_key_j, data->offb_pair_key_j, {data->w_pair_key_j});
-    }
+    /// Pair key stream: per CSR row, K_j as unsigned LEB128 in-row steps (see
+    /// CatalogData); null when the blob carries no pairs.
+    const uint8_t* pair_key_j_stream() const { return pool_<uint8_t>(base, data->off_pair_key_j); }
+    /// Byte offset of each row's first K_j in pair_key_j_stream(), int64[n_configs + 1].
+    const int64_t* pair_key_j_row_off() const { return pool_<int64_t>(base, data->off_pair_key_j_row_off); }
+    /// Pair columns, one row per pair in CSR order: the palette id of its PairShape, and
+    /// the absolute byte offset of its varint block in the pair stream.
     ForPool pair_shape_ref() const {
         return for_pool_(base, data->off_pair_shape_ref, data->offb_pair_shape_ref,
-                         {data->w_pair_shape_ref});
+                         data->based_pair_shape_ref, {data->w_pair_shape_ref});
     }
     ForPool pair_stream_off() const {
         return for_pool_(base, data->off_pair_stream_off, data->offb_pair_stream_off,
-                         {data->w_pair_stream_off});
+                         data->based_pair_stream_off, {data->w_pair_stream_off});
     }
     /// Shape palette, widened at load.
     const coupling::PairShape* pair_shapes() const { return pair_shape_; }
@@ -734,12 +780,13 @@ struct Catalog {
 
     /// Coupling factor selector into factor, numbered over the whole catalog.
     ForPool factor_ref(const uint8_t* b) const {
-        return for_pool_(b, data->off_factor_ref, data->offb_factor_ref, {data->w_factor_ref});
+        return for_pool_(b, data->off_factor_ref, data->offb_factor_ref, data->based_factor_ref,
+                         {data->w_factor_ref});
     }
     /// CSR boundaries of the FON windows over factor_ref, GLOBAL window ids.
     ForPool factor_window(const uint8_t* b) const {
         return for_pool_(b, data->off_factor_window, data->offb_factor_window,
-                         {data->w_factor_window});
+                         data->based_factor_window, {data->w_factor_window});
     }
 
     // Pools numbered per sector: the pair windows' channel ids, the selector
@@ -750,27 +797,31 @@ struct Catalog {
     const coupling::FourOrbIndex* fourorb_index(const uint8_t* b) const { return sector_pool_(pool_<coupling::FourOrbIndex>(b, data->off_fourorb_index), bound_sector(b).base_fourorb_index); }
     coupling::ValueRows threeorb_value(const uint8_t* b) const {
         return {for_pool_(b, data->off_threeorb_value, data->offb_threeorb_value,
+                          data->based_threeorb_value,
                           {data->w_threeorb_value_window, data->w_threeorb_value_coeff})
                     .from(bound_sector(b).base_threeorb_value)};
     }
     coupling::ValueRows fourorb_value(const uint8_t* b) const {
         return {for_pool_(b, data->off_fourorb_value, data->offb_fourorb_value,
+                          data->based_fourorb_value,
                           {data->w_fourorb_value_window, data->w_fourorb_value_coeff})
                     .from(bound_sector(b).base_fourorb_value)};
     }
     coupling::ValueRows oneorb_row(const uint8_t* b) const {
-        return {for_pool_(b, data->off_oneorb_row, data->offb_oneorb_row,
+        return {for_pool_(b, data->off_oneorb_row, data->offb_oneorb_row, data->based_oneorb_row,
                           {data->w_oneorb_row_window, data->w_oneorb_row_coeff,
                            data->w_oneorb_row_pair})
                     .from(bound_sector(b).base_oneorb_row)};
     }
     coupling::ValueRows msenergy_value(const uint8_t* b) const {
         return {for_pool_(b, data->off_msenergy_value, data->offb_msenergy_value,
+                          data->based_msenergy_value,
                           {data->w_msenergy_value_window, data->w_msenergy_value_coeff})
                     .from(bound_sector(b).base_msenergy_value)};
     }
     coupling::ValueRows overlap_value(const uint8_t* b) const {
         return {for_pool_(b, data->off_overlap_value, data->offb_overlap_value,
+                          data->based_overlap_value,
                           {data->w_overlap_value_window, data->w_overlap_value_coeff})
                     .from(bound_sector(b).base_overlap_value)};
     }
@@ -803,7 +854,7 @@ struct Catalog {
     /// the blocks of config K are [gamma_row_ptr()[K], gamma_row_ptr()[K+1]),
     /// with K_j ascending inside a row. The symmetric block is derived from these.
     GammaBlocks gamma_block(const uint8_t* b) const {
-        return {for_pool_(b, data->off_gamma_block, data->offb_gamma_block,
+        return {for_pool_(b, data->off_gamma_block, data->offb_gamma_block, data->based_gamma_block,
                           {data->w_gamma_block_cell_off, data->w_gamma_block_key_j,
                            data->w_gamma_block_cell_n})};
     }
@@ -847,15 +898,18 @@ struct Catalog {
         const CatalogData* h = data;
         return BlockPools{
             cell_index(b),
-            for_pool_(b, h->off_cell_window, h->offb_cell_window, {h->w_cell_window}),
-            for_pool_(b, h->off_cell_ref, h->offb_cell_ref,
+            for_pool_(b, h->off_cell_window, h->offb_cell_window, h->based_cell_window,
+                      {h->w_cell_window}),
+            for_pool_(b, h->off_cell_ref, h->offb_cell_ref, h->based_cell_ref,
                       {h->w_cell_ref_window, h->w_cell_ref_cell_index}),
             coeff_palette(b),
-            for_pool_(b, h->off_term_window, h->offb_term_window, {h->w_term_window}),
-            for_pool_(b, h->off_term_ref, h->offb_term_ref,
+            for_pool_(b, h->off_term_window, h->offb_term_window, h->based_term_window,
+                      {h->w_term_window}),
+            for_pool_(b, h->off_term_ref, h->offb_term_ref, h->based_term_ref,
                       {h->w_term_ref_window, h->w_term_ref_coeff}),
             factor(b), fon_value(b),
-            for_pool_(b, h->off_diag_factor_ref, h->offb_diag_factor_ref, {h->w_diag_factor_ref}),
+            for_pool_(b, h->off_diag_factor_ref, h->offb_diag_factor_ref, h->based_diag_factor_ref,
+                      {h->w_diag_factor_ref}),
             fon_value_ref(b)};
     }
     ConfigDepView config_dep_view(const uint8_t* b, int K) const {
@@ -883,29 +937,65 @@ struct Catalog {
     }
 };
 
+/// Allocator whose resize leaves new elements default-initialised (ints unset), for
+/// buffers every element of which is written after sizing: the pages are first touched
+/// by the threads that write them.
+template <class T>
+struct DefaultInitAllocator : std::allocator<T> {
+    template <class U>
+    struct rebind { using other = DefaultInitAllocator<U>; };
+    DefaultInitAllocator() = default;
+    template <class U>
+    DefaultInitAllocator(const DefaultInitAllocator<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+
 /// Decoded selector rows -- (index id, value id) per row -- of the bound sector's
 /// band in each column. Row 0 is the bound sector's first row, matching the pair
 /// windows' numbering.
 struct SelectorPacks {
-    std::vector<int> threeorb;   ///< 2 ints per row
-    std::vector<int> fourorb;
+    std::vector<int, DefaultInitAllocator<int>> threeorb;   ///< 2 ints per row
+    std::vector<int, DefaultInitAllocator<int>> fourorb;
 };
 
 /// Decode the bound sector's band of each selector column: the rows from its origin
 /// to the next sector's origin, or to the column's end for the last sector.
 SelectorPacks decode_selector_packs(const Catalog& cat);
 
+/// The last up to kWindowSlots non-empty windows of one pair-window kind in the current
+/// CSR row: slot s is buffer (slots >> 8s) & 0xff, kNoBuffer when the row holds fewer
+/// than s + 1 windows. A copy window names its reference's buffer again; any other
+/// window is written into a buffer no slot names, of which the kWindowSlots + 1 buffers
+/// always leave one.
+template <class T>
+struct WindowRing {
+    static constexpr uint32_t kNoBuffer = 7;
+    static constexpr uint32_t kEmpty    = kNoBuffer * 0x01010101u;
+    std::array<std::vector<T>, coupling::kWindowSlots + 1> buf;
+    uint32_t slots = kEmpty;
+};
+
+/// Row state (R, o) of a svb_fresh_lag window kind: R = 1 + the largest id of the kind's
+/// windows so far in the row, o the last id that was not fresh; (0, 0) at a row start.
+struct FreshLagState {
+    int64_t R = 0;
+    int64_t o = 0;
+};
+
 /// Sequential decoder of the pair section, one CSR row at a time. A pair's window is
-/// coded against its reference, the last non-empty window of the same kind earlier in
-/// the same row (mode own: coded in place; copy: equal to the reference; shift: the
-/// reference plus one constant), so a row decodes from its first pair on and a skipped
-/// pair is still decoded. The cursor keeps one buffer per window kind holding that
-/// reference and decodes each window over it in place:
-///   own   -> buf = decoded window,  copy -> buf unchanged,  shift -> buf += c,
-/// an empty window leaving buf as it is. Buffers grow to the longest window seen and
-/// are reused across pairs and rows, so a warm cursor allocates nothing per pair. The
-/// dependency and value windows reference only their own group, and the block's length
-/// prefix skips the dependency windows when only values are wanted. One cursor per
+/// coded against its references, the last kWindowSlots non-empty windows of the same kind
+/// earlier in the same row (see coupling::kWindowOwn), and the threeorb, oneorb and
+/// fourorb kinds' own windows against their kind's FreshLagState, which every window of
+/// the kind walks; so a row decodes from its first pair on and a skipped pair is still
+/// decoded. The cursor keeps one WindowRing per window kind; each non-empty window
+/// becomes its slot 0, the oldest dropping out past kWindowSlots. Buffers grow to the
+/// longest window seen and are reused across pairs and rows, so a warm cursor allocates
+/// nothing per pair. The dependency and value windows reference only their own group,
+/// and the block's length prefix skips the dependency windows when only values are
+/// wanted. The blob is validated at load; the cursor reads it unchecked. One cursor per
 /// thread; values() and deps() stay valid until the next next() or seek_row().
 class PairRowCursor {
   public:
@@ -931,19 +1021,22 @@ class PairRowCursor {
   private:
     const uint8_t*             base_;
     const int64_t*             row_ptr_;
-    ForPool                    key_j_col_;
+    const uint8_t*             key_j_bytes_;
+    const int64_t*             key_j_row_off_;
     ForPool                    shape_ref_;
     ForPool                    stream_off_;
     const coupling::PairShape* shapes_;
     unsigned                   what_;
-    int64_t                    p_   = 0;
-    int64_t                    end_ = 0;
+    int                        n_gen_ = 0;   ///< FON generations the blob declares
+    int64_t                    p_     = 0;
+    int64_t                    end_   = 0;
+    int64_t                    row_p0_ = 0;
+    uint64_t                   key_j_off_ = 0;
     int                        key_j_ = -1;
     const coupling::PairShape* sh_  = nullptr;
-    std::array<std::vector<int>, coupling::kDepKinds>       dep_buf_;
-    std::array<int, coupling::kDepKinds>                    dep_ref_n_{};
-    std::array<std::vector<int64_t>, coupling::kValueKinds> val_buf_;
-    std::array<int, coupling::kValueKinds>                  val_ref_n_{};
+    std::array<WindowRing<int>, coupling::kDepKinds>       dep_ring_;
+    std::array<WindowRing<int64_t>, coupling::kValueKinds> val_ring_;
+    std::array<FreshLagState, coupling::kValueKinds>       fresh_;
     coupling::PairValues values_;
     PairDepsView         deps_;
 };
@@ -1008,11 +1101,11 @@ std::string config_types_csv(const Catalog& s);
 /// selects the SSR state set on scheme N (its single-excitation configs plus every
 /// open-shell-singlet config). The spin-projected configs belong to no single
 /// scheme and are the manifold's base: every scheme token carries them whole and
-/// none repeats them. A scheme token
-/// takes one index or several ("mixed-scheme-1-2-3" = their union), each behind
-/// ':', '-', '_' or ',', and defaults to scheme 0; it throws when an index is
-/// malformed, repeated, out of range, or the selection is empty. Empty when the
-/// token is neither "full" nor a type present in the sector.
+/// none repeats them. A scheme token takes one index or several
+/// ("mixed-scheme-1-2-3" = their union), each behind ':', '-', '_' or ',', and
+/// defaults to scheme 0; it throws when an index is malformed, repeated, out of
+/// range, or the selection is empty. Empty when the token is neither "full" nor a
+/// type present in the sector.
 std::vector<int> expand_config_token(const Catalog& s, const std::string& token);
 
 /// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
@@ -1056,7 +1149,7 @@ static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) 
 static_assert(sizeof(SectorEntry) == 120 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 976 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(sizeof(CatalogData) == 1096 && alignof(CatalogData) == 8, "CatalogData");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 
