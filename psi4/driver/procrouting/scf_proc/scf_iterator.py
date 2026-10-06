@@ -590,7 +590,8 @@ def scf_iterate(self, e_conv=None, d_conv=None):
         # have we completed our post-early screening SCF iterations?
         if early_screening_disabled:
             scf_iter_post_screening += 1
-            if scf_iter_post_screening >= scf_maxiter_post_screening and scf_maxiter_post_screening > 0:
+            if scf_iter_post_screening >= scf_maxiter_post_screening and scf_maxiter_post_screening > 0 \
+               and not self.convergence_held():
                 break
 
         # Call any postiteration callbacks
@@ -838,15 +839,10 @@ def scf_print_energies(self):
     epe = self.get_energies('PE Energy')
     ke = self.get_energies('Kinetic')
 
-    # SA-REKS: total = E_SA + E_pen + VV10 (not sum of std components); use stored value.
-    is_reks = self.get_energies('REKS SA') != 0.0
+    e_ipr = self.get_energies('IPR Penalty')
     hf_energy = enuc + e1 + e2
     dft_energy = hf_energy + exc + ed + evv10
-    if is_reks:
-        total_energy = self.get_energies('Total Energy')
-    else:
-        total_energy = dft_energy + eefp + epcm + edd + epe
-    e_ipr = self.get_energies('IPR Penalty')
+    total_energy = dft_energy + e_ipr + eefp + epcm + edd + epe
     full_qm = (not core.get_option('SCF', 'PCM') and not core.get_option('SCF', 'DDX') and not core.get_option('SCF', 'PE')
                and not hasattr(self.molecule(), 'EFP'))
 

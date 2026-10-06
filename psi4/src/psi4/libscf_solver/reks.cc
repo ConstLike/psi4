@@ -1198,15 +1198,8 @@ void REKS::finalize() {
     begin_post_scf_();
     if (reports(4)) print_memory_footprint("converged SCF");
 
-    // Re-anchor the base densities on the Fock-snapshot orbitals. The SCF loop
-    // applies the solver's orbital step (form_C) and rebuilds densities
-    // (form_D) AFTER the Fock build that passed convergence, so at exit
-    // base_densities sit one never-evaluated step ahead of the state of
-    // record (reel: E_L, Focks, lagrangians, FONs, Ca_fock_transform). Every
-    // post-SCF consumer -- SI Hamiltonian gap states, properties, SA and SI
-    // gradient sweeps -- must read densities of the SAME orbital set as the
-    // multipliers, or the gradient identity inherits an O(d_convergence)
-    // inconsistency (exposed by the two-form gate at 1e-10; invisible to FD).
+    // Base densities on the Fock-snapshot orbitals reel_.Ca_fock_transform, the orbital set
+    // of the state of record (E_L, Focks, lagrangians, FONs) read by every post-SCF consumer.
     if (catalog_.data && reel_.Ca_fock_transform &&
         !call_sheet_.sa_referenced_bitmask.empty()) {
         reks::scf::build_base_densities(
@@ -1634,7 +1627,12 @@ void REKS::finalize() {
     gvb_diis_.reset();
     orbital_diis_.reset();
     gvb_best_Ca_.reset();
+    gvb_best_eps_.reset();
     Ca_ref_.reset();
+    stage_Ca_.reset();
+    stage_eps_.reset();
+    stage_fons_.clear();
+    staged_ = false;
 
     // CP-REKS response carries no derivative integrals, so it runs here in the
     // energy phase, while the SCF JK/XC engines and the driver's collocation
@@ -3960,6 +3958,8 @@ void REKS::reks_common_init() {
         gvb_e_conv_ = options_.get_double("E_CONVERGENCE");
         gvb_scf_maxiter_ = options_.get_int("MAXITER");
         gvb_gate_streak_req_ = options_.get_int("REKS_GVB_GATE_STREAK");
+        if (gvb_gate_streak_req_ < 1)
+            reks::report::input_error("REKS_GVB_GATE_STREAK must be >= 1.", false);
         // The adjudication band is the quadratic-model energy of one Newton step at
         // curvature guard_band_B, the guard's own threshold.
         outcome_guard_.configure(options_.get_double("E_CONVERGENCE"), dcfg.fon_branch_tol,
@@ -4455,6 +4455,37 @@ void REKS::assemble_F_reks_MO() {
     reks::scf::assemble_F_reks_MO(
         reel_, sa_cassette_,
         reel_.C_L, active_mo_indices_, Ncore_, nmo, reel_.F_reks_MO);
+}
+
+void REKS::assemble_F_reks() {
+    assemble_F_reks_MO();
+
+    // Pure-GGA virt-virt: replace F_reks block with the closed-shell RKS Fock to avoid
+    // pathological virtual energies from negative microstate weights. Transform only the
+    // virtual columns (O(nso^2 n_virt)), not the full MO Fock.
+    if (functional_ && functional_->needs_xc() && functional_->is_gga() && functional_->x_alpha() < 0.01) {
+        const int nmo_c = Ca_->colspi()[0];
+        const int first_virt = active_mo_indices_.back() + 1;
+        const int n_virt = nmo_c - first_virt;
+        if (n_virt > 0) {
+            const int nso = Ca_->rowspi()[0];
+            // G_ is the closed-shell Fock contribution (2J - x_alpha K - .. wK + Vxc).
+            auto F_rhf_AO = std::make_shared<Matrix>("F_rhf_AO", nsopi_, nsopi_);
+            F_rhf_AO->copy(H_);
+            F_rhf_AO->add(G_);
+
+            // Cv is the trailing column block of Ca_, used in place with lda = nmo; the
+            // result (Cv^T F_rhf_AO) Cv is written into F_reks_MO with ldc = nmo.
+            double** Cap = Ca_->pointer(0);
+            double* Cv0 = &Cap[0][first_virt];
+            std::vector<double> Tvv(static_cast<size_t>(n_virt) * nso);
+            double** Freks = reel_.F_reks_MO->pointer(0);
+            C_DGEMM('T', 'N', n_virt, nso, nso, 1.0, Cv0, nmo_c, F_rhf_AO->pointer(0)[0], nso, 0.0,
+                    Tvv.data(), nso);
+            C_DGEMM('N', 'N', n_virt, n_virt, nso, 1.0, Tvv.data(), nso, Cv0, nmo_c, 0.0,
+                    &Freks[first_virt][first_virt], nmo_c);
+        }
+    }
 }
 
 void REKS::compute_weighting_factors() {
@@ -6945,9 +6976,20 @@ void REKS::relabel_wide_geminal(int g0, const std::vector<int>& perm) {
 
 void REKS::form_D() {
     timer_on("REKS: form_D");
+    if (!staged_) form_frame_densities();
+    if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
+        double iter_total = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - iter_start_time_).count();
+        log_iter_timings_(iteration_, iter_total);
+        for (const auto& kv : scf_iter_times_) scf_total_times_[kv.first].add(kv.second);
+        ++n_iters_logged_;
+        last_logged_iter_ = iteration_;
+    }
+    timer_off("REKS: form_D");
+}
+
+void REKS::form_frame_densities() {
     ScopedStage _ss_form_D(reports(4) ? &scf_iter_times_ : nullptr, "form_D");
-    // C_occ_cache_ stays valid for the rest of this SCF iter: Ca_ does not
-    // change between form_D and build_sa_focks.
     C_occ_cache_ = Ca_subset("SO", "OCC");
     build_base_densities();
     form_Da_from_core();
@@ -6980,23 +7022,22 @@ void REKS::form_D() {
         }
         outfile->Printf("  <r|r> = %12.8f, <s|s> = %12.8f (should be 1.0)\n", norm_r, norm_s);
     }
-    _ss_form_D.release();
-    if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
-        double iter_total = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - iter_start_time_).count();
-        log_iter_timings_(iteration_, iter_total);
-        for (const auto& kv : scf_iter_times_) scf_total_times_[kv.first].add(kv.second);
-        ++n_iters_logged_;
-        last_logged_iter_ = iteration_;
-    }
-    timer_off("REKS: form_D");
+}
+
+void REKS::evaluate_frame() {
+    form_frame_densities();
+
+    // SA microstate Focks in a single JK batch.
+    build_sa_focks();
+
+    compute_sa_energies();
 }
 
 void REKS::form_G() {
     timer_on("REKS: form_G");
-    // One-shot: a stand-on-best reported pair lives exactly one iteration.
+    // The stand-on-best energy override lives one iteration.
     gvb_report_E_override_armed_ = false;
-    // SCF-iter boundary: reset per-iter timer.
+    // New SCF iteration: reset the per-iteration timers.
     if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
         if (n_iters_logged_ == 0) {
             scf_start_time_ = std::chrono::steady_clock::now();
@@ -7041,10 +7082,15 @@ void REKS::form_G() {
         return;
     }
 
-    // SA microstate Focks in a single JK batch.
-    build_sa_focks();
+    // Stepped state of the previous form_C becomes the live state.
+    if (staged_) {
+        Ca_->copy(stage_Ca_);
+        epsilon_a_->copy(*stage_eps_);
+        std::swap(reel_.fon_state, stage_fons_);
+        staged_ = false;
+    }
 
-    compute_sa_energies();
+    evaluate_frame();
 
     if (reports(4)) {
         print_sa_diagnostics();
@@ -7138,6 +7184,7 @@ void REKS::report_convergence_quality() {
 void REKS::execute_landed_rewind(GvbReportWitness witness, bool retain_history) {
     Ca_->copy(gvb_best_Ca_);
     Cb_->copy(gvb_best_Ca_);
+    epsilon_a_->copy(*gvb_best_eps_);
     restore_all_fons(gvb_best_fons_);
     reks::StepContext ctx;
     ctx.Ca = &Ca_;
@@ -7158,7 +7205,19 @@ void REKS::execute_landed_rewind(GvbReportWitness witness, bool retain_history) 
     ctrl_state_.on_landing_or_restart(iteration_);
     ++gvb_landing_count_;
     gvb_null_step_ = true;
+    gvb_landed_iter_ = iteration_;
     gvb_report_witness_ = witness;
+}
+
+void REKS::clear_gvb_best() {
+    gvb_best_gorb_ = -1.0;
+    gvb_best_E_ = 0.0;
+    gvb_best_iter_ = -1;
+    gvb_best_Ca_.reset();
+    gvb_best_eps_.reset();
+    gvb_best_fons_.clear();
+    gvb_best_engine_memento_ = reks::EngineMemento{};
+    diis_controller_.arm();
 }
 
 void REKS::gvb_report_pair(GvbReportWitness witness) {
@@ -7171,7 +7230,6 @@ void REKS::gvb_report_pair(GvbReportWitness witness) {
         case GvbReportWitness::BEST:
             gvb_report_gorb_ = gvb_best_gorb_;
             gvb_report_E_override_armed_ = true;
-            gvb_report_E_override_ = gvb_best_E_;
             break;
     }
 }
@@ -7273,42 +7331,14 @@ void REKS::form_F() {
         trah_gfon_norm_ = kkt_fon_gradient_norm();
     }
 
-    assemble_F_reks_MO();
-
-    // Pure-GGA virt-virt: replace F_reks block with the closed-shell RKS Fock to avoid
-    // pathological virtual energies from negative microstate weights. Transform only the
-    // virtual columns (O(nso^2 n_virt)), not the full MO Fock.
-    if (functional_ && functional_->needs_xc() && functional_->is_gga() && functional_->x_alpha() < 0.01) {
-        const int first_virt = active_mo_indices_.back() + 1;
-        const int n_virt = N - first_virt;
-        if (n_virt > 0) {
-            const int nso = Ca_->rowspi()[0];
-            // G_ is the closed-shell Fock contribution (2J - x_alpha K - .. wK + Vxc).
-            auto F_rhf_AO = std::make_shared<Matrix>("F_rhf_AO", nsopi_, nsopi_);
-            F_rhf_AO->copy(H_);
-            F_rhf_AO->add(G_);
-
-            // Cv is the trailing column block of Ca_, used in place with lda = nmo; the
-            // result (Cv^T F_rhf_AO) Cv is written into F_reks_MO with ldc = nmo.
-            const int nmo_c = Ca_->colspi()[0];
-            double** Cap = Ca_->pointer(0);
-            double* Cv0 = &Cap[0][first_virt];
-            std::vector<double> Tvv(static_cast<size_t>(n_virt) * nso);
-            double** Freks = reel_.F_reks_MO->pointer(0);
-            C_DGEMM('T', 'N', n_virt, nso, nso, 1.0, Cv0, nmo_c, F_rhf_AO->pointer(0)[0], nso, 0.0,
-                    Tvv.data(), nso);
-            C_DGEMM('N', 'N', n_virt, n_virt, nso, 1.0, Tvv.data(), nso, Cv0, nmo_c, 0.0,
-                    &Freks[first_virt][first_virt], nmo_c);
-        }
-    }
+    assemble_F_reks();
 
     // SC = S*Ca, the AO<-MO map: F_AO = SC F_MO SC^T.
     auto SC = linalg::doublet(S_, Ca_, false, false);
 
     // Activation gate: ORBITAL activates immediately; CFM waits for gorb < gorb_thresh
-    // unless TRAH is off.
-    // True once the CFM activation gate already built this iteration's generalized Fock
-    // into F_gen_ (build_generalized_fock's single-writer workspace).
+    // unless TRAH is off. f_gen_current: the gate already built this iteration's
+    // generalized Fock into F_gen_ (single-writer workspace of build_generalized_fock).
     bool f_gen_current = false;
     if (use_gvb_diis_ && !ctrl_state_.is_active() && iteration_ >= gvb_diis_start_) {
         bool gate_passes = false;
@@ -7331,18 +7361,14 @@ void REKS::form_F() {
             // Activation resets both axes and the landing accounting in one place.
             ctrl_state_.activate();
             cfm_adapter_.reset();
-            gvb_best_Ca_.reset();
-            gvb_best_fons_.clear();
-            gvb_best_engine_memento_ = reks::EngineMemento{};
-            gvb_best_gorb_ = -1.0;
-            gvb_best_E_ = 0.0;
+            clear_gvb_best();
             gvb_prev_did_extrap_ = false;
             gvb_verdict_trips_ = 0;
             gvb_landing_count_ = 0;
             gvb_null_step_ = false;
+            gvb_landed_iter_ = -1;
             gvb_report_witness_ = GvbReportWitness::CURRENT;
             gvb_report_E_override_armed_ = false;
-            diis_controller_.arm();
             outcome_guard_.arm();
 
             if (diis_formulation_ == DIISFormulation::ORBITAL) {
@@ -7445,13 +7471,8 @@ void REKS::form_F() {
         bool basin_fire = false;
         if (!s_adjudicated && outcome_guard_.basin_transition_fire()) {
             basin_fire = true;
-            gvb_best_gorb_ = -1.0;
-            gvb_best_E_ = 0.0;
-            gvb_best_Ca_.reset();
-            gvb_best_fons_.clear();
-            gvb_best_engine_memento_ = reks::EngineMemento{};
+            clear_gvb_best();
             outcome_guard_.on_best_invalidated();
-            diis_controller_.arm();
             ctrl_state_.set_rung(QuiesceLadder::ARMED);
             if (reports(4))
                 outfile->Printf(
@@ -7573,7 +7594,11 @@ void REKS::form_F() {
             (gvb_best_gorb_ < 0.0 || gvb_diis_gorb_norm_ < gvb_best_gorb_)) {
             gvb_best_gorb_ = gvb_diis_gorb_norm_;
             gvb_best_E_ = e_sa_cur;
-            gvb_best_Ca_ = Ca_->clone();
+            gvb_best_iter_ = iteration_;
+            if (!gvb_best_Ca_) gvb_best_Ca_ = Ca_->clone();
+            else gvb_best_Ca_->copy(Ca_);
+            if (!gvb_best_eps_) gvb_best_eps_ = std::make_shared<Vector>(*epsilon_a_);
+            else gvb_best_eps_->copy(*epsilon_a_);
             gvb_best_fons_ = capture_all_fons();
             reks::StepContext snap_ctx;
             snap_ctx.Ca_ref = &Ca_ref_;
@@ -7634,6 +7659,16 @@ void REKS::form_F() {
             orbital_cap_fired_this_iter_ = false;
         }
         gvb_report_pair(gvb_report_witness_);
+
+        // Landing at MAXITER: re-evaluate the landed frame; its gorb becomes the reported gorb.
+        if (gvb_landed_iter_ == iteration_ && iteration_ >= gvb_scf_maxiter_) {
+            evaluate_frame();
+            build_F_acc_MO();
+            assemble_F_reks();
+            F_gen_ = build_generalized_fock();
+            gvb_report_gorb_ = compute_full_gradient_norm(F_gen_);
+            gvb_report_E_override_armed_ = false;
+        }
         timer_off("REKS: gvb_diis_step");
     } else {
         auto F_reks_AO = linalg::triplet(SC, reel_.F_reks_MO, SC, false, false, true);
@@ -7766,18 +7801,22 @@ SharedMatrix REKS::form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) {
     }
 
     // GVB-DIIS: rescale the commutator so rms(result) == ||g_orb||_F / nmo
-    // (stock D_CONVERGENCE units).
+    // (stock D_CONVERGENCE units). Gate: current gorb. Exported: witnessed gorb; the
+    // returned rms takes it on a landing at MAXITER.
     if (ctrl_state_.is_active() && gvb_diis_gorb_norm_ > 0.0) {
-        set_scalar_variable("REKS GORB FRO", gvb_diis_gorb_norm_);
-        const double true_rms = gorb_rms(gvb_diis_gorb_norm_);
+        const double gate_rms = gorb_rms(gvb_diis_gorb_norm_);
         // Streak advances once per iteration_; repeat calls this iteration_ are no-ops.
         if (gvb_gate_streak_iter_ != iteration_) {
             gvb_gate_streak_iter_ = iteration_;
             const bool joint = gvb_gate_dE_valid_ && std::abs(gvb_gate_dE_) < gvb_e_conv_ &&
-                               true_rms < gvb_d_conv_;
+                               gate_rms < gvb_d_conv_;
             ctrl_state_.set_gate_streak(joint ? ctrl_state_.gate_streak() + 1 : 0);
         }
-        set_scalar_variable("REKS GATE RMS", true_rms);
+        const double report_rms = gorb_rms(gvb_report_gorb_);
+        set_scalar_variable("REKS GORB FRO", gvb_report_gorb_);
+        set_scalar_variable("REKS GATE RMS", report_rms);
+        const bool terminal_landing = gvb_landed_iter_ == iteration_ && iteration_ >= gvb_scf_maxiter_;
+        const double true_rms = terminal_landing ? report_rms : gate_rms;
         double current_rms = result->rms();
         if (current_rms > 1e-15) {
             result->scale(true_rms / current_rms);
@@ -7787,7 +7826,7 @@ SharedMatrix REKS::form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) {
     return result;
 }
 
-// Build Ca_ from Fa_: iter<=0 dispatch, optional TRAH/ORB-DIIS, F_MO diag with staircase shift, SwapOrbs.
+// iter<=0: guess Ca_ from Fa_. Afterwards: the step goes to the stage buffers, the evaluated state stays live.
 void REKS::form_C(double shift) {
     timer_on("REKS: form_C");
     ScopedStage _ss_form_C(reports(4) ? &scf_iter_times_ : nullptr, "form_C");
@@ -7837,15 +7876,46 @@ void REKS::form_C(double shift) {
         return;
     }
 
+    stage_in();
+    form_C_step(shift);
+    stage_out();
+    timer_off("REKS: form_C");
+}
+
+// Stage buffers := live Ca_, eps, FONs.
+void REKS::stage_in() {
+    if (!stage_Ca_) {
+        stage_Ca_ = Ca_->clone();
+    } else {
+        stage_Ca_->copy(Ca_);
+    }
+    if (!stage_eps_) {
+        stage_eps_ = std::make_shared<Vector>(*epsilon_a_);
+    } else {
+        stage_eps_->copy(*epsilon_a_);
+    }
+    stage_fons_ = reel_.fon_state;
+}
+
+// Swaps live and stage buffers in place: live = state at stage_in, buffers = stepped state.
+void REKS::stage_out() {
+    const size_t n_C = static_cast<size_t>(Ca_->rowspi()[0]) * Ca_->colspi()[0];
+    double* C_live = Ca_->pointer(0)[0];
+    std::swap_ranges(C_live, C_live + n_C, stage_Ca_->pointer(0)[0]);
+    double* eps_live = epsilon_a_->pointer(0);
+    std::swap_ranges(eps_live, eps_live + epsilon_a_->dimpi()[0], stage_eps_->pointer(0));
+    std::swap(reel_.fon_state, stage_fons_);
+    staged_ = true;
+}
+
+// Orbital step on the live state: ORB-DIIS rotation, or TRAH step and F_MO diag with staircase shift, SwapOrbs.
+void REKS::form_C_step(double shift) {
     // ORBITAL-DIIS path (Ionova-Carter): cumulative kappa rotates Ca_, bypassing Fock-diag.
     if (ctrl_state_.is_active() && orbital_runtime_active_) {
         const int N_orb = Ca_->colspi()[0];
-        auto Ca_new = orb_adapter_.apply_rotation(
-            Ca_ref_, orbital_diis_cum_kappa_, active_mo_indices_, Ncore_, N_orb);
-        Ca_->copy(Ca_new);
+        orb_adapter_.apply_rotation(Ca_ref_, Ca_, orbital_diis_cum_kappa_, active_mo_indices_, Ncore_, N_orb);
 
-        // Eigenvalue placeholder: eps_i = (Ca_^T Fa_ Ca_)_ii via Y = Fa_ Ca_ once and a
-        // column dot per i; no full nmo x nmo congruence product is built.
+        // eps_i = (Ca_^T Fa_ Ca_)_ii via Y = Fa_ Ca_ and a column dot per i.
         {
             const int nso_orb = Ca_->rowspi()[0];
             std::vector<double> Y(static_cast<size_t>(nso_orb) * N_orb);
@@ -7865,7 +7935,6 @@ void REKS::form_C(double shift) {
             outfile->Printf("  [ORB-DIIS] iter=%d form_C: applied expm(K), max|kappa_cum|=%.4f\n",
                             iteration_, max_kappa);
         }
-        timer_off("REKS: form_C");
         return;
     }
 
@@ -7876,7 +7945,7 @@ void REKS::form_C(double shift) {
 
     int N = nmopi_[0];
 
-    // F_MO = Ca^T Fa Ca: diagonalize in current MO basis (numerical stability vs raw Fa).
+    // F_MO = Ca^T Fa Ca: diagonalized in the current MO basis.
     auto F_MO_diis = linalg::triplet(Ca_, Fa_, Ca_, true, false, false);
 
     // Freeze active-active off-diag so Fock diag does not undo TRAH rotations.
@@ -8107,8 +8176,6 @@ void REKS::form_C(double shift) {
             outfile->Printf("    eps(%d) = %10.6f\n", i, eps_p[i]);
         }
     }
-
-    timer_off("REKS: form_C");
 }
 
 void REKS::form_C_read_guess_update() {
@@ -8173,9 +8240,9 @@ void REKS::form_C_read_guess_update() {
     timer_off("REKS: form_C_read_guess_update");
 }
 
-// SAD-guess branch returns the RHF-style component energy of Da_; the converged
-// branch returns the SA total E_total = E_SA + E_pen (E_SA = sum_L C_L E_L),
-// or the stand-on-best override when armed.
+// SAD-guess branch returns the RHF-style component energy of Da_; otherwise the SA
+// total E_total = E_SA + E_pen + E_disp (E_SA = sum_L C_L E_L), or the best
+// iterate's under a stand-on-best override.
 double REKS::compute_E() {
     if (sad_ && iteration_ <= 0) {
         double one_electron_E = 2.0 * Da_->vector_dot(H_);
@@ -8272,9 +8339,11 @@ double REKS::compute_E() {
         outfile->Printf("  E_total = %20.12f\n", E_total);
     }
 
-    // Stand-on-best: report the best iterate's energy so the SCF gate sees one coherent
-    // (E, Dnorm) pair.
-    const double E_report = gvb_report_E_override_armed_ ? gvb_report_E_override_ : E_total;
+    // Stand-on-best: the best iterate's components and total replace this iteration's, so the
+    // reported energy is the best's and its components sum to it.
+    if (iteration_ == gvb_best_iter_) gvb_best_energies_ = energies_;
+    if (gvb_report_E_override_armed_) energies_ = gvb_best_energies_;
+    const double E_report = energies_["Total Energy"];
 
     // dE latch: shifts prev <- cur only on the first compute_E() call of a new iteration_.
     if (gvb_gate_E_iter_ != iteration_) {

@@ -155,6 +155,9 @@ class REKS : public HF {
     /// into reel_.F_reks_MO (symmetric).
     void assemble_F_reks_MO();
 
+    /// assemble_F_reks_MO(), then the pure-GGA virt-virt block of F_reks_MO from H + G.
+    void assemble_F_reks();
+
     /// Build the core density into reel_.D_core and the one-electron trace of
     /// every SA-referenced occupation pattern into reel_.base_density_e1.
     void build_base_densities();
@@ -352,6 +355,13 @@ class REKS : public HF {
     /// Per-iter Ca_subset("SO","OCC") cache, valid within one SCF iter (Ca_ does
     /// not change between fill and use).
     SharedMatrix C_occ_cache_;
+
+    /// Stepped state of the last form_C step (Ca, eps, FONs).
+    SharedMatrix stage_Ca_;
+    SharedVector stage_eps_;
+    std::vector<reks::studio::FONSnapshot> stage_fons_;
+    /// True between a form_C step and the head of the next form_G.
+    bool staged_ = false;
 
     /// UKS XC for microstates whose D_alpha may differ from D_beta.
     std::shared_ptr<psi::UV> uv_potential_;
@@ -573,9 +583,10 @@ class REKS : public HF {
     /// boundary-trapped and prefers the interior one.
     double fon_micro_boundary_skin_ = 0.05;
 
-    /// Best-iterate memento: the lowest-gorb iterate seen this SCF. Orbitals, FONs and engine
-    /// frame form one consistent snapshot, captured and restored together.
+    /// Best-iterate memento: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies,
+    /// FONs and engine frame form one snapshot, captured and restored together.
     SharedMatrix gvb_best_Ca_;
+    SharedVector gvb_best_eps_;
     std::vector<std::vector<double>> gvb_best_fons_;  ///< [block][i] as capture_all_fons()
     reks::EngineMemento gvb_best_engine_memento_;
     double gvb_best_gorb_ = -1.0;                  ///< -1 = no best captured yet
@@ -583,14 +594,16 @@ class REKS : public HF {
     int gvb_verdict_trips_ = 0;                    ///< Monitor-verdict rewinds this SCF
     int gvb_landing_count_ = 0;                    ///< Executed landings this SCF (any path)
     bool gvb_null_step_ = false;                   ///< One-shot: this iteration takes no step
+    int gvb_landed_iter_ = -1;                     ///< iteration of the last executed landing; -1 = none
     double gvb_best_E_ = 0.0;                      ///< E_SA at the best iterate (valid when best is set)
+    int gvb_best_iter_ = -1;                       ///< iteration of the best capture; -1 = none
+    std::map<std::string, double> gvb_best_energies_;  ///< energy components of the best iterate
 
     /// Which single iterate the reported (E, gorb) pair describes: CURRENT = the live one,
     /// REJECTED (bad/bad) on a null-step rewind, BEST (best/best) on stand-on-best paths.
     enum class GvbReportWitness { CURRENT, REJECTED, BEST };
     GvbReportWitness gvb_report_witness_ = GvbReportWitness::CURRENT;
-    bool gvb_report_E_override_armed_ = false;     ///< One-shot compute_E return override (BEST pair)
-    double gvb_report_E_override_ = 0.0;
+    bool gvb_report_E_override_armed_ = false;     ///< One-shot compute_E best-iterate energies (BEST pair)
     double gvb_report_gorb_ = 0.0;                 ///< ||g_orb||_F of the witnessed iterate (reported, not gated)
 
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
@@ -624,18 +637,21 @@ class REKS : public HF {
     mutable std::array<bool, kPrintedAnalysisCount> printed_analysis_{};
     void mark_printed(PrintedAnalysis a) const { printed_analysis_[a] = true; }
 
-    /// Restore the best iterate (orbitals, FONs, engine frame), flush the engine's DIIS history,
-    /// flag the null step, record the landing iteration and the witness.
+    /// Restore the best iterate (orbitals, orbital energies, FONs, engine frame), flush the engine's
+    /// DIIS history, flag the null step, record the landing iteration in gvb_landed_iter_ and the witness.
     /// retain_history keeps the subspace minus its newest vector instead of flushing; for the
     /// frame-relative ORB history it holds only when the best memento anchor bitwise-matches
     /// the current anchor.
     void execute_landed_rewind(GvbReportWitness witness, bool retain_history = false);
+    /// Drop the best iterate and its engine memento, and re-arm the trajectory monitors.
+    void clear_gvb_best();
 
     /// Per-run convergence quality: wfn variables + the [QUALITY] trace line.
     void report_convergence_quality();
     /// Apply the witness to the reported pair: gvb_report_gorb_ takes gvb_best_gorb_ under BEST,
-    /// which also arms the one-shot compute_E override with gvb_best_E_, and gvb_diis_gorb_norm_
-    /// under CURRENT/REJECTED, which disarm it. The gated member is never written here.
+    /// which also arms the one-shot compute_E override, or gvb_diis_gorb_norm_ under
+    /// CURRENT/REJECTED, which disarms it. The gated member is never written here.
+    /// A landing at MAXITER overrides the pair after it with the re-evaluated landed frame.
     void gvb_report_pair(GvbReportWitness witness);
 
     reks::DiisController diis_controller_;
@@ -657,7 +673,8 @@ class REKS : public HF {
     reks::OrbitalDIISEngine orbital_diis_;
     reks::CfmAdapter cfm_adapter_{&gvb_diis_};
     reks::OrbAdapter orb_adapter_{&orbital_diis_};
-    /// Live ORBITAL frame: Ca_ = Ca_ref_ * exp(K(orbital_diis_cum_kappa_)). Ca_ref_ is set
+    /// ORBITAL frame of the stepped state: Ca_ = Ca_ref_ * exp(K(orbital_diis_cum_kappa_)); holds for the
+    /// live Ca_ from the head of form_G to the step, not between the step and the next head. Ca_ref_ is set
     /// at ORBITAL activation and re-anchored to Ca_ (kappa -> 0) on every engine restart.
     SharedMatrix Ca_ref_;
     std::vector<double> orbital_diis_cum_kappa_;   ///< Packed non-redundant pairs (size n_nonred)
@@ -755,6 +772,18 @@ class REKS : public HF {
     /// iter<=0 form_C on a trusted READ guess: no-op on Ca_, copies F_MO diagonal
     /// into epsilon_a_.
     void form_C_read_guess_update();
+
+    /// Copies the live Ca_, epsilon_a_ and reel_.fon_state into the stage buffers.
+    void stage_in();
+    /// Swaps live state and stage buffers in place and sets staged_.
+    void stage_out();
+    /// Orbital step of form_C for iteration > 0: ORB-DIIS rotation, or TRAH step and F_MO diag.
+    void form_C_step(double shift);
+
+    /// Core/base densities and Da_ of the live Ca_.
+    void form_frame_densities();
+    /// form_frame_densities, then the SA microstate Focks, C_L and E_L of the live state.
+    void evaluate_frame();
 
     /// Validate reel_ array sizes against the catalog (base-density count,
     /// SA microstate count); throws on mismatch. Allocates nothing.
@@ -1086,7 +1115,7 @@ class REKS : public HF {
     /// in order), then seeds the remaining cols from X. Returns the surviving loaded count.
     static int complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
                                       int n_loaded, int h);
-    void form_D() override;
+    void form_D() override;           ///< form_frame_densities unless the live state is staged (already evaluated)
     void form_G() override;
     void form_V() override;           ///< Use UV for spin-polarized XC
     void form_F() override;
@@ -1365,11 +1394,12 @@ class REKS : public HF {
     }
 
     /// True while the GVB-DIIS joint (dE, rms) gate still needs further consecutive iterations
-    /// to reach REKS_GVB_GATE_STREAK; false whenever the controller is inactive.
+    /// to reach REKS_GVB_GATE_STREAK, and on an iteration that executed a GVB-DIIS landing;
+    /// false otherwise, and whenever the controller is inactive.
     [[nodiscard]] bool convergence_held() const override {
-        return ctrl_state_.is_active() && ctrl_state_.gate_streak() < gvb_gate_streak_req_;
+        return ctrl_state_.is_active() &&
+               (ctrl_state_.gate_streak() < gvb_gate_streak_req_ || gvb_landed_iter_ == iteration_);
     }
-
 };
 
 }  // namespace scf
