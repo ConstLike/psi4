@@ -1,0 +1,135 @@
+#! REKS analytic gradients vs directional 5-point FD: HF SA and SI S0/S1/S2, BHHLYP T1, BLYP/DF S0, HF S1 with point charges, H4 (4,4) S0/S2, psi4 findif with restart_file; NAC identities.
+
+import numpy as np
+
+# D = [8 (E(+h) - E(-h)) - (E(+2h) - E(-2h))] / (12 h) vs g . v, h = 0.0025 bohr; stencil error < 1e-10.
+# HF: |analytic - FD| < 3e-10 -> tol 1e-6.
+# DFT/SG1: no grid-weight derivative, 3.8e-7 (BHHLYP T1), 3.9e-6 (BLYP S0) -> tol 1e-5.
+# psi4 findif (5 points, 0.0025): truncation 6e-8 -> tol 1e-6.
+h = 0.0025
+fd_tol, fd_tol_dft = 1.0e-6, 1.0e-5
+
+R_h2o = np.array([[0.00, 0.05, 0.22],
+                  [0.00, 1.45, -0.88],
+                  [0.00, -1.38, -0.97]])
+v_h2o = np.array([0.11, -0.23, 0.31, -0.41, 0.17, 0.05, 0.29, -0.13, -0.37]).reshape(3, 3)
+v_h2o /= np.linalg.norm(v_h2o)
+R_h4 = np.array([[0.00, 0.00, 0.00],
+                 [0.10, 0.00, 1.70],
+                 [0.00, 1.55, 2.45],
+                 [-0.15, 1.65, 4.20]])
+v_h4 = np.array([0.21, -0.13, 0.34, -0.27, 0.19, -0.08, 0.15, -0.31, 0.22, -0.09, 0.25, -0.33]).reshape(4, 3)
+v_h4 /= np.linalg.norm(v_h4)
+point_charges = [[-0.8, [3.1, 0.4, 1.2]], [0.4, [4.2, -0.6, 2.0]], [0.4, [3.6, 1.5, -0.3]]]
+
+
+def molecule_at(symbols, R):
+    return geometry("0 1\nunits bohr\nsymmetry c1\nno_com\nno_reorient\n" + "\n".join(
+        f"{s} {x:.12f} {y:.12f} {z:.12f}" for s, (x, y, z) in zip(symbols, R)))
+
+
+def setup(options):
+    core.clean_options()
+    set_num_threads(1)
+    set_options(options)
+
+
+def directional_fd(symbols, R, v, options, method, read, **kwargs):
+    E = {}
+    for k in (-2, -1, 1, 2):
+        mol = molecule_at(symbols, R + k * h * v)
+        setup(options)
+        E[k] = read(energy(method, molecule=mol, return_wfn=True, **kwargs)[1])
+    return (8.0 * (E[1] - E[-1]) - (E[2] - E[-2])) / (12.0 * h)
+
+
+def analytic(symbols, R, options, method, **kwargs):
+    mol = molecule_at(symbols, R)
+    setup(options)
+    return gradient(method, dertype=1, molecule=mol, return_wfn=True, **kwargs)
+
+
+def along(g, v):
+    return float(np.sum(np.asarray(g) * v))
+
+
+def ssr(wfn, roots, key="SSR ENERGIES K=0"):
+    return wfn.array_variable(key).np.ravel()[roots]
+
+
+h2o_pk = {"basis": "6-31g", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+          "e_convergence": 1e-11, "d_convergence": 1e-10, "dft_grid_name": "sg1"}
+
+# H2O REKS(2,2)/6-31G HF: SA and SI S0, S1, S2 gradients; NAC: d = model + residual, sum_A d_A^IJ = -p_IJ.
+fd = directional_fd("OHH", R_h2o, v_h2o, h2o_pk, "hf",
+                    lambda w: np.concatenate([[w.energy()], ssr(w, [0, 1, 2])]))
+g_sa, _ = analytic("OHH", R_h2o, h2o_pk, "hf")
+compare_values(fd[0], along(g_sa.np, v_h2o), fd_tol, "HF SA gradient: analytic = FD")  #TEST
+
+g_s0, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[-1]], "si_reks_nac": ["all"],
+                                    "reks_report_level": 5, "print": 2}, "hf")
+g_roots = [wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np for m in range(3)]
+compare_values(fd[1:], np.array([along(g, v_h2o) for g in g_roots]), fd_tol, "HF SI S0, S1, S2 gradients: analytic = FD")  #TEST
+compare_values(g_roots[0], g_s0.np, 12, "SI_REKS_GRAD [[-1]]: gradient() returns the S0 gradient")  #TEST
+compare_values(ssr(wfn, 0), variable("CURRENT ENERGY"), 10, "SI_REKS_GRAD [[-1]]: CURRENT ENERGY = E(S0)")  #TEST
+compare_values(0.0, max(float(np.abs(g.sum(axis=0)).max()) for g in g_roots), 9, "SI root gradients: translational sums vanish")  #TEST
+
+p_vel = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np
+nac = {}
+for row, (I, J) in enumerate([(0, 1), (0, 2), (1, 2)]):
+    nac[I, J] = wfn.array_variable(f"SSR NAC {I} {J} CASSETTE 0").np
+    model = wfn.array_variable(f"SSR NAC MODEL {I} {J} CASSETTE 0").np
+    resid = wfn.array_variable(f"SSR NAC RESIDUAL {I} {J} CASSETTE 0").np
+    compare_values(model + resid, nac[I, J], 9, f"NAC {I} {J}: d = model + residual")  #TEST
+    compare_values(-p_vel[row], nac[I, J].sum(axis=0), 7, f"NAC {I} {J}: sum_A d_A = -p_{I}{J}")  #TEST
+compare_values(0.1297, float(np.linalg.norm(nac[0, 1].sum(axis=0))), 4, "NAC 0 1: |sum_A d_A| nonzero")  #TEST
+
+# Reversed pair NAC: d_10 = -s d_01, s = relative S0*S1 phase of the two runs from p_01.
+_, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_nac": [[1, 0]]}, "hf")
+d10 = wfn.array_variable("SSR NAC 1 0 CASSETTE 0").np
+s = np.sign(p_vel[0] @ wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0])
+compare_values(-s * nac[0, 1], d10, 9, "NAC [[1, 0]]: d_10 = -s d_01")  #TEST
+compare_values(wfn.array_variable("SSR NAC MODEL 1 0 CASSETTE 0").np + wfn.array_variable("SSR NAC RESIDUAL 1 0 CASSETTE 0").np,  #TEST
+               d10, 9, "NAC [[1, 0]]: d = model + residual")  #TEST
+
+# BHHLYP, singlet + triplet SA, T1 gradient (cassette 1, 2S = 2).
+trip = {**h2o_pk, "sa_reks_configs": [[0, 1], [0]], "sa_reks_weights": [1/3, 1/3, 1/3],
+        "si_reks_configs": [[[0, 1]], [[0]]]}
+key_t = "REKS SECTOR 1 SSR ENERGIES K=1"
+fd = directional_fd("OHH", R_h2o, v_h2o, trip, "bhhlyp", lambda w: ssr(w, 0, key_t))
+g, wfn = analytic("OHH", R_h2o, {**trip, "si_reks_grad": [[], [0]]}, "bhhlyp")
+compare_values(fd, along(g.np, v_h2o), fd_tol_dft, "BHHLYP T1 gradient (2S = 2): analytic = FD")  #TEST
+compare_values(ssr(wfn, 0, key_t), variable("CURRENT ENERGY"), 10, "BHHLYP T1: CURRENT ENERGY = E(T1)")  #TEST
+
+# BLYP/DF S0 gradient.
+df = {**h2o_pk, "scf_type": "df", "d_convergence": 5e-10}
+fd = directional_fd("OHH", R_h2o, v_h2o, df, "blyp", lambda w: ssr(w, 0))
+g, _ = analytic("OHH", R_h2o, {**df, "si_reks_grad": [[0]]}, "blyp")
+compare_values(fd, along(g.np, v_h2o), fd_tol_dft, "BLYP DF S0 gradient: analytic = FD")  #TEST
+
+# HF S1 gradient with three point charges; REKS_GRAD_DEGEN_TOL above every gap.
+fd = directional_fd("OHH", R_h2o, v_h2o, h2o_pk, "hf", lambda w: ssr(w, 1), external_potentials=point_charges)
+g, _ = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[1]], "reks_cpreks_conv": 1e-10, "reks_cpreks_maxiter": 60,
+                               "reks_grad_degen_tol": 1.0}, "hf", external_potentials=point_charges)
+compare_values(fd, along(g.np, v_h2o), fd_tol, "HF S1 gradient with external point charges: analytic = FD")  #TEST
+
+# H4 REKS(4,4) bent chain: S0 and S2 gradients (S2 gaps 0.058, 0.172 Eh).
+h4 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "reks_m_fon": 1.99999999,
+      "e_convergence": 1e-11, "d_convergence": 1e-10}
+fd = directional_fd("HHHH", R_h4, v_h4, h4, "hf", lambda w: ssr(w, [0, 2]))
+_, wfn = analytic("HHHH", R_h4, {**h4, "si_reks_grad": [[0, 2]]}, "hf")
+compare_values(fd, np.array([along(wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np, v_h4) for m in (0, 2)]),  #TEST
+               fd_tol, "H4 (4,4) SI S0, S2 gradients: analytic = FD")  #TEST
+
+# STO-3G SI S0: dertype=0 vs dertype=1, RHF guess from restart_file.
+mol = molecule_at("OHH", R_h2o)
+setup({"basis": "sto-3g", "reference": "rhf", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10})
+_, rhf = energy("hf", molecule=mol, return_wfn=True)
+rhf.to_file("h2o_rhf.wfn")
+sto = {"basis": "sto-3g", "reference": "reks", "reks": [2, 2], "scf_type": "pk", "guess": "read",
+       "e_convergence": 1e-11, "d_convergence": 1e-10, "si_reks_grad": [[0, 1]], "points": 5, "disp_size": 0.0025}
+setup(sto)
+g_fd = gradient("hf", dertype=0, molecule=mol, restart_file="h2o_rhf.wfn.npy")
+setup(sto)
+g_an = gradient("hf", dertype=1, molecule=mol, restart_file="h2o_rhf.wfn.npy")
+compare_values(g_an.np, g_fd.np, fd_tol, "dertype=0 (findif, restart_file) = dertype=1, SI S0")  #TEST

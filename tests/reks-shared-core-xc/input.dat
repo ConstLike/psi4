@@ -1,0 +1,52 @@
+#! SI-REKS(2,2)/6-31G(d) S0 energy and gradient of C2H4 (R_CC = 1.45 A) + Ar, BLYP and SVWN on SG1, 16 core orbitals in the shared-core XC path; translational sum rule.
+
+import numpy as np
+
+ref = {                                                                                     #TEST
+    "blyp": (-606.021999708098,                                                             #TEST
+             [[0.0002870716, 0.0000385504, 0.0935950242],                                   #TEST
+              [0.0002753192, 0.0000014060, -0.0936617965],                                  #TEST
+              [0.0000320127, -0.0059842190, -0.0015103733],                                 #TEST
+              [0.0000053753, 0.0059845911, -0.0015313514],                                  #TEST
+              [0.0000444547, -0.0059830838, 0.0015302458],                                  #TEST
+              [0.0000182478, 0.0059979342, 0.0015687002],                                   #TEST
+              [-0.0006624811, -0.0000551789, 0.0000095509]]),                               #TEST
+    "svwn": (-604.367940161996,                                                             #TEST
+             [[-0.0005300665, 0.0000030665, 0.1076854097],                                  #TEST
+              [-0.0003881897, -0.0000338468, -0.1077813605],                                #TEST
+              [-0.0000159347, -0.0073803715, -0.0015668554],                                #TEST
+              [-0.0000140473, 0.0073518988, -0.0015781036],                                 #TEST
+              [0.0000190142, -0.0073619939, 0.0015747366],                                  #TEST
+              [0.0000110919, 0.0073584648, 0.0016083654],                                   #TEST
+              [0.0009181321, 0.0000627822, 0.0000578078]]),                                 #TEST
+}                                                                                           #TEST
+
+c2h4_ar = geometry("""
+    0 1
+    C   0.000  0.000   0.725
+    C   0.000  0.000  -0.725
+    H   0.000  0.925   1.290
+    H   0.000 -0.925   1.290
+    H   0.000  0.925  -1.290
+    H   0.000 -0.925  -1.290
+    Ar  3.800  0.300   0.200
+    symmetry c1
+    no_com
+    no_reorient
+    """)
+
+for func in ("blyp", "svwn"):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": "6-31g(d)", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "e_convergence": 10, "d_convergence": 8, "dft_grid_name": "sg1",
+                 "sa_reks_configs": ["PPS1", "OSS1"], "sa_reks_weights": [0.5, 0.5],
+                 "si_reks_configs": [[0, 1, 2]], "si_reks_grad": [[0]]})
+    g, wfn = gradient(func, molecule=c2h4_ar, return_wfn=True)
+    g = np.asarray(g)
+    compare_integers(16, int(np.asarray(wfn.array_variable("REKS NCORE"))[0, 0]), f"{func}: 16 core orbitals")  #TEST
+    compare_values(ref[func][0], np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()[0], 8,  #TEST
+                   f"{func}: SSR S0 energy")                                                #TEST
+    compare_values(np.array(ref[func][1]), g, 7, f"{func}: SSR S0 gradient")               #TEST
+    compare_values(np.zeros(3), g.sum(axis=0), 10, f"{func}: translational sum rule")      #TEST

@@ -62,7 +62,7 @@ runs = {"closed": ("GVB-DIIS ORB", "GVB-DIIS CFM"),
         "opening": ("TRAH", "GVB-DIIS ORB", "GVB-DIIS CFM"),
         "open": ("GVB-DIIS ORB", "GVB-DIIS CFM")}
 for regime, regime_solvers in runs.items():
-    e_ref, fon_ref, ssr0, ssr2, ssr4 = ref[regime]
+    e_ref, fon_ref, ssr0, ssr2, ssr4 = ref[regime]  #TEST
     a = spacing[regime]
     h4_chain([-1.5 * a, -0.5 * a, 0.5 * a, 1.5 * a])
     for solver in regime_solvers:

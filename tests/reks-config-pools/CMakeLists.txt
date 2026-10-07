@@ -2,4 +2,4 @@ include(TestingMacros)
 
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../reks-h4-fon-regimes/h4_opening.json DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 
-add_regression_test(reks-config-pools "psi;reks;noc1")
+add_regression_test(reks-config-pools "psi;quicktests;reks")

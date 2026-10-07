@@ -1,0 +1,192 @@
+#! REKS spin sectors 2S > 0: bent H4 REKS(4,4)/6-31G HF (SA 2S = 0, 2, 4) and linear H6 REKS(6,6)/6-31G HF (SI 2S = 2, 4, 6); triplet NAC and analysis identities, sector gradients and relaxed dipole vs finite differences.
+
+import json
+import numpy as np
+
+ref = {                                                                                       #TEST
+    "h4 E_SA": -1.773459250286,                                                               #TEST
+    "h4 S": [-2.068681211809, -1.896747697456, -1.735136987020],                              #TEST
+    "h4 T full": [-2.001953890510, -1.942275891030, -1.695222440218, -1.678965094857,         #TEST
+                  -1.570497082844, -1.494393955396, -1.466076537717, -1.453505096485,         #TEST
+                  -1.431391444224, -1.247855597790, -1.236099122582],                         #TEST
+    "h4 T_PPS1": -1.713898252432,                                                             #TEST
+    "h4 Q1": -1.881872742835,                                                                 #TEST
+    "h4 mu T1": [-0.000859106002, -0.001900190867, 0.018816256112],                           #TEST
+    "h4 |mu T1T2|": 0.008073372970,                                                           #TEST
+    "h4 E_SA 2 schemes": -1.759692700449,                                                     #TEST
+    "h6 E_SA": -2.636351755169,                                                               #TEST
+    "h6 T": [-2.995182859245, -2.903712525542, -2.875365126365],                              #TEST
+    "h6 Q": [-2.979575084000, -2.892781937366, -2.875263571618],                              #TEST
+    "h6 Sx1": -2.910709644788,                                                                #TEST
+}                                                                                             #TEST
+atol = {"E_SA": 1.0e-8, "mu": 2.0e-6}                                                         #TEST
+
+BOHR = psi4.constants.bohr2angstroms
+X_H4 = np.array([[0.00, 0.00, 0.00], [0.10, 0.85, 1.25], [0.00, 0.05, 2.65], [0.15, 0.95, 3.95]]) / BOHR
+V_H4 = np.array([[0.3, -0.1, 0.2], [-0.4, 0.5, 0.1], [0.2, 0.3, -0.6], [-0.1, -0.7, 0.3]])
+V_H4 /= np.linalg.norm(V_H4)
+Z_H6 = np.array([(i - 2.5) * 2.0 for i in range(6)]) / BOHR
+V_H6 = np.array([0.3, -0.5, 0.1, 0.4, -0.2, 0.6])
+V_H6 /= np.linalg.norm(V_H6)
+H_FD = 0.01
+F_FF = 1.0e-3
+U_FF = np.array([1.0, 2.0, -2.0]) / 3.0
+
+SA44 = {"sa_reks_2spin": [0, 2, 4], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], ["T_PPS1"], [0]]}
+SI44 = {"si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["T_PPS1"], ["full"]], [["full"]]]}
+SA66 = {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]}
+QUIET = {"si_reks_analysis": [], "si_reks_print_states": 0}
+vals = {}
+
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def h4(X):
+    rows = [f"H {x:.12f} {y:.12f} {z:.12f}" for x, y, z in X]
+    return geometry("\n".join(["0 1"] + rows[:2] + ["--", "0 1"] + rows[2:]
+                              + ["units bohr", "symmetry c1", "no_com", "no_reorient"]), name="h4_bent")
+
+
+def h6(z):
+    rows = [f"H 0.0 0.0 {zz:.12f}" for zz in z]
+    return geometry("\n".join(["0 1"] + rows + ["units bohr", "symmetry c1", "no_com", "no_reorient"]), name="h6_chain")
+
+
+def reks(system, X, options, grad=False):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    if system == "h4":
+        h4(X)
+        restart = seed("h4_bent")
+        space = [4, 4]
+    else:
+        h6(X)
+        restart = seed("h6_R2.000_6-31g")
+        space = [6, 6]
+    set_options({"basis": "6-31g", "reference": "reks", "reks": space, "reks_m_fon": 1.99999999,
+                 "scf_type": "pk", "e_convergence": 10, "d_convergence": 9, "guess": "read",
+                 "reks_use_trah": False, "reks_gvb_diis": True, **options})
+    run = gradient if grad else energy
+    return run("hf", restart_file=restart, return_wfn=True)
+
+
+def stencil(e):
+    return (e[-2] - 8.0 * e[-1] + 8.0 * e[1] - e[2]) / 12.0
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np)
+
+
+# (4,4) triplets: T1-T2 NAC, relaxed properties of T1..T2, 2S = 2 analysis.
+# Cassettes: K=0 2S=0 full, K=1 2S=2 [T_PPS1], K=2 2S=2 full, K=3 2S=4 (TT_SPS_0).
+g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[0, 1]],
+                           "si_reks_property_for": [[], [], ["T1..T2"], []]}, grad=True)
+E_T = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()
+vals["h4 E_SA"] = wfn.variable("SCF TOTAL ENERGY")
+vals["h4 S"] = arr(wfn, "SSR ENERGIES K=0").ravel()[:3]
+vals["h4 T full"] = E_T
+vals["h4 T_PPS1"] = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
+vals["h4 Q1"] = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=3").ravel()[0]
+compare_values(E_T[0], variable("CURRENT ENERGY"), 1.0e-10, "CURRENT ENERGY = T1 of cassette 2")  #TEST
+compare_values([0.0, 2.0, 2.0, 4.0], [wfn.variable(f"SSR CASSETTE 2S K={K}") for K in range(4)], 1.0e-12,  #TEST
+               "cassette spins 2S = 0, 2, 2, 4")  #TEST
+
+d = arr(wfn, "SSR NAC 0 1 CASSETTE 2")
+model = arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 2")
+resid = arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 2")
+p01 = arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0]
+compare_values(model + resid, d, 1.0e-10, "T1-T2 NAC: d_full = model + residual")  #TEST
+compare_values(-p01, d.sum(axis=0), 1.0e-9, "T1-T2 NAC: translational sum rule sum_A d_A = -p_01")  #TEST
+compare_values(1, int(float(np.abs(d).max()) > 1.0e-2), "T1-T2 NAC is not zero")  #TEST
+
+for k in (0, 1):
+    q = arr(wfn, f"SSR ROOT {k} RELAXED MULLIKEN CHARGES CASSETTE 2")
+    compare_values(0.0, float(q.sum()), 1.0e-9, f"T{k + 1} relaxed Mulliken charges sum to 0")  #TEST
+compare_values(0, int(wfn.has_array_variable("SSR ROOT 2 RELAXED DIPOLE CASSETTE 2")),  #TEST
+               "SI_REKS_PROPERTY_FOR T1..T2 stops at T2")  #TEST
+
+n_T = E_T.size
+pairs = [(I, J) for I in range(n_T) for J in range(I + 1, n_T)]
+occ = arr(wfn, "REKS SECTOR 1 SSR NATURAL OCCUPATIONS K=2")
+tdm = arr(wfn, "REKS SECTOR 1 SSR TRANSITION DIPOLES K=2")
+fosc = arr(wfn, "REKS SECTOR 1 SSR OSCILLATOR STRENGTHS K=2").ravel()
+f_tdm = np.array([2.0 / 3.0 * (E_T[J] - E_T[I]) * tdm[p] @ tdm[p] for p, (I, J) in enumerate(pairs)])
+compare_values(4.0 * np.ones(n_T), occ.sum(axis=1), 1.0e-9, "2S=2: natural occupations sum to 4")  #TEST
+compare_values(f_tdm, fosc, 1.0e-10, "2S=2: f_IJ = 2/3 (E_J - E_I) |mu_IJ|^2 over all pairs")  #TEST
+for name in ("MULLIKEN CHARGES", "LOWDIN CHARGES", "TRANSITION MULLIKEN CHARGES", "TRANSITION LOWDIN CHARGES"):
+    q = arr(wfn, f"REKS SECTOR 1 SSR {name} K=2")
+    compare_values(np.zeros(q.shape[0]), q.sum(axis=1), 1.0e-9, f"2S=2: {name.lower()} sum to 0")  #TEST
+compare_values(1, int(wfn.has_array_variable("REKS SECTOR 1 SSR FCD MULLIKEN COUPLINGS 1 2 K=2")),  #TEST
+               "2S=2: fragment couplings of fragments 1 and 2 stored")  #TEST
+vals["h4 mu T1"] = arr(wfn, "REKS SECTOR 1 SSR PERMANENT DIPOLES K=2")[0]
+vals["h4 |mu T1T2|"] = float(np.linalg.norm(tdm[0]))
+
+# Reversed pair: d_10 = -s d_01, s = ratio of the T1*T2 phase products of the two runs, from <T1|nabla|T2>.
+_, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_VEL"],
+                           "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[1, 0]]}, grad=True)
+s = np.sign(p01 @ arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0])
+compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
+
+# (4,4) gradients of T_PPS1 (cassette 1, followed root) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.
+g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [0], [], [0]],
+                           "si_reks_property_for": [[], ["T1"], [], []]}, grad=True)
+g_T = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 1")
+g_Q = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 3")
+mu_T = arr(wfn, "SSR ROOT 0 RELAXED DIPOLE CASSETTE 1").ravel()
+compare_values(g_T, g.np, 1.0e-12, "gradient() returns the T_PPS1 state gradient")  #TEST
+for label, gr in (("T_PPS1", g_T), ("Q1", g_Q)):  #TEST
+    compare_values(np.zeros(3), gr.sum(axis=0), 1.0e-10, f"{label} gradient: translational sum")  #TEST
+    compare_values(np.zeros(3), np.cross(X_H4, gr).sum(axis=0), 1.0e-9, f"{label} gradient: rotational sum")  #TEST
+
+e_T, e_Q = {}, {}
+for s in (-2, -1, 1, 2):
+    _, w = reks("h4", X_H4 + s * H_FD * V_H4, {**SA44, **SI44, **QUIET})
+    e_T[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
+    e_Q[s] = arr(w, "REKS SECTOR 2 SSR ENERGIES K=3").ravel()[0]
+compare_values(stencil(e_T) / H_FD, float((g_T * V_H4).sum()), 1.0e-6, "T_PPS1 gradient vs 5-point FD, h = 0.01")  #TEST
+compare_values(stencil(e_Q) / H_FD, float((g_Q * V_H4).sum()), 1.0e-6, "Q1 gradient vs 5-point FD, h = 0.01")  #TEST
+
+e_F = {}
+for s in (-2, -1, 1, 2):
+    _, w = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "perturb_h": True, "perturb_with": "dipole",
+                             "perturb_dipole": list(s * F_FF * U_FF)})
+    e_F[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
+compare_values(stencil(e_F) / F_FF, float(mu_T @ U_FF), 1.0e-6, "T_PPS1 relaxed dipole vs 5-point finite field")  #TEST
+
+# (4,4) SA over two pairing schemes
+e_sa, wfn = reks("h4", X_H4, {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "PPS2", "OSS3", "OSS4"], "reks_report_level": 3})
+compare_values([0.0, 0.0, 1.0, 1.0], arr(wfn, "REKS FON META")[0], 1.0e-12, "SA pool: geminals of schemes 0 and 1")  #TEST
+vals["h4 E_SA 2 schemes"] = e_sa
+
+# (6,6) H6: SI energies 2S = 2, 4, 6; 2S = 6 gradient vs FD
+SI66 = {"si_reks_2spin": [2, 4, 6], "si_reks_configs": [[["full"]], [["full"]], [["full"]]]}
+e_sa, wfn = reks("h6", Z_H6, {**SA66, **SI66})
+compare_values([2.0, 4.0, 6.0], [wfn.variable(f"SSR CASSETTE 2S K={K}") for K in range(3)], 1.0e-12,  #TEST
+               "(6,6) cassette spins 2S = 2, 4, 6")  #TEST
+vals["h6 E_SA"] = e_sa
+vals["h6 T"] = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[:3]
+vals["h6 Q"] = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=1").ravel()[:3]
+vals["h6 Sx1"] = arr(wfn, "REKS SECTOR 3 SSR ENERGIES K=2").ravel()[0]
+
+SI66_6 = {"si_reks_2spin": [6], "si_reks_configs": [[["full"]]]}
+g, wfn = reks("h6", Z_H6, {**SA66, **SI66_6, "si_reks_grad": [[0]]}, grad=True)
+g_6 = g.np
+compare_values(np.zeros(3), g_6.sum(axis=0), 1.0e-10, "(6,6) 2S=6 gradient: translational sum")  #TEST
+e_6 = {}
+for s in (-2, -1, 1, 2):
+    _, w = reks("h6", Z_H6 + s * H_FD * V_H6, {**SA66, **SI66_6, **QUIET})
+    e_6[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
+compare_values(stencil(e_6) / H_FD, float(g_6[:, 2] @ V_H6), 1.0e-6, "(6,6) 2S=6 gradient vs 5-point FD, h = 0.01")  #TEST
+
+for k in ref:  #TEST
+    tol = atol["E_SA"] if "E_SA" in k else (atol["mu"] if "mu" in k else 1.0e-5)  #TEST
+    compare_values(ref[k], vals[k], tol, k)  #TEST

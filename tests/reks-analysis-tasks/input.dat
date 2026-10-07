@@ -1,0 +1,224 @@
+#! SI-REKS(2,2)/6-31G HeH+ (two fragments, R = 1.5 A): SI_REKS_ANALYSIS tasks, CHANGE_MIN, STORE/PRINT_STATES, ghost fragment, REKS_EKT_OCC_TOL, REKS_CI_TOPOGRAPHY_GAP.
+
+import numpy as np
+
+TOL = 1.0e-10
+
+ref_ssr = np.array([-2.853854857837, -2.406118658694, -0.909590274043])    #TEST
+ref_sa = -2.627499142924                                                       #TEST
+
+heh = geometry("""
+    0 1
+    He 0.0 0.0 0.0
+    --
+    1 1
+    H 0.0 0.0 1.5
+    symmetry c1
+    no_com
+    no_reorient
+    """)
+he_ghost_h = heh.extract_subsets(1, 2)
+
+BASE = {"basis": "6-31g", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+        "e_convergence": 10, "d_convergence": 8, "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [0.5, 0.5], "si_reks_configs": [[0, 1, 2]]}
+
+
+def reks(extra=None, molecule=heh, driver=energy):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    set_options({**BASE, **(extra or {})})
+    _, wfn = driver("hf", molecule=molecule, return_wfn=True)
+    return wfn
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name))
+
+
+def ssr_arrays(wfn):
+    return {k: arr(wfn, k) for k in wfn.array_variables() if k.startswith("SSR") and k.endswith("K=0")}
+
+
+def max_dev(ref, val, keys):
+    return max([float(np.abs(ref[k] - val[k]).max()) for k in keys] + [0.0])
+
+
+# Default SI_REKS_ANALYSIS: every block except multipoles of order > 2.
+w_all = reks()
+A = ssr_arrays(w_all)
+E_sa = w_all.energy()
+compare_values(ref_sa, E_sa, 8, "SA-REKS energy")                                        #TEST
+compare_values(ref_ssr, A["SSR ENERGIES K=0"].ravel(), 7, "SSR energies S0, S1, S2")    #TEST
+
+# sum q = +1, sum q_trans = 0, Mayer/Wiberg symmetric, sum n_occ = 2, sum NTO weights = 1.
+n_rep = 3
+for kind in ("MULLIKEN", "LOWDIN"):  #TEST
+    compare_values(np.ones(n_rep), A[f"SSR {kind} CHARGES K=0"].sum(axis=1), TOL, f"{kind} charges sum to +1")  #TEST
+    compare_values(np.zeros(n_rep), A[f"SSR TRANSITION {kind} CHARGES K=0"].sum(axis=1), TOL,  #TEST
+                   f"{kind} transition charges sum to 0")                                #TEST
+for name in ("MAYER INDICES", "WIBERG LOWDIN INDICES"):
+    B = A[f"SSR {name} K=0"].reshape(n_rep, 2, 2)
+    compare_values(0.0, float(np.abs(B - B.transpose(0, 2, 1)).max()), TOL, f"{name.lower()} symmetric")  #TEST
+compare_values(2.0 * np.ones(n_rep), A["SSR NATURAL OCCUPATIONS K=0"].sum(axis=1), TOL,  #TEST
+               "natural occupations sum to 2")                                           #TEST
+compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS K=0"].sum(axis=1), TOL, "NTO weights sum to 1")  #TEST
+
+# FCD: V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), D = q(He) - q(H)
+# (state charges on the diagonal, transition charges off it).
+E = A["SSR ENERGIES K=0"].ravel()
+pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
+for kind in ("LOWDIN", "MULLIKEN"):
+    qs, qt = A[f"SSR {kind} CHARGES K=0"], A[f"SSR TRANSITION {kind} CHARGES K=0"]
+    D = np.diag(qs[:, 0] - qs[:, 1])
+    for t, (I, J) in enumerate(pairs):
+        D[I, J] = D[J, I] = qt[t, 0] - qt[t, 1]
+    V = A[f"SSR FCD {kind} COUPLINGS 1 2 K=0"]
+    dev = max(abs(V[I, J] - (E[J] - E[I]) * D[I, J] / np.sqrt((D[I, I] - D[J, J])**2 + 4 * D[I, J]**2))
+              for I, J in pairs)
+    compare_values(0.0, dev, TOL, f"FCD {kind} couplings vs two-state formula")          #TEST
+
+# Each task alone: stored blocks = standard set (TRANSITION_DIPOLE, NO_OCCUPATIONS) + its
+# blocks; energy and values equal to the default run.
+w_std = reks({"si_reks_analysis": []})
+std = set(ssr_arrays(w_std))
+blocks = {
+    "DIPOLE": ["SSR PERMANENT DIPOLES", "SSR DIFFERENCE DIPOLES"],
+    "QUADRUPOLE": ["SSR QUADRUPOLES", "SSR TRACELESS QUADRUPOLES"],
+    "TRANSITION_DIPOLE": [],
+    "TRANSITION_QUADRUPOLE": ["SSR TRANSITION QUADRUPOLES"],
+    "E_TDM_VEL": ["SSR VELOCITY TRANSITION DIPOLES", "SSR OSCILLATOR STRENGTHS VELOCITY"],
+    "M_TDM": ["SSR MAGNETIC TRANSITION DIPOLES", "SSR ROTATORY STRENGTHS"],
+    "MULLIKEN_CHARGES": ["SSR MULLIKEN CHARGES"],
+    "LOWDIN_CHARGES": ["SSR LOWDIN CHARGES"],
+    "TRANSITION_CHARGES": ["SSR TRANSITION MULLIKEN CHARGES", "SSR TRANSITION LOWDIN CHARGES"],
+    "MAYER_INDICES": ["SSR MAYER INDICES"],
+    "WIBERG_LOWDIN_INDICES": ["SSR WIBERG LOWDIN INDICES"],
+    "NO_OCCUPATIONS": [],
+    "DENSITIES": [f"SSR 1-RDM ACTIVE STATE={k}" for k in range(n_rep)] + ["SSR 1-RDM ADIABATIC"],
+    "RADICAL": ["SSR RADICAL INDICES", "SSR UNPAIRED ATOMIC POPULATIONS"],
+    "NTO": ["SSR NTO WEIGHTS"] + [f"SSR NTO {h} AO ROOT {I} -> ROOT {J}" for h in ("HOLES", "PARTICLES")
+                                  for I, J in pairs],
+    "EXCITON": ["SSR EXCITON DESCRIPTORS", "SSR DIFFERENCE DENSITY EIGENVALUES", "SSR CT OMEGA ATOMS",
+                "SSR EXCITON HOLE POPULATIONS", "SSR EXCITON PARTICLE POPULATIONS",
+                "SSR CT FRAGMENT DESCRIPTORS", "SSR CT FRAGMENT HOLE POPULATIONS",
+                "SSR CT FRAGMENT PARTICLE POPULATIONS"] + [f"SSR NDO AO ROOT {I} -> ROOT {J}" for I, J in pairs],
+    "FRAGMENT_COUPLINGS": [f"SSR {c} COUPLINGS 1 2" for c in ("FCD LOWDIN", "FCD MULLIKEN", "FED")],
+}
+blocks["MULTIPOLE(1)"] = blocks["DIPOLE"]
+blocks["MULTIPOLE(2)"] = blocks["DIPOLE"] + blocks["QUADRUPOLE"] + blocks["TRANSITION_QUADRUPOLE"]
+blocks["MULTIPOLE(3)"] = blocks["MULTIPOLE(2)"] + ["SSR MULTIPOLES L=3", "SSR TRANSITION MULTIPOLES L=3"]
+blocks["ALL"] = sorted(set(sum((v for k, v in blocks.items() if not k.startswith("MULTIPOLE(3")), [])))
+for task, names in blocks.items():
+    w = reks({"si_reks_analysis": [task.lower() if task == "ALL" else task]})
+    got = ssr_arrays(w)
+    want = std | {f"{n} K=0" for n in names}
+    compare_integers(1, int(set(got) == want), f"SI_REKS_ANALYSIS [{task}]: stored blocks")       #TEST
+    compare_values(E_sa, w.energy(), TOL, f"SI_REKS_ANALYSIS [{task}]: same energy")              #TEST
+    shared = sorted(set(got) & set(A))
+    compare_values(0.0, max_dev(A, got, shared), TOL, f"SI_REKS_ANALYSIS [{task}]: same values")  #TEST
+    if task == "MULTIPOLE(3)":
+        M3 = got
+
+# Multipoles vs MintsHelper integrals (origin 0, electronic charge in mu):
+# M_I = sum_A Z_A x^a y^b z^c + tr(D_I mu), D_I = 2 C_core C_core^T + C_act rho_I C_act^T;
+# M_IJ = tr(sym(C_act rho_IJ C_act^T) mu).
+mol = w_all.molecule()
+C = arr(w_all, "REKS C PATH B")
+ncore = int(round(arr(w_all, "REKS NCORE")[0, 0]))
+C_core, C_act = C[:, :ncore], C[:, ncore:ncore + 2]
+mp = [np.asarray(M) for M in core.MintsHelper(w_all.basisset()).ao_multipoles(3, [0.0, 0.0, 0.0])]
+mp1, mp3 = mp[:3], mp[9:19]
+comp = [(a, l - a - c, c) for l in (3,) for a in range(l, -1, -1) for c in range(l - a + 1)]
+xyz = np.array([[mol.x(i), mol.y(i), mol.z(i)] for i in range(mol.natom())])
+Z = np.array([mol.Z(i) for i in range(mol.natom())])
+nuc1 = Z @ xyz
+nuc3 = np.array([np.sum(Z * xyz[:, 0]**a * xyz[:, 1]**b * xyz[:, 2]**c) for a, b, c in comp])
+rho_ad = A["SSR 1-RDM ADIABATIC K=0"]
+dev1 = dev3 = devt = 0.0
+for I in range(n_rep):
+    D = 2.0 * C_core @ C_core.T + C_act @ A[f"SSR 1-RDM ACTIVE STATE={I} K=0"] @ C_act.T
+    dev1 = max(dev1, np.abs(nuc1 + [np.sum(D * m) for m in mp1] - A["SSR PERMANENT DIPOLES K=0"][I]).max())
+    dev3 = max(dev3, np.abs(nuc3 + [np.sum(D * m) for m in mp3] - M3["SSR MULTIPOLES L=3 K=0"][I]).max())
+for t, (I, J) in enumerate(pairs):
+    T = C_act @ rho_ad[I * n_rep + J].reshape(2, 2) @ C_act.T
+    devt = max(devt, np.abs(np.array([np.sum(0.5 * (T + T.T) * m) for m in mp3])
+                            - M3["SSR TRANSITION MULTIPOLES L=3 K=0"][t]).max())
+compare_values(0.0, dev1, TOL, "permanent dipoles vs multipole integrals")              #TEST
+compare_values(0.0, dev3, TOL, "order-3 multipoles vs multipole integrals")             #TEST
+compare_values(0.0, devt, TOL, "order-3 transition multipoles vs multipole integrals")  #TEST
+
+# SI_REKS_ANALYSIS_CHANGE_MIN: stored blocks and values unchanged.
+for cmin in (0.0, 10.0):
+    w = reks({"si_reks_analysis_change_min": cmin})
+    got = ssr_arrays(w)
+    compare_integers(1, int(set(got) == set(A)), f"CHANGE_MIN {cmin}: same blocks")        #TEST
+    compare_values(0.0, max_dev(A, got, A), TOL, f"CHANGE_MIN {cmin}: same values")         #TEST
+
+# SI_REKS_STORE_STATES / PRINT_STATES with relaxed S0: stored rows = leading rows of the
+# full arrays, SSR ENERGIES = all roots, relaxed S0 arrays independent of both counts.
+relaxed = None
+for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
+    w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]]})
+    tag = f"STORE_STATES {store} PRINT_STATES {prnt}"
+    compare_integers(n_store, int(w.variable("SSR STORED STATES K=0")), f"{tag}: stored states")  #TEST
+    compare_values(E, arr(w, "SSR ENERGIES K=0").ravel(), TOL, f"{tag}: every root energy")      #TEST
+    if n_store > 0:
+        q = arr(w, "SSR MULLIKEN CHARGES K=0")
+        tdm = arr(w, "SSR TRANSITION DIPOLES K=0")
+        n_pair = n_store * (n_store - 1) // 2
+        lead = [t for t, (I, J) in enumerate(pairs) if J < n_store]
+        compare_values(A["SSR MULLIKEN CHARGES K=0"][:n_store], q, TOL, f"{tag}: leading state rows")  #TEST
+        compare_values(A["SSR TRANSITION DIPOLES K=0"][lead], tdm, TOL, f"{tag}: pairs among stored")  #TEST
+    else:  #TEST
+        compare_integers(0, int(w.has_array_variable("SSR MULLIKEN CHARGES K=0")), f"{tag}: no state rows")  #TEST
+    rel = {k: arr(w, k) for k in w.array_variables() if "RELAXED" in k}
+    if relaxed is None:
+        relaxed = rel
+    compare_integers(1, int(len(rel) > 0 and set(rel) == set(relaxed)), f"{tag}: relaxed S0 blocks")  #TEST
+    compare_values(0.0, max_dev(relaxed, rel, relaxed), TOL, f"{tag}: relaxed S0 values")            #TEST
+
+# REKS_REPORT_LEVEL 3: references block cites the fragment analyses.
+w = reks({"si_reks_analysis": ["EXCITON", "FRAGMENT_COUPLINGS"], "reks_report_level": 3})
+compare_values(E_sa, w.energy(), TOL, "report level 3: same energy")                     #TEST
+refs = w.references_block(False)
+compare_integers(1, int("Voityuk" in refs and "Plasser, F.; Lischka, H." in refs),  #TEST
+                 "references block cites FCD and fragment CT descriptors")                 #TEST
+
+# Neutral He + ghost H: no fragment descriptors, exciton descriptors stored.
+w = reks({"si_reks_analysis": ["EXCITON", "FRAGMENT_COUPLINGS"]}, molecule=he_ghost_h)
+got = set(ssr_arrays(w))
+compare_integers(0, len([k for k in got if "FRAGMENT" in k or "FCD" in k or "FED" in k]),  #TEST
+                 "ghost fragment: no fragment descriptors or couplings")                   #TEST
+compare_integers(1, int("SSR EXCITON DESCRIPTORS K=0" in got), "ghost fragment: exciton descriptors stored")  #TEST
+
+# REKS_EKT_OCC_TOL, SA and relaxed S0/S1: rows = occupations > tol; sum pole = 0.5 sum occ.
+occ_sa = None
+for tol in (1.0e-6, 0.6):
+    w = reks({"reks_ekt": True, "reks_ekt_occ_tol": tol})
+    occ = arr(w, "REKS EKT NATURAL OCCUPATIONS").ravel()
+    pole = arr(w, "REKS EKT POLE STRENGTHS").ravel()
+    occ_sa = occ if occ_sa is None else occ_sa
+    compare_integers(int(np.sum(occ_sa > tol)), occ.size, f"EKT SA tol {tol}: kept occupations")  #TEST
+    compare_integers(occ.size, arr(w, "REKS EKT IONIZATION ENERGIES").size, f"EKT SA tol {tol}: one IE per kept occupation")  #TEST
+    compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT SA tol {tol}: sum rule")      #TEST
+w = reks({"reks_ekt": True, "reks_ekt_occ_tol": 0.05, "si_reks_property_for": [[0, 1]]})
+for k in (0, 1):
+    tag = f"ROOT {k} CASSETTE 0"
+    occ = arr(w, f"SSR EKT NATURAL OCCUPATIONS {tag}").ravel()
+    pole = arr(w, f"SSR EKT POLE STRENGTHS {tag}").ravel()
+    compare_values(1.0, float(occ.min() > 0.05), 12, f"EKT S{k} tol 0.05: kept occupations above tol")  #TEST
+    compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT S{k} tol 0.05: sum rule")      #TEST
+compare_integers(1, arr(w, "SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0").size,  #TEST
+                 "EKT S0 tol 0.05: the 0.013 occupation dropped")                          #TEST
+
+# REKS_CI_TOPOGRAPHY_GAP: topography unchanged; last entry = E(S1) - E(S0).
+topo = []
+for gap in (None, 1.0):
+    w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[0, 1]],
+              **({} if gap is None else {"reks_ci_topography_gap": gap})}, driver=gradient)
+    topo.append(arr(w, "SSR CI TOPOGRAPHY 0 1 CASSETTE 0").ravel())
+    e = arr(w, "SSR ENERGIES K=0").ravel()
+    compare_values(e[1] - e[0], topo[-1][-1], TOL, f"CI topography gap {gap}: dE = E(S1) - E(S0)")  #TEST
+compare_values(topo[0], topo[1], TOL, "REKS_CI_TOPOGRAPHY_GAP: same topography")         #TEST

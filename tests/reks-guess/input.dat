@@ -1,4 +1,4 @@
-#! REKS(4,4)/6-31G BHHLYP linear H4 from SAD, Huckel, REKS, RKS and UHF guesses (new basis, geometry, active window); REKS(2,2) H2 in a linearly dependent basis.
+#! REKS guesses: SAD, Huckel and READ from REKS/RKS/UHF across basis, geometry, active window and active space; LiH core projection; FON-less source; findif with a window; linearly dependent basis.
 
 import json
 import numpy as np
@@ -10,6 +10,8 @@ e_ref = {                                                           #TEST
     ("cc-pvdz", 1.6): -1.8914598225712,                             #TEST
 }                                                                   #TEST
 e_lindep_ref = -0.9246013613121                                     #TEST
+e_lumo2_ref = -1.6314555594718                                      #TEST
+e_lih_ref = -7.9218358499673                                        #TEST
 
 
 def h4_chain(a, mult=1):
@@ -54,17 +56,35 @@ for basis, a, path in (("cc-pvdz", 1.5, "basis"), ("6-31g", 1.6, "geometry"), ("
 h4_chain(1.5)
 core.clean_options()
 set_options({"basis": "6-31g", "scf_type": "pk", "dft_grid_name": "sg1", "reference": "rks"})
-_, rks = energy("bhhlyp", return_wfn=True)
+e_rks, rks = energy("bhhlyp", return_wfn=True)
 rks.to_file("h4_rks")
+clean()
+# RKS ignores GUESS_ACTIVE_WINDOW.
+core.clean_options()
+set_options({"basis": "6-31g", "scf_type": "pk", "dft_grid_name": "sg1", "reference": "rks",
+             "guess_active_window": ["HOMO", "LUMO+1"]})
+compare_values(e_rks, energy("bhhlyp"), 10, "RKS with GUESS_ACTIVE_WINDOW: window ignored")  #TEST
 clean()
 e_sa, _ = reks44("6-31g", "read", "h4_rks.npy")
 compare_values(e_ref[("6-31g", 1.5)], e_sa, 8, "READ RKS E_SA")  #TEST
 e_sa, _ = reks44("6-31g", "read", "h4_rks.npy", {"guess_active_window": ["HOMO-1", "HOMO", "LUMO", "LUMO+1"]})
 compare_values(e_ref[("6-31g", 1.5)], e_sa, 8, "READ RKS window E_SA")  #TEST
+# Window with LUMO+2: stationary point 0.26 Eh above the ground SA solution.
 e_sa, _ = reks44("6-31g", "read", "h4_rks.npy", {"guess_active_window": ["HOMO-1", "HOMO", "LUMO", "LUMO+2"]})
-compare_values(True, e_sa > e_ref[("6-31g", 1.5)] + 0.1, "READ RKS window LUMO+2 E_SA")  #TEST
+compare_values(e_lumo2_ref, e_sa, 8, "READ RKS window LUMO+2 E_SA")  #TEST
 e_sa, _ = reks44("cc-pvdz", "read", "h4_rks.npy")
 compare_values(e_ref[("cc-pvdz", 1.5)], e_sa, 8, "READ RKS new basis E_SA")  #TEST
+# RKS orbitals at a = 1.5 A read at a = 1.6 A.
+h4_chain(1.6)
+e_sa, _ = reks44("6-31g", "read", "h4_rks.npy")
+compare_values(e_ref[("6-31g", 1.6)], e_sa, 8, "READ RKS new geometry E_SA")  #TEST
+
+# REKS(4,4) orbitals read into REKS(2,2): E_SA(READ) = E_SA(SAD).
+h4_chain(1.5)
+reks22 = {"reks": [2, 2]}
+e_cold, _ = reks44("6-31g", "sad", extra=reks22)
+e_sa, _ = reks44("6-31g", "read", "h4_converged.npy", reks22)
+compare_values(e_cold, e_sa, 8, "READ REKS(4,4) into REKS(2,2) E_SA = SAD E_SA")  #TEST
 
 h4_chain(1.5, 3)
 core.clean_options()
@@ -81,6 +101,51 @@ compare_values(e_ref[("6-31g", 1.5)], e_uhf, 8, "READ UHF E_SA")  #TEST
 e_sa, _ = reks44("6-31g", "read", "h4_uhf_permuted.npy")
 compare_values(e_uhf, e_sa, 12, "READ UHF permuted beta E_SA")  #TEST
 
+
+def reks22_hf(mol, basis, extra=None, **kwargs):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": basis, "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "e_convergence": 10, "d_convergence": 8, **(extra or {})})
+    return energy("hf", molecule=mol, return_wfn=True, **kwargs)
+
+
+# LiH REKS(2,2), Li 1s core: 6-31G orbitals projected into cc-pVDZ, E_SA(READ) = E_SA(SAD).
+lih = geometry("0 1\nLi 0.0 0.0 0.0\nH 0.0 0.0 1.6\nsymmetry c1\nno_com\nno_reorient", name="lih")
+_, wfn = reks22_hf(lih, "6-31g")
+wfn.to_file("lih_reks_631g")
+e_cold, _ = reks22_hf(lih, "cc-pvdz")
+e_proj, wfn = reks22_hf(lih, "cc-pvdz", {"guess": "read", "reks_report_level": 4}, restart_file="lih_reks_631g.npy")
+compare_integers(1, wfn.get_Ncore(), "LiH REKS(2,2): one core orbital")  #TEST
+compare_values(e_lih_ref, e_cold, 8, "LiH REKS(2,2)/cc-pVDZ SAD E_SA")  #TEST
+compare_values(e_cold, e_proj, 8, "LiH READ REKS 6-31G into cc-pVDZ E_SA = SAD E_SA")  #TEST
+
+# H2 extras-only REKS (one closed determinant, no FONs) read into REKS(2,2): E_SA(READ) = E_SA(SAD).
+h2_read = geometry("0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 1.3\nsymmetry c1\nno_com\nno_reorient", name="h2_read")
+e_det, wfn = reks22_hf(h2_read, "6-31g", {"sa_reks_configs": [], "si_reks_configs": [],
+                                          "sa_reks_extra": [[1, 0, 1, 0]], "sa_reks_weights": [1.0]})
+compare_integers(0, int(wfn.has_array_variable("REKS FON")), "extras-only REKS publishes no FON")  #TEST
+wfn.to_file("h2_extras_only")
+e_cold, _ = reks22_hf(h2_read, "6-31g")
+e_sa, _ = reks22_hf(h2_read, "6-31g", {"guess": "read"}, restart_file="h2_extras_only.npy")
+compare_values(e_cold, e_sa, 8, "READ extras-only REKS into REKS(2,2) E_SA = SAD E_SA")  #TEST
+
+# H2 REKS(2,2) gradient from a READ RHF guess with GUESS_ACTIVE_WINDOW [0, 1]: findif = analytic.
+core.clean()
+core.clean_options()
+set_options({"basis": "6-31g", "reference": "rhf", "scf_type": "pk"})
+energy("hf", molecule=h2_read, return_wfn=True)[1].to_file("h2_rhf_631g")
+grad = {}
+for dertype in (0, 1):
+    core.clean()
+    core.clean_options()
+    set_options({"basis": "6-31g", "reference": "reks", "reks": [2, 2], "scf_type": "pk", "guess": "read",
+                 "e_convergence": 11, "d_convergence": 10, "guess_active_window": [0, 1]})
+    grad[dertype] = np.asarray(gradient("hf", molecule=h2_read, dertype=dertype, restart_file="h2_rhf_631g.npy"))
+compare_values(grad[1], grad[0], 5, "findif gradient with GUESS_ACTIVE_WINDOW = analytic gradient")  #TEST
+
+# H2 REKS(2,2)/aug-cc-pVDZ at 0.7 A, S_TOLERANCE 1e-3: Nmo = Nso - 1.
 molecule h2 {
 0 1
 H 0.0 0.0 0.0

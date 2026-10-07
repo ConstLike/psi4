@@ -1,0 +1,207 @@
+#! SA-REKS(2,2) and SA-REKS(4,4) DF BHHLYP/6-31G(d) analytic SA gradients of ethylene along C=C dissociation (R_CC = 1.339, 1.800, 2.320, 3.200 A).
+
+# Each point: GUESS READ from its bundled orbitals, TRAH; SA energy, SA gradient, sum_A g_A = 0.
+# Analytic vs 5-point FD on an unpruned grid: max|diff| 1e-9..1e-8; references on SG1.
+
+import json
+
+import numpy as np
+
+
+def seed(name):
+    """Bundled JSON seed (Wavefunction.to_file dict) -> <name>.npy in the current directory."""
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+# d_convergence 1e-8: d_rms floors at ~4e-9 on this system.
+base = {
+    "reference": "reks",
+    "basis": "6-31G(d)",
+    "scf_type": "df",
+    "df_scf_guess": False,
+    "maxiter": 150,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "molden_write": False,
+    "guess": "read",
+    "dft_grid_name": "SG1",
+    "diis": False,
+    "diis_start": 1,
+    "diis_max_vecs": 10,
+    "diis_rms_error": True,
+    "scf_initial_accelerator": "NONE",
+    "scf_initial_start_diis_transition": 0.1,
+    "scf_initial_finish_diis_transition": 1e-4,
+    "level_shift": 0.6,
+    "level_shift_cutoff": 0.0,
+    "level_shift_adapt": True,
+    "damping_percentage": 0.0,
+    "soscf": False,
+    "soscf_start_convergence": 1e-2,
+    "reks_use_trah": True,
+    "reks_gvb_diis": False,
+    "reks_diis_formulation": "ORBITAL",
+    "fail_on_maxiter": True,
+}
+space = {
+    "22": {
+        "reks": [2, 2],
+        "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [0.5, 0.5],
+        "si_reks_configs": [[0, 1, 2]],
+    },
+    "44": {
+        "reks": [4, 4],
+        "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+        "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],  # [alpha(M) | beta(M)]
+        "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+    },
+}
+
+
+def sa_gradient(act, R_CC):
+    """C2H4 in the xz plane, C=C along z, rigid CH2 (HCH 117.6 deg), R_CH 1.086 A on C1 and
+    1.096 A on C2. Bundled orbitals: GVB-DIIS e 1e-8 / d 1e-6.
+    """
+    psi4.core.clean_options()
+    psi4.set_memory("2 GB")
+    psi4.set_options(dict(base, **space[act]))
+    dx1 = 0.92892  # 1.086 * sin(58.8 deg)
+    dz1 = 0.56258  # 1.086 * cos(58.8 deg)
+    dx2 = 0.93747  # 1.096 * sin(58.8 deg)
+    dz2 = 0.56776  # 1.096 * cos(58.8 deg)
+    zc = R_CC / 2.0
+    psi4.geometry(f"""
+0 1
+C  0.0      0.0  {+zc}
+C  0.0      0.0  {-zc}
+H  {+dx1}   0.0  {+zc + dz1}
+H  {-dx1}   0.0  {+zc + dz1}
+H  {+dx2}   0.0  {-zc - dz2}
+H  {-dx2}   0.0  {-zc - dz2}
+symmetry c1
+""", name=f"c2h4_reks{act}_r{R_CC:.3f}".replace(".", "p"))
+    grad = psi4.gradient("bhhlyp", dertype=1, restart_file=seed(f"c2h4_reks{act}_grad_dfsg1_R{R_CC:.3f}"))
+    return psi4.variable("CURRENT ENERGY"), grad
+
+
+def translation_sum(grad):
+    return float(np.max(np.abs(np.asarray(grad).sum(axis=0))))
+
+
+E_sa, grad = sa_gradient("22", 1.339)
+E_ref = -78.3771675931  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 2.0569587007051063e-11, -1.4503505063504172e-14, -7.0096858734951625e-02],  #TEST
+    [-3.2039506207542937e-11, -3.0204793257628285e-14,  7.6906552284295757e-02],  #TEST
+    [ 7.4744114578908366e-03, -5.3150058031966682e-15,  1.7848599227757861e-03],  #TEST
+    [-7.4744114726435912e-03,  3.4301349601091621e-15,  1.7848599330233250e-03],  #TEST
+    [ 1.3414475532069897e-02,  3.9056945966635330e-15, -5.1897067117352702e-03],  #TEST
+    [-1.3414475505802020e-02, -2.4817201354388047e-15, -5.1897066933739994e-03]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(2,2) energy, R_CC=1.339")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(2,2) analytic gradient, R_CC=1.339")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("22", 1.800)
+E_ref = -78.3066955855  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 7.8105313093046178e-13, -2.4483515796736468e-14,  1.1179338050880533e-01],  #TEST
+    [-3.7928940880561234e-11,  2.5798927568473747e-15, -1.0531379639084058e-01],  #TEST
+    [ 3.4659257582250469e-03, -1.5441788759673598e-15,  1.2303347153155536e-02],  #TEST
+    [-3.4659257587795894e-03, -1.9863345471508561e-15,  1.2303347152623073e-02],  #TEST
+    [ 9.5409944711944555e-03,  4.5134414269089033e-16, -1.5543139224647812e-02],  #TEST
+    [-9.5409944334953201e-03, -2.2404164248859016e-15, -1.5543139199084607e-02]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(2,2) energy, R_CC=1.800")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(2,2) analytic gradient, R_CC=1.800")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("22", 2.320)
+E_ref = -78.1815199484  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 1.0464918368253024e-11,  7.2184235381937511e-15,  7.4687919558388285e-02],  #TEST
+    [ 8.7949244447480756e-12,  1.5911024405752661e-14, -6.8491041003577821e-02],  #TEST
+    [-1.0143670958433215e-03,  1.1753495289068970e-16,  1.7389464253250025e-02],  #TEST
+    [ 1.0143670853627745e-03, -1.1188109085474688e-15,  1.7389464260844076e-02],  #TEST
+    [ 5.0915347047274379e-03, -2.4609955913000719e-15, -2.0487903531470480e-02],  #TEST
+    [-5.0915347135080807e-03, -2.2401722815497794e-15, -2.0487903537197538e-02]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(2,2) energy, R_CC=2.320")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(2,2) analytic gradient, R_CC=2.320")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("22", 3.200)
+E_ref = -78.0523547265  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 3.5355320082616291e-12, -4.1387281304179359e-11,  1.3950400671340374e-02],  #TEST
+    [ 9.9935013159073417e-12,  4.1223590046468337e-11, -7.9688392414427461e-03],  #TEST
+    [-5.7994352596662246e-03,  1.6889241666353722e-11,  1.8861419914198943e-02],  #TEST
+    [ 5.7994352560615803e-03,  1.6890031826476570e-11,  1.8861419916534367e-02],  #TEST
+    [ 2.7779015935225360e-04, -1.6819823902701638e-11, -2.1852200628166063e-02],  #TEST
+    [-2.7779016932773237e-04, -1.6821148264447500e-11, -2.1852200632406824e-02]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(2,2) energy, R_CC=3.200")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(2,2) analytic gradient, R_CC=3.200")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("44", 1.339)
+E_ref = -78.1371736203  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 3.9506759000304683e-12,  2.3252221321526868e-14, -1.2319280455628599e-01],  #TEST
+    [-2.1298610558224878e-11, -1.7604531344565754e-14,  1.3185230389645333e-01],  #TEST
+    [-2.7630114898917674e-02, -5.4243494857448125e-15, -7.2000535673937618e-03],  #TEST
+    [ 2.7630114896038213e-02,  3.3079340533544714e-15, -7.2000535670332239e-03],  #TEST
+    [-1.6874362852655006e-02,  3.5523003096187089e-15,  2.8703038870512843e-03],  #TEST
+    [ 1.6874362872871709e-02, -1.8106449193708299e-15,  2.8703039072684733e-03]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(4,4) energy, R_CC=1.339")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(4,4) analytic gradient, R_CC=1.339")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("44", 1.800)
+E_ref = -78.1642190009  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 1.0071957442664529e-12, -1.0497246531747560e-14, -9.7932301282640244e-03],  #TEST
+    [-3.3615115198037980e-11,  5.2146468802607006e-15,  1.4986139576361579e-02],  #TEST
+    [-8.8897265184308544e-03, -1.5003758119898438e-15,  6.6360136869488690e-03],  #TEST
+    [ 8.8897265177363544e-03, -2.1112536320047076e-15,  6.6360136858787111e-03],  #TEST
+    [-3.6836494045662665e-03,  9.8329468295250787e-17, -9.2324684210811706e-03],  #TEST
+    [ 3.6836494378700291e-03, -1.9697157383968618e-15, -9.2324683998623314e-03]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(4,4) energy, R_CC=1.800")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(4,4) analytic gradient, R_CC=1.800")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("44", 2.320)
+E_ref = -78.1422704418  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 1.4998274339612541e-11, -5.4519426498568647e-15, -7.1076841950554193e-04],  #TEST
+    [ 1.0426560151062079e-11, -4.6117144253810405e-16,  6.7030142609529886e-03],  #TEST
+    [-5.1190891165268648e-03,  4.6033704358091461e-16,  1.3875109522702808e-02],  #TEST
+    [ 5.1190891016580919e-03, -3.3384386618082766e-16,  1.3875109534405863e-02],  #TEST
+    [ 8.4053226735597564e-04, -1.2700861862632925e-15, -1.6871232445063569e-02],  #TEST
+    [-8.4053227792516005e-04, -1.3602879326991121e-15, -1.6871232453264717e-02]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(4,4) energy, R_CC=2.320")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(4,4) analytic gradient, R_CC=2.320")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST
+
+E_sa, grad = sa_gradient("44", 3.200)
+E_ref = -78.1133191427  #TEST
+grad_ref = psi4.Matrix.from_list([  #TEST
+    [ 4.2618065910827055e-12, -2.0070442976946893e-13, -2.0123209978508000e-02],  #TEST
+    [ 1.0645531287875715e-11,  1.7889834430211928e-13,  2.6181749831710344e-02],  #TEST
+    [-5.5354552840438664e-03,  7.6448057346254018e-14,  1.5738757387258731e-02],  #TEST
+    [ 5.5354552797360762e-03,  7.7584152876865262e-14,  1.5738757389673189e-02],  #TEST
+    [ 4.6891531165040023e-04, -7.4855655366546948e-14, -1.8768027312593527e-02],  #TEST
+    [-4.6891532228987565e-04, -7.5576398733597018e-14, -1.8768027317482380e-02]  #TEST
+])  #TEST
+compare_values(E_ref, E_sa, 8, "SA-REKS(4,4) energy, R_CC=3.200")  #TEST
+compare_matrices(grad_ref, grad, 7, "SA-REKS(4,4) analytic gradient, R_CC=3.200")  #TEST
+compare_values(0.0, translation_sum(grad), 9, "translational invariance of the analytic gradient")  #TEST

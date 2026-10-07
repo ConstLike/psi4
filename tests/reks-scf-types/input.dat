@@ -1,4 +1,4 @@
-#! REKS(2,2)/cc-pVDZ stretched H2, HF and BHHLYP with every SCF_TYPE; COSX with TRAH and GVB-DIIS.
+#! REKS(2,2)/cc-pVDZ stretched H2, HF and BHHLYP with every SCF_TYPE; COSX with TRAH and GVB-DIIS; PBE GVB-DIIS vs TRAH on DF and CD.
 
 import json
 import numpy as np
@@ -14,7 +14,9 @@ ref = {                                                                         
     ("bhhlyp", "cd"): (-0.8858122066415, [-0.9997611254, -0.7718632878, -0.7432924177]),           #TEST
     ("bhhlyp", "dfdirj+link"): (-0.8858336615933, [-0.9997840989, -0.7718832243, -0.7433641456]),  #TEST
     ("bhhlyp", "dfdirj+cosx"): (-0.8858331403940, [-0.9997831226, -0.7718831582, -0.7433639050]),  #TEST
-}                                                                                                  #TEST
+    ("pbe", "df"): (-0.9203901258298, [-1.0090149570, -0.8317652947, -0.8049090708]),              #TEST
+    ("pbe", "cd"): (-0.9203743755931, [-1.0089947605, -0.8317539907, -0.8048571756]),              #TEST
+}                                                                                                #TEST
 
 scf_types = {
     "PK": ("exact", {"scf_type": "pk"}),
@@ -59,15 +61,26 @@ def reks(functional, options):
 
 for functional in ("hf", "bhhlyp"):
     for name, (cls, options) in scf_types.items():
-        e_ref, ssr_ref = ref[(functional, cls)]
+        e_ref, ssr_ref = ref[(functional, cls)]  #TEST
         e_sa, ssr = reks(functional, {**gvb_orb, **options})
         compare_values(e_ref, e_sa, 8, f"{functional} {name} E_SA")  #TEST
         compare_values(ssr_ref, ssr, 6, f"{functional} {name} SSR")  #TEST
 
-e_ref, ssr_ref = ref[("bhhlyp", "dfdirj+cosx")]
+e_ref, ssr_ref = ref[("bhhlyp", "dfdirj+cosx")]  #TEST
 for solver, options in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": False, "cosx_maxiter_final": -1}),
                         ("GVB-DIIS CFM", {"reks_use_trah": False, "reks_gvb_diis": True,
                                           "reks_diis_formulation": "cfm"})):
     e_sa, ssr = reks("bhhlyp", {"scf_type": "dfdirj+cosx", **options})
     compare_values(e_ref, e_sa, 8, f"COSX {solver} E_SA")  #TEST
     compare_values(ssr_ref, ssr, 6, f"COSX {solver} SSR")  #TEST
+
+# PBE (no K from JK): GVB-DIIS pair integrals (pk|pk) from the DF / CD tensor; E(GVB-DIIS) = E(TRAH).
+for name in ("DF", "CD"):
+    cls, options = scf_types[name]
+    e_ref, ssr_ref = ref[("pbe", cls)]  #TEST
+    e_gvb, ssr_gvb = reks("pbe", {**gvb_orb, **options})
+    e_trah, ssr_trah = reks("pbe", {"reks_use_trah": True, "reks_gvb_diis": False, **options})
+    compare_values(e_ref, e_gvb, 8, f"pbe {name} GVB-DIIS E_SA")  #TEST
+    compare_values(ssr_ref, ssr_gvb, 6, f"pbe {name} GVB-DIIS SSR")  #TEST
+    compare_values(e_trah, e_gvb, 8, f"pbe {name} GVB-DIIS vs TRAH E_SA")  #TEST
+    compare_values(ssr_trah, ssr_gvb, 6, f"pbe {name} GVB-DIIS vs TRAH SSR")  #TEST

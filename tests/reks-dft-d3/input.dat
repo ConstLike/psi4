@@ -1,10 +1,12 @@
-#! REKS(2,2)/cc-pVDZ PBE-D3(BJ) stretched H2: D3 shifts E_SA and SSR energies by E_disp.
+#! REKS(2,2)/cc-pVDZ PBE-D3(BJ) stretched H2: D3 shifts E_SA and SSR energies by E_disp and the SI S0 gradient by the dispersion gradient.
 
 import json
 import numpy as np
+from psi4.driver.procrouting.empirical_dispersion import EmpiricalDispersion
 
 e_disp_ref = -0.000195138915                                                     #TEST
 e_pbe_ref = -0.9203736716930                                                     #TEST
+g_d3_ref = np.array([[0.0, 0.0, -0.01637496678773], [0.0, 0.0, 0.01637496678773]])  #TEST
 
 molecule h2 {
 0 1
@@ -38,3 +40,18 @@ compare_values(e_pbe_ref, e_pbe, 8, "PBE E_SA")  #TEST
 compare_values(e_disp_ref, e_disp, 10, "D3BJ energy")  #TEST
 compare_values(e_pbe + e_disp, e_d3, 10, "PBE-D3BJ E_SA")  #TEST
 compare_values(ssr_pbe + e_disp, ssr_d3, 9, "PBE-D3BJ SSR")  #TEST
+
+# SI S0 gradient: g(PBE-D3BJ) - g(PBE) = standalone D3BJ gradient.
+grad = {}
+for functional in ("pbe", "pbe-d3bj"):
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": "cc-pvdz", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, "guess": "read",
+                 "si_reks_grad": [[0]]})
+    grad[functional] = np.asarray(gradient(functional, restart_file="h2_opening.npy"))
+    clean()
+g_disp = np.asarray(EmpiricalDispersion(name_hint="pbe", level_hint="d3bj").compute_gradient(h2))
+compare_values(g_d3_ref, grad["pbe-d3bj"], 1.0e-8, "PBE-D3BJ SI S0 gradient")  #TEST
+compare_values(g_disp, grad["pbe-d3bj"] - grad["pbe"], 1.0e-8, "gradient(PBE-D3BJ) - gradient(PBE) = D3BJ gradient")  #TEST
+compare_values(np.zeros(3), grad["pbe-d3bj"].sum(axis=0), 1.0e-10, "PBE-D3BJ gradient: translational sum")  #TEST

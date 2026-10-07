@@ -1,3 +1,0 @@
-include(TestingMacros)
-
-add_regression_test(reks-c2h4-22-mtdm "psi;reks;noc1")

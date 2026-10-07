@@ -1,0 +1,101 @@
+#! REKS smoke set: (2,2) H2O HF SI gradient of S1 with the S0-S1 NAC, dipoles and oscillator strengths (GVB-DIIS); (2,2) H2 BHHLYP singlet and triplet SI energies (TRAH); (4,4) H4 HF and BHHLYP energies (GVB-DIIS).
+
+import numpy as np
+
+ref = {                                                                                        #TEST
+    "h2o_ssr": [-75.968299686107, -75.677081218292, -75.069085363636],                          #TEST
+    "h2o_grad_s1": [[0.0, -0.013285570617, -0.112718780871],                                   #TEST
+                    [0.0, -0.081063851809, 0.048792325472],                                    #TEST
+                    [0.0, 0.094349422426, 0.063926455399]],                                    #TEST
+    "h2o_fosc": [0.012378272239, 0.000000026275, 0.025850239594],                              #TEST
+    "h2o_dipoles": [[0.0, -0.027091439927, -1.206867998444],                                   #TEST
+                    [0.0, 0.380770606421, 0.216221545291],                                     #TEST
+                    [0.0, 0.788632652768, 1.639311089026]],                                    #TEST
+    "h2_sa": -0.919400502186,                                                                  #TEST
+    "h2_ssr": [-1.038771663730, -0.759883376673],                                              #TEST
+    "h2_t1": -0.959546466153,                                                                  #TEST
+    "h2_fon": 1.787787257535,                                                                  #TEST
+    "h4_hf_sa": -1.782028062737,                                                               #TEST
+    "h4_hf_ssr": [-2.158149160344, -1.805139548529, -1.746658204859, -1.574226609819],          #TEST
+    "h4_hf_fon": [1.999999815430, 1.999236098297],                                             #TEST
+    "h4_bhhlyp_sa": -1.905895967536,                                                           #TEST
+    "h4_bhhlyp_ssr": [-2.240239081848, -1.895551174391, -1.884856503769, -1.672398663124],      #TEST
+    "h4_bhhlyp_fon": [1.999999990000, 1.999905353541],                                         #TEST
+}                                                                                              #TEST
+
+h2o = geometry("""
+0 1
+units bohr
+O   0.00   0.05   0.22
+H   0.00   1.45  -0.88
+H   0.00  -1.38  -0.97
+symmetry c1
+no_com
+no_reorient
+""")
+
+h2 = geometry("""
+0 1
+H 0.0 0.0 0.0
+H 0.0 0.0 1.6
+symmetry c1
+no_com
+no_reorient
+""")
+
+h4 = geometry("""
+0 1
+units bohr
+H   0.00   0.00   0.00
+H   0.10   0.00   1.70
+H   0.00   1.55   2.45
+H  -0.15   1.65   4.20
+symmetry c1
+no_com
+no_reorient
+""")
+
+
+def setup(options):
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"reference": "reks", "basis": "6-31g", "scf_type": "pk", "e_convergence": 10,
+                 "d_convergence": 8, "dft_grid_name": "sg1", **options})
+
+
+# (2,2) H2O HF, GVB-DIIS: SI gradient of S1 (followed) and the S0-S1 nonadiabatic coupling.
+setup({"reks": [2, 2], "reks_gvb_diis": True, "reks_use_trah": False,
+       "si_reks_grad": [[1]], "si_reks_nac": [[0, 1]]})
+g, wfn = gradient("hf", dertype=1, molecule=h2o, return_wfn=True)
+e_ssr = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")  #TEST
+compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT ENERGY = E(S1)")  #TEST
+compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
+compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
+d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+d_model = wfn.array_variable("SSR NAC MODEL 0 1 CASSETTE 0").np
+d_resid = wfn.array_variable("SSR NAC RESIDUAL 0 1 CASSETTE 0").np
+p01 = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0]
+compare_values(d_model + d_resid, d, 9, "H2O (2,2) HF: NAC d_01 = model + residual")  #TEST
+compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
+compare_values(ref["h2o_fosc"], wfn.array_variable("SSR OSCILLATOR STRENGTHS K=0").np.ravel(), 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
+compare_values(ref["h2o_dipoles"], wfn.array_variable("SSR PERMANENT DIPOLES K=0").np, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
+
+# (2,2) H2 BHHLYP, TRAH: SA ensemble over a singlet and a triplet sector; SI cassette 0 (2S = 0) and 1 (2S = 2).
+setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,
+       "sa_reks_configs": [[0, 1], [0]], "sa_reks_weights": [1/3, 1/3, 1/3],
+       "si_reks_configs": [[[0, 1]], [[0]]]})
+e, wfn = energy("bhhlyp", molecule=h2, return_wfn=True)
+compare_values(ref["h2_sa"], e, 8, "H2 (2,2) BHHLYP: SA energy")  #TEST
+compare_values(ref["h2_fon"], wfn.array_variable("REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
+compare_values(ref["h2_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
+compare_values(ref["h2_t1"], wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
+compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
+
+# (4,4) H4 HF and BHHLYP, GVB-DIIS: SA and SI energies.
+for method in ("hf", "bhhlyp"):
+    setup({"reks": [4, 4], "reks_m_fon": 1.99999999})
+    e, wfn = energy(method, molecule=h4, return_wfn=True)
+    compare_values(ref[f"h4_{method}_sa"], e, 8, f"H4 (4,4) {method.upper()}: SA energy")  #TEST
+    compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
+    compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST

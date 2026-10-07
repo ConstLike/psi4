@@ -82,7 +82,7 @@ def determinant_energy(wfn, functional, label):
 
 
 for regime in ("closed", "opening", "open"):
-    e_ref, fon_ref, ssr_ref = ref[regime]
+    e_ref, fon_ref, ssr_ref = ref[regime]  #TEST
     for solver in solvers:
         e_sa, wfn = reks(regime, solver)
         tag = f"{regime} {solver}"

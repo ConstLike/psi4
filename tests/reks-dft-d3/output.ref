@@ -1,0 +1,2624 @@
+
+    -----------------------------------------------------------------------
+          Psi4: An Open-Source Ab Initio Electronic Structure Package
+                               Psi4 1.12a1.dev537 
+
+                         Git: Rev {kk/reks.v42} b0b38e9 dirty
+
+
+    D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
+    M. C. Schieber, R. Galvelis, P. Kraus, H. Kruse, R. Di Remigio,
+    A. Alenaizan, A. M. James, S. Lehtola, J. P. Misiewicz, M. Scheurer,
+    R. A. Shaw, J. B. Schriber, Y. Xie, Z. L. Glick, D. A. Sirianni,
+    J. S. O'Brien, J. M. Waldrop, A. Kumar, E. G. Hohenstein,
+    B. P. Pritchard, B. R. Brooks, H. F. Schaefer III, A. Yu. Sokolov,
+    K. Patkowski, A. E. DePrince III, U. Bozkaya, R. A. King,
+    F. A. Evangelista, J. M. Turney, T. D. Crawford, C. D. Sherrill,
+    J. Chem. Phys. 152(18) 184108 (2020). https://doi.org/10.1063/5.0006002
+
+                            Additional Code Authors
+    E. T. Seidl, C. L. Janssen, E. F. Valeev, M. L. Leininger,
+    J. F. Gonthier, R. M. Richard, H. R. McAlexander, M. Saitow, X. Wang,
+    P. Verma, M. H. Lechner, A. Jiang, S. Behnle, A. G. Heide,
+    M. F. Herbst, D. L. Poole, T. Győri, E. C. Mitchell, J. P. Pederson,
+    and A. M. Wallace
+
+             Previous Authors, Complete List of Code Contributors,
+                       and Citations for Specific Modules
+    https://github.com/psi4/psi4/blob/master/codemeta.json
+    https://github.com/psi4/psi4/graphs/contributors
+    https://psicode.org/psi4manual/master/introduction.html#citing-psifour
+
+    -----------------------------------------------------------------------
+
+
+    Psi4 started on: Wednesday, 07 October 2026 06:23PM
+
+    Process ID: 35023
+    Host:       constlike.local
+    PSIDATADIR: /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4
+    Memory:     500.0 MiB
+    Threads:    1
+    Addons:     a̶d̶c̶c̶, a̶m̶b̶i̶t̶, b̶s̶e̶, c̶c̶t̶3̶, c̶f̶o̶u̶r̶, c̶h̶e̶m̶p̶s̶2̶, c̶p̶p̶e̶, d̶d̶x̶, dftd3,
+                d̶f̶t̶d̶4̶, d̶k̶h̶, e̶c̶p̶i̶n̶t̶, e̶i̶n̶s̶u̶m̶s̶, f̶o̶r̶t̶e̶, g̶a̶u̶x̶c̶,
+                g̶c̶p̶, g̶d̶m̶a̶, g̶e̶o̶m̶e̶t̶r̶i̶c̶, g̶p̶u̶_̶d̶f̶c̶c̶,
+                i̶n̶t̶e̶g̶r̶a̶t̶o̶r̶x̶x̶, i̶p̶i̶, l̶i̶b̶e̶f̶p̶, m̶d̶i̶, m̶p̶2̶d̶, m̶r̶c̶c̶,
+                o̶o̶o̶, o̶p̶e̶n̶f̶e̶r̶m̶i̶o̶n̶p̶s̶i̶4̶, p̶c̶m̶s̶o̶l̶v̶e̶r̶,
+                p̶s̶i̶4̶f̶o̶c̶k̶c̶i̶, p̶s̶i̶x̶a̶s̶, p̶y̶e̶i̶n̶s̶u̶m̶s̶, qcmanybody, r̶e̶s̶p̶,
+                s̶i̶m̶i̶n̶t̶, s̶n̶s̶m̶p̶2̶, v̶2̶r̶d̶m̶_̶c̶a̶s̶s̶c̶f̶
+
+  ==> Input File <==
+
+--------------------------------------------------------------------------
+#! REKS(2,2)/cc-pVDZ PBE-D3(BJ) stretched H2: D3 shifts E_SA and SSR energies by E_disp and the SI S0 gradient by the dispersion gradient.
+
+import json
+import numpy as np
+from psi4.driver.procrouting.empirical_dispersion import EmpiricalDispersion
+
+e_disp_ref = -0.000195138915                                                     #TEST
+e_pbe_ref = -0.9203736716930                                                     #TEST
+g_d3_ref = np.array([[0.0, 0.0, -0.01637496678773], [0.0, 0.0, 0.01637496678773]])  #TEST
+
+molecule h2 {
+0 1
+H 0.0 0.0 0.0
+H 0.0 0.0 2.2
+symmetry c1
+no_com
+no_reorient
+}
+
+with open("h2_opening.json") as f:
+    data = json.load(f)
+for group in ("matrix", "vector", "matrixarr"):
+    data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+np.save("h2_opening.npy", data, allow_pickle=True)
+
+result = {}
+for functional in ("pbe", "pbe-d3bj"):
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": "cc-pvdz", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, "guess": "read"})
+    e_sa, wfn = energy(functional, restart_file="h2_opening.npy", return_wfn=True)
+    result[functional] = (e_sa, wfn.array_variable("SSR ENERGIES").np.ravel())
+    clean()
+
+e_disp = variable("DISPERSION CORRECTION ENERGY")
+e_pbe, ssr_pbe = result["pbe"]
+e_d3, ssr_d3 = result["pbe-d3bj"]
+compare_values(e_pbe_ref, e_pbe, 8, "PBE E_SA")  #TEST
+compare_values(e_disp_ref, e_disp, 10, "D3BJ energy")  #TEST
+compare_values(e_pbe + e_disp, e_d3, 10, "PBE-D3BJ E_SA")  #TEST
+compare_values(ssr_pbe + e_disp, ssr_d3, 9, "PBE-D3BJ SSR")  #TEST
+
+# SI S0 gradient: g(PBE-D3BJ) - g(PBE) = standalone D3BJ gradient.
+grad = {}
+for functional in ("pbe", "pbe-d3bj"):
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": "cc-pvdz", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, "guess": "read",
+                 "si_reks_grad": [[0]]})
+    grad[functional] = np.asarray(gradient(functional, restart_file="h2_opening.npy"))
+    clean()
+g_disp = np.asarray(EmpiricalDispersion(name_hint="pbe", level_hint="d3bj").compute_gradient(h2))
+compare_values(g_d3_ref, grad["pbe-d3bj"], 1.0e-8, "PBE-D3BJ SI S0 gradient")  #TEST
+compare_values(g_disp, grad["pbe-d3bj"] - grad["pbe"], 1.0e-8, "gradient(PBE-D3BJ) - gradient(PBE) = D3BJ gradient")  #TEST
+compare_values(np.zeros(3), grad["pbe-d3bj"].sum(axis=0), 1.0e-10, "PBE-D3BJ gradient: translational sum")  #TEST
+--------------------------------------------------------------------------
+  Threads set to 1 by Python driver.
+
+Scratch directory: /tmp/psi4_scratch/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <h2_opening.npy> to </tmp/psi4_scratch/output.h2.35023.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:40 2026
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     2.200000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      3.45594  C =      3.45594 [cm^-1]
+  Rotational constants: A = ************  B = 103606.42696  C = 103606.42696 [MHz]
+  Nuclear repulsion =    0.240535095759091
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 2
+  Nalpha       = 1
+  Nbeta        = 1
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: CC-PVDZ
+    Blend: CC-PVDZ
+    Number of shells: 6
+    Number of basis functions: 10
+    Number of Cartesian functions: 10
+    Spherical Harmonics?: true
+    Max angular momentum: 1
+
+  ==> DFT Potential <==
+
+   => LibXC <=
+
+    Version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
+
+   => Composite Functional: PBE <= 
+
+    PBE GGA Exchange-Correlation Functional
+
+    J.P. Perdew et. al., Phys. Rev. Lett., 77(18), 3865-3868, 1996
+
+
+    Deriv               =              1
+    GGA                 =           TRUE
+    Meta                =          FALSE
+
+    Exchange Hybrid     =          FALSE
+    MP2 Hybrid          =          FALSE
+
+   => Exchange Functionals <=
+
+    1.0000     XC_GGA_X_PBE
+
+   => Correlation Functionals <=
+
+    1.0000     XC_GGA_C_PBE
+
+   => LibXC Density Thresholds  <==
+
+    XC_GGA_C_PBE:  1.00E-12 
+    XC_GGA_X_PBE:  1.00E-15 
+
+   => Molecular Quadrature <=
+
+    Radial Scheme          =       TREUTLER
+    Pruning Scheme         =           NONE
+    Nuclear Scheme         =       TREUTLER
+
+    Blocking Scheme        =         OCTREE
+    BS radius alpha        =              1
+    Pruning alpha          =              1
+    Radial Points          =             75
+    Spherical Points       =            302
+    Total Points           =           5804
+    Total Blocks           =             70
+    Max Points             =            198
+    Max Functions          =             10
+    Weights Tolerance      =       1.00E-15
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(2,2), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b)
+      Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+      XC evaluation         exchange {GGA_X_PBE x 1.0}, correlation {GGA_C_PBE x 1.0}, exact exchange x 0.00
+
+   => Pairing schemes (GVB(2,2) geminal pairs) <=
+
+      Scheme 0: (a,b)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      -------------------------------------------
+         0  PPS1          0.500000  A[Phi_0(a,b)]
+         1  OSS1          0.500000  A[Phi_1(a,b)]
+      -------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.500000 * E(PPS1)
+                 + 0.500000 * E(OSS1)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method             Wfn storage
+      ---------------------------------------------------------------
+             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
+      ---------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config  FON set  Definition
+      ------------------------------------
+         0  PPS1    n0       A[Phi_0(a,b)]
+         1  OSS1    -        A[Phi_1(a,b)]
+         2  DES1    n0       A[Phi_2(a,b)]
+      ------------------------------------
+
+   => State analysis <=
+
+      DIPOLE                  permanent and difference dipoles of the states
+      QUADRUPOLE              quadrupoles of the states, raw and traceless
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition quadrupoles
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      M_TDM                   magnetic transition moments, rotatory strengths
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      LOWDIN_CHARGES          Lowdin charges of the states
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      MAYER_INDICES           Mayer bond indices of the states
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+      NO_OCCUPATIONS          natural occupations and orbitals of the states
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
+      RADICAL                 radical indices, unpaired atomic populations
+      NTO                     natural transition orbitals
+      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
+      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+  Reading orbitals from file /tmp/psi4_scratch/output.h2.35023.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   2
+      Number of AO shells:               6
+      Number of primitives:             10
+      Number of atomic orbitals:        10
+      Number of basis functions:        10
+
+      Integral cutoff                 1.00e-12
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 3080 doubles for integral storage.
+  We computed 231 shell quartets total.
+  Whereas there are 231 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Memory [MiB]:              373
+    Schwarz Cutoff:          1E-12
+
+    OpenMP threads:              1
+
+  Cached 100.0% of DFT collocation blocks in 0.002 [GiB].
+
+  Minimum eigenvalue in the overlap matrix is 2.2957858817E-01.
+  Reciprocal condition number of the overlap matrix is 1.1377785787E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
+
+      FON sets restored from the saved wavefunction:
+      n: n_a = 1.506518.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         10      10 
+   -------------------------
+    Total      10      10
+   -------------------------
+
+    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 8
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,D]|
+
+   @REKS iter   0:    -0.91931628932040   -9.19316e-01   0.00000e+00 
+   @REKS iter   1:    -0.91931628932040    0.00000e+00   3.58408e-03 SHIFT
+   @REKS iter   2:    -0.92008100621986   -7.64717e-04   1.92376e-03 SHIFT
+   @REKS iter   3:    -0.92028193244949   -2.00926e-04   1.96701e-03 ORB-GVB-DIIS
+   @REKS iter   4:    -0.92037288773752   -9.09553e-05   1.58112e-04 ORB-GVB-DIIS
+   @REKS iter   5:    -0.92037366899331   -7.81256e-07   1.02668e-05 ORB-GVB-DIIS
+   @REKS iter   6:    -0.92037367168430   -2.69100e-09   6.63940e-07 ORB-GVB-DIIS
+   @REKS iter   7:    -0.92037367169301   -8.70182e-12   1.87919e-08 ORB-GVB-DIIS
+   @REKS iter   8:    -0.92037367169302   -9.76996e-15   9.30526e-10 ORB-GVB-DIIS
+   @REKS iter   9:    -0.92037367169302   -1.11022e-16   7.77224e-11 ORB-GVB-DIIS
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+   Electrons on quadrature grid:
+      Ntotal   =    2.0000103651 ; deviation = 1.037e-05 
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (2):
+
+        Pairing scheme 0: (a,b) = (1A,2A)
+
+         1A     -0.261544  (a)    n_a =  1.557956
+         2A     -0.190880  (b)    n_b =  0.442044
+
+      Virtual (8):
+
+         3A      0.424158     4A      0.443487     5A      1.138023
+         6A      1.187702     7A      1.187702     8A      1.203528
+         9A      1.203528    10A      1.320772
+
+  @REKS Final Energy:    -0.92037367169302
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              0.2405350957590909
+    One-Electron Energy =                  -1.4839562613316892
+    Two-Electron Energy =                   0.8305587983974683
+    DFT Exchange-Correlation Energy =      -0.5075113045178860
+    Empirical Dispersion Energy =           0.0000000000000000
+    VV10 Nonlocal Energy =                  0.0000000000000000
+    Total Energy =                         -0.9203736716930161
+
+   => SA-REKS energy decomposition <=
+
+      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ------------------------------------------------------------------
+      PPS1          0.500000      -1.008993365930        -0.504496682965
+      OSS1          0.500000      -0.831753977456        -0.415876988728
+      ------------------------------------------------------------------
+      E[SA-REKS]                                         -0.920373671693
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   4: 4 in the SA ensemble, 0 SI-only
+      Spin-string densities         4: 4 from the SCF, 0 built
+      Fock matrices, energies       0 SI-only microstates
+      FON optimization              none (no SI-only geminals)
+      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
+
+   => Hamiltonian <=
+
+      Configurations        3
+      Microstates           4        entering the matrix elements of this cassette
+      Matrix elements       6        diagonal 3, off-diagonal 3
+      Overlap               S = I (no overlapping pair)
+      Eigenproblem          H c = E c, dimension 3
+      Independent states    3
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      ------------------------------------------------------------------------
+      S0     -1.008993365930         0.000   PPS1(100.0)
+      S1     -0.831753977456         4.823   OSS1(100.0)
+      S2     -0.804855202066         5.555   DES1(100.0)
+      ------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Transitions <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         4.823        257.1     0.000000     0.000000    -1.236628     1.236628   3.143194    0.18070
+      S0->S2         5.555        223.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         0.732       1693.9     0.000000     0.000000     4.055638     4.055638  10.308404    0.29496
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity and magnetic transition moments <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.270164    0.000000    0.000000    0.000000    0.274538      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000   -0.082377    0.000000    0.000000    0.000000    0.168186      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Natural orbitals of the active space <=
+
+      S0
+        occ         1.557956    0.442044
+        --------------------------------
+        NO 1        1.0000 a    0.0000 b
+        NO 2        0.0000 a    1.0000 b
+
+      S1
+        occ         1.000000    1.000000
+        --------------------------------
+        NO 1       -0.7071 a    0.7071 b
+        NO 2       -0.7071 a   -0.7071 b
+
+      S2
+        occ         0.442044    1.557956
+        --------------------------------
+        NO 2       -1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Radical character <=
+
+      State             y0          y1         N_D         N_U      N_U,nl
+      --------------------------------------------------------------------
+      S0          0.442044           -    1.377370    0.884088    0.948574
+      S1          1.000000           -    2.000000    2.000000    2.000000
+      S2          0.442044           -    1.377370    0.884088    0.948574
+      --------------------------------------------------------------------
+      Radical character of each state. y0, y1 = diradical/tetraradical indices
+      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
+      - in y1 = no LUNO+1 in the active space.
+      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
+      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
+      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
+      (Head-Gordon, nonlinear).
+
+   => Transition second moments <=
+
+      Transition          xx          xy          xz          yy          yz          zz
+      ----------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000   -5.141153
+      S0->S2        0.090599    0.000000    0.000000    0.090599    0.000000   -1.267519
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   16.860900
+      ----------------------------------------------------------------------------------
+      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
+      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
+
+   => Atomic charges (unrelaxed state density matrix) <=
+
+      Mulliken
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+      Lowdin
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+   => Transition charges <=
+
+      Mulliken
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.298328    0.000000   -0.978393
+      H2           -0.298328    0.000000    0.978393
+      ----------------------------------------------
+
+      Lowdin
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.288541    0.000000   -0.946297
+      H2           -0.288541    0.000000    0.946297
+      ----------------------------------------------
+      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
+
+   => Bond indices (unrelaxed state density matrix) <=
+
+      Mayer
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.308480   -0.004116    0.308480
+      ----------------------------------------------
+
+      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.312597           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.312597
+      ----------------------
+
+      Wiberg-Lowdin
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.318638    0.010633    0.318638
+      ----------------------------------------------
+
+      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.308005           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.308005
+      ----------------------
+      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
+      Qualitative for correlated states; compare between states, not with integer bond orders.
+
+   => Natural transition orbitals (NTO) <=
+
+      Transition        w_1        w_2         PR      Omega
+      ------------------------------------------------------
+      S0->S1       0.778978   0.221022   1.525186   1.000000
+      S0->S2       0.500000   0.500000   2.000000   0.688685
+
+      S1->S2       0.778978   0.221022   1.525186   1.000000
+      ------------------------------------------------------
+      NTO decomposition of each transition into hole -> electron orbital pairs.
+      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
+      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
+      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
+      of the one-electron transition density.
+
+   => Exciton descriptors <=
+
+      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
+      ----------------------------------------------------------------------
+      S0->S1        0.0000    2.7185    2.8496    4.7927   -0.4815    0.5580
+      S0->S2        0.0000    2.7848    2.7848    4.9497   -0.5795    1.1159
+
+      S1->S2        0.0000    2.7185    2.8496    2.8374    0.4815    0.5580
+      ----------------------------------------------------------------------
+      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
+      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
+      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
+      p_prom = number of electrons promoted I -> J.
+
+   => Hole and electron populations <=
+
+      Hole h_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+
+      Electron e_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
+      origin and destination of the excited electron; each column sums to Omega of the NTO table.
+
+Computation Completed
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:40 2026
+Module time:
+	user time   =       0.14 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.14 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+  Threads set to 1 by Python driver.
+
+Scratch directory: /tmp/psi4_scratch/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <h2_opening.npy> to </tmp/psi4_scratch/output.h2.35023.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:40 2026
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+   => PBE-D3(BJ): Empirical Dispersion <=
+
+    Grimme's -D3 (BJ-damping) Dispersion Correction
+    Grimme S.; Ehrlich S.; Goerigk L. (2011), J. Comput. Chem., 32: 1456
+
+        s6 =       1.000000
+        s8 =       0.787500
+        a1 =       0.428900
+        a2 =       4.440700
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     2.200000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      3.45594  C =      3.45594 [cm^-1]
+  Rotational constants: A = ************  B = 103606.42696  C = 103606.42696 [MHz]
+  Nuclear repulsion =    0.240535095759091
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 2
+  Nalpha       = 1
+  Nbeta        = 1
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: CC-PVDZ
+    Blend: CC-PVDZ
+    Number of shells: 6
+    Number of basis functions: 10
+    Number of Cartesian functions: 10
+    Spherical Harmonics?: true
+    Max angular momentum: 1
+
+  ==> DFT Potential <==
+
+   => LibXC <=
+
+    Version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
+
+   => Composite Functional: PBE-D3BJ2B <= 
+
+    PBE GGA Exchange-Correlation Functional
+
+    J.P. Perdew et. al., Phys. Rev. Lett., 77(18), 3865-3868, 1996
+
+
+    Deriv               =              1
+    GGA                 =           TRUE
+    Meta                =          FALSE
+
+    Exchange Hybrid     =          FALSE
+    MP2 Hybrid          =          FALSE
+
+   => Exchange Functionals <=
+
+    1.0000     XC_GGA_X_PBE
+
+   => Correlation Functionals <=
+
+    1.0000     XC_GGA_C_PBE
+
+   => LibXC Density Thresholds  <==
+
+    XC_GGA_C_PBE:  1.00E-12 
+    XC_GGA_X_PBE:  1.00E-15 
+
+   => Molecular Quadrature <=
+
+    Radial Scheme          =       TREUTLER
+    Pruning Scheme         =           NONE
+    Nuclear Scheme         =       TREUTLER
+
+    Blocking Scheme        =         OCTREE
+    BS radius alpha        =              1
+    Pruning alpha          =              1
+    Radial Points          =             75
+    Spherical Points       =            302
+    Total Points           =           5804
+    Total Blocks           =             70
+    Max Points             =            198
+    Max Functions          =             10
+    Weights Tolerance      =       1.00E-15
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(2,2), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b)
+      Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+      XC evaluation         exchange {GGA_X_PBE x 1.0}, correlation {GGA_C_PBE x 1.0}, exact exchange x 0.00
+
+   => Pairing schemes (GVB(2,2) geminal pairs) <=
+
+      Scheme 0: (a,b)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      -------------------------------------------
+         0  PPS1          0.500000  A[Phi_0(a,b)]
+         1  OSS1          0.500000  A[Phi_1(a,b)]
+      -------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.500000 * E(PPS1)
+                 + 0.500000 * E(OSS1)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method             Wfn storage
+      ---------------------------------------------------------------
+             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
+      ---------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config  FON set  Definition
+      ------------------------------------
+         0  PPS1    n0       A[Phi_0(a,b)]
+         1  OSS1    -        A[Phi_1(a,b)]
+         2  DES1    n0       A[Phi_2(a,b)]
+      ------------------------------------
+
+   => State analysis <=
+
+      DIPOLE                  permanent and difference dipoles of the states
+      QUADRUPOLE              quadrupoles of the states, raw and traceless
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition quadrupoles
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      M_TDM                   magnetic transition moments, rotatory strengths
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      LOWDIN_CHARGES          Lowdin charges of the states
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      MAYER_INDICES           Mayer bond indices of the states
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+      NO_OCCUPATIONS          natural occupations and orbitals of the states
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
+      RADICAL                 radical indices, unpaired atomic populations
+      NTO                     natural transition orbitals
+      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
+      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+  Reading orbitals from file /tmp/psi4_scratch/output.h2.35023.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   2
+      Number of AO shells:               6
+      Number of primitives:             10
+      Number of atomic orbitals:        10
+      Number of basis functions:        10
+
+      Integral cutoff                 1.00e-12
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 3080 doubles for integral storage.
+  We computed 231 shell quartets total.
+  Whereas there are 231 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Memory [MiB]:              373
+    Schwarz Cutoff:          1E-12
+
+    OpenMP threads:              1
+
+  Cached 100.0% of DFT collocation blocks in 0.002 [GiB].
+
+  Minimum eigenvalue in the overlap matrix is 2.2957858817E-01.
+  Reciprocal condition number of the overlap matrix is 1.1377785787E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
+
+      FON sets restored from the saved wavefunction:
+      n: n_a = 1.506518.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         10      10 
+   -------------------------
+    Total      10      10
+   -------------------------
+
+    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 8
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,D]|
+
+   @REKS iter   0:    -0.91951142823521   -9.19511e-01   0.00000e+00 
+   @REKS iter   1:    -0.91951142823521    0.00000e+00   3.58408e-03 SHIFT
+   @REKS iter   2:    -0.92027614513467   -7.64717e-04   1.92376e-03 SHIFT
+   @REKS iter   3:    -0.92047707136431   -2.00926e-04   1.96701e-03 ORB-GVB-DIIS
+   @REKS iter   4:    -0.92056802665234   -9.09553e-05   1.58112e-04 ORB-GVB-DIIS
+   @REKS iter   5:    -0.92056880790812   -7.81256e-07   1.02668e-05 ORB-GVB-DIIS
+   @REKS iter   6:    -0.92056881059912   -2.69100e-09   6.63940e-07 ORB-GVB-DIIS
+   @REKS iter   7:    -0.92056881060782   -8.70126e-12   1.87919e-08 ORB-GVB-DIIS
+   @REKS iter   8:    -0.92056881060783   -9.99201e-15   9.30526e-10 ORB-GVB-DIIS
+   @REKS iter   9:    -0.92056881060783    0.00000e+00   7.77224e-11 ORB-GVB-DIIS
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+   Electrons on quadrature grid:
+      Ntotal   =    2.0000103651 ; deviation = 1.037e-05 
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (2):
+
+        Pairing scheme 0: (a,b) = (1A,2A)
+
+         1A     -0.261544  (a)    n_a =  1.557956
+         2A     -0.190880  (b)    n_b =  0.442044
+
+      Virtual (8):
+
+         3A      0.424158     4A      0.443487     5A      1.138023
+         6A      1.187702     7A      1.187702     8A      1.203528
+         9A      1.203528    10A      1.320772
+
+  @REKS Final Energy:    -0.92056881060783
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              0.2405350957590909
+    One-Electron Energy =                  -1.4839562613316895
+    Two-Electron Energy =                   0.8305587983974683
+    DFT Exchange-Correlation Energy =      -0.5075113045178857
+    Empirical Dispersion Energy =          -0.0001951389148143
+    VV10 Nonlocal Energy =                  0.0000000000000000
+    Total Energy =                         -0.9205688106078304
+
+   => SA-REKS energy decomposition <=
+
+      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ------------------------------------------------------------------
+      PPS1          0.500000      -1.009188504844        -0.504594252422
+      OSS1          0.500000      -0.831949116371        -0.415974558186
+      ------------------------------------------------------------------
+      E[SA-REKS]                                         -0.920568810608
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   4: 4 in the SA ensemble, 0 SI-only
+      Spin-string densities         4: 4 from the SCF, 0 built
+      Fock matrices, energies       0 SI-only microstates
+      FON optimization              none (no SI-only geminals)
+      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
+
+   => Hamiltonian <=
+
+      Configurations        3
+      Microstates           4        entering the matrix elements of this cassette
+      Matrix elements       6        diagonal 3, off-diagonal 3
+      Overlap               S = I (no overlapping pair)
+      Eigenproblem          H c = E c, dimension 3
+      Independent states    3
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      ------------------------------------------------------------------------
+      S0     -1.009188504844         0.000   PPS1(100.0)
+      S1     -0.831949116371         4.823   OSS1(100.0)
+      S2     -0.805050340980         5.555   DES1(100.0)
+      ------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Transitions <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         4.823        257.1     0.000000     0.000000     1.236628     1.236628   3.143194    0.18070
+      S0->S2         5.555        223.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         0.732       1693.9     0.000000     0.000000     4.055638     4.055638  10.308404    0.29496
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity and magnetic transition moments <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000   -0.270164    0.000000    0.000000    0.000000    0.274538      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000   -0.082377    0.000000    0.000000    0.000000    0.168186      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Natural orbitals of the active space <=
+
+      S0
+        occ         1.557956    0.442044
+        --------------------------------
+        NO 1        1.0000 a    0.0000 b
+        NO 2        0.0000 a    1.0000 b
+
+      S1
+        occ         1.000000    1.000000
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      S2
+        occ         0.442044    1.557956
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Radical character <=
+
+      State             y0          y1         N_D         N_U      N_U,nl
+      --------------------------------------------------------------------
+      S0          0.442044           -    1.377370    0.884088    0.948574
+      S1          1.000000           -    2.000000    2.000000    2.000000
+      S2          0.442044           -    1.377370    0.884088    0.948574
+      --------------------------------------------------------------------
+      Radical character of each state. y0, y1 = diradical/tetraradical indices
+      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
+      - in y1 = no LUNO+1 in the active space.
+      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
+      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
+      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
+      (Head-Gordon, nonlinear).
+
+   => Transition second moments <=
+
+      Transition          xx          xy          xz          yy          yz          zz
+      ----------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    5.141153
+      S0->S2       -0.090599    0.000000    0.000000   -0.090599    0.000000    1.267519
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   16.860900
+      ----------------------------------------------------------------------------------
+      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
+      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
+
+   => Atomic charges (unrelaxed state density matrix) <=
+
+      Mulliken
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+      Lowdin
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+   => Transition charges <=
+
+      Mulliken
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.298328    0.000000   -0.978393
+      H2            0.298328    0.000000    0.978393
+      ----------------------------------------------
+
+      Lowdin
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.288541    0.000000   -0.946297
+      H2            0.288541    0.000000    0.946297
+      ----------------------------------------------
+      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
+
+   => Bond indices (unrelaxed state density matrix) <=
+
+      Mayer
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.308480   -0.004116    0.308480
+      ----------------------------------------------
+
+      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.312597           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.312597
+      ----------------------
+
+      Wiberg-Lowdin
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.318638    0.010633    0.318638
+      ----------------------------------------------
+
+      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.308005           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.308005
+      ----------------------
+      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
+      Qualitative for correlated states; compare between states, not with integer bond orders.
+
+   => Natural transition orbitals (NTO) <=
+
+      Transition        w_1        w_2         PR      Omega
+      ------------------------------------------------------
+      S0->S1       0.778978   0.221022   1.525186   1.000000
+      S0->S2       0.500000   0.500000   2.000000   0.688685
+
+      S1->S2       0.778978   0.221022   1.525186   1.000000
+      ------------------------------------------------------
+      NTO decomposition of each transition into hole -> electron orbital pairs.
+      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
+      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
+      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
+      of the one-electron transition density.
+
+   => Exciton descriptors <=
+
+      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
+      ----------------------------------------------------------------------
+      S0->S1        0.0000    2.7185    2.8496    4.7927   -0.4815    0.5580
+      S0->S2        0.0000    2.7848    2.7848    4.9497   -0.5795    1.1159
+
+      S1->S2        0.0000    2.7185    2.8496    2.8374    0.4815    0.5580
+      ----------------------------------------------------------------------
+      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
+      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
+      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
+      p_prom = number of electrons promoted I -> J.
+
+   => Hole and electron populations <=
+
+      Hole h_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+
+      Electron e_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
+      origin and destination of the excited electron; each column sums to Omega of the NTO table.
+
+Computation Completed
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:40 2026
+Module time:
+	user time   =       0.37 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.55 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+    PBE E_SA..............................................................................PASSED
+    D3BJ energy...........................................................................PASSED
+    PBE-D3BJ E_SA.........................................................................PASSED
+    PBE-D3BJ SSR..........................................................................PASSED
+  Threads set to 1 by Python driver.
+
+Scratch directory: /tmp/psi4_scratch/
+  gradient: seeding orbital guess from h2_opening.npy (GUESS set to READ).
+gradient() will perform analytic gradient computation.
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:40 2026
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     2.200000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      3.45594  C =      3.45594 [cm^-1]
+  Rotational constants: A = ************  B = 103606.42696  C = 103606.42696 [MHz]
+  Nuclear repulsion =    0.240535095759091
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 2
+  Nalpha       = 1
+  Nbeta        = 1
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: CC-PVDZ
+    Blend: CC-PVDZ
+    Number of shells: 6
+    Number of basis functions: 10
+    Number of Cartesian functions: 10
+    Spherical Harmonics?: true
+    Max angular momentum: 1
+
+  ==> DFT Potential <==
+
+   => LibXC <=
+
+    Version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
+
+   => Composite Functional: PBE <= 
+
+    PBE GGA Exchange-Correlation Functional
+
+    J.P. Perdew et. al., Phys. Rev. Lett., 77(18), 3865-3868, 1996
+
+
+    Deriv               =              1
+    GGA                 =           TRUE
+    Meta                =          FALSE
+
+    Exchange Hybrid     =          FALSE
+    MP2 Hybrid          =          FALSE
+
+   => Exchange Functionals <=
+
+    1.0000     XC_GGA_X_PBE
+
+   => Correlation Functionals <=
+
+    1.0000     XC_GGA_C_PBE
+
+   => LibXC Density Thresholds  <==
+
+    XC_GGA_C_PBE:  1.00E-12 
+    XC_GGA_X_PBE:  1.00E-15 
+
+   => Molecular Quadrature <=
+
+    Radial Scheme          =       TREUTLER
+    Pruning Scheme         =           NONE
+    Nuclear Scheme         =       TREUTLER
+
+    Blocking Scheme        =         OCTREE
+    BS radius alpha        =              1
+    Pruning alpha          =              1
+    Radial Points          =             75
+    Spherical Points       =            302
+    Total Points           =           5804
+    Total Blocks           =             70
+    Max Points             =            198
+    Max Functions          =             10
+    Weights Tolerance      =       1.00E-15
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(2,2), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b)
+      Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+      XC evaluation         exchange {GGA_X_PBE x 1.0}, correlation {GGA_C_PBE x 1.0}, exact exchange x 0.00
+
+   => Pairing schemes (GVB(2,2) geminal pairs) <=
+
+      Scheme 0: (a,b)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      -------------------------------------------
+         0  PPS1          0.500000  A[Phi_0(a,b)]
+         1  OSS1          0.500000  A[Phi_1(a,b)]
+      -------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.500000 * E(PPS1)
+                 + 0.500000 * E(OSS1)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method             Wfn storage
+      ---------------------------------------------------------------
+             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
+      ---------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config  FON set  Definition
+      ------------------------------------
+         0  PPS1    n0       A[Phi_0(a,b)]
+         1  OSS1    -        A[Phi_1(a,b)]
+         2  DES1    n0       A[Phi_2(a,b)]
+      ------------------------------------
+
+   => State analysis <=
+
+      DIPOLE                  permanent and difference dipoles of the states
+      QUADRUPOLE              quadrupoles of the states, raw and traceless
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition quadrupoles
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      M_TDM                   magnetic transition moments, rotatory strengths
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      LOWDIN_CHARGES          Lowdin charges of the states
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      MAYER_INDICES           Mayer bond indices of the states
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+      NO_OCCUPATIONS          natural occupations and orbitals of the states
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
+      RADICAL                 radical indices, unpaired atomic populations
+      NTO                     natural transition orbitals
+      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
+      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+
+   => Gradient request <=
+
+      Cassette  States
+      ----------------
+             0  S0 *
+      ----------------
+      States = SI states whose nuclear gradient is computed. * = followed state, returned by gradient().
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+  Reading orbitals from file /tmp/psi4_scratch/output.h2.35023.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   2
+      Number of AO shells:               6
+      Number of primitives:             10
+      Number of atomic orbitals:        10
+      Number of basis functions:        10
+
+      Integral cutoff                 1.00e-12
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 3080 doubles for integral storage.
+  We computed 231 shell quartets total.
+  Whereas there are 231 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Memory [MiB]:              373
+    Schwarz Cutoff:          1E-12
+
+    OpenMP threads:              1
+
+  Cached 100.0% of DFT collocation blocks in 0.002 [GiB].
+
+  Minimum eigenvalue in the overlap matrix is 2.2957858817E-01.
+  Reciprocal condition number of the overlap matrix is 1.1377785787E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
+
+      FON sets restored from the saved wavefunction:
+      n: n_a = 1.506518.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         10      10 
+   -------------------------
+    Total      10      10
+   -------------------------
+
+    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 8
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,D]|
+
+   @REKS iter   0:    -0.91931628932040   -9.19316e-01   0.00000e+00 
+   @REKS iter   1:    -0.91931628932040    0.00000e+00   3.58408e-03 SHIFT
+   @REKS iter   2:    -0.92008100621986   -7.64717e-04   1.92376e-03 SHIFT
+   @REKS iter   3:    -0.92028193244949   -2.00926e-04   1.96701e-03 ORB-GVB-DIIS
+   @REKS iter   4:    -0.92037288773752   -9.09553e-05   1.58112e-04 ORB-GVB-DIIS
+   @REKS iter   5:    -0.92037366899331   -7.81256e-07   1.02668e-05 ORB-GVB-DIIS
+   @REKS iter   6:    -0.92037367168430   -2.69100e-09   6.63940e-07 ORB-GVB-DIIS
+   @REKS iter   7:    -0.92037367169301   -8.70182e-12   1.87919e-08 ORB-GVB-DIIS
+   @REKS iter   8:    -0.92037367169302   -9.76996e-15   9.30526e-10 ORB-GVB-DIIS
+   @REKS iter   9:    -0.92037367169302   -1.11022e-16   7.77224e-11 ORB-GVB-DIIS
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+   Electrons on quadrature grid:
+      Ntotal   =    2.0000103651 ; deviation = 1.037e-05 
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (2):
+
+        Pairing scheme 0: (a,b) = (1A,2A)
+
+         1A     -0.261544  (a)    n_a =  1.557956
+         2A     -0.190880  (b)    n_b =  0.442044
+
+      Virtual (8):
+
+         3A      0.424158     4A      0.443487     5A      1.138023
+         6A      1.187702     7A      1.187702     8A      1.203528
+         9A      1.203528    10A      1.320772
+
+  @REKS Final Energy:    -0.92037367169302
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              0.2405350957590909
+    One-Electron Energy =                  -1.4839562613316892
+    Two-Electron Energy =                   0.8305587983974683
+    DFT Exchange-Correlation Energy =      -0.5075113045178860
+    Empirical Dispersion Energy =           0.0000000000000000
+    VV10 Nonlocal Energy =                  0.0000000000000000
+    Total Energy =                         -0.9203736716930161
+
+   => SA-REKS energy decomposition <=
+
+      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ------------------------------------------------------------------
+      PPS1          0.500000      -1.008993365930        -0.504496682965
+      OSS1          0.500000      -0.831753977456        -0.415876988728
+      ------------------------------------------------------------------
+      E[SA-REKS]                                         -0.920373671693
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   4: 4 in the SA ensemble, 0 SI-only
+      Spin-string densities         4: 4 from the SCF, 0 built
+      Fock matrices, energies       0 SI-only microstates
+      FON optimization              none (no SI-only geminals)
+      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
+
+   => Hamiltonian <=
+
+      Configurations        3
+      Microstates           4        entering the matrix elements of this cassette
+      Matrix elements       6        diagonal 3, off-diagonal 3
+      Overlap               S = I (no overlapping pair)
+      Eigenproblem          H c = E c, dimension 3
+      Independent states    3
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      ------------------------------------------------------------------------
+      S0     -1.008993365930         0.000   PPS1(100.0)
+      S1     -0.831753977456         4.823   OSS1(100.0)
+      S2     -0.804855202066         5.555   DES1(100.0)
+      ------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Transitions <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         4.823        257.1     0.000000     0.000000    -1.236628     1.236628   3.143194    0.18070
+      S0->S2         5.555        223.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         0.732       1693.9     0.000000     0.000000     4.055638     4.055638  10.308404    0.29496
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity and magnetic transition moments <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.270164    0.000000    0.000000    0.000000    0.274538      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000   -0.082377    0.000000    0.000000    0.000000    0.168186      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Natural orbitals of the active space <=
+
+      S0
+        occ         1.557956    0.442044
+        --------------------------------
+        NO 1        1.0000 a    0.0000 b
+        NO 2        0.0000 a    1.0000 b
+
+      S1
+        occ         1.000000    1.000000
+        --------------------------------
+        NO 1       -0.7071 a    0.7071 b
+        NO 2       -0.7071 a   -0.7071 b
+
+      S2
+        occ         0.442044    1.557956
+        --------------------------------
+        NO 2       -1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Radical character <=
+
+      State             y0          y1         N_D         N_U      N_U,nl
+      --------------------------------------------------------------------
+      S0          0.442044           -    1.377370    0.884088    0.948574
+      S1          1.000000           -    2.000000    2.000000    2.000000
+      S2          0.442044           -    1.377370    0.884088    0.948574
+      --------------------------------------------------------------------
+      Radical character of each state. y0, y1 = diradical/tetraradical indices
+      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
+      - in y1 = no LUNO+1 in the active space.
+      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
+      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
+      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
+      (Head-Gordon, nonlinear).
+
+   => Transition second moments <=
+
+      Transition          xx          xy          xz          yy          yz          zz
+      ----------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000   -5.141153
+      S0->S2        0.090599    0.000000    0.000000    0.090599    0.000000   -1.267519
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   16.860900
+      ----------------------------------------------------------------------------------
+      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
+      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
+
+   => Atomic charges (unrelaxed state density matrix) <=
+
+      Mulliken
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+      Lowdin
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+   => Transition charges <=
+
+      Mulliken
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.298328    0.000000   -0.978393
+      H2           -0.298328    0.000000    0.978393
+      ----------------------------------------------
+
+      Lowdin
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.288541    0.000000   -0.946297
+      H2           -0.288541    0.000000    0.946297
+      ----------------------------------------------
+      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
+
+   => Bond indices (unrelaxed state density matrix) <=
+
+      Mayer
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.308480   -0.004116    0.308480
+      ----------------------------------------------
+
+      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.312597           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.312597
+      ----------------------
+
+      Wiberg-Lowdin
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.318638    0.010633    0.318638
+      ----------------------------------------------
+
+      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.308005           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.308005
+      ----------------------
+      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
+      Qualitative for correlated states; compare between states, not with integer bond orders.
+
+   => Natural transition orbitals (NTO) <=
+
+      Transition        w_1        w_2         PR      Omega
+      ------------------------------------------------------
+      S0->S1       0.778978   0.221022   1.525186   1.000000
+      S0->S2       0.500000   0.500000   2.000000   0.688685
+
+      S1->S2       0.778978   0.221022   1.525186   1.000000
+      ------------------------------------------------------
+      NTO decomposition of each transition into hole -> electron orbital pairs.
+      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
+      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
+      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
+      of the one-electron transition density.
+
+   => Exciton descriptors <=
+
+      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
+      ----------------------------------------------------------------------
+      S0->S1        0.0000    2.7185    2.8496    4.7927   -0.4815    0.5580
+      S0->S2        0.0000    2.7848    2.7848    4.9497   -0.5795    1.1159
+
+      S1->S2        0.0000    2.7185    2.8496    2.8374    0.4815    0.5580
+      ----------------------------------------------------------------------
+      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
+      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
+      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
+      p_prom = number of electrons promoted I -> J.
+
+   => Hole and electron populations <=
+
+      Hole h_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+
+      Electron e_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
+      origin and destination of the excited electron; each column sums to Omega of the NTO table.
+
+  ==> Coupled-perturbed REKS (CP-REKS, Z-vector) solver <==
+
+      For                   gradients of S0 (cassette 0)
+      Equations             1: 1 state
+      Maxiter               200
+      Convergence           1.000e-09
+      Orbital rotations     17
+
+      Iter      Mean |R|       Max |R|   Remain   Time [s]
+      ----------------------------------------------------
+         1     1.040e-02     1.040e-02        1       0.00
+         2     2.316e-04     2.316e-04        1       0.00
+         3     3.068e-06     3.068e-06        1       0.00
+         4     3.018e-12     3.018e-12        0       0.00
+      ----------------------------------------------------
+      Z-vectors converged in 4 iterations.
+
+Computation Completed
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:41 2026
+Module time:
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+Total time:
+	user time   =       0.75 seconds =       0.01 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:41 2026
+
+
+  ==> SI-SA-REKS analytic gradient: targets <==
+
+      #   Target         Cassette
+      ---------------------------
+      1   gradient S0 *         0
+      ---------------------------
+      * = followed state, returned by gradient().
+
+  ==> DirectJKGrad: Integral-Direct SCF Gradients <==
+
+    Gradient:                    1
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Integrals threads:           1
+    Schwarz Cutoff:          1E-12
+
+  ==> Gradient of S0, cassette 0 <==
+
+      E = -1.008993365930 Eh
+
+      Gradient dE/dR of S0 (cassette 0) [Eh/a0]
+      Atom                  X                  Y                  Z
+      -------------------------------------------------------------
+      H1       0.000000000000     0.000000000000    -0.016347172209
+      H2       0.000000000000     0.000000000000     0.016347172209
+      -------------------------------------------------------------
+      max |g| = 1.635e-02 Eh/a0   rms |g| = 9.438e-03 Eh/a0   |sum over atoms| = 4.4e-17 Eh/a0
+      g = dE/dR of the state per atom (Eh/a0); force = -g.
+
+  ==> Returned gradient <==
+
+  -Total Gradient:
+     Atom            X                  Y                   Z
+    ------   -----------------  -----------------  -----------------
+       1       -0.000000000000    -0.000000000000    -0.016347172209
+       2       -0.000000000000    -0.000000000000     0.016347172209
+
+      Returned gradient of S0 (cassette 0).
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:41 2026
+Module time:
+	user time   =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.76 seconds =       0.01 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+  Threads set to 1 by Python driver.
+
+Scratch directory: /tmp/psi4_scratch/
+  gradient: seeding orbital guess from h2_opening.npy (GUESS set to READ).
+gradient() will perform analytic gradient computation.
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:41 2026
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+   => PBE-D3(BJ): Empirical Dispersion <=
+
+    Grimme's -D3 (BJ-damping) Dispersion Correction
+    Grimme S.; Ehrlich S.; Goerigk L. (2011), J. Comput. Chem., 32: 1456
+
+        s6 =       1.000000
+        s8 =       0.787500
+        a1 =       0.428900
+        a2 =       4.440700
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     2.200000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      3.45594  C =      3.45594 [cm^-1]
+  Rotational constants: A = ************  B = 103606.42696  C = 103606.42696 [MHz]
+  Nuclear repulsion =    0.240535095759091
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 2
+  Nalpha       = 1
+  Nbeta        = 1
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: CC-PVDZ
+    Blend: CC-PVDZ
+    Number of shells: 6
+    Number of basis functions: 10
+    Number of Cartesian functions: 10
+    Spherical Harmonics?: true
+    Max angular momentum: 1
+
+  ==> DFT Potential <==
+
+   => LibXC <=
+
+    Version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
+
+   => Composite Functional: PBE-D3BJ2B <= 
+
+    PBE GGA Exchange-Correlation Functional
+
+    J.P. Perdew et. al., Phys. Rev. Lett., 77(18), 3865-3868, 1996
+
+
+    Deriv               =              1
+    GGA                 =           TRUE
+    Meta                =          FALSE
+
+    Exchange Hybrid     =          FALSE
+    MP2 Hybrid          =          FALSE
+
+   => Exchange Functionals <=
+
+    1.0000     XC_GGA_X_PBE
+
+   => Correlation Functionals <=
+
+    1.0000     XC_GGA_C_PBE
+
+   => LibXC Density Thresholds  <==
+
+    XC_GGA_C_PBE:  1.00E-12 
+    XC_GGA_X_PBE:  1.00E-15 
+
+   => Molecular Quadrature <=
+
+    Radial Scheme          =       TREUTLER
+    Pruning Scheme         =           NONE
+    Nuclear Scheme         =       TREUTLER
+
+    Blocking Scheme        =         OCTREE
+    BS radius alpha        =              1
+    Pruning alpha          =              1
+    Radial Points          =             75
+    Spherical Points       =            302
+    Total Points           =           5804
+    Total Blocks           =             70
+    Max Points             =            198
+    Max Functions          =             10
+    Weights Tolerance      =       1.00E-15
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(2,2), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b)
+      Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+      XC evaluation         exchange {GGA_X_PBE x 1.0}, correlation {GGA_C_PBE x 1.0}, exact exchange x 0.00
+
+   => Pairing schemes (GVB(2,2) geminal pairs) <=
+
+      Scheme 0: (a,b)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      -------------------------------------------
+         0  PPS1          0.500000  A[Phi_0(a,b)]
+         1  OSS1          0.500000  A[Phi_1(a,b)]
+      -------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.500000 * E(PPS1)
+                 + 0.500000 * E(OSS1)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method             Wfn storage
+      ---------------------------------------------------------------
+             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
+      ---------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config  FON set  Definition
+      ------------------------------------
+         0  PPS1    n0       A[Phi_0(a,b)]
+         1  OSS1    -        A[Phi_1(a,b)]
+         2  DES1    n0       A[Phi_2(a,b)]
+      ------------------------------------
+
+   => State analysis <=
+
+      DIPOLE                  permanent and difference dipoles of the states
+      QUADRUPOLE              quadrupoles of the states, raw and traceless
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition quadrupoles
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      M_TDM                   magnetic transition moments, rotatory strengths
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      LOWDIN_CHARGES          Lowdin charges of the states
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      MAYER_INDICES           Mayer bond indices of the states
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+      NO_OCCUPATIONS          natural occupations and orbitals of the states
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
+      RADICAL                 radical indices, unpaired atomic populations
+      NTO                     natural transition orbitals
+      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
+      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+
+   => Gradient request <=
+
+      Cassette  States
+      ----------------
+             0  S0 *
+      ----------------
+      States = SI states whose nuclear gradient is computed. * = followed state, returned by gradient().
+
+   => Loading Basis Set <=
+
+    Name: CC-PVDZ
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/cc-pvdz.gbs 
+
+  Reading orbitals from file /tmp/psi4_scratch/output.h2.35023.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   2
+      Number of AO shells:               6
+      Number of primitives:             10
+      Number of atomic orbitals:        10
+      Number of basis functions:        10
+
+      Integral cutoff                 1.00e-12
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 3080 doubles for integral storage.
+  We computed 231 shell quartets total.
+  Whereas there are 231 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Memory [MiB]:              373
+    Schwarz Cutoff:          1E-12
+
+    OpenMP threads:              1
+
+  Cached 100.0% of DFT collocation blocks in 0.002 [GiB].
+
+  Minimum eigenvalue in the overlap matrix is 2.2957858817E-01.
+  Reciprocal condition number of the overlap matrix is 1.1377785787E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
+
+      FON sets restored from the saved wavefunction:
+      n: n_a = 1.506518.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         10      10 
+   -------------------------
+    Total      10      10
+   -------------------------
+
+    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 8
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,D]|
+
+   @REKS iter   0:    -0.91951142823521   -9.19511e-01   0.00000e+00 
+   @REKS iter   1:    -0.91951142823521    0.00000e+00   3.58408e-03 SHIFT
+   @REKS iter   2:    -0.92027614513467   -7.64717e-04   1.92376e-03 SHIFT
+   @REKS iter   3:    -0.92047707136431   -2.00926e-04   1.96701e-03 ORB-GVB-DIIS
+   @REKS iter   4:    -0.92056802665234   -9.09553e-05   1.58112e-04 ORB-GVB-DIIS
+   @REKS iter   5:    -0.92056880790812   -7.81256e-07   1.02668e-05 ORB-GVB-DIIS
+   @REKS iter   6:    -0.92056881059912   -2.69100e-09   6.63940e-07 ORB-GVB-DIIS
+   @REKS iter   7:    -0.92056881060782   -8.70126e-12   1.87919e-08 ORB-GVB-DIIS
+   @REKS iter   8:    -0.92056881060783   -9.99201e-15   9.30526e-10 ORB-GVB-DIIS
+   @REKS iter   9:    -0.92056881060783    0.00000e+00   7.77224e-11 ORB-GVB-DIIS
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+   Electrons on quadrature grid:
+      Ntotal   =    2.0000103651 ; deviation = 1.037e-05 
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (2):
+
+        Pairing scheme 0: (a,b) = (1A,2A)
+
+         1A     -0.261544  (a)    n_a =  1.557956
+         2A     -0.190880  (b)    n_b =  0.442044
+
+      Virtual (8):
+
+         3A      0.424158     4A      0.443487     5A      1.138023
+         6A      1.187702     7A      1.187702     8A      1.203528
+         9A      1.203528    10A      1.320772
+
+  @REKS Final Energy:    -0.92056881060783
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              0.2405350957590909
+    One-Electron Energy =                  -1.4839562613316895
+    Two-Electron Energy =                   0.8305587983974683
+    DFT Exchange-Correlation Energy =      -0.5075113045178857
+    Empirical Dispersion Energy =          -0.0001951389148143
+    VV10 Nonlocal Energy =                  0.0000000000000000
+    Total Energy =                         -0.9205688106078304
+
+   => SA-REKS energy decomposition <=
+
+      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ------------------------------------------------------------------
+      PPS1          0.500000      -1.009188504844        -0.504594252422
+      OSS1          0.500000      -0.831949116371        -0.415974558186
+      ------------------------------------------------------------------
+      E[SA-REKS]                                         -0.920568810608
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   4: 4 in the SA ensemble, 0 SI-only
+      Spin-string densities         4: 4 from the SCF, 0 built
+      Fock matrices, energies       0 SI-only microstates
+      FON optimization              none (no SI-only geminals)
+      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
+
+   => Hamiltonian <=
+
+      Configurations        3
+      Microstates           4        entering the matrix elements of this cassette
+      Matrix elements       6        diagonal 3, off-diagonal 3
+      Overlap               S = I (no overlapping pair)
+      Eigenproblem          H c = E c, dimension 3
+      Independent states    3
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      ------------------------------------------------------------------------
+      S0     -1.009188504844         0.000   PPS1(100.0)
+      S1     -0.831949116371         4.823   OSS1(100.0)
+      S2     -0.805050340980         5.555   DES1(100.0)
+      ------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Transitions <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         4.823        257.1     0.000000     0.000000     1.236628     1.236628   3.143194    0.18070
+      S0->S2         5.555        223.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         0.732       1693.9     0.000000     0.000000     4.055638     4.055638  10.308404    0.29496
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity and magnetic transition moments <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000   -0.270164    0.000000    0.000000    0.000000    0.274538      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000   -0.082377    0.000000    0.000000    0.000000    0.168186      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Natural orbitals of the active space <=
+
+      S0
+        occ         1.557956    0.442044
+        --------------------------------
+        NO 1        1.0000 a    0.0000 b
+        NO 2        0.0000 a    1.0000 b
+
+      S1
+        occ         1.000000    1.000000
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      S2
+        occ         0.442044    1.557956
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Radical character <=
+
+      State             y0          y1         N_D         N_U      N_U,nl
+      --------------------------------------------------------------------
+      S0          0.442044           -    1.377370    0.884088    0.948574
+      S1          1.000000           -    2.000000    2.000000    2.000000
+      S2          0.442044           -    1.377370    0.884088    0.948574
+      --------------------------------------------------------------------
+      Radical character of each state. y0, y1 = diradical/tetraradical indices
+      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
+      - in y1 = no LUNO+1 in the active space.
+      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
+      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
+      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
+      (Head-Gordon, nonlinear).
+
+   => Transition second moments <=
+
+      Transition          xx          xy          xz          yy          yz          zz
+      ----------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    5.141153
+      S0->S2       -0.090599    0.000000    0.000000   -0.090599    0.000000    1.267519
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   16.860900
+      ----------------------------------------------------------------------------------
+      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
+      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
+
+   => Atomic charges (unrelaxed state density matrix) <=
+
+      Mulliken
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+      Lowdin
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+   => Transition charges <=
+
+      Mulliken
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.298328    0.000000   -0.978393
+      H2            0.298328    0.000000    0.978393
+      ----------------------------------------------
+
+      Lowdin
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.288541    0.000000   -0.946297
+      H2            0.288541    0.000000    0.946297
+      ----------------------------------------------
+      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
+
+   => Bond indices (unrelaxed state density matrix) <=
+
+      Mayer
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.308480   -0.004116    0.308480
+      ----------------------------------------------
+
+      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.312597           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.312597
+      ----------------------
+
+      Wiberg-Lowdin
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.318638    0.010633    0.318638
+      ----------------------------------------------
+
+      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.308005           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.308005
+      ----------------------
+      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
+      Qualitative for correlated states; compare between states, not with integer bond orders.
+
+   => Natural transition orbitals (NTO) <=
+
+      Transition        w_1        w_2         PR      Omega
+      ------------------------------------------------------
+      S0->S1       0.778978   0.221022   1.525186   1.000000
+      S0->S2       0.500000   0.500000   2.000000   0.688685
+
+      S1->S2       0.778978   0.221022   1.525186   1.000000
+      ------------------------------------------------------
+      NTO decomposition of each transition into hole -> electron orbital pairs.
+      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
+      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
+      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
+      of the one-electron transition density.
+
+   => Exciton descriptors <=
+
+      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
+      ----------------------------------------------------------------------
+      S0->S1        0.0000    2.7185    2.8496    4.7927   -0.4815    0.5580
+      S0->S2        0.0000    2.7848    2.7848    4.9497   -0.5795    1.1159
+
+      S1->S2        0.0000    2.7185    2.8496    2.8374    0.4815    0.5580
+      ----------------------------------------------------------------------
+      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
+      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
+      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
+      p_prom = number of electrons promoted I -> J.
+
+   => Hole and electron populations <=
+
+      Hole h_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+
+      Electron e_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.344342    0.500000
+      H2            0.500000    0.344342    0.500000
+      ----------------------------------------------
+      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
+      origin and destination of the excited electron; each column sums to Omega of the NTO table.
+
+  ==> Coupled-perturbed REKS (CP-REKS, Z-vector) solver <==
+
+      For                   gradients of S0 (cassette 0)
+      Equations             1: 1 state
+      Maxiter               200
+      Convergence           1.000e-09
+      Orbital rotations     17
+
+      Iter      Mean |R|       Max |R|   Remain   Time [s]
+      ----------------------------------------------------
+         1     1.040e-02     1.040e-02        1       0.00
+         2     2.316e-04     2.316e-04        1       0.00
+         3     3.068e-06     3.068e-06        1       0.00
+         4     6.371e-13     6.371e-13        0       0.00
+      ----------------------------------------------------
+      Z-vectors converged in 4 iterations.
+
+Computation Completed
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:41 2026
+Module time:
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.96 seconds =       0.02 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+
+*** tstart() called on constlike.local
+*** at Wed Oct  7 18:23:41 2026
+
+
+  ==> SI-SA-REKS analytic gradient: targets <==
+
+      #   Target         Cassette
+      ---------------------------
+      1   gradient S0 *         0
+      ---------------------------
+      * = followed state, returned by gradient().
+
+  ==> DirectJKGrad: Integral-Direct SCF Gradients <==
+
+    Gradient:                    1
+    J tasked:                  Yes
+    K tasked:                   No
+    wK tasked:                  No
+    Integrals threads:           1
+    Schwarz Cutoff:          1E-12
+
+  ==> Gradient of S0, cassette 0 <==
+
+      E = -1.009188504844 Eh
+
+      Gradient dE/dR of S0 (cassette 0) [Eh/a0]
+      Atom                  X                  Y                  Z
+      -------------------------------------------------------------
+      H1       0.000000000000     0.000000000000    -0.016374966788
+      H2       0.000000000000     0.000000000000     0.016374966788
+      -------------------------------------------------------------
+      max |g| = 1.637e-02 Eh/a0   rms |g| = 9.454e-03 Eh/a0   |sum over atoms| = 2.2e-16 Eh/a0
+      g = dE/dR of the state per atom (Eh/a0); force = -g.
+
+  ==> Returned gradient <==
+
+  -Total Gradient:
+     Atom            X                  Y                   Z
+    ------   -----------------  -----------------  -----------------
+       1        0.000000000000    -0.000000000000    -0.016374966788
+       2        0.000000000000    -0.000000000000     0.016374966788
+
+      Returned gradient of S0 (cassette 0).
+
+*** tstop() called on constlike.local at Wed Oct  7 18:23:41 2026
+Module time:
+	user time   =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.98 seconds =       0.02 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+    PBE-D3BJ SI S0 gradient...............................................................PASSED
+    gradient(PBE-D3BJ) - gradient(PBE) = D3BJ gradient....................................PASSED
+    PBE-D3BJ gradient: translational sum..................................................PASSED
+
+    Psi4 stopped on: Wednesday, 07 October 2026 06:23PM
+    Psi4 wall time for execution: 0:00:01.32
+
+*** Psi4 exiting successfully. Buy a developer a beer!

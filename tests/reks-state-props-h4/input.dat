@@ -1,0 +1,204 @@
+#! SI-REKS(4,4) H4 chains: relaxed SI dipoles vs finite field, CURRENT DIPOLE rules, Heisenberg J from S, T, Q sectors.
+
+import numpy as np
+
+
+def case_hf_h4_44_ff_dipole():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    # Asymmetric H4 chain, HF/6-31G(d), 3SA, cassette [[0,3]], roots S0, S1.
+    # Relaxed dipole = mu_nuc + tr(P^r D); H' = +F.mu, so dE_I/dF_z = mu_z(I).
+    # FD noise: E converged to 1e-11 over F = 2.5e-4 -> ~1e-6 after Richardson.
+
+    psi4.set_memory("2 GB")
+
+    def make_mol():
+        return psi4.geometry("""
+        0 1
+        H 0.0 0.0 0.0
+        H 0.0 0.0 2.8
+        H 0.0 0.0 5.8
+        H 0.0 0.0 9.0
+        units bohr
+        symmetry c1
+        no_reorient
+        no_com
+        """)
+
+    OPTS = {
+        "basis": "6-31g(d)",
+        "scf_type": "pk",
+        "reference": "reks",
+        "df_scf_guess": False,
+        "maxiter": 400,
+        "e_convergence": 1e-11,
+        "d_convergence": 1e-9,
+        "dft_grid_name": "SG1",
+        "scf_initial_accelerator": "NONE",
+        "diis": False,
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "CFM",
+        "guess": "SAD",
+        "reks": [4, 4],
+        "reks_sa_weights": [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        "reks_m_fon": 1.99999999,
+        "si_reks_configs": [[0, 3]],
+        "fail_on_maxiter": True,
+    }
+
+    ROOTS = (0, 1)
+    F1 = 2.5e-4
+
+    make_mol()
+    psi4.set_options(dict(OPTS, si_reks_property_for=[["S0..1"]]))
+    _, wfn = psi4.energy("hf", return_wfn=True)
+    mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
+                for I in ROOTS}
+    mu_unrelaxed = np.asarray(wfn.array_variable("SSR PERMANENT DIPOLES K=0"))
+    E_zero = np.asarray(wfn.array_variable("SSR ENERGIES")).ravel()[:2]
+
+    def si_energies(F):
+        """SSR ENERGIES under the dipole perturbation +F.mu along z."""
+        psi4.core.clean()
+        psi4.core.clean_options()
+        make_mol()
+        psi4.set_options(dict(OPTS, perturb_h=True, perturb_with="DIPOLE", perturb_dipole=[0.0, 0.0, F]))
+        _, w = psi4.energy("hf", return_wfn=True)
+        return np.asarray(w.array_variable("SSR ENERGIES")).ravel()[:2]
+
+    # D(F) = mu + beta F^2 / 6 + O(F^4); mu = (4 D(F) - D(2F)) / 3.
+    diff = {}
+    for F in (F1, 2.0 * F1):
+        E_plus = si_energies(+F)
+        E_minus = si_energies(-F)
+        diff[F] = (E_plus - E_minus) / (2.0 * F)
+        # Root shift O(F |mu|) < 1e-3 Ha; SI ordering unchanged.
+        shift = float(max(np.abs(E_plus - E_zero).max(), np.abs(E_minus - E_zero).max()))
+        roots_follow = 1.0 if shift < 1.0e-2 else 0.0
+        compare_values(1.0, roots_follow, 12, f"SI roots follow under F = {F:.1e} (max shift {shift:.2e})")  #TEST
+    mu_fd = (4.0 * diff[F1] - diff[2.0 * F1]) / 3.0
+
+    psi4.core.print_out("\n  Relaxed SI dipoles (a.u.) vs finite field, H4 chain SI-REKS(4,4)\n")
+    psi4.core.print_out("    root      analytic mu_z      FD (Richardson)    unrelaxed mu_z\n")
+    for I in ROOTS:
+        psi4.core.print_out(f"    S{I}     {mu_relax[I][2]:18.10f} {mu_fd[I]:18.10f} {mu_unrelaxed[I, 2]:18.10f}\n")
+
+    for I in ROOTS:  #TEST
+        compare_values(mu_fd[I], mu_relax[I][2], 5, f"relaxed mu_z(S{I}) == dE_{I}/dF_z")  #TEST
+        compare_values(0.0, mu_relax[I][0], 8, f"relaxed mu_x(S{I}) zero")  #TEST
+        compare_values(0.0, mu_relax[I][1], 8, f"relaxed mu_y(S{I}) zero")  #TEST
+
+    # |mu_relaxed - mu_unrelaxed| > 1e-2 for both roots.
+    for I in ROOTS:
+        relaxation = float(abs(mu_relax[I][2] - mu_unrelaxed[I, 2]))
+        relaxed_differs = 1.0 if relaxation > 1.0e-2 else 0.0
+        compare_values(1.0, relaxed_differs, 12, f"S{I} relaxed dipole differs from the unrelaxed one ({relaxation:.2e})")  #TEST
+
+    FOLLOWED = 1
+    followed_dipole = f"SSR ROOT {FOLLOWED} RELAXED DIPOLE CASSETTE 0"
+
+    def fresh_run(**extra):
+        psi4.core.clean()
+        psi4.core.clean_options()
+        make_mol()
+        psi4.set_options(dict(OPTS, **extra))
+
+    def current_dipole_absent(wfn):
+        return 0.0 if (wfn.has_variable("CURRENT DIPOLE") or psi4.has_variable("CURRENT DIPOLE")) else 1.0
+
+    # gradient() with SI_REKS_PROPERTY_FOR: CURRENT DIPOLE = followed root's relaxed dipole.
+    fresh_run(si_reks_grad=[[FOLLOWED]], si_reks_property_for=[[f"S{FOLLOWED}"]])
+    _, wfn = psi4.gradient("hf", return_wfn=True)
+    mu_followed = np.asarray(wfn.array_variable(followed_dipole)).ravel()
+    compare_values(mu_followed, np.asarray(wfn.variable("CURRENT DIPOLE")), 12, "gradient(): wfn CURRENT DIPOLE == followed relaxed dipole")  #TEST
+    compare_values(mu_followed, np.asarray(psi4.variable("CURRENT DIPOLE")), 12, "gradient(): core CURRENT DIPOLE == followed relaxed dipole")  #TEST
+    compare_values(mu_relax[FOLLOWED], mu_followed, 6, "gradient() relaxed dipole == energy() relaxed dipole")  #TEST
+
+    # gradient() without SI_REKS_PROPERTY_FOR: no relaxed dipole, no CURRENT DIPOLE.
+    fresh_run(si_reks_grad=[[FOLLOWED]])
+    _, wfn = psi4.gradient("hf", return_wfn=True)
+    no_dipole = 0.0 if wfn.has_array_variable(followed_dipole) else 1.0
+    compare_values(1.0, no_dipole, 12, "gradient() without property request: no relaxed dipole")  #TEST
+    compare_values(1.0, current_dipole_absent(wfn), 12, "gradient() without property request: CURRENT DIPOLE absent")  #TEST
+
+    # energy() with SI_REKS_GRAD: no relaxed dipole, no CURRENT DIPOLE.
+    fresh_run(si_reks_grad=[[FOLLOWED]])
+    _, wfn = psi4.energy("hf", return_wfn=True)
+    no_dipole = 0.0 if wfn.has_array_variable(followed_dipole) else 1.0
+    compare_values(1.0, no_dipole, 12, "energy() selector: no relaxed dipole published")  #TEST
+    compare_values(1.0, current_dipole_absent(wfn), 12, "energy() selector: CURRENT DIPOLE absent on wfn and core")  #TEST
+
+    # SA target: no SCF DIPOLE, no CURRENT DIPOLE.
+    fresh_run()
+    _, wfn = psi4.energy("hf", return_wfn=True)
+    compare_values(1.0, current_dipole_absent(wfn), 12, "SA: CURRENT DIPOLE absent on wfn and core")  #TEST
+    no_scf_dipole = 0.0 if wfn.has_variable("SCF DIPOLE") else 1.0
+    compare_values(1.0, no_scf_dipole, 12, "SA: no SCF DIPOLE of the ensemble density")  #TEST
+
+
+def case_h4_44_heisenberg():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    # Linear H4 (R = 1.6 A), BHHLYP/6-31G, 2S = 0, 2, 4. H = -2J sum S_i.S_j,
+    # E(S) - E(S-1) = -2JS: J_ST = (E_S0 - E_T1) / 2, J_TQ = (E_T1 - E_Q1) / 4.
+
+    psi4.set_memory("2 GB")
+
+    psi4.geometry("""
+    0 1
+    H 0 0 0
+    H 0 0 1.6
+    H 0 0 3.2
+    H 0 0 4.8
+    symmetry c1
+    """)
+
+    psi4.set_options({
+        "basis": "6-31g",
+        "scf_type": "pk",
+        "reference": "reks",
+        "reks": [4, 4],
+        "reks_use_trah": True,
+        "guess": "SAD",
+        "maxiter": 150,
+        "reks_report_level": 2,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "sa_reks_2spin": [0, 2, 4],
+        "sa_reks_configs": [[0, 1, 2], [0, 1], [0]],
+        "sa_reks_weights": [1.0 / 6.0] * 6,
+        "si_reks_configs": [[[0, 1, 2]], [[0, 1]], [[0]]],
+        "si_reks_2spin": [0, 2, 4],
+    })
+
+    e, wfn = psi4.energy("bhhlyp", return_wfn=True)
+
+    # Cassette K = sector index.
+    E_S = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
+    E_T = np.asarray(wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1")).ravel()
+    E_Q = np.asarray(wfn.array_variable("REKS SECTOR 2 SSR ENERGIES K=2")).ravel()
+    J = np.asarray(wfn.array_variable("REKS HEISENBERG J")).ravel()
+    spins = np.asarray(wfn.array_variable("REKS HEISENBERG J SPINS"))
+
+    J_ST = (E_S[0] - E_T[0]) / 2.0
+    J_TQ = (E_T[0] - E_Q[0]) / 4.0
+
+    ref_E = [-2.0723487007931, -2.0458312902357, -1.8885675713556]  #TEST
+    compare_values(ref_E, [E_S[0], E_T[0], E_Q[0]], 1.0e-8, "E_S0, E_T1, E_Q1")  #TEST
+    compare_integers(2, J.size, "two neighbouring spin pairs")  #TEST
+    compare_values(J_ST, J[0], 1.0e-12, "J_ST = (E_S0 - E_T1) / 2")  #TEST
+    compare_values(J_TQ, J[1], 1.0e-12, "J_TQ = (E_T1 - E_Q1) / 4")  #TEST
+    compare_values(0.0, float(np.abs(spins - np.array([[0.0, 2.0], [2.0, 4.0]])).max()), 1.0e-15,  #TEST
+                   "REKS HEISENBERG J SPINS = [[0, 2], [2, 4]]")  #TEST
+    compare_values(1.0, float(J_ST < 0.0 and J_TQ < 0.0), 12, "antiferromagnetic chain: J < 0")  #TEST
+
+
+case_hf_h4_44_ff_dipole()
+case_h4_44_heisenberg()

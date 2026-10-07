@@ -1,4 +1,4 @@
-#! REKS(2,2)/cc-pVDZ stretched H2 with LDA, GGA, meta-GGA and range-separated functionals, TRAH and GVB-DIIS, READ and SAD guess; M06-L HeH+ with all orbitals active.
+#! REKS(2,2) DFT: stretched H2 with LDA/GGA/meta-GGA/RSH (TRAH, GVB-DIIS, READ/SAD), M06-L HeH+ all-active with ghost, H2 BLYP/M06-L from SAD, H2 no-K functionals plain vs GVB-DIIS.
 
 import json
 import numpy as np
@@ -17,7 +17,7 @@ solvers = {
     "GVB-DIIS ORB": {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "orbital"},
     "GVB-DIIS CFM": {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "cfm"},
 }
-runs = [(functional, "GVB-DIIS ORB", "read") for functional in ref] + \
+runs = [(functional, "GVB-DIIS ORB", "read") for functional in ("svwn", "pbe", "blyp", "m06-l", "wb97x", "wpbe")] + \
        [("pbe", "TRAH", "read"), ("pbe", "GVB-DIIS CFM", "read"), ("m06-l", "TRAH", "read"),
         ("wb97x", "TRAH", "read"), ("wb97x", "GVB-DIIS ORB", "sad"), ("wpbe", "GVB-DIIS ORB", "sad")]
 
@@ -44,7 +44,7 @@ for functional, solver, guess in runs:
                  **solvers[solver]})
     kwargs = {"restart_file": "h2_opening.npy"} if guess == "read" else {}
     e_sa, wfn = energy(functional, return_wfn=True, **kwargs)
-    e_ref, fon_ref, ssr_ref = ref[functional]
+    e_ref, fon_ref, ssr_ref = ref[functional]  #TEST
     tag = f"{functional} {solver} {guess.upper()}"
     compare_values(e_ref, e_sa, 8, f"{tag} E_SA")  #TEST
     compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 6, f"{tag} n_a")  #TEST
@@ -65,3 +65,72 @@ compare_integers(2, heh[False][0], "HeH+ Nmo")  #TEST
 compare_integers(3, heh[True][0], "HeH+ ghost Nmo")  #TEST
 compare_values(heh[False][1], heh[True][1], 10, "HeH+ ghost E_SA")  #TEST
 compare_values(heh[False][2], heh[True][2], 8, "HeH+ ghost SSR")  #TEST
+
+# H2 6-31G(d), R = 0.80, 0.85 A, BLYP and M06-L, TRAH from SAD.
+sad_opts = {"basis": "6-31g(d)", "scf_type": "pk", "reference": "reks", "df_scf_guess": False, "maxiter": 150,
+            "e_convergence": 8, "d_convergence": 6, "dft_grid_name": "SG1", "scf_initial_accelerator": "NONE",
+            "scf_initial_start_diis_transition": 0.1, "scf_initial_finish_diis_transition": 0.0001,
+            "diis": False, "diis_start": 1, "diis_max_vecs": 10, "diis_rms_error": True, "soscf": False,
+            "soscf_start_convergence": 0.01, "damping_percentage": 0.0, "level_shift_cutoff": 0.0,
+            "reks_report_level": 4, "fail_on_maxiter": False, "level_shift": 0.6, "level_shift_adapt": True,
+            "reks_use_trah": True, "reks_gvb_diis": False, "guess": "sad", "reks": [2, 2],
+            "reks_sa_weights": [0.5, 0.5]}
+sad_ref = {                                                                                             #TEST
+    ("blyp", 0.80): (-0.9289120399663104, 15, 1.9999996637532214,                                        #TEST
+                     [-1.1616413501767493, -0.6961827297558717, -0.1667407142306668]),                    #TEST
+    ("blyp", 0.85): (-0.9355548518296768, 15, 1.9999990630150435,                                        #TEST
+                     [-1.1581844344985663, -0.7129252691607869, -0.22761682798135305]),                   #TEST
+    ("m06-l", 0.80): (-0.9120063921783664, 15, 1.9999794337236547,                                       #TEST
+                      [-1.1662788316849237, -0.657733952671809, -0.1864406470664918]),                    #TEST
+    ("m06-l", 0.85): (-0.9193046065289964, 15, 1.9999646153628168,                                       #TEST
+                      [-1.1626819029643893, -0.6759273100936037, -0.24091878788107585]),                  #TEST
+}                                                                                                       #TEST
+for functional, r in (("blyp", 0.80), ("blyp", 0.85), ("m06-l", 0.80), ("m06-l", 0.85)):
+    core.clean()
+    core.clean_options()
+    geometry(f"0 1\nH  0.0  0.0  0.000000\nH  0.0  0.0  {r:.6f}\nsymmetry c1", name=f"h2_{functional}_{r:.2f}")
+    set_options(sad_opts)
+    e_sa, wfn = energy(functional, return_wfn=True)
+    tag = f"{functional} R={r:.2f} SAD"
+    e_ref, n_iter_ref, fon_ref, ssr_ref = sad_ref[(functional, r)]  #TEST
+    compare_values(e_ref, e_sa, 1.0e-7, f"{tag} E_SA")  #TEST
+    compare_values(True, wfn.iteration_ <= n_iter_ref + 10, f"{tag} iterations")  #TEST
+    compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 1.0e-5, f"{tag} n_a")  #TEST
+    compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 1.0e-7, f"{tag} SSR")  #TEST
+core.clean()
+
+# H2 6-31G, R = 1.6 A, functionals without K (SVWN, PBE, M06-L; wPBE: x_alpha = 0, wK only):
+# GVB-DIIS E_SA = plain E_SA, PBE GVB-DIIS iterations <= plain.
+nok_opts = {"basis": "6-31g", "scf_type": "pk", "reference": "reks", "df_scf_guess": False, "maxiter": 50,
+            "e_convergence": 8, "d_convergence": 6, "dft_grid_name": "SG1", "guess": "SAD", "reks": [2, 2],
+            "reks_sa_weights": [0.5, 0.5], "reks_report_level": 4, "fail_on_maxiter": False}
+nok_ref = {"pbe": -0.9268462670834844, "svwn": -0.9398877331047841,                                    #TEST
+           "m06-l": -0.9205152815440000, "wpbe": -0.9068788516047459}                                  #TEST
+n_iter_pbe_ref = 9                                                                                     #TEST
+
+
+def reks_nok(functional, **over):
+    core.clean()
+    core.clean_options()
+    geometry("0 1\nH  0.0  0.0  0.0\nH  0.0  0.0  1.600000\nsymmetry c1\nno_com\nno_reorient",
+             name=f"h2_nok_{functional.replace('-', '')}")
+    set_options({**nok_opts, **over})
+    e_sa, wfn = energy(functional, return_wfn=True)
+    return e_sa, wfn.iteration_
+
+
+e_sa, n_iter_plain = reks_nok("pbe", reks_gvb_diis=False)
+compare_values(nok_ref["pbe"], e_sa, 1.0e-7, "PBE plain E_SA")  #TEST
+compare_values(True, n_iter_plain <= n_iter_pbe_ref + 10, "PBE plain iterations")  #TEST
+for formulation in ("CFM", "ORBITAL"):
+    e_sa, n_iter = reks_nok("pbe", reks_gvb_diis=True, reks_diis_formulation=formulation)
+    compare_values(nok_ref["pbe"], e_sa, 1.0e-7, f"PBE GVB-DIIS {formulation} E_SA")  #TEST
+    compare_values(True, n_iter <= n_iter_plain, f"PBE GVB-DIIS {formulation} iterations <= plain")  #TEST
+for functional in ("svwn", "m06-l"):
+    for gvb in (False, True):
+        e_sa, _ = reks_nok(functional, reks_gvb_diis=gvb)
+        compare_values(nok_ref[functional], e_sa, 1.0e-7, f"{functional} GVB-DIIS={gvb} E_SA")  #TEST
+for gvb in (False, True):
+    e_sa, _ = reks_nok("wpbe", reks_gvb_diis=gvb, reks_diis_formulation="ORBITAL")
+    compare_values(nok_ref["wpbe"], e_sa, 1.0e-7, f"wPBE GVB-DIIS={gvb} E_SA")  #TEST
+core.clean()

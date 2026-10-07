@@ -1,0 +1,448 @@
+#! REKS_EKT: SI gradient unchanged, RKS limit = Koopmans, EKT-SSR invariants of SI-REKS(2,2) roots, single-state limit, SI-REKS(4,4) two cassettes.
+
+import json
+import re
+
+import numpy as np
+
+
+def seed(name):
+    """Bundled JSON seed (Wavefunction.to_file dict) -> <name>.npy in the current directory."""
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name))
+
+
+# (1) LiH 6-31G SI-REKS(2,2) HF, roots 0-1: gradients and relaxed densities with REKS_EKT = without.
+psi4.core.clean_options()
+
+molecule lih_untouched {
+0 1
+Li 0.0 0.0 0.0
+H  0.0 0.0 3.8
+symmetry c1
+}
+
+base = {
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-9,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+    "si_reks_grad": [[0, 1]],
+    "si_reks_property_for": [["S0..1"]],
+}
+
+results = {}
+for ekt in (False, True):
+    psi4.core.clean_options()
+    psi4.set_options(dict(base, reks_ekt=ekt))
+    g, wfn = gradient("hf", dertype=1, return_wfn=True)
+    results[ekt] = {
+        root: (
+            arr(wfn, f"SSR ROOT {root} GRADIENT CASSETTE 0"),
+            arr(wfn, f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"),
+            arr(wfn, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0"),
+            arr(wfn, f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0") if ekt else None,
+        )
+        for root in (0, 1)
+    }
+    has_ekt = all(
+        wfn.has_array_variable(f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0")
+        for root in (0, 1)
+    )
+    compare_integers(int(ekt), int(has_ekt), f"reks_ekt {ekt}: EKT arrays published iff ordered")  #TEST
+
+for root in (0, 1):
+    g_off, p_off, _, _ = results[False][root]
+    g_on, p_on, _, _ = results[True][root]
+    compare_values(0.0, float(np.max(np.abs(g_on - g_off))), 1.0e-12, f"root {root}: gradient unchanged by REKS_EKT")  #TEST
+    compare_values(0.0, float(np.max(np.abs(p_on - p_off))), 1.0e-12, f"root {root}: relaxed density unchanged by REKS_EKT")  #TEST
+
+# energy() relaxed densities, dipoles, EKT = gradient() ones.
+psi4.core.clean_options()
+psi4.set_options(dict(base, reks_ekt=True))
+e, wfn = energy("hf", return_wfn=True)
+compare_integers(0, int(wfn.has_array_variable("SSR ROOT 0 GRADIENT CASSETTE 0")), "energy(): no gradient")  #TEST
+for root in (0, 1):
+    _, p_g, mu_g, ip_g = results[True][root]
+    p_e = arr(wfn, f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0")
+    mu_e = arr(wfn, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0")
+    ip_e = arr(wfn, f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0")
+    compare_values(0.0, float(np.max(np.abs(p_e - p_g))), 1.0e-8, f"root {root}: energy() P^r = gradient() P^r")  #TEST
+    compare_values(0.0, float(np.max(np.abs(mu_e - mu_g))), 1.0e-8, f"root {root}: energy() dipole = gradient() dipole")  #TEST
+    compare_values(0.0, float(np.max(np.abs(ip_e - ip_g))), 1.0e-8, f"root {root}: energy() EKT = gradient() EKT")  #TEST
+
+# (2) H2O def2-SVP BLYP, B3LYP: REKS(2,2) with weights (1, 0) and FON = 2 is RKS; EKT IP = -eps_KS, poles = 1.
+psi4.core.clean_options()
+
+molecule h2o {
+0 1
+O  0.000000  0.000000  0.117790
+H  0.000000  0.755453 -0.471161
+H  0.000000 -0.755453 -0.471161
+symmetry c1
+}
+
+set {
+  basis def2-svp
+  scf_type pk
+  df_scf_guess false
+  dft_grid_name SG1
+  e_convergence 1e-11
+  d_convergence 1e-8
+  maxiter 200
+}
+
+for functional in ["blyp", "b3lyp"]:
+    psi4.set_options({"reference": "rks"})
+    e_rks, wfn_rks = energy(functional, return_wfn=True)
+    eps = np.sort(np.asarray(wfn_rks.epsilon_a()))[:5]
+
+    psi4.set_options({
+        "reference": "reks",
+        "reks": [2, 2],
+        "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [1.0, 0.0],
+        "si_reks_configs": [[]],
+        "reks_n_fon": 2.0,
+        "reks_ekt": True,
+    })
+    e_reks, wfn = energy(functional, return_wfn=True)
+    compare_values(e_rks, e_reks, 1.0e-7, f"{functional}: REKS(2,2) at FON=2 is RKS")  #TEST
+
+    ip = np.asarray(wfn.array_variable("REKS EKT IONIZATION ENERGIES")).flatten()
+    pole = np.asarray(wfn.array_variable("REKS EKT POLE STRENGTHS")).flatten()
+    occ = np.asarray(wfn.array_variable("REKS EKT NATURAL OCCUPATIONS")).flatten()
+    dyson_ao = np.asarray(wfn.array_variable("REKS DYSON ORBITALS AO"))
+    dyson_mo = np.asarray(wfn.array_variable("REKS DYSON ORBITALS MO"))
+
+    compare_integers(5, ip.size, f"{functional}: five poles (N/2 kept natural orbitals)")  #TEST
+    # IP_k = -eps_{HOMO-k}
+    for k in range(5):  #TEST
+        compare_values(-eps[4 - k], ip[k], 1.0e-6, f"{functional}: EKT IP {k+1} = -eps_KS")  #TEST
+        compare_values(1.0, pole[k], 1.0e-6, f"{functional}: pole {k+1} = 1")  #TEST
+        compare_values(2.0, occ[k], 1.0e-6, f"{functional}: natural occupation {k+1} = 2")  #TEST
+    compare_values(5.0, float(pole.sum()), 1.0e-6, f"{functional}: poles sum to N/2")  #TEST
+
+    # d_AO^T S d_AO = d_MO^T d_MO = pole
+    S = np.asarray(wfn.S())
+    norms = np.einsum("mk,mn,nk->k", dyson_ao, S, dyson_ao)
+    compare_values(0.0, float(np.max(np.abs(norms - pole))), 1.0e-6,  #TEST
+                   f"{functional}: Dyson AO S-norms = poles")  #TEST
+    compare_values(0.0, float(np.max(np.abs(np.sum(dyson_mo**2, axis=0) - pole))), 1.0e-6,  #TEST
+                   f"{functional}: Dyson MO norms = poles")  #TEST
+
+# (3) EKT-SSR (Filatov, Lee, Choi, JCTC 2020, Eq. 15-16), SI-REKS(2,2) BHHLYP/6-31G(d) DF, S0 and S1.
+psi4.core.clean_options()
+psi4.set_options({
+    "basis": "6-31g(d)",
+    "scf_type": "df",
+    "dft_grid_name": "SG1",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-10,
+    "d_convergence": 1e-8,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    "reks_use_trah": False,
+    "reks_gvb_diis": True,
+    "reks_diis_formulation": "CFM",
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [0.5, 0.5],
+    # SI cassette: PPS1, OSS1, DES1
+    "si_reks_property_for": [[0, 1]],
+    "reks_ekt": True,
+    # exports SSR HAMILTONIAN and SSR COEFFICIENTS
+    "reks_report_level": 3,
+})
+
+
+def check_state(wfn, root, n_elec, label):
+    tag = f"ROOT {root} CASSETTE 0"
+    ip = np.asarray(wfn.array_variable(f"SSR EKT IONIZATION ENERGIES {tag}")).flatten()
+    pole = np.asarray(wfn.array_variable(f"SSR EKT POLE STRENGTHS {tag}")).flatten()
+    occ = np.asarray(wfn.array_variable(f"SSR EKT NATURAL OCCUPATIONS {tag}")).flatten()
+    d_ao = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS AO {tag}"))
+    d_mo = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS MO {tag}"))
+    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"))
+    S = np.asarray(wfn.S())
+    # MO basis of the EKT exports
+    C = np.asarray(wfn.array_variable("REKS C PATH B"))
+
+    compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
+    compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
+    compare_integers(1, int(np.all(pole > 0.0) and np.all(pole <= 1.1)), f"{label}: poles in (0, 1.1]")  #TEST
+    compare_values(0.5 * float(occ.sum()), float(pole.sum()), 1.0e-10, f"{label}: pole sum = tr(D_kept)/2")  #TEST
+    compare_values(float(n_elec), float(np.einsum("mn,mn", P, S)), 1.0e-8, f"{label}: tr(P_relax S) = N")  #TEST
+    compare_values(0.0, float(np.max(np.abs(d_ao - C @ d_mo))), 1.0e-9, f"{label}: Dyson AO = Ca Dyson MO")  #TEST
+    norms = np.einsum("mk,mn,nk->k", d_ao, S, d_ao)
+    compare_values(0.0, float(np.max(np.abs(norms - pole))), 1.0e-8, f"{label}: Dyson S-norms = poles")  #TEST
+    return ip, pole
+
+
+def si_mixing(wfn):
+    H = np.asarray(wfn.array_variable("SSR HAMILTONIAN K=0"))
+    a = np.asarray(wfn.array_variable("SSR COEFFICIENTS K=0"))
+    return abs(H[0, 1]), abs(a[0, 0] * a[0, 1])
+
+
+# planar C2H4
+c2h4_planar = psi4.geometry("""
+0 1
+C  0.0000  0.0000  0.6695
+C  0.0000  0.0000 -0.6695
+H  0.9289  0.0000  1.2321
+H -0.9289  0.0000  1.2321
+H  0.9289  0.0000 -1.2321
+H -0.9289  0.0000 -1.2321
+symmetry c1
+""", name="c2h4_planar")
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=c2h4_planar)
+ip0, pole0 = check_state(wfn, 0, 16, "planar S0")
+ip1, pole1 = check_state(wfn, 1, 16, "planar S1")
+REF_PLANAR = {"ip0": 0.3098683901, "pole0": 0.9985897158, "ip1": 0.0179753916, "pole1": 0.4998971033}  #TEST
+compare_values(REF_PLANAR["ip0"], ip0[0], 1.0e-5, "planar S0: first IP")  #TEST
+compare_values(REF_PLANAR["pole0"], pole0[0], 1.0e-5, "planar S0: first pole")  #TEST
+compare_values(REF_PLANAR["ip1"], ip1[0], 1.0e-5, "planar S1: first IP")  #TEST
+compare_values(REF_PLANAR["pole1"], pole1[0], 1.0e-5, "planar S1: first pole")  #TEST
+
+# 90-degree twisted C2H4
+c2h4_twist = psi4.geometry("""
+0 1
+C  0.0000  0.0000  0.6695
+C  0.0000  0.0000 -0.6695
+H  0.9289  0.0000  1.2321
+H -0.9289  0.0000  1.2321
+H  0.0000  0.9289 -1.2321
+H  0.0000 -0.9289 -1.2321
+symmetry c1
+""", name="c2h4_twist")
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=c2h4_twist)
+ip0, pole0 = check_state(wfn, 0, 16, "twisted S0")
+ip1, pole1 = check_state(wfn, 1, 16, "twisted S1")
+REF_TWIST = {"ip0": 0.2318596394, "pole0": 0.5027461964, "ip1": -0.1189847573, "pole1": 0.0110554688}  #TEST
+compare_values(REF_TWIST["ip0"], ip0[0], 1.0e-5, "twisted S0: first IP")  #TEST
+compare_values(REF_TWIST["pole0"], pole0[0], 1.0e-5, "twisted S0: first pole")  #TEST
+compare_values(REF_TWIST["ip1"], ip1[0], 1.0e-5, "twisted S1: first IP")  #TEST
+compare_values(REF_TWIST["pole1"], pole1[0], 1.0e-5, "twisted S1: first pole")  #TEST
+
+# LiH R = 3.8 A: PPS/OSS mixing in the SI root
+lih = psi4.geometry("""
+0 1
+Li 0.0 0.0 0.0
+H  0.0 0.0 3.8
+symmetry c1
+""", name="lih_ssr22")
+e, wfn = energy("bhhlyp", return_wfn=True, molecule=lih)
+h01, a01 = si_mixing(wfn)
+compare_integers(1, int(h01 > 1.0e-3 and a01 > 0.05), "LiH: SI mixing exercised (|H_01| > 1e-3, |a_0 a_1| > 0.05)")  #TEST
+ip0, pole0 = check_state(wfn, 0, 4, "LiH S0")
+ip1, pole1 = check_state(wfn, 1, 4, "LiH S1")
+REF_LIH = {"ip0": 0.1429272526, "pole0": 0.5480341973, "ip1": 0.0872208257, "pole1": 0.6827510468}  #TEST
+compare_values(REF_LIH["ip0"], ip0[0], 1.0e-5, "LiH S0: first IP")  #TEST
+compare_values(REF_LIH["pole0"], pole0[0], 1.0e-5, "LiH S0: first pole")  #TEST
+compare_values(REF_LIH["ip1"], ip1[0], 1.0e-5, "LiH S1: first IP")  #TEST
+compare_values(REF_LIH["pole1"], pole1[0], 1.0e-5, "LiH S1: first pole")  #TEST
+
+# (4) LiH 6-31G REKS(2,2) HF, weights (1, 0): EKT of SI root 0 of cassette [[PPS1]] = ensemble EKT.
+psi4.core.clean_options()
+
+molecule lih_variational {
+0 1
+Li 0.0 0.0 0.0
+H  0.0 0.0 3.8
+symmetry c1
+}
+
+base = {
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "reference": "reks",
+    "df_scf_guess": False,
+    "maxiter": 400,
+    "e_convergence": 1e-11,
+    "d_convergence": 1e-10,
+    "scf_initial_accelerator": "NONE",
+    "diis": False,
+    "level_shift": 0.6,
+    "level_shift_adapt": True,
+    # GVB-DIIS limit-cycles on this ensemble
+    "reks_use_trah": True,
+    "reks_gvb_diis": False,
+    "guess": "SAD",
+    "reks": [2, 2],
+    "sa_reks_configs": ["PPS1", "OSS1"],
+    "sa_reks_weights": [1.0, 0.0],
+    "reks_ekt": True,
+}
+
+# SI root 0
+psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_property_for=[["S0"]]))
+e, wfn_si = energy("hf", return_wfn=True)
+ip_si = np.asarray(wfn_si.array_variable("SSR EKT IONIZATION ENERGIES ROOT 0 CASSETTE 0")).flatten()
+pole_si = np.asarray(wfn_si.array_variable("SSR EKT POLE STRENGTHS ROOT 0 CASSETTE 0")).flatten()
+occ_si = np.asarray(wfn_si.array_variable("SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0")).flatten()
+
+# ensemble, no SI cassette
+psi4.core.clean_options()
+psi4.set_options(dict(base, si_reks_configs=[[]]))
+e, wfn_sa = energy("hf", return_wfn=True)
+ip_sa = np.asarray(wfn_sa.array_variable("REKS EKT IONIZATION ENERGIES")).flatten()
+pole_sa = np.asarray(wfn_sa.array_variable("REKS EKT POLE STRENGTHS")).flatten()
+occ_sa = np.asarray(wfn_sa.array_variable("REKS EKT NATURAL OCCUPATIONS")).flatten()
+
+compare_integers(ip_sa.size, ip_si.size, "same number of poles")  #TEST
+compare_values(0.0, float(np.max(np.abs(ip_si - ip_sa))), 1.0e-8, "SI-root EKT IPs = ensemble EKT IPs")  #TEST
+compare_values(0.0, float(np.max(np.abs(pole_si - pole_sa))), 1.0e-8, "SI-root poles = ensemble poles")  #TEST
+compare_values(0.0, float(np.max(np.abs(occ_si - occ_sa))), 1.0e-8, "relaxed NO occupations = FON density")  #TEST
+compare_integers(1, int(occ_sa.size >= 3 and occ_sa[-1] < 1.9), "fractional occupation exercised")  #TEST
+
+
+# Dyson Molden files: Ene = -IP, Occup = pole
+def molden_ene_occ(filename):
+    txt = open(filename).read()
+    ene = np.array([float(x) for x in re.findall(r"Ene=\s*([-+0-9.eE]+)", txt)])
+    occ = np.array([float(x) for x in re.findall(r"Occup=\s*([-+0-9.eE]+)", txt)])
+    return ene, occ
+
+
+files_si = wfn_si.write_dyson_molden("lih_ekt")
+files_sa = wfn_sa.write_dyson_molden("lih_ekt")
+compare_strings("lih_ekt.dyson.S0_cassette0.molden", files_si[0], "SI-root Dyson Molden file name")  #TEST
+compare_strings("lih_ekt.dyson.sa.molden", files_sa[0], "ensemble Dyson Molden file name")  #TEST
+for files, ip, pole, label in ((files_si, ip_si, pole_si, "SI root"), (files_sa, ip_sa, pole_sa, "ensemble")):
+    ene, occ = molden_ene_occ(files[0])
+    order = np.argsort(-ip)
+    compare_integers(ip.size, ene.size, f"{label} Molden: one orbital per pole")  #TEST
+    compare_values(0.0, float(np.max(np.abs(ene + ip[order]))), 1.0e-8, f"{label} Molden: Ene = -IP")  #TEST
+    compare_values(0.0, float(np.max(np.abs(occ - pole[order]))), 1.0e-8, f"{label} Molden: Occup = pole")  #TEST
+
+# (5) C2H4 R_CC = 2.320 A, DF BHHLYP/6-31G(d) SI-REKS(4,4): cassette 0 (5 configs) root 0, cassette 1 (18 configs) roots 0, 4.
+psi4.core.clean_options()
+psi4.set_memory("2 GB")
+
+R_CC = 2.320
+dx1 = 0.92892
+dz1 = 0.56258
+dx2 = 0.93747
+dz2 = 0.56776
+zc = R_CC / 2.0
+c2h4 = psi4.geometry(f"""
+0 1
+C  0.0      0.0  {+zc}
+C  0.0      0.0  {-zc}
+H  {+dx1}   0.0  {+zc + dz1}
+H  {-dx1}   0.0  {+zc + dz1}
+H  {+dx2}   0.0  {-zc - dz2}
+H  {-dx2}   0.0  {-zc - dz2}
+symmetry c1
+""", name="c2h4_r2p320")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 150,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "molden_write": False,
+        "guess": "read",
+        "dft_grid_name": "SG1",
+        "diis": False,
+        "diis_start": 1,
+        "diis_max_vecs": 10,
+        "diis_rms_error": True,
+        "scf_initial_accelerator": "NONE",
+        "scf_initial_start_diis_transition": 0.1,
+        "scf_initial_finish_diis_transition": 1e-4,
+        "level_shift": 0.6,
+        "level_shift_cutoff": 0.0,
+        "level_shift_adapt": True,
+        "damping_percentage": 0.0,
+        "soscf": False,
+        "soscf_start_convergence": 1e-2,
+        "reks": [4, 4],
+        "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+        "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+        "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+        "si_reks_property_for": [["S0"], ["S0,S4"]],
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "reks_ekt": True,
+        "fail_on_maxiter": True,
+    }
+)
+
+reks_npy = seed("c2h4_reks44_grad_dfsg1_R2.320")
+e, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+
+
+def check_cassette_state(wfn, root, cassette, n_elec, label):
+    tag = f"ROOT {root} CASSETTE {cassette}"
+    ip = np.asarray(wfn.array_variable(f"SSR EKT IONIZATION ENERGIES {tag}")).flatten()
+    pole = np.asarray(wfn.array_variable(f"SSR EKT POLE STRENGTHS {tag}")).flatten()
+    occ = np.asarray(wfn.array_variable(f"SSR EKT NATURAL OCCUPATIONS {tag}")).flatten()
+    d_ao = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS AO {tag}"))
+    d_mo = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS MO {tag}"))
+    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE {cassette}"))
+    S = np.asarray(wfn.S())
+    # MO basis of the EKT exports
+    C = np.asarray(wfn.array_variable("REKS C PATH B"))
+
+    compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
+    compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
+    compare_integers(1, int(np.all(pole > 0.0) and np.all(pole <= 1.1)), f"{label}: poles in (0, 1.1]")  #TEST
+    compare_values(0.5 * float(occ.sum()), float(pole.sum()), 1.0e-10, f"{label}: pole sum = tr(D_kept)/2")  #TEST
+    compare_values(float(n_elec), float(np.einsum("mn,mn", P, S)), 1.0e-8, f"{label}: tr(P_relax S) = N")  #TEST
+    compare_values(0.0, float(np.max(np.abs(d_ao - C @ d_mo))), 1.0e-9, f"{label}: Dyson AO = Ca Dyson MO")  #TEST
+    norms = np.einsum("mk,mn,nk->k", d_ao, S, d_ao)
+    compare_values(0.0, float(np.max(np.abs(norms - pole))), 1.0e-8, f"{label}: Dyson S-norms = poles")  #TEST
+    return ip, pole
+
+
+REF = {  #TEST
+    (0, 0): (0.2805338202, 0.6980945294),  #TEST
+    (1, 0): (0.2696974005, 0.7727088924),  #TEST
+    (1, 4): (0.1231560543, 0.0283232114),  #TEST
+}  #TEST
+first = {}
+for cassette, root in ((0, 0), (1, 0), (1, 4)):
+    ip, pole = check_cassette_state(wfn, root, cassette, 16, f"(4,4) cassette {cassette} S{root}")
+    first[(cassette, root)] = ip[0]
+    compare_values(REF[(cassette, root)][0], ip[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first IP")  #TEST
+    compare_values(REF[(cassette, root)][1], pole[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first pole")  #TEST
+
+E0 = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()[0]
+E1 = np.asarray(wfn.array_variable("SSR ENERGIES K=1")).ravel()[0]
+# |IP_5 - IP_18| = 0.01084 Eh, |E0 - E1| = 0.01087 Eh; tolerance 10 |E0 - E1|
+compare_values(0.0, abs(first[(0, 0)] - first[(1, 0)]), max(1.0e-3, 10.0 * abs(E0 - E1)),  #TEST
+               "S0 first IP agrees between the 5- and 18-config boards")  #TEST

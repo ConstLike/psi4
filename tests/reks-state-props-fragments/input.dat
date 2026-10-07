@@ -1,0 +1,391 @@
+#! SI-REKS fragment properties: H2 (2,2) radical indices, CT descriptors, hole/particle populations, FCD/FED couplings, ghost fragment; (4,4) ethylene dimer FCD/FED couplings and their distance decay.
+
+import numpy as np
+
+
+# H2 SI-REKS(2,2) BHHLYP/6-31G(d), SA PPS1/OSS1 0.5/0.5, SI [PPS, OSS, DES], R = 0.74 and 3.0 A
+
+def case_h2_22_radical():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    psi4.set_memory("1 GB")
+
+    OPTS = {
+        "basis": "6-31G(d)",
+        "scf_type": "pk",
+        "reference": "reks",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "dft_grid_name": "SG1",
+        "scf_initial_accelerator": "NONE",
+        "diis": False,
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "CFM",
+        "guess": "SAD",
+        "reks": [2, 2],
+        "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [0.5, 0.5],
+        "si_reks_configs": [[0, 1, 2]],
+        "reks_report_level": 2,
+        "fail_on_maxiter": True,
+    }
+
+    TOL = 1.0e-10
+    TOL_SYM = 1.0e-7
+    N = 2
+    N_EL = 2
+
+    def run(R, fragmented):
+        psi4.core.clean()
+        psi4.core.clean_options()
+        psi4.core.clean_variables()
+        if fragmented:
+            geom = f"0 1\n--\n0 2\nH 0 0 0\n--\n0 2\nH 0 0 {R}\nsymmetry c1\nno_reorient\nno_com"
+        else:
+            geom = f"0 1\nH 0 0 0\nH 0 0 {R}\nsymmetry c1\nno_reorient\nno_com"
+        psi4.geometry(geom)
+        psi4.set_options(OPTS)
+        _, wfn = psi4.energy("bhhlyp", return_wfn=True)
+        return wfn
+
+    def check_radical(wfn, tag):
+        arr = lambda name: np.asarray(wfn.array_variable(name))
+        rad = arr("SSR RADICAL INDICES K=0")
+        compare_values(0.0, float(np.abs(rad - arr("SSR RADICAL INDICES")).max()), 1e-15, f"{tag} bare alias")  #TEST
+        u = arr("SSR UNPAIRED ATOMIC POPULATIONS K=0")
+        n_rep = rad.shape[0]
+        dev = {"indices": 0.0, "identities": 0.0, "sum u": 0.0}
+        # row k: [n_LUNO, 0, N_D = sum n(2-n), N_U = sum min(n, 2-n), N_U,nl = sum n^2 (2-n)^2]
+        for k in range(n_rep):
+            n = np.sort(np.linalg.eigvalsh(arr(f"SSR 1-RDM ACTIVE STATE={k} K=0")))[::-1]
+            ref = [n[N_EL // 2], 0.0, np.sum(n * (2 - n)), np.sum(np.minimum(n, 2 - n)),
+                   np.sum(n**2 * (2 - n)**2)]
+            dev["indices"] = max(dev["indices"], float(np.abs(rad[k] - ref).max()))
+            dev["sum u"] = max(dev["sum u"], abs(u[k].sum() - rad[k, 3]))
+        y0 = rad[0, 0]
+        # (2,2) S0: N_U = 2 y0, N_D = 2 y0 (2 - y0)
+        dev["identities"] = max(abs(rad[0, 3] - 2 * y0), abs(rad[0, 2] - 2 * y0 * (2 - y0)))
+        u_sym = float(np.abs(u[:, 0] - u[:, 1]).max())
+        psi4.core.print_out(f"\n  {tag}: y0(S0) = {y0:.8e}\n")
+        for key, d in dev.items():  #TEST
+            compare_values(0.0, d, TOL, f"{tag} radical {key} vs numpy oracle")  #TEST
+        compare_values(0.0, u_sym, TOL_SYM, f"{tag} u_1 = u_2")  #TEST
+        return y0
+
+    # R = 0.74 A, one fragment
+    wfn = run(0.74, False)
+    y0_eq = check_radical(wfn, "R=0.74")
+    compare_values(1.0, float(y0_eq < 0.1), 12, "y0(0.74 A) < 0.1")  #TEST
+    compare_values(0.0, float(wfn.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,  #TEST
+                   "no fragment descriptors for one fragment")  #TEST
+
+    # R = 3.0 A, two H fragments
+    wfn = run(3.0, True)
+    y0_st = check_radical(wfn, "R=3.0")
+    compare_values(1.0, float(y0_st > 0.5), 12, "y0(3.0 A) > 0.5")  #TEST
+    compare_values(1.0, float(y0_st > y0_eq), 12, "y0(3.0 A) > y0(0.74 A)")  #TEST
+
+    arr = lambda name: np.asarray(wfn.array_variable(name))
+    basis = wfn.basisset()
+    mol = wfn.molecule()
+    n_atom = mol.natom()
+    atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
+    frag_of = np.zeros(n_atom, dtype=int)
+    for F, (a0, a1) in enumerate(mol.get_fragments()):
+        frag_of[a0:a1] = F
+    n_frag = mol.nfragments()
+    S = np.asarray(psi4.core.MintsHelper(basis).ao_overlap())
+    s_ev, s_vec = np.linalg.eigh(S)
+    S_half = s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T
+    C = arr("REKS C PATH B")
+    ncore = int(round(arr("REKS NCORE")[0, 0]))
+    X = S_half @ C[:, ncore:ncore + N]
+    compare_values(0.0, float(np.abs(X.T @ X - np.eye(N)).max()), TOL, "C_act^T S C_act = 1")  #TEST
+
+    rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
+    n_rep = arr("SSR ENERGIES K=0").size
+    om_atoms = arr("SSR CT OMEGA ATOMS K=0")
+    frag_desc = arr("SSR CT FRAGMENT DESCRIPTORS K=0")
+    exc = arr("SSR EXCITON DESCRIPTORS K=0")
+    # Omega_AB = 1/2 sum_{mu in A, nu in B} (X T X^T)_munu^2, X = S^1/2 C_act; fragment descriptors per TheoDORE
+    dev_om = dev_frag = 0.0
+    for J in range(1, n_rep):
+        TL = X @ rho_ad[J].reshape(N, N) @ X.T
+        om = np.zeros((n_atom, n_atom))
+        for A in range(n_atom):
+            for B in range(n_atom):
+                om[A, B] = 0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2)
+        omega = om.sum()
+        dev_om = max(dev_om, float(np.abs(om.ravel() - om_atoms[J - 1]).max()), abs(omega - exc[J - 1, 0]))
+        OmF = np.zeros((n_frag, n_frag))
+        for A in range(n_atom):
+            for B in range(n_atom):
+                OmF[frag_of[A], frag_of[B]] += om[A, B] / omega
+        row, col = OmF.sum(axis=1), OmF.sum(axis=0)
+        ct = OmF.sum() - np.trace(OmF)
+        pri, prf = 1.0 / np.sum(row**2), 1.0 / np.sum(col**2)
+        ref = [ct, pri, prf, 0.5 * (pri + prf), 1.0 / np.sum((0.5 * (row + col))**2),
+               np.sum(np.arange(1, n_frag + 1) * 0.5 * (row + col))]
+        dev_frag = max(dev_frag, float(np.abs(frag_desc[J - 1] - ref).max()))
+    compare_values(0.0, dev_om, TOL, "Omega_AB vs AO oracle")  #TEST
+    compare_values(0.0, dev_frag, TOL, "fragment CT descriptors vs TheoDORE formulas")  #TEST
+    compare_values(1.0, exc[0, 0], 1e-8, "Omega(S0 -> S1) = 1")  #TEST
+
+    # hole/particle populations of pairs I < J (I-major rows): h_A, e_A = row, column sums of Omega_AB; h_F = sum_{A in F} h_A
+    h_atom = arr("SSR EXCITON HOLE POPULATIONS K=0")
+    e_atom = arr("SSR EXCITON PARTICLE POPULATIONS K=0")
+    h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS K=0")
+    e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS K=0")
+    pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
+    compare_integers(len(pairs), h_frag.shape[0], "fragment populations: one row per pair")  #TEST
+    dev_pop = dev_sum = 0.0
+    for t, (I, J) in enumerate(pairs):
+        TL = X @ rho_ad[I * n_rep + J].reshape(N, N) @ X.T
+        om = np.array([[0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2) for B in range(n_atom)]
+                       for A in range(n_atom)])
+        hF = np.array([om.sum(axis=1)[frag_of == F].sum() for F in range(n_frag)])
+        eF = np.array([om.sum(axis=0)[frag_of == F].sum() for F in range(n_frag)])
+        dev_pop = max(dev_pop, float(np.abs(h_atom[t] - om.sum(axis=1)).max()),
+                      float(np.abs(e_atom[t] - om.sum(axis=0)).max()),
+                      float(np.abs(h_frag[t] - hF).max()), float(np.abs(e_frag[t] - eF).max()))
+        dev_sum = max(dev_sum, abs(h_frag[t].sum() - exc[t, 0]), abs(e_frag[t].sum() - exc[t, 0]))
+    compare_values(0.0, dev_pop, TOL, "hole/particle populations vs AO oracle")  #TEST
+    compare_values(0.0, dev_sum, TOL, "sum_F h_F = sum_G e_G = Omega")  #TEST
+
+    # FCD/FED couplings of fragments 1, 2: Dq from state/transition charges,
+    # x^F_mn = 1/2 [tr(T_m^T G T_n) + tr(T_m G T_n^T)], T_m = rho^(0m), G = sum_{A in F} X_A^T X_A,
+    # V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), NaN below DEN_FLOOR (every Dx entry of symmetric H2)
+    DEN_FLOOR = 1.0e-10
+
+    def two_state(D, E):
+        n = len(E)
+        V = np.zeros((n, n))
+        for m in range(n):
+            for k in range(m + 1, n):
+                den = np.sqrt((D[m, m] - D[k, k])**2 + 4 * D[m, k]**2)
+                V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den if den >= DEN_FLOOR else np.nan
+        return V
+
+    def vdev(V, R):
+        if (np.isnan(V) != np.isnan(R)).any():
+            return np.inf
+        return float(np.nanmax(np.abs(V - R)))
+
+    E = arr("SSR ENERGIES K=0").ravel()
+    pair_of = {p: t for t, p in enumerate(pairs)}
+    dev_fcd = 0.0
+    for kind in ("LOWDIN", "MULLIKEN"):
+        qs, qt = arr(f"SSR {kind} CHARGES K=0"), arr(f"SSR TRANSITION {kind} CHARGES K=0")
+        Q = np.array([[qs[m] if m == k else qt[pair_of[(min(m, k), max(m, k))]] for k in range(n_rep)]
+                      for m in range(n_rep)])
+        Dq = Q[:, :, frag_of == 0].sum(axis=2) - Q[:, :, frag_of == 1].sum(axis=2)
+        V = arr(f"SSR FCD {kind} COUPLINGS 1 2 K=0")
+        dev_fcd = max(dev_fcd, vdev(V, two_state(Dq, E)))
+    G = [sum(X[atom_of == A].T @ X[atom_of == A] for A in range(n_atom) if frag_of[A] == F)
+         for F in range(n_frag)]
+    T = [rho_ad[m].reshape(N, N) for m in range(1, n_rep)]
+    Dx = np.array([[0.5 * (np.trace(Tm.T @ (G[0] - G[1]) @ Tn) + np.trace(Tm @ (G[0] - G[1]) @ Tn.T))
+                    for Tn in T] for Tm in T])
+    V_fed = arr("SSR FED COUPLINGS 1 2 K=0")
+    dev_fed = vdev(V_fed, two_state(Dx, E[1:]))
+    dev_diag = max(abs(Dx[m - 1, m - 1] - (h_frag[m - 1, 0] + e_frag[m - 1, 0] - h_frag[m - 1, 1]
+                                              - e_frag[m - 1, 1])) for m in range(1, n_rep))
+    compare_values(0.0, dev_fcd, TOL, "FCD couplings vs numpy oracle")  #TEST
+    compare_values(0.0, dev_fed, TOL, "FED couplings vs numpy oracle")  #TEST
+    compare_values(0.0, dev_diag, TOL, "diag(Dx) = h_F + e_F - h_G - e_G of 0 -> m")  #TEST
+
+    # ghost He in a third fragment
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+    psi4.geometry("0 1\n--\n0 2\nH 0 0 0\n--\n0 2\nH 0 0 3.0\n--\n0 1\n@He 0 0 6.0\n"
+                  "symmetry c1\nno_reorient\nno_com")
+    psi4.set_options(OPTS)
+    _, wfn_gh = psi4.energy("bhhlyp", return_wfn=True)
+    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,  #TEST
+                   "ghost atom: no fragment descriptors")  #TEST
+    compare_values(1.0, float(wfn_gh.has_array_variable("SSR CT OMEGA ATOMS K=0")), 12,  #TEST
+                   "ghost atom: atom-resolved Omega_AB published")  #TEST
+    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT HOLE POPULATIONS K=0")), 12,  #TEST
+                   "ghost atom: no fragment populations")  #TEST
+    compare_values(1.0, float(wfn_gh.has_array_variable("SSR EXCITON HOLE POPULATIONS K=0")), 12,  #TEST
+                   "ghost atom: atom hole populations published")  #TEST
+    compare_values(0.0, float(any(wfn_gh.has_array_variable(f"SSR {k} COUPLINGS 1 2 K=0")  #TEST
+                                  for k in ("FCD LOWDIN", "FCD MULLIKEN", "FED"))), 12,  #TEST
+                   "ghost atom: no FCD/FED couplings")  #TEST
+
+
+# C2H4 dimer SSR(4,4) BHHLYP/6-31G(d) DF, SA PPS1/OSS1/OSS2 + HS, SI 18 configs, R = 6, 7 A: FCD/FED couplings
+
+def case_c2h4_dimer_44_couplings():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    # A: C=C 1.339 A at z = 0; B: C=C 1.360 A at z = R, slipped 1.0 A along C=C (breaks the x -> -x mirror)
+    psi4.set_memory("2 GB")
+
+    CH, HALF_ANG = 1.086, np.radians(58.8)
+    DX = 1.0
+    N = 4
+    TOL = 1.0e-10
+    EV = psi4.constants.hartree2ev
+
+    def monomer(rcc, z, dx):
+        xh = rcc / 2 + CH * np.cos(HALF_ANG)
+        yh = CH * np.sin(HALF_ANG)
+        return "\n".join([f"C {dx + rcc / 2:.6f} 0.0 {z:.6f}", f"C {dx - rcc / 2:.6f} 0.0 {z:.6f}",
+                          f"H {dx + xh:.6f} {+yh:.6f} {z:.6f}", f"H {dx + xh:.6f} {-yh:.6f} {z:.6f}",
+                          f"H {dx - xh:.6f} {+yh:.6f} {z:.6f}", f"H {dx - xh:.6f} {-yh:.6f} {z:.6f}"])
+
+    OPTS = {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "guess": "sad",
+        "dft_grid_name": "SG1",
+        "diis": False,
+        "scf_initial_accelerator": "NONE",
+        "level_shift": 0.6,
+        "level_shift_cutoff": 0.0,
+        "level_shift_adapt": True,
+        "reks": [4, 4],
+        "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+        "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+        "si_reks_configs": [list(range(18))],
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "reks_report_level": 2,
+        "fail_on_maxiter": True,
+    }
+
+    # V_mn = NaN for den < DEN_FLOOR; dark states (Omega < 1e-4) have den ~ 1e-12
+    DEN_FLOOR = 1.0e-10
+
+    def two_state(D, E):
+        n = len(E)
+        V, den = np.zeros((n, n)), np.zeros((n, n))
+        for m in range(n):
+            for k in range(m + 1, n):
+                den[m, k] = den[k, m] = np.sqrt((D[m, m] - D[k, k])**2 + 4 * D[m, k]**2)
+                V[m, k] = V[k, m] = (E[k] - E[m]) * D[m, k] / den[m, k] if den[m, k] >= DEN_FLOOR else np.nan
+        return V, den
+
+    # D reproducible to EPS_D absolute -> finite pair tolerance TOL + |E_n - E_m| EPS_D / den
+    EPS_D = 1.0e-13
+
+    def vdev(V, D, E, tag, what):
+        R, den = two_state(D, E)
+        dE = np.abs(E[:, None] - E[None, :])
+        off = ~np.eye(len(E), dtype=bool)
+        same_nan = bool((np.isnan(V) == np.isnan(R)).all())
+        fin = off & ~np.isnan(R)
+        err = np.abs(V[fin] - R[fin])
+        ratio = float(np.max(err / (TOL + dE[fin] * EPS_D / den[fin])))
+        good = float(np.max(np.abs(V - R)[fin & (den >= 1e-3)]))
+        bound = float(np.nanmax(np.abs(V) - 0.5 * dE))
+        compare_values(1.0, float(same_nan and ratio <= 1.0), 12,  #TEST
+                       f"{tag} {what} vs numpy oracle within TOL + |dE| EPS_D / den")  #TEST
+        compare_values(1.0, float(bound <= 1e-12), 12, f"{tag} {what} |V_mn| <= |E_n - E_m| / 2")  #TEST
+        return good
+
+    def run(R):
+        psi4.core.clean()
+        psi4.core.clean_options()
+        psi4.core.clean_variables()
+        psi4.geometry(f"0 1\n{monomer(1.339, 0.0, 0.0)}\n--\n0 1\n{monomer(1.360, R, DX)}\n"
+                      "symmetry c1\nno_reorient\nno_com")
+        psi4.set_options(OPTS)
+        _, wfn = psi4.energy("bhhlyp", return_wfn=True)
+        arr = lambda name: np.asarray(wfn.array_variable(name))
+        tag = f"R={R:.1f}"
+
+        # FCD/FED vs numpy over all pairs; X = S^1/2 C_act
+        basis, mol = wfn.basisset(), wfn.molecule()
+        n_atom = mol.natom()
+        atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
+        frag_of = np.zeros(n_atom, dtype=int)
+        for F, (a0, a1) in enumerate(mol.get_fragments()):
+            frag_of[a0:a1] = F
+        S = np.asarray(psi4.core.MintsHelper(basis).ao_overlap())
+        s_ev, s_vec = np.linalg.eigh(S)
+        C = arr("REKS C PATH B")
+        ncore = int(round(arr("REKS NCORE")[0, 0]))
+        X = (s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T) @ C[:, ncore:ncore + N]
+        E = arr("SSR ENERGIES K=0").ravel()
+        n_rep = E.size
+        rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
+        pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
+        pair_of = {p: t for t, p in enumerate(pairs)}
+        V = {}
+        dev_fcd = 0.0
+        for kind in ("LOWDIN", "MULLIKEN"):
+            qs, qt = arr(f"SSR {kind} CHARGES K=0"), arr(f"SSR TRANSITION {kind} CHARGES K=0")
+            Q = np.array([[qs[m] if m == k else qt[pair_of[(min(m, k), max(m, k))]]
+                           for k in range(n_rep)] for m in range(n_rep)])
+            Dq = Q[:, :, frag_of == 0].sum(axis=2) - Q[:, :, frag_of == 1].sum(axis=2)
+            V[kind] = arr(f"SSR FCD {kind} COUPLINGS 1 2 K=0")
+            dev_fcd = max(dev_fcd, vdev(V[kind], Dq, E, tag, f"FCD {kind}"))
+        G = [sum(X[atom_of == A].T @ X[atom_of == A] for A in range(n_atom) if frag_of[A] == F)
+             for F in range(2)]
+        T = [rho_ad[m].reshape(N, N) for m in range(1, n_rep)]
+        Dx = np.array([[0.5 * (np.trace(Tm.T @ (G[0] - G[1]) @ Tn) + np.trace(Tm @ (G[0] - G[1]) @ Tn.T))
+                        for Tn in T] for Tm in T])
+        V["FED"] = arr("SSR FED COUPLINGS 1 2 K=0")
+        dev_fed = vdev(V["FED"], Dx, E[1:], tag, "FED")
+        h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS K=0")
+        e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS K=0")
+        dev_diag = max(abs(Dx[m - 1, m - 1] - (h_frag[m - 1, 0] + e_frag[m - 1, 0] - h_frag[m - 1, 1]
+                                                  - e_frag[m - 1, 1])) for m in range(1, n_rep))
+        compare_values(0.0, dev_fcd, TOL, f"{tag} FCD couplings vs numpy oracle, den >= 1e-3")  #TEST
+        compare_values(0.0, dev_fed, TOL, f"{tag} FED couplings vs numpy oracle, den >= 1e-3")  #TEST
+        compare_values(0.0, dev_diag, TOL, f"{tag} diag(Dx) = h_F + e_F - h_G - e_G of 0 -> m")  #TEST
+
+        # LE_F: hole and particle on F; CT_FG: hole on F, particle on G (> 0.9 Omega of 0 -> J)
+        exc = arr("SSR EXCITON DESCRIPTORS K=0")
+        lab = {}
+        for J in range(1, n_rep):
+            om = exc[J - 1, 0]
+            if om < 0.5:
+                continue
+            h, e = h_frag[J - 1] / om, e_frag[J - 1] / om
+            for F in range(2):
+                for Gf in range(2):
+                    key = f"LE{F + 1}" if F == Gf else f"CT{F + 1}{Gf + 1}"
+                    if h[F] > 0.9 and e[Gf] > 0.9 and key not in lab:
+                        lab[key] = J
+        compare_values(1.0, float(all(k in lab for k in ("LE1", "LE2", "CT12", "CT21"))), 12,  #TEST
+                       f"{tag} LE_1, LE_2, CT_12, CT_21 identified")  #TEST
+        le1, le2 = sorted((lab["LE1"], lab["LE2"]))
+        return {"FED": abs(V["FED"][le1 - 1, le2 - 1]),
+                "FCD_L": abs(V["LOWDIN"][0, lab["CT12"]]),
+                "FCD_M": abs(V["MULLIKEN"][0, lab["CT12"]])}
+
+    R1, R2 = 6.0, 7.0
+    v1, v2 = run(R1), run(R2)
+    slope = {k: np.log(v2[k] / v1[k]) / np.log(R2 / R1) for k in v1}
+    for k in v1:
+        psi4.core.print_out(f"  |V_{k}|: {v1[k] * EV * 1e3:.6e} meV (R = {R1}), "
+                            f"{v2[k] * EV * 1e3:.6e} meV (R = {R2}), d ln|V| / d ln R = {slope[k]:+.4f}\n")
+
+    # d ln|V| / d ln R on 6-7 A: FED -2.92 (R^-3), FCD -20.4
+    compare_values(1.0, float(-3.2 < slope["FED"] < -2.7), 12, "FED slope in (-3.2, -2.7)")  #TEST
+    for k in ("FCD_L", "FCD_M"):  #TEST
+        compare_values(1.0, float(slope[k] < -10.0), 12, f"{k} slope < -10")  #TEST
+        compare_values(1.0, float(slope[k] < slope["FED"] - 5.0), 12, f"{k} falls faster than FED")  #TEST
+
+
+case_h2_22_radical()
+case_c2h4_dimer_44_couplings()

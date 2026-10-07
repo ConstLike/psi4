@@ -54,7 +54,7 @@ def ethylene(r_cc, r_ch=1.0805, hch=117.1):
 
 
 for regime in ("opening", "open"):
-    e_ref, fon_ref, ssr_ref, osc_ref = ref[regime]
+    e_ref, fon_ref, ssr_ref, osc_ref = ref[regime]  #TEST
     ethylene(bond[regime])
     for solver in runs[regime]:
         core.clean_options()

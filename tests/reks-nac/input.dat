@@ -1,0 +1,230 @@
+#! SI-REKS nonadiabatic couplings: H4 (4,4) residual/model/d_full, H2O (4,4) translational sum rule, ethylene (2,2) MECI CI topography, reversed NAC pair.
+
+import numpy as np
+
+# H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,3]], pair (0,1): residual, model,
+# d_full = model + residual. References FD-verified: d_full to 2e-4, model to 2e-6.
+psi4.core.clean_options()
+
+molecule h4 {
+0 1
+H 0.0 0.0 0.0
+H 0.0 0.0 2.8
+H 0.0 0.0 5.8
+H 0.0 0.0 9.0
+units bohr
+symmetry c1
+no_reorient
+no_com
+}
+
+set {
+  basis 6-31g(d)
+  scf_type pk
+  reference reks
+  df_scf_guess false
+  maxiter 400
+  e_convergence 1e-11
+  d_convergence 1e-9
+  dft_grid_name SG1
+  scf_initial_accelerator NONE
+  diis false
+  level_shift 0.6
+  level_shift_adapt true
+  reks_use_trah false
+  reks_gvb_diis true
+  reks_diis_formulation CFM
+  guess SAD
+  reks [4, 4]
+  reks_sa_weights [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
+  reks_m_fon 1.99999999
+  si_reks_configs [[0, 3]]
+  si_reks_grad [[0]]
+  si_reks_nac [[0, 1]]
+}
+
+grad, wfn = gradient('hf', dertype=1, return_wfn=True)
+
+ce = 0
+resid = np.asarray(wfn.array_variable(f"SSR NAC RESIDUAL 0 1 CASSETTE {ce}"))
+model = np.asarray(wfn.array_variable(f"SSR NAC MODEL 0 1 CASSETTE {ce}"))
+dfull = np.asarray(wfn.array_variable(f"SSR NAC 0 1 CASSETTE {ce}"))
+
+# z-components; x, y vanish on the chain axis.  #TEST
+REF_RESID = [+0.0810778677, -0.1852999273, +0.2193987655, -0.1151767059]  #TEST
+REF_MODEL = [+0.0717472196, -0.1761780444, +0.2149633197, -0.1105324949]  #TEST
+REF_DFULL = [+0.1528250873, -0.3614779717, +0.4343620852, -0.2257092008]  #TEST
+
+ATOL = 1.0e-5
+for a in range(4):  #TEST
+    compare_values(REF_RESID[a], resid[a, 2], ATOL, f"NAC residual a{a}_z")  #TEST
+    compare_values(REF_MODEL[a], model[a, 2], ATOL, f"NAC model a{a}_z")     #TEST
+    compare_values(REF_DFULL[a], dfull[a, 2], ATOL, f"NAC d_full a{a}_z")    #TEST
+    compare_values(0.0, resid[a, 0], ATOL, f"NAC residual a{a}_x zero")      #TEST
+    compare_values(0.0, resid[a, 1], ATOL, f"NAC residual a{a}_y zero")      #TEST
+
+compare_values(0.0, float(np.max(np.abs(dfull - model - resid))), 1.0e-9,  #TEST
+               "d_full == model + residual")  #TEST
+
+# H2O, DF BHHLYP/6-31G(d), SI-REKS(4,4): sum_A d_A^01 = -<S0| sum_i nabla_i |S1> = -p_01.
+psi4.core.clean_options()
+psi4.set_memory("2 GB")
+
+h2o = psi4.geometry("""
+0 1
+O   0.000000   0.000000   0.117790
+H   0.000000   0.755453  -0.471161
+H   0.000000  -0.755453  -0.471161
+symmetry c1
+no_reorient
+no_com
+""", name="h2o_sumrule")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "df",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "dft_grid_name": "SG1",
+        "guess": "sad",
+        "diis": False,
+        "scf_initial_accelerator": "NONE",
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "ORBITAL",
+        "fail_on_maxiter": True,
+        "reks": [4, 4],
+        "si_reks_grad": [[1]],
+        "si_reks_nac": [[0, 1]],
+    }
+)
+
+g, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True)
+
+d = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0"))
+p01 = np.asarray(wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0"))[0]
+sum_d = d.sum(axis=0)
+
+compare_values(0.16738, float(np.linalg.norm(p01)), 4, "|p_01| S0 -> S1")  #TEST
+compare_arrays(-p01, sum_d, 7, "NAC translational sum rule sum_A d_A = -p_01")  #TEST
+
+# C2H4 S0/S1 MECI, PK BHHLYP/6-31G(d), SSR(2,2) 3SI: CI topography and g~, h~ vs numpy of
+# Fdez. Galvan, Brakestad, Vacher, PCCP 2022, 24, 1638, Eqs 1-9.
+psi4.core.clean_options()
+psi4.set_memory("2 GB")
+
+meci = psi4.geometry("""
+0 1
+C       -0.057311111907       0.000000000029       1.223918152605
+C       -0.322425171382      -0.000000000023      -1.360052583343
+H        1.714034536177      -0.000000000010       2.323280962292
+H       -1.677831044554      -0.000000000004       2.507412296339
+H        1.165616701138       1.449905150363      -1.857962073031
+H        1.165616701134      -1.449905150355      -1.857962073045
+units bohr
+symmetry c1
+no_reorient
+no_com
+""", name="c2h4_meci")
+
+psi4.set_options(
+    {
+        "reference": "reks",
+        "basis": "6-31G(d)",
+        "scf_type": "pk",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "scf_initial_accelerator": "NONE",
+        "diis": False,
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "CFM",
+        "guess": "sad",
+        "fail_on_maxiter": True,
+        "reks": [2, 2],
+        "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [0.5, 0.5],
+        "si_reks_configs": [[0, 1, 2]],
+        "si_reks_grad": [[1, 0]],
+        "si_reks_nac": [[0, 1]],
+    }
+)
+
+g, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True)
+
+
+def topography(GA, GB, d, EA, EB):
+    g = 0.5 * (GB - GA)
+    h = (EB - EA) * d
+    gg, hh, gh = g @ g, h @ h, g @ h
+    phi = 0.5 * np.arctan2(2.0 * gh, gg - hh)
+    gt = g * np.cos(phi) + h * np.sin(phi)
+    ht = -g * np.sin(phi) + h * np.cos(phi)
+    if ht @ ht > gt @ gt:
+        gt, ht = ht, gt
+    ng, nh = np.linalg.norm(gt), np.linalg.norm(ht)
+    x, y = gt / ng, ht / nh
+    s = 0.5 * (GA + GB)
+    sx, sy = s @ x, s @ y
+    dgh = np.sqrt(0.5 * (ng**2 + nh**2))
+    D = (ng**2 - nh**2) / (ng**2 + nh**2)
+    sigma = np.hypot(sx, sy) / dgh
+    th = np.arctan2(abs(sy), abs(sx))
+    P = sigma**2 / (1.0 - D**2) * (1.0 - D * np.cos(2.0 * th))
+    B = (sigma / (2.0 * D))**(2.0 / 3.0) * (((1.0 + D) * np.cos(th)**2)**(1.0 / 3.0)
+                                           + ((1.0 - D) * np.sin(th)**2)**(1.0 / 3.0))
+    row = np.array([ng, nh, phi, sx, sy, dgh, D, sigma, th, P, B, EB - EA])
+    return row, gt, ht
+
+
+G0 = np.asarray(wfn.array_variable("SSR ROOT 0 GRADIENT CASSETTE 0")).ravel()
+G1 = np.asarray(wfn.array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")).ravel()
+d01 = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0")).ravel()
+E = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
+topo = np.asarray(wfn.array_variable("SSR CI TOPOGRAPHY 0 1 CASSETTE 0")).ravel()
+g_rot = np.asarray(wfn.array_variable("SSR CI G 0 1 CASSETTE 0")).ravel()
+h_rot = np.asarray(wfn.array_variable("SSR CI H 0 1 CASSETTE 0")).ravel()
+
+ref, gt, ht = topography(G0, G1, d01, E[0], E[1])
+names = ["|g~|", "|h~|", "phi", "s_x", "s_y", "delta_gh", "Delta_gh", "sigma", "theta_s", "P", "B", "dE"]
+for k, name in enumerate(names):  #TEST
+    compare_values(ref[k], topo[k], 10, f"CI topography {name} vs numpy")  #TEST
+compare_arrays(gt, g_rot, 10, "g~ vector vs numpy")  #TEST
+compare_arrays(ht, h_rot, 10, "h~ vector vs numpy")  #TEST
+
+compare_integers(1, int(abs(E[1] - E[0]) < 1.0e-5), "MECI gap below 1e-5 Eh")  #TEST
+compare_integers(1, int(topo[9] < 1.0), "peaked cone P < 1")  #TEST
+compare_integers(1, int(topo[10] > 1.0), "single-path cone B > 1")  #TEST
+compare_values(0.8572, topo[9], 3, "P at the MECI")  #TEST
+compare_values(1.1117, topo[10], 3, "B at the MECI")  #TEST
+
+# H2O, HF/STO-3G, SI-REKS(2,2), pair [0,1] and [1,0] in two cold runs: d_10 = -s d_01,
+# h~_10 = s h~_01. Each cold run fixes the S0, S1 phases freely; d_IJ and h~ carry their
+# product. s = ratio of that product between the runs, from each run's <S0|nabla|S1>
+# (sum_A d_A^01 = -p_01). Topography and g~ are phase-invariant.
+pair = {}
+p_run = {}
+for nac in ([0, 1], [1, 0]):
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.set_options({"reference": "reks", "basis": "sto-3g", "scf_type": "pk", "reks": [2, 2],
+                      "e_convergence": 1e-10, "d_convergence": 1e-8, "si_reks_grad": [[0, 1]],
+                      "si_reks_nac": [nac]})
+    _, w = psi4.gradient("hf", molecule=h2o, dertype=1, return_wfn=True)
+    tag = f"{nac[0]} {nac[1]} CASSETTE 0"
+    pair[nac[0]] = [np.asarray(w.array_variable(f"SSR {k} {tag}")).ravel() for k in ("NAC", "CI TOPOGRAPHY", "CI G", "CI H")]
+    p_run[nac[0]] = np.asarray(w.array_variable("SSR VELOCITY TRANSITION DIPOLES"))[0]
+s = np.sign(p_run[0] @ p_run[1])
+compare_arrays(-s * pair[0][0], pair[1][0], 9, "reversed pair: d_10 = -s d_01")  #TEST
+compare_arrays(pair[0][1], pair[1][1], 9, "reversed pair: same CI topography")  #TEST
+compare_arrays(pair[0][2], pair[1][2], 9, "reversed pair: same g~ vector")  #TEST
+compare_arrays(s * pair[0][3], pair[1][3], 9, "reversed pair: h~_10 = s h~_01")  #TEST

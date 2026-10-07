@@ -1,0 +1,398 @@
+#! REKS input errors: malformed REKS/SA/SI decks and refused driver requests raise naming the offending option; REKS wavefunction accessors and catalog probes.
+
+import numpy as np
+import psi4
+
+psi4.set_num_threads(1)
+
+BASE = {
+    'basis': '6-31g(d)', 'scf_type': 'pk', 'reference': 'reks',
+    'reks_report_level': 2, 'guess': 'sad', 'reks_use_trah': True,
+}
+
+
+def chain(symbol, n, c1=True):
+    lines = [f"{symbol} 0.0 0.0 {i * 1.6:.6f}" for i in range(n)]
+    return "\n".join(lines + (["symmetry c1"] if c1 else []))
+
+
+H2 = chain("H", 2)
+H4 = chain("H", 4)
+H6 = chain("H", 6)
+HE2 = chain("He", 2)
+H2_D2H = chain("H", 2, c1=False)
+H2_FRAME = H2 + "\nno_com\nno_reorient"
+
+LATE = {'si_reks_nac': ['bogus']}  # raised after catalog, cassette and store-cap setup
+LATE_MSG = ["SI_REKS_NAC", "'bogus'"]
+
+# (label, opts, wanted fragments, molecule, mult); energy('hf') on REKS
+CASES = [
+    # [N, M] grammar and molecule
+    ("reks_absent", {}, ["'reks'", "[N, M]"], H2, 1),
+    ("reks_arity1", {'reks': [4]}, ["[N, M]", "got 1"], H4, 1),
+    ("reks_spin_element", {'reks': [4, 4, 2]}, ["spin element", "sa_reks_2spin"], H4, 1),
+    ("reks_not_installed", {'reks': [14, 14]}, ["[N=14, M=14]", "[2,2]", "PSI4_REKS_CATALOG"], H2, 1),
+    ("mult_canonical", {'reks': [2, 2]}, ["N=2", "multiplicity 1"], H2, 3),
+    ("symmetry_c1", {'reks': [2, 2]}, ["C1", "symmetry c1"], H2_D2H, 1),
+    ("core_negative", {'reks': [4, 4]}, ["N=4", "2 total electrons"], H2, 1),
+    ("basis_too_small", {'reks': [2, 2], 'basis': 'sto-3g'}, ["M=2", "2 molecular orbitals"], HE2, 1),
+    ("removed_reks_sectors", {'reks': [4, 4], 'reks_sectors': [0, 2]}, ["REKS_SECTORS"], H4, 1),
+    ("removed_initial_m_fon", {'reks': [4, 4], 'reks_initial_m_fon': [[0, 1]]}, ["REKS_INITIAL_M_FON"], H4, 1),
+    # option ranges
+    ("report_level", {'reks': [2, 2], 'reks_report_level': 9}, ["REKS_REPORT_LEVEL", "got 9"], H2, 1),
+    ("interp_delta", {'reks': [2, 2], 'reks_fon_interp_delta': -0.1}, ["REKS_FON_INTERP_DELTA"], H2, 1),
+    ("ipr_negative", {'reks': [2, 2], 'reks_deloc_ipr_penalty': -0.1}, ["REKS_DELOC_IPR_PENALTY"], H2, 1),
+    ("print_states", {'reks': [2, 2], 'si_reks_print_states': -2}, ["SI_REKS_PRINT_STATES", "-2"], H2, 1),
+    ("overlap_cutoff", {'reks': [2, 2], 'si_reks_overlap_cutoff': 0.0}, ["SI_REKS_OVERLAP_CUTOFF"], H2, 1),
+    ("gate_streak", {'reks': [2, 2], 'reks_gvb_diis': True, 'reks_gvb_gate_streak': 0},
+     ["REKS_GVB_GATE_STREAK"], H2, 1),
+    # REKS_GEMINAL_WIDTHS
+    ("widths_length", {'reks': [2, 3], 'reks_geminal_widths': [3, 3]},
+     ["REKS_GEMINAL_WIDTHS", "got 2 for N=2"], H2, 1),
+    ("widths_range", {'reks': [2, 9], 'reks_geminal_widths': [9]}, ["REKS_GEMINAL_WIDTHS", "got 9"], H2, 1),
+    ("widths_sum", {'reks': [2, 4], 'reks_geminal_widths': [3]}, ["REKS_GEMINAL_WIDTHS", "M=4", "sum 3"], H2, 1),
+    # SA_REKS_2SPIN / SI_REKS_2SPIN labels
+    ("sa_2spin_empty", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2], 'sa_reks_2spin': []},
+     ["SA_REKS_2SPIN", "empty"], H4, 1),
+    ("sa_2spin_negative", {'reks': [4, 4], 'sa_reks_2spin': [-2]}, ["SA_REKS_2SPIN", "got -2"], H4, 1),
+    ("sa_2spin_repeat", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]],
+                         'sa_reks_2spin': [2, 2], 'sa_reks_weights': [0.2] * 5},
+     ["SA_REKS_2SPIN", "2S=2"], H4, 1),
+    ("sa_2spin_manifold", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], []],
+                           'sa_reks_2spin': [0, 10], 'sa_reks_weights': [0.2] * 3},
+     ["2S=10", "available 2S: 0, 2, 4", "SA block 0 -> 2S=0"], H4, 1),
+    ("sa_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2],
+                        'sa_reks_2spin': [0, 2], 'sa_reks_weights': [0.2] * 3},
+     ["SA_REKS_2SPIN", "2 label(s) for 1"], H4, 1),
+    ("sa_2spin_no_blocks", {'reks': [4, 4], 'sa_reks_configs': [], 'sa_reks_2spin': [2]},
+     ["SA_REKS_2SPIN", "OMIT sa_reks_configs"], H4, 1),
+    ("sa_2spin_no_configs", {'reks': [4, 4], 'sa_reks_2spin': [0, 2]},
+     ["SA_REKS_2SPIN", "SA_REKS_CONFIGS is absent"], H4, 1),
+    ("si_2spin_manifold", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_2spin': [6]},
+     ["2S=6", "available 2S: 0, 2, 4"], H4, 1),
+    ("si_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]], 'sa_reks_weights': [0.2] * 5,
+                        'si_reks_configs': [[[0, 1, 2]], [[0, 1]], [[0]]], 'si_reks_2spin': [0, 2]},
+     ["SI_REKS_2SPIN", "2 label(s) for 3"], H4, 1),
+    ("si_2spin_no_groups", {'reks': [4, 4], 'si_reks_configs': [], 'si_reks_2spin': [2]},
+     ["SI_REKS_2SPIN", "OMIT si_reks_configs"], H4, 1),
+    ("si_2spin_no_configs", {'reks': [4, 4], 'si_reks_2spin': [0, 2]},
+     ["SI_REKS_2SPIN", "SI_REKS_CONFIGS is absent"], H4, 1),
+    ("si_2spin_2level", {'reks': [4, 4], 'si_reks_configs': [[0, 1], [0]], 'si_reks_2spin': [0, 2]},
+     ["SI_REKS_2SPIN", "3-level"], H4, 1),
+    ("alias_both", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2]], 'sa_reks_2spin': [0], 'reks_sa_2spin': [0]},
+     ["SA_REKS_2SPIN", "REKS_SA_2SPIN"], H4, 1),
+    # SA_REKS_CONFIGS / SI_REKS_CONFIGS shapes and indices
+    ("sa_mixed_depth", {'reks': [4, 4], 'sa_reks_configs': [[0, 1], [[2]]]},
+     ["SA_REKS_CONFIGS", "mixed nesting depth"], H4, 1),
+    ("sa_too_deep", {'reks': [4, 4], 'sa_reks_configs': [[[0]]]}, ["SA_REKS_CONFIGS", "depth 2"], H4, 1),
+    ("sa_ladder_overrun", {'reks': [4, 4], 'sa_reks_configs': [[0], [0], [0], [0]]},
+     ["SA_REKS_CONFIGS", "4 SA blocks", "block 2 -> 2S=4"], H4, 1),
+    ("sa_index_range", {'reks': [4, 4], 'sa_reks_configs': [0, 100]}, ["SA_REKS_CONFIGS", "100", "[0, 18)"], H4, 1),
+    ("sa_duplicate", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 0]}, ["SA_REKS_CONFIGS", "duplicate"], H4, 1),
+    ("sa_unknown_token", {'reks': [4, 4], 'sa_reks_configs': ['nosuchconfig']}, ["'nosuchconfig'", "PPS1"], H4, 1),
+    ("sa_exclude", {'reks': [4, 4], 'sa_reks_configs': ['full', 'exclude:sps']}, ["SA_REKS_CONFIGS", "'exclude:sps'"],
+     H4, 1),
+    ("si_scalar", {'reks': [4, 4], 'si_reks_configs': [0, 1]}, ["SI_REKS_CONFIGS", "scalar"], H4, 1),
+    ("si_mixed_depth", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]], [0]]},
+     ["SI_REKS_CONFIGS", "mixed nesting depth"], H4, 1),
+    ("si_scalar_in_group", {'reks': [4, 4], 'si_reks_configs': [[[0, 1], 2], [[0]]]},
+     ["SI_REKS_CONFIGS", "group 0"], H4, 1),
+    ("si_ladder_overrun", {'reks': [4, 4], 'si_reks_configs': [[[0]], [[0]], [[0]], [[0]]]},
+     ["SI_REKS_CONFIGS", "4 SI groups"], H4, 1),
+    ("si_index_range", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]], 'sa_reks_weights': [0.2] * 5,
+                        'si_reks_configs': [[[0, 1, 2]], [[0, 100]]]},
+     ["SI_REKS_CONFIGS", "100", "[0, 11)", "2S=2"], H4, 1),
+    # config tokens
+    ("token_scheme_range", {'reks': [4, 4], 'si_reks_configs': [['single-scheme-9']]},
+     ["'single-scheme-9'", "scheme 9"], H4, 1),
+    ("token_no_match", {'reks': [4, 4], 'si_reks_configs': [['zzz*']]}, ["'zzz*'"], H4, 1),
+    ("token_class_none", {'reks': [4, 4], 'si_reks_configs': [['single-scheme-D3']]},
+     ["'single-scheme-D3'", "'D3'"], H4, 1),
+    ("token_class_d1", {'reks': [4, 4], 'si_reks_configs': [['single-scheme-D1']]},
+     ["'single-scheme-D1'", "scheme indices"], H4, 1),
+    ("token_bad_arg", {'reks': [4, 4], 'si_reks_configs': [['single-scheme-foo']]},
+     ["'single-scheme-foo'", "scheme indices"], H4, 1),
+    ("token_twice", {'reks': [4, 4], 'si_reks_configs': [['mixed-scheme-0-0']]},
+     ["'mixed-scheme-0-0'", "scheme 0"], H4, 1),
+    ("token_class_wide", {'reks': [2, 3], 'reks_geminal_widths': [3], 'si_reks_configs': [['single-scheme-T']]},
+     ["'single-scheme-T'", "two-orbital"], H2, 1),
+    # SA_REKS_EXTRA and SA_REKS_WEIGHTS
+    ("extra_length", {'reks': [2, 2], 'sa_reks_extra': [[1, 0, 1]]}, ["SA_REKS_EXTRA[0]", "got 3"], H2, 1),
+    ("extra_value", {'reks': [2, 2], 'sa_reks_extra': [[2, 0, 0, 0]]}, ["SA_REKS_EXTRA[0][0]", "= 2"], H2, 1),
+    ("extra_electrons", {'reks': [2, 2], 'sa_reks_extra': [[1, 1, 1, 0]]}, ["SA_REKS_EXTRA[0]", "3 electrons"], H2, 1),
+    ("extra_only_wide", {'reks': [2, 14], 'sa_reks_configs': [], 'si_reks_configs': [],
+                         'sa_reks_extra': [[1] + [0] * 13 + [1] + [0] * 13]}, ["M=14"], H2, 1),
+    ("sa_empty", {'reks': [4, 4], 'sa_reks_configs': []}, ["SA ensemble is empty"], H4, 1),
+    ("weights_count", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2], 'sa_reks_weights': [0.5, 0.5]},
+     ["SA_REKS_WEIGHTS", "expected 3", "got 2"], H4, 1),
+    ("weights_default_pool", {'reks': [4, 4], 'sa_reks_2spin': [2], 'sa_reks_weights': [1.0]},
+     ["SA_REKS_WEIGHTS", "got 1"], H4, 1),
+    ("weights_negative", {'reks': [4, 4], 'sa_reks_configs': [[0, 1], [0]], 'sa_reks_weights': [0.5, 0.6, -0.1]},
+     ["SA_REKS_WEIGHTS[2]", "non-negative"], H4, 1),
+    ("weights_sum", {'reks': [2, 2], 'sa_reks_configs': [0, 1], 'sa_reks_weights': [0.5, 0.4]},
+     ["SA_REKS_WEIGHTS", "0.9"], H2, 1),
+    # SI_REKS_STORE_STATES
+    ("store_empty", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': []},
+     ["SI_REKS_STORE_STATES", "empty"], H4, 1),
+    ("store_no_cassettes", {'reks': [4, 4], 'si_reks_configs': [], 'si_reks_store_states': [1]},
+     ["SI_REKS_STORE_STATES", "no SI cassettes"], H4, 1),
+    ("store_count", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': [1, 1]},
+     ["SI_REKS_STORE_STATES", "2 value(s) for 1"], H4, 1),
+    ("store_negative", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': [-2]},
+     ["SI_REKS_STORE_STATES", "-2"], H4, 1),
+    ("store_over_dim", {'reks': [4, 4], 'si_reks_configs': [[0, 1]], 'si_reks_2spin': [2],
+                        'si_reks_store_states': [5]},
+     ["SI_REKS_STORE_STATES", "is 5", "dimension 2"], H4, 1),
+    # SI_REKS_PROPERTY_FOR and SI_REKS_NAC
+    ("prop_for_lists", {'reks': [2, 2], 'si_reks_property_for': [[0], [0]]},
+     ["SI_REKS_PROPERTY_FOR", "2 list(s) for 1"], H2, 1),
+    ("prop_for_token", {'reks': [2, 2], 'si_reks_property_for': [['X']]}, ["SI_REKS_PROPERTY_FOR", "'X'"], H2, 1),
+    ("prop_for_letter", {'reks': [2, 2], 'si_reks_property_for': [['T1']]},
+     ["SI_REKS_PROPERTY_FOR", "'T1'", "letter S"], H2, 1),
+    ("prop_for_triplet_t0", {'reks': [2, 2], 'si_reks_2spin': [2], 'si_reks_property_for': [['T0']]},
+     ["SI_REKS_PROPERTY_FOR", "T1"], H2, 1),
+    ("prop_for_range", {'reks': [2, 2], 'si_reks_property_for': [['S1..S0']]},
+     ["SI_REKS_PROPERTY_FOR", "'S1..S0'"], H2, 1),
+    ("nac_unknown", {'reks': [2, 2], 'si_reks_nac': ['foo']}, ["SI_REKS_NAC", "'foo'"], H2, 1),
+    ("nac_triple", {'reks': [2, 2], 'si_reks_nac': [[0, 1, 2]]}, ["SI_REKS_NAC", "3 element(s)"], H2, 1),
+    ("nac_scalar", {'reks': [2, 2], 'si_reks_nac': [1.5]}, ["SI_REKS_NAC", "entry 0"], H2, 1),
+    ("nac_all_plus_pair", {'reks': [2, 2], 'si_reks_nac': ['ALL', [0, 1]]}, ["SI_REKS_NAC", "ALL"], H2, 1),
+    # valid setups, reaching the late SI_REKS_NAC error
+    ("probe_sa_2spin_single", dict({'reks': [4, 4], 'sa_reks_2spin': [2]}, **LATE), LATE_MSG, H4, 1),
+    ("probe_si_2spin_2level", dict({'reks': [4, 4], 'si_reks_configs': [[0, 1]], 'si_reks_2spin': [2]}, **LATE),
+     LATE_MSG, H4, 1),
+    ("probe_si_2spin_default", dict({'reks': [4, 4], 'si_reks_2spin': [2]}, **LATE), LATE_MSG, H4, 1),
+    ("probe_widths", dict({'reks': [2, 3], 'reks_geminal_widths': [3]}, **LATE), LATE_MSG, H2, 1),
+    ("probe_zero_weight_extra", dict({'reks': [2, 2], 'sa_reks_configs': [0, 1], 'sa_reks_extra': [[1, 0, 1, 0]],
+                                      'sa_reks_weights': [0.5, 0.5, 0.0]}, **LATE), LATE_MSG, H2, 1),
+    ("probe_store_cap_66", dict({'reks': [6, 6], 'basis': 'sto-3g'}, **LATE), LATE_MSG, H6, 1),
+]
+
+GUESS = "reks_input_errors_rhf.npy"
+GUESS_TZ = "reks_input_errors_rhf_tz.npy"
+
+
+def reks_call(method='hf', fn=psi4.energy, **kwargs):
+    return lambda mol: fn(method, molecule=mol, **kwargs)
+
+
+# (label, opts, wanted fragments, call); H2, REKS [2, 2]
+DRIVER_CASES = [
+    # refused SCF features
+    ("pcm", {'pcm': True}, ["PCM"], reks_call()),
+    ("ddx", {'ddx': True}, ["DDX"], reks_call()),
+    ("pe", {'pe': True}, ["PE is not"], reks_call()),
+    ("mom", {'mom_start': 3}, ["MOM_START"], reks_call()),
+    ("frac", {'frac_start': 3}, ["FRAC_START"], reks_call()),
+    ("vv10", {}, ["VV10", "WB97X-V"], reks_call('wb97x-v')),
+    ("grac", {'dft_grac_shift': 0.1}, ["DFT_GRAC_SHIFT"], reks_call('pbe')),
+    # refused driver requests, raised before the SCF
+    ("basis_guess", {'basis_guess': True}, ["BASIS_GUESS"], reks_call()),
+    ("read_missing", {'guess': 'read'}, ["GUESS=READ", "no saved orbitals"], reks_call()),
+    ("property_unknown", {}, ["'BOGUS'", "not recognized"],
+     reks_call(fn=psi4.properties, properties=['bogus'])),
+    ("property_response", {}, ["'DIPOLE_POLARIZABILITIES'", "linear-response"],
+     reks_call(fn=psi4.properties, properties=['dipole_polarizabilities'])),
+    ("grad_dertype", {}, ["dertype 2", "REKS"], reks_call(fn=psi4.gradient, dertype=2)),
+    ("grad_si_mgga_cd_ipr", {'si_reks_grad': [[0]], 'scf_type': 'cd', 'reks_deloc_ipr_penalty': 0.01},
+     ["SI-REKS", "m06-l (MGGA)", "SCF_TYPE CD", "REKS_DELOC_IPR_PENALTY", "dertype=0"],
+     reks_call('m06-l', fn=psi4.gradient)),
+    ("grad_si_catalog_pool", {'reks': [14, 14], 'si_reks_grad': [[0]], 'si_reks_configs': []},
+     ["SI-REKS", "no gradient catalog", "SI_REKS_CONFIGS empty"], reks_call(fn=psi4.gradient)),
+    ("grad_sa_dt1_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD"], reks_call(fn=psi4.gradient, dertype=1)),
+    ("grad_sa_dt1_ipr", {'reks_deloc_ipr_penalty': 0.01}, ["SA-REKS", "REKS_DELOC_IPR_PENALTY"],
+     reks_call(fn=psi4.gradient, dertype=1)),
+    ("grad_sa_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD", "dertype=0"], reks_call(fn=psi4.gradient)),
+    ("grad_sa_ipr", {'reks_deloc_ipr_penalty': 0.01}, ["SA-REKS", "REKS_DELOC_IPR_PENALTY", "dertype=0"],
+     reks_call(fn=psi4.gradient)),
+    # GUESS_ACTIVE_WINDOW against the READ guess
+    ("window_needs_read", {'guess_active_window': ['HOMO', 'LUMO']}, ["GUESS_ACTIVE_WINDOW", "GUESS READ"],
+     reks_call()),
+    ("window_length", {'guess_active_window': ['HOMO']}, ["GUESS_ACTIVE_WINDOW", "1 orbitals"],
+     reks_call(restart_file=GUESS)),
+    ("window_token", {'guess_active_window': ['HOMO', 'LUMOX']}, ["GUESS_ACTIVE_WINDOW", "'LUMOX'"],
+     reks_call(restart_file=GUESS)),
+    ("window_range", {'guess_active_window': ['HOMO', 'LUMO+20']}, ["'LUMO+20'", "MO 21"],
+     reks_call(restart_file=GUESS)),
+    ("window_repeat", {'guess_active_window': ['HOMO', 'HOMO']}, ["GUESS_ACTIVE_WINDOW", "MO [0]"],
+     reks_call(restart_file=GUESS)),
+    ("read_puream", {'basis': 'cc-pvtz', 'puream': False}, ["PUREAM", "28 basis-function rows"],
+     reks_call(restart_file=GUESS_TZ)),
+]
+
+n_raised = 0
+
+
+def run_case(label, opts, wants, mol, mult, call=reks_call()):
+    global n_raised
+    psi4.core.clean()
+    psi4.core.clean_options()
+    active = psi4.geometry(f"0 {mult}\n{mol}", name=f"err_{label}")
+    o = dict(BASE)
+    o.update(opts)
+    try:
+        psi4.set_options(o)
+        call(active)
+    except Exception as e:
+        msg = str(e)
+        n_raised += 1
+        head = next((line for line in msg.splitlines() if line.strip()), "")
+        psi4.core.print_out(f"\n  {label} raised {type(e).__name__}: {head.strip()}\n")
+        for want in wants:  #TEST
+            compare_integers(1, int(want.lower() in msg.lower()), f"{label}: {want!r}")  #TEST
+    else:  #TEST
+        compare_integers(1, 0, f"{label}: raises")  #TEST
+
+
+for label, opts, wants, mol, mult in CASES:
+    run_case(label, opts, wants, mol, mult)
+
+psi4.core.clean()
+psi4.core.clean_options()
+rhf_molecule = psi4.geometry(f"0 1\n{H2_FRAME}", name="rhf_guess")
+psi4.set_options({'basis': BASE['basis'], 'scf_type': 'pk', 'reference': 'rhf'})
+psi4.energy('hf', molecule=rhf_molecule, return_wfn=True)[1].to_file(GUESS)
+psi4.set_options({'basis': 'cc-pvtz'})
+psi4.energy('hf', molecule=rhf_molecule, return_wfn=True)[1].to_file(GUESS_TZ)
+
+for label, opts, wants, call in DRIVER_CASES:
+    run_case(label, dict({'reks': [2, 2]}, **opts), wants, H2_FRAME, 1, call)
+
+# He2 REKS(2,2) 6-31G (one core orbital, active MO columns [1, 2]) from a 2-orbital STO-3G RHF guess.
+HE2_FRAME = HE2 + "\nno_com\nno_reorient"
+GUESS_HE2 = "reks_input_errors_he2_sto3g.npy"
+psi4.core.clean()
+psi4.core.clean_options()
+he2_molecule = psi4.geometry(f"0 1\n{HE2_FRAME}", name="rhf_guess_he2")
+psi4.set_options({'basis': 'sto-3g', 'scf_type': 'pk', 'reference': 'rhf'})
+psi4.energy('hf', molecule=he2_molecule, return_wfn=True)[1].to_file(GUESS_HE2)
+
+# (label, opts, wanted fragments, call); He2, REKS [2, 2]
+GUESS_SIZE_CASES = [
+    ("window_past_guess", {'basis': '6-31g', 'guess_active_window': ['HOMO-1', 'HOMO']},
+     ["GUESS_ACTIVE_WINDOW", "past the 2 orbitals"], reks_call(restart_file=GUESS_HE2)),
+]
+
+for label, opts, wants, call in GUESS_SIZE_CASES:
+    run_case(label, dict({'reks': [2, 2]}, **opts), wants, HE2_FRAME, 1, call)
+
+
+def grad_on_energy_wfn(mol):
+    wfn = psi4.energy('hf', molecule=mol, return_wfn=True)[1]
+    psi4.set_options({'si_reks_grad': [[0]]})
+    psi4.gradient('hf', molecule=mol, ref_wfn=wfn)
+
+
+# (label, opts, wanted fragments, call); H2 1.3 A 6-31G REKS(2,2): raised after the SCF converged
+POST = {'basis': '6-31g', 'reks_use_trah': False, 'e_convergence': 10, 'd_convergence': 8}
+H2_EQ = "H 0.0 0.0 0.0\nH 0.0 0.0 1.3\nsymmetry c1"
+POST_SCF_CASES = [
+    ("deck_grad_lists", {'si_reks_grad': [[], [0]]}, ["2 order list(s)", "1 SI cassette"], reks_call()),
+    ("deck_grad_root", {'si_reks_grad': [[7]]}, ["root 7", "[0, 3)"], reks_call()),
+    ("deck_nac_root", {'si_reks_nac': [[0, 7]]}, ["(0, 7)", "3 roots"], reks_call()),
+    ("deck_nac_identical", {'si_reks_nac': [[1, 1]]}, ["(1, 1)", "identical"], reks_call()),
+    ("deck_nac_all_one_root", {'si_reks_grad': [[0]], 'si_reks_nac': ['all']}, ["ALL", "two ordered roots"],
+     reks_call()),
+    ("ekt_occ_tol", {'reks_ekt': True, 'reks_ekt_occ_tol': 3.0}, ["REKS_EKT_OCC_TOL"], reks_call()),
+    ("grad_ref_wfn_no_deck", {}, ["SI_REKS_GRAD", "no gradient deck", "dertype=0"], grad_on_energy_wfn),
+]
+
+for label, opts, wants, call in POST_SCF_CASES:
+    run_case(label, dict({'reks': [2, 2]}, **POST, **opts), wants, H2_EQ, 1, call)
+
+compare_integers(len(CASES) + len(DRIVER_CASES) + len(GUESS_SIZE_CASES) + len(POST_SCF_CASES), n_raised,  #TEST
+                 "every error deck raised")  #TEST
+
+# Catalog probes without a wavefunction
+psi4.core.clean()
+psi4.core.clean_options()
+names = [row[1] for row in psi4.core.reks_config_catalog(2, 2)]
+compare_strings("PPS1 OSS1 DES1 T1", " ".join(names), "reks_config_catalog(2,2) names")  #TEST
+compare_integers(30, len(psi4.core.reks_config_catalog(4, 4, 4)), "reks_config_catalog(4,4,4) size")  #TEST
+for label, args, wants in [("catalog_not_installed", (10, 10), ["reks1010.bin", "PSI4_REKS_CATALOG"]),  #TEST
+                           ("catalog_no_manifold", (4, 4, 6), ["2S=6", "available 2S: 0, 2, 4"])]:  #TEST
+    try:  #TEST
+        psi4.core.reks_config_catalog(*args)  #TEST
+    except RuntimeError as e:  #TEST
+        for want in wants:  #TEST
+            compare_integers(1, int(want in str(e)), f"{label}: {want!r}")  #TEST
+    else:  #TEST
+        compare_integers(1, 0, f"{label}: raises")  #TEST
+compare_strings("S0 T1 Q2", " ".join([psi4.core.REKS.state_label(0, 0), psi4.core.REKS.state_label(2, 0),  #TEST
+                                      psi4.core.REKS.state_label(4, 1)]), "REKS.state_label")  #TEST
+compare_integers(1, int("ALL" in psi4.core.REKS.valid_analysis()), "REKS.valid_analysis lists ALL")  #TEST
+
+# REKS wavefunction accessors on a converged H2 REKS(2,2) SA + SI run
+psi4.core.clean()
+psi4.core.clean_options()
+acc_mol = psi4.geometry(f"0 1\n{H2_EQ}", name="accessors")
+psi4.set_options(dict(BASE, reks=[2, 2], reks_report_level=3, **POST))
+e_acc, wfn = psi4.energy('hf', molecule=acc_mol, return_wfn=True)
+compare_integers(1, int(isinstance(wfn, psi4.core.REKS)), "energy returns a REKS wavefunction")  #TEST
+
+# (2,2) catalog: one geminal, configs PPS1 OSS1 DES1 T1, four microstates
+shape = [wfn.n_pairs(), wfn.n_configs(), wfn.n_si_states(), wfn.n_microstates(), wfn.n_sa_microstates(),
+         wfn.n_lagrangians(), wfn.get_Ncore(), wfn.n_active_orbitals()] + list(wfn.get_active_mo_indices())
+compare_integers(1, int(shape == [1, 4, 4, 4, 4, 1, 0, 2, 0, 1]), f"catalog shape {shape}")  #TEST
+labels = [wfn.get_microstate_label(L) for L in range(wfn.n_microstates())]
+compare_strings("|a,a_| |b,b_| |a,b_| |a,b|", " ".join(labels), "microstate labels")  #TEST
+compare_integers(0, wfn.get_n_scheme(0), "geminal 0 is SCF-optimized (scheme 0)")  #TEST
+compare_integers(0, int(wfn.has_si_gradient_deck()), "energy() builds no gradient deck")  #TEST
+
+# FON accessors: n_a + n_b = 2, fon_vector = n_a, f = x^(1 - (x + delta) / (2 (1 + delta))), x = n_a n_b
+n_a, n_b = wfn.get_fon_p(0), wfn.get_fon_q(0)
+compare_values(2.0, n_a + n_b, 12, "n_a + n_b = 2")  #TEST
+compare_values(n_a, wfn.fon_vector(0, 0)[0], 14, "fon_vector(0, 0) = get_fon_p(0)")  #TEST
+delta = psi4.core.get_option('SCF', 'REKS_FON_INTERP_DELTA')
+x = n_a * n_b
+f_ab = x**(1.0 - 0.5 * (x + delta) / (1.0 + delta))
+compare_values(f_ab, wfn.get_f_value(0), 12, "get_f_value(0) = f(n_a n_b)")  #TEST
+
+# Energies: E_PPS = n_a/2 E(a a_) + n_b/2 E(b b_) + f (E(a b) - E(a b_)); E_T1 = E(a b);
+# E_SA = (E_PPS + E_OSS) / 2 (default SA pool); SI Hamiltonian diagonal = configuration energies
+E_L = [wfn.get_microstate_energy(L) for L in range(4)]
+E_K = [wfn.get_config_energy(K) for K in range(4)]
+compare_values(0.5 * n_a * E_L[0] + 0.5 * n_b * E_L[1] + f_ab * (E_L[3] - E_L[2]), E_K[0], 10,  #TEST
+               "E_PPS from microstate energies")  #TEST
+compare_values(E_L[3], E_K[3], 12, "E_T1 = E(|a,b|)")  #TEST
+compare_values(0.5 * (E_K[0] + E_K[1]), e_acc, 10, "E_SA = (E_PPS + E_OSS) / 2")  #TEST
+H = wfn.SI_hamiltonian().np
+compare_arrays(np.array(E_K[:3]), np.diag(H), 10, "SI H_KK = E_K (PPS, OSS, DES)")  #TEST
+C = wfn.SI_coefficients().np
+S = wfn.SI_overlap().np
+compare_arrays(np.diag(wfn.SI_energies().np), C @ H @ C.T, 10, "C H C^T = diag(E_SI)")  #TEST
+compare_arrays(np.eye(C.shape[0]), C @ S @ C.T, 10, "C S C^T = 1")  #TEST
+
+# Out-of-range arguments return 0 (get_n_scheme: -1)
+neutral = [wfn.get_fon_p(5), wfn.get_fon_q(0, 9), wfn.get_fon_p(0, 0, 9), wfn.get_f_value(5), wfn.get_f_value(0, 9),
+           wfn.get_config_energy(-1), wfn.get_config_energy(9), wfn.get_config_energy(0, 9), wfn.get_lagrangian(-1), wfn.get_lagrangian(1)]
+compare_integers(1, int(all(v == 0.0 for v in neutral)), "out-of-range FON / f / E_K / Lagrangian = 0")  #TEST
+compare_integers(-1, wfn.get_n_scheme(-1), "get_n_scheme out of range = -1")  #TEST
+
+# set_fon_vector moves E_K; restoring n_a restores E_K
+wfn.set_fon_vector(0, 0, [1.2])
+compare_values(0.8, wfn.get_fon_q(0), 14, "set_fon_vector: n_b = 2 - n_a")  #TEST
+compare_integers(1, int(abs(wfn.get_config_energy(0) - E_K[0]) > 1e-4), "set_fon_vector moves E_PPS")  #TEST
+wfn.set_fon_vector(0, 0, [n_a])
+compare_values(E_K[0], wfn.get_config_energy(0), 13, "set_fon_vector restore: E_PPS")  #TEST
+try:  #TEST
+    wfn.set_fon_vector(0, 0, [1.0, 1.0])  #TEST
+except RuntimeError as e:  #TEST
+    compare_integers(1, int("FON DOF count" in str(e)), "set_fon_vector wrong length raises")  #TEST
+else:  #TEST
+    compare_integers(1, 0, "set_fon_vector wrong length raises")  #TEST
+
+# references_block: REKS, SA-REKS, SSR always; NAC only when asked
+refs, refs_nac = wfn.references_block(False), wfn.references_block(True)
+compare_integers(1, int("Filatov, M.; Shaik, S. Chem. Phys. Lett. 1999, 304, 429." in refs and "SSR" in refs),  #TEST
+                 "references_block: REKS and SSR")  #TEST
+compare_integers(1, int("NAC" not in refs and "Filatov, M.; Min, S. K.; Kim, K. S." in refs_nac),  #TEST
+                 "references_block: NAC on request")  #TEST
+
+# c1_deep_copy keeps REKS type, n_configs, Ca, H
+copy = wfn.c1_deep_copy(wfn.basisset())
+compare_integers(1, int(isinstance(copy, psi4.core.REKS)), "c1_deep_copy returns REKS")  #TEST
+compare_integers(wfn.n_configs(), copy.n_configs(), "c1_deep_copy n_configs")  #TEST
+compare_matrices(wfn.Ca(), copy.Ca(), 12, "c1_deep_copy Ca")  #TEST
+compare_matrices(wfn.H(), copy.H(), 12, "c1_deep_copy H")  #TEST

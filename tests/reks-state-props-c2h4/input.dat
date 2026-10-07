@@ -1,0 +1,767 @@
+#! SI-REKS ethylene properties: (2,2) magnetic/velocity TDMs and rotatory strengths; (4,4) velocity TDMs in two cassettes; (4,4) state properties vs OEProp/AO oracles, Molden and cube files.
+
+import glob
+import json
+import os
+
+import numpy as np
+
+
+def seed(name):
+    """Bundled JSON seed (Wavefunction.to_file dict) -> <name>.npy in the current directory."""
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+# SI-REKS(2,2) BHHLYP/6-31G(d), 2SA/3SI, ethylene twisted 30 deg about C=C (D2):
+# (a) closed-form (2,2) transition RDMs vs every SSR property array (bra = lower state);
+# (b) translation by T: m' = m - 0.5 T x p; (c) sign of R_vel(S0 -> S1) vs TDA/BHHLYP.
+def case_c2h4_22_mtdm():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    psi4.set_memory("2 GB")
+
+    # HCH = 117.6 deg, R_CH = 1.086 A, R_CC = 1.34 A along z; CH2 at -z rotated 30 deg about z.
+    R_CC = 1.34
+    TWIST = np.radians(30.0)
+    dx = 1.086 * np.sin(np.radians(58.8))
+    dz = 1.086 * np.cos(np.radians(58.8))
+    zc = R_CC / 2.0
+    ATOMS = [
+        ("C", 0.0, 0.0, +zc),
+        ("C", 0.0, 0.0, -zc),
+        ("H", +dx, 0.0, +zc + dz),
+        ("H", -dx, 0.0, +zc + dz),
+        ("H", +dx * np.cos(TWIST), +dx * np.sin(TWIST), -zc - dz),
+        ("H", -dx * np.cos(TWIST), -dx * np.sin(TWIST), -zc - dz),
+    ]
+
+    def make_mol(shift=(0.0, 0.0, 0.0)):
+        lines = ["0 1"]
+        for sym, x, y, z in ATOMS:
+            lines.append(f"{sym} {x + shift[0]:.10f} {y + shift[1]:.10f} {z + shift[2]:.10f}")
+        lines += ["symmetry c1", "no_reorient", "no_com"]
+        return psi4.geometry("\n".join(lines))
+
+    OPTS = {
+        "basis": "6-31G(d)",
+        "scf_type": "pk",
+        "reference": "reks",
+        "df_scf_guess": False,
+        "maxiter": 300,
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "dft_grid_name": "SG1",
+        "scf_initial_accelerator": "NONE",
+        "diis": False,
+        "level_shift": 0.6,
+        "level_shift_adapt": True,
+        "reks_use_trah": False,
+        "reks_gvb_diis": True,
+        "reks_diis_formulation": "CFM",
+        "guess": "SAD",
+        "reks": [2, 2],
+        "sa_reks_configs": ["PPS1", "OSS1"],
+        "sa_reks_weights": [0.5, 0.5],
+        "si_reks_configs": [[0, 1, 2]],
+        "reks_report_level": 3,
+        "fail_on_maxiter": True,
+    }
+
+    PAIRS = [(0, 1), (0, 2), (1, 2)]   # si_pair_index order for three states
+
+    def ssr_run(shift):
+        psi4.core.clean()
+        psi4.core.clean_options()
+        mol = make_mol(shift)
+        psi4.set_options(OPTS)
+        e, wfn = psi4.energy("bhhlyp", return_wfn=True)
+        arr = lambda name: np.asarray(wfn.array_variable(name))
+        out = {
+            "E": arr("SSR ENERGIES").ravel()[:3],
+            "C": arr("REKS C PATH B"),
+            "ncore": int(round(arr("REKS NCORE")[0, 0])),
+            "n_a": float(arr("REKS FON")[0, 0]),
+            "coef": arr("SSR COEFFICIENTS K=0")[:3, :3],
+            "perm": arr("SSR PERMANENT DIPOLES K=0"),
+            "mu": arr("SSR TRANSITION DIPOLES K=0"),
+            "m": arr("SSR MAGNETIC TRANSITION DIPOLES K=0"),
+            "p": arr("SSR VELOCITY TRANSITION DIPOLES K=0"),
+            "f": arr("SSR OSCILLATOR STRENGTHS K=0").ravel(),
+            "f_vel": arr("SSR OSCILLATOR STRENGTHS VELOCITY K=0").ravel(),
+            "R": arr("SSR ROTATORY STRENGTHS K=0"),
+            "rho": arr("SSR 1-RDM ADIABATIC K=0"),
+            "nto_w": arr("SSR NTO WEIGHTS K=0"),
+            "exc": arr("SSR EXCITON DESCRIPTORS K=0"),
+        }
+        mints = psi4.core.MintsHelper(wfn.basisset())
+        out["ao"] = {
+            "d": [np.asarray(M) for M in mints.ao_dipole()],
+            "A": [np.asarray(M) for M in mints.ao_angular_momentum()],
+            "N": [np.asarray(M) for M in mints.ao_nabla()],
+        }
+        nuc = mol.nuclear_dipole()
+        out["mu_nuc"] = np.array([nuc[0], nuc[1], nuc[2]])
+        return out
+
+    # (a) closed-form (2,2) oracle
+    ref = ssr_run((0.0, 0.0, 0.0))
+    n_a = ref["n_a"]
+    n_b = 2.0 - n_a
+    sa, sb = np.sqrt(n_a), np.sqrt(n_b)
+
+    # gamma^{K,L}_pq = <K|E_pq|L>, K,L in (PPS, OSS, DES), active (a, b) = (0, 1):
+    #   PPS = sqrt(n_a/2)|a abar| - sqrt(n_b/2)|b bbar|,  OSS = (|a bbar| + |b abar|)/sqrt2,
+    #   DES = sqrt(n_b/2)|a abar| + sqrt(n_a/2)|b bbar|.
+    G = np.zeros((3, 3, 2, 2))
+    G[0, 0] = np.diag([n_a, n_b])
+    G[1, 1] = np.diag([1.0, 1.0])
+    G[2, 2] = np.diag([n_b, n_a])
+    G[0, 1] = np.array([[0.0, sa], [-sb, 0.0]])          # <PPS|E_ab|OSS> = +sqrt n_a, _ba = -sqrt n_b
+    G[1, 2] = np.array([[0.0, sa], [sb, 0.0]])           # <OSS|E_ab|DES> = +sqrt n_a, _ba = +sqrt n_b
+    G[0, 2] = np.diag([sa * sb, -sa * sb])               # <PPS|E_aa|DES> = +sqrt(n_a n_b), _bb = -
+    for K in range(3):
+        for L in range(K + 1, 3):
+            G[L, K] = G[K, L].T
+
+    C = ref["C"]
+    nc = ref["ncore"]
+    C_act = C[:, nc:nc + 2]
+    C_core = C[:, :nc]
+    act = {k: [C_act.T @ M @ C_act for M in v] for k, v in ref["ao"].items()}
+    core_dip = np.array([2.0 * np.trace(C_core.T @ M @ C_core) for M in ref["ao"]["d"]])
+
+    c = ref["coef"]                       # c[I, K]
+    gamma = np.einsum("ik,jl,klpq->ijpq", c, c, G)   # gamma^{IJ}_pq = <I|E_pq|J>
+
+    def contract(blk, ops):
+        return np.array([np.sum(blk * O) for O in ops])
+
+    # Permanent dipoles; diagonal blocks symmetric.
+    for I in range(3):
+        mu_I = ref["mu_nuc"] + core_dip + contract(gamma[I, I], act["d"])
+        for k in range(3):  #TEST
+            compare_values(mu_I[k], ref["perm"][I, k], 8, f"oracle permanent dipole S{I} axis {k}")  #TEST
+        blk = ref["rho"][I * 3 + I].reshape(2, 2)
+        compare_values(0.0, float(np.abs(blk - blk.T).max()), 10, f"state density S{I} symmetric")  #TEST
+
+    # Transition properties, pairs I < J.
+    for idx, (I, J) in enumerate(PAIRS):
+        dE = ref["E"][J] - ref["E"][I]
+        mu = contract(gamma[I, J], act["d"])
+        p = contract(gamma[I, J], act["N"])
+        m = 0.5 * contract(gamma[I, J], act["A"])
+        for k in range(3):  #TEST
+            compare_values(mu[k], ref["mu"][idx, k], 8, f"oracle mu S{I}->S{J} axis {k}")  #TEST
+            compare_values(p[k], ref["p"][idx, k], 8, f"oracle p S{I}->S{J} axis {k}")     #TEST
+            compare_values(m[k], ref["m"][idx, k], 8, f"oracle m S{I}->S{J} axis {k}")     #TEST
+        compare_values(2.0 / 3.0 * dE * mu @ mu, ref["f"][idx], 8, f"oracle f_len S{I}->S{J}")        #TEST
+        compare_values(2.0 / (3.0 * dE) * p @ p, ref["f_vel"][idx], 8, f"oracle f_vel S{I}->S{J}")     #TEST
+        compare_values(mu @ m, ref["R"][idx, 0], 8, f"oracle R_len S{I}->S{J}")                        #TEST
+        compare_values(-(p @ m) / dE, ref["R"][idx, 1], 8, f"oracle R_vel S{I}->S{J}")                 #TEST
+
+    compare_values(1.0, float(np.linalg.norm(ref["m"][0]) > 1.0e-2), 1.0e-12, "m(S0->S1) nonzero")  #TEST
+    compare_values(1.0, float(np.linalg.norm(ref["mu"][0]) > 1.0e-2), 1.0e-12, "mu(S0->S1) nonzero")  #TEST
+    # S0 -> S1 NTO: w_1 = n_a / 2.
+    psi4.core.print_out(f"\n  NTO S0 -> S1: w_1 = {ref['nto_w'][0, 0]:.6f}\n")
+    compare_values(1.0, float(ref["nto_w"][0, 0] > 0.9), 1.0e-12, "NTO S0->S1 single dominant pair")  #TEST
+    # S1 = OSS, S0 in span{|a abar>, |b bbar>}: |<S0|E_pq|S1>|_F^2 = 2, Omega = |T|^2 / 2 = 1.
+    compare_values(1.0, ref["exc"][0, 0], 1.0e-8, "Omega(S0->S1) = 1")  #TEST
+
+    # (b) translation by T: m' = m - 0.5 T x p, R_len' = R_len - 0.5 mu . (T x p)
+    T_ANG = np.array([0.9, -0.6, 1.3])
+    sh = ssr_run(tuple(T_ANG))
+    T = T_ANG / psi4.constants.bohr2angstroms
+    for I in range(3):  #TEST
+        compare_values(ref["E"][I], sh["E"][I], 8, f"translated energy S{I}")  #TEST
+    compare_values(n_a, sh["n_a"], 6, "translated FON")  #TEST
+    for idx, (I, J) in enumerate(PAIRS):
+        p0, p1 = ref["p"][idx], sh["p"][idx]
+        s = 1.0 if p0 @ p1 >= 0.0 else -1.0          # SI eigenvector phases are arbitrary per run
+        m_expect = ref["m"][idx] - 0.5 * np.cross(T, p0)
+        for k in range(3):  #TEST
+            compare_values(m_expect[k], s * sh["m"][idx, k], 6, f"translated m S{I}->S{J} axis {k}")  #TEST
+            compare_values(p0[k], s * p1[k], 6, f"translated p S{I}->S{J} axis {k}")                  #TEST
+            compare_values(ref["mu"][idx, k], s * sh["mu"][idx, k], 6, f"translated mu S{I}->S{J} axis {k}")  #TEST
+        compare_values(ref["f_vel"][idx], sh["f_vel"][idx], 6, f"translated f_vel S{I}->S{J}")  #TEST
+        compare_values(ref["R"][idx, 1], sh["R"][idx, 1], 6, f"translated R_vel S{I}->S{J}")    #TEST
+        R_len_expect = ref["R"][idx, 0] - 0.5 * ref["mu"][idx] @ np.cross(T, p0)
+        compare_values(R_len_expect, sh["R"][idx, 0], 6, f"translated R_len S{I}->S{J}")        #TEST
+
+    # (c) sign of R_vel(S0 -> S1) vs TDA/BHHLYP
+    psi4.core.clean()
+    psi4.core.clean_options()
+    make_mol()
+    psi4.set_options({
+        "basis": "6-31G(d)",
+        "scf_type": "pk",
+        "reference": "rhf",
+        "e_convergence": 1e-10,
+        "d_convergence": 1e-8,
+        "dft_grid_name": "SG1",
+        "tdscf_states": 3,
+        "tdscf_tda": True,
+    })
+    _, wfn_td = psi4.energy("td-bhhlyp", return_wfn=True)
+    X = np.asarray(wfn_td.array_variable("TD-DFT ROOT 0 -> ROOT 1 RIGHT EIGENVECTOR ALPHA"))
+    i_max, a_max = np.unravel_index(np.argmax(np.abs(X)), X.shape)
+    compare_integers(X.shape[0] - 1, int(i_max), "TDA S1 dominant hole = HOMO")      #TEST
+    compare_integers(0, int(a_max), "TDA S1 dominant particle = LUMO")               #TEST
+    R_tda_vel = float(wfn_td.variable("TD-DFT ROOT 0 -> ROOT 1 ROTATORY STRENGTH (VEL)"))
+    R_tda_len = float(wfn_td.variable("TD-DFT ROOT 0 -> ROOT 1 ROTATORY STRENGTH (LEN)"))
+    psi4.core.print_out(f"\n  R(S0->S1) a.u.   SSR: len {ref['R'][0, 0]:+.6f}  vel {ref['R'][0, 1]:+.6f}"
+                        f"   TDA: len {R_tda_len:+.6f}  vel {R_tda_vel:+.6f}\n")
+    compare_values(np.sign(R_tda_vel), np.sign(ref["R"][0, 1]), 12, "sign R_vel(S0->S1) SSR == TDA")  #TEST
+
+
+# SI-REKS(4,4) DF BHHLYP/6-31G(d), SG1, ethylene R_CC = 2.320 A, SA PPS1/OSS1/OSS2 + HS;
+# cassette 0 = [PPS1, OSS1, OSS2, 16, 17], cassette 1 = all 18 configurations;
+# bright pi -> pi* = S0 -> S3 (cassette 0), S0 -> S7 (cassette 1).
+def case_c2h4_44_veltdm_cassettes():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    psi4.set_memory("2 GB")
+
+    # HCH = 117.6 deg, R_CH = 1.086 A (C1), 1.096 A (C2), C=C along z, planar in xz.
+    R_CC = 2.320
+    dx1 = 0.92892
+    dz1 = 0.56258
+    dx2 = 0.93747
+    dz2 = 0.56776
+    zc = R_CC / 2.0
+    c2h4 = psi4.geometry(f"""
+    0 1
+    C  0.0      0.0  {+zc}
+    C  0.0      0.0  {-zc}
+    H  {+dx1}   0.0  {+zc + dz1}
+    H  {-dx1}   0.0  {+zc + dz1}
+    H  {+dx2}   0.0  {-zc - dz2}
+    H  {-dx2}   0.0  {-zc - dz2}
+    symmetry c1
+    """)
+
+    psi4.set_options(
+        {
+            "reference": "reks",
+            "basis": "6-31G(d)",
+            "scf_type": "df",
+            "df_scf_guess": False,
+            "maxiter": 150,
+            "e_convergence": 1e-10,
+            "d_convergence": 1e-8,
+            "molden_write": False,
+            "guess": "read",
+            "dft_grid_name": "SG1",
+            "diis": False,
+            "scf_initial_accelerator": "NONE",
+            "level_shift": 0.6,
+            "level_shift_cutoff": 0.0,
+            "level_shift_adapt": True,
+            "reks": [4, 4],
+            "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+            "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+            "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+            "reks_use_trah": False,
+            "reks_gvb_diis": True,
+            "reks_diis_formulation": "ORBITAL",
+            "fail_on_maxiter": True,
+        }
+    )
+
+    # Converged REKS(4,4) orbitals at R_CC = 2.320 A.
+    reks_npy = seed("c2h4_reks44_grad_dfsg1_R2.320")
+    E, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+
+    def arr(name):
+        return np.asarray(wfn.array_variable(name))
+
+    # Pair rows are packed I < J; S0 -> J is row J - 1.
+    BRIGHT = {0: 3, 1: 7}
+    f_len = {K: float(arr(f"SSR OSCILLATOR STRENGTHS K={K}").ravel()[J - 1]) for K, J in BRIGHT.items()}
+    f_vel = {K: float(arr(f"SSR OSCILLATOR STRENGTHS VELOCITY K={K}").ravel()[J - 1])
+             for K, J in BRIGHT.items()}
+    for K, J in BRIGHT.items():
+        psi4.core.print_out(f"\n  cassette {K}  S0 -> S{J}:  f_len {f_len[K]:.6f}  f_vel {f_vel[K]:.6f}\n")
+
+    # f_len = f_vel to 10 %
+    for K, J in BRIGHT.items():  #TEST
+        compare_values(f_len[K], f_vel[K], 0.10 * f_len[K],  #TEST
+                       f"f_len vs f_vel S0->S{J} cassette {K} within 10 %")  #TEST
+
+    # Cassette 1: 0.81523 = determinant-level oracle; cassette 0: stored reference.
+    compare_values(0.81523, f_vel[1], 4, "f_vel S0->S7 cassette 1 vs determinant oracle")  #TEST
+    compare_values(0.82224, f_vel[0], 4, "f_vel S0->S3 cassette 0")  #TEST
+
+    # <S0|nabla|SJ>, rows J = 1..n-1; row sign = arbitrary SI eigenvector phase.
+    P_REF = {  #TEST
+        0: [  #TEST
+            [0.0, 0.0, 0.00022506],  #TEST
+            [0.0, 0.0, 0.00785814],  #TEST
+            [0.0, 0.0, -0.60617329],  #TEST
+            [0.0, 0.0, -0.00001239],  #TEST
+        ],  #TEST
+        1: [  #TEST
+            [0.0, -0.00017512, 0.0],  #TEST
+            [0.0, 0.0, 0.00039445],  #TEST
+            [0.0, 0.0, 0.01247512],  #TEST
+            [0.0, -0.00007807, 0.0],  #TEST
+            [0.0, 0.0, 0.00025547],  #TEST
+            [0.0, 0.0, 0.00004343],  #TEST
+            [0.0, 0.0, 0.60797379],  #TEST
+            [0.0, 0.0, 0.00012834],  #TEST
+            [0.0, -0.00007233, 0.0],  #TEST
+            [0.0, 0.0, 0.00108276],  #TEST
+            [0.0, 0.0, -0.03854346],  #TEST
+            [0.0, 0.0, -0.00003191],  #TEST
+            [0.0, 0.00004276, 0.0],  #TEST
+            [0.0, 0.0, -0.06724243],  #TEST
+            [0.0, 0.0, -0.00069051],  #TEST
+        ],  #TEST
+    }  #TEST
+    for K, ref in P_REF.items():  #TEST
+        ref = np.array(ref)  #TEST
+        p = arr(f"SSR VELOCITY TRANSITION DIPOLES K={K}")[:ref.shape[0]]  #TEST
+        sign = np.where(np.einsum("ij,ij->i", p, ref) >= 0.0, 1.0, -1.0)  #TEST
+        compare_arrays(ref, sign[:, None] * p, 6, f"velocity TDM S0->SJ cassette {K}")  #TEST
+
+
+# SI-REKS(4,4), system and cassettes of case_c2h4_44_veltdm_cassettes, relaxed roots S0, S1
+# of cassette 0. Oracle densities, one OEProp each (Da = D/2):
+#   D_I = 2 C_core C_core^T + C_act rho^(II) C_act^T,  D_0J = sym(C_act rho^(0J) C_act^T),
+#   P^r = SSR ROOT k RELAXED DENSITY CASSETTE 0.
+# (a) state and relaxed quadrupoles (traceless: Q_ab - delta_ab tr(Q)/3), Mulliken/Lowdin
+#     charges, Mayer/Wiberg indices = OEProp;
+# (b) transition quadrupoles and charges = OEProp on D_0J (charges minus Z_A); sum_A q_A(I,J) = 0;
+# (c) NTOs: U diag(s) V^T = rho^(IJ), s_k = sqrt(w_k |rho^(IJ)|_F^2), orthonormal, sum w = 1;
+#     bright pair: <h|rho^(00)|h> > <p|rho^(00)|p>;
+# (d) Molden: one NO file per state (sum Occup = N_e), one NTO and one NDO file per pair;
+# (e) SSR_* cubes: stock DENSITY header, value = phi(r)^T D phi(r) at far grid points;
+# (f) exciton descriptors (Omega, Omega_AB, hole/particle moments, promotion number p,
+#     spectrum of rho^(JJ) - rho^(II)) = AO route;
+# (g) A = V diag(lambda_+) V^T, D = V diag(lambda_-) V^T, V = C_act^T S C_NDO, = numpy
+#     (degenerate NDOs: V not unique); tr A = tr D = p;
+# (h) sum_A h_A = sum_B e_B = Omega; h_A, e_B = row/column sums of Omega_AB.
+def case_c2h4_44_state_props():
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.core.clean_variables()
+
+    psi4.set_memory("2 GB")
+
+    R_CC = 2.320
+    dx1 = 0.92892
+    dz1 = 0.56258
+    dx2 = 0.93747
+    dz2 = 0.56776
+    zc = R_CC / 2.0
+    c2h4 = psi4.geometry(f"""
+    0 1
+    C  0.0      0.0  {+zc}
+    C  0.0      0.0  {-zc}
+    H  {+dx1}   0.0  {+zc + dz1}
+    H  {-dx1}   0.0  {+zc + dz1}
+    H  {+dx2}   0.0  {-zc - dz2}
+    H  {-dx2}   0.0  {-zc - dz2}
+    symmetry c1
+    """)
+
+    psi4.set_options(
+        {
+            "reference": "reks",
+            "basis": "6-31G(d)",
+            "scf_type": "df",
+            "df_scf_guess": False,
+            "maxiter": 150,
+            "e_convergence": 1e-10,
+            "d_convergence": 1e-8,
+            "molden_write": True,
+            "guess": "read",
+            "dft_grid_name": "SG1",
+            "diis": False,
+            "scf_initial_accelerator": "NONE",
+            "level_shift": 0.6,
+            "level_shift_cutoff": 0.0,
+            "level_shift_adapt": True,
+            "reks": [4, 4],
+            "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+            "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+            "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+            "si_reks_property_for": [[0, 1], []],
+            "reks_use_trah": False,
+            "reks_gvb_diis": True,
+            "reks_diis_formulation": "ORBITAL",
+            "fail_on_maxiter": True,
+        }
+    )
+
+    reks_npy = seed("c2h4_reks44_grad_dfsg1_R2.320")
+    E, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+
+    def arr(name):
+        return np.asarray(wfn.array_variable(name))
+
+    TOL = 1.0e-10
+    TOL_NTO = 1.0e-12
+    CASSETTES = (0, 1)
+    RELAXED = (0, 1)
+    BRIGHT = {0: 3, 1: 7}
+    QUAD_PACK = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
+
+    mol = wfn.molecule()
+    n_atom = mol.natom()
+    Z = np.array([mol.Z(A) for A in range(n_atom)])
+    S = np.asarray(psi4.core.MintsHelper(wfn.basisset()).ao_overlap())
+    C = arr("REKS C PATH B")
+    ncore = int(round(arr("REKS NCORE")[0, 0]))
+    N = 4
+    C_core = C[:, :ncore]
+    C_act = C[:, ncore:ncore + N]
+    D_core = 2.0 * C_core @ C_core.T
+
+    def oracle(D, title, tasks):
+        """OEProp on the spin-summed AO density D (Da = Db = D/2); results read at once."""
+        oe = psi4.core.OEProp(wfn)
+        oe.set_title(title)
+        oe.set_Da_ao(psi4.core.Matrix.from_array(0.5 * D))
+        for t in tasks:
+            oe.add(t)
+        oe.compute()
+        out = {}
+        if "QUADRUPOLE" in tasks or "TRANSITION_QUADRUPOLE" in tasks:
+            Q3 = np.asarray(wfn.variable(f"{title} QUADRUPOLE")).reshape(3, 3)
+            out["Q"] = np.array([Q3[a, b] for a, b in QUAD_PACK])
+        if "MULLIKEN_CHARGES" in tasks:
+            out["qM"] = np.asarray(wfn.array_variable("MULLIKEN CHARGES")).ravel().copy()
+        if "LOWDIN_CHARGES" in tasks:
+            out["qL"] = np.asarray(wfn.array_variable("LOWDIN CHARGES")).ravel().copy()
+        if "MAYER_INDICES" in tasks:
+            out["B"] = np.asarray(wfn.array_variable("MAYER INDICES")).copy()
+        if "WIBERG_LOWDIN_INDICES" in tasks:
+            out["W"] = np.asarray(wfn.array_variable("WIBERG LOWDIN INDICES")).copy()
+        return out
+
+    STATE_TASKS = ["QUADRUPOLE", "MULLIKEN_CHARGES", "LOWDIN_CHARGES", "MAYER_INDICES",
+                   "WIBERG_LOWDIN_INDICES"]
+    PAIR_TASKS = ["TRANSITION_QUADRUPOLE", "MULLIKEN_CHARGES", "LOWDIN_CHARGES"]
+    dev = {}
+
+    def track(key, ref, val):
+        d = float(np.abs(np.asarray(ref) - np.asarray(val)).max())
+        dev[key] = max(dev.get(key, 0.0), d)
+        return d
+
+    # (a) unrelaxed states, both cassettes
+    for K in CASSETTES:
+        n_rep = arr(f"SSR ENERGIES K={K}").size
+        quad = arr(f"SSR QUADRUPOLES K={K}")
+        theta = arr(f"SSR TRACELESS QUADRUPOLES K={K}")
+        qM = arr(f"SSR MULLIKEN CHARGES K={K}")
+        qL = arr(f"SSR LOWDIN CHARGES K={K}")
+        mayer = arr(f"SSR MAYER INDICES K={K}")
+        wiberg = arr(f"SSR WIBERG LOWDIN INDICES K={K}")
+        for I in range(n_rep):
+            rho = arr(f"SSR 1-RDM ACTIVE STATE={I} K={K}")
+            o = oracle(D_core + C_act @ rho @ C_act.T, f"SSR S{I} K{K}", STATE_TASKS)
+            track("state quadrupole", o["Q"], quad[I])
+            # OEProp's "Traceless XX/YY/ZZ": Q_aa - (Q_xx + Q_yy + Q_zz) / 3.
+            tr3 = (o["Q"][0] + o["Q"][3] + o["Q"][5]) / 3.0
+            track("state traceless quadrupole", o["Q"] - tr3 * np.array([1, 0, 0, 1, 0, 1]), theta[I])
+            track("state Mulliken", o["qM"], qM[I])
+            track("state Lowdin", o["qL"], qL[I])
+            track("state Mayer", o["B"], mayer[I].reshape(n_atom, n_atom))
+            track("state Wiberg", o["W"], wiberg[I].reshape(n_atom, n_atom))
+
+    # (a) relaxed roots of cassette 0
+    for k in RELAXED:
+        name = lambda what: f"SSR ROOT {k} RELAXED {what} CASSETTE 0"
+        o = oracle(arr(name("DENSITY")), f"SSR RELAXED S{k}", STATE_TASKS)
+        track("relaxed quadrupole", o["Q"], arr(name("QUADRUPOLES")).ravel())
+        track("relaxed Mulliken", o["qM"], arr(name("MULLIKEN CHARGES")).ravel())
+        track("relaxed Lowdin", o["qL"], arr(name("LOWDIN CHARGES")).ravel())
+        track("relaxed Mayer", o["B"], arr(name("MAYER INDICES")))
+        track("relaxed Wiberg", o["W"], arr(name("WIBERG LOWDIN INDICES")))
+
+    # (b) transition quadrupoles and charges: all pairs of cassette 0, S0 -> SJ of cassette 1;
+    # the sum rule over every pair of both.
+    for K in CASSETTES:
+        n_rep = arr(f"SSR ENERGIES K={K}").size
+        rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+        tq = arr(f"SSR TRANSITION QUADRUPOLES K={K}")
+        tM = arr(f"SSR TRANSITION MULLIKEN CHARGES K={K}")
+        tL = arr(f"SSR TRANSITION LOWDIN CHARGES K={K}")
+        track("transition charge sum rule", 0.0, np.abs(tM.sum(axis=1)).max())
+        track("transition charge sum rule", 0.0, np.abs(tL.sum(axis=1)).max())
+        idx = 0
+        for I in range(n_rep):
+            for J in range(I + 1, n_rep):
+                if K == 0 or I == 0:
+                    D = C_act @ rho_ad[I * n_rep + J].reshape(N, N) @ C_act.T
+                    o = oracle(0.5 * (D + D.T), f"SSR S{I}-S{J} K{K}", PAIR_TASKS)
+                    track("transition quadrupole", o["Q"], tq[idx])
+                    track("transition Mulliken", o["qM"] - Z, tM[idx])
+                    track("transition Lowdin", o["qL"] - Z, tL[idx])
+                idx += 1
+
+    def pairs(n_rep):
+        """Pairs I < J in the row order of the SSR pair arrays (si_pair_index)."""
+        return [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
+
+    # (c) NTOs of every pair I < J
+    for K in CASSETTES:
+        n_rep = arr(f"SSR ENERGIES K={K}").size
+        rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+        w = arr(f"SSR NTO WEIGHTS K={K}")
+        rho00 = arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")
+        compare_integers(n_rep * (n_rep - 1) // 2, w.shape[0], f"NTO weights cassette {K}: one row per pair")  #TEST
+        for t, (I, J) in enumerate(pairs(n_rep)):
+            T = rho_ad[I * n_rep + J].reshape(N, N)
+            U = C_act.T @ S @ arr(f"SSR NTO HOLES AO ROOT {I} -> ROOT {J} K={K}")
+            V = C_act.T @ S @ arr(f"SSR NTO PARTICLES AO ROOT {I} -> ROOT {J} K={K}")
+            norm2 = float(np.sum(T * T))
+            s = np.sqrt(w[t] * norm2)
+            track("NTO reconstruction", T, U @ np.diag(s) @ V.T)
+            track("NTO orthonormality", np.eye(N), U.T @ U)
+            track("NTO orthonormality", np.eye(N), V.T @ V)
+            track("NTO sum w", 1.0, w[t].sum())
+            if I == 0 and BRIGHT[K] == J:
+                h, p = U[:, 0], V[:, 0]
+                occ_h, occ_p = float(h @ rho00 @ h), float(p @ rho00 @ p)
+                psi4.core.print_out(f"\n  cassette {K} S0 -> S{J}: <h|rho00|h> = {occ_h:.6f}  "
+                                    f"<p|rho00|p> = {occ_p:.6f}\n")
+                compare_values(1.0, float(occ_h > occ_p), 12,  #TEST
+                               f"bright S0 -> S{J} cassette {K}: hole more occupied than particle")  #TEST
+
+    # (f) exciton descriptors of 0 -> J, both cassettes, by the AO route with raw MintsHelper
+    # integrals: X = S^1/2 C_act, T^L = X T X^T, Omega_AB = 1/2 sum_{mu in A, nu in B} (T^L)^2;
+    # T^AO = C_act T C_act^T, position operators x_a = -ao_dipole[a], x_a^2 = -ao_quadrupole[aa];
+    # promotion number and spectrum from numpy on rho^(JJ) - rho^(00).
+    mints = psi4.core.MintsHelper(wfn.basisset())
+    x_ao = [-np.asarray(M) for M in mints.ao_dipole()]
+    quad_ao = [np.asarray(M) for M in mints.ao_quadrupole()]
+    xx_ao = [-quad_ao[c] for c in (0, 3, 5)]
+    s_ev, s_vec = np.linalg.eigh(S)
+    X = s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T @ C_act
+    track("C_act orthonormality", np.eye(N), X.T @ X)
+    basis = wfn.basisset()
+    atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
+    for K in CASSETTES:
+        n_rep = arr(f"SSR ENERGIES K={K}").size
+        rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+        exc = arr(f"SSR EXCITON DESCRIPTORS K={K}")
+        om_atoms = arr(f"SSR CT OMEGA ATOMS K={K}")
+        dd_ev = arr(f"SSR DIFFERENCE DENSITY EIGENVALUES K={K}")
+        h_pop = arr(f"SSR EXCITON HOLE POPULATIONS K={K}")
+        e_pop = arr(f"SSR EXCITON PARTICLE POPULATIONS K={K}")
+        for t, (I, J) in enumerate(pairs(n_rep)):
+            T = rho_ad[I * n_rep + J].reshape(N, N)
+            TL = X @ T @ X.T
+            om = np.array([[0.5 * np.sum(TL[np.ix_(atom_of == A, atom_of == B)] ** 2)
+                            for B in range(n_atom)] for A in range(n_atom)])
+            TAO = C_act @ T @ C_act.T
+            Dh, De = C_act @ T @ T.T @ C_act.T, C_act @ T.T @ T @ C_act.T
+            n2 = float(np.sum(TL * TL))
+            rh = np.array([np.sum(Dh * x) for x in x_ao]) / n2
+            re = np.array([np.sum(De * x) for x in x_ao]) / n2
+            rh2 = sum(np.sum(Dh * q) for q in xx_ao) / n2
+            re2 = sum(np.sum(De * q) for q in xx_ao) / n2
+            rhre = sum(np.trace(TAO.T @ x @ TAO @ x) for x in x_ao) / n2
+            sh, se = np.sqrt(rh2 - rh @ rh), np.sqrt(re2 - re @ re)
+            delta = arr(f"SSR 1-RDM ACTIVE STATE={J} K={K}") - arr(f"SSR 1-RDM ACTIVE STATE={I} K={K}")
+            lam, vec = np.linalg.eigh(delta)
+            ref = [0.5 * n2, np.linalg.norm(re - rh), sh, se, np.sqrt(rh2 + re2 - 2.0 * rhre),
+                   (rhre - rh @ re) / (sh * se), lam[lam > 0.0].sum()]
+            track("exciton Omega_AB", om.ravel(), om_atoms[t])
+            track("exciton sum Omega_AB", 0.5 * n2, om_atoms[t].sum())
+            track("exciton descriptors", np.array(ref), exc[t])
+            track("difference density eigenvalues", lam, dd_ev[t])
+            # (g) attachment / detachment from the published NDOs vs numpy
+            V = C_act.T @ S @ arr(f"SSR NDO AO ROOT {I} -> ROOT {J} K={K}")
+            lam_pub = dd_ev[t]
+            track("NDO orthonormality", np.eye(N), V.T @ V)
+            track("NDO attachment", (vec * np.maximum(lam, 0.0)) @ vec.T, (V * np.maximum(lam_pub, 0.0)) @ V.T)
+            track("NDO detachment", (vec * np.maximum(-lam, 0.0)) @ vec.T, (V * np.maximum(-lam_pub, 0.0)) @ V.T)
+            track("NDO tr A = tr D = p", exc[t, 6], lam_pub[lam_pub > 0.0].sum())
+            track("NDO tr A = tr D = p", exc[t, 6], -lam_pub[lam_pub < 0.0].sum())
+            # (h) hole / particle populations
+            track("hole/particle populations", om.sum(axis=1), h_pop[t])
+            track("hole/particle populations", om.sum(axis=0), e_pop[t])
+            track("sum h = sum e = Omega", exc[t, 0], h_pop[t].sum())
+            track("sum h = sum e = Omega", exc[t, 0], e_pop[t].sum())
+
+    for key in ("state quadrupole", "state Mulliken", "state Lowdin", "state Mayer", "state Wiberg",  #TEST
+                "relaxed quadrupole", "relaxed Mulliken", "relaxed Lowdin", "relaxed Mayer",  #TEST
+                "relaxed Wiberg", "transition quadrupole", "transition Mulliken", "transition Lowdin",  #TEST
+                "transition charge sum rule", "state traceless quadrupole"):  #TEST
+        compare_values(0.0, dev[key], TOL, f"{key} vs OEProp oracle")  #TEST
+    for key in ("C_act orthonormality", "exciton Omega_AB", "exciton sum Omega_AB", "exciton descriptors",  #TEST
+                "difference density eigenvalues", "NDO orthonormality", "NDO attachment", "NDO detachment",  #TEST
+                "NDO tr A = tr D = p", "hole/particle populations", "sum h = sum e = Omega"):  #TEST
+        compare_values(0.0, dev[key], TOL, f"{key} vs AO oracle")  #TEST
+    for key in ("NTO reconstruction", "NTO orthonormality", "NTO sum w"):  #TEST
+        compare_values(0.0, dev[key], TOL_NTO, key)  #TEST
+
+    # (d) Molden files
+    prefix = psi4.driver.p4util.molden_file_prefix(mol.name())
+    compare_strings(os.path.splitext(psi4.core.get_output_file())[0], prefix,  #TEST
+                    "Molden prefix = output file stem, no process id")  #TEST
+    compare_integers(1, int(os.path.isfile(prefix + ".molden")), "SA-REKS Molden file <stem>.molden")  #TEST
+    n_elec = wfn.nalpha() + wfn.nbeta()
+    TOL_MOLDEN = 1.0e-8
+
+    def molden_mos(filename):
+        """(Occup of every [MO] entry, number of AO coefficients of the first entry). An
+        entry is Sym=, Ene=, Spin=, Occup= and one line per AO coefficient."""
+        with open(filename) as fh:
+            lines = fh.read().split("[MO]")[1].splitlines()
+        occ = [float(l.split()[1]) for l in lines if l.strip().startswith("Occup=")]
+        starts = [i for i, l in enumerate(lines) if l.strip().startswith("Occup=")]
+        n_coef = starts[1] - starts[0] - 4
+        return np.array(occ), n_coef
+
+    nso = C.shape[0]
+    n_no_files = n_nto_files = 0
+    ndo_dev = 0.0
+    for K in CASSETTES:
+        n_rep = arr(f"SSR NATURAL OCCUPATIONS K={K}").shape[0]
+        p_prom = arr(f"SSR EXCITON DESCRIPTORS K={K}")[:, 6]
+        for k in range(n_rep):
+            occ, n_coef = molden_mos(f"{prefix}.no.S{k}_cassette{K}.molden")
+            compare_integers(ncore + N, occ.size, f"NO Molden S{k} cassette {K}: core + active columns")  #TEST
+            compare_integers(nso, n_coef, f"NO Molden S{k} cassette {K}: AO coefficients per column")  #TEST
+            compare_values(float(n_elec), occ.sum(), TOL_MOLDEN, f"NO Molden S{k} cassette {K}: sum Occup = N_e")  #TEST
+            n_no_files += 1
+        for t, (I, J) in enumerate(pairs(n_rep)):
+            occ, _ = molden_mos(f"{prefix}.nto.S{I}-S{J}_cassette{K}.molden")
+            compare_integers(2 * N, occ.size, f"NTO Molden S{I} -> S{J} cassette {K}: holes + particles")  #TEST
+            compare_values(2.0, occ.sum(), TOL_MOLDEN, f"NTO Molden S{I} -> S{J} cassette {K}: sum Occup = 2 sum w")  #TEST
+            n_nto_files += 1
+            occ, n_coef = molden_mos(f"{prefix}.ndo.S{I}-S{J}_cassette{K}.molden")
+            ndo_dev = max(ndo_dev, abs(occ.size - N), abs(n_coef - nso), abs(occ.sum() - 2.0 * p_prom[t]))
+    compare_values(0.0, ndo_dev, TOL_MOLDEN, "NDO Molden files: N columns of nso, sum Occup = 2 p")  #TEST
+    compare_integers(n_no_files, len(glob.glob(f"{prefix}.no.S*_cassette*.molden")), "NO Molden files: one per state")  #TEST
+    compare_integers(n_nto_files, len(glob.glob(f"{prefix}.nto.S*-S*_cassette*.molden")), "NTO Molden files: one per pair")  #TEST
+    compare_integers(n_nto_files, len(glob.glob(f"{prefix}.ndo.S*-S*_cassette*.molden")), "NDO Molden files: one per pair")  #TEST
+
+    # (e) Cubes from a second run with SI_REKS_STORE_STATES [5, 8] (cassette 1: 28 pairs, not 153);
+    # points of largest |value| more than 1 bohr from every nucleus.
+    psi4.set_options({"si_reks_store_states": [5, 8], "molden_write": False})
+    E_capped, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
+    compare_values(E, E_capped, 1.0e-10, "SI_REKS_STORE_STATES leaves the energy unchanged")  #TEST
+    C = arr("REKS C PATH B")
+    C_core = C[:, :ncore]
+    C_act = C[:, ncore:ncore + N]
+    D_core = 2.0 * C_core @ C_core.T
+    for stale in glob.glob("SSR_*.cube"):
+        os.remove(stale)
+    psi4.set_options({
+        "cubeprop_tasks": ["density", "ssr_densities", "ssr_difference_densities",
+                           "ssr_transition_densities", "ssr_ntos", "ssr_ndos",
+                           "ssr_attachment_detachment"],
+        "cubic_grid_spacing": [0.5, 0.5, 0.5],
+    })
+    psi4.cubeprop(wfn)
+
+    CUBE_FAR = 1.0
+    TOL_CUBE = 1.0e-4
+    NTO_CUBE_MIN_WEIGHT = 0.1  # SSR_NTOS writes the pairs of weight at least this
+    basis = wfn.basisset()
+    extents = psi4.core.BasisExtents(basis, psi4.core.get_global_option("CUBIC_BASIS_TOLERANCE"))
+    xyz = np.array([[mol.x(A), mol.y(A), mol.z(A)] for A in range(n_atom)])
+
+    def read_cube(filename):
+        with open(filename) as fh:
+            lines = fh.read().splitlines()
+        header = lines[2:6 + n_atom]
+        O = np.array(lines[2].split()[1:4], dtype=float)
+        shape = [int(lines[3 + a].split()[0]) for a in range(3)]
+        step = np.array([float(lines[3 + a].split()[1 + a]) for a in range(3)])
+        data = np.array(" ".join(lines[6 + n_atom:]).split(), dtype=float).reshape(shape)
+        return header, O, step, data
+
+    def phi_at(r):
+        point = [psi4.core.Vector.from_array(np.array([c])) for c in (r[0], r[1], r[2], 0.0)]
+        block = psi4.core.BlockOPoints(*point, extents)
+        funcs = psi4.core.BasisFunctions(basis, 1, basis.nbf())
+        funcs.compute_functions(block)
+        local = block.functions_local_to_global()
+        phi = np.zeros(basis.nbf())
+        phi[local] = np.asarray(funcs.basis_values()["PHI"])[0, :len(local)]
+        return phi
+
+    stock_header = read_cube("Dt.cube")[0]
+    cube_dev = {}
+
+    def check_cube(filename, value_at, kind, n_points=1):
+        """Header against the stock cube; the n_points far grid points of largest |value|."""
+        header, O, step, data = read_cube(filename)
+        compare_values(1.0, float(header == stock_header), 12, f"{filename}: header == stock DENSITY cube")  #TEST
+        grid = np.stack(np.meshgrid(*[O[a] + step[a] * np.arange(data.shape[a]) for a in range(3)],
+                                    indexing="ij"), axis=-1)
+        far = np.linalg.norm(grid[..., None, :] - xyz, axis=-1).min(axis=-1) > CUBE_FAR
+        order = np.argsort(-np.where(far, np.abs(data), 0.0), axis=None, kind="stable")[:n_points]
+        for flat in order:
+            idx = np.unravel_index(flat, data.shape)
+            direct = value_at(phi_at(grid[idx]))
+            rel = abs(data[idx] - direct) / abs(direct)
+            cube_dev[kind] = max(cube_dev.get(kind, 0.0), rel)
+
+    NDO_CUBE_MIN_EIGENVALUE = 0.1  # SSR_NDOS writes the NDOs of |lambda| at least this
+    n_cube_files = {"transition density": 0, "attachment/detachment": 0}
+    for K in CASSETTES:
+        n_rep = arr(f"SSR NATURAL OCCUPATIONS K={K}").shape[0]
+        rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+        for k in range(n_rep):
+            D = D_core + C_act @ arr(f"SSR 1-RDM ACTIVE STATE={k} K={K}") @ C_act.T
+            check_cube(f"SSR_D_S{k}_cassette{K}.cube", lambda phi: phi @ D @ phi, "state density")
+        for k in range(1, n_rep):
+            D = C_act @ (arr(f"SSR 1-RDM ACTIVE STATE={k} K={K}") - arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")) @ C_act.T
+            check_cube(f"SSR_DD_S{k}-S0_cassette{K}.cube", lambda phi: phi @ D @ phi, "difference density")
+        for I, J in pairs(n_rep):
+            D = C_act @ rho_ad[I * n_rep + J].reshape(N, N) @ C_act.T
+            check_cube(f"SSR_TD_S{I}-S{J}_cassette{K}.cube", lambda phi: phi @ D @ phi, "transition density")
+            n_cube_files["transition density"] += 1
+            n_cube_files["attachment/detachment"] += 2
+        J = BRIGHT[K]
+        t = J - 1  # pair (0, J)
+        hole = arr(f"SSR NTO HOLES AO ROOT 0 -> ROOT {J} K={K}")[:, 0]
+        particle = arr(f"SSR NTO PARTICLES AO ROOT 0 -> ROOT {J} K={K}")[:, 0]
+        n_lead = int(np.sum(arr(f"SSR NTO WEIGHTS K={K}")[t] >= NTO_CUBE_MIN_WEIGHT))
+        check_cube(f"SSR_NTO_S0-S{J}_cassette{K}_1_hole1.cube", lambda phi: phi @ hole, "NTO")
+        check_cube(f"SSR_NTO_S0-S{J}_cassette{K}_{n_lead + 1}_particle1.cube", lambda phi: phi @ particle, "NTO")
+        # Bright pair NDOs: A = C_NDO diag(lambda_+) C_NDO^T, D = C_NDO diag(lambda_-) C_NDO^T.
+        ndo = arr(f"SSR NDO AO ROOT 0 -> ROOT {J} K={K}")
+        lam = arr(f"SSR DIFFERENCE DENSITY EIGENVALUES K={K}")[t]
+        A_ao = (ndo * np.maximum(lam, 0.0)) @ ndo.T
+        D_ao = (ndo * np.maximum(-lam, 0.0)) @ ndo.T
+        check_cube(f"SSR_ATT_S0-S{J}_cassette{K}.cube", lambda phi: phi @ A_ao @ phi, "attachment", n_points=3)
+        check_cube(f"SSR_DET_S0-S{J}_cassette{K}.cube", lambda phi: phi @ D_ao @ phi, "detachment")
+        n_detach = int(np.sum(lam <= -NDO_CUBE_MIN_EIGENVALUE))
+        check_cube(f"SSR_NDO_S0-S{J}_cassette{K}_1_detach1.cube", lambda phi: phi @ ndo[:, 0], "NDO")
+        check_cube(f"SSR_NDO_S0-S{J}_cassette{K}_{n_detach + 1}_attach1.cube", lambda phi: phi @ ndo[:, -1], "NDO")
+    compare_integers(n_cube_files["transition density"], len(glob.glob("SSR_TD_S*-S*_cassette*.cube")),  #TEST
+                     "SSR_TRANSITION_DENSITIES: one cube per pair")  #TEST
+    compare_integers(n_cube_files["attachment/detachment"],  #TEST
+                     len(glob.glob("SSR_ATT_S*-S*_cassette*.cube")) + len(glob.glob("SSR_DET_S*-S*_cassette*.cube")),  #TEST
+                     "SSR_ATTACHMENT_DETACHMENT: two cubes per pair")  #TEST
+    for k in RELAXED:
+        P = arr(f"SSR ROOT {k} RELAXED DENSITY CASSETTE 0")
+        check_cube(f"SSR_D_S{k}_relaxed_cassette0.cube", lambda phi: phi @ P @ phi, "relaxed density")
+
+    for kind, rel in cube_dev.items():  #TEST
+        compare_values(0.0, rel, TOL_CUBE, f"{kind} cube == phi^T D phi (relative)")  #TEST
+
+    for checked in glob.glob("SSR_*.cube"):
+        os.remove(checked)
+
+
+case_c2h4_22_mtdm()
+case_c2h4_44_veltdm_cassettes()
+case_c2h4_44_state_props()

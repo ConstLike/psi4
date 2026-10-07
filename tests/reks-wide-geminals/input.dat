@@ -1,0 +1,234 @@
+#! REKS wide-geminal catalogs reks23_u3, reks24_u4, reks45_u23, reks46_u33, HF/cc-pVDZ: SA energies and FONs, SI in 2S=0 and high spin (sum of roots = high-spin determinant trace), SI-only geminals relaxed after the SCF, SI gradients vs finite differences.
+
+import itertools
+import numpy as np
+
+ref = {                                                                                          #TEST
+    "u3 E_SA": -0.940902554760,                                                                  #TEST
+    "u3 FON": [1.786654281695, 0.202784132914],                                                  #TEST
+    "u3 S": [-1.097996375386, -0.825388858755, -0.796169882114, -0.653203034867],                #TEST
+    "u3 T": [-1.037188978638, -0.998827819505, -0.785555417098],                                 #TEST
+    "u3 g.v": -0.017206897303,                                                                   #TEST
+    "u3 s=1 E_SA": -0.593940464475,                                                              #TEST
+    "u3 s=1 FON": [1.999966817841, 0.000022008219],                                              #TEST
+    "u3 s=2 E_SA": -0.866640616419,                                                              #TEST
+    "u3 s=2 FON": [1.633940341237, 0.366059647614],                                              #TEST
+    "u3 relax E_SA": -0.791684350980,                                                            #TEST
+    "u3 relax FON": [1.906048163490, 0.046975921158],                                            #TEST
+    "u3 relax S": [-1.095247620316, -0.819003786876, -0.790998416169, -0.629434196839],          #TEST
+    "u4 E_SA": -14.371091079349,                                                                 #TEST
+    "u4 FON": [1.821227758036, 0.059590793274, 0.059590738099],                                  #TEST
+    "u4 S": [-14.578433010466, -14.374289758107, -14.374289754155, -14.374289747682,             #TEST
+             -14.298778430378, -14.298778428719, -14.298778425934],                              #TEST
+    "u4 T": [-14.508116669130, -14.508116665216, -14.508116663078,                               #TEST
+             -14.331862065248, -14.331862063636, -14.331862060300],                              #TEST
+    "u23 E_SA": -2.141067221745,                                                                 #TEST
+    "u23 FON": [[1.690338858927, 1.754379363064], [-1.0, 0.213646278703]],                       #TEST
+    "u23 S": [-2.146723103509, -1.848752147854, -1.801809391571, -1.713620737090,                #TEST
+              -1.659393481133],                                                                  #TEST
+    "u23 Q": [-2.000746784950, -1.992902488167, -1.960781617863, -1.779201287306,                #TEST
+              -1.743903267150],                                                                  #TEST
+    "u23 g.v": -0.019026141342,                                                                  #TEST
+    "u23 relax E_SA": -1.780063674049,                                                           #TEST
+    "u23 relax n": [[1.799990756385, 1.820800442994], [-1.0, 0.000403242792]],                   #TEST
+    "u23 relax m": [[1.767334886506, 1.791556849250], [-1.0, 0.000446409048]],                   #TEST
+    "u23 relax S": [-2.093036598645, -1.890204161196, -1.800966805243, -1.675924796868,          #TEST
+                    -1.648905585099],                                                            #TEST
+    "u33 E_SA": -1.600403312406,                                                                 #TEST
+    "u33 FON": [1.673975403062, 1.559676081409, 0.323837894943, 0.435887193312],                 #TEST
+    "u33 S": [-1.800348131775, -1.655365180802, -1.627578029644, -1.610560306297,                #TEST
+              -1.595344549874, -1.497530377485, -1.416096610963],                                #TEST
+    "u33 Q": [-1.918640870120, -1.887369447624, -1.867737796682, -1.858625617814,                #TEST
+              -1.818720431322, -1.815462513245, -1.812503657483, -1.800396610640,                #TEST
+              -1.775182679126, -1.770073966084, -1.738449681961, -1.738072777882,                #TEST
+              -1.725842949730, -1.725382752340, -1.650258716298],                                #TEST
+}                                                                                                #TEST
+
+
+def h3p(s, c1=False, z=0.0):
+    # H3+ with R(H-H) = 0.87314 * s A (s = 1: R_e); c1 distorts D3h to C1
+    r = 0.87314 * s
+    a = r / np.sqrt(3.0)
+    if c1:
+        return (f"H 0.05 {a + 0.10:.8f} {z + 0.03:.8f}\nH {r / 2:.8f} {-a / 2:.8f} {z:.8f}\n"
+                f"H {-r / 2 - 0.07:.8f} {-a / 2:.8f} {z - 0.02:.8f}\n")
+    return (f"H 0.0 {a:.8f} {z:.8f}\nH {r / 2:.8f} {-a / 2:.8f} {z:.8f}\n"
+            f"H {-r / 2:.8f} {-a / 2:.8f} {z:.8f}\n")
+
+
+def build_mol(name, body, charge_mult):
+    return geometry(f"{charge_mult}\n{body}symmetry c1\nno_com\nno_reorient\n", name=name)
+
+
+def reks(N, M, widths, extra):
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": "cc-pvdz", "scf_type": "pk", "reference": "reks", "reks": [N, M],
+                 "reks_geminal_widths": widths, "e_convergence": 10, "d_convergence": 8,
+                 "reks_gvb_diis": True, **extra})
+
+
+def roots(wfn, key="SSR ENERGIES K=0"):
+    return np.asarray(wfn.array_variable(key).np).ravel()
+
+
+def e_sa_of(wfn):
+    return np.asarray(wfn.variable("SCF TOTAL ENERGIES")).ravel()[-1]
+
+
+def high_spin_trace(wfn, n_act_el, n_act_orb):
+    # Sum over the C(M, N) all-alpha active determinants D:
+    #   E(D) = E_nuc + E_core + sum_{i in D} F^c_ii + 1/2 sum_{i,j in D} [(ii|jj) - (ij|ji)],
+    #   F^c = h + 2J[D_c] - K[D_c],  E_core = tr D_c (2h + 2J[D_c] - K[D_c]),  D_c = C_core C_core^T
+    ncore = (wfn.nalpha() + wfn.nbeta() - n_act_el) // 2
+    C = wfn.Ca().np
+    mints = core.MintsHelper(wfn.basisset())
+    h = mints.ao_kinetic().np + mints.ao_potential().np
+    eri = mints.ao_eri().np
+    Dc = C[:, :ncore] @ C[:, :ncore].T
+    J = np.einsum("pqrs,rs->pq", eri, Dc)
+    K = np.einsum("prqs,rs->pq", eri, Dc)
+    e0 = wfn.molecule().nuclear_repulsion_energy() + np.einsum("pq,pq", Dc, 2 * h + 2 * J - K)
+    Ca = C[:, ncore:ncore + n_act_orb]
+    f = Ca.T @ (h + 2 * J - K) @ Ca
+    g = np.einsum("pqrs,pi,qj,rk,sl->ijkl", eri, Ca, Ca, Ca, Ca, optimize=True)
+    trace = 0.0
+    for occ in itertools.combinations(range(n_act_orb), n_act_el):
+        trace += e0 + sum(f[i, i] for i in occ)
+        trace += 0.5 * sum(g[i, i, j, j] - g[i, j, j, i] for i in occ for j in occ)
+    return trace
+
+
+def directional_fd(mol, energy_at, h=5.0e-4):
+    # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr, v a fixed random unit vector
+    X0 = mol.geometry().np.copy()
+    v = np.random.default_rng(7).standard_normal(X0.shape)
+    v /= np.linalg.norm(v)
+    e = {}
+    for k in (-2, -1, 1, 2):
+        mol.set_geometry(core.Matrix.from_array(X0 + k * h * v))
+        mol.update_geometry()
+        e[k] = energy_at()
+    mol.set_geometry(core.Matrix.from_array(X0))
+    mol.update_geometry()
+    return v, (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
+
+
+grad_pools = [core.reks_si_grad_catalog_available(N, M, s2, u)
+              for N, M, u, spins in ((2, 3, [3], (0, 2)), (2, 4, [4], (0, 2)),
+                                     (4, 5, [2, 3], (0, 2, 4)), (4, 6, [3, 3], (0, 2, 4))) for s2 in spins]
+compare_values(True, all(grad_pools), "width catalogs carry gradient pools in every sector")  #TEST
+
+# reks23_u3, C1 H3+ x2: SA [PPS1, OSSa1, OSSb1] 0.5/0.25/0.25, SI 2S=0 (PPS1 + OSS) and 2S=2, S0 gradient vs FD.
+h3p_c1 = build_mol("h3p_c1", h3p(2.0, c1=True), "1 1")
+u3 = {"sa_reks_configs": ["PPS1", "OSSa1", "OSSb1"], "sa_reks_weights": [0.5, 0.25, 0.25],
+      "reks_diis_formulation": "cfm", "maxiter": 200, "d_convergence": 9,
+      "si_reks_2spin": [0, 2], "si_reks_configs": [[["PPS1", "OSS*"]], [["full"]]]}
+reks(2, 3, [3], {**u3, "si_reks_grad": [[0]]})
+g, wfn = gradient("hf", return_wfn=True)
+t_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+compare_values(ref["u3 E_SA"], e_sa_of(wfn), 8, "u3 C1: E_SA")  #TEST
+compare_values(ref["u3 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u3 C1: FON n_a, n_b")  #TEST
+compare_values(ref["u3 S"], roots(wfn), 6, "u3 C1: SI 2S=0 roots")  #TEST
+compare_values(ref["u3 T"], t_roots, 6, "u3 C1: SI 2S=2 roots")  #TEST
+compare_values(high_spin_trace(wfn, 2, 3), t_roots.sum(), 9, "u3 C1: sum of 2S=2 roots = triplet trace")  #TEST
+compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u3 C1: S0 gradient translational sum")  #TEST
+
+
+def u3_s0():
+    reks(2, 3, [3], u3)
+    _, w = energy("hf", return_wfn=True)
+    return roots(w)[0]
+
+
+v, g_fd = directional_fd(h3p_c1, u3_s0)
+compare_values(g_fd, np.sum(g.np * v), 6, "u3 C1: S0 gradient . v = finite difference")  #TEST
+compare_values(ref["u3 g.v"], np.sum(g.np * v), 7, "u3 C1: S0 gradient . v")  #TEST
+
+# reks23_u3, D3h H3+ at R_e and x2, default SA pool; at x2 E_SA(ORBITAL) = E_SA(CFM).
+for s in (1, 2):
+    build_mol(f"h3p_s{s}", h3p(float(s)), "1 1")
+    reks(2, 3, [3], {"reks_diis_formulation": "cfm", "si_reks_configs": [[]]})
+    e_sa, wfn = energy("hf", return_wfn=True)
+    compare_values(ref[f"u3 s={s} E_SA"], e_sa, 8, f"u3 D3h x{s}: E_SA")  #TEST
+    compare_values(ref[f"u3 s={s} FON"], wfn.array_variable("REKS FON").np.ravel(), 6, f"u3 D3h x{s}: FON")  #TEST
+reks(2, 3, [3], {"reks_diis_formulation": "orbital", "si_reks_configs": [[]]})
+compare_values(e_sa, energy("hf"), 8, "u3 D3h x2: E_SA ORB = CFM")  #TEST
+
+# reks23_u3, D3h H3+ x2, SA [OSSa1, OSSb1], PPS1 SI-only: FON relaxed after the SCF on
+# n_a + n_b + n_c = 2, n_b = n_c by symmetry.
+build_mol("h3p_relax", h3p(2.0), "1 1")
+reks(2, 3, [3], {"sa_reks_configs": ["OSSa1", "OSSb1"], "si_reks_configs": [["PPS1", "OSS*"]]})
+e_sa, wfn = energy("hf", return_wfn=True)
+n_relax = wfn.array_variable("REKS FON K=0").np.ravel()
+compare_values(ref["u3 relax E_SA"], e_sa, 8, "u3 SI-only geminal: E_SA")  #TEST
+compare_values(ref["u3 relax FON"], n_relax, 6, "u3 SI-only geminal: relaxed n_a, n_b")  #TEST
+compare_values(n_relax[1], 2.0 - n_relax.sum(), 6, "u3 SI-only geminal: n_b = n_c (D3h)")  #TEST
+compare_values(ref["u3 relax S"], roots(wfn), 6, "u3 SI-only geminal: SI roots")  #TEST
+
+# reks24_u4, Be 2s^2 + three 2p correlators, default SA pool, SI 2S=0 (PPS1 + OSS) and 2S=2;
+# spherical symmetry: n_b = n_c = n_d, 2p roots triply degenerate.
+build_mol("be", "Be 0.0 0.0 0.0\n", "0 1")
+reks(2, 4, [4], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 2],
+                 "si_reks_configs": [[["PPS1", "OSS*"]], [["full"]]]})
+e_sa, wfn = energy("hf", return_wfn=True)
+fon = wfn.array_variable("REKS FON").np.ravel()
+s_roots, t_roots = roots(wfn), roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+compare_values(ref["u4 E_SA"], e_sa, 8, "u4 Be: E_SA")  #TEST
+compare_values(ref["u4 FON"], fon, 6, "u4 Be: FON n_a, n_b, n_c")  #TEST
+compare_values([fon[1], fon[1]], [fon[2], 2.0 - fon.sum()], 6, "u4 Be: n_b = n_c = n_d")  #TEST
+compare_values(ref["u4 S"], s_roots, 6, "u4 Be: SI 2S=0 roots")  #TEST
+compare_values(ref["u4 T"], t_roots, 6, "u4 Be: SI 2S=2 roots")  #TEST
+compare_values(0.0, max(np.ptp(s_roots[1:4]), np.ptp(s_roots[4:7]), np.ptp(t_roots[0:3]), np.ptp(t_roots[3:6])),  #TEST
+               6, "u4 Be: 2p roots triply degenerate")  #TEST
+compare_values(high_spin_trace(wfn, 2, 4), t_roots.sum(), 9, "u4 Be: sum of 2S=2 roots = triplet trace")  #TEST
+
+# reks45_u23, C1 H3+ x2 + H2 x2 at 3 A, geminals (b,e) width 2, (a,c,d) width 3: SA PPS1,
+# SI 2S=0 (PPS1 + OSS1..4) and 2S=4, S0 gradient vs FD.
+h5p = build_mol("h5p_c1", h3p(2.0, c1=True) + f"H 0.2 0.1 3.0\nH 0.3 0.0 {3.0 + 0.7414 * 2.0:.8f}\n", "1 1")
+u23 = {"sa_reks_configs": ["PPS1"], "reks_diis_formulation": "orbital", "d_convergence": 9,
+       "si_reks_2spin": [0, 4], "si_reks_configs": [[["PPS1", "OSS1", "OSS2", "OSS3", "OSS4"]], [["full"]]]}
+reks(4, 5, [2, 3], {**u23, "si_reks_grad": [[0]]})
+g, wfn = gradient("hf", return_wfn=True)
+q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+compare_values(ref["u23 E_SA"], e_sa_of(wfn), 8, "u23 C1: E_SA")  #TEST
+compare_values(ref["u23 FON"], wfn.array_variable("REKS FON").np, 6, "u23 C1: FON per geminal")  #TEST
+compare_values(ref["u23 S"], roots(wfn), 5, "u23 C1: SI 2S=0 roots")  #TEST
+compare_values(ref["u23 Q"], q_roots, 5, "u23 C1: SI 2S=4 roots")  #TEST
+compare_values(high_spin_trace(wfn, 4, 5), q_roots.sum(), 9, "u23 C1: sum of 2S=4 roots = quintet trace")  #TEST
+compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u23 C1: S0 gradient translational sum")  #TEST
+
+
+def u23_s0():
+    reks(4, 5, [2, 3], u23)
+    _, w = energy("hf", return_wfn=True)
+    return roots(w)[0]
+
+
+v, g_fd = directional_fd(h5p, u23_s0)
+compare_values(g_fd, np.sum(g.np * v), 6, "u23 C1: S0 gradient . v = finite difference")  #TEST
+compare_values(ref["u23 g.v"], np.sum(g.np * v), 7, "u23 C1: S0 gradient . v")  #TEST
+
+# reks45_u23, C3v (H2 on the C3 axis), SA [OSS1, OSS2, OSS3], PPS1 and OSS4 SI-only: n of both
+# geminals and m of (a,c,d) relaxed after the SCF.
+build_mol("h5p_relax", h3p(2.0) + f"H 0.0 0.0 3.0\nH 0.0 0.0 {3.0 + 0.7414 * 2.0:.8f}\n", "1 1")
+reks(4, 5, [2, 3], {"sa_reks_configs": ["OSS1", "OSS2", "OSS3"], "reks_diis_formulation": "orbital",
+                    "si_reks_configs": [["PPS1", "OSS1", "OSS2", "OSS3", "OSS4"]]})
+e_sa, wfn = energy("hf", return_wfn=True)
+compare_values(ref["u23 relax E_SA"], e_sa, 8, "u23 SI-only geminal: E_SA")  #TEST
+compare_values(ref["u23 relax n"], wfn.array_variable("REKS FON K=0").np[:, :2], 6, "u23 SI-only geminal: n set")  #TEST
+compare_values(ref["u23 relax m"], wfn.array_variable("REKS M_FON K=0").np[:, :2], 6, "u23 SI-only geminal: m set")  #TEST
+compare_values(ref["u23 relax S"], roots(wfn), 5, "u23 SI-only geminal: SI roots")  #TEST
+
+# reks46_u33, two D3h H3+ x3 at 3 A, geminals (a,d,f), (b,c,e) width 3, default SA pool,
+# SI 2S=0 (PPS1 + OSS) and 2S=4 (19 configurations, 15 quintet determinants).
+build_mol("h6p2", h3p(3.0) + h3p(3.0, z=3.0), "2 1")
+reks(4, 6, [3, 3], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 4],
+                    "si_reks_configs": [[["PPS1", "OSS?1", "OSS?2"]], [["full"]]]})
+e_sa, wfn = energy("hf", return_wfn=True)
+q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+compare_values(ref["u33 E_SA"], e_sa, 8, "u33: E_SA")  #TEST
+compare_values(ref["u33 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u33: FON")  #TEST
+compare_values(ref["u33 S"], roots(wfn), 5, "u33: SI 2S=0 roots")  #TEST
+compare_values(ref["u33 Q"], q_roots, 5, "u33: SI 2S=4 roots")  #TEST
+compare_values(high_spin_trace(wfn, 4, 6), q_roots.sum(), 9, "u33: sum of 2S=4 roots = quintet trace")  #TEST

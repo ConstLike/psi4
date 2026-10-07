@@ -1,0 +1,326 @@
+#! REKS edge paths: Nmo < Nso basis, SCF gate units, GUESS_ACTIVE_WINDOW on READ, extras-only REKS(12,12) vs RHF/ROHF, REKS(6,6) microstate energies vs UKS determinants.
+
+import os
+
+import numpy as np
+
+# H2, aug-cc-pVDZ, REKS(2,2) BH&HLYP; S_TOLERANCE 1e-3 drops one MO: Nmo = 17 < Nso = 18.
+molecule h2_lindep {
+  0 1
+  H 0.0 0.0 0.0
+  H 0.0 0.0 0.7
+  symmetry c1
+  no_com
+  no_reorient
+}
+
+set basis aug-cc-pVDZ
+set scf_type pk
+set s_tolerance 1.0e-3
+
+reks_opts = {
+    'reference':          'reks',
+    'reks':               [2, 2],
+    'reks_sa_weights':    [0.5, 0.5],
+    'dft_grid_name':      'SG1',
+    'level_shift':        0.6,
+    'level_shift_cutoff': 0.0,
+    'level_shift_adapt':  True,
+    'reks_use_trah':      True,
+    'reks_gvb_diis':      False,
+    'df_scf_guess':       False,
+    'scf_initial_accelerator': 'NONE',
+    'diis':               False,
+    'soscf':              False,
+    'fail_on_maxiter':    False,
+    'maxiter':            150,
+    'd_convergence':      6,
+    'e_convergence':      8,
+    'guess':              'sad',
+}
+psi4.set_options(reks_opts)
+
+E, wfn = psi4.energy('bhhlyp', return_wfn=True)
+
+nso = wfn.nso()
+nmo = wfn.nmo()
+compare_integers(1, int(nmo < nso), "Nmo < Nso (rank-reduced basis exercised)")  #TEST
+compare_integers(18, nso, "Nso (aug-cc-pVDZ H2)")                                #TEST
+compare_integers(17, nmo, "Nmo (one combination removed)")                       #TEST
+
+ref_E_sa = -0.9246013607                                                         #TEST
+compare_values(ref_E_sa, float(E), 6, "SA-REKS energy at Nmo < Nso")             #TEST
+
+# H2 R = 1.6, 6-31G(d), REKS(2,2) GVB-DIIS (CFM, ORBITAL): SCF Dnorm = ||g_orb||_F / nmo.
+psi4.core.clean()
+psi4.core.clean_options()
+
+molecule h2_gate {
+  0 1
+  H 0.0 0.0 0.0
+  H 0.0 0.0 1.6
+  symmetry c1
+  no_com
+  no_reorient
+}
+
+set basis 6-31g(d)
+set scf_type pk
+set df_scf_guess false
+set reference reks
+set reks [2, 2]
+set reks_sa_weights [0.5, 0.5]
+set dft_grid_name SG1
+set scf_initial_accelerator NONE
+set scf_initial_start_diis_transition 0.1
+set scf_initial_finish_diis_transition 0.0001
+set diis false
+set soscf false
+set damping_percentage 0.0
+set level_shift 0.6
+set level_shift_cutoff 0.0
+set level_shift_adapt true
+set reks_use_trah false
+set reks_gvb_diis true
+set reks_diis_formulation CFM
+set guess SAD
+set e_convergence 8
+set d_convergence 6
+set maxiter 100
+
+# Record "SCF D NORM" per iteration.
+d_norms = []
+_set_variable = psi4.core.set_variable
+
+
+def _record_d_norm(key, value):
+    if key == "SCF D NORM":
+        d_norms.append(value)
+    _set_variable(key, value)
+
+
+psi4.core.set_variable = _record_d_norm
+e_cfm, wfn = energy('bhhlyp', return_wfn=True)
+
+gate_rms = wfn.scalar_variable("REKS GATE RMS")
+compare_values(wfn.scalar_variable("REKS GORB FRO") / wfn.nmo(), d_norms[-1], 12,  #TEST
+               "gate units: SCF Dnorm == ||g_orb||_F / nmo")  #TEST
+
+# Accepted gate rms < D_CONVERGENCE (the pre-confirmation sentinel is above it).  #TEST
+compare_values(1, int(gate_rms < 1.0e-6), "latch: accepted rms below D_CONVERGENCE")  #TEST
+
+clean()
+set reks_diis_formulation ORBITAL
+d_norms.clear()
+e_orb, wfn2 = energy('bhhlyp', return_wfn=True)
+psi4.core.set_variable = _set_variable
+compare_values(e_cfm, e_orb, 8, "CFM vs ORBITAL SA energy")  #TEST
+compare_values(wfn2.scalar_variable("REKS GORB FRO") / wfn2.nmo(), d_norms[-1], 12,  #TEST
+               "gate units (ORBITAL): SCF Dnorm == ||g_orb||_F / nmo")  #TEST
+
+# H2 R = 1.6, 6-31G(d), REKS(2,2) GUESS READ from RHF: no window, [HOMO, LUMO], [HOMO, LUMO+1].
+# The reference SA energy is stable to 1e-13 over d_convergence 6..9.
+psi4.core.clean()
+psi4.core.clean_options()
+
+molecule h2_reorder {
+  0 1
+  H 0.0 0.0 0.0
+  H 0.0 0.0 1.6
+  symmetry c1
+}
+
+set basis 6-31g(d)
+set scf_type pk
+
+reks_opts = {
+    'reference':            'reks',
+    'reks':                 [2, 2],
+    'reks_sa_weights':      [0.5, 0.5],
+    'level_shift':          0.6,
+    'level_shift_cutoff':   0.0,
+    'level_shift_adapt':    True,
+    'reks_use_trah':        True,
+    'fail_on_maxiter':      False,
+    'maxiter':              150,
+    'd_convergence':        6,
+    'e_convergence':        8,
+    'guess':                'read',
+}
+
+
+def reks_energy():
+    """Returns (SA energy, energy of the starting orbitals)."""
+    _, wfn = psi4.energy('scf', return_wfn=True)
+    return wfn.energy(), float(wfn.variable("SCF TOTAL ENERGIES").ravel()[0])
+
+
+psi4.set_options({'reference': 'rhf', 'guess': 'sad', 'maxiter': 150,
+                  'd_convergence': 8, 'e_convergence': 8})
+psi4.energy('scf')
+
+psi4.set_options(reks_opts)
+E_baseline, E0_baseline = reks_energy()
+compare_values(-0.8365558598935, E_baseline, 1.0e-8, 'REKS baseline SA energy')  #TEST
+
+# REKS overwrites the saved orbitals; each READ run is preceded by RHF.
+psi4.set_options({'reference': 'rhf', 'guess': 'sad'})
+psi4.energy('scf')
+
+psi4.set_options(reks_opts)
+psi4.set_options({'guess_active_window': ['HOMO', 'LUMO']})
+E_idwin, _ = reks_energy()
+compare_values(E_baseline, E_idwin, 8, 'identity window is a no-op')  #TEST
+
+psi4.set_options({'reference': 'rhf', 'guess': 'sad', 'guess_active_window': []})
+psi4.energy('scf')
+
+psi4.set_options(reks_opts)
+psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1']})
+E_win, E0_win = reks_energy()
+compare_values(True, abs(E0_win - E0_baseline) > 1e-3,  #TEST
+               'HOMO/LUMO+1 window changes the starting orbitals')  #TEST
+compare_values(E_baseline, E_win, 1.0e-8, 'HOMO/LUMO+1 window: same SA minimum as the baseline')  #TEST
+
+# C2H4, 6-31G, REKS(12,12) without catalog, one SA_REKS_EXTRA determinant of weight 1:
+# closed 6/6 == RHF, alpha 7 / beta 5 == ROHF triplet (energy and gradient).
+geom = """
+{mult_line}
+C  0.000000  0.000000  0.668000
+C  0.000000  0.000000 -0.668000
+H  0.000000  0.923000  1.230000
+H  0.000000 -0.923000  1.240000
+H  0.000000  0.923000 -1.235000
+H  0.000000 -0.923000 -1.225000
+symmetry c1
+no_reorient
+no_com
+"""
+
+common = {
+    "basis": "6-31g",
+    "scf_type": "pk",
+    "e_convergence": 1e-11,
+    "d_convergence": 1e-9,
+    "maxiter": 300,
+    "guess": "sad",
+}
+
+cases = [
+    ("closed", "rhf", 1, [1] * 6 + [0] * 6, [1] * 6 + [0] * 6),
+    ("triplet", "rohf", 3, [1] * 7 + [0] * 5, [1] * 5 + [0] * 7),
+]
+
+for label, ref, mult, alpha, beta in cases:
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.geometry(geom.format(mult_line=f"0 {mult}"), name=f"c2h4_extras_{ref}")
+    psi4.set_options({**common, "reference": ref})
+    g_scf, wfn_scf = gradient("hf", return_wfn=True)
+
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.geometry(geom.format(mult_line="0 1"), name=f"c2h4_extras_reks_{label}")
+    psi4.set_options({
+        **common,
+        "reference": "reks",
+        "reks": [12, 12],
+        "sa_reks_configs": [],
+        "si_reks_configs": [],
+        "sa_reks_extra": [alpha + beta],
+        "sa_reks_weights": [1.0],
+    })
+    g_reks, wfn_reks = gradient("hf", return_wfn=True)
+
+    compare_values(wfn_scf.energy(), wfn_reks.energy(), 1.0e-9,  #TEST
+                   f"{label}: extras-only REKS energy = {ref.upper()}")  #TEST
+    compare_values(0.0, float(np.max(np.abs(np.asarray(g_reks) - np.asarray(g_scf)))), 1.0e-7,  #TEST
+                   f"{label}: extras-only REKS gradient = {ref.upper()}")  #TEST
+
+# H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms >= ||g_orb||_F / nmo;
+# E_L (SA-pool and SI-only) == UKS iteration-0 energy of the determinant at REKS C PATH B.
+# Runs last: det_energy changes the multiplicity of h6.
+psi4.core.clean()
+psi4.core.clean_options()
+
+molecule h6 {
+  0 1
+  H  0.0  0.0  0.0
+  H  0.0  0.0  1.6
+  H  0.0  0.0  3.2
+  H  0.0  0.0  4.8
+  H  0.0  0.0  6.4
+  H  0.0  0.0  8.0
+  symmetry c1
+  no_com
+  no_reorient
+}
+
+set basis 6-31g(d)
+set scf_type df
+set df_scf_guess false
+set dft_radial_points 15
+set dft_spherical_points 50
+set reference reks
+set reks [6, 6]
+set sa_reks_configs [PPS1, OSS1, OSS2, OSS3]
+set sa_reks_extra [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]
+set reks_use_trah true
+set reks_gvb_diis false
+set scf_initial_accelerator NONE
+set diis false
+set soscf false
+set damping_percentage 0.0
+set level_shift 0.6
+set level_shift_cutoff 0.0
+set level_shift_adapt true
+set guess sad
+set e_convergence 7
+set d_convergence 5
+set maxiter 300
+set fail_on_maxiter false
+psi4.set_options({'si_reks_configs': [['PPS1', 'OSS1', 'OSS2', 'OSS3', 'PPS2', 'PPS3']]})
+
+e_sa, wfn = energy('bhhlyp', return_wfn=True)
+
+gate_rms = wfn.scalar_variable("REKS GATE RMS")
+compare_values(1, int(wfn.scalar_variable("REKS GORB FRO") / wfn.nmo() <= gate_rms * (1.0 + 1e-12)),  #TEST
+               "gate units: rms >= ||g_orb||_F / nmo")  #TEST
+compare_values(1, int(gate_rms < 1.0e-5), "TRAH gate below D_CONVERGENCE at exit")  #TEST
+
+C_snap = wfn.array_variable("REKS C PATH B").to_array()
+nmo = C_snap.shape[1]
+
+labels = {wfn.get_microstate_label(L): L for L in range(wfn.n_microstates())}
+
+
+def det_energy(label):
+    """UKS iteration-0 energy of the determinant, GUESS READ from the permuted snapshot."""
+    toks = label.strip("|").split(",")
+    alpha = [ord(t) - ord("a") for t in toks if not t.endswith("_")]
+    beta = [ord(t[0]) - ord("a") for t in toks if t.endswith("_")]
+    order_a = alpha + [i for i in range(nmo) if i not in alpha]
+    order_b = beta + [i for i in range(nmo) if i not in beta]
+    d = wfn.to_file()
+    d["matrix"]["Ca"] = C_snap[:, order_a]
+    d["matrix"]["Cb"] = C_snap[:, order_b]
+    d["int"]["nalpha"], d["int"]["nbeta"] = len(alpha), len(beta)
+    d["dimension"]["nalphapi"], d["dimension"]["nbetapi"] = (len(alpha),), (len(beta),)
+    d["dimension"]["doccpi"] = (len(beta),)
+    d["dimension"]["soccpi"] = (len(alpha) - len(beta),)
+    d["boolean"]["same_a_b_orbs"] = False
+    d["boolean"]["same_a_b_dens"] = False
+    d["string"]["name"] = "UKS"
+    tmp = "reks_misc_det_guess.npy"
+    np.save(tmp, d, allow_pickle=True)
+    h6.set_multiplicity(len(alpha) - len(beta) + 1)
+    psi4.set_options({"reference": "uks", "guess": "read", "maxiter": 1})
+    _, uwfn = energy('bhhlyp', restart_file=tmp, return_wfn=True)
+    os.remove(tmp)
+    return np.asarray(uwfn.variable("SCF TOTAL ENERGIES")).ravel()[0]
+
+
+for label in ["|a,b,c,a_,b_,c_|", "|a,b,c,a_,b_,d_|",
+              "|a,b,c,d,a_,b_|", "|a,b,d,e,a_,b_|"]:
+    e_reks = wfn.get_microstate_energy(labels[label])
+    compare_values(det_energy(label), e_reks, 8, f"E_L {label} == UKS determinant energy")  #TEST
