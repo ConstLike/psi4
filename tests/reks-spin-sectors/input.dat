@@ -86,9 +86,11 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name).np)
 
 
-# (4,4) triplets: T1-T2 NAC, relaxed properties of T1..T2, 2S = 2 analysis.
+# (4,4) triplets: T1-T2 NAC with the singlet S1-S2 NAC in the same response, relaxed properties
+# of T1..T2, 2S = 2 analysis.
 # Cassettes: K=0 2S=0 full, K=1 2S=2 [T_PPS1], K=2 2S=2 full, K=3 2S=4 (TT_SPS_0).
-g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[0, 1]],
+g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [], [0], []],
+                           "si_reks_nac": [[[1, 2]], [], [[0, 1]], []],
                            "si_reks_property_for": [[], [], ["T1..T2"], []]}, grad=True)
 E_T = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()
 vals["h4 E_SA"] = wfn.variable("SCF TOTAL ENERGY")
@@ -107,6 +109,20 @@ p01 = arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0]
 compare_values(model + resid, d, 1.0e-10, "T1-T2 NAC: d_full = model + residual")  #TEST
 compare_values(-p01, d.sum(axis=0), 1.0e-9, "T1-T2 NAC: translational sum rule sum_A d_A = -p_01")  #TEST
 compare_values(1, int(float(np.abs(d).max()) > 1.0e-2), "T1-T2 NAC is not zero")  #TEST
+
+# S1-S2 of cassette 0; pair (I, J) row of the I < J packing over n_rep states:
+# I n_rep - I (I + 1) / 2 + J - I - 1.
+def pair_row(tdm, I, J):
+    n_rep = int(round((1.0 + np.sqrt(1.0 + 8.0 * tdm.shape[0])) / 2.0))
+    return tdm[I * n_rep - I * (I + 1) // 2 + J - I - 1]
+
+
+d_s = arr(wfn, "SSR NAC 1 2 CASSETTE 0")
+p12 = pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2)
+compare_values(arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0") + arr(wfn, "SSR NAC RESIDUAL 1 2 CASSETTE 0"), d_s,  #TEST
+               1.0e-10, "S1-S2 NAC: d_full = model + residual")  #TEST
+compare_values(-p12, d_s.sum(axis=0), 1.0e-9, "S1-S2 NAC: translational sum rule sum_A d_A = -p_12")  #TEST
+compare_values(1, int(float(np.abs(d_s).max()) > 1.0e-2), "S1-S2 NAC is not zero")  #TEST
 
 for k in (0, 1):
     q = arr(wfn, f"SSR ROOT {k} RELAXED MULLIKEN CHARGES CASSETTE 2")
@@ -132,7 +148,7 @@ vals["h4 |mu T1T2|"] = float(np.linalg.norm(tdm[0]))
 
 # Reversed pair: d_10 = -s d_01, s = ratio of the T1*T2 phase products of the two runs, from <T1|nabla|T2>.
 _, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_VEL"],
-                           "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[1, 0]]}, grad=True)
+                           "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[], [], [[1, 0]], []]}, grad=True)
 s = np.sign(p01 @ arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0])
 compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
 

@@ -40,7 +40,7 @@ set {
   reks_m_fon 1.99999999
   si_reks_configs [[0, 3]]
   si_reks_grad [[0]]
-  si_reks_nac [[0, 1]]
+  si_reks_nac [[[0, 1]]]
 }
 
 grad, wfn = gradient('hf', dertype=1, return_wfn=True)
@@ -100,7 +100,7 @@ psi4.set_options(
         "fail_on_maxiter": True,
         "reks": [4, 4],
         "si_reks_grad": [[1]],
-        "si_reks_nac": [[0, 1]],
+        "si_reks_nac": [[[0, 1]]],
     }
 )
 
@@ -155,7 +155,7 @@ psi4.set_options(
         "sa_reks_weights": [0.5, 0.5],
         "si_reks_configs": [[0, 1, 2]],
         "si_reks_grad": [[1, 0]],
-        "si_reks_nac": [[0, 1]],
+        "si_reks_nac": [[[0, 1]]],
     }
 )
 
@@ -218,7 +218,7 @@ for nac in ([0, 1], [1, 0]):
     psi4.core.clean_options()
     psi4.set_options({"reference": "reks", "basis": "sto-3g", "scf_type": "pk", "reks": [2, 2],
                       "e_convergence": 1e-10, "d_convergence": 1e-8, "si_reks_grad": [[0, 1]],
-                      "si_reks_nac": [nac]})
+                      "si_reks_nac": [[nac]]})
     _, w = psi4.gradient("hf", molecule=h2o, dertype=1, return_wfn=True)
     tag = f"{nac[0]} {nac[1]} CASSETTE 0"
     pair[nac[0]] = [np.asarray(w.array_variable(f"SSR {k} {tag}")).ravel() for k in ("NAC", "CI TOPOGRAPHY", "CI G", "CI H")]

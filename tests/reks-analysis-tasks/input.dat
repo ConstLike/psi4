@@ -216,7 +216,7 @@ compare_integers(1, arr(w, "SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0").size
 # REKS_CI_TOPOGRAPHY_GAP: topography unchanged; last entry = E(S1) - E(S0).
 topo = []
 for gap in (None, 1.0):
-    w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[0, 1]],
+    w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[[0, 1]]],
               **({} if gap is None else {"reks_ci_topography_gap": gap})}, driver=gradient)
     topo.append(arr(w, "SSR CI TOPOGRAPHY 0 1 CASSETTE 0").ravel())
     e = arr(w, "SSR ENERGIES K=0").ravel()

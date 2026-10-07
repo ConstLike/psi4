@@ -262,15 +262,19 @@ class REKS : public HF {
     struct ResponseRequest {
         std::vector<std::vector<int>> grad_orders;
         std::vector<std::vector<int>> prop_orders;
-        std::vector<std::array<int, 2>> nac_orders;
-        bool nac_all = false;
+        std::vector<reks::studio::grad::NacOrder> nac_orders;
         [[nodiscard]] bool any_properties() const {
             for (const auto& r : prop_orders)
                 if (!r.empty()) return true;
             return false;
         }
+        [[nodiscard]] bool any_nac() const {
+            for (const auto& o : nac_orders)
+                if (!o.empty()) return true;
+            return false;
+        }
         [[nodiscard]] bool any() const {
-            if (nac_all || !nac_orders.empty() || any_properties()) return true;
+            if (any_nac() || any_properties()) return true;
             for (const auto& r : grad_orders)
                 if (!r.empty()) return true;
             return false;
@@ -286,12 +290,19 @@ class REKS : public HF {
                     top = std::max(top, m);
                 }
             }
-            if (static_cast<int>(e) == reks::studio::grad::nac_cassette(grad_orders))
-                for (const auto& p : nac_orders) top = std::max({top, p[0], p[1]});
+            if (e < nac_orders.size())
+                for (const auto& p : nac_orders[e].pairs) top = std::max({top, p[0], p[1]});
             return top + 1;
         }
     };
     [[nodiscard]] ResponseRequest parse_response_request() const;
+
+    /// The followed SI state (cassette, root) of SI_REKS_GRAD / SI_REKS_NAC, the
+    /// state make_grad_deck follows; {-1, -1} = the SA ensemble.
+    [[nodiscard]] std::array<int, 2> followed_state() const {
+        const ResponseRequest req = parse_response_request();
+        return reks::studio::grad::followed_state(req.grad_orders, req.nac_orders);
+    }
 
     /// "State analysis" (SI_REKS_ANALYSIS tasks, SI_REKS_PROPERTY_FOR, REKS_EKT, the property
     /// states) and "Gradient request" subsections of the Setup.

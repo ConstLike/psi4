@@ -284,7 +284,7 @@ psi4.core.revoke_global_option_changed("SI_REKS_2SPIN")
 psi4.core.revoke_global_option_changed("SI_REKS_PROPERTY_FOR")
 set si_reks_configs [[[0, 1]], [[0]]]
 set si_reks_grad [[1], []]
-set si_reks_nac [[0, 1]]
+set si_reks_nac [[[0, 1]]]
 set si_reks_print_states 5
 g_all, wfn4 = gradient('bhhlyp', dertype=1, return_wfn=True)
 nac_all = wfn4.array_variable("SSR NAC 0 1 CASSETTE 0").np

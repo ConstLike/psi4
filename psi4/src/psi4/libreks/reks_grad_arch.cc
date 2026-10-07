@@ -183,10 +183,18 @@ void diag_dH_all(const Cassette& cassette, int K,
     }
 }
 
-int nac_cassette(const std::vector<std::vector<int>>& orders) {
+std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
+                                  const std::vector<NacOrder>& nac_orders) {
     for (size_t e = 0; e < orders.size(); ++e)
-        if (!orders[e].empty()) return static_cast<int>(e);
-    return 0;
+        if (!orders[e].empty())
+            return {static_cast<int>(e), orders[e][0] == -1 ? 0 : orders[e][0]};
+    for (size_t e = 0; e < nac_orders.size(); ++e) {
+        if (nac_orders[e].pairs.empty()) continue;
+        int m = nac_orders[e].pairs[0][0];
+        for (const std::array<int, 2>& p : nac_orders[e].pairs) m = std::min({m, p[0], p[1]});
+        return {static_cast<int>(e), m};
+    }
+    return {-1, -1};
 }
 
 // Root m's eigenvector: row m of the cassette's coeffs (n_vec rows, stride n_states).
@@ -206,19 +214,47 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
-                        const std::vector<std::array<int, 2>>& nac_orders,
-                        bool nac_all) {
+                        const std::vector<NacOrder>& nac_orders) {
     if (si_cassettes.size() != si_results.size()) {
         throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
             " SI cassette(s) but " + std::to_string(si_results.size()) + " SIResult(s).");
     }
-    for (const auto* lists : {&orders, &prop_orders}) {
-        if (lists->size() > si_cassettes.size()) {
+    for (size_t n : {orders.size(), prop_orders.size(), nac_orders.size()}) {
+        if (n > si_cassettes.size()) {
             throw PSIEXCEPTION(
-                "REKS grad::make_grad_deck: " + std::to_string(lists->size()) +
+                "REKS grad::make_grad_deck: " + std::to_string(n) +
                 " order list(s) but only " + std::to_string(si_cassettes.size()) +
                 " SI cassette(s).");
+        }
+    }
+
+    // Listed NAC pairs: two distinct physical roots of their cassette.
+    for (size_t ce = 0; ce < nac_orders.size(); ++ce) {
+        const SIResult& res = si_results[ce];
+        for (const std::array<int, 2>& p : nac_orders[ce].pairs) {
+            const std::string tag = "REKS grad::make_grad_deck: NAC pair (" +
+                std::to_string(p[0]) + ", " + std::to_string(p[1]) + ")";
+            if (p[0] == p[1]) {
+                throw PSIEXCEPTION(
+                    tag + ": identical roots; a nonadiabatic coupling connects "
+                    "two distinct roots.");
+            }
+            for (int m : p) {
+                if (m < 0 || m >= res.n_states) {
+                    throw PSIEXCEPTION(
+                        tag + ": root " + std::to_string(m) + " is not a root "
+                        "of SI cassette " + std::to_string(ce) + " (" +
+                        std::to_string(res.n_states) + " roots).");
+                }
+                if (m >= res.n_physical) {
+                    throw PSIEXCEPTION(
+                        tag + ": root " + std::to_string(m) + " of SI cassette " +
+                        std::to_string(ce) + " is a null-space sentinel root "
+                        "(physical range [0, " + std::to_string(res.n_physical) +
+                        ")); sentinel roots carry no physical coupling.");
+                }
+            }
         }
     }
 
@@ -239,8 +275,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
         return roots;
     };
 
-    // Targets, cassette-ascending / root-ascending (deterministic, order-invariant
-    // in the option's listing order): the union of gradient and property roots.
+    // Targets = union of gradient and property roots, ordered by (cassette, root).
     for (size_t e = 0; e < si_cassettes.size(); ++e) {
         const SIResult& res = si_results[e];
         const std::vector<int> grad_roots = roots_of(orders, e);
@@ -279,26 +314,22 @@ GradDeck make_grad_deck(const Catalog& catalog,
             deck.targets.push_back(std::move(tg));
         }
     }
-    const bool any_nac = nac_all || !nac_orders.empty();
+    bool any_nac = false;
+    for (const NacOrder& o : nac_orders) any_nac = any_nac || !o.empty();
     if (deck.targets.empty() && !any_nac) {
         throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: no ordered targets (every order list empty).");
     }
 
-    // NAC pairs live in cassette e_nac: the first cassette with a nonempty
-    // order list, else cassette 0 (pair-only request).
-    if (any_nac) {
-        if (si_results.empty()) {
-            throw PSIEXCEPTION(
-                "REKS grad::make_grad_deck: NAC pairs ordered but no SIResult.");
-        }
-        const int e_nac = nac_cassette(orders);
-        const SIResult& res = si_results[e_nac];
+    for (size_t ce = 0; ce < nac_orders.size(); ++ce) {
+        const NacOrder& order = nac_orders[ce];
+        if (order.empty()) continue;
+        const int e_nac = static_cast<int>(ce);
+        const SIResult& res = si_results[ce];
 
-        std::vector<std::array<int, 2>> pair_list = nac_orders;
-        if (nac_all) {
-            // ALL = every (I < J) pair over the explicitly ordered roots of
-            // the NAC cassette.
+        std::vector<std::array<int, 2>> pair_list = order.pairs;
+        if (order.all) {
+            // ALL: every (I < J) pair over the gradient-ordered roots of this cassette.
             std::vector<int> ordered_roots;
             for (const GradTarget& t : deck.targets)
                 if (t.cassette == e_nac && t.gradient) ordered_roots.push_back(t.root);
@@ -313,32 +344,10 @@ GradDeck make_grad_deck(const Catalog& catalog,
                     pair_list.push_back({ordered_roots[i], ordered_roots[j]});
         }
 
-        // Validate roots, drop unordered duplicates (first listing keeps its
-        // direction), and store sorted by (min, max) root.
+        // Drop unordered duplicates (first listing keeps its direction), store
+        // sorted by (min, max) root.
         std::vector<std::array<int, 2>> accepted;
         for (const std::array<int, 2>& p : pair_list) {
-            const std::string tag = "REKS grad::make_grad_deck: NAC pair (" +
-                std::to_string(p[0]) + ", " + std::to_string(p[1]) + ")";
-            if (p[0] == p[1]) {
-                throw PSIEXCEPTION(
-                    tag + ": identical roots; a nonadiabatic coupling connects "
-                    "two distinct roots.");
-            }
-            for (int m : p) {
-                if (m < 0 || m >= res.n_states) {
-                    throw PSIEXCEPTION(
-                        tag + ": root " + std::to_string(m) + " is not a root "
-                        "of SI cassette " + std::to_string(e_nac) + " (" +
-                        std::to_string(res.n_states) + " roots).");
-                }
-                if (m >= res.n_physical) {
-                    throw PSIEXCEPTION(
-                        tag + ": root " + std::to_string(m) + " of SI cassette " +
-                        std::to_string(e_nac) + " is a null-space sentinel root "
-                        "(physical range [0, " + std::to_string(res.n_physical) +
-                        ")); sentinel roots carry no physical coupling.");
-                }
-            }
             bool dup = false;
             for (const std::array<int, 2>& q : accepted)
                 dup = dup || (q[0] == p[0] && q[1] == p[1]) ||
@@ -375,32 +384,18 @@ GradDeck make_grad_deck(const Catalog& catalog,
                 e_nac, p[0], p[1], coeff_row(res, p[0]), coeff_row(res, p[1]),
                 res.energies[p[0]], res.energies[p[1]]});
         }
-        std::sort(deck.targets.begin(), deck.targets.end(),
-                  [](const GradTarget& a, const GradTarget& b) {
-                      if (a.cassette != b.cassette) return a.cassette < b.cassette;
-                      return a.root < b.root;
-                  });
     }
+    std::sort(deck.targets.begin(), deck.targets.end(),
+              [](const GradTarget& a, const GradTarget& b) {
+                  if (a.cassette != b.cassette) return a.cassette < b.cassette;
+                  return a.root < b.root;
+              });
 
-    // Followed target: the FIRST-LISTED root of the first nonempty order list
-    // ({-1} = all -> the lowest root).
+    const std::array<int, 2> follow = followed_state(orders, nac_orders);
     deck.followed = -1;
-    for (size_t e = 0; e < orders.size() && deck.followed < 0; ++e) {
-        if (orders[e].empty()) continue;
-        const int m_follow = (orders[e][0] == -1) ? 0 : orders[e][0];
-        for (size_t t = 0; t < deck.targets.size(); ++t) {
-            if (deck.targets[t].cassette == static_cast<int>(e) &&
-                deck.targets[t].root == m_follow)
-                deck.followed = static_cast<int>(t);
-        }
-    }
-    // Pair-only request: follow the lowest pair-referenced root (targets are
-    // sorted, so the first pair root of the NAC cassette is that root).
-    if (deck.followed < 0 && !deck.nac_pairs.empty()) {
-        for (size_t t = 0; t < deck.targets.size() && deck.followed < 0; ++t)
-            if (deck.targets[t].nac)
-                deck.followed = static_cast<int>(t);
-    }
+    for (size_t t = 0; t < deck.targets.size(); ++t)
+        if (deck.targets[t].cassette == follow[0] && deck.targets[t].root == follow[1])
+            deck.followed = static_cast<int>(t);
     if (deck.followed < 0 && deck.has_gradient()) {
         throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: could not resolve the followed target.");

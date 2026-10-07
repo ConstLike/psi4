@@ -65,7 +65,7 @@ def setup(options):
 
 # (2,2) H2O HF, GVB-DIIS: SI gradient of S1 (followed) and the S0-S1 nonadiabatic coupling.
 setup({"reks": [2, 2], "reks_gvb_diis": True, "reks_use_trah": False,
-       "si_reks_grad": [[1]], "si_reks_nac": [[0, 1]]})
+       "si_reks_grad": [[1]], "si_reks_nac": [[[0, 1]]]})
 g, wfn = gradient("hf", dertype=1, molecule=h2o, return_wfn=True)
 e_ssr = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
 compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")  #TEST

@@ -1912,11 +1912,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             is published as "SSR ROOT m GRADIENT CASSETTE e". Relaxed
             properties of a root are ordered separately, by
             SI_REKS_PROPERTY_FOR; when the followed root is among them, the
-            driver sets its relaxed dipole as CURRENT DIPOLE (the dipole that
-            finite-difference IR intensities read), otherwise CURRENT DIPOLE
-            is unset. Top-level empty (default) = SA ensemble, no gradient
-            deck. Example: set si_reks_grad [[1, 0], []] follows S1 of
-            cassette 0 and also publishes the S0 gradient. -*/
+            driver sets its relaxed dipole as CURRENT DIPOLE, otherwise
+            CURRENT DIPOLE is unset. Not set while SI_REKS_NAC lists pairs:
+            list e = the ascending pair roots of SI_REKS_NAC element e, so the
+            followed target is the lowest pair root of the first cassette with
+            pairs. Set with every list empty: no root ordered, SI_REKS_NAC pair
+            roots still join the deck as partners and the same followed rule
+            applies. Not set and no SI_REKS_NAC pairs = SA ensemble, no
+            gradient deck. Example: set si_reks_grad [[1, 0], []]
+            follows S1 of cassette 0 and also publishes the S0 gradient. -*/
         options.add("SI_REKS_GRAD", new ArrayType());
         /*- SI states whose properties are computed on the relaxed density
             P^r of the CP-REKS response, in energy() and gradient() alike:
@@ -1958,16 +1962,22 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             of the coupled-perturbed REKS solver; exceeding it raises with the
             residual reached. -*/
         options.add_int("REKS_CPREKS_MAXITER", 200);
-        /*- SI nonadiabatic coupling requests: a list of [I, J] entries, each
-            naming two distinct 0-indexed adiabatic physical roots (sorted by
-            energy, 0 = ground) of the followed SI cassette (the cassette of
-            the first nonempty SI_REKS_GRAD list; cassette 0 when SI_REKS_GRAD
-            is not set), or the single entry ALL = every pair over the roots
-            ordered in SI_REKS_GRAD. Pair roots need not be ordered in
-            SI_REKS_GRAD: the missing state-gradient targets join the deck
-            automatically and, unlike explicitly ordered roots, are exempt
-            from the REKS_GRAD_DEGEN_TOL guard (the pair coupling primitives
-            stay well-defined at a degeneracy). Duplicate pairs collapse to
+        /*- SI nonadiabatic coupling requests: list-of-lists mirroring
+            SI_REKS_CONFIGS. Element e = the pairs of SI cassette e: a list of
+            [I, J] entries, each naming two distinct 0-indexed adiabatic
+            physical roots of cassette e (sorted by energy, 0 = ground), [] =
+            none, or the string ALL = every pair over the roots of cassette e
+            ordered in SI_REKS_GRAD. Missing trailing elements = no pairs.
+            Every cassette's pairs are solved in one CP-REKS response; pairs
+            across cassettes are not formed. Example: set si_reks_nac
+            [[[1, 2]], [[0, 1]]] couples S1/S2 of cassette 0 and the roots 0, 1
+            of cassette 1; ["ALL", "ALL"] every gradient pair of both. With
+            SI_REKS_GRAD empty the followed target is the lowest pair root of
+            the first cassette with pairs. SI_REKS_GRAD not set: it takes the
+            pair roots of each cassette (see SI_REKS_GRAD). SI_REKS_GRAD set:
+            pair roots it does not order join the deck as partner targets,
+            exempt from the REKS_GRAD_DEGEN_TOL guard (the pair coupling
+            primitives stay well-defined at a degeneracy). Duplicate pairs collapse to
             the first listing; the reverse coupling is minus the computed one.
             Each pair (I, J) of cassette e publishes the natom x 3 arrays (1/bohr)
             "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (model + residual;
@@ -1976,8 +1986,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             "SSR NAC RESIDUAL I J CASSETTE e", and the root gradients
             "SSR ROOT I GRADIENT CASSETTE e", "SSR ROOT J GRADIENT CASSETTE e"
             (Eh/bohr). From these the conical-intersection topography is
-            evaluated (Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022, 24, 1638; A, B = lower,
-            upper root by energy, g = (G_B - G_A)/2, h = (E_B - E_A) d_AB rotated
+            evaluated (Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022,
+            24, 1638; A, B = lower, upper root by energy, g = (G_B - G_A)/2, h = (E_B - E_A) d_AB rotated
             to g~ . h~ = 0) and published as "SSR CI TOPOGRAPHY I J CASSETTE e"
             (1 x 12: |g~|, |h~|, g-h rotation angle phi, s_x, s_y, pitch
             delta_gh, asymmetry Delta_gh, relative tilt sigma, tilt heading

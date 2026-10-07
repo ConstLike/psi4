@@ -482,6 +482,10 @@ void export_wavefunction(py::module& m) {
              "True when compute_si built a deck with gradient or NAC targets "
              "(SI_REKS_GRAD / SI_REKS_NAC): reksgrad routes to the per-state analytic SI "
              "gradient.")
+        .def("followed_state", &scf::REKS::followed_state,
+             "The SI state (cassette, root) that energy / gradient / optimize follow: the first "
+             "root of the first nonempty SI_REKS_GRAD list, else the lowest pair root of the "
+             "first cassette with SI_REKS_NAC pairs; (-1, -1) = the SA-REKS ensemble.")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
         .def("get_microstate_label", &scf::REKS::get_microstate_label,

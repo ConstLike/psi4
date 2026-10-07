@@ -85,7 +85,11 @@ for row, (I, J) in enumerate([(0, 1), (0, 2), (1, 2)]):
 compare_values(0.1297, float(np.linalg.norm(nac[0, 1].sum(axis=0))), 4, "NAC 0 1: |sum_A d_A| nonzero")  #TEST
 
 # Reversed pair NAC: d_10 = -s d_01, s = relative S0*S1 phase of the two runs from p_01.
-_, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_nac": [[1, 0]]}, "hf")
+# SI_REKS_GRAD not set: it takes the pair roots [[0, 1]], so S0 is followed.
+g_pair, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_nac": [[[1, 0]]]}, "hf")
+compare_values(ssr(wfn, 0), variable("CURRENT ENERGY"), 12, "NAC only: CURRENT ENERGY = E(S0)")  #TEST
+compare_values(g_s0.np, g_pair.np, 9, "NAC only: gradient() returns the S0 gradient")  #TEST
+compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")), "NAC only: S1 gradient ordered")  #TEST
 d10 = wfn.array_variable("SSR NAC 1 0 CASSETTE 0").np
 s = np.sign(p_vel[0] @ wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0])
 compare_values(-s * nac[0, 1], d10, 9, "NAC [[1, 0]]: d_10 = -s d_01")  #TEST

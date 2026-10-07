@@ -173,19 +173,27 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction);
 
-/// Residual-NAC FON weight w for the adiabatic state pair (I, J), in the sa-FON
-/// DOF space (theory RN FON piece):
-///   w_k = sum_{L,M} a_LI a_MJ sum_D c_LD (dc_MD/dn_k),
-/// summed over shared-determinant pairs (K_i < K_j) and both orderings (L,M) of
-/// each pair, with a_{L,I} = sir.coeffs[I*n_si + L] (n_si = sir.n_states stride).
-/// Returned length sa.size(), indexed like sa (gen-major, then slot- and
-/// comp-ascending) so it aligns with AEffEngine::omega_at / FonSystem::H_nn
-/// with no separate ordering map. The sign follows the formula directly.
-std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
-                                        const reks::SIResult& sir,
-                                        const studio::FONSnapshot& fons,
-                                        int I, int J,
-                                        const std::vector<FonVar>& sa);
+/// Per shared determinant D (row d, holders [row[d], row[d+1])), each in-pool
+/// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_sa + k] = dc_hD/dn_k.
+/// Determinants with fewer than two in-pool holders are omitted.
+struct ResidualFonTable {
+    int n_sa = 0;
+    std::vector<int64_t> row;
+    std::vector<int> pos;
+    std::vector<double> c;
+    std::vector<double> dc;
+};
+ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
+                                    const studio::FONSnapshot& fons,
+                                    const std::vector<FonVar>& sa);
+
+/// Residual-NAC FON weight w for the adiabatic state pair (I, J):
+///   w_k = sum_D sum_{h != h' in D} a_hI c_hD a_h'J dc_h'D/dn_k
+///       = sum_D [ (sum_h a_hI c_hD)(sum_h' a_h'J dc_h'D/dn_k) - sum_h a_hI a_hJ c_hD dc_hD/dn_k ],
+/// with a_hI = sir.coeffs[I*n_si + pos[h]], n_si = sir.n_states. Length n_sa,
+/// indexed like the `sa` the table was built from.
+std::vector<double> residual_fon_weight(const ResidualFonTable& table,
+                                        const reks::SIResult& sir, int I, int J);
 
 /// Non-redundant orbital rotation space: core-active, core-virtual,
 /// active-virtual and active-active pairs (p < q, MO indices). Core-core and

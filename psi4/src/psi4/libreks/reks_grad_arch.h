@@ -417,28 +417,38 @@ struct GradDeck {
     }
 };
 
+/// Coupling pairs ordered for one SI cassette: directed root pairs (I, J), and
+/// all = every (I < J) pair over the cassette's gradient-ordered roots.
+struct NacOrder {
+    std::vector<std::array<int, 2>> pairs;
+    bool all = false;
+    bool empty() const { return pairs.empty() && !all; }
+};
+
+/// The followed state of a request as (cassette, root), {-1, -1} = the SA
+/// ensemble: the FIRST-LISTED root of the first nonempty gradient order list
+/// ({-1} = all -> root 0), else the lowest pair root of the first cassette
+/// with listed pairs.
+std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
+                                  const std::vector<NacOrder>& nac_orders);
+
 /// Build the response deck. orders[e] lists the gradient roots of cassette e,
 /// prop_orders[e] the property roots ({-1} = all physical roots in either);
-/// a root in both is one target with both flags. The followed target is the
-/// FIRST-LISTED root of the first nonempty gradient order list ({-1} follows
-/// the lowest root); a deck without gradient or NAC targets has followed = -1.
-/// Targets are stored sorted. Validates every root against its cassette's
-/// n_physical, warns on quasi-degenerate roots (|E_m - E_k| < degen_tol
-/// against any other physical root), and derives the v-range via SA
-/// geminals_active and fon_relax::relax_groups over the union cassette.
+/// a root in both is one target with both flags. The followed target is
+/// followed_state(orders, nac_orders); a deck without gradient or NAC targets
+/// has followed = -1. Targets are stored sorted by (cassette, root).
+/// Validates every root against its cassette's n_physical, warns on
+/// quasi-degenerate roots (|E_m - E_k| < degen_tol against any other physical
+/// root), and derives the v-range via SA geminals_active and
+/// fon_relax::relax_groups over the union cassette.
 ///
-/// nac_orders lists directed root pairs (I, J) of the NAC cassette -- the
-/// first cassette with a nonempty order list, or cassette 0 when every list
-/// is empty (pair-only request; the followed target is then the lowest
-/// pair-referenced root). nac_all = every (I < J) pair over the explicitly
-/// ordered roots of the NAC cassette. Pair roots must be physical (sentinel
-/// and out-of-range roots raise) and distinct; unordered duplicates collapse
-/// to the first listing. Pair roots missing from targets are synthesized
-/// without the degen_tol warning: the pair primitives (numerator, gap) stay
-/// well-defined at a degeneracy, unlike an individual state gradient.
-/// The NAC cassette of a request: the first cassette with a nonempty order list, else 0.
-int nac_cassette(const std::vector<std::vector<int>>& orders);
-
+/// nac_orders[e] lists the coupling pairs of SI cassette e; nac_pairs are
+/// stored cassette-ascending, then by (min, max) root. Pair roots must be
+/// physical (sentinel and out-of-range roots raise) and distinct; unordered
+/// duplicates within a cassette collapse to the first listing. Pair roots
+/// missing from targets are synthesized without the degen_tol warning: the
+/// pair primitives (numerator, gap) stay well-defined at a degeneracy, unlike
+/// an individual state gradient.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
@@ -446,8 +456,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
-                        const std::vector<std::array<int, 2>>& nac_orders = {},
-                        bool nac_all = false);
+                        const std::vector<NacOrder>& nac_orders = {});
 
 }  // namespace grad
 }  // namespace studio

@@ -3682,34 +3682,54 @@ REKS::ResponseRequest REKS::parse_response_request() const {
         for (int e = 0; e < n; ++e)
             req.prop_orders.push_back(parse_state_list(src[e], cassette_spin2(si_cassettes_[e]), e));
     }
-    // SI_REKS_NAC: [I, J] root-pair entries, or the single entry ALL.
+    // SI_REKS_NAC: element e = the coupling pairs of SI cassette e, a list of
+    // [I, J] root pairs or the string ALL.
     {
         Data& src = options_["SI_REKS_NAC"];
         const int n = static_cast<int>(src.size());
-        for (int i = 0; i < n; ++i) {
-            const std::string t = src[i].type();
+        if (n > static_cast<int>(si_cassettes_.size()))
+            reks::report::input_error("SI_REKS_NAC: " + std::to_string(n) + " list(s) for " +
+                                      std::to_string(si_cassettes_.size()) + " SI cassette(s).");
+        const std::string form = "; SI_REKS_NAC lists the pairs of each SI cassette, "
+                                 "[[[I, J], ...], ...], or ALL in place of a cassette's list.";
+        req.nac_orders.resize(n);
+        for (int e = 0; e < n; ++e) {
+            const std::string t = src[e].type();
             if (t == "string" || t == "istring") {
-                std::string s = src[i].to_string();
+                std::string s = src[e].to_string();
                 std::transform(s.begin(), s.end(), s.begin(),
                                [](unsigned char c) { return std::toupper(c); });
                 if (s != "ALL")
-                    reks::report::input_error("SI_REKS_NAC: unknown entry '" + src[i].to_string() +
-                                              "'; entries are [I, J] state pairs or the single "
-                                              "entry ALL.");
-                req.nac_all = true;
+                    reks::report::input_error("SI_REKS_NAC: unknown entry '" + src[e].to_string() +
+                                              "' for cassette " + std::to_string(e) + form);
+                req.nac_orders[e].all = true;
             } else if (t == "array") {
-                if (src[i].size() != 2)
-                    reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(i) + " has " +
-                                              std::to_string(src[i].size()) +
-                                              " element(s); a state pair is [I, J].");
-                req.nac_orders.push_back({src[i][0].to_integer(), src[i][1].to_integer()});
+                for (int i = 0; i < static_cast<int>(src[e].size()); ++i) {
+                    const std::string where =
+                        "SI_REKS_NAC: cassette " + std::to_string(e) + " entry " + std::to_string(i);
+                    if (src[e][i].type() != "array")
+                        reks::report::input_error(where + " is not an [I, J] state pair" + form);
+                    if (src[e][i].size() != 2)
+                        reks::report::input_error(where + " has " + std::to_string(src[e][i].size()) +
+                                                  " element(s); a state pair is [I, J].");
+                    req.nac_orders[e].pairs.push_back(
+                        {src[e][i][0].to_integer(), src[e][i][1].to_integer()});
+                }
             } else {
-                reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(i) +
-                                          " is neither an [I, J] state pair nor ALL.");
+                reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(e) +
+                                          " is neither a list of [I, J] state pairs nor ALL" + form);
             }
         }
-        if (req.nac_all && n > 1)
-            reks::report::input_error("SI_REKS_NAC: ALL must be the only entry.");
+    }
+    // SI_REKS_GRAD not set: grad_orders[e] = the ascending pair roots of nac_orders[e].
+    if (!options_["SI_REKS_GRAD"].has_changed() && req.any_nac()) {
+        req.grad_orders.assign(req.nac_orders.size(), {});
+        for (size_t e = 0; e < req.nac_orders.size(); ++e) {
+            std::vector<int>& roots = req.grad_orders[e];
+            for (const auto& p : req.nac_orders[e].pairs) roots.insert(roots.end(), p.begin(), p.end());
+            std::sort(roots.begin(), roots.end());
+            roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+        }
     }
     return req;
 }
@@ -3795,60 +3815,51 @@ void REKS::print_requests(const ResponseRequest& req) const {
         }
     }
 
-    const bool nac = req.nac_all || !req.nac_orders.empty();
-    int e_first = -1;
-    for (size_t e = 0; e < req.grad_orders.size() && e_first < 0; ++e)
-        if (!req.grad_orders[e].empty()) e_first = static_cast<int>(e);
-    if (e_first >= 0 || nac) {
-        // NAC pairs live in the first cassette with gradient roots, else cassette 0.
-        const int e_nac = e_first >= 0 ? e_first : 0;
-        std::string pairs;
-        std::vector<int> partners;
-        if (req.nac_all) pairs = "all pairs of the gradient states";
-        for (const auto& p : req.nac_orders) {
-            pairs += (pairs.empty() ? "" : ", ") +
-                     reks::report::nac_label(cassette_spin2(si_cassettes_[e_nac]), p[0], p[1], e_nac);
-            for (int m : p) {
-                const auto& g = e_nac < static_cast<int>(req.grad_orders.size())
-                                    ? req.grad_orders[e_nac] : std::vector<int>{};
-                const bool all = g.size() == 1 && g[0] == -1;
-                if (!all && std::find(g.begin(), g.end(), m) == g.end() &&
-                    std::find(partners.begin(), partners.end(), m) == partners.end())
-                    partners.push_back(m);
-            }
-        }
-        reks::report::append_subsection(buf, "Gradient request");
-        const int n_rows = std::max(static_cast<int>(req.grad_orders.size()), e_nac + 1);
+    const bool nac = req.any_nac();
+    const std::array<int, 2> follow =
+        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders);
+    if (follow[0] >= 0) {
         auto roots_of = [&](int e) {
             return e < static_cast<int>(req.grad_orders.size()) ? req.grad_orders[e]
                                                                  : std::vector<int>{};
         };
-        // Followed state (make_grad_deck): the first root listed in the first nonempty
-        // order list (all -> the lowest), else the lowest root of the NAC pairs.
-        int follow_root = -1;
-        if (e_first >= 0) {
-            const int m = req.grad_orders[e_first][0];
-            follow_root = m == -1 ? 0 : m;
-        } else {
-            for (const auto& p : req.nac_orders)
-                for (int m : p) follow_root = follow_root < 0 ? m : std::min(follow_root, m);
+        // Per cassette: its NAC pairs and the pair roots it does not order (partners).
+        const int n_rows = static_cast<int>(
+            std::max(req.grad_orders.size(), req.nac_orders.size()));
+        std::vector<std::string> pairs(n_rows);
+        std::vector<std::array<int, 2>> partners;
+        for (int e = 0; e < static_cast<int>(req.nac_orders.size()); ++e) {
+            const auto& o = req.nac_orders[e];
+            if (o.all) pairs[e] = "all pairs of the gradient states";
+            const std::vector<int> g = roots_of(e);
+            const bool all = g.size() == 1 && g[0] == -1;
+            for (const auto& p : o.pairs) {
+                pairs[e] += (pairs[e].empty() ? "" : ", ") +
+                            reks::report::nac_label(cassette_spin2(si_cassettes_[e]), p[0], p[1], e);
+                for (int m : p) {
+                    const std::array<int, 2> em{e, m};
+                    if (!all && std::find(g.begin(), g.end(), m) == g.end() &&
+                        std::find(partners.begin(), partners.end(), em) == partners.end())
+                        partners.push_back(em);
+                }
+            }
         }
-        const int follow_e = e_first >= 0 ? e_first : e_nac;
+        reks::report::append_subsection(buf, "Gradient request");
         auto marked_states = [&](int e, const std::vector<int>& roots) {
-            if (e != follow_e) return states(e, roots);
-            if (roots.size() == 1 && roots[0] == -1) return "all (" + label(e, follow_root) + " *)";
+            if (e != follow[0]) return states(e, roots);
+            if (roots.size() == 1 && roots[0] == -1) return "all (" + label(e, follow[1]) + " *)";
             std::string s;
             for (size_t i = 0; i < roots.size(); ++i)
-                s += (i ? ", " : "") + label(e, roots[i]) + (roots[i] == follow_root ? " *" : "");
+                s += (i ? ", " : "") + label(e, roots[i]) + (roots[i] == follow[1] ? " *" : "");
             return s;
         };
         std::vector<std::vector<std::string>> rows;
         for (int e = 0; e < n_rows; ++e) {
             const std::vector<int> roots = roots_of(e);
-            if (roots.empty() && !(nac && e == e_nac)) continue;
+            if (roots.empty() && pairs[e].empty()) continue;
             const std::string s = roots.empty() ? "-" : marked_states(e, roots);
             if (nac)
-                rows.push_back({std::to_string(e), s, e == e_nac ? pairs : std::string()});
+                rows.push_back({std::to_string(e), s, pairs[e]});
             else
                 rows.push_back({std::to_string(e), s});
         }
@@ -3857,12 +3868,11 @@ void REKS::print_requests(const ResponseRequest& req) const {
         else
             request_table({"Cassette", "States"}, rows);
         reks::report::append_legend(
-            buf, std::string("States = SI states whose nuclear gradient is computed.") +
-                     (follow_root >= 0 ? " * = followed state, returned by gradient()."
-                                       : ""));
-        for (int m : partners)
+            buf, "States = SI states whose nuclear gradient is computed. * = followed state, "
+                 "returned by gradient().");
+        for (const auto& em : partners)
             put("      %s%s (cassette %d) added to the gradient targets (NAC partner).\n",
-                label(e_nac, m).c_str(), e_first < 0 && m == follow_root ? " *" : "", e_nac);
+                label(em[0], em[1]).c_str(), em == follow ? " *" : "", em[0]);
     }
     if (!buf.empty()) buf.push_back('\n');
     outfile->Printf(buf);
@@ -4164,7 +4174,7 @@ void REKS::compute_si() {
     // orders coupling pairs, or SI_REKS_PROPERTY_FOR names states.
     if (si_response_requested() && !si_results_.empty()) {
         const ResponseRequest& req = response_req;
-        const bool any_nac = req.nac_all || !req.nac_orders.empty();
+        const bool any_nac = req.any_nac();
         const bool any_prop = req.any_properties();
         bool any = req.any();
         // The deck is built against the SA cassette, so the gradient catalog is
@@ -4188,8 +4198,7 @@ void REKS::compute_si() {
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
                 catalog_, sa_cassette_, si_cassettes_, si_results_, req.grad_orders,
-                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders,
-                req.nac_all);
+                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders);
             grad_deck_built_ = true;
         }
     }
@@ -4665,9 +4674,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             need[pr.cassette] = std::max({need[pr.cassette], pr.I + 1, pr.J + 1});
         std::vector<std::vector<double>> adiab(si_cassettes_.size());
         std::vector<int> stride(si_cassettes_.size(), 0);
+        std::vector<reks::cpreks::ResidualFonTable> fon_table(si_cassettes_.size());
         for (size_t ce = 0; ce < si_cassettes_.size(); ++ce) {
             if (need[ce] == 0) continue;
             const auto& sir = si_results_[ce];
+            fon_table[ce] = reks::cpreks::residual_fon_table(
+                si_cassettes_[ce], reel_.fon_state[si_cassettes_[ce].sector()], fsys.sa);
             std::vector<double>& kept = post_si_reuse_.rho_adiab[ce];
             if (!kept.empty() && need[ce] <= sir.n_prop) {
                 adiab[ce] = std::move(kept);
@@ -4685,9 +4697,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             const auto& sir = si_results_[ce];
             pair_M_active.push_back(reks::rdm::residual_antisym_block(
                 adiab[ce], pr.I, pr.J, stride[ce], cassette.n_active_orbitals()));
-            pair_w.push_back(reks::cpreks::residual_fon_weight(
-                cassette, sir, reel_.fon_state[cassette.sector()], pr.I, pr.J,
-                fsys.sa));
+            pair_w.push_back(reks::cpreks::residual_fon_weight(fon_table[ce], sir, pr.I, pr.J));
         }
     }
     std::vector<reks::cpreks::PairResidual> pair_resids;

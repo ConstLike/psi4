@@ -2097,20 +2097,13 @@ def scf_helper(name, post_scf=True, **kwargs):
         for pv in ["SCF TOTAL ENERGY", "CURRENT ENERGY", "CURRENT REFERENCE ENERGY"]:
             obj.set_variable(pv, e_scf)
 
-    # REKS: SI_REKS_GRAD's followed target (the FIRST-LISTED root of the first
-    # nonempty cassette order; -1 = all -> lowest) redirects CURRENT ENERGY onto
-    # that adiabatic SI state, so energy / gradient / optimize follow that
-    # surface; SCF TOTAL ENERGY stays the SA-REKS energy.
+    # REKS: CURRENT ENERGY <- energy of the followed adiabatic SI state
+    # (REKS.followed_state); SCF TOTAL ENERGY stays the SA-REKS energy.
     reks_followed = None
-    if isinstance(scf_wfn, core.REKS) and core.has_option_changed('SCF', 'SI_REKS_GRAD'):
-        followed = None
-        for cassette, inner in enumerate(core.get_option('SCF', 'SI_REKS_GRAD')):
-            if inner:
-                k = int(round(inner[0]))
-                followed = (cassette, 0 if k == -1 else k)
-                break
-        if followed is not None:
-            cassette, k = followed
+    if isinstance(scf_wfn, core.REKS) and (core.has_option_changed('SCF', 'SI_REKS_GRAD')
+                                           or core.has_option_changed('SCF', 'SI_REKS_NAC')):
+        cassette, k = scf_wfn.followed_state()
+        if cassette >= 0:
             # The cassette publishes its energies under the name of its run sector.
             n_sectors = (int(round(scf_wfn.scalar_variable("REKS N SECTORS")))
                          if scf_wfn.has_scalar_variable("REKS N SECTORS") else 1)

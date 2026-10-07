@@ -559,13 +559,14 @@ def energy(name, **kwargs):
 
 def _reks_request_is_sa(kwargs):
     """True when a REKS derivative request targets the SA ensemble (no SI
-    orders in SI_REKS_GRAD). A supplied REKS ref_wfn is authoritative over the
-    live option."""
+    orders in SI_REKS_GRAD, no pairs in SI_REKS_NAC). A supplied REKS ref_wfn
+    is authoritative over the live options."""
     ref = kwargs.get('ref_wfn')
     if isinstance(ref, core.REKS):
         return not ref.has_si_gradient_deck()
-    if core.has_option_changed('SCF', 'SI_REKS_GRAD'):
-        return not any(core.get_option('SCF', 'SI_REKS_GRAD'))
+    for opt in ('SI_REKS_GRAD', 'SI_REKS_NAC'):
+        if core.has_option_changed('SCF', opt) and any(core.get_option('SCF', opt)):
+            return False
     return True
 
 

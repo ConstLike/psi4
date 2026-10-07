@@ -760,57 +760,69 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
     return rhs;
 }
 
-std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
-                                        const reks::SIResult& sir,
-                                        const studio::FONSnapshot& fons,
-                                        int I, int J,
-                                        const std::vector<FonVar>& sa) {
-    const int n_si = sir.n_states;                 // coeffs row stride
-    std::vector<double> w(sa.size(), 0.0);
+ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
+                                    const studio::FONSnapshot& fons,
+                                    const std::vector<FonVar>& sa) {
+    ResidualFonTable table;
+    const int n_sa = static_cast<int>(sa.size());
+    table.n_sa = n_sa;
 
-    // Holders carry run config indices; local_index maps one to its SI position
-    // (coeffs column), -1 outside this pool.
     const studio::SharedDets dets = si_cassette.shared_dets();
-    if (dets.empty()) return w;
+    if (dets.empty() || n_sa == 0) return table;
 
-    // The table is held by determinant: the configs sharing determinant D are the holders
-    // of D's row, so the channel's config pairs are that row's holder pairs. A holder
-    // whose config is outside the SI pool carries zero amplitude and is skipped.
-    std::vector<int64_t> local;   // in-pool holders of the current determinant
+    // Holders of determinant D = configs containing D. local_index maps a holder's run
+    // config index to its SI position, -1 outside the pool (skipped). Per in-pool
+    // holder h: SI position, c_hD, dc_hD/dn_k.
+    table.row.push_back(0);
     for (int d = 0; d < dets.n_rows; ++d) {
-        local.clear();
-        for (int64_t hIdx = dets.row_begin(d); hIdx < dets.row_end(d); ++hIdx)
-            if (si_cassette.local_index(dets.config(hIdx)) >= 0) local.push_back(hIdx);
-        if (local.size() < 2) continue;   // one holder shares this determinant with nobody
+        const size_t first = table.pos.size();
+        for (int64_t hIdx = dets.row_begin(d); hIdx < dets.row_end(d); ++hIdx) {
+            const int p = si_cassette.local_index(dets.config(hIdx));
+            if (p < 0) continue;
+            table.pos.push_back(p);
+            table.c.push_back(0.0);
+            table.dc.resize(table.dc.size() + n_sa);
+            double* dc_h = table.dc.data() + table.dc.size() - n_sa;
+            for (int k = 0; k < n_sa; ++k)
+                si_cassette.eval_shared_det_coeff_jet(dets.term(hIdx), fons, sa[k].gen, sa[k].g,
+                                                      sa[k].comp, table.c.back(), dc_h[k]);
+        }
+        // Fewer than two in-pool holders: no pair, row dropped.
+        if (table.pos.size() - first < 2) {
+            table.pos.resize(first);
+            table.c.resize(first);
+            table.dc.resize(first * n_sa);
+            continue;
+        }
+        table.row.push_back(static_cast<int64_t>(table.pos.size()));
+    }
+    return table;
+}
 
-        for (size_t a = 0; a < local.size(); ++a) {
-            for (size_t b = a + 1; b < local.size(); ++b) {
-                const int64_t ha = local[a];
-                const int64_t hb = local[b];
-                const int li = si_cassette.local_index(dets.config(ha));
-                const int lj = si_cassette.local_index(dets.config(hb));
-                const double aKi_I = sir.coeffs[static_cast<size_t>(I) * n_si + li];
-                const double aKj_J = sir.coeffs[static_cast<size_t>(J) * n_si + lj];
-                const double aKj_I = sir.coeffs[static_cast<size_t>(I) * n_si + lj];
-                const double aKi_J = sir.coeffs[static_cast<size_t>(J) * n_si + li];
-
-                for (size_t k = 0; k < sa.size(); ++k) {
-                    const int gen  = sa[k].gen;
-                    const int g    = sa[k].g;
-                    const int comp = sa[k].comp;
-                    double c_bra = 0.0, dc_bra = 0.0;  // c_{K_i,D}, dc_{K_i,D}/dn_k
-                    double c_ket = 0.0, dc_ket = 0.0;  // c_{K_j,D}, dc_{K_j,D}/dn_k
-                    si_cassette.eval_shared_det_coeff_jet(dets.term(ha), fons,
-                                                          gen, g, comp, c_bra, dc_bra);
-                    si_cassette.eval_shared_det_coeff_jet(dets.term(hb), fons,
-                                                          gen, g, comp, c_ket, dc_ket);
-                    // (L=K_i, M=K_j): a_{K_i,I} a_{K_j,J} c_{K_i,D} dc_{K_j,D}/dn_k
-                    // (L=K_j, M=K_i): a_{K_j,I} a_{K_i,J} c_{K_j,D} dc_{K_i,D}/dn_k
-                    w[k] += aKi_I * aKj_J * c_bra * dc_ket +
-                            aKj_I * aKi_J * c_ket * dc_bra;
-                }
+std::vector<double> residual_fon_weight(const ResidualFonTable& table,
+                                        const reks::SIResult& sir, int I, int J) {
+    const int n_si = sir.n_states;                 // coeffs row stride
+    const int n_sa = table.n_sa;
+    std::vector<double> w(static_cast<size_t>(n_sa), 0.0);
+    std::vector<double> u(static_cast<size_t>(n_sa));
+    const double* a_I = sir.coeffs.data() + static_cast<size_t>(I) * n_si;
+    const double* a_J = sir.coeffs.data() + static_cast<size_t>(J) * n_si;
+    for (size_t d = 0; d + 1 < table.row.size(); ++d) {
+        double t = 0.0;                            // sum_h a_hI c_hD
+        std::fill(u.begin(), u.end(), 0.0);        // sum_h a_hJ dc_hD/dn_k
+        for (int64_t h = table.row[d]; h < table.row[d + 1]; ++h) {
+            const double aI = a_I[table.pos[h]];
+            const double aJ = a_J[table.pos[h]];
+            const double* dc_h = table.dc.data() + h * n_sa;
+            const double aIc = aI * table.c[h];
+            const double diag = aIc * aJ;
+            t += aIc;
+            for (int k = 0; k < n_sa; ++k) {
+                u[k] += aJ * dc_h[k];
+                w[k] -= diag * dc_h[k];
             }
         }
+        for (int k = 0; k < n_sa; ++k) w[k] += t * u[k];
     }
     return w;
 }
