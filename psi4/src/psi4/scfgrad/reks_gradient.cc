@@ -670,13 +670,13 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                 c.second->print_atom_vector();
             }
         if (energy_like) {
-            const FieldStats st = field_stats(*total);
+            const bool sa = d.kind == SweepKind::SA;
+            const std::string state = sa ? std::string("the SA-REKS ensemble") : state_in(d.cassette, d.root);
+            if (d.followed) followed_state = state;
             if (report) {
-                const bool sa = d.kind == SweepKind::SA;
-                const std::string state = sa ? std::string("the SA-REKS ensemble") : state_in(d.cassette, d.root);
+                const FieldStats st = field_stats(*total);
                 const std::string heading =
                     sa ? state : state_of(d.cassette, d.root) + ", cassette " + std::to_string(d.cassette);
-                if (d.followed) followed_state = state;
                 std::string buf;
                 reks::report::append_printf(buf, "%s  ==> Gradient of %s <==\n\n      E = %.12f Eh\n\n",
                                             heading_gap.c_str(), heading.c_str(), d.E);
@@ -732,13 +732,13 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
 
     if (!followed_total) throw PSIEXCEPTION("reks_gradient: no followed target.");
 
-    // The returned gradient in Psi4's standard block, then the References of the run.
-    if (report) {
+    // Returned gradient block at every report level; References appended when report is set.
+    {
         std::string buf;
         reks::report::append_printf(buf, "%s  ==> Returned gradient <==\n\n", heading_gap.c_str());
         append_psi4_gradient_block(buf, *followed_total);
         reks::report::append_legend(buf, "Returned gradient of " + followed_state + ".");
-        buf += wfn->references_block(any_nac);
+        if (report) buf += wfn->references_block(any_nac);
         outfile->Printf(buf);
     }
 

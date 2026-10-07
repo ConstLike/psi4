@@ -557,6 +557,20 @@ def energy(name, **kwargs):
         return core.variable('CURRENT ENERGY')
 
 
+def _reks_grad_orders():
+    """SI_REKS_GRAD as one list of roots per SI cassette, [[k, ...], ...]; empty
+    when unset. A scalar element is an input error."""
+    if not core.has_option_changed('SCF', 'SI_REKS_GRAD'):
+        return []
+    orders = core.get_option('SCF', 'SI_REKS_GRAD')
+    for e, inner in enumerate(orders):
+        if not isinstance(inner, list):
+            raise ValidationError(
+                f"SI_REKS_GRAD: element {e} ({inner!r}) is not a list; SI_REKS_GRAD lists the "
+                "roots of each SI cassette, [[k, ...], ...], e.g.:\n    set si_reks_grad [[1]]")
+    return orders
+
+
 def _reks_request_is_sa(kwargs):
     """True when a REKS derivative request targets the SA ensemble (no SI
     orders in SI_REKS_GRAD, no pairs in SI_REKS_NAC). A supplied REKS ref_wfn
@@ -564,9 +578,10 @@ def _reks_request_is_sa(kwargs):
     ref = kwargs.get('ref_wfn')
     if isinstance(ref, core.REKS):
         return not ref.has_si_gradient_deck()
-    for opt in ('SI_REKS_GRAD', 'SI_REKS_NAC'):
-        if core.has_option_changed('SCF', opt) and any(core.get_option('SCF', opt)):
-            return False
+    if any(_reks_grad_orders()):
+        return False
+    if core.has_option_changed('SCF', 'SI_REKS_NAC') and any(core.get_option('SCF', 'SI_REKS_NAC')):
+        return False
     return True
 
 
@@ -652,11 +667,8 @@ def gradient(name, **kwargs):
             # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid,
             # range-separated) functional (MGGA has no f_xc kernel in the
             # response solve), a JK-derivative engine, an emitted gradient
-            # catalog for the variant, and an SI pool to target. Any number of
-            # ordered roots; the followed (first-listed) target's gradient is
-            # returned, every order is published.
-            _reks_orders = (core.get_option('SCF', 'SI_REKS_GRAD')
-                            if core.has_option_changed('SCF', 'SI_REKS_GRAD') else [])
+            # catalog for the variant, and an SI pool to target.
+            _reks_orders = _reks_grad_orders()
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_spec = core.get_option('SCF', 'REKS')
             # Per-geminal widths name the blob file, so a width variant has to be
@@ -665,16 +677,18 @@ def gradient(name, **kwargs):
                             in core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')]
                            if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS')
                            else [])
-            # 'reks' is [N, M]; the spin manifold is named by SA_REKS_2SPIN (or its
-            # alias), and its absence means the run binds to the lowest one, 2S = 0.
+            # 'reks' is [N, M]; the spin manifold is SA_REKS_2SPIN (or its alias),
+            # default the lowest, 2S = 0.
             _reks_2spin = []
             for _reks_spin_opt in ('SA_REKS_2SPIN', 'REKS_SA_2SPIN'):
                 if core.has_option_changed('SCF', _reks_spin_opt):
                     _reks_2spin = core.get_option('SCF', _reks_spin_opt)
                     break
             _reks_spin = int(round(_reks_2spin[0])) if len(_reks_2spin) else 0
-            _reks_catalog = (len(_reks_spec) == 2
-                             and core.reks_si_grad_catalog_available(
+            # A 'reks' value other than [N, M] names no catalog; the SCF input check
+            # reports it, so it is not counted as a missing gradient catalog here.
+            _reks_catalog = (len(_reks_spec) != 2
+                             or core.reks_si_grad_catalog_available(
                                  int(round(_reks_spec[0])), int(round(_reks_spec[1])),
                                  _reks_spin, _reks_units))
             _reks_is_hf = lowername in ('hf', 'scf')

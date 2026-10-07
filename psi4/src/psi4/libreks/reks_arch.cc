@@ -1294,19 +1294,30 @@ static std::pair<int, int> name_scan_range(const Catalog& s) {
     return {start, start + s.sector_config_count()};
 }
 
+// Case folding of user tokens and catalog names: catalog names are not uniformly uppercase (a
+// geminal wider than 2 orbitals carries lowercase sub-pair letters, OSSa1/OSSb1/...).
+static char fold(char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
+
+static std::string folded(std::string t) {
+    std::transform(t.begin(), t.end(), t.begin(), fold);
+    return t;
+}
+
+// upper (already folded) == fold(nm).
+static bool fold_equal(const std::string& upper, const char* nm) {
+    size_t i = 0;
+    for (; nm[i] != '\0'; ++i)
+        if (i >= upper.size() || fold(nm[i]) != upper[i]) return false;
+    return i == upper.size();
+}
+
+// Config index in the bound sector's block whose label equals name (case-insensitive), -1 if none.
 int find_config_index(const Catalog& s, const std::string& name) {
-    // Query and catalog name are both folded: catalog names are not uniformly uppercase (a
-    // geminal wider than 2 orbitals carries lowercase sub-pair letters, OSSa1/OSSb1/...).
-    auto to_upper = [](std::string t) {
-        std::transform(t.begin(), t.end(), t.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        return t;
-    };
-    const std::string upper = to_upper(name);
+    const std::string upper = folded(name);
     const auto [begin, end] = name_scan_range(s);
     for (int K = begin; K < end; ++K) {
         const char* nm = s.config_label(K);
-        if (nm && upper == to_upper(nm)) return K;
+        if (nm && fold_equal(upper, nm)) return K;
     }
     return -1;
 }
@@ -1413,9 +1424,8 @@ static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
 static bool glob_match(const char* pat, const char* str) {
     const char* star = nullptr;
     const char* mark = nullptr;
-    auto upper = [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); };
     while (*str != '\0') {
-        if (*pat == '?' || (*pat != '\0' && upper(*pat) == upper(*str))) {
+        if (*pat == '?' || (*pat != '\0' && fold(*pat) == fold(*str))) {
             ++pat;
             ++str;
         } else if (*pat == '*') {
@@ -1528,9 +1538,7 @@ static std::map<int, std::vector<int>> scheme_cycle_types(const Catalog& s,
 }
 
 std::vector<int> expand_config_token(const Catalog& s, const std::string& token) {
-    std::string up = token;
-    std::transform(up.begin(), up.end(), up.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    const std::string up = folded(token);
 
     // The spin-projected base, and name patterns.
     const bool is_pattern =
@@ -1606,10 +1614,10 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
         for (int K = begin; K < end; ++K) out.push_back(K);
         return out;
     }
-    // A config type name, matched as spelled by the catalog.
+    // Config type name (OSSa, Ta), case-insensitive.
     for (int K = begin; K < end; ++K) {
         const char* nm = s.config_type_name(K);
-        if (nm != nullptr && up == nm) out.push_back(K);
+        if (nm != nullptr && fold_equal(up, nm)) out.push_back(K);
     }
     return out;
 }

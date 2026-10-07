@@ -337,10 +337,10 @@ bool FonStep::relax(FonStepContext& ctx) {
         return true;
     }
 
-    constexpr double fon_bnd_margin = 1e-8;
-    // Per-generation FON floor: REKS_<G>_FON if set (>= 0), else open lower 1e-8.
+    // Box [lo, 2 - margin]: lo = REKS_<G>_FON if set (>= 0), else the margin.
+    const double fon_upper = cfg_.upper_bound;
     auto fon_lower = [&](int gen) {
-        return ctx.fon_lower[gen] >= 0.0 ? ctx.fon_lower[gen] : 1e-8;
+        return ctx.fon_lower[gen] >= 0.0 ? ctx.fon_lower[gen] : cfg_.lower_bound;
     };
 
     // gen-0 crossing record, keyed by the aggregate pair position (union of all
@@ -350,12 +350,11 @@ bool FonStep::relax(FonStepContext& ctx) {
     std::vector<char> crossed(P, 0);
     std::vector<double> swap_before(P, 0.0), swap_after(P, 0.0);
 
-    // Per-(sector, generation) joint multidim Newton-Raphson. The joint Hessian carries
-    // the within-block off-diagonal FON-FON coupling (compute_mixed_weight_derivs). The
-    // FON-FON Hessian is block-diagonal across (sector, generation), so the loop order
-    // is irrelevant; each solve holds the other blocks fixed at their snapshot value.
-    // A config's weight depends only on its own sector's FONs, so each block solves
-    // against its sector's snapshot.
+    // Per-(sector, generation) joint Newton-Raphson over the block's FONs, including the
+    // within-block off-diagonal FON-FON Hessian (compute_mixed_weight_derivs). The FON-FON
+    // Hessian is block-diagonal across (sector, generation) and a config's weight depends
+    // only on its own sector's FONs, so each block solves against its sector's snapshot
+    // with the other blocks fixed; the loop order is irrelevant.
     for (int sec = 0; sec < n_sec; ++sec) {
         if (reports(4) && n_sec > 1)
             outfile->Printf("  [GVB-FON] iter=%d sector %d\n", iteration, sec);
@@ -388,8 +387,8 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             // Snap to the boundary only on a fresh crossing (per free DOF).
             for (int k = 0; k < n_dof_gen; ++k) {
-                if (res.fon[k] >= 2.0 - fon_bnd_margin && x0[k] < 2.0 - fon_bnd_margin)
-                    res.fon[k] = 2.0 - fon_bnd_margin;
+                if (res.fon[k] >= fon_upper && x0[k] < fon_upper)
+                    res.fon[k] = fon_upper;
                 if (res.fon[k] <= lo && x0[k] > lo)
                     res.fon[k] = lo;
             }

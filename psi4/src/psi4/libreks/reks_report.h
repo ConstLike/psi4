@@ -47,9 +47,6 @@ class JK;
 namespace reks {
 namespace report {
 
-/// Lowest-energy microstates listed in the run report; the full list needs level 3.
-inline constexpr int kMicrostateReportRows = 15;
-
 /// Largest SI matrix printed in the run report; wider ones need level 4. An nsi x nsi
 /// matrix costs ceil(nsi/kSIBlockColumns) * (nsi+1) lines.
 inline constexpr int kSIMatrixReportDim = 150;
@@ -351,8 +348,7 @@ void print_ci_topography(const CITopography& t, const std::string& label_A,
 
 /// Microstate energies sorted ascending. E_L is the global microstate energy
 /// array (indexed by global L); the k-th row reads E_L[studio_L_indices[k]].
-/// Level 2 lists the kMicrostateReportRows lowest and counts the rest, level 3 lists
-/// the whole pool.
+/// Lists the whole pool.
 void print_microstate_energies(const studio::Cassette&      sa_cassette,
                                const std::vector<int>&    studio_L_indices,
                                const std::vector<double>& E_L);

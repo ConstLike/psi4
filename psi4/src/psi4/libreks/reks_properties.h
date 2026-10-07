@@ -182,6 +182,16 @@ std::vector<std::string> atom_labels(const Molecule& mol);
 /// Theta = Q - tr(Q)/3 * 1 of a quadrupole packed xx,xy,xz,yy,yz,zz.
 std::array<double, 6> traceless(const std::array<double, 6>& q);
 
+/// Dipole table: one row per label, sym_x, sym_y, sym_z, |sym| [e a0] and |sym| [D]
+/// (sym = "mu" or "dmu"); label column of width w.
+void append_dipole_table(std::string& buf, int w, const char* sym, const std::vector<std::string>& labels,
+                         const std::vector<std::array<double, 3>>& mu);
+
+/// Quadrupole table: per label the rows Q_ij and Q_tl_ij = traceless(Q), columns
+/// xx, xy, xz, yy, yz, zz; label column of width w.
+void append_quadrupole_table(std::string& buf, int w, const std::vector<std::string>& labels,
+                             const std::vector<std::array<double, 6>>& q);
+
 /// Fragment (0-based) of every atom of mol, in the atoms_ order Molecule builds: the
 /// fragments' full-atom ranges in turn, dummy atoms ("X") skipped. Empty for a
 /// molecule of one fragment. Empty, with the reason in `skipped`, when a fragment is

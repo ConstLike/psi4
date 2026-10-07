@@ -87,6 +87,8 @@ using reks::report::reports;
 using reks::report::sector_psivar_name;
 using reks::report::print_text;
 using reks::ScopedStage;
+using reks::properties::append_dipole_table;
+using reks::properties::append_quadrupole_table;
 using reks::properties::atom_fragments;
 using reks::properties::atom_labels;
 using reks::properties::cassette_title;
@@ -94,7 +96,6 @@ using reks::properties::flat_matrix;
 using reks::properties::gauge_mismatch;
 using reks::properties::kGaugeFlagLegend;
 using reks::properties::nuclear_charges;
-using reks::properties::traceless;
 
 namespace {
 
@@ -2187,7 +2188,10 @@ void REKS::reks_common_init() {
 
     // Per-generation FON floor from REKS_<G>_FON (G = N/M/U/V/W/X/Y/Z for gen 0..7).
     // floor >= 0 pins generation g FONs to [floor, fon_floor_max]; -1 disables.
-    constexpr double fon_floor_max = 2.0 - 1e-8;
+    const double fon_bound_margin = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
+    if (!(fon_bound_margin > 0.0 && fon_bound_margin < 1.0))
+        reks::report::input_error("REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).", false);
+    const double fon_floor_max = 2.0 - fon_bound_margin;
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
         char up = static_cast<char>(reks::studio::generation_letter(gen) - 'a' + 'A');
         std::string opt = std::string("REKS_") + up + "_FON";
@@ -2211,7 +2215,7 @@ void REKS::reks_common_init() {
     fon_micro_cfg_.max_ls_iter     = options_.get_int   ("REKS_FON_MICRO_LS_MAXITER");
     fon_micro_cfg_.convergence_tol = options_.get_double("REKS_FON_MICRO_CONVERGENCE");
     fon_micro_cfg_.min_eigenvalue  = options_.get_double("REKS_FON_MICRO_MIN_EIGENVALUE");
-    fon_micro_cfg_.lower_bound     = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
+    fon_micro_cfg_.lower_bound     = fon_bound_margin;
     fon_micro_cfg_.upper_bound     = 2.0 - fon_micro_cfg_.lower_bound;
     fon_micro_cfg_.collect_history = false;
     fon_step_ = std::make_unique<reks::FonStep>();
@@ -2276,7 +2280,7 @@ void REKS::reks_common_init() {
         reks::report::input_error(
             "REKS: the spin element was removed; 'reks' is [N, M] (2 elements). "
             "Select spin manifolds with SA_REKS_2SPIN / SI_REKS_2SPIN "
-            "(e.g. a triplet-manifold run: sa_reks_2spin [2]).");
+            "(e.g. the triplet states on the default SA ensemble: si_reks_2spin [2]).");
     }
     if (options_["REKS"].size() != 2) {
         reks::report::input_error(
@@ -2532,7 +2536,6 @@ void REKS::reks_common_init() {
         std::vector<int> Ks;
     };
     std::vector<SaBlockBind> sa_blocks;
-    bool sa_default_deferred = false;  // default pool lands on run sector 0 (resolved below)
 
     const bool have_sa       = alias_changed(options_, "SA_REKS_CONFIGS", "REKS_SA_CONFIGS");
     const bool have_sa_2spin = alias_changed(options_, "SA_REKS_2SPIN", "REKS_SA_2SPIN");
@@ -2553,8 +2556,8 @@ void REKS::reks_common_init() {
                     std::to_string(n_blocks) + " typed SA block(s) in SA_REKS_CONFIGS; "
                     "lengths must match.";
                 if (n_blocks == 0)
-                    msg += " To request the default pool of manifold x, OMIT sa_reks_configs "
-                           "and set sa_reks_2spin [x].";
+                    msg += " To take the default SA pool (2S=0 PPS + OSS), OMIT sa_reks_configs "
+                           "and set sa_reks_2spin [0] or leave it unset.";
                 reks::report::input_error(msg);
             }
             for (int i = 0; i < n_blocks; ++i) {
@@ -2588,14 +2591,25 @@ void REKS::reks_common_init() {
         if (sa_labels.size() != 1) {
             reks::report::input_error(
                 "SA_REKS_2SPIN: " + std::to_string(sa_labels.size()) + " labels but "
-                "SA_REKS_CONFIGS is absent (one synthesized default block); a single "
-                "label [x] puts the default SA pool on manifold x.");
+                "SA_REKS_CONFIGS is absent (one synthesized default block); only "
+                "sa_reks_2spin [0] takes the default SA pool.");
         }
+        // The default SA ensemble is the singlet PPS + OSS pool; a 2S > 0 SA block is
+        // typed explicitly.
+        if (sa_labels[0] != 0)
+            reks::report::input_error(
+                "SA_REKS_2SPIN [" + std::to_string(sa_labels[0]) + "] without SA_REKS_CONFIGS: "
+                "the default SA ensemble is the 2S=0 PPS + OSS pool. For the states of 2S=" +
+                std::to_string(sa_labels[0]) + " on that ensemble, drop SA_REKS_2SPIN and set\n"
+                "    set si_reks_2spin [" + std::to_string(sa_labels[0]) + "]\n"
+                "or type the SA blocks with their manifolds in SA_REKS_CONFIGS.");
         const int b = blob_of_2s("SA_REKS_2SPIN", sa_labels[0]);
         trace_label("SA block", 0, sa_labels[0], false);
         sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
     } else {
-        sa_default_deferred = true;
+        // Default SA ensemble: the 2S=0 PPS + OSS pool, whatever manifolds the SI declares.
+        const int b = blob_of_2s("SA_REKS_CONFIGS", 0);
+        sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
     }
 
     // SI groups bound to blob sectors. 2-level = one implicit group of cassettes;
@@ -2763,9 +2777,7 @@ void REKS::reks_common_init() {
     }
     catalog_.bind(run_to_blob_[0]);
 
-    // Deferred defaults land on run sector 0 (the run's lowest manifold).
-    if (sa_default_deferred)
-        sa_blocks.push_back({run_to_blob_[0], catalog_.sector_sa_default(run_to_blob_[0])});
+    // Deferred SI defaults land on run sector 0 (the run's lowest manifold).
     if (si_implicit_src) {
         const int b = run_to_blob_[0];
         SiGroupBind g{b, {}};
@@ -3655,9 +3667,8 @@ REKS::SweepTarget REKS::build_sa_sweep_target() {
     return sa;
 }
 
-// Post-SCF state interaction: builds SI-only base densities/Focks, relaxes
-// per-sector SI FON, then for each SI cassette solves the generalized
-// eigenproblem H_si c = E S_si c over its configurations K.
+// SI_REKS_GRAD / SI_REKS_PROPERTY_FOR / SI_REKS_NAC -> per-cassette root, state and pair
+// lists; a scalar where a list belongs is an input error.
 REKS::ResponseRequest REKS::parse_response_request() const {
     ResponseRequest req;
     {
@@ -3665,6 +3676,10 @@ REKS::ResponseRequest REKS::parse_response_request() const {
         const int n = static_cast<int>(src.size());
         req.grad_orders.reserve(n);
         for (int i = 0; i < n; ++i) {
+            if (src[i].type() != "array")
+                reks::report::input_error("SI_REKS_GRAD: element " + std::to_string(i) +
+                                          " is not a list; SI_REKS_GRAD lists the roots of each SI "
+                                          "cassette, [[k, ...], ...].");
             std::vector<int> roots;
             const int n_inner = static_cast<int>(src[i].size());
             roots.reserve(n_inner);
@@ -3675,6 +3690,11 @@ REKS::ResponseRequest REKS::parse_response_request() const {
     {
         Data& src = options_["SI_REKS_PROPERTY_FOR"];
         const int n = static_cast<int>(src.size());
+        for (int e = 0; e < n; ++e)
+            if (src[e].type() != "array")
+                reks::report::input_error("SI_REKS_PROPERTY_FOR: element " + std::to_string(e) +
+                                          " is not a list; SI_REKS_PROPERTY_FOR lists the states of "
+                                          "each SI cassette, [[\"S1\", ...], ...].");
         if (n > static_cast<int>(si_cassettes_.size()))
             reks::report::input_error("SI_REKS_PROPERTY_FOR: " + std::to_string(n) +
                                       " list(s) for " + std::to_string(si_cassettes_.size()) +
@@ -3803,8 +3823,10 @@ void REKS::print_requests(const ResponseRequest& req) const {
         const bool props = req.any_properties();
         option("SI_REKS_PROPERTY_FOR",
                "relaxed dipole, quadrupole and atomic charges (density P^r) of the states below", props);
-        option("REKS_EKT", "ionization energies and Dyson orbitals (EKT) of the states below",
-               props && options_.get_bool("REKS_EKT"));
+        option("REKS_EKT",
+               props ? "ionization energies and Dyson orbitals (EKT) of the states below"
+                     : "ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble",
+               options_.get_bool("REKS_EKT"));
         if (props) {
             buf.push_back('\n');
             std::vector<std::vector<std::string>> rows;
@@ -4721,7 +4743,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         rot, fsys, aeff, std::move(xrs), std::move(fon_rhs), book, std::move(cache),
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_,
         static_cast<int>(deck.nac_pairs.size()), options_.get_double("REKS_CPREKS_CONV"),
-        options_.get_int("REKS_CPREKS_MAXITER"), options_.get_int("PRINT"),
+        options_.get_int("REKS_CPREKS_MAXITER"), reports(2) ? options_.get_int("PRINT") : 0,
         reports(4) ? 1 : 0, zvector_header, target_labels);
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
@@ -4928,47 +4950,28 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
 
         put("\n  ==> Relaxed properties, cassette %d <==\n", ce);
 
-        // Row = label (w) + 5 x 13.
-        const int w_mu = std::max(8, lab_w + 2);
-        std::string rule = reks::report::table_rule(w_mu + 5 * 13);
+        std::vector<std::string> head;
+        std::vector<std::array<double, 3>> mu;
+        std::vector<std::array<double, 6>> quad;
+        for (size_t j = i; j < i_end; ++j) {
+            head.push_back(lab(j));
+            mu.push_back(props[j].mu);
+            quad.push_back(props[j].quad);
+        }
+
         reks::report::append_subsection(
             buf, cassette_title(si_cassettes_, cassette, "Dipole moment (relaxed density matrix P^r)"));
-        put("      %-*s%13s%13s%13s%13s%13s\n", w_mu, "State", "mu_x [e a0]", "mu_y [e a0]",
-            "mu_z [e a0]", "|mu| [e a0]", "|mu| [D]");
-        buf.append(rule);
-        for (size_t j = i; j < i_end; ++j) {
-            const auto& m = props[j].mu;
-            const double norm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-            put("      %-*s%13.6f%13.6f%13.6f%13.6f%13.6f\n", w_mu, lab(j).c_str(), m[0], m[1],
-                m[2], norm, norm * pc_dipmom_au2debye);
-        }
-        buf.append(rule);
+        append_dipole_table(buf, std::max(8, lab_w + 2), "mu", head, mu);
         reks::report::append_legend(buf, "Dipole moment of each state with orbital relaxation, mu = -dE/d(field).");
 
-        // Row = state label (w) + tensor label (10) + 6 x 12.
-        const int w_q = std::max(6, lab_w + 2);
-        rule = reks::report::table_rule(w_q + 10 + 6 * 12);
         reks::report::append_subsection(
             buf, cassette_title(si_cassettes_, cassette, "Quadrupole moment (relaxed density matrix P^r)"));
-        put("      %-*s%12s%12s%12s%12s%12s%12s\n", w_q + 10, "State", "xx", "xy", "xz", "yy", "yz",
-            "zz");
-        buf.append(rule);
-        for (size_t j = i; j < i_end; ++j) {
-            const auto& q = props[j].quad;
-            const auto t = traceless(q);
-            put("      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w_q, lab(j).c_str(),
-                "Q_ij", q[0], q[1], q[2], q[3], q[4], q[5]);
-            put("      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w_q, "", "Q_tl_ij", t[0],
-                t[1], t[2], t[3], t[4], t[5]);
-        }
-        buf.append(rule);
+        append_quadrupole_table(buf, std::max(6, lab_w + 2), head, quad);
         reks::report::append_legend(buf, "Quadrupole moment of each state with orbital relaxation (e a0^2). Q_ij = full Cartesian\n"
                                          "tensor (nuclei + electrons); Q_tl = traceless part, Q_tl_ij = Q_ij - tr(Q)/3 delta_ij.");
 
         reks::report::append_subsection(
             buf, cassette_title(si_cassettes_, cassette, "Atomic charges (relaxed density matrix P^r)"));
-        std::vector<std::string> head;
-        for (size_t j = i; j < i_end; ++j) head.push_back(lab(j));
         const std::vector<std::string> atom = atom_labels(*molecule_);
         for (const bool lowdin : {false, true}) {
             if (lowdin) buf.push_back('\n');

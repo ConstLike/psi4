@@ -1742,8 +1742,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             SA_REKS_2SPIN, block i belongs to the i-th listed manifold.
             Absent: one default block (the catalog's sa_default pool, e.g. 2S=0
             REKS(2,2)=[PPS1,OSS1], REKS(4,4)=[PPS1,OSS1,OSS2],
-            REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]) on the run's lowest manifold, or
-            on manifold x when SA_REKS_2SPIN = [x].
+            REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]) on the 2S=0 manifold, whatever
+            manifolds the SI blocks declare; a 2S > 0 SA block is typed.
             Alias: REKS_SA_CONFIGS (specify only one of the two; throws if both set). -*/
         options.add("SA_REKS_CONFIGS", new ArrayType());
         /*- Alias for SA_REKS_CONFIGS. Specify only one of the two. -*/
@@ -1756,8 +1756,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             manifold: that sector participates in the run even with no SA
             configs. This differs from ladder mode (option absent), where an
             empty block only skips its rung and declares nothing.
-            With SA_REKS_CONFIGS absent, exactly one label [x] puts the default
-            SA pool on manifold x.
+            With SA_REKS_CONFIGS absent the only label is [0] (the default SA
+            pool is the 2S=0 one); any other label is an input error.
             Alias: REKS_SA_2SPIN (specify only one of the two; throws if both set). -*/
         options.add("SA_REKS_2SPIN", new ArrayType());
         /*- Alias for SA_REKS_2SPIN. Specify only one of the two. -*/
@@ -2005,8 +2005,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             fraction of the gap. -*/
         options.add_double("REKS_CI_TOPOGRAPHY_GAP", 5e-3);
         /*- Extended Koopmans' theorem ionization energies, pole strengths and
-            Dyson orbitals (EKT-SSR; Filatov, M. et al. J. Chem. Theory Comput.
-            2020, 16, 4276, Eq. 15-16), from the energy-derivative pair of the
+            Dyson orbitals (EKT-SSR; Filatov, M.; Lee, S.; Choi, C. H. J. Chem.
+            Theory Comput. 2020, 16, 4489, Eq. 15-16), from the energy-derivative pair of the
             CP-REKS response: the energy-weighted density W and the relaxed
             density D of each state of SI_REKS_PROPERTY_FOR, computed by
             energy() and gradient() alike. Without such states the target is
@@ -2052,8 +2052,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             reks{N}{M}_u{w0}{w1}....bin. -*/
         options.add("REKS_GEMINAL_WIDTHS", new ArrayType());
         /*- Lower bound pinning every active generation-0 (n-geminal) FON in SA-REKS SCF to
-            [REKS_N_FON, 2 - REKS_FON_MICRO_BOUND_MARGIN], the bound itself clamped to 2 - 1e-8
-            with a warning; negative disables. Default -1.0. -*/
+            [REKS_N_FON, 2 - REKS_FON_MICRO_BOUND_MARGIN], the bound itself clamped to
+            2 - REKS_FON_MICRO_BOUND_MARGIN with a warning; negative disables. Default -1.0. -*/
         options.add_double("REKS_N_FON", -1.0);
         /*- Generation-1 (m-geminal) FON lower bound; semantics as REKS_N_FON.
             Default -1.0 (disabled). -*/
@@ -2099,22 +2099,25 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             curvature is flipped, so the Newton step descends also at a saddle. Default 1e-8.
             !expert -*/
         options.add_double("REKS_FON_MICRO_MIN_EIGENVALUE", 1e-8);
-        /*- Interior margin of the FON micro-solver box: the solver optimizes FONs over
-            [margin, 2 - margin] rather than the closed [0, 2], a generation floor (REKS_N_FON
-            and siblings) overriding its lower end. Default 1e-8. !expert -*/
+        /*- Interior margin of the SA-REKS SCF FON micro-solver box (GVB-DIIS path): the
+            solver optimizes FONs over [margin, 2 - margin] rather than the closed [0, 2], a
+            generation floor (REKS_N_FON and siblings) overriding its lower end. Must lie in
+            (0, 1). The TRAH step and the SI FON relaxation keep their own boxes. Default 1e-8.
+            !expert -*/
         options.add_double("REKS_FON_MICRO_BOUND_MARGIN", 1e-8);
         /*- Boundary skin of the generation-0 FON multi-start scan: a converged seed whose FONs
             come within this distance of 0 or 2 counts as boundary-trapped and loses to an
             interior minimum. Default 0.05. !expert -*/
         options.add_double("REKS_FON_MICRO_BOUNDARY_SKIN", 0.05);
-        /*- Verbosity of the REKS report: 1 = fatal diagnostics only, 2 = the run report
-            (setup, pools, SCF trace, states, properties; the 15 lowest microstate
-            energies), 3 = extended, plus the full microstate list, the catalog counters
+        /*- Verbosity of the REKS report: 1 = fatal diagnostics and the returned result
+            (the final energy, the returned gradient), 2 = the run report (setup, pools,
+            SCF trace, states, properties, CP-REKS solver), 3 = extended, plus the catalog counters
             of the SI Hamiltonian (terms per coupling channel) and the wavefunction
             arrays over the config axis (SSR COEFFICIENTS, SSR HAMILTONIAN,
             SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are quadratic in the
-            cassette dimension), 4 = per-iteration traces, pool maps, solver internals
-            and SI matrices wider than 150 configs, 5 = matrices over the config,
+            cassette dimension), 4 = per-iteration traces, pool maps, solver internals,
+            the microstate energies of each cassette sorted by energy and SI matrices
+            wider than 150 configs, 5 = matrices over the config,
             microstate and orbital axes. Default 2. -*/
         options.add_int("REKS_REPORT_LEVEL", 2);
         /*- Enable the TRAH solver, a trust-region Newton step on the joint active-active

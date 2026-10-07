@@ -155,6 +155,42 @@ std::array<double, 6> traceless(const std::array<double, 6>& q) {
     return {q[0] - t, q[1], q[2], q[3] - t, q[4], q[5] - t};
 }
 
+// Row = label (w) + 5 x 13.
+void append_dipole_table(std::string& buf, int w, const char* sym, const std::vector<std::string>& labels,
+                         const std::vector<std::array<double, 3>>& mu) {
+    const std::string s = sym;
+    const std::string rule = reks::report::table_rule(w + 5 * 13);
+    reks::report::append_printf(buf, "      %-*s%13s%13s%13s%13s%13s\n", w, "State", (s + "_x [e a0]").c_str(),
+                                (s + "_y [e a0]").c_str(), (s + "_z [e a0]").c_str(),
+                                ("|" + s + "| [e a0]").c_str(), ("|" + s + "| [D]").c_str());
+    buf.append(rule);
+    for (size_t k = 0; k < labels.size(); ++k) {
+        const auto& m = mu[k];
+        const double norm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        reks::report::append_printf(buf, "      %-*s%13.6f%13.6f%13.6f%13.6f%13.6f\n", w, labels[k].c_str(), m[0],
+                                    m[1], m[2], norm, norm * pc_dipmom_au2debye);
+    }
+    buf.append(rule);
+}
+
+// Row = label (w) + tensor label (10) + 6 x 12.
+void append_quadrupole_table(std::string& buf, int w, const std::vector<std::string>& labels,
+                             const std::vector<std::array<double, 6>>& q) {
+    const std::string rule = reks::report::table_rule(w + 10 + 6 * 12);
+    reks::report::append_printf(buf, "      %-*s%12s%12s%12s%12s%12s%12s\n", w + 10, "State", "xx", "xy", "xz",
+                                "yy", "yz", "zz");
+    buf.append(rule);
+    for (size_t k = 0; k < labels.size(); ++k) {
+        const auto& v = q[k];
+        const auto t = traceless(v);
+        reks::report::append_printf(buf, "      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w,
+                                    labels[k].c_str(), "Q_ij", v[0], v[1], v[2], v[3], v[4], v[5]);
+        reks::report::append_printf(buf, "      %-*s%-10s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", w, "",
+                                    "Q_tl_ij", t[0], t[1], t[2], t[3], t[4], t[5]);
+    }
+    buf.append(rule);
+}
+
 std::vector<int> atom_fragments(const Molecule& mol, std::string& skipped) {
     skipped.clear();
     const auto& ranges = mol.get_fragments();
@@ -593,6 +629,8 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                              const studio::Cassette& cassette, int n_rep, int n_print) {
     namespace an = reks::analysis;
     const an::Request& tasks = ctx.analysis;
+    const bool dipole = tasks.wants(an::kDipole) && !props.perm_dipole.empty();
+    const bool quad = tasks.wants(an::kQuadrupole) && !props.quad.empty();
     const bool tr_quad = tasks.wants(an::kTransitionQuadrupole) && !props.tr_quad.empty();
     const bool mulliken = tasks.wants(an::kMullikenCharges) && !props.charges_M.empty();
     const bool lowdin = tasks.wants(an::kLowdinCharges) && !props.charges_L.empty();
@@ -600,7 +638,9 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     const bool mayer = tasks.wants(an::kMayerIndices) && !props.mayer.empty();
     const bool wiberg = tasks.wants(an::kWibergLowdinIndices) && !props.wiberg.empty();
     const bool mpole = !props.mpole.empty();
-    if (n_print < 1 || !(tr_quad || mulliken || lowdin || tr_charges || mayer || wiberg || mpole)) return;
+    if (n_print < 1 ||
+        !(dipole || quad || tr_quad || mulliken || lowdin || tr_charges || mayer || wiberg || mpole))
+        return;
     const int n_atom = ctx.molecule->natom();
     const std::vector<std::string> atom = atom_labels(*ctx.molecule);
     const int spin2 = cassette_spin2(ctx, cassette);
@@ -614,6 +654,34 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     std::vector<int> pair_row;
     std::vector<std::string> pair_head;
     reks::report::pair_columns(spin2, n_print, n_rep, pair_row, pair_head, K);
+
+    std::vector<std::string> state_head(n_print);
+    for (int k = 0; k < n_print; ++k) state_head[k] = lab(k);
+
+    // Permanent dipoles mu_I and difference dipoles mu_I - mu_0.
+    if (dipole) {
+        reks::report::append_subsection(buf, title("Dipole moment (unrelaxed state density matrix)"));
+        append_dipole_table(buf, w, "mu", state_head,
+                            {props.perm_dipole.begin(), props.perm_dipole.begin() + n_print});
+        if (n_print > 1) {
+            std::vector<std::array<double, 3>> d(n_print - 1);
+            for (int k = 1; k < n_print; ++k)
+                for (int a = 0; a < 3; ++a) d[k - 1][a] = props.perm_dipole[k][a] - props.perm_dipole[0][a];
+            buf.push_back('\n');
+            append_dipole_table(buf, w, "dmu", {state_head.begin() + 1, state_head.end()}, d);
+        }
+        reks::report::append_legend(
+            buf, "mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),\n"
+                 "from the unrelaxed state density of the model wavefunction (adiabatic states)" +
+                     (n_print > 1 ? ";\ndmu = mu(I) - mu(" + lab(0) + ") = difference dipole." : std::string(".")));
+    }
+
+    if (quad) {
+        reks::report::append_subsection(buf, title("Quadrupole moment (unrelaxed state density matrix)"));
+        append_quadrupole_table(buf, w, state_head, {props.quad.begin(), props.quad.begin() + n_print});
+        reks::report::append_legend(buf, "Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full\n"
+                                         "Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.");
+    }
 
     if (tr_quad && n_print > 1) {
         const std::string rule = reks::report::table_rule(w + 6 * 12);
@@ -630,9 +698,6 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
         reks::report::append_legend(buf, "Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.\n"
                                          "Its traceless part governs electric-quadrupole transitions, not contained in f_len.");
     }
-
-    std::vector<std::string> state_head(n_print);
-    for (int k = 0; k < n_print; ++k) state_head[k] = lab(k);
 
     // Multipoles of order l >= 3: states and pairs I < J, components x^a y^b z^c (a + b + c = l)
     // in lexicographic order, the order of props.mpole[l - 3].

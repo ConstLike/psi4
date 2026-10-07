@@ -85,9 +85,10 @@ std::string input_usage_examples() {
 "      }\n"
 "      energy('scf')\n"
 "\n"
-"  Optional: sa_reks_configs and si_reks_configs default to the variant's\n"
-"  built-in pool; sa_reks_weights defaults to a uniform average; sa_reks_extra\n"
-"  adds raw microstates [alpha(M)|beta(M)] to the SA ensemble only.\n"
+"  Optional: sa_reks_configs defaults to the variant's built-in SA pool;\n"
+"  si_reks_configs defaults to one cassette spanning the full config block of\n"
+"  the run's lowest manifold; sa_reks_weights defaults to a uniform average;\n"
+"  sa_reks_extra adds raw microstates [alpha(M)|beta(M)] to the SA ensemble only.\n"
 "\n"
 "  Bulk tokens (in place of indices/names): 'full' selects the whole manifold\n"
 "  config block; a config type ('PPS', 'OSS', ...) selects every config of that\n"
@@ -1456,7 +1457,6 @@ void print_ci_topography(const CITopography& t, const std::string& label_A,
 void print_microstate_energies(const studio::Cassette&      sa_cassette,
                                const std::vector<int>&    studio_L_indices,
                                const std::vector<double>& E_L) {
-    if (!reports(2)) return;
     const int n = static_cast<int>(studio_L_indices.size());
     if (n == 0) return;
 
@@ -1465,27 +1465,22 @@ void print_microstate_energies(const studio::Cassette&      sa_cassette,
     std::stable_sort(order.begin(), order.end(),
                      [&](int a, int b) { return E_L[studio_L_indices[a]] < E_L[studio_L_indices[b]]; });
 
-    const int n_rows = reports(3) ? n : std::min(n, kMicrostateReportRows);
-
-    std::vector<std::string> labels(n_rows);
+    std::vector<std::string> labels(n);
     int max_w = 0;
-    for (int k = 0; k < n_rows; ++k) {
+    for (int k = 0; k < n; ++k) {
         labels[k] = microstate_label(sa_cassette, studio_L_indices[order[k]]);
         max_w = std::max(max_w, static_cast<int>(labels[k].size()));
     }
 
     std::string body;
-    for (int k = 0; k < n_rows; ++k)
+    for (int k = 0; k < n; ++k)
         append_printf(body, "      E[%-*s] = %20.12f Eh\n", max_w, labels[k].c_str(),
                       E_L[studio_L_indices[order[k]]]);
     const std::string rule = fitted_rule(body);
     std::string buf;
     append_printf(buf, "\n      %s Microstate energies (sorted by energy)\n",
                   next_table_tag().c_str());
-    buf += rule + body;
-    if (n_rows < n)
-        append_printf(buf, "      ... %d more not shown; needs REKS_REPORT_LEVEL 3\n", n - n_rows);
-    buf += rule;
+    buf += rule + body + rule;
     strip_negative_zeros(buf);
     outfile->Printf(buf);
 }
