@@ -3959,8 +3959,7 @@ void REKS::compute_si() {
     }
 
     // Per-sector SI FON: one relaxation over the union of the sector's SI cassettes.
-    // One FON per sector, invariant under the pool partition. Sectors decouple at
-    // frozen orbitals -- exact block decomposition. Reads only allocated E_L scalars.
+    // Sectors decouple at frozen orbitals (exact block decomposition).
     std::string fon_buf;
     {
         timer_on("REKS: fon_relax");
@@ -3973,36 +3972,37 @@ void REKS::compute_si() {
         // relaxed_occ[g] = (row of relax_rows, "n_p/n_q") of geminal slot g per relaxed set,
         // the SA geminals of that set marked "*".
         std::map<int, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
+        // Sector SI pool: a single cassette is its own union; several are merged, since
+        // cross-cassette pairs reach geminals no member does. K order is unobservable
+        // (find_primary_K takes the minimum).
+        si_pools_.assign(n_run_sectors, reks::studio::Cassette{});
         for (int s = 0; s < n_run_sectors; ++s) {
             std::vector<const reks::studio::Cassette*> in_sector;
             for (const reks::studio::Cassette& cassette : si_cassettes_)
                 if (cassette.sector() == s) in_sector.push_back(&cassette);
-            if (in_sector.empty()) continue;
-
-            // One cassette is its own union: same K set, same dependency sets.
-            // K order is unobservable -- find_primary_K takes the minimum.
-            // Several need the union built: its cross-cassette pairs reach
-            // geminals no member does.
-            reks::studio::Cassette merged;
-            const reks::studio::Cassette* pool = in_sector.front();
-            if (in_sector.size() > 1) {
+            if (in_sector.size() == 1) {
+                si_pools_[s] = *in_sector.front();
+            } else if (in_sector.size() > 1) {
                 std::vector<int> union_K;
                 for (const reks::studio::Cassette* c : in_sector)
                     union_K.insert(union_K.end(),
                                    c->K_indices.begin(), c->K_indices.end());
                 std::sort(union_K.begin(), union_K.end());
                 union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
-                merged = reks::studio::make_cassette(
+                si_pools_[s] = reks::studio::make_cassette(
                     catalog_sector_view(s), std::move(union_K), {},
                     reks::studio::CassetteRole::SI);
-                merged.run_sector = s;
-                pool = &merged;
+                si_pools_[s].run_sector = s;
             }
+        }
+        for (int s = 0; s < n_run_sectors; ++s) {
+            const reks::studio::Cassette& pool = si_pools_[s];
+            if (pool.K_indices.empty()) continue;
 
             // Seed from the sector's SA-converged FON, relax the sector's SI-only
             // geminals, write back into its snapshot; SA geminals keep their value.
             auto post = reks::fon_relax::optimize(
-                *pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
+                pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
             reel_.fon_state[s].layers = std::move(post.layers);
             for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
                 const auto& cv = post.convergence[gen];
@@ -4197,7 +4197,7 @@ void REKS::compute_si() {
         }
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
-                catalog_, sa_cassette_, si_cassettes_, si_results_, req.grad_orders,
+                catalog_, sa_cassette_, si_cassettes_, si_pools_, si_results_, req.grad_orders,
                 req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders);
             grad_deck_built_ = true;
         }
@@ -4478,18 +4478,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     }
     const std::string zvector_header = response_header(deck, gradient_follows);
 
-    // (ij|kl) tiles: the compute_si() pool covers every pair the response
-    // reads (its keys are a superset of call_sheet_.eri_pairs).
+    // (ij|kl) tiles; keys are a superset of call_sheet_.eri_pairs.
     const reks::ActiveEriTiles& eri_pool = active_eri_pool_;
-
-    std::vector<int> union_K;
-    for (const reks::studio::Cassette& cassette : si_cassettes_)
-        union_K.insert(union_K.end(), cassette.K_indices.begin(),
-                       cassette.K_indices.end());
-    std::sort(union_K.begin(), union_K.end());
-    union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
-    reks::studio::Cassette union_cassette = reks::studio::make_cassette(
-        catalog_, std::move(union_K), {}, reks::studio::CassetteRole::SI);
 
     // Solve deck: the ordered state targets plus one transition column per
     // coupling pair (directed I -> J: bra a_I, ket a_J, dS rows weighted by
@@ -4511,7 +4501,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
-        deck, sa_cassette_, union_cassette, sa_fons(), reel_.E_L, reks_fon_lower_,
+        deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
         fon_micro_cfg_.upper_bound);
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
@@ -4572,7 +4562,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     for (auto& w : pair_w)
         for (double& y : w) y = -y;
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
-        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, union_cassette, reel_,
+        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, si_pools_, reel_,
         active_mo_indices_, eri_pool, functional_->x_alpha(), std::move(pair_w));
     _ss_gay.release();
 
@@ -4602,7 +4592,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     _ss_gxd.release();
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
-        fsys, sa_cassette_, union_cassette, reel_, xrs, fon_rhs);
+        fsys, sa_cassette_, si_pools_, reel_, xrs, fon_rhs);
     reks::cpreks::FockCacheMO cache =
         reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
     // The MO Fock cache is the response's only view of the SCF's JK and XC
@@ -4697,10 +4687,15 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     if (reports(4)) {
         outfile->Printf("       active orbitals: %d   nmo: %d\n", n_active, nmo);
         outfile->Printf("       active-ERI pool pairs: %d\n", eri_pool.n_pairs());
-        outfile->Printf("       union SI cassette microstates (K): %zu\n",
-                        union_cassette.K_indices.size());
         outfile->Printf("       FON response: n_sa = %d   n_relax = %d\n",
                         fsys.n_sa(), fsys.n_relax());
+        for (int s = 0; s < static_cast<int>(si_pools_.size()); ++s) {
+            int n_sa_s = 0, n_rx_s = 0;
+            for (const auto& v : fsys.sa) n_sa_s += v.s == s;
+            for (const auto& v : fsys.relax) n_rx_s += v.s == s;
+            outfile->Printf("       sector %d: SI pool configs %zu   n_sa = %d   n_relax = %d\n", s,
+                            si_pools_[s].K_indices.size(), n_sa_s, n_rx_s);
+        }
         outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
     }
 
@@ -4757,7 +4752,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             const auto& sol = sols[n_state_targets + n_pairs + pidx];
             const auto rdens = reks::response::build_target_densities(
                 rot, fsys, aeff, sol, sol.B, si_cassettes_[pr.cassette], sa_cassette_,
-                union_cassette, reel_, Ncore_, active_mo_indices_);
+                si_pools_, reel_, Ncore_, active_mo_indices_);
 
             SweepTarget rd;
             rd.kind = SweepKind::NacResidual;
@@ -4837,7 +4832,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         const auto& sol = sols[t];
         const auto dens = reks::response::build_target_densities(
             rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
-            union_cassette, reel_, Ncore_, active_mo_indices_);
+            si_pools_, reel_, Ncore_, active_mo_indices_);
 
         SweepTarget d;
         d.kind = SweepKind::State;
@@ -5038,7 +5033,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         const auto& sol = sols[ti];
         const auto dens = reks::response::build_target_densities(
             rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
-            union_cassette, reel_, Ncore_, active_mo_indices_);
+            si_pools_, reel_, Ncore_, active_mo_indices_);
 
         SweepTarget m;
         m.kind = SweepKind::NacModel;
@@ -6630,7 +6625,7 @@ void REKS::publish_ensemble_ekt() {
 
     // D = 2 f^SA, the FON density of the ensemble.
     const std::vector<double> f_sa = reks::response::sa_active_occupations(
-        sa_cassette_, reel_.fon_state[sa_sector()], active_mo_indices_, Ncore_, nmo);
+        sa_cassette_, reel_, active_mo_indices_, Ncore_, nmo);
     auto D = std::make_shared<Matrix>("REKS FON density", nmo, nmo);
     for (int p = 0; p < nmo; ++p) D->set(0, p, p, 2.0 * f_sa[p]);
 

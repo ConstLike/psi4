@@ -287,15 +287,6 @@ Cassette make_cassette(Catalog                 catalog,
     c.geminal_widths.assign(n_gem, 0);
     for (int g = 0; g < n_gem; ++g)
         c.geminal_widths[g] = templates[g].orb_n;
-    // FON DOFs pair with geminals_active_pool_, the whole-pool aggregate: a geminal that is
-    // SA-active in another run sector still has to appear here exactly once.
-    for (int gen = 0; gen < kMaxGen; ++gen) {
-        c.fon_dofs[gen].clear();
-        for (int g : c.geminals_active_pool_[gen])
-            for (int comp = 0; comp < c.geminal_widths[g] - 1; ++comp)
-                c.fon_dofs[gen].push_back(FonDof{g, comp});
-    }
-
     // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
     // microstates_active sorted-unique without re-sorting.
     const int n_catalog = catalog.n_microstates();

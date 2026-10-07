@@ -41,26 +41,14 @@ namespace reks {
 namespace response {
 
 std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
-                                          const studio::FONSnapshot& fons,
+                                          const studio::Reel& reel,
                                           const std::vector<int>& active_mo_indices,
                                           int Ncore, int nmo) {
     const int n_active = sa_cassette.n_active_orbitals();
     std::vector<double> f_sa(static_cast<size_t>(nmo), 0.0);
     for (int u = 0; u < Ncore; ++u) f_sa[u] = 1.0;
-    std::vector<double> C_sa(
-        static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-    std::vector<double> C_tmp(
-        static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    // C_sa[L] = sum_k K_weights[k] C_L(K_indices[k])  (catalog L, per written config)
-    //         = extra_weights[x]                       (extra L = n_catalog_microstates+x)
-    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-        sa_cassette.compute_C_L(sa_cassette.K_indices[k], fons, C_tmp);
-        for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-            C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
-    }
-    for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x)
-        C_sa[sa_cassette.n_catalog_microstates() + x] =
-            sa_cassette.extra_weights[x];
+    std::vector<double> C_sa;
+    scf::compute_weights(reel, sa_cassette, C_sa);
     for (int L : sa_cassette.microstates()) {
         if (C_sa[L] == 0.0) continue;
         const auto& m = sa_cassette.microstate(L);
@@ -79,12 +67,10 @@ TargetDensities build_target_densities(
     const SharedMatrix& BZ,
     const studio::Cassette& si_cassette,
     const studio::Cassette& sa_cassette,
-    const studio::Cassette& union_si_cassette,
+    const std::vector<studio::Cassette>& relax_pools,
     const studio::Reel& reel,
     int Ncore,
     const std::vector<int>& active_mo_indices) {
-    // FON state is per run sector; the SA side reads its own cassette's sector.
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const int n_active = sa_cassette.n_active_orbitals();
     const int n_micro = si_cassette.n_catalog_microstates();
@@ -101,32 +87,22 @@ TargetDensities build_target_densities(
         for (int v = 0; v < fsys.n_sa(); ++v) {
             if (sol.y[v] == 0.0) continue;
             const cpreks::FonVar& var = fsys.sa[v];
-            for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-                const int K = sa_cassette.K_indices[k];
-                sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
-                for (int L : sa_cassette.config_microstate_writes(K))
-                    out.C_eff[L] += sol.y[v] * sa_cassette.K_weights[k] * dC[L];
-            }
+            studio::grad::sa_weight_derivs_add(sa_cassette, var.s, var.gen, var.g, var.comp,
+                                               reel.fon_state, sol.y[v], out.C_eff, dC, d2C);
         }
         for (int r = 0; r < fsys.n_relax(); ++r) {
             if (sol.y1[r] == 0.0) continue;
-            const cpreks::FonVar& var = fsys.relax[r];
-            const int Kp = fsys.relax_primary[r];
-            union_si_cassette.compute_weight_derivs(var.gen, Kp, var.g, var.comp, fons,
-                                                    dC, d2C);
-            for (int L : union_si_cassette.config_microstate_writes(Kp))
-                out.C_eff[L] += sol.y1[r] * dC[L];
+            cpreks::relax_weight_derivs_add(relax_pools, fsys.relax_primary[r], fsys.relax[r],
+                                            reel.fon_state, sol.y1[r], out.C_eff, dC, d2C);
         }
     }
 
     out.P_relax = std::make_shared<Matrix>("P_relax", nmo, nmo);
     double** P = out.P_relax->pointer(0);
 
-    // (1) Occupation part: per-microstate MO densities are diagonal.
-    // Full C~ support, NOT the cassette's active work list: the y/y1 folds
-    // write on SA/union microstate sets that can exceed this pool's coverage;
-    // truncating drops the folds' h^l content.
-    // microstate(L) is catalog/extra data, valid for every global L.
+    // (1) Occupation part: per-microstate MO densities are diagonal. Sums over
+    // the full C~ support, not the cassette's active work list: the y/y1 folds
+    // can exceed this pool's coverage. microstate(L) is valid for every global L.
     {
         double csum = 0.0;
         for (size_t L = 0; L < out.C_eff.size(); ++L) csum += out.C_eff[L];
@@ -147,7 +123,7 @@ TargetDensities build_target_densities(
     // 2 Z_pq (f^SA_q - f^SA_p) -- symmetric, written to BOTH slots (the
     // final symmetrization leaves it unchanged).
     const std::vector<double> f_sa =
-        sa_active_occupations(sa_cassette, fons, active_mo_indices, Ncore, nmo);
+        sa_active_occupations(sa_cassette, reel, active_mo_indices, Ncore, nmo);
     {
         for (int t = 0; t < rot.n(); ++t) {
             const auto& pq = rot.pairs[t];

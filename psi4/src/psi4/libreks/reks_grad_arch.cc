@@ -30,6 +30,7 @@
 #include "reks_studio_eval.h"
 #include "reks_cassette.h"
 #include "reks_fon_relax.h"
+#include "reks_gradient_engine.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
 #include "reks_report.h"
@@ -62,26 +63,32 @@ bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& unit
     return cat.n_lagrangian_pairs() > 0 && cat.has_oneorb();
 }
 
+void sa_weight_derivs_add(const Cassette& sa_cassette, int s, int gen, int g, int comp,
+                          const std::vector<FONSnapshot>& fon_state, double scale,
+                          std::vector<double>& out, std::vector<double>& dC,
+                          std::vector<double>& d2C) {
+    for (int i : sa_cassette.sector_config_positions(s)) {
+        const int K = sa_cassette.K_indices[i];
+        sa_cassette.compute_weight_derivs(gen, K, g, comp, fon_state[s], dC, d2C);
+        const double w = scale * sa_cassette.K_weights[i];
+        for (int L : sa_cassette.config_microstate_writes(K)) out[L] += w * dC[L];
+    }
+}
+
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int gen, int g, int comp,
-                                  const FONSnapshot& fons,
+                                  int s, int gen, int g, int comp,
+                                  const std::vector<FONSnapshot>& fon_state,
                                   const std::vector<SharedMatrix>& F_arows_a_L,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices) {
     const int n_pairs = sa_cassette.n_lagrangian_pairs();
     std::vector<double> dW(static_cast<size_t>(n_pairs), 0.0);
-    // d C^SA_L / dx = sum_K w_K dC^K_L/dx over the FON DOF (gen, g, comp); extra
+    // d C^SA_L / dx over the FON DOF (gen, g, comp) of sector s; extra
     // determinants are constant.
     std::vector<double> dC_L(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
     std::vector<double> dC(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
     std::vector<double> d2C(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-        const int K = sa_cassette.K_indices[k];
-        sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
-        const double w_K = sa_cassette.K_weights[k];
-        for (int L : sa_cassette.config_microstate_writes(K))
-            dC_L[L] += w_K * dC[L];
-    }
+    sa_weight_derivs_add(sa_cassette, s, gen, g, comp, fon_state, 1.0, dC_L, dC, d2C);
     for (int L : sa_cassette.microstates()) {
         if (L >= sa_cassette.n_catalog_microstates()) continue;
         if (dC_L[L] == 0.0) continue;
@@ -210,6 +217,7 @@ static std::vector<double> coeff_row(const SIResult& res, int m) {
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
+                        const std::vector<Cassette>& relax_pools,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,
@@ -401,39 +409,30 @@ GradDeck make_grad_deck(const Catalog& catalog,
             "REKS grad::make_grad_deck: could not resolve the followed target.");
     }
 
-    // v-range. SA variables: the SCF pool's free FON DOFs (dE_SA/dx = 0 holds for
-    // exactly these). Relax variables: union over ALL SI cassettes, not only
-    // ordered ones -- stationarity is global. Per geminal the dependent occupation
-    // n_{width-1} = 2 - sum of the free comps carries no variable of its own.
-    for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
-        deck.sa_vars[gen] = sa_cassette.fon_dofs_gen(gen);
-    {
-        std::vector<int> union_K;
-        for (const Cassette& cassette : si_cassettes)
-            union_K.insert(union_K.end(),
-                           cassette.K_indices.begin(), cassette.K_indices.end());
-        std::sort(union_K.begin(), union_K.end());
-        union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
-        Cassette union_cassette =
-            make_cassette(catalog, std::move(union_K), {}, CassetteRole::SI);
-        // Frozen set = the whole SCF pool, matching deck.sa_vars above: dE_SA/dx = 0
-        // holds for every geminal the SA energy varies, in whichever run sector, so
-        // each of those is already an SA variable and must not become a relax
-        // variable too. Freezing a single sector's set would do exactly that to a
-        // geminal that is SA-active only in another sector.
-        fon_relax::FrozenGeminals frozen;
-        for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
-            frozen[gen] = sa_cassette.geminals_active_gen(gen);
-        const auto groups = fon_relax::relax_groups(union_cassette, frozen);
-        for (int gen = 0; gen < union_cassette.n_generations(); ++gen) {
+    // v-range, per run sector s (own FON snapshot fon_state[s]).
+    // SA variables: the free FON DOFs the SCF moves in sector s.
+    // Relax variables: relax_groups over the sector's SI pool (all its SI
+    // cassettes) with the sector's SA geminals frozen.
+    // The dependent occupation n_{width-1} = 2 - sum of the free comps of a
+    // geminal carries no variable.
+    for (int s = 0; s < sa_cassette.n_sectors(); ++s)
+        for (int gen = 0; gen < kMaxGen; ++gen)
+            for (const FonDof& d : reks::sector_fon_dofs(s, gen, sa_cassette))
+                deck.sa_vars[gen].push_back(SaVar{s, d.g, d.comp});
+    for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
+        const Cassette& pool = relax_pools[s];
+        if (pool.K_indices.empty()) continue;
+        const auto groups = fon_relax::relax_groups(pool, fon_relax::sector_frozen(sa_cassette, s));
+        for (int gen = 0; gen < pool.n_generations(); ++gen) {
+            std::vector<RelaxVar> vars;
             for (const auto& kv : groups[gen])
                 for (int g : kv.second)
-                    for (int comp = 0; comp < union_cassette.geminal_width(g) - 1; ++comp)
-                        deck.relax_vars[gen].push_back(RelaxVar{g, comp, kv.first});
-            std::sort(deck.relax_vars[gen].begin(), deck.relax_vars[gen].end(),
-                      [](const RelaxVar& a, const RelaxVar& b) {
-                          return a.g != b.g ? a.g < b.g : a.comp < b.comp;
-                      });
+                    for (int comp = 0; comp < pool.geminal_width(g) - 1; ++comp)
+                        vars.push_back(RelaxVar{s, g, comp, kv.first});
+            std::sort(vars.begin(), vars.end(), [](const RelaxVar& a, const RelaxVar& b) {
+                return a.g != b.g ? a.g < b.g : a.comp < b.comp;
+            });
+            deck.relax_vars[gen].insert(deck.relax_vars[gen].end(), vars.begin(), vars.end());
         }
     }
 

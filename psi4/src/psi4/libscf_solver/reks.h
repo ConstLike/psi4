@@ -101,6 +101,11 @@ class REKS : public HF {
     /// the group, typed order within a group); the index is the published K.
     std::vector<reks::studio::Cassette> si_cassettes_;
 
+    /// Per run sector s: the SI pool, i.e. the sector's one SI cassette or the union of its
+    /// cassettes; empty when the sector has none. The post-SCF fon_relax of sector s and the
+    /// gradient deck's relax variables are both built over it.
+    std::vector<reks::studio::Cassette> si_pools_;
+
     /// Canonical cassette indices in the order the SI groups were typed; the print order.
     /// The lowest root of si_print_order_[0] is the energy reference of every SI table.
     std::vector<int> si_print_order_;

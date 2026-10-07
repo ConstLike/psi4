@@ -135,20 +135,21 @@ const studio::Catalog& cassette_view(const studio::Cassette& cassette) {
     return cassette.sector_catalog();
 }
 
-// One row of the relax Jacobian over the variables of `index`: out[v] = dG_r/dn_v
-// with G_r = dH_{Kp}/dn_r, written for the DOFs of the geminals the primary
-// config reads (config_dep), every other entry left untouched: C_L(Kp) is a
-// function of those geminals' occupations alone, so its derivative along any
-// other DOF is identically zero. Every entry is the analytic second weight
-// derivative (the mixed one across DOFs of any generations), exact at the box
-// edges where the weight interpolant's curvature diverges.
-void relax_jacobian_row(const studio::Cassette& union_si_cassette, int Kp, const FonVar& vr,
-                        const studio::grad::FonVarIndex& index,
+// One row of the relax Jacobian over the variables of `index` (the DOFs of the
+// relax variable's own sector; local index v, flat column to_flat[v]):
+// out[to_flat[v]] = dG_r/dn_v with G_r = dH_{Kp}/dn_r, written for the DOFs of the
+// geminals the primary config reads (config_dep), every other entry left untouched:
+// C_L(Kp) is a function of those geminals' occupations alone, so its derivative
+// along any other DOF is identically zero. Every entry is the analytic second
+// weight derivative (the mixed one across DOFs of any generations), exact at the
+// box edges where the weight interpolant's curvature diverges.
+void relax_jacobian_row(const studio::Cassette& pool, int Kp, const FonVar& vr,
+                        const studio::grad::FonVarIndex& index, const std::vector<int>& to_flat,
                         const studio::FONSnapshot& fons, const std::vector<double>& E_L,
                         std::vector<double>& dC, std::vector<double>& d2C,
                         std::vector<double>& d2Cm, double* out) {
-    const studio::ConfigDepView dep = union_si_cassette.config_dep(Kp);
-    const studio::IntSpan Ls = union_si_cassette.config_microstate_writes(Kp);
+    const studio::ConfigDepView dep = pool.config_dep(Kp);
+    const studio::IntSpan Ls = pool.config_microstate_writes(Kp);
     for (int gen = 0; gen < studio::kMaxGen; ++gen) {
         for (int g : dep.geminal_reads[gen]) {
             for (int comp = 0; comp < index.width[g] - 1; ++comp) {
@@ -156,49 +157,54 @@ void relax_jacobian_row(const studio::Cassette& union_si_cassette, int Kp, const
                 if (v < 0) continue;
                 double dG = 0.0;
                 if (gen == vr.gen && g == vr.g && comp == vr.comp) {
-                    union_si_cassette.compute_weight_derivs(gen, Kp, g, comp, fons, dC, d2C);
+                    pool.compute_weight_derivs(gen, Kp, g, comp, fons, dC, d2C);
                     for (int L : Ls) dG += d2C[L] * E_L[L];
                 } else {
-                    union_si_cassette.compute_mixed_weight_derivs(Kp, vr.gen, vr.g, vr.comp,
-                                                                  gen, g, comp, fons, d2Cm);
+                    pool.compute_mixed_weight_derivs(Kp, vr.gen, vr.g, vr.comp, gen, g, comp,
+                                                     fons, d2Cm);
                     for (int L : Ls) dG += d2Cm[L] * E_L[L];
                 }
-                out[v] = dG;
+                out[to_flat[v]] = dG;
             }
         }
     }
 }
 
-// SA-ensemble microstate weights C^SA_L = sum_k w_k C_L(K_k) over the cassette's
-// configs, the extra microstates carrying their own weights in the tail.
-std::vector<double> sa_ensemble_weights(const studio::Cassette& sa_cassette, const studio::FONSnapshot& fons) {
-    const int n_cat = sa_cassette.n_catalog_microstates();
-    std::vector<double> C_tmp(static_cast<size_t>(n_cat), 0.0);
-    std::vector<double> C_sa(static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-    for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-        sa_cassette.compute_C_L(sa_cassette.K_indices[k], fons, C_tmp);
-        for (int L : sa_cassette.config_microstate_writes(sa_cassette.K_indices[k]))
-            C_sa[L] += sa_cassette.K_weights[k] * C_tmp[L];
+// Index of the variables of run sector s among `vars` (local v -> flat
+// offset + position in vars), the columns a sector-s config row can reach.
+studio::grad::FonVarIndex sector_index(const std::vector<FonVar>& vars, int s,
+                                       const std::vector<int>& widths, int offset,
+                                       std::vector<int>& to_flat) {
+    studio::grad::FonVarIndex index(widths);
+    to_flat.clear();
+    for (size_t k = 0; k < vars.size(); ++k) {
+        if (vars[k].s != s) continue;
+        index.add(vars[k].gen, vars[k].g, vars[k].comp);
+        to_flat.push_back(offset + static_cast<int>(k));
     }
-    for (int x = 0; x < sa_cassette.n_extra_microstates(); ++x) C_sa[n_cat + x] = sa_cassette.extra_weights[x];
-    return C_sa;
+    return index;
 }
 
-// The relax stationarity residual G_r = dH_{K_prim(r)}/dn_r at fons and the
-// matching diagonal curvature H_r = d2H_{K_prim(r)}/dn_r^2.
-void relax_residual(const FonSystem& fsys, const studio::Cassette& union_si_cassette,
-                    const studio::FONSnapshot& fons, const std::vector<double>& E_L,
-                    std::vector<double>& G, std::vector<double>& H) {
-    const int n_micro = union_si_cassette.n_catalog_microstates();
-    std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
+// The relax stationarity residual G_r = dH_{K_prim(r)}/dn_r and the matching
+// diagonal curvature H_r = d2H_{K_prim(r)}/dn_r^2, each in its sector's pool at
+// its sector's snapshot.
+void relax_residual(const FonSystem& fsys, const std::vector<studio::Cassette>& relax_pools,
+                    const std::vector<studio::FONSnapshot>& fon_state,
+                    const std::vector<double>& E_L, std::vector<double>& G,
+                    std::vector<double>& H) {
     G.assign(fsys.relax.size(), 0.0);
     H.assign(fsys.relax.size(), 0.0);
+    int n_micro = 0;
+    for (const studio::Cassette& pool : relax_pools)
+        if (!pool.K_indices.empty()) n_micro = std::max(n_micro, pool.n_catalog_microstates());
+    std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
+    std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
     for (size_t r = 0; r < fsys.relax.size(); ++r) {
+        const FonVar& v = fsys.relax[r];
+        const studio::Cassette& pool = relax_pools[v.s];
         const int Kp = fsys.relax_primary[r];
-        G[r] = diag_dH(union_si_cassette, Kp, fsys.relax[r].gen, fsys.relax[r].g,
-                       fsys.relax[r].comp, fons, E_L, dC, d2C);
-        H[r] = diag_d2H(union_si_cassette, Kp, E_L, d2C);
+        G[r] = diag_dH(pool, Kp, v.gen, v.g, v.comp, fon_state[v.s], E_L, dC, d2C);
+        H[r] = diag_d2H(pool, Kp, E_L, d2C);
     }
 }
 
@@ -221,10 +227,19 @@ std::vector<double> hnn_solve(const FonSystem& fsys, const std::vector<double>& 
 
 }  // namespace
 
+void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, int K,
+                             const FonVar& v, const std::vector<studio::FONSnapshot>& fon_state,
+                             double scale, std::vector<double>& out, std::vector<double>& dC,
+                             std::vector<double>& d2C) {
+    const studio::Cassette& pool = relax_pools[v.s];
+    pool.compute_weight_derivs(v.gen, K, v.g, v.comp, fon_state[v.s], dC, d2C);
+    for (int L : pool.config_microstate_writes(K)) out[L] += scale * dC[L];
+}
+
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
-                           const studio::Cassette& union_si_cassette,
-                           const studio::FONSnapshot& fons,
+                           const std::vector<studio::Cassette>& relax_pools,
+                           const std::vector<studio::FONSnapshot>& fon_state,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double sa_fon_ceiling,
@@ -269,37 +284,47 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         std::vector<double> dC(static_cast<size_t>(n_micro_sa), 0.0);
         std::vector<double> d2C(static_cast<size_t>(n_micro_sa), 0.0);
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
-            for (const studio::FonDof& dof : deck.sa_vars[gen]) {
-                const int g = dof.g, comp = dof.comp;
+            for (const studio::grad::SaVar& dof : deck.sa_vars[gen]) {
+                const int s = dof.s, g = dof.g, comp = dof.comp;
+                const studio::FONSnapshot& fons = fon_state[s];
                 double g_sa = 0.0, h_sa = 0.0;
-                for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-                    const int K = sa_cassette.K_indices[k];
-                    const double w_K = sa_cassette.K_weights[k];
+                for (int i : sa_cassette.sector_config_positions(s)) {
+                    const int K = sa_cassette.K_indices[i];
+                    const double w_K = sa_cassette.K_weights[i];
                     g_sa += w_K * diag_dH(sa_cassette, K, gen, g, comp, fons, E_L, dC, d2C);
                     h_sa += w_K * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
                 const double p = fons.layers[gen][g].n[comp];
-                switch (classify(p, std::max(sa_fon_floor[gen], 0.0), sa_fon_ceiling,
-                                 kTrahWindow, g_sa, h_sa)) {
+                const double lo = std::max(sa_fon_floor[gen], 0.0);
+                switch (classify(p, lo, sa_fon_ceiling, kTrahWindow, g_sa, h_sa)) {
                     case Kind::Pinned:
                         outfile->Printf(
-                            "  [GRAD-FON] SA variable (gen %d, g %d) pinned at "
+                            "  [GRAD-FON] SA variable (sector %d, gen %d, g %d) pinned at "
                             "n = %.10f (dE_SA/dn = %.3e, d2E_SA/dn2 = %.3e): "
                             "frozen, no response row\n",
-                            gen, g, p, g_sa, h_sa);
+                            s, gen, g, p, g_sa, h_sa);
                         break;
                     case Kind::Free:
-                        fsys.sa.push_back(FonVar{gen, g, comp});
+                        if (report::reports(4))
+                            outfile->Printf(
+                                "  [GRAD-FON] SA variable (sector %d, gen %d, g %d) free at "
+                                "n = %.10f (dE_SA/dn = %.3e, d2E_SA/dn2 = %.3e)\n",
+                                s, gen, g, p, g_sa, h_sa);
+                        fsys.sa.push_back(FonVar{s, gen, g, comp});
                         break;
                     case Kind::Unconverged:
+                        outfile->Printf(
+                            "  [GRAD-FON] SA variable (sector %d, gen %d, g %d) unconverged at "
+                            "n = %.12f in [%.12f, %.12f] (dE_SA/dn = %+.6e, d2E_SA/dn2 = %+.6e)\n",
+                            s, gen, g, p, lo, sa_fon_ceiling, g_sa, h_sa);
                         throw PSIEXCEPTION(
                             "REKS cpreks::build_fon_system: SA FON stationarity "
                             "residual |dE_SA/dn| = " + std::to_string(std::abs(g_sa)) +
                             " > " + std::to_string(stat_tol) + " * max(1, |H| = " +
                             std::to_string(std::abs(h_sa)) + ") at the interior point "
-                            "n = " + std::to_string(p) + " (gen " + std::to_string(gen) +
-                            ", g " + std::to_string(g) + "): unconverged FON, the "
-                            "analytic SI gradient is undefined.");
+                            "n = " + std::to_string(p) + " (sector " + std::to_string(s) +
+                            ", gen " + std::to_string(gen) + ", g " + std::to_string(g) +
+                            "): unconverged FON, the analytic SI gradient is undefined.");
                 }
             }
         }
@@ -308,27 +333,32 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         FonSystem cand;
         for (int gen = 0; gen < studio::kMaxGen; ++gen) {
             for (const studio::grad::RelaxVar& rv : deck.relax_vars[gen]) {
-                cand.relax.push_back(FonVar{gen, rv.g, rv.comp});
+                cand.relax.push_back(FonVar{rv.s, gen, rv.g, rv.comp});
                 cand.relax_primary.push_back(rv.K_primary);
             }
         }
         std::vector<double> G, H;
-        relax_residual(cand, union_si_cassette, fons, E_L, G, H);
+        relax_residual(cand, relax_pools, fon_state, E_L, G, H);
         for (size_t r = 0; r < cand.relax.size(); ++r) {
             const FonVar& v = cand.relax[r];
-            const double p = fons.layers[v.gen][v.g].n[v.comp];
-            const double lo = union_si_cassette.geminal_width(v.g) == 2
+            const double p = fon_state[v.s].layers[v.gen][v.g].n[v.comp];
+            const double lo = relax_pools[v.s].geminal_width(v.g) == 2
                                   ? fon_relax::kPairFloor
                                   : fon_relax::kSimplexFloor;
             switch (classify(p, lo, fon_relax::kUpperBound, kMicroWindow, G[r], H[r])) {
                 case Kind::Pinned:
                     if (report::reports(4))
                         outfile->Printf(
-                            "  [GRAD-FON] relax variable (gen %d, g %d, primary K %d) "
+                            "  [GRAD-FON] relax variable (sector %d, gen %d, g %d, primary K %d) "
                             "pinned at n = %.10f (G = %.3e, H = %.3e): frozen, no response row\n",
-                            v.gen, v.g, cand.relax_primary[r], p, G[r], H[r]);
+                            v.s, v.gen, v.g, cand.relax_primary[r], p, G[r], H[r]);
                     break;
                 case Kind::Free:
+                    if (report::reports(4))
+                        outfile->Printf(
+                            "  [GRAD-FON] relax variable (sector %d, gen %d, g %d, primary K %d) "
+                            "free at n = %.10f (G = %.3e, H = %.3e)\n",
+                            v.s, v.gen, v.g, cand.relax_primary[r], p, G[r], H[r]);
                     fsys.relax.push_back(v);
                     fsys.relax_primary.push_back(cand.relax_primary[r]);
                     break;
@@ -338,8 +368,8 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         "|G| = " + std::to_string(std::abs(G[r])) + " > " +
                         std::to_string(stat_tol) + " * max(1, |H| = " +
                         std::to_string(std::abs(H[r])) + ") at the interior point n = " +
-                        std::to_string(p) + " (gen " + std::to_string(v.gen) + ", g " +
-                        std::to_string(v.g) + ", primary K " +
+                        std::to_string(p) + " (sector " + std::to_string(v.s) + ", gen " +
+                        std::to_string(v.gen) + ", g " + std::to_string(v.g) + ", primary K " +
                         std::to_string(cand.relax_primary[r]) + "): unconverged "
                         "fon_relax, the analytic SI gradient is undefined.");
             }
@@ -347,7 +377,8 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     }
 
     // H_nn over the FREE SA variables: SA-ensemble second weight derivatives
-    // contracted with E_L.
+    // contracted with E_L, over the configs of the variables' common sector
+    // (zero across sectors).
     {
         const int n_micro = sa_cassette.n_catalog_microstates();
         std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
@@ -356,17 +387,19 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         fsys.H_nn.assign(static_cast<size_t>(n) * n, 0.0);
         for (int a = 0; a < n; ++a) {
             const FonVar& va = fsys.sa[a];
+            const studio::FONSnapshot& fons = fon_state[va.s];
             for (int b = a; b < n; ++b) {
                 const FonVar& vb = fsys.sa[b];
+                if (vb.s != va.s) continue;
                 double H_ab = 0.0;
-                for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-                    const int K = sa_cassette.K_indices[k];
+                for (int i : sa_cassette.sector_config_positions(va.s)) {
+                    const int K = sa_cassette.K_indices[i];
                     if (a == b)
                         sa_cassette.compute_weight_derivs(va.gen, K, va.g, va.comp, fons, dC, d2C);
                     else
                         sa_cassette.compute_mixed_weight_derivs(K, va.gen, va.g, va.comp,
                                                                 vb.gen, vb.g, vb.comp, fons, d2C);
-                    H_ab += sa_cassette.K_weights[k] * diag_d2H(sa_cassette, K, E_L, d2C);
+                    H_ab += sa_cassette.K_weights[i] * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
                 fsys.H_nn[static_cast<size_t>(a) * n + b] = H_ab;
                 fsys.H_nn[static_cast<size_t>(b) * n + a] = H_ab;
@@ -375,21 +408,60 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     }
 
     // Relax Jacobian J[r,s] = dG_r/dn_s = d2H_{K_prim(r)}/dn_r dn_s, row r over
-    // the DOFs its primary config reads (the rest of the row is zero).
+    // the DOFs of r's sector its primary config reads (the rest of the row is zero).
     const int n_rx = fsys.n_relax();
     if (n_rx > 0) {
         fsys.J.assign(static_cast<size_t>(n_rx) * n_rx, 0.0);
-        studio::grad::FonVarIndex index(union_si_cassette.geminal_widths);
-        for (const FonVar& v : fsys.relax) index.add(v.gen, v.g, v.comp);
-        const int n_micro_u = union_si_cassette.n_catalog_microstates();
-        std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
-        std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
-        std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
-        for (int r = 0; r < n_rx; ++r) {
-            relax_jacobian_row(union_si_cassette, fsys.relax_primary[r], fsys.relax[r], index,
-                               fons, E_L, dC_u, d2C_u, d2Cm_u,
-                               fsys.J.data() + static_cast<size_t>(r) * n_rx);
+        std::vector<int> to_flat;
+        std::vector<double> dC_u, d2C_u, d2Cm_u;
+        for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
+            const studio::Cassette& pool = relax_pools[s];
+            if (pool.K_indices.empty()) continue;
+            const studio::grad::FonVarIndex index =
+                sector_index(fsys.relax, s, pool.geminal_widths, 0, to_flat);
+            const size_t n_micro_u = static_cast<size_t>(pool.n_catalog_microstates());
+            dC_u.assign(n_micro_u, 0.0);
+            d2C_u.assign(n_micro_u, 0.0);
+            d2Cm_u.assign(n_micro_u, 0.0);
+            for (int r = 0; r < n_rx; ++r) {
+                if (fsys.relax[r].s != s) continue;
+                relax_jacobian_row(pool, fsys.relax_primary[r], fsys.relax[r], index, to_flat,
+                                   fon_state[s], E_L, dC_u, d2C_u, d2Cm_u,
+                                   fsys.J.data() + static_cast<size_t>(r) * n_rx);
+            }
         }
+    }
+
+    // Report level 4: every J column against the central difference of G over its
+    // occupation, (G(n_c + h) - G(n_c - h)) / 2h, the dependent occupation following.
+    if (n_rx > 0 && report::reports(4)) {
+        constexpr double h = 1e-7;
+        std::vector<studio::FONSnapshot> work = fon_state;
+        std::vector<double> Gp, Gm, Hs;
+        for (int c = 0; c < n_rx; ++c) {
+            const FonVar& vc = fsys.relax[c];
+            auto& cell = work[vc.s].layers[vc.gen][vc.g];
+            const int w = relax_pools[vc.s].geminal_width(vc.g);
+            cell.n[vc.comp] += h;
+            cell.n[w - 1] -= h;
+            relax_residual(fsys, relax_pools, work, E_L, Gp, Hs);
+            cell.n[vc.comp] -= 2.0 * h;
+            cell.n[w - 1] += 2.0 * h;
+            relax_residual(fsys, relax_pools, work, E_L, Gm, Hs);
+            cell.n[vc.comp] += h;
+            cell.n[w - 1] -= h;
+            for (int r = 0; r < n_rx; ++r) {
+                const double fd = (Gp[r] - Gm[r]) / (2.0 * h);
+                const double an = fsys.J[static_cast<size_t>(r) * n_rx + c];
+                if (std::abs(fd - an) > 1e-5 * std::max(1.0, std::abs(an)))
+                    outfile->Printf(
+                        "  [GRAD-FON] J check: row (s %d, gen %d, g %d, K %d) col (s %d, gen %d, "
+                        "g %d): analytic %.8e  FD %.8e\n",
+                        fsys.relax[r].s, fsys.relax[r].gen, fsys.relax[r].g,
+                        fsys.relax_primary[r], vc.s, vc.gen, vc.g, an, fd);
+            }
+        }
+        outfile->Printf("  [GRAD-FON] J check done over %d relax variables\n", n_rx);
     }
 
     return fsys;
@@ -401,11 +473,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const studio::Cassette& si_cassette,
                                             const studio::Cassette& sa_cassette,
                                             const reks::SIResult& sir,
-                                            const studio::FONSnapshot& fons,
+                                            const std::vector<studio::FONSnapshot>& fon_state,
                                             const std::vector<double>& E_L,
-                                            const std::vector<SharedMatrix>& F_arows_a_L,
-                                            const std::vector<SharedMatrix>& F_arows_b_L,
-                                            const std::vector<int>& active_mo_indices,
+                                            const studio::grad::LagrangianDerivs& dW,
                                             const std::vector<int>& fock_aa_row,
                                             const std::vector<double>& fock_aa,
                                             const ActiveEriTiles& active_eri,
@@ -413,6 +483,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             double hf_exchange_fraction) {
     const int nT = static_cast<int>(target_idx.size());
     const int n = static_cast<int>(si_cassette.K_indices.size());
+    // The cassette's configs read the snapshot of its run sector.
+    const int s_c = si_cassette.sector();
+    const studio::FONSnapshot& fons = fon_state[s_c];
     // Per target: ket row c, bra row cb (the ket itself for a state target,
     // quadratic form; a_I for a transition column, bilinear form), energy E_m.
     // Every pair quantity below is target-independent; the targets enter only
@@ -476,22 +549,28 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
                             fons, &f_interp, fon_cache);
 
-    // Response variables in the flat Y order (sa, then relax) keyed by FON DOF;
-    // every pair's derivative is evaluated for all of them in one pass.
+    // Response variables this cassette reaches, local index v -> flat Y position
+    // to_flat[v]: every SA variable (the lagrangian channel reads the SA weights of
+    // all sectors), slotted for the FON-factor reads only in the cassette's own
+    // sector, then the relax variables of that sector. Every pair's derivative is
+    // evaluated for all of them in one pass.
     studio::grad::FonVarIndex index(sa_cassette.geminal_widths);
-    for (const FonVar& var : fsys.sa) index.add(var.gen, var.g, var.comp);
-    for (const FonVar& var : fsys.relax) index.add(var.gen, var.g, var.comp);
-    const int n_var = index.n_var();
-    studio::grad::LagrangianDerivs dW;
-    for (int v = 0; v < n_var; ++v) {
-        const studio::grad::FonVarIndex::Dof& x = index.var[v];
-        std::vector<double> dW_v = studio::grad::lagrangian_dW(
-            sa_cassette, x.gen, x.g, x.comp, fons, F_arows_a_L, F_arows_b_L,
-            active_mo_indices);
-        if (std::all_of(dW_v.begin(), dW_v.end(), [](double d) { return d == 0.0; })) continue;
-        dW.var.push_back(v);
-        dW.dW.push_back(std::move(dW_v));
+    std::vector<int> to_flat;
+    for (int k = 0; k < fsys.n_sa(); ++k) {
+        const FonVar& var = fsys.sa[k];
+        if (var.s == s_c)
+            index.add(var.gen, var.g, var.comp);
+        else
+            index.add_unslotted(var.gen, var.g, var.comp);
+        to_flat.push_back(k);
     }
+    for (int r = 0; r < fsys.n_relax(); ++r) {
+        const FonVar& var = fsys.relax[r];
+        if (var.s != s_c) continue;
+        index.add(var.gen, var.g, var.comp);
+        to_flat.push_back(fsys.n_sa() + r);
+    }
+    const int n_var = index.n_var();
     // Every pool factor's derivative over the variables it reads, once; the
     // pair terms are windows over this pool.
     studio::grad::FonDerivCache fon_deriv;
@@ -522,6 +601,42 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                   dC, d2C, dHd);
         for (int v = 0; v < n_var; ++v)
             if (dHd[v] != 0.0) diag_vars[i].push_back(v);
+    }
+
+    // Report level 4: the differentiated diagonal against the SI Hamiltonian's, and
+    // every dH_KK/dn_v against (H_KK(n_v + h) - H_KK(n_v - h)) / 2h.
+    if (report::reports(4)) {
+        for (int i = 0; i < n; ++i) {
+            const double h_si = H_si[static_cast<size_t>(i) * n + i];
+            if (std::abs(Hdiag[i] - h_si) > 1e-10)
+                outfile->Printf("  [GRAD-Y] diag check: K %d H_KK %.12f SI %.12f\n",
+                                si_cassette.K_indices[i], Hdiag[i], h_si);
+        }
+        constexpr double h = 1e-7;
+        studio::FONSnapshot work = fons;
+        for (int v = 0; v < n_var; ++v) {
+            if (to_flat[v] < fsys.n_sa() && fsys.sa[to_flat[v]].s != s_c) continue;
+            const studio::grad::FonVarIndex::Dof& x = index.var[v];
+            auto& cell = work.layers[x.gen][x.g];
+            cell.n[x.comp] += h;
+            cell.n[x.width - 1] -= h;
+            const std::vector<double> Hp = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            cell.n[x.comp] -= 2.0 * h;
+            cell.n[x.width - 1] += 2.0 * h;
+            const std::vector<double> Hm = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            cell.n[x.comp] += h;
+            cell.n[x.width - 1] -= h;
+            for (int i = 0; i < n; ++i) {
+                const double fd = (Hp[i] - Hm[i]) / (2.0 * h);
+                const double an = dHdiag[static_cast<size_t>(i) * n_var + v];
+                if (std::abs(fd - an) > 1e-5 * std::max(1.0, std::abs(an)))
+                    outfile->Printf("  [GRAD-Y] dH_KK/dn check: K %d var (gen %d, g %d) analytic "
+                                    "%.8e  FD %.8e\n",
+                                    si_cassette.K_indices[i], x.gen, x.g, an, fd);
+            }
+        }
+        outfile->Printf("  [GRAD-Y] checks done: cassette sector %d, %d configs, %d variables\n",
+                        s_c, n, n_var);
     }
 
     // Y[t * n_var + v]: every target's flat Y, target-major.
@@ -678,9 +793,12 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
 #pragma omp critical
         C_DAXPY(Y.size(), 1.0, Y_t.data(), 1, Y.data(), 1);
     }
-    for (int t = 0; t < nT; ++t)
-        Ys[t].assign(Y.begin() + static_cast<std::ptrdiff_t>(t) * n_var,
-                     Y.begin() + static_cast<std::ptrdiff_t>(t + 1) * n_var);
+    const size_t n_flat = static_cast<size_t>(fsys.n_sa() + fsys.n_relax());
+    for (int t = 0; t < nT; ++t) {
+        Ys[t].assign(n_flat, 0.0);
+        const double* Yt = Y.data() + static_cast<size_t>(t) * y_stride;
+        for (int v = 0; v < n_var; ++v) Ys[t][to_flat[v]] = Yt[v];
+    }
     return Ys;
 }
 
@@ -708,7 +826,7 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const std::vector<studio::Cassette>& si_cassettes,
                                      const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
-                                     const studio::Cassette& union_si_cassette,
+                                     const std::vector<studio::Cassette>& relax_pools,
                                      const studio::Reel& reel,
                                      const std::vector<int>& active_mo_indices,
                                      const ActiveEriTiles& active_eri,
@@ -716,8 +834,6 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      std::vector<std::vector<double>> extra_Y) {
     if (si_results.size() != si_cassettes.size())
         throw PSIEXCEPTION("REKS cpreks::assemble_fon_rhs: one SI result per SI cassette.");
-    // FON state is per run sector; the SA side reads its own cassette's sector.
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
 
     std::vector<FonRhs> rhs(deck.targets.size());
     // The pair derivatives are the cassette's: one assembly per cassette over
@@ -725,12 +841,24 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
     std::vector<std::vector<int>> targets_of(si_cassettes.size());
     for (size_t t = 0; t < deck.targets.size(); ++t)
         targets_of[deck.targets[t].cassette].push_back(static_cast<int>(t));
+    // Lagrangian channel dW[w]/dn_v over the SA variables (v = position in fsys.sa,
+    // the leading local index of every cassette's assemble_Y); independent of the
+    // cassette. A relax variable is no SA-active geminal of its sector: dW = 0.
+    studio::grad::LagrangianDerivs dW;
+    for (int v = 0; v < fsys.n_sa(); ++v) {
+        const FonVar& x = fsys.sa[v];
+        std::vector<double> dW_v = studio::grad::lagrangian_dW(
+            sa_cassette, x.s, x.gen, x.g, x.comp, reel.fon_state, reel.F_MO_arows_a_L,
+            reel.F_MO_arows_b_L, active_mo_indices);
+        if (std::all_of(dW_v.begin(), dW_v.end(), [](double d) { return d == 0.0; })) continue;
+        dW.var.push_back(v);
+        dW.dW.push_back(std::move(dW_v));
+    }
     for (size_t ce = 0; ce < si_cassettes.size(); ++ce) {
         if (targets_of[ce].empty()) continue;
         std::vector<std::vector<double>> Ys = assemble_Y(
-            deck, targets_of[ce], fsys, si_cassettes[ce], sa_cassette, si_results[ce], fons,
-            reel.E_L, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
-            active_mo_indices, reel.fock_aa_row, reel.fock_aa, active_eri,
+            deck, targets_of[ce], fsys, si_cassettes[ce], sa_cassette, si_results[ce],
+            reel.fon_state, reel.E_L, dW, reel.fock_aa_row, reel.fock_aa, active_eri,
             reel.lagrangians, hf_exchange_fraction);
         for (size_t k = 0; k < targets_of[ce].size(); ++k)
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
@@ -739,24 +867,41 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
 
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
-    // The SA variables keyed by FON DOF for the relax forcing rows dG_r/dn_sa.
-    studio::grad::FonVarIndex sa_index(union_si_cassette.geminal_widths);
-    for (const FonVar& v : fsys.sa) sa_index.add(v.gen, v.g, v.comp);
-    const int n_micro_u = union_si_cassette.n_catalog_microstates();
-    std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
-    std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
-    std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
-    // dG_r/dn_sa, the Jacobian rows of the relax variables over the SA variables
-    // (same policy as J), row-major n_rx x n_sa; shared by every RHS.
+    // dG_r/dn_sa: Jacobian rows of the relax variables over the SA variables of
+    // their own sector, row-major n_rx x n_sa.
     std::vector<double> dG_sa(static_cast<size_t>(n_rx) * n_sa, 0.0);
-    if (!rhs.empty())
-        for (int rr = 0; rr < n_rx; ++rr)
-            relax_jacobian_row(union_si_cassette, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
-                               fons, reel.E_L, dC_u, d2C_u, d2Cm_u,
-                               dG_sa.data() + static_cast<size_t>(rr) * n_sa);
+    if (!rhs.empty()) {
+        std::vector<int> to_flat;
+        std::vector<double> dC_u, d2C_u, d2Cm_u;
+        for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
+            const studio::Cassette& pool = relax_pools[s];
+            if (pool.K_indices.empty()) continue;
+            const studio::grad::FonVarIndex sa_index =
+                sector_index(fsys.sa, s, pool.geminal_widths, 0, to_flat);
+            const size_t n_micro_u = static_cast<size_t>(pool.n_catalog_microstates());
+            dC_u.assign(n_micro_u, 0.0);
+            d2C_u.assign(n_micro_u, 0.0);
+            d2Cm_u.assign(n_micro_u, 0.0);
+            for (int rr = 0; rr < n_rx; ++rr) {
+                if (fsys.relax[rr].s != s) continue;
+                relax_jacobian_row(pool, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
+                                   to_flat, reel.fon_state[s], reel.E_L, dC_u, d2C_u, d2Cm_u,
+                                   dG_sa.data() + static_cast<size_t>(rr) * n_sa);
+            }
+        }
+    }
     // Relax forcing of the SA block: Y[sa] += y1 . dG/dn_sa.
-    for (FonRhs& r : rhs) {
+    for (size_t t = 0; t < rhs.size(); ++t) {
+        FonRhs& r = rhs[t];
         r.y1 = solve_relax_multipliers(fsys, r.Y);
+        if (report::reports(4))
+            for (int rr = 0; rr < n_rx; ++rr)
+                if (r.Y[n_sa + rr] != 0.0)
+                    outfile->Printf("  [GRAD-Y1] column %zu relax (s %d, gen %d, g %d): Y = %.8e  "
+                                    "J_rr = %.8e  y1 = %.8e\n",
+                                    t, fsys.relax[rr].s, fsys.relax[rr].gen, fsys.relax[rr].g,
+                                    r.Y[n_sa + rr],
+                                    fsys.J[static_cast<size_t>(rr) * n_rx + rr], r.y1[rr]);
         for (int rr = 0; rr < n_rx; ++rr) {
             if (r.y1[rr] == 0.0) continue;
             const double* row = dG_sa.data() + static_cast<size_t>(rr) * n_sa;
@@ -789,10 +934,15 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
             table.c.push_back(0.0);
             table.dc.resize(table.dc.size() + n_var);
             double* dc_h = table.dc.data() + table.dc.size() - n_var;
-            for (int k = 0; k < n_var; ++k)
+            // A variable of another run sector is no occupation of this cassette's
+            // snapshot: dc = 0 (and then w = 0 whatever c is).
+            for (int k = 0; k < n_var; ++k) {
+                dc_h[k] = 0.0;
+                if (vars[k].s != si_cassette.sector()) continue;
                 si_cassette.eval_shared_det_coeff_jet(dets.term(hIdx), fons, vars[k].gen,
                                                       vars[k].g, vars[k].comp, table.c.back(),
                                                       dc_h[k]);
+            }
         }
         // Fewer than two in-pool holders: no pair, row dropped.
         if (table.pos.size() - first < 2) {
@@ -938,8 +1088,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
 
-    // FON state is per run sector; the SA side reads its own cassette's sector.
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
+    // The cassette's configs read the snapshot of its run sector.
+    const auto& fons = reel.fon_state[si_cassette.sector()];
     // The pair windows name microstates in the file's ids: W_L below runs over them, and
     // l_run (null for identity) carries them to run L once per target.
     const int  n_micro = si_cassette.file_n_microstates();
@@ -977,7 +1127,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // SA weights C^SA_L for the lagrangian per-L expansion, and the weighted SA
     // microstates each active orbital is occupied in, per spin (n^s_{L,a} = 1):
     // the expansion of orbital `from` runs over exactly these (L, s).
-    const std::vector<double> C_sa = sa_ensemble_weights(sa_cassette, fons);
+    std::vector<double> C_sa;
+    scf::compute_weights(reel, sa_cassette, C_sa);
     struct OccEntry { int L; int s; };
     std::vector<std::vector<OccEntry>> occ_of(static_cast<size_t>(n_active));
     for (int L : sa_cassette.microstates()) {
@@ -1261,13 +1412,12 @@ void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int N
 
 FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const studio::Cassette& sa_cassette,
-                                    const studio::Cassette& union_si_cassette,
+                                    const std::vector<studio::Cassette>& relax_pools,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
                                     const std::vector<FonRhs>& rhs) {
     if (rhs.size() != xrs.size())
         throw PSIEXCEPTION("REKS cpreks::build_fock_patterns: one FON RHS per solve-deck target.");
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
     const int n_total = sa_cassette.n_total_microstates();
     const int n_cat = sa_cassette.n_catalog_microstates();
     FockPatternBook book;
@@ -1279,36 +1429,34 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
     };
 
     // SA-ensemble weights, extras included.
-    book.sa_full = add(sa_ensemble_weights(sa_cassette, fons));
+    std::vector<double> C_sa;
+    scf::compute_weights(reel, sa_cassette, C_sa);
+    book.sa_full = add(std::move(C_sa));
 
     // dC^SA_L/dn_v of every free SA variable.
     std::vector<double> dC(static_cast<size_t>(n_cat), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_cat), 0.0);
     for (const FonVar& var : fsys.sa) {
         std::vector<double> dC_sa(static_cast<size_t>(n_total), 0.0);
-        for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-            const int K = sa_cassette.K_indices[k];
-            sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
-            for (int L : sa_cassette.config_microstate_writes(K))
-                dC_sa[L] += sa_cassette.K_weights[k] * dC[L];
-        }
+        studio::grad::sa_weight_derivs_add(sa_cassette, var.s, var.gen, var.g, var.comp,
+                                           reel.fon_state, 1.0, dC_sa, dC, d2C);
         book.omega.push_back(add(std::move(dC_sa)));
     }
 
     // The solve-deck targets' occupation-difference weights with the relax fold
-    // y1_t[r] dC^{K_prim(r)}_L/dn_r over the union SI cassette.
-    const int n_union = union_si_cassette.n_catalog_microstates();
-    std::vector<double> dCu(static_cast<size_t>(n_union), 0.0);
-    std::vector<double> d2Cu(static_cast<size_t>(n_union), 0.0);
+    // y1_t[r] dC^{K_prim(r)}_L/dn_r over the SI pool of r's sector.
+    int n_pool = 0;
+    for (const studio::Cassette& pool : relax_pools)
+        if (!pool.K_indices.empty()) n_pool = std::max(n_pool, pool.n_catalog_microstates());
+    std::vector<double> dCu(static_cast<size_t>(n_pool), 0.0);
+    std::vector<double> d2Cu(static_cast<size_t>(n_pool), 0.0);
     for (size_t t = 0; t < xrs.size(); ++t) {
         std::vector<double> W = xrs[t].W_L;
         for (int r = 0; r < fsys.n_relax(); ++r) {
             const double y1 = rhs[t].y1[r];
             if (y1 == 0.0) continue;
-            const FonVar& vr = fsys.relax[r];
-            const int Kp = fsys.relax_primary[r];
-            union_si_cassette.compute_weight_derivs(vr.gen, Kp, vr.g, vr.comp, fons, dCu, d2Cu);
-            for (int L : union_si_cassette.config_microstate_writes(Kp)) W[L] += y1 * dCu[L];
+            relax_weight_derivs_add(relax_pools, fsys.relax_primary[r], fsys.relax[r],
+                                    reel.fon_state, y1, W, dCu, d2Cu);
         }
         book.targets.push_back(add(std::move(W)));
     }

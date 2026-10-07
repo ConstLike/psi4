@@ -60,11 +60,6 @@ struct Cassette {
     /// gen (gen=0 n, 1 m, 2 u, ...). Only [0, n_generations()) are populated.
     /// The aggregate view; per-sector slots live in sector_gem_active_.
     std::array<std::vector<int>, kMaxGen>  geminals_active_pool_;
-    /// Free-variable FON DOFs per generation, over the WHOLE pool so that they
-    /// pair with geminals_active_pool_: for each geminal slot g in that list, the
-    /// comps [0, width(g)-1) ascending. Length = sum_g (width(g)-1). A geminal of
-    /// width w carries w - 1 free occupations, the last fixed by sum_j n[j] = 2.
-    std::array<std::vector<FonDof>, kMaxGen>  fon_dofs;
     /// Orbital count (width) of each global geminal slot; generation-independent,
     /// length n_geminals().
     std::vector<int>           geminal_widths;
@@ -220,7 +215,6 @@ struct Cassette {
     const std::vector<int>& geminals_active(int s, int gen) const {
         return sector_gem_active_[s][gen];
     }
-    const std::vector<FonDof>& fon_dofs_gen(int gen) const { return fon_dofs[gen]; }
     int geminal_width(int g) const { return geminal_widths[g]; }
     /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
     IntSpan geminal_orbital_span(int g) const {

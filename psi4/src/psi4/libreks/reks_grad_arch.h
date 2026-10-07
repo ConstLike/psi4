@@ -121,8 +121,14 @@ struct FonVarIndex {
     }
     /// Appends the DOF as the next variable; returns its index.
     int add(int gen, int g, int comp) {
-        const int v = n_var();
+        const int v = add_unslotted(gen, g, comp);
         slot[(static_cast<size_t>(gen) * width.size() + g) * kMaxGemOrb + comp] = v;
+        return v;
+    }
+    /// Appends a variable that no occupation read of this index resolves to (a DOF
+    /// of another run sector's FON snapshot); returns its index.
+    int add_unslotted(int gen, int g, int comp) {
+        const int v = n_var();
         var.push_back(Dof{gen, g, comp, width[g]});
         return v;
     }
@@ -276,11 +282,20 @@ inline void grad_fon_product_deriv_all(const ForPool& factor_ref, int64_t off, i
     acc.term_vars.clear();
 }
 
-/// dW[w]/dx of the FON DOF (gen, g, comp) for every lagrangian w. Zero when the SA
-/// pool does not read (gen, g).
+/// out[L] += scale * dC^SA_L/dx of the FON DOF (gen, g, comp) of run sector s:
+///   dC^SA_L/dx = sum_{K in sector s} w_K dC^K_L/dx  at fon_state[s].
+/// A config of another sector reads another snapshot, so its derivative is zero.
+/// dC, d2C: catalog-microstate scratch.
+void sa_weight_derivs_add(const Cassette& sa_cassette, int s, int gen, int g, int comp,
+                          const std::vector<FONSnapshot>& fon_state, double scale,
+                          std::vector<double>& out, std::vector<double>& dC,
+                          std::vector<double>& d2C);
+
+/// dW[w]/dx of the FON DOF (gen, g, comp) of run sector s for every lagrangian w.
+/// Zero when the SA pool of sector s does not read (gen, g).
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int gen, int g, int comp,
-                                  const FONSnapshot& fons,
+                                  int s, int gen, int g, int comp,
+                                  const std::vector<FONSnapshot>& fon_state,
                                   const std::vector<SharedMatrix>& F_arows_a_L,
                                   const std::vector<SharedMatrix>& F_arows_b_L,
                                   const std::vector<int>& active_mo_indices);
@@ -380,9 +395,18 @@ struct PairRequest {
     double E_J;
 };
 
-/// One fon_relax-relaxed FON free variable (g, comp as in FonDof), stationary
-/// against the diagonal of its primary config (min-index reader, union-wide).
+/// One SA-converged FON free variable: occupation comp of geminal g in the FON
+/// snapshot of run sector s (reel.fon_state[s]).
+struct SaVar {
+    int s;
+    int g;
+    int comp = 0;
+};
+
+/// One fon_relax-relaxed FON free variable of run sector s, stationary against
+/// the diagonal of its primary config (min-index reader of the sector's pool).
 struct RelaxVar {
+    int s;
     int g;
     int comp = 0;
     int K_primary;
@@ -396,9 +420,10 @@ struct GradDeck {
     int followed = -1;                 ///< index into targets
 
     /// v-range, per FON generation: SA-converged FON DOFs (SCF stationarity)
-    /// and fon_relax-relaxed variables (primary-config stationarity).
-    std::array<std::vector<studio::FonDof>, kMaxGen> sa_vars;
-    std::array<std::vector<RelaxVar>, kMaxGen>       relax_vars;
+    /// and fon_relax-relaxed variables (primary-config stationarity), each in
+    /// its run sector's FON snapshot; sector-ascending, then (g, comp).
+    std::array<std::vector<SaVar>, kMaxGen>    sa_vars;
+    std::array<std::vector<RelaxVar>, kMaxGen> relax_vars;
 
     /// Nonadiabatic coupling requests; every referenced root also appears in
     /// targets (synthesized when not explicitly ordered).
@@ -439,8 +464,12 @@ std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
 /// has followed = -1. Targets are stored sorted by (cassette, root).
 /// Validates every root against its cassette's n_physical, warns on
 /// quasi-degenerate roots (|E_m - E_k| < degen_tol against any other physical
-/// root), and derives the v-range via SA geminals_active and
-/// fon_relax::relax_groups over the union cassette.
+/// root), and derives the v-range per run sector s: SA variables over
+/// sa_cassette.geminals_active(s, gen), relax variables via
+/// fon_relax::relax_groups over relax_pools[s] with that sector's SA geminals
+/// frozen -- the sets the SCF and the post-SCF fon_relax of sector s move.
+/// relax_pools[s] is the union of the SI cassettes of run sector s (empty when
+/// the sector has none).
 ///
 /// nac_orders[e] lists the coupling pairs of SI cassette e; nac_pairs are
 /// stored cassette-ascending, then by (min, max) root. Pair roots must be
@@ -452,6 +481,7 @@ std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
                         const std::vector<Cassette>& si_cassettes,
+                        const std::vector<Cassette>& relax_pools,
                         const std::vector<SIResult>& si_results,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,

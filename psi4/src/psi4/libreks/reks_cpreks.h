@@ -55,19 +55,32 @@ class ActiveEriTiles;
 /// A_eff CG, back-substitution).
 namespace cpreks {
 
-/// FON response variable: generation gen, geminal slot g, free occupation comp
-/// in [0, width(g)-1) (n_{width-1} is the slot's dependent occupation).
+/// FON response variable: run sector s (its FON snapshot reel.fon_state[s]),
+/// generation gen, geminal slot g, free occupation comp in [0, width(g)-1)
+/// (n_{width-1} is the slot's dependent occupation). Only the configs of sector s
+/// read it.
 struct FonVar {
+    int s;
     int gen;
     int g;
     int comp = 0;
 };
 
+/// out[L] += scale * dC^K_L/dn_v of the primary config K of a relax variable v:
+/// the weights of K in the SI pool of v's sector, at that sector's snapshot.
+/// relax_pools[s] = union of the SI cassettes of run sector s. dC, d2C: scratch.
+void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, int K,
+                             const FonVar& v, const std::vector<studio::FONSnapshot>& fon_state,
+                             double scale, std::vector<double>& out, std::vector<double>& dC,
+                             std::vector<double>& d2C);
+
 /// The FON block of the CP-REKS response: the run's variable lists with the
 /// SA-side Hessian H_nn (dense over the free SA variables) and the fon_relax
 /// Jacobian J (nonsymmetric, primary-config rows, relax x relax).
-/// Flat y-ordering: all SA variables (gen-major, then slot- and
-/// comp-ascending) then all relax variables (same order as deck.relax_vars).
+/// Flat y-ordering: all SA variables (deck.sa_vars order: gen-major, then
+/// sector, slot and comp ascending) then all relax variables (same order as
+/// deck.relax_vars). H_nn and J couple variables of one sector only: a config
+/// reads the snapshot of its own sector.
 struct FonSystem {
     std::vector<FonVar> sa;
     std::vector<FonVar> relax;
@@ -78,7 +91,7 @@ struct FonSystem {
     std::vector<double> H_nn;
 
     /// Relax Jacobian J[r,s] = dG_r/dn_s, G_r = dH_{K_prim(r)}/dn_r over the
-    /// union SI cassette; row-major |relax| x |relax|. Every entry analytic
+    /// SI pool of r's sector; row-major |relax| x |relax|. Every entry analytic
     /// (primary-config second weight derivatives, mixed across DOFs of any
     /// generations).
     std::vector<double> J;
@@ -92,15 +105,15 @@ struct FonSystem {
 /// the residual pushing through it, free when stationary within stat_tol in
 /// the DOF's own units. The SA box is the SCF's, [sa_fon_floor[gen], sa_fon_ceiling]
 /// (floor = REKS_<G>_FON, < 0 = open; ceiling = 2 - REKS_FON_MICRO_BOUND_MARGIN);
-/// the relax box is fon_relax's. union_si_cassette must be the same
-/// union-of-all-SI-cassettes pool the energy run's fon_relax used (the deck
-/// derived relax_vars from it). Throws on a DOF that is neither -- an
-/// unconverged FON, or a primary-K attribution that disagrees with what
-/// fon_relax actually converged.
+/// the relax box is fon_relax's. relax_pools[s] must be the SI pool of run sector
+/// s the energy run's fon_relax used (the deck derived relax_vars from it); every
+/// variable is read in its own sector's snapshot fon_state[s]. Throws on a DOF
+/// that is neither -- an unconverged FON, or a primary-K attribution that
+/// disagrees with what fon_relax actually converged.
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
-                           const studio::Cassette& union_si_cassette,
-                           const studio::FONSnapshot& fons,
+                           const std::vector<studio::Cassette>& relax_pools,
+                           const std::vector<studio::FONSnapshot>& fon_state,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double sa_fon_ceiling,
@@ -121,22 +134,22 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// pass. target_idx lists deck targets of si_cassette. sir is the cassette's SI
 /// result: its damped Hamiltonian feeds the damping chain and, with its blocked
 /// overlap, the rank-deficient-S correction (H c, S c, S^+ c); the targets'
-/// (c, E_m) are its eigenpairs, built at the FON snapshot `fons`.
+/// (c, E_m) are its eigenpairs, built at the snapshot fon_state[s] of the
+/// cassette's run sector s. The FON channel reaches the variables of sector s;
+/// the lagrangian channel (SI couplings through the SA lagrangians) reaches the
+/// SA variables of every sector through dW, the lagrangian derivatives over the SA
+/// variables (dW.var = positions in fsys.sa), each at its own snapshot.
 /// fock_aa_row/fock_aa are reel.fock_aa_row/reel.fock_aa: the active block of each
 /// microstate's MO Fock spin difference, which is what the SI coupling channels read.
-/// F_arows_a_L/F_arows_b_L stay for the SA Lagrangian derivative, which needs the
-/// full-MO columns instead.
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
                                             const studio::Cassette& si_cassette,
                                             const studio::Cassette& sa_cassette,
                                             const reks::SIResult& sir,
-                                            const studio::FONSnapshot& fons,
+                                            const std::vector<studio::FONSnapshot>& fon_state,
                                             const std::vector<double>& E_L,
-                                            const std::vector<SharedMatrix>& F_arows_a_L,
-                                            const std::vector<SharedMatrix>& F_arows_b_L,
-                                            const std::vector<int>& active_mo_indices,
+                                            const studio::grad::LagrangianDerivs& dW,
                                             const std::vector<int>& fock_aa_row,
                                             const std::vector<double>& fock_aa,
                                             const ActiveEriTiles& active_eri,
@@ -159,15 +172,15 @@ struct FonRhs {
 /// Y and y1 of every solve column: Y_m of each deck target (assemble_Y), then the
 /// given extra_Y (full v-range, sa then relax; the residual-NAC columns' -w) in
 /// order; for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
-/// relax Jacobian rows over the SA variables, same policy as J). Each target
-/// indexes its own entry of si_cassettes; si_results is in the same order;
-/// union_si_cassette is the pool fon_relax used.
+/// relax Jacobian rows over the SA variables of the relax variable's sector, same
+/// policy as J). Each target indexes its own entry of si_cassettes; si_results is
+/// in the same order; relax_pools[s] is the pool fon_relax used in sector s.
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
                                      const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
-                                     const studio::Cassette& union_si_cassette,
+                                     const std::vector<studio::Cassette>& relax_pools,
                                      const studio::Reel& reel,
                                      const std::vector<int>& active_mo_indices,
                                      const ActiveEriTiles& active_eri,
@@ -176,7 +189,8 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
 
 /// Per shared determinant D (row d, holders [row[d], row[d+1])), each in-pool
 /// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_var + k] = dc_hD/dn_k
-/// over the FON variables vars. Determinants with fewer than two in-pool holders are
+/// over the FON variables vars, at the snapshot of the cassette's sector (zero for a
+/// variable of another sector). Determinants with fewer than two in-pool holders are
 /// omitted.
 struct ResidualFonTable {
     int n_var = 0;
@@ -343,7 +357,7 @@ struct FockPatternBook {
 /// solve-deck targets' XResults and FON RHS, in deck order.
 FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const studio::Cassette& sa_cassette,
-                                    const studio::Cassette& union_si_cassette,
+                                    const std::vector<studio::Cassette>& relax_pools,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
                                     const std::vector<FonRhs>& rhs);

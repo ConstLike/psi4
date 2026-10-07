@@ -155,23 +155,28 @@ compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC =
 s = np.sign(p12 @ pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2))
 compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC)")  #TEST
 
-# (4,4) gradients of T_PPS1 (cassette 1, followed root) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.
-g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [0], [], [0]],
+# (4,4) gradients of T_PPS1 (cassette 1, followed root), T1 and T2 of the full 2S = 2 cassette (cassette 2,
+# FONs relaxed in sector 1) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.
+g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [0], [0, 1], [0]],
                            "si_reks_property_for": [[], ["T1"], [], []]}, grad=True)
 g_T = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 1")
+g_T12 = [arr(wfn, f"SSR ROOT {r} GRADIENT CASSETTE 2") for r in (0, 1)]
 g_Q = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 3")
 mu_T = arr(wfn, "SSR ROOT 0 RELAXED DIPOLE CASSETTE 1").ravel()
 compare_values(g_T, g.np, 1.0e-12, "gradient() returns the T_PPS1 state gradient")  #TEST
-for label, gr in (("T_PPS1", g_T), ("Q1", g_Q)):  #TEST
+for label, gr in (("T_PPS1", g_T), ("T1", g_T12[0]), ("T2", g_T12[1]), ("Q1", g_Q)):  #TEST
     compare_values(np.zeros(3), gr.sum(axis=0), 1.0e-10, f"{label} gradient: translational sum")  #TEST
     compare_values(np.zeros(3), np.cross(X_H4, gr).sum(axis=0), 1.0e-9, f"{label} gradient: rotational sum")  #TEST
 
-e_T, e_Q = {}, {}
+e_T, e_T12, e_Q = {}, {}, {}
 for s in (-2, -1, 1, 2):
     _, w = reks("h4", X_H4 + s * H_FD * V_H4, {**SA44, **SI44, **QUIET})
     e_T[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
+    e_T12[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()[:2]
     e_Q[s] = arr(w, "REKS SECTOR 2 SSR ENERGIES K=3").ravel()[0]
 compare_values(stencil(e_T) / H_FD, float((g_T * V_H4).sum()), 1.0e-6, "T_PPS1 gradient vs 5-point FD, h = 0.01")  #TEST
+compare_values(stencil(e_T12) / H_FD, [float((gr * V_H4).sum()) for gr in g_T12], 1.0e-6,  #TEST
+               "T1, T2 (full 2S = 2) gradients vs 5-point FD, h = 0.01")  #TEST
 compare_values(stencil(e_Q) / H_FD, float((g_Q * V_H4).sum()), 1.0e-6, "Q1 gradient vs 5-point FD, h = 0.01")  #TEST
 
 e_F = {}
@@ -205,6 +210,16 @@ for s in (-2, -1, 1, 2):
     _, w = reks("h6", Z_H6 + s * H_FD * V_H6, {**SA66, **SI66_6, **QUIET})
     e_6[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
 compare_values(stencil(e_6) / H_FD, float(g_6[:, 2] @ V_H6), 1.0e-6, "(6,6) 2S=6 gradient vs 5-point FD, h = 0.01")  #TEST
+
+# (6,6) the full 2S = 4 cassette as the only SI cassette (its FONs relaxed in its own sector, SA in sector 0)
+SI66_4 = {"si_reks_2spin": [4], "si_reks_configs": [[["full"]]]}
+g, wfn = reks("h6", Z_H6, {**SA66, **SI66_4, "si_reks_grad": [[0]]}, grad=True)
+g_4 = g.np
+e_4 = {}
+for s in (-2, -1, 1, 2):
+    _, w = reks("h6", Z_H6 + s * H_FD * V_H6, {**SA66, **SI66_4, **QUIET})
+    e_4[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
+compare_values(stencil(e_4) / H_FD, float(g_4[:, 2] @ V_H6), 1.0e-6, "(6,6) lone 2S=4 cassette gradient vs 5-point FD, h = 0.01")  #TEST
 
 for k in ref:  #TEST
     tol = atol["E_SA"] if "E_SA" in k else (atol["mu"] if "mu" in k else 1.0e-5)  #TEST

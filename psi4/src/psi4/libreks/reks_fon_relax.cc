@@ -536,12 +536,7 @@ Result optimize(const studio::Cassette&      si_cassette,
                            const studio::FONSnapshot&   fons_initial,
                            const std::vector<double>& E_L) {
     studio::FONSnapshot snap = fons_initial;
-    // The relaxation moves sector sa_sector's own FON state, so only that sector's
-    // SA-converged geminals are frozen.
-    FrozenGeminals frozen;
-    for (int gen = 0; gen < si_cassette.n_generations(); ++gen)
-        frozen[gen] = sa_cassette.geminals_active(sa_sector, gen);
-    const auto groups = relax_groups(si_cassette, frozen);
+    const auto groups = relax_groups(si_cassette, sector_frozen(sa_cassette, sa_sector));
     // Every FON generation of the SI cassette is an independent block-coordinate side.
     Result out;
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
@@ -550,6 +545,14 @@ Result optimize(const studio::Cassette&      si_cassette,
     }
     out.layers = std::move(snap.layers);
     return out;
+}
+
+FrozenGeminals sector_frozen(const studio::Cassette& sa_cassette, int s) {
+    FrozenGeminals frozen;
+    if (s < sa_cassette.n_sectors())
+        for (int gen = 0; gen < studio::kMaxGen; ++gen)
+            frozen[gen] = sa_cassette.geminals_active(s, gen);
+    return frozen;
 }
 
 }  // namespace fon_relax

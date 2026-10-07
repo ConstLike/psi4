@@ -75,13 +75,14 @@ struct Result {
 };
 
 /// Geminal slots held fixed while an SI cassette relaxes, one list per FON
-/// generation. The caller names them, because the two callers freeze different
-/// sets: an SI relaxation moves one run sector's FON state and freezes that
-/// sector's SA-converged geminals, while the gradient deck's relax variables must
-/// be the exact complement of its SA variables, which span the whole SCF pool.
-/// Passing the wrong one double-counts a geminal that is SA-active in another
-/// sector: it lands in both variable sets.
+/// generation.
 using FrozenGeminals = std::array<std::vector<int>, studio::kMaxGen>;
+
+/// The frozen set of run sector s: the SA-converged geminals of sector s (none when
+/// the SA pool has no configs there). Every run sector owns its FON snapshot, so a
+/// geminal SA-active only in another sector is relaxed in sector s. The post-SCF
+/// relaxation and the gradient deck's relax variables both use this set.
+FrozenGeminals sector_frozen(const studio::Cassette& sa_cassette, int s);
 
 /// Relax variable attribution of one SI cassette against a frozen set:
 /// groups[gen] maps a primary config K (min-index reader of the geminal,
