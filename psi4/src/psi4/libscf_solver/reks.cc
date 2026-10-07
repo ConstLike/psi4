@@ -847,7 +847,7 @@ int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
 // The whole proxy occupation lands in irrep 0: REKS forces C1.
 void REKS::find_occupation() {
     if (multiplicity_ > 1) {
-        const int n_occ_proxy = Ncore_ + catalog_.data->n_active_orbitals;
+        const int n_occ_proxy = Ncore_ + catalog_.n_active_orbitals();
         for (int h = 0; h < nirrep_; ++h) {
             nalphapi_[h] = (h == 0) ? n_occ_proxy : 0;
             nbetapi_[h] = nalphapi_[h];
@@ -916,7 +916,7 @@ void REKS::guess() {
     // free occupation n[r] of active geminal k (r < width_k - 1; rows short of that
     // read 0), the dependent n[width-1] = 2 - sum_r n[r]. Free occupations clamp into
     // (0, 2); a column-count mismatch clears that generation's guess.
-    if (catalog_.data) {
+    if (catalog_.loaded()) {
         constexpr double fon_bnd_margin = 1e-8;
         // One entry "n: n_a = 1.970714, n_b = 1.390406" per restored FON set, each value
         // labelled by its active orbital.
@@ -1036,7 +1036,7 @@ void REKS::finalize() {
 
     // Base densities on the Fock-snapshot orbitals reel_.Ca_fock_transform, the orbital set
     // of the state of record (E_L, Focks, lagrangians, FONs) read by every post-SCF consumer.
-    if (catalog_.data && reel_.Ca_fock_transform &&
+    if (catalog_.loaded() && reel_.Ca_fock_transform &&
         !call_sheet_.sa_referenced_bitmask.empty()) {
         reks::scf::build_base_densities(
             sa_cassette_, call_sheet_.sa_referenced_bitmask, reel_, Ncore_,
@@ -1044,7 +1044,7 @@ void REKS::finalize() {
     }
 
     // Print the converged E[SA-REKS] energy decomposition (per-config + extra-microstate terms).
-    if (catalog_.data && !sa_cassette_.K_indices.empty()) {
+    if (catalog_.loaded() && !sa_cassette_.K_indices.empty()) {
         std::vector<double> e_config;
         e_config.reserve(sa_cassette_.K_indices.size());
         // Each config's energy is evaluated against its owning sector's FON snapshot,
@@ -1080,7 +1080,7 @@ void REKS::finalize() {
     // Persists each active FON generation + active-space metadata, and the sector
     // count as "REKS N SECTORS": sector 0 keeps unqualified names (byte-stable
     // single-sector output), s > 0 prefixes "SECTOR s ".
-    if (catalog_.data) {
+    if (catalog_.loaded()) {
         set_scalar_variable("REKS N SECTORS", static_cast<double>(sa_cassette_.n_sectors()));
         for (int s = 0; s < sa_cassette_.n_sectors(); ++s) {
             for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
@@ -1512,7 +1512,7 @@ void REKS::finalize() {
     // orbitals the driver reads back (Ca_). The SCF loop leaves Da_ at the
     // aufbau occupation of the active window, which is not the ensemble
     // density once a FON leaves 2.
-    if (catalog_.data && !sa_cassette_.microstates().empty()) form_sa_densities();
+    if (catalog_.loaded() && !sa_cassette_.microstates().empty()) form_sa_densities();
 
     // SCF workspace and engines are released; state the gradient phase and
     // the driver still need stays untouched.
@@ -1724,7 +1724,7 @@ std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     std::vector<int> key(n_act, -1);
     if (unit) unit->assign(n_act, -1);
-    if (!catalog_.data) return key;
+    if (!catalog_.loaded()) return key;
     const auto& gems = sa_cassette_.geminals_active_gen(0);
     const auto& layer = sa_fons().layers[0];
     constexpr int kWidthStride = 64;
@@ -1747,7 +1747,7 @@ std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
 std::vector<char> REKS::same_role_aa_frozen() const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     std::vector<char> frozen(static_cast<size_t>(n_act) * (n_act - 1) / 2, 0);
-    if (frozen.empty() || !catalog_.data || sa_cassette_.geminals_active_gen(0).size() < 2)
+    if (frozen.empty() || !catalog_.loaded() || sa_cassette_.geminals_active_gen(0).size() < 2)
         return frozen;
     std::vector<int> unit;
     const auto key = active_role_keys(&unit);
@@ -1777,7 +1777,7 @@ SharedMatrix REKS::same_role_canonicalizer(std::vector<double>* eigs, double* of
     if (eigs) eigs->clear();
     if (offdiag_norm) *offdiag_norm = 0.0;
     const int n_act = static_cast<int>(active_mo_indices_.size());
-    if (n_act < 2 || !catalog_.data || sa_cassette_.geminals_active_gen(0).size() < 2)
+    if (n_act < 2 || !catalog_.loaded() || sa_cassette_.geminals_active_gen(0).size() < 2)
         return nullptr;
     auto F_avg = build_uniform_active_fock();
     if (!F_avg) return nullptr;
@@ -1875,7 +1875,7 @@ void REKS::print_orbitals() {
     if (nirrep_ > 1) {
         throw PSIEXCEPTION("REKS::print_orbitals requires c1 symmetry (nirrep_=1)");
     }
-    if (!catalog_.data || Ncore_ < 0) {
+    if (!catalog_.loaded() || Ncore_ < 0) {
         HF::print_orbitals();
         return;
     }
@@ -2406,11 +2406,11 @@ void REKS::reks_common_init() {
             " molecular orbitals available. Enlarge the basis or shrink the active space.");
     }
 
-    // Catalog view bound to blob sector b: sector-local config indices and names
+    // Catalog view bound to catalog sector b: sector-local config indices and names
     // resolve within that manifold's config block.
     auto blob_view = [this](int b) {
         reks::studio::Catalog c = catalog_;
-        c.active_sector = b;
+        c.bind(b);
         return c;
     };
 
@@ -2593,11 +2593,7 @@ void REKS::reks_common_init() {
         }
         const int b = blob_of_2s("SA_REKS_2SPIN", sa_labels[0]);
         trace_label("SA block", 0, sa_labels[0], false);
-        const reks::studio::Catalog cv = blob_view(b);
-        const int* sa_def = cv.sector_sa_default(cv.base, cv.active_sector);
-        SaBlockBind bind{b, {}};
-        for (int i = 0; i < cv.sector_n_sa_default(); ++i) bind.Ks.push_back(sa_def[i]);
-        sa_blocks.push_back(std::move(bind));
+        sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
     } else {
         sa_default_deferred = true;
     }
@@ -2765,16 +2761,11 @@ void REKS::reks_common_init() {
             ++s;
         }
     }
-    catalog_.active_sector = run_to_blob_[0];
+    catalog_.bind(run_to_blob_[0]);
 
     // Deferred defaults land on run sector 0 (the run's lowest manifold).
-    if (sa_default_deferred) {
-        const reks::studio::Catalog cv = catalog_sector_view(0);
-        const int* sa_def = cv.sector_sa_default(cv.base, cv.active_sector);
-        SaBlockBind bind{run_to_blob_[0], {}};
-        for (int i = 0; i < cv.sector_n_sa_default(); ++i) bind.Ks.push_back(sa_def[i]);
-        sa_blocks.push_back(std::move(bind));
-    }
+    if (sa_default_deferred)
+        sa_blocks.push_back({run_to_blob_[0], catalog_.sector_sa_default(run_to_blob_[0])});
     if (si_implicit_src) {
         const int b = run_to_blob_[0];
         SiGroupBind g{b, {}};
@@ -2824,8 +2815,8 @@ void REKS::reks_common_init() {
     // SA extra determinants: runtime Slater determinants added to the SA ensemble
     // (orbital optimization only; absent from SI). One microstate each, occupation
     // vector [alpha(M) | beta(M)].
-    const int n_active_orb = catalog_.data->n_active_orbitals;
-    const int n_active_elec = catalog_.data->n_electrons;
+    const int n_active_orb = catalog_.n_active_orbitals();
+    const int n_active_elec = catalog_.n_electrons();
     std::vector<reks::studio::Microstate> extra_microstates;
     if (alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA")) {
         Data& src = read_alias(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
@@ -3104,8 +3095,8 @@ void REKS::reks_common_init() {
         gvb_->configure(gcfg);
     }
 
-    active_mo_indices_.resize(catalog_.data->n_active_orbitals);
-    for (int i = 0; i < catalog_.data->n_active_orbitals; ++i)
+    active_mo_indices_.resize(catalog_.n_active_orbitals());
+    for (int i = 0; i < catalog_.n_active_orbitals(); ++i)
         active_mo_indices_[i] = Ncore_ + i;
 
     reks::studio::allocate_reel(reel_, catalog_, nsopi_, nso_, n_extra_sa);
@@ -3140,7 +3131,7 @@ void REKS::reks_common_init() {
     // sector's generations (shared n_geminals). Reset here, including SA-empty
     // sectors, to the equal-occupancy point of each geminal: its two electrons
     // spread over its width orbitals, n[j] = 2/w. Width 2 gives closed-shell (1,1).
-    const int n_gem = catalog_.data->n_geminals;
+    const int n_gem = catalog_.n_geminals();
     reel_.fon_state.assign(n_run_sectors, reks::studio::FONSnapshot{});
     for (int s = 0; s < n_run_sectors; ++s) {
         const int ngen_s = catalog_.sector_entry(run_to_blob_[s]).n_generations;
@@ -4179,7 +4170,7 @@ void REKS::compute_si() {
         // The deck is built against the SA cassette, so the gradient catalog is
         // probed for the spin manifold that cassette's run sector is bound to.
         if (any && !reks::studio::grad::grad_catalog_available(
-                       catalog_.data->n_electrons, catalog_.data->n_active_orbitals,
+                       catalog_.n_electrons(), catalog_.n_active_orbitals(),
                        catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
                        reks_geminal_widths_)) {
             // Couplings and relaxed properties have no dertype=0 fallback:
@@ -6605,7 +6596,7 @@ reks::ekt::EktState REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatr
 }
 
 void REKS::publish_ensemble_ekt() {
-    if (!catalog_.data || !reel_.Ca_fock_transform)
+    if (!catalog_.loaded() || !reel_.Ca_fock_transform)
         throw PSIEXCEPTION("REKS_EKT: no converged REKS ensemble to take the EKT of.");
     const int nmo = reel_.Ca_fock_transform->colspi()[0];
 
@@ -6993,7 +6984,7 @@ void REKS::print_ipr_iteration_diagnostic(int iter, double g_orb_max) const {
         iter, lam, ipr_tot, E_pen, gmax, ratio,
         basin, ipr_can_ref, ipr_loc_ref);
 
-    if (catalog_.data) {
+    if (catalog_.loaded()) {
         auto n_fon_vec = reks::fon_vector(reel_, sa_cassette_, sa_sector(), 0);
         auto m_fon_vec = reks::fon_vector(reel_, sa_cassette_, sa_sector(), 1);
         outfile->Printf("  [IPR] iter=%d n-FON=(", iter);
@@ -7007,7 +6998,7 @@ void REKS::print_ipr_iteration_diagnostic(int iter, double g_orb_max) const {
         outfile->Printf(")\n");
     }
 
-    if (reports(5) && catalog_.data) {
+    if (reports(5) && catalog_.loaded()) {
         std::vector<int> mo_to_unit(n_act, -1);
         for (int u = 0; u < static_cast<int>(sa_cassette_.geminals_active_gen(0).size()); ++u) {
             int g = sa_cassette_.geminals_active_gen(0)[u];

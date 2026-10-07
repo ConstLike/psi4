@@ -302,14 +302,15 @@ using coupling::ValTerm;
 /// dW_v[pair] for the variables the lagrangian W[pair] depends on. `win` carries
 /// the pair's value channels, read through the coupling tables `cp` and selector
 /// rows `packs`. The three-orbital channel contracts against the active block of
-/// the per-microstate Fock spin difference, row fock_aa_row[L] of fock_aa.
+/// the per-microstate Fock spin difference, row fock_aa_row[L] of fock_aa; E_L and
+/// fock_aa_row are indexed by the microstate ids of the pools' file.
 /// fon_cache / fon_deriv are the pool's factor values (build_fon_cache) and
 /// derivatives (build_fon_deriv_cache) at the snapshot.
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
-                         const std::vector<double>& E_L,
-                         const std::vector<int>& fock_aa_row,
+                         const double* E_L,
+                         const int* fock_aa_row,
                          const std::vector<double>& fock_aa,
                          int n_active,
                          const ActiveEriTiles& active_eri,

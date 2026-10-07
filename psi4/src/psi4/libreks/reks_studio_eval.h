@@ -378,13 +378,14 @@ namespace coupling {
 /// four value channels (msenergy, threeorb, oneorb, fourorb), read through the bound
 /// sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
 /// evaluates each FON factor directly. The per-microstate Fock enters only as the
-/// active block of its spin difference, row fock_aa_row[L] of fock_aa.
+/// active block of its spin difference, row fock_aa_row[L] of fock_aa. E_L and
+/// fock_aa_row are indexed by the microstate ids of the pools' file.
 double eval_pair_H(const PairValues& win,
                    const CouplingPools& cp,
                    const SelectorPacks& packs,
                    const FONSnapshot& fons,
-                   const std::vector<double>& E_L,
-                   const std::vector<int>& fock_aa_row,
+                   const double* E_L,
+                   const int* fock_aa_row,
                    const std::vector<double>& fock_aa,
                    int n_active,
                    const reks::ActiveEriTiles& active_eri,

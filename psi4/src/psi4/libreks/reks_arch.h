@@ -363,19 +363,24 @@ struct CellIndex { int p, q; };
 struct WeightCell { int64_t cell_off; int cell_n; };
 #pragma pack(pop)
 
-// A one-particle gamma block keyed (K_i, K_j); K_i is the CSR row (see Catalog::gamma_row_ptr).
+// A one-particle gamma block keyed (K_i, K_j); K_i is the CSR row (see GammaBlocks).
 struct GammaBlock { int64_t cell_off; int key_j; int cell_n; };
 
-// The gamma-block FOR pool, fields (cell_off, key_j, cell_n).
+// The gamma-block FOR pool of one catalog file, fields (cell_off, key_j, cell_n), with its
+// CSR row pointer over K_i. Config ids in and out are run K = file K + k_shift: the blocks
+// of run config K are rows [row_begin(K), row_end(K)), key_j ascending inside a row.
 struct GammaBlocks {
-    ForPool pool;
-    bool empty() const { return pool.empty(); }
+    ForPool        pool;
+    const int64_t* row_ptr = nullptr;
+    int            k_shift = 0;
+    bool empty() const { return pool.empty() || row_ptr == nullptr; }
+    int64_t row_begin(int K) const { return row_ptr[K - k_shift]; }
+    int64_t row_end(int K)   const { return row_ptr[K - k_shift + 1]; }
     GammaBlock operator[](int64_t r) const {
-        return GammaBlock{pool.at(r, 0), static_cast<int>(pool.at(r, 1)),
+        return GammaBlock{pool.at(r, 0), static_cast<int>(pool.at(r, 1)) + k_shift,
                           static_cast<int>(pool.at(r, 2))};
     }
-    /// Field 1 of row r: the block's partner config K_j.
-    int key_j(int64_t r) const { return static_cast<int>(pool.at(r, 1)); }
+    int key_j(int64_t r) const { return static_cast<int>(pool.at(r, 1)) + k_shift; }
 };
 
 // One evaluated RDM cell at flat position pq = p*N + q; operator< sorts a
@@ -387,8 +392,8 @@ struct RdmCell {
 };
 
 // One config that expands over shared determinant D, with the term holding its
-// coefficient c_{config,D}. The determinants are the CSR rows (see
-// Catalog::shared_det_row_ptr), so the config pairs of the derivative-coupling channel
+// coefficient c_{config,D}. The determinants are the CSR rows (see SharedDets), so the
+// config pairs of the derivative-coupling channel
 // sum_D c_{K_i,D} nabla c_{K_j,D} are the holder pairs of one row. That pair set is
 // neither a subset nor a superset of the 1-RDM's: a pair the Hamiltonian vanishes on
 // still shares determinants, and a coupling pair need share none.
@@ -406,6 +411,21 @@ struct SharedDetTerm {
     int     coeff;
 };
 #pragma pack(pop)
+
+// Shared-determinant tables of one catalog file, held by determinant: the holders of
+// determinant d are [row_begin(d), row_end(d)); config(h) is holder h's config as run
+// K = file K + k_shift, term(h) its row of shared_det_term.
+struct SharedDets {
+    const int64_t*         row_ptr = nullptr;
+    const SharedDetHolder* holder  = nullptr;
+    int                    n_rows  = 0;   ///< determinants
+    int                    k_shift = 0;
+    bool    empty() const { return row_ptr == nullptr || holder == nullptr; }
+    int64_t row_begin(int d) const { return row_ptr[d]; }
+    int64_t row_end(int d)   const { return row_ptr[d + 1]; }
+    int     config(int64_t h) const { return holder[h].config + k_shift; }
+    int64_t term(int64_t h)   const { return holder[h].term; }
+};
 
 // Pools shared by every block row; diag_factor_ref is the block row selector (distinct
 // from the coupling factor_ref). cell_window and term_window are CSR boundary arrays:
@@ -685,48 +705,51 @@ struct CatalogData {
     int64_t n_sectors;       uint64_t off_sectors;        // SectorEntry table; one per spin manifold
 };
 
-struct Catalog {
-    const uint8_t*     base = nullptr;   ///< mapped blob root
-    const CatalogData* data = nullptr;   ///< catalog header; owned copy, not a blob alias
-    int                active_sector = -1;  ///< run's selected blob sector; -1 = unbound (whole catalog)
+/// Read-only bytes of one catalog file, mapped or held on the heap (reks_arch.cc).
+class MappedBlob;
 
-    // The three pools the blob sizes by its own dimensions, widened at load into
-    // fixed-layout arrays owned alongside the blob buffer (process lifetime).
-    // Everything else stays in the mapping and is read where it is used.
-    const Microstate*             microstates_ = nullptr;
-    const ConfigDep*              config_dep_  = nullptr;
-    const coupling::PairShape*    pair_shape_  = nullptr;
-
-    // Blob offset of the value column of each selector region (past its index column).
-    uint64_t threeorb_value_off_ = 0;
-    uint64_t fourorb_value_off_  = 0;
+/// One installed catalog file: its bytes, a copy of its header, the three pools it sizes by
+/// its own dimensions widened at load, and its place in the run numbering: run config
+/// K = file config K + k_shift, its spin manifolds the shelf sectors [sector_begin,
+/// sector_end). Every id read from its pools and its pair stream is in the file's own
+/// numbering. Offsets in the header are absolute from base, an empty pool at offset 0.
+struct CatalogFile {
+    std::string                       path;
+    std::shared_ptr<const MappedBlob> blob;            ///< owner of the bytes at base
+    const uint8_t*                    base = nullptr;  ///< blob root
+    CatalogData                       hdr{};
+    std::vector<Microstate>           microstates;
+    std::vector<ConfigDep>            config_dep;
+    std::vector<coupling::PairShape>  pair_shape;
+    /// Blob offset of the value column of each selector region (past its index column).
+    uint64_t threeorb_value_off = 0;
+    uint64_t fourorb_value_off  = 0;
+    int      k_shift      = 0;
+    int      sector_begin = 0;
+    int      sector_end   = 0;
+    /// File microstate id -> run L, and file tile id -> run tile; empty when the file
+    /// numbers them as the run does.
+    std::vector<int> l_run;
+    std::vector<int> t_run;
+    /// cell_index with every weight cell (q == -1) naming its run L, p := l_run[p];
+    /// empty when l_run is.
+    std::vector<CellIndex> cell_index_run;
 
     /// An empty pool is stored at offset 0 and reads as null.
     template <class T>
-    const T* pool_(const uint8_t* b, uint64_t off) const {
-        return off != 0 ? reinterpret_cast<const T*>(b + off) : nullptr;
-    }
-
-    /// Sector table entry of the bound sector; the base_* origins live here.
-    const SectorEntry& bound_sector(const uint8_t* b) const { return sectors(b)[active_sector]; }
-
-    /// Pool base advanced to the bound sector's first row: a zero-based id from
-    /// that sector indexes the result directly. `stride` is the elements one
-    /// row occupies (2 for the interleaved selector packs).
-    template <class T>
-    const T* sector_pool_(const T* pool, uint64_t base_row, int64_t stride = 1) const {
-        return pool != nullptr ? pool + base_row * stride : nullptr;
+    const T* pool(uint64_t off) const {
+        return off != 0 ? reinterpret_cast<const T*>(base + off) : nullptr;
     }
 
     /// FOR pool whose records start at `off` and bases at `offb`, one field per entry
     /// of `w` (its offset width in bytes), field j based iff bit j of `based` is set; an
     /// empty pool (off 0) reads as empty.
-    ForPool for_pool_(const uint8_t* b, uint64_t off, uint64_t offb, int64_t based,
-                      std::initializer_list<int64_t> w) const {
+    ForPool for_pool(uint64_t off, uint64_t offb, int64_t based,
+                     std::initializer_list<int64_t> w) const {
         ForPool p;
         if (off == 0) return p;
-        p.rec = b + off;
-        const int64_t* bases = reinterpret_cast<const int64_t*>(b + offb);
+        p.rec = base + off;
+        const int64_t* bases = reinterpret_cast<const int64_t*>(base + offb);
         const int kb = __builtin_popcountll(static_cast<unsigned long long>(based));
         int s = 0;
         for (int64_t wj : w) {
@@ -741,200 +764,303 @@ struct Catalog {
         return p;
     }
 
-    const Microstate*             microstates() const { return microstates_; }
+    /// The file's SectorEntry table; the base_* origins of its pools live here.
+    const SectorEntry*      sectors()           const { return pool<SectorEntry>(hdr.off_sectors); }
+    const GeminalTemplate*  geminal_templates() const { return pool<GeminalTemplate>(hdr.off_geminal_templates); }
+    const int*              geminal_orbitals()  const { return pool<int>(hdr.off_geminal_orbitals); }
+    const LagrangianPair*   lagrangian_pairs()  const { return pool<LagrangianPair>(hdr.off_lagrangian_pairs); }
+    const Tile*             tile_palette()      const { return pool<Tile>(hdr.off_tile_palette); }
+    const ConfigMeta*       config_meta()       const { return pool<ConfigMeta>(hdr.off_config_meta); }
+    /// Relative label offsets of the distinct config types, in first-appearance order.
+    const uint32_t*         config_types()      const { return pool<uint32_t>(hdr.off_config_types); }
+    /// One weight cell per file config, in config order.
+    const WeightCell*       weight_cell()       const { return pool<WeightCell>(hdr.off_weight_cell); }
+    const OccupationFactor* factor()            const { return pool<OccupationFactor>(hdr.off_factor); }
+    /// Coefficient palette of the file (no sector origin).
+    const Coeff*            coeff_palette()     const { return pool<Coeff>(hdr.off_coeff_palette); }
+    /// fon_value_ref()[k] are row ids into fon_value().
+    const FonValue*         fon_value()         const { return pool<FonValue>(hdr.off_fon_value); }
+    const int*              fon_value_ref()     const { return pool<int>(hdr.off_fon_value_ref); }
+    /// Interned (p, q) cells, weight cells in run L.
+    const CellIndex*        cell_index()        const {
+        return cell_index_run.empty() ? pool<CellIndex>(hdr.off_cell_index) : cell_index_run.data();
+    }
+    /// l_run as a pointer, null for identity.
+    const int*              l_run_map()         const { return l_run.empty() ? nullptr : l_run.data(); }
+    const SharedDetTerm*    shared_det_term()   const { return pool<SharedDetTerm>(hdr.off_shared_det_term); }
+
+    /// Coupling factor selector into factor, numbered over the whole file.
+    ForPool factor_ref() const {
+        return for_pool(hdr.off_factor_ref, hdr.offb_factor_ref, hdr.based_factor_ref,
+                        {hdr.w_factor_ref});
+    }
+    /// CSR boundaries of the FON windows over factor_ref, file-wide window ids.
+    ForPool factor_window() const {
+        return for_pool(hdr.off_factor_window, hdr.offb_factor_window, hdr.based_factor_window,
+                        {hdr.w_factor_window});
+    }
 
     /// Pair key stream: per CSR row, K_j as unsigned LEB128 in-row steps (see
-    /// CatalogData); null when the blob carries no pairs.
-    const uint8_t* pair_key_j_stream() const { return pool_<uint8_t>(base, data->off_pair_key_j); }
+    /// CatalogData); null when the file carries no pairs.
+    const uint8_t* pair_key_j_stream()  const { return pool<uint8_t>(hdr.off_pair_key_j); }
     /// Byte offset of each row's first K_j in pair_key_j_stream(), int64[n_configs + 1].
-    const int64_t* pair_key_j_row_off() const { return pool_<int64_t>(base, data->off_pair_key_j_row_off); }
+    const int64_t* pair_key_j_row_off() const { return pool<int64_t>(hdr.off_pair_key_j_row_off); }
+    /// CSR row pointer over K_i into the pair columns: pair p of row K lies in
+    /// [pair_row_ptr()[K], pair_row_ptr()[K+1]), with K_j ascending inside a row.
+    /// Null when the file carries no row pointer.
+    const int64_t* pair_row_ptr()       const { return pool<int64_t>(hdr.off_pair_row_ptr); }
     /// Pair columns, one row per pair in CSR order: the palette id of its PairShape, and
     /// the absolute byte offset of its varint block in the pair stream.
     ForPool pair_shape_ref() const {
-        return for_pool_(base, data->off_pair_shape_ref, data->offb_pair_shape_ref,
-                         data->based_pair_shape_ref, {data->w_pair_shape_ref});
+        return for_pool(hdr.off_pair_shape_ref, hdr.offb_pair_shape_ref,
+                        hdr.based_pair_shape_ref, {hdr.w_pair_shape_ref});
     }
     ForPool pair_stream_off() const {
-        return for_pool_(base, data->off_pair_stream_off, data->offb_pair_stream_off,
-                         data->based_pair_stream_off, {data->w_pair_stream_off});
+        return for_pool(hdr.off_pair_stream_off, hdr.offb_pair_stream_off,
+                        hdr.based_pair_stream_off, {hdr.w_pair_stream_off});
     }
-    /// Shape palette, widened at load.
-    const coupling::PairShape* pair_shapes() const { return pair_shape_; }
-
-    /// CSR row pointer over K_i into the pair columns: pair p of row K lies in
-    /// [pair_row_ptr()[K], pair_row_ptr()[K+1]), with K_j ascending inside a row.
-    /// Null when the blob carries no row pointer.
-    const int64_t* pair_row_ptr() const {
-        if (base == nullptr || data == nullptr) return nullptr;
-        return pool_<int64_t>(base, data->off_pair_row_ptr);
+    /// Shape palette, widened at load; null when empty.
+    const coupling::PairShape* pair_shapes() const {
+        return pair_shape.empty() ? nullptr : pair_shape.data();
     }
 
-    const GeminalTemplate* geminal_templates(const uint8_t* b) const { return pool_<GeminalTemplate>(b, data->off_geminal_templates); }
-    const int*             geminal_orbitals(const uint8_t* b)  const { return pool_<int>(b, data->off_geminal_orbitals); }
-    const LagrangianPair*  lagrangian_pairs(const uint8_t* b)  const { return pool_<LagrangianPair>(b, data->off_lagrangian_pairs); }
-    const Tile*            tile_palette(const uint8_t* b)      const { return pool_<Tile>(b, data->off_tile_palette); }
-    const ConfigMeta*      config_meta(const uint8_t* b)       const { return pool_<ConfigMeta>(b, data->off_config_meta); }
-    /// Relative label offsets of the distinct config types, in first-appearance order.
-    const uint32_t*        config_types(const uint8_t* b)      const { return pool_<uint32_t>(b, data->off_config_types); }
-    const OccupationFactor* factor(const uint8_t* b)           const { return pool_<OccupationFactor>(b, data->off_factor); }
-
-    /// Coupling factor selector into factor, numbered over the whole catalog.
-    ForPool factor_ref(const uint8_t* b) const {
-        return for_pool_(b, data->off_factor_ref, data->offb_factor_ref, data->based_factor_ref,
-                         {data->w_factor_ref});
+    /// Ordered (signed) transition-RDM blocks and their CSR row pointer over K_i, read
+    /// in run K. The symmetric block is derived from these.
+    GammaBlocks gamma_blocks() const {
+        return {for_pool(hdr.off_gamma_block, hdr.offb_gamma_block, hdr.based_gamma_block,
+                         {hdr.w_gamma_block_cell_off, hdr.w_gamma_block_key_j,
+                          hdr.w_gamma_block_cell_n}),
+                pool<int64_t>(hdr.off_gamma_row_ptr), k_shift};
     }
-    /// CSR boundaries of the FON windows over factor_ref, GLOBAL window ids.
-    ForPool factor_window(const uint8_t* b) const {
-        return for_pool_(b, data->off_factor_window, data->offb_factor_window,
-                         data->based_factor_window, {data->w_factor_window});
+    /// Shared determinants, held by determinant; holder configs read in run K.
+    SharedDets shared_dets() const {
+        return {pool<int64_t>(hdr.off_shared_det_row_ptr),
+                pool<SharedDetHolder>(hdr.off_shared_det_holder),
+                static_cast<int>(hdr.n_shared_det_rows), k_shift};
     }
 
-    // Pools numbered per sector: the pair windows' channel ids, the selector
-    // rows' two column ids, and the value rows' window ids all count from zero
-    // at the emitting sector; each accessor below rebases to the bound sector's
-    // first row.
-    const coupling::ThreeOrbIndex* threeorb_index(const uint8_t* b) const { return sector_pool_(pool_<coupling::ThreeOrbIndex>(b, data->off_threeorb_index), bound_sector(b).base_threeorb_index); }
-    const coupling::FourOrbIndex* fourorb_index(const uint8_t* b) const { return sector_pool_(pool_<coupling::FourOrbIndex>(b, data->off_fourorb_index), bound_sector(b).base_fourorb_index); }
-    coupling::ValueRows threeorb_value(const uint8_t* b) const {
-        return {for_pool_(b, data->off_threeorb_value, data->offb_threeorb_value,
-                          data->based_threeorb_value,
-                          {data->w_threeorb_value_window, data->w_threeorb_value_coeff})
-                    .from(bound_sector(b).base_threeorb_value)};
-    }
-    coupling::ValueRows fourorb_value(const uint8_t* b) const {
-        return {for_pool_(b, data->off_fourorb_value, data->offb_fourorb_value,
-                          data->based_fourorb_value,
-                          {data->w_fourorb_value_window, data->w_fourorb_value_coeff})
-                    .from(bound_sector(b).base_fourorb_value)};
-    }
-    coupling::ValueRows oneorb_row(const uint8_t* b) const {
-        return {for_pool_(b, data->off_oneorb_row, data->offb_oneorb_row, data->based_oneorb_row,
-                          {data->w_oneorb_row_window, data->w_oneorb_row_coeff,
-                           data->w_oneorb_row_pair})
-                    .from(bound_sector(b).base_oneorb_row)};
-    }
-    coupling::ValueRows msenergy_value(const uint8_t* b) const {
-        return {for_pool_(b, data->off_msenergy_value, data->offb_msenergy_value,
-                          data->based_msenergy_value,
-                          {data->w_msenergy_value_window, data->w_msenergy_value_coeff})
-                    .from(bound_sector(b).base_msenergy_value)};
-    }
-    coupling::ValueRows overlap_value(const uint8_t* b) const {
-        return {for_pool_(b, data->off_overlap_value, data->offb_overlap_value,
-                          data->based_overlap_value,
-                          {data->w_overlap_value_window, data->w_overlap_value_coeff})
-                    .from(bound_sector(b).base_overlap_value)};
+    /// Block-evaluator pools, numbered over the whole file.
+    BlockPools block_pools() const {
+        const CatalogData& h = hdr;
+        return BlockPools{
+            cell_index(),
+            for_pool(h.off_cell_window, h.offb_cell_window, h.based_cell_window,
+                     {h.w_cell_window}),
+            for_pool(h.off_cell_ref, h.offb_cell_ref, h.based_cell_ref,
+                     {h.w_cell_ref_window, h.w_cell_ref_cell_index}),
+            coeff_palette(),
+            for_pool(h.off_term_window, h.offb_term_window, h.based_term_window,
+                     {h.w_term_window}),
+            for_pool(h.off_term_ref, h.offb_term_ref, h.based_term_ref,
+                     {h.w_term_ref_window, h.w_term_ref_coeff}),
+            factor(), fon_value(),
+            for_pool(h.off_diag_factor_ref, h.offb_diag_factor_ref, h.based_diag_factor_ref,
+                     {h.w_diag_factor_ref}),
+            fon_value_ref()};
     }
 
-    /// Every coupling table of the bound sector (see coupling::CouplingPools).
-    coupling::CouplingPools coupling_pools() const {
+    /// Every coupling table of file sector se (see coupling::CouplingPools). The pair
+    /// windows' channel ids, the selector rows' two column ids and the value rows'
+    /// window ids count from zero at the emitting sector; each pool is rebased to the
+    /// sector's first row.
+    coupling::CouplingPools coupling_pools(const SectorEntry& se) const {
+        const CatalogData& h = hdr;
+        auto rows = [&](uint64_t off, uint64_t offb, int64_t based,
+                        std::initializer_list<int64_t> w, uint64_t origin) {
+            return coupling::ValueRows{for_pool(off, offb, based, w).from(static_cast<int64_t>(origin))};
+        };
+        auto rebased = [](auto* p, uint64_t origin) { return p != nullptr ? p + origin : nullptr; };
         coupling::CouplingPools cp;
-        cp.factor         = factor(base);
-        cp.factor_ref     = factor_ref(base);
-        cp.factor_window  = factor_window(base).from(bound_sector(base).base_factor_window);
-        cp.fon_value      = fon_value(base);
-        cp.fon_value_ref  = fon_value_ref(base);
-        cp.coeff_palette  = coeff_palette(base);
-        cp.msenergy_value = msenergy_value(base);
-        cp.threeorb_index = threeorb_index(base);
-        cp.threeorb_value = threeorb_value(base);
-        cp.fourorb_index  = fourorb_index(base);
-        cp.fourorb_value  = fourorb_value(base);
-        cp.oneorb_row     = oneorb_row(base);
-        cp.overlap_value  = overlap_value(base);
+        cp.factor         = factor();
+        cp.factor_ref     = factor_ref();
+        cp.factor_window  = factor_window().from(static_cast<int64_t>(se.base_factor_window));
+        cp.fon_value      = fon_value();
+        cp.fon_value_ref  = fon_value_ref();
+        cp.coeff_palette  = coeff_palette();
+        cp.msenergy_value = rows(h.off_msenergy_value, h.offb_msenergy_value, h.based_msenergy_value,
+                                 {h.w_msenergy_value_window, h.w_msenergy_value_coeff},
+                                 se.base_msenergy_value);
+        cp.threeorb_index = rebased(pool<coupling::ThreeOrbIndex>(h.off_threeorb_index),
+                                    se.base_threeorb_index);
+        cp.threeorb_value = rows(h.off_threeorb_value, h.offb_threeorb_value, h.based_threeorb_value,
+                                 {h.w_threeorb_value_window, h.w_threeorb_value_coeff},
+                                 se.base_threeorb_value);
+        cp.fourorb_index  = rebased(pool<coupling::FourOrbIndex>(h.off_fourorb_index),
+                                    se.base_fourorb_index);
+        cp.fourorb_value  = rows(h.off_fourorb_value, h.offb_fourorb_value, h.based_fourorb_value,
+                                 {h.w_fourorb_value_window, h.w_fourorb_value_coeff},
+                                 se.base_fourorb_value);
+        cp.oneorb_row     = rows(h.off_oneorb_row, h.offb_oneorb_row, h.based_oneorb_row,
+                                 {h.w_oneorb_row_window, h.w_oneorb_row_coeff, h.w_oneorb_row_pair},
+                                 se.base_oneorb_row);
+        cp.overlap_value  = rows(h.off_overlap_value, h.offb_overlap_value, h.based_overlap_value,
+                                 {h.w_overlap_value_window, h.w_overlap_value_coeff},
+                                 se.base_overlap_value);
         return cp;
     }
 
-    /// Coefficient palette, numbered over the whole catalog (no sector origin).
-    const Coeff*           coeff_palette(const uint8_t* b)     const { return pool_<Coeff>(b, data->off_coeff_palette); }
-
-    const WeightCell*      weight_cell(const uint8_t* b)       const { return pool_<WeightCell>(b, data->off_weight_cell); }
-
-    /// Ordered (signed) transition-RDM blocks and their CSR row pointer over K_i:
-    /// the blocks of config K are [gamma_row_ptr()[K], gamma_row_ptr()[K+1]),
-    /// with K_j ascending inside a row. The symmetric block is derived from these.
-    GammaBlocks gamma_block(const uint8_t* b) const {
-        return {for_pool_(b, data->off_gamma_block, data->offb_gamma_block, data->based_gamma_block,
-                          {data->w_gamma_block_cell_off, data->w_gamma_block_key_j,
-                           data->w_gamma_block_cell_n})};
+    /// Label at byte offset rel RELATIVE to label_table_off.
+    const char* label_at(uint32_t rel) const {
+        return reinterpret_cast<const char*>(base + hdr.label_table_off + rel);
     }
-    const int64_t*         gamma_row_ptr(const uint8_t* b)     const { return pool_<int64_t>(b, data->off_gamma_row_ptr); }
+    /// Label / definition of file config k.
+    const char* config_label(int k) const {
+        return label_at(reinterpret_cast<const uint32_t*>(base + hdr.off_config_label)[k]);
+    }
+    const char* config_definition(int k) const {
+        return label_at(reinterpret_cast<const uint32_t*>(base + hdr.off_config_definition)[k]);
+    }
+};
 
-    /// Shared determinants, held by determinant: row d of shared_det_row_ptr lists the
-    /// holders of determinant d, a holder's term is a row of shared_det_term, whose FON
-    /// monomial is a global factor_window window.
-    const int64_t*         shared_det_row_ptr(const uint8_t* b) const { return pool_<int64_t>(b, data->off_shared_det_row_ptr); }
-    const SharedDetHolder* shared_det_holder(const uint8_t* b)  const { return pool_<SharedDetHolder>(b, data->off_shared_det_holder); }
-    const SharedDetTerm*   shared_det_term(const uint8_t* b)    const { return pool_<SharedDetTerm>(b, data->off_shared_det_term); }
-    const FonValue*        fon_value(const uint8_t* b)         const { return pool_<FonValue>(b, data->off_fon_value); }
-    const int*             fon_value_ref(const uint8_t* b)     const { return pool_<int>(b, data->off_fon_value_ref); }
-    const CellIndex*       cell_index(const uint8_t* b)        const { return pool_<CellIndex>(b, data->off_cell_index); }
-    const SectorEntry*     sectors(const uint8_t* b)           const { return pool_<SectorEntry>(b, data->off_sectors); }
+/// One spin manifold of the run numbering: its run configs are [config_start,
+/// config_start + config_count), read from sector file_sector of file `file`.
+struct ShelfSector {
+    int              spin2         = 0;
+    int              config_start  = 0;
+    int              config_count  = 0;
+    int              n_generations = 0;
+    int              file          = 0;   ///< index into CatalogShelf::files
+    int              file_sector   = 0;   ///< index into that file's SectorEntry table
+    std::vector<int> sa_default;          ///< default SA pool, run K
+};
 
-    int n_sectors_available() const { return static_cast<int>(data->n_sectors); }
-    // b is a blob sector index in [0, n_sectors_available()).
-    const SectorEntry& sector_entry(int b) const { return sectors(base)[b]; }
-    /// GLOBAL config index K -> its blob sector index; -1 if K is out of range.
+/// The installed catalog of one (N, M[, widths]) variant: one whole file, or one file per
+/// spin manifold, under one run numbering (run K, run L, run tile) equal to the whole
+/// blob's. Sectors ascend in 2S. Built once at first load and immutable afterwards.
+struct CatalogShelf {
+    std::vector<CatalogFile> files;
+    std::vector<ShelfSector> sectors;
+
+    // Run tables. Microstates and tiles are first seen over the files in ascending 2S;
+    // they point into the first file when no later file adds one, else into the owned
+    // copies below. Geminal templates, geminal orbitals and lagrangian pairs are
+    // identical in every file.
+    std::vector<Microstate> run_microstates;
+    std::vector<Tile>       run_tiles;
+    const Microstate*      microstates       = nullptr;
+    const Tile*            tiles             = nullptr;
+    const GeminalTemplate* geminal_templates = nullptr;
+    const int*             geminal_orbitals  = nullptr;
+    const LagrangianPair*  lagrangian_pairs  = nullptr;
+
+    // Counts that size run arrays.
+    int64_t n_microstates      = 0;
+    int64_t n_configs          = 0;
+    int64_t n_geminals         = 0;
+    int64_t n_generations      = 0;   ///< max over files
+    int64_t n_lagrangian_pairs = 0;
+    int64_t n_active_orbitals  = 0;
+    int64_t n_electrons        = 0;
+    int64_t n_tile_palette     = 0;
+    bool    has_gamma          = false;   ///< some file carries transition-RDM blocks
+    bool    has_oneorb         = false;   ///< some file carries one-orbital coupling rows
+
+    /// Shelf sector holding run config K; -1 if K is out of range.
     int sector_of_config(int K) const {
-        const SectorEntry* se = sectors(base);
-        for (int b = 0; b < n_sectors_available(); ++b)
-            if (K >= se[b].config_start && K < se[b].config_start + se[b].config_count) return b;
+        for (int b = 0; b < static_cast<int>(sectors.size()); ++b)
+            if (K >= sectors[b].config_start && K < sectors[b].config_start + sectors[b].config_count)
+                return b;
         return -1;
     }
-    /// Default SA pool of blob sector sec (GLOBAL config indices).
-    const int* sector_sa_default(const uint8_t* b, int sec) const {
-        const SectorEntry& se = sectors(b)[sec];
-        return se.n_sa_default > 0 ? reinterpret_cast<const int*>(b + se.off_sa_default) : nullptr;
+    /// File holding run config K, 0 <= K < n_configs.
+    const CatalogFile& file_of_config(int K) const {
+        return files.size() == 1 ? files[0] : files[sectors[sector_of_config(K)].file];
     }
+};
 
-    // Bound-sector convenience: read the run's selected sector (active_sector).
-    int sector_config_start()  const { return sector_entry(active_sector).config_start; }
-    int sector_config_count()  const { return sector_entry(active_sector).config_count; }
-    int sector_n_generations() const { return sector_entry(active_sector).n_generations; }
-    int sector_n_sa_default()  const { return sector_entry(active_sector).n_sa_default; }
+/// The view of a shelf a consumer holds, bound to one shelf sector. Run-numbered accessors
+/// read the shelf or route a run config K to its file; bound-sector accessors read the bound
+/// sector's file in that file's numbering. A default-constructed Catalog is not loaded.
+struct Catalog {
+    Catalog() = default;
+    Catalog(const CatalogShelf* shelf, int b) : shelf_(shelf) { bind(b); }
 
-    /// Block-evaluator pools, numbered over the whole catalog.
-    BlockPools block_pools(const uint8_t* b) const {
-        const CatalogData* h = data;
-        return BlockPools{
-            cell_index(b),
-            for_pool_(b, h->off_cell_window, h->offb_cell_window, h->based_cell_window,
-                      {h->w_cell_window}),
-            for_pool_(b, h->off_cell_ref, h->offb_cell_ref, h->based_cell_ref,
-                      {h->w_cell_ref_window, h->w_cell_ref_cell_index}),
-            coeff_palette(b),
-            for_pool_(b, h->off_term_window, h->offb_term_window, h->based_term_window,
-                      {h->w_term_window}),
-            for_pool_(b, h->off_term_ref, h->offb_term_ref, h->based_term_ref,
-                      {h->w_term_ref_window, h->w_term_ref_coeff}),
-            factor(b), fon_value(b),
-            for_pool_(b, h->off_diag_factor_ref, h->offb_diag_factor_ref, h->based_diag_factor_ref,
-                      {h->w_diag_factor_ref}),
-            fon_value_ref(b)};
+    /// Bind shelf sector b: its file and its index in that file's sector table follow.
+    void bind(int b) {
+        const ShelfSector& s = shelf_->sectors[b];
+        active_sector_ = b;
+        file_          = &shelf_->files[s.file];
+        file_sector_   = s.file_sector;
     }
-    ConfigDepView config_dep_view(const uint8_t* b, int K) const {
-        return resolve_config_dep(b, config_dep_[K]);
-    }
+    bool                loaded()        const { return shelf_ != nullptr; }
+    const CatalogShelf& shelf()         const { return *shelf_; }
+    const CatalogFile&  file()          const { return *file_; }
+    int                 active_sector() const { return active_sector_; }
+    int                 file_sector()   const { return file_sector_; }
 
-    // Label accessors: rel is a byte offset RELATIVE to label_table_off.
-    const char* label_at(uint32_t rel) const {
-        return reinterpret_cast<const char*>(base + data->label_table_off + rel);
+    // Run numbering.
+    int  n_microstates()      const { return static_cast<int>(shelf_->n_microstates); }
+    int  n_configs()          const { return static_cast<int>(shelf_->n_configs); }
+    int  n_geminals()         const { return static_cast<int>(shelf_->n_geminals); }
+    int  n_generations()      const { return static_cast<int>(shelf_->n_generations); }
+    int  n_lagrangian_pairs() const { return static_cast<int>(shelf_->n_lagrangian_pairs); }
+    int  n_active_orbitals()  const { return static_cast<int>(shelf_->n_active_orbitals); }
+    int  n_electrons()        const { return static_cast<int>(shelf_->n_electrons); }
+    int  n_tile_palette()     const { return static_cast<int>(shelf_->n_tile_palette); }
+    bool has_gamma()          const { return shelf_->has_gamma; }
+    bool has_oneorb()         const { return shelf_->has_oneorb; }
+    const Microstate*      microstates()       const { return shelf_->microstates; }
+    const Tile&            tile(int t)         const { return shelf_->tiles[t]; }
+    const GeminalTemplate* geminal_templates() const { return shelf_->geminal_templates; }
+    const int*             geminal_orbitals()  const { return shelf_->geminal_orbitals; }
+    const LagrangianPair*  lagrangian_pairs()  const { return shelf_->lagrangian_pairs; }
+
+    // Shelf sector table; b is a shelf sector in [0, n_sectors_available()).
+    int n_sectors_available() const { return static_cast<int>(shelf_->sectors.size()); }
+    const ShelfSector& sector_entry(int b) const { return shelf_->sectors[b]; }
+    /// Run config K -> its shelf sector; -1 if K is out of range.
+    int sector_of_config(int K) const { return shelf_->sector_of_config(K); }
+    /// Default SA pool of shelf sector b, run K.
+    const std::vector<int>& sector_sa_default(int b) const { return shelf_->sectors[b].sa_default; }
+    int sector_config_start()  const { return sector_entry(active_sector_).config_start; }
+    int sector_config_count()  const { return sector_entry(active_sector_).config_count; }
+    int sector_n_generations() const { return sector_entry(active_sector_).n_generations; }
+
+    // Run config K, routed to its file.
+    const CatalogFile& file_of_config(int K) const { return shelf_->file_of_config(K); }
+    bool config_in_range(int K) const { return shelf_ != nullptr && K >= 0 && K < shelf_->n_configs; }
+    const ConfigMeta& config_meta(int K) const {
+        const CatalogFile& f = file_of_config(K);
+        return f.config_meta()[K - f.k_shift];
     }
+    /// Display label / wavefunction definition of K; nullptr if K is out of range.
     const char* config_label(int K) const {
-        if (!base || K < 0 || K >= data->n_configs) return nullptr;
-        const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_config_label);
-        return label_at(idx[K]);
+        if (!config_in_range(K)) return nullptr;
+        const CatalogFile& f = file_of_config(K);
+        return f.config_label(K - f.k_shift);
     }
     const char* config_definition(int K) const {
-        if (!base || K < 0 || K >= data->n_configs) return nullptr;
-        const uint32_t* idx = reinterpret_cast<const uint32_t*>(base + data->off_config_definition);
-        return label_at(idx[K]);
+        if (!config_in_range(K)) return nullptr;
+        const CatalogFile& f = file_of_config(K);
+        return f.config_definition(K - f.k_shift);
     }
-    /// Name of config type t (a ConfigMeta::type_id), nullptr when t is out of range.
-    const char* config_type_name(int t) const {
-        if (!base || t < 0 || t >= data->n_config_types) return nullptr;
-        return label_at(config_types(base)[t]);
+    /// Name of K's config type, resolved in K's file; nullptr if K or its type id is out
+    /// of range.
+    const char* config_type_name(int K) const {
+        if (!config_in_range(K)) return nullptr;
+        const CatalogFile& f = file_of_config(K);
+        const int t = f.config_meta()[K - f.k_shift].type_id;
+        if (t < 0 || t >= f.hdr.n_config_types) return nullptr;
+        return f.label_at(f.config_types()[t]);
     }
+    // Bound sector, in its file's numbering.
+    /// Entry of the bound sector in its file's sector table; the base_* origins live here.
+    const SectorEntry&      bound_sector()   const { return file_->sectors()[file_sector_]; }
+    int                     k_shift()        const { return file_->k_shift; }
+    coupling::CouplingPools coupling_pools() const { return file_->coupling_pools(bound_sector()); }
+    GammaBlocks             gamma_blocks()   const { return file_->gamma_blocks(); }
+    SharedDets              shared_dets()    const { return file_->shared_dets(); }
+    BlockPools              block_pools()    const { return file_->block_pools(); }
+    const OccupationFactor* factor()         const { return file_->factor(); }
+    int                     n_factor()       const { return static_cast<int>(file_->hdr.n_factor); }
+    const FonValue*         fon_value()      const { return file_->fon_value(); }
+    const int*              fon_value_ref()  const { return file_->fon_value_ref(); }
+
+  private:
+    const CatalogShelf* shelf_         = nullptr;
+    const CatalogFile*  file_          = nullptr;
+    int                 active_sector_ = -1;   ///< shelf sector
+    int                 file_sector_   = -1;   ///< index into file_'s sector table
 };
 
 /// Allocator whose resize leaves new elements default-initialised (ints unset), for
@@ -996,7 +1122,9 @@ struct FreshLagState {
 /// nothing per pair. The dependency and value windows reference only their own group,
 /// and the block's length prefix skips the dependency windows when only values are
 /// wanted. The blob is validated at load; the cursor reads it unchecked. One cursor per
-/// thread; values() and deps() stay valid until the next next() or seek_row().
+/// thread; values() and deps() stay valid until the next next() or seek_row(). The cursor
+/// reads the file of the catalog's bound sector: rows and partners are run K, every id
+/// inside a pair's windows is in that file's numbering.
 class PairRowCursor {
   public:
     /// Window groups next() decodes; with neither, a pair yields key_j and shape only.
@@ -1005,7 +1133,8 @@ class PairRowCursor {
 
     PairRowCursor(const Catalog& cat, unsigned what);
 
-    /// Position before the first pair of row K_i, references cleared.
+    /// Position before the first pair of row K_i (run K, a config of the bound file),
+    /// references cleared.
     void seek_row(int K_i);
     /// Advance to the row's next pair and decode it; false past the row's end.
     bool next();
@@ -1027,7 +1156,8 @@ class PairRowCursor {
     ForPool                    stream_off_;
     const coupling::PairShape* shapes_;
     unsigned                   what_;
-    int                        n_gen_ = 0;   ///< FON generations the blob declares
+    int                        n_gen_   = 0;   ///< FON generations the file declares
+    int                        k_shift_ = 0;   ///< run K = file K + k_shift_
     int64_t                    p_     = 0;
     int64_t                    end_   = 0;
     int64_t                    row_p0_ = 0;
@@ -1041,15 +1171,15 @@ class PairRowCursor {
     PairDepsView         deps_;
 };
 
-/// Loads (or returns the cached) merged catalog and binds it to the spin manifold
-/// 2S = spin. units = per-geminal orbital widths; empty (default) or all-2 selects
-/// reks{N}{M}.bin, else the width variant reks{N}{M}_u{w0}{w1}....bin. Throws if the
-/// blob is absent, fails validation, or has no matching sector.
+/// Loads (or returns the cached) catalog shelf of the variant and binds it to the spin
+/// manifold 2S = spin. units = per-geminal orbital widths; empty (default) or all-2
+/// selects the stem reks{N}{M}, else the width variant reks{N}{M}_u{w0}{w1}...; the stem
+/// is installed as stem.bin or as per-manifold files stem_2spin{2S}.bin. Throws if no
+/// file is installed, a file fails validation, or no manifold has 2S = spin.
 Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {});
 
-/// Loads (or returns the cached) merged reks{N}{M}.bin catalog bound to blob
-/// sector 0, the lowest available 2S by sector-table order. Throws if the blob
-/// is absent or fails validation.
+/// Loads (or returns the cached) reks{N}{M} catalog shelf bound to shelf sector 0, the
+/// lowest available 2S. Throws if no file is installed or a file fails validation.
 Catalog make_catalog(int N, int M);
 
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one
@@ -1071,29 +1201,29 @@ std::string fon_channel_name(int gen, int run_sector, int scheme = -1);
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
 
-/// True iff the merged catalog for (N, M[, units]) is installed (filename probe;
-/// the spin manifold lives inside the blob and is resolved in make_catalog).
+/// True iff a catalog file for (N, M[, units]) is installed, whole or per manifold
+/// (filename probe; the spin manifolds are resolved in make_catalog).
 bool variant_supported(int N, int M, const std::vector<int>& units = {});
 
-/// Installed active spaces formatted as "[N,M], ...".
+/// Installed active spaces formatted as "[N,M], ...", each variant once.
 std::string supported_variants_str();
 
 /// Default SI si_cassettes: single si_cassette holding the bound sector's config block,
-/// [config_start, config_start + config_count) in GLOBAL config indices.
+/// [config_start, config_start + config_count) in run config indices.
 std::vector<std::vector<int>> default_si_indices(const Catalog& s);
 
-/// config_label display name -> global config index K (case-insensitive),
-/// or -1 if the name is not in the catalog.
+/// config_label display name -> run config index K of the bound sector
+/// (case-insensitive), or -1 if the name is not in it.
 int find_config_index(const Catalog& s, const std::string& name);
 
-/// config_label joined as "NAME1, NAME2, ..." in catalog order.
+/// config_label of the bound sector joined as "NAME1, NAME2, ..." in catalog order.
 std::string config_names_csv(const Catalog& s);
 
 /// Distinct config types of the bound sector's block, joined "TYPE1, TYPE2, ..."
 /// in first-occurrence catalog order.
 std::string config_types_csv(const Catalog& s);
 
-/// Bulk config-selection token -> the bound sector's matching GLOBAL config
+/// Bulk config-selection token -> the bound sector's matching run config
 /// indices, in catalog order. Tokens (case-insensitive): "full" selects the
 /// whole sector block; "sps" the spin-projected base; a pattern holding '*' or
 /// '?' the names it matches; a config-type name selects every config of that type;
@@ -1112,7 +1242,7 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
 /// vector when n <= 0.
 std::vector<double> uniform_weights(int n);
 
-/// True iff the catalog provides a diabatic RDM (n_gamma_block > 0).
+/// True iff some file of the catalog carries transition-RDM blocks (n_gamma_block > 0).
 bool has_diabatic_rdm(const Catalog& cat);
 
 /// Active-orbital ERI (r,s) tiles the cassette's pairs read, canonical r <= s and

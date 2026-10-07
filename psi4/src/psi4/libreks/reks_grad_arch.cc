@@ -59,7 +59,7 @@ bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& unit
     // make_catalog selects on the latter.
     if (!variant_supported(N, M, units)) return false;
     const Catalog cat = make_catalog(N, M, spin, units);
-    return cat.data->n_lagrangian_pairs > 0 && cat.data->n_oneorb_row > 0;
+    return cat.n_lagrangian_pairs() > 0 && cat.has_oneorb();
 }
 
 std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
@@ -101,8 +101,8 @@ std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
-                         const std::vector<double>& E_L,
-                         const std::vector<int>& fock_aa_row,
+                         const double* E_L,
+                         const int* fock_aa_row,
                          const std::vector<double>& fock_aa,
                          int n_active,
                          const ActiveEriTiles& active_eri,

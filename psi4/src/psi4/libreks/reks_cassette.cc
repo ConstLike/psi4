@@ -31,9 +31,14 @@
 #include "reks_studio_eval.h"
 #include "reks_math.h"
 
+#include "psi4/libpsi4util/exception.h"
+
 #include <algorithm>
+#include <memory>
+#include <mutex>
 #include <numeric>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace psi {
@@ -60,15 +65,64 @@ void merge_stamps(std::vector<uint8_t>& dst, const std::vector<uint8_t>& src) {
     for (size_t i = 0; i < dst.size(); ++i) dst[i] |= src[i];
 }
 
-// Weight cell of config K. The table holds one row per config in config order, so the
-// row number is the config; null when the catalog carries no weights.
-const WeightCell* weight_row(const Catalog& cat, const uint8_t* base, int K) {
-    const WeightCell* rows = cat.weight_cell(base);
-    if (rows == nullptr || K < 0 || K >= cat.data->n_configs) return nullptr;
-    return &rows[K];
+// The run-L image of n file microstate ids, sorted ascending, into dst.
+void translate_writes(const int* l_run, const int* src, int n, int* dst) {
+    for (int j = 0; j < n; ++j) dst[j] = l_run[src[j]];
+    std::sort(dst, dst + n);
 }
 
 }  // namespace
+
+/// Records of configs outside the cassette, resolved on first request; each owns its
+/// translated writes, so the spans stay valid for the cassette's lifetime.
+struct Cassette::MissCache {
+    std::mutex                                       mtx;
+    std::unordered_map<int, ConfigRecord>            records;
+    std::unordered_map<int, std::vector<int>>        writes;
+};
+
+Cassette::ConfigRecord Cassette::resolve_record_(const Catalog& cat, int K) {
+    const CatalogFile& f = cat.file_of_config(K);
+    const int          k = K - f.k_shift;
+    ConfigRecord r;
+    r.file   = static_cast<int>(&f - cat.shelf().files.data());
+    r.weight = f.weight_cell() != nullptr ? f.weight_cell() + k : nullptr;
+    r.dep    = resolve_config_dep(f.base, f.config_dep[k]);
+    return r;
+}
+
+Cassette::ConfigRecord Cassette::record_(int K) const {
+    const int i = local_index(K);
+    if (i >= 0) return records_[i];
+    ConfigRecord r = resolve_record_(catalog_, K);
+    const int* l_run = catalog_.shelf().files[r.file].l_run_map();
+    if (l_run == nullptr) return r;
+    std::lock_guard<std::mutex> lock(miss_->mtx);
+    auto it = miss_->records.find(K);
+    if (it != miss_->records.end()) return it->second;
+    std::vector<int>& w = miss_->writes[K];
+    w.resize(static_cast<size_t>(r.dep.microstate_writes.n));
+    translate_writes(l_run, r.dep.microstate_writes.data, r.dep.microstate_writes.n, w.data());
+    r.dep.microstate_writes = IntSpan{w.empty() ? nullptr : w.data(), static_cast<int>(w.size())};
+    miss_->records.emplace(K, r);
+    return r;
+}
+
+const int* Cassette::file_l_run() const {
+    require_one_sector_("file_l_run");
+    return catalog_.file().l_run_map();
+}
+
+int Cassette::file_n_microstates() const {
+    require_one_sector_("file_n_microstates");
+    return static_cast<int>(catalog_.file().hdr.n_microstates);
+}
+
+void Cassette::require_one_sector_(const char* what) const {
+    if (sector_span_ < 0)
+        throw PSIEXCEPTION(std::string("REKS Cassette::") + what + ": the cassette's configs span "
+                           "several spin manifolds, and this reads the pools of one.");
+}
 
 // Dependency closure of K_indices: diagonal H[K,K] deps for every K, plus
 // (SI role only) off-diagonal H[K_i,K_j] pair deps for every K_i<K_j pair
@@ -87,8 +141,6 @@ Cassette make_cassette(Catalog                 catalog,
     c.extra_microstates = std::move(extra_microstates);
     c.extra_weights     = std::move(extra_weights);
 
-    const uint8_t* base = catalog.base;
-
     if (!c.K_indices.empty()) {
         const auto mm = std::minmax_element(c.K_indices.begin(), c.K_indices.end());
         c.K_lo_ = *mm.first;
@@ -97,19 +149,55 @@ Cassette make_cassette(Catalog                 catalog,
             c.local_of_[c.K_indices[i] - c.K_lo_] = i;
     }
 
+    // The cassette binds the sector its configs lie in; an empty cassette keeps the
+    // catalog's, and configs spanning several sectors leave sector_span_ at -1.
+    c.sector_span_ = catalog.active_sector();
+    if (!c.K_indices.empty()) {
+        c.sector_span_ = catalog.sector_of_config(c.K_indices.front());
+        for (int K : c.K_indices)
+            if (catalog.sector_of_config(K) != c.sector_span_) {
+                c.sector_span_ = -1;
+                break;
+            }
+        if (c.sector_span_ >= 0) c.catalog_.bind(c.sector_span_);
+    }
+    const std::vector<CatalogFile>& files = catalog.shelf().files;
+    for (const CatalogFile& f : files) c.file_pools_.push_back(f.block_pools());
+    c.miss_ = std::make_shared<Cassette::MissCache>();
+    c.records_.reserve(c.K_indices.size());
+    for (int K : c.K_indices) c.records_.push_back(Cassette::resolve_record_(catalog, K));
+    // Microstate writes of configs from a file with its own microstate numbering, in run
+    // L and ascending, in one buffer the cassette owns.
+    size_t n_translated = 0;
+    for (const Cassette::ConfigRecord& r : c.records_)
+        if (files[r.file].l_run_map() != nullptr) n_translated += r.dep.microstate_writes.n;
+    if (n_translated > 0) {
+        auto buf = std::make_shared<std::vector<int>>(n_translated);
+        int* at = buf->data();
+        for (Cassette::ConfigRecord& r : c.records_) {
+            const int* l_run = files[r.file].l_run_map();
+            if (l_run == nullptr) continue;
+            const int n_w = r.dep.microstate_writes.n;
+            translate_writes(l_run, r.dep.microstate_writes.data, n_w, at);
+            r.dep.microstate_writes = IntSpan{at, n_w};
+            at += n_w;
+        }
+        c.writes_run_ = std::move(buf);
+    }
+
     // ms_seen[L] stamps microstate L active; ids are dense in [0, n_microstates). Geminals
     // and tiles stamp the same way over their own catalog-declared universes.
-    const size_t n_ms_stamps   = static_cast<size_t>(catalog.data->n_microstates);
-    const size_t n_gem_stamps  = static_cast<size_t>(catalog.data->n_geminals);
-    const size_t n_tile_stamps = static_cast<size_t>(catalog.data->n_tile_palette);
+    const size_t n_ms_stamps   = static_cast<size_t>(catalog.n_microstates());
+    const size_t n_gem_stamps  = static_cast<size_t>(catalog.n_geminals());
+    const size_t n_tile_stamps = static_cast<size_t>(catalog.n_tile_palette());
     std::vector<uint8_t> ms_seen(n_ms_stamps, 0);
     std::array<std::vector<uint8_t>, kMaxGen> gem_seen;
     for (auto& stamps : gem_seen) stamps.assign(n_gem_stamps, 0);
     std::vector<uint8_t> tile_seen(n_tile_stamps, 0);
 
     // Diagonal contributions: every K in K_indices participates as H[K,K].
-    for (int K : c.K_indices) {
-        const ConfigDepView d = catalog.config_dep_view(base, K);
+    for (const Cassette::ConfigRecord& r : c.records_) {
+        const ConfigDepView& d = r.dep;
         for (int L : d.microstate_writes) ms_seen[L] = 1;
         for (int gen = 0; gen < kMaxGen; ++gen)
             for (int g : d.geminal_reads[gen]) gem_seen[gen][g] = 1;
@@ -120,51 +208,82 @@ Cassette make_cassette(Catalog                 catalog,
     // K_indices' rows reaches every pair with both ends in the cassette.
     if (role == CassetteRole::SI) {
         const int n = static_cast<int>(c.K_indices.size());
+        const size_t n_files = files.size();
+        // Pair windows name microstates and tiles in their file's numbering: they are
+        // stamped per file in file ids and mapped to run ids once, after the region.
+        std::vector<std::vector<uint8_t>> ms_file(n_files);
+        std::vector<std::vector<uint8_t>> tile_file(n_files);
 
         // A row's pairs are independent and every pair is reached once, so rows split
         // across threads; each thread stamps its own maps and folds them in at the end.
         // Row lengths vary by more than an order of magnitude, hence dynamic scheduling.
 #pragma omp parallel
         {
-            std::vector<uint8_t> ms_local(n_ms_stamps, 0);
+            std::vector<std::vector<uint8_t>> ms_local(n_files);
+            std::vector<std::vector<uint8_t>> tile_local(n_files);
             std::array<std::vector<uint8_t>, kMaxGen> gem_local;
             for (auto& stamps : gem_local) stamps.assign(n_gem_stamps, 0);
-            std::vector<uint8_t> tile_local(n_tile_stamps, 0);
-            // Dependency windows are varint-coded in the blob; one cursor serves every row.
-            PairRowCursor cur(catalog, PairRowCursor::kDeps);
+            // Dependency windows are varint-coded in the blob; one cursor per file serves
+            // every row of that file, made when the thread first meets the file.
+            std::vector<std::unique_ptr<PairRowCursor>> cur(n_files);
 
 #pragma omp for schedule(dynamic, 8)
             for (int i = 0; i < n; ++i) {
-                cur.seek_row(c.K_indices[i]);
-                while (cur.next()) {
-                    if (c.local_index(cur.key_j()) < 0) continue;
-                    const PairDepsView& pd = cur.deps();
-                    for (int L : pd.microstate_dep) ms_local[L] = 1;
+                const int fi = c.records_[i].file;
+                if (!cur[fi]) {
+                    const CatalogFile& f = files[fi];
+                    cur[fi] = std::make_unique<PairRowCursor>(
+                        Catalog(&catalog.shelf(), f.sector_begin), PairRowCursor::kDeps);
+                    ms_local[fi].assign(static_cast<size_t>(f.hdr.n_microstates), 0);
+                    tile_local[fi].assign(static_cast<size_t>(f.hdr.n_tile_palette), 0);
+                }
+                PairRowCursor& cu = *cur[fi];
+                uint8_t* ms = ms_local[fi].data();
+                uint8_t* tl = tile_local[fi].data();
+                cu.seek_row(c.K_indices[i]);
+                while (cu.next()) {
+                    if (c.local_index(cu.key_j()) < 0) continue;
+                    const PairDepsView& pd = cu.deps();
+                    for (int L : pd.microstate_dep) ms[L] = 1;
                     for (int gen = 0; gen < kMaxGen; ++gen)
                         for (int g : pd.geminal_dep[gen]) gem_local[gen][g] = 1;
-                    for (int t : pd.tile_dep) tile_local[t] = 1;
+                    for (int t : pd.tile_dep) tl[t] = 1;
                 }
             }
 
 #pragma omp critical
             {
-                merge_stamps(ms_seen, ms_local);
+                for (size_t f = 0; f < n_files; ++f) {
+                    if (ms_local[f].empty()) continue;
+                    if (ms_file[f].empty()) {
+                        ms_file[f].assign(ms_local[f].size(), 0);
+                        tile_file[f].assign(tile_local[f].size(), 0);
+                    }
+                    merge_stamps(ms_file[f], ms_local[f]);
+                    merge_stamps(tile_file[f], tile_local[f]);
+                }
                 for (int gen = 0; gen < kMaxGen; ++gen)
                     merge_stamps(gem_seen[gen], gem_local[gen]);
-                merge_stamps(tile_seen, tile_local);
             }
+        }
+
+        for (size_t f = 0; f < n_files; ++f) {
+            const int* l_run = files[f].l_run_map();
+            for (size_t l = 0; l < ms_file[f].size(); ++l)
+                if (ms_file[f][l]) ms_seen[l_run ? l_run[l] : static_cast<int>(l)] = 1;
+            const bool t_id = files[f].t_run.empty();
+            for (size_t t = 0; t < tile_file[f].size(); ++t)
+                if (tile_file[f][t]) tile_seen[t_id ? static_cast<int>(t) : files[f].t_run[t]] = 1;
         }
     }
 
-    c.microstates_active.clear();
-    for (size_t L = 0; L < ms_seen.size(); ++L)
-        if (ms_seen[L]) c.microstates_active.push_back(static_cast<int>(L));
+    c.microstates_active = sorted_unique_from_stamps(ms_seen);
     for (int gen = 0; gen < kMaxGen; ++gen)
         c.geminals_active_pool_[gen] = sorted_unique_from_stamps(gem_seen[gen]);
     c.tiles_active = sorted_unique_from_stamps(tile_seen);
 
-    const GeminalTemplate* templates = catalog.geminal_templates(base);
-    const int n_gem = static_cast<int>(catalog.data->n_geminals);
+    const GeminalTemplate* templates = catalog.geminal_templates();
+    const int n_gem = catalog.n_geminals();
     c.geminal_widths.assign(n_gem, 0);
     for (int g = 0; g < n_gem; ++g)
         c.geminal_widths[g] = templates[g].orb_n;
@@ -179,7 +298,7 @@ Cassette make_cassette(Catalog                 catalog,
 
     // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
     // microstates_active sorted-unique without re-sorting.
-    const int n_catalog = catalog.data->n_microstates;
+    const int n_catalog = catalog.n_microstates();
     const int n_extra   = static_cast<int>(c.extra_microstates.size());
     for (int e = 0; e < n_extra; ++e)
         c.microstates_active.push_back(n_catalog + e);
@@ -187,7 +306,7 @@ Cassette make_cassette(Catalog                 catalog,
     c.active_L.assign(n_catalog + n_extra, 0);
     for (int L : c.microstates_active) c.active_L[L] = 1;
 
-    c.w_configs.assign(catalog.data->n_configs, 0.0);
+    c.w_configs.assign(catalog.n_configs(), 0.0);
     if (!c.K_weights.empty()) {
         for (size_t i = 0; i < c.K_indices.size(); ++i)
             c.w_configs[c.K_indices[i]] = c.K_weights[i];
@@ -208,13 +327,11 @@ void Cassette::install_sector_partition(std::vector<std::vector<int>> positions,
     const int n_sec = static_cast<int>(positions.size());
     sector_config_pos = std::move(positions);
 
-    const uint8_t* base = catalog_.base;
     sector_gem_active_.assign(n_sec, std::array<std::vector<int>, kMaxGen>{});
     for (int s = 0; s < n_sec; ++s) {
         std::array<std::set<int>, kMaxGen> gem_sets;
         for (int pos : sector_config_pos[s]) {
-            const int K = K_indices[pos];
-            const ConfigDepView d = catalog_.config_dep_view(base, K);
+            const ConfigDepView& d = records_[pos].dep;
             for (int gen = 0; gen < kMaxGen; ++gen)
                 gem_sets[gen].insert(d.geminal_reads[gen].begin(),
                                      d.geminal_reads[gen].end());
@@ -230,64 +347,62 @@ void Cassette::install_sector_partition(std::vector<std::vector<int>> positions,
 void Cassette::compute_C_L(int K, const FONSnapshot& fons,
                            std::vector<double>& C_L,
                            const double* fon_cache) const {
-    const uint8_t* base = catalog_.base;
-    if (static_cast<int>(C_L.size()) < catalog_.data->n_microstates)
-        C_L.resize(catalog_.data->n_microstates);
-    for (int L : config_microstate_writes(K)) C_L[L] = 0.0;
-    const WeightCell* w = weight_row(catalog_, base, K);
-    if (!w) return;
-    const BlockPools bp = catalog_.block_pools(base);
+    const ConfigRecord r = record_(K);
+    if (static_cast<int>(C_L.size()) < catalog_.n_microstates())
+        C_L.resize(catalog_.n_microstates());
+    for (int L : r.dep.microstate_writes) C_L[L] = 0.0;
+    if (!r.weight) return;
     EvalCtx ctx{ ::psi::reks::f_interp, fon_cache };
-    eval_weight(bp, w->cell_off, w->cell_n, fons, ctx, C_L);
+    eval_weight(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, ctx, C_L);
 }
 
 void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
                                      const FONSnapshot& fons,
                                      std::vector<double>& dC,
                                      std::vector<double>& d2C) const {
-    const uint8_t* base = catalog_.base;
-    if (static_cast<int>(dC.size()) < catalog_.data->n_microstates)
-        dC.resize(catalog_.data->n_microstates);
-    if (static_cast<int>(d2C.size()) < catalog_.data->n_microstates)
-        d2C.resize(catalog_.data->n_microstates);
-    for (int L : config_microstate_writes(K)) { dC[L] = 0.0; d2C[L] = 0.0; }
-    const WeightCell* w = weight_row(catalog_, base, K);
-    if (!w) return;
-    const BlockPools bp = catalog_.block_pools(base);
+    const ConfigRecord r = record_(K);
+    if (static_cast<int>(dC.size()) < catalog_.n_microstates())
+        dC.resize(catalog_.n_microstates());
+    if (static_cast<int>(d2C.size()) < catalog_.n_microstates())
+        d2C.resize(catalog_.n_microstates());
+    for (int L : r.dep.microstate_writes) { dC[L] = 0.0; d2C[L] = 0.0; }
+    if (!r.weight) return;
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_weight_deriv(bp, w->cell_off, w->cell_n, fons, dctx, gen, g, comp, dC, d2C);
+    eval_weight_deriv(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, dctx,
+                      gen, g, comp, dC, d2C);
 }
 
 void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
                                            int gen_j, int g_j, int c_j,
                                            const FONSnapshot& fons,
                                            std::vector<double>& d2C_mixed) const {
-    const uint8_t* base = catalog_.base;
-    if (static_cast<int>(d2C_mixed.size()) < catalog_.data->n_microstates)
-        d2C_mixed.resize(catalog_.data->n_microstates);
-    for (int L : config_microstate_writes(K)) d2C_mixed[L] = 0.0;
+    const ConfigRecord r = record_(K);
+    if (static_cast<int>(d2C_mixed.size()) < catalog_.n_microstates())
+        d2C_mixed.resize(catalog_.n_microstates());
+    for (int L : r.dep.microstate_writes) d2C_mixed[L] = 0.0;
     // Same DOF twice is not a mixed derivative; distinct comps of one geminal are.
     if (gen_i == gen_j && g_i == g_j && c_i == c_j) return;
-    const WeightCell* w = weight_row(catalog_, base, K);
-    if (!w) return;
-    const BlockPools bp = catalog_.block_pools(base);
+    if (!r.weight) return;
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_weight_mixed_deriv(bp, w->cell_off, w->cell_n, fons, dctx,
+    eval_weight_mixed_deriv(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, dctx,
                             gen_i, g_i, c_i, gen_j, g_j, c_j, d2C_mixed);
 }
 
+// The cell windows come from gamma_blocks(), which holds the cassette to one sector, so
+// they are windows of the bound file.
 int Cassette::compute_RDM_cells(int64_t cell_off, int cell_n, const FONSnapshot& fons,
                                 int N_active, bool transpose, RdmCell* out,
                                 const double* fon_cache) const {
-    const BlockPools bp = catalog_.block_pools(catalog_.base);
+    const BlockPools& bp = file_pools_[catalog_.sector_entry(catalog_.active_sector()).file];
     EvalCtx ctx{ ::psi::reks::f_interp, fon_cache };
     return eval_rdm_cells(bp, cell_off, cell_n, fons, ctx, N_active, transpose, out);
 }
 
 int Cassette::count_RDM_cells(int64_t cell_off, int cell_n, int N_active, unsigned char* seen) const {
-    return count_rdm_cells(catalog_.block_pools(catalog_.base), cell_off, cell_n, N_active, seen);
+    return count_rdm_cells(file_pools_[catalog_.sector_entry(catalog_.active_sector()).file],
+                           cell_off, cell_n, N_active, seen);
 }
 
 double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const {
@@ -296,47 +411,90 @@ double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) co
     int a = K_i, b = K_j;
     if (a > b) std::swap(a, b);
     if (a == b) return 1.0;
-    if (a < 0 || a >= catalog_.data->n_configs) return 0.0;
-    // A pair decodes from the start of its row: walk row a up to partner b.
-    PairRowCursor cur(catalog_, PairRowCursor::kValues);
+    if (a < 0 || a >= catalog_.n_configs()) return 0.0;
+    // A pair decodes from the start of its row: walk row a of a's sector up to partner b.
+    // Two spin manifolds share no pair, so a partner of another sector finds none.
+    Catalog view = catalog_;
+    view.bind(catalog_.sector_of_config(a));
+    PairRowCursor cur(view, PairRowCursor::kValues);
     cur.seek_row(a);
     if (!cur.find(b) || cur.shape().n_overlap_ref == 0) return 0.0;
-    return coupling::eval_pair_S(cur.values().overlap_ref, catalog_.coupling_pools(), fons,
-                                 nullptr);
+    return coupling::eval_pair_S(cur.values().overlap_ref, view.coupling_pools(), fons, nullptr);
 }
 
-int Cassette::n_shared_det_rows() const { return static_cast<int>(catalog_.data->n_shared_det_rows); }
-const int64_t*         Cassette::shared_det_row_ptr() const { return catalog_.shared_det_row_ptr(catalog_.base); }
-const SharedDetHolder* Cassette::shared_det_holder()  const { return catalog_.shared_det_holder(catalog_.base); }
+const Catalog& Cassette::sector_catalog() const {
+    require_one_sector_("sector_catalog");
+    return catalog_;
+}
 
+PairRowCursor Cassette::pair_cursor(unsigned what) const {
+    require_one_sector_("pair_cursor");
+    return PairRowCursor(catalog_, what);
+}
+
+const OccupationFactor* Cassette::factor() const {
+    require_one_sector_("factor");
+    return catalog_.factor();
+}
+
+int Cassette::n_factor() const {
+    require_one_sector_("n_factor");
+    return catalog_.n_factor();
+}
+
+const FonValue* Cassette::fon_value() const {
+    require_one_sector_("fon_value");
+    return catalog_.fon_value();
+}
+
+const int* Cassette::fon_value_ref() const {
+    require_one_sector_("fon_value_ref");
+    return catalog_.fon_value_ref();
+}
+
+coupling::CouplingPools Cassette::coupling_pools() const {
+    require_one_sector_("coupling_pools");
+    return catalog_.coupling_pools();
+}
+
+GammaBlocks Cassette::gamma_blocks() const {
+    require_one_sector_("gamma_blocks");
+    return catalog_.gamma_blocks();
+}
+
+SharedDets Cassette::shared_dets() const {
+    require_one_sector_("shared_dets");
+    return catalog_.shared_dets();
+}
+
+// The term comes from shared_dets(), which holds the cassette to one sector, so it is a
+// row of the bound file.
 void Cassette::eval_shared_det_coeff_jet(int64_t term, const FONSnapshot& fons,
                                          int gen, int g, int comp, double& value, double& deriv) const {
-    const uint8_t* base = catalog_.base;
+    const CatalogFile& f = catalog_.file();
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
                    ::psi::reks::d2f_interp, geminal_widths.data() };
-    eval_shared_det_term_jet(catalog_.shared_det_term(base)[term], catalog_.factor(base),
-                             catalog_.factor_ref(base), catalog_.factor_window(base),
-                             catalog_.coeff_palette(base), catalog_.fon_value(base),
-                             catalog_.fon_value_ref(base), fons, dctx,
-                             gen, g, comp, value, deriv);
+    eval_shared_det_term_jet(f.shared_det_term()[term], f.factor(), f.factor_ref(),
+                             f.factor_window(), f.coeff_palette(), f.fon_value(),
+                             f.fon_value_ref(), fons, dctx, gen, g, comp, value, deriv);
 }
 
 IntSpan Cassette::config_microstate_writes(int K) const {
-    return catalog_.config_dep_view(catalog_.base, K).microstate_writes;
+    return record_(K).dep.microstate_writes;
 }
 
 ConfigDepView Cassette::config_dep(int K) const {
-    return catalog_.config_dep_view(catalog_.base, K);
+    return record_(K).dep;
 }
 
 const Microstate& Cassette::microstate(int L) const {
-    const int n_catalog = catalog_.data->n_microstates;
+    const int n_catalog = catalog_.n_microstates();
     return L < n_catalog ? catalog_.microstates()[L]
                          : extra_microstates[L - n_catalog];
 }
 
 const LagrangianPair& Cassette::lagrangian_pair(int p) const {
-    return catalog_.lagrangian_pairs(catalog_.base)[p];
+    return catalog_.lagrangian_pairs()[p];
 }
 
 std::vector<LagrangianPair> Cassette::lagrangian_pairs_view() const {
@@ -344,31 +502,27 @@ std::vector<LagrangianPair> Cassette::lagrangian_pairs_view() const {
 }
 
 const GeminalTemplate* Cassette::geminal_templates() const {
-    return catalog_.geminal_templates(catalog_.base);
+    return catalog_.geminal_templates();
 }
 
-int Cassette::n_catalog_microstates() const { return catalog_.data->n_microstates; }
-int Cassette::n_active_orbitals()     const { return catalog_.data->n_active_orbitals; }
-int Cassette::n_geminals()            const { return catalog_.data->n_geminals; }
+int Cassette::n_catalog_microstates() const { return catalog_.n_microstates(); }
+int Cassette::n_active_orbitals()     const { return catalog_.n_active_orbitals(); }
+int Cassette::n_geminals()            const { return catalog_.n_geminals(); }
 int Cassette::n_generations()         const {
     if (n_generations_agg_ >= 0) return n_generations_agg_;
-    return catalog_.active_sector >= 0 ? catalog_.sector_n_generations()
-                                       : catalog_.data->n_generations;
+    return catalog_.sector_n_generations();
 }
-int Cassette::n_lagrangian_pairs()    const { return catalog_.data->n_lagrangian_pairs; }
-int Cassette::n_configs()             const { return catalog_.data->n_configs; }
-int Cassette::n_electrons()           const { return catalog_.data->n_electrons; }
+int Cassette::n_lagrangian_pairs()    const { return catalog_.n_lagrangian_pairs(); }
+int Cassette::n_configs()             const { return catalog_.n_configs(); }
+int Cassette::n_electrons()           const { return catalog_.n_electrons(); }
 int Cassette::n_orbitals_per_geminal() const {
     int widest = 0;
     for (int w : geminal_widths) widest = std::max(widest, w);
     return widest;
 }
 
-const OccupationFactor* Cassette::factor() const { return catalog_.factor(catalog_.base); }
-int Cassette::n_factor() const { return catalog_.data->n_factor; }
-
 const Tile& Cassette::tile(int i) const {
-    return catalog_.tile_palette(catalog_.base)[i];
+    return catalog_.tile(i);
 }
 
 const char* Cassette::config_label(int K) const {

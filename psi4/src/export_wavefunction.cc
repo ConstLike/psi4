@@ -539,9 +539,8 @@ void export_wavefunction(py::module& m) {
         "reks_config_catalog",
         [](int N, int M, int spin) {
             const auto cat = reks::studio::make_catalog(N, M, spin);
-            const auto* d = cat.data;
             py::list out;
-            for (int i = 0; i < d->n_configs; ++i) {
+            for (int i = 0; i < cat.n_configs(); ++i) {
                 const char* nm = cat.config_label(i);
                 const char* df = cat.config_definition(i);
                 out.append(py::make_tuple(i, std::string(nm ? nm : ""), std::string(df ? df : "")));

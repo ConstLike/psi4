@@ -143,6 +143,9 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
 
     const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+    // The pair windows name microstates in the file's ids.
+    const studio::FileLView<double> E_file(si_cassette, E_L);
+    const studio::FileLView<int>    fock_row_file(si_cassette, reel.fock_aa_row);
 
     // One visit per pair, one window decode for both channels; writes disjoint
     // across iterations. Row lengths vary widely -- dynamic scheduling.
@@ -163,8 +166,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                 const studio::coupling::PairShape& sh = cur.shape();
                 const studio::coupling::PairValues& win = cur.values();
                 double H_ij = studio::coupling::eval_pair_H(
-                    win, cp, packs, fons, E_L,
-                    reel.fock_aa_row, reel.fock_aa, si_cassette.n_active_orbitals(),
+                    win, cp, packs, fons, E_file.data(),
+                    fock_row_file.data(), reel.fock_aa, si_cassette.n_active_orbitals(),
                     *active_eri, lagrangians, fon_cache.data());
 
                 // H_ii, H_jj: written by the earlier loop, already final here.

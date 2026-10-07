@@ -1685,7 +1685,7 @@ std::vector<std::string> mo_labels(const ReportFrame& frame) {
 void print_sa_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTrace& trace) {
     const int n_sa = static_cast<int>(frame.sa_cassette.microstates().size());
     if (n_sa < 2) return;
-    if (!frame.catalog.data || frame.reel.E_L.empty()) return;
+    if (!frame.catalog.loaded() || frame.reel.E_L.empty()) return;
 
     const double E_SA = scf::compute_E_SA(frame.sa_cassette, frame.reel.E_L, frame.reel.C_L);
 

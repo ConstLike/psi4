@@ -123,20 +123,16 @@ inline void add_config_weights(const studio::Cassette& cassette, const ConfigWei
     for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
 }
 
-
-// Catalog view bound to the blob sector this cassette's configs live in. The
-// coupling value pools and the fock/eri selector columns are numbered from that
-// sector's first row, so a pool read through any other view lands on foreign rows.
-studio::Catalog cassette_view(const studio::Catalog& cat,
-                              const studio::Cassette& cassette) {
+// Catalog bound to the sector this cassette's configs live in. The coupling value
+// pools and the fock/eri selector columns are numbered from that sector's first row,
+// so a pool read through any other sector lands on foreign rows.
+const studio::Catalog& cassette_view(const studio::Cassette& cassette) {
     if (cassette.K_indices.empty()) {
         throw PSIEXCEPTION(
             "REKS cpreks::cassette_view: the cassette carries no configs, so no "
             "catalog sector can be resolved for its coupling pools.");
     }
-    studio::Catalog view = cat;
-    view.active_sector = cat.sector_of_config(cassette.K_indices.front());
-    return view;
+    return cassette.sector_catalog();
 }
 
 // One row of the relax Jacobian over the variables of `index`: out[v] = dG_r/dn_v
@@ -464,15 +460,14 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
 
     // Pair rows are read per config K_i; a pair is stored once, under the lower
     // key, and a partner absent from the pool is skipped.
-    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
+    const studio::Catalog& cat = cassette_view(si_cassette);
 
     const int n_micro = si_cassette.n_catalog_microstates();
     std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
     std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
 
-    // Bind the coupling tables once; the FON-derivative evaluators below read them.
-    // The three- and four-orbital selector columns are varint-coded and decoded for
-    // the sector.
+    // Coupling tables; the three- and four-orbital selector columns are varint-coded
+    // and decoded for the sector.
     const studio::coupling::CouplingPools cp = cat.coupling_pools();
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     const int n_active = si_cassette.n_active_orbitals();
@@ -503,8 +498,11 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
                                         cp.fon_value_ref, index, fons, &f_interp, &df_interp,
                                         fon_deriv);
+    // The pair windows name microstates in the file's ids.
+    const studio::FileLView<double> E_file(si_cassette, E_L);
+    const studio::FileLView<int>    fock_row_file(si_cassette, fock_aa_row);
     auto dEH = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
-        studio::grad::eval_pair_dH_dn_all(win, cp, packs, E_L, fock_aa_row, fock_aa,
+        studio::grad::eval_pair_dH_dn_all(win, cp, packs, E_file.data(), fock_row_file.data(), fock_aa,
             n_active, active_eri, lagrangians, dW, fon_cache.data(), fon_deriv, acc);
     };
     auto dES = [&](const studio::coupling::PairValues& win, studio::grad::FonDerivAcc& acc) {
@@ -770,28 +768,27 @@ std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
     const int n_si = sir.n_states;                 // coeffs row stride
     std::vector<double> w(sa.size(), 0.0);
 
-    // Holders carry GLOBAL config indices; local_index maps one to its SI position
+    // Holders carry run config indices; local_index maps one to its SI position
     // (coeffs column), -1 outside this pool.
-    const int64_t*                n_dets  = si_cassette.shared_det_row_ptr();
-    const studio::SharedDetHolder* holders = si_cassette.shared_det_holder();
-    if (n_dets == nullptr || holders == nullptr) return w;
+    const studio::SharedDets dets = si_cassette.shared_dets();
+    if (dets.empty()) return w;
 
     // The table is held by determinant: the configs sharing determinant D are the holders
     // of D's row, so the channel's config pairs are that row's holder pairs. A holder
     // whose config is outside the SI pool carries zero amplitude and is skipped.
     std::vector<int64_t> local;   // in-pool holders of the current determinant
-    for (int d = 0; d < si_cassette.n_shared_det_rows(); ++d) {
+    for (int d = 0; d < dets.n_rows; ++d) {
         local.clear();
-        for (int64_t hIdx = n_dets[d]; hIdx < n_dets[d + 1]; ++hIdx)
-            if (si_cassette.local_index(holders[hIdx].config) >= 0) local.push_back(hIdx);
+        for (int64_t hIdx = dets.row_begin(d); hIdx < dets.row_end(d); ++hIdx)
+            if (si_cassette.local_index(dets.config(hIdx)) >= 0) local.push_back(hIdx);
         if (local.size() < 2) continue;   // one holder shares this determinant with nobody
 
         for (size_t a = 0; a < local.size(); ++a) {
             for (size_t b = a + 1; b < local.size(); ++b) {
-                const studio::SharedDetHolder& ha = holders[local[a]];
-                const studio::SharedDetHolder& hb = holders[local[b]];
-                const int li = si_cassette.local_index(ha.config);
-                const int lj = si_cassette.local_index(hb.config);
+                const int64_t ha = local[a];
+                const int64_t hb = local[b];
+                const int li = si_cassette.local_index(dets.config(ha));
+                const int lj = si_cassette.local_index(dets.config(hb));
                 const double aKi_I = sir.coeffs[static_cast<size_t>(I) * n_si + li];
                 const double aKj_J = sir.coeffs[static_cast<size_t>(J) * n_si + lj];
                 const double aKj_I = sir.coeffs[static_cast<size_t>(I) * n_si + lj];
@@ -803,9 +800,9 @@ std::vector<double> residual_fon_weight(const studio::Cassette& si_cassette,
                     const int comp = sa[k].comp;
                     double c_bra = 0.0, dc_bra = 0.0;  // c_{K_i,D}, dc_{K_i,D}/dn_k
                     double c_ket = 0.0, dc_ket = 0.0;  // c_{K_j,D}, dc_{K_j,D}/dn_k
-                    si_cassette.eval_shared_det_coeff_jet(ha.term, fons,
+                    si_cassette.eval_shared_det_coeff_jet(dets.term(ha), fons,
                                                           gen, g, comp, c_bra, dc_bra);
-                    si_cassette.eval_shared_det_coeff_jet(hb.term, fons,
+                    si_cassette.eval_shared_det_coeff_jet(dets.term(hb), fons,
                                                           gen, g, comp, c_ket, dc_ket);
                     // (L=K_i, M=K_j): a_{K_i,I} a_{K_j,J} c_{K_i,D} dc_{K_j,D}/dn_k
                     // (L=K_j, M=K_i): a_{K_j,I} a_{K_i,J} c_{K_j,D} dc_{K_i,D}/dn_k
@@ -902,7 +899,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 
     // FON state is per run sector; the SA side reads its own cassette's sector.
     const auto& fons = reel.fon_state[sa_cassette.sector()];
-    const int n_micro = si_cassette.n_catalog_microstates();
+    // The pair windows name microstates in the file's ids: W_L below runs over them, and
+    // l_run (null for identity) carries them to run L once per target.
+    const int  n_micro = si_cassette.file_n_microstates();
+    const int* l_run   = si_cassette.file_l_run();
+    auto run_L = [l_run](int l) { return l_run != nullptr ? l_run[l] : l; };
 
     for (XResult& res : results) {
         res.X.assign(static_cast<size_t>(rot.n()), 0.0);
@@ -915,7 +916,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 
     // Bind the coupling tables once; the three- and four-orbital selector columns are
     // varint-coded and decoded for the sector.
-    const studio::Catalog cat = cassette_view(*deck.catalog, si_cassette);
+    const studio::Catalog& cat = cassette_view(si_cassette);
     const studio::coupling::CouplingPools cp = cat.coupling_pools();
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
@@ -1069,7 +1070,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         double** Mp = res.M_value->pointer(0);
 
         res.W_L.assign(static_cast<size_t>(n_total), 0.0);
-        for (int L = 0; L < n_micro; ++L) res.W_L[L] = W_L[static_cast<size_t>(L) * nT + t];
+        for (int l = 0; l < n_micro; ++l) res.W_L[run_L(l)] = W_L[static_cast<size_t>(l) * nT + t];
         for (int i = 0; i < n; ++i)
             add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
 
@@ -1080,8 +1081,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             const double w = w3[static_cast<size_t>(r) * nT + t];
             if (w == 0.0) continue;
             const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
-            res.carriers.add_fock(ip.microstate, 0, ip.p, ip.q, w);
-            res.carriers.add_fock(ip.microstate, 1, ip.p, ip.q, -w);
+            res.carriers.add_fock(run_L(ip.microstate), 0, ip.p, ip.q, w);
+            res.carriers.add_fock(run_L(ip.microstate), 1, ip.p, ip.q, -w);
         }
         // Four-orbital (K2c ERI) rows: Coulomb weights at the raw index positions
         // (rotation entries are MO elements of J(C_x C_y^T)).

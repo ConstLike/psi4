@@ -64,22 +64,21 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                             fons, &f_interp, fon_cache);
 
     // blk_ptr: CSR row pointer of the local-row adjacency. Row i (K_indices[i]) counts
-    // the gamma blocks r in [row_ptr[K], row_ptr[K+1]) whose partner key_j maps to a
+    // the gamma blocks r in [row_begin(K), row_end(K)) whose partner key_j maps to a
     // local index, once per direction (i->j and j->i).
-    const studio::GammaBlocks rdm_rows = si_cassette.gamma_block();
-    const int64_t*            row_ptr  = si_cassette.gamma_row_ptr();
+    const studio::GammaBlocks rdm_rows = si_cassette.gamma_blocks();
 
     // An entry lands in the row of both its ends, so a thread walking row i writes
     // into row j as well; the counters are per thread and reduced after the region.
     std::vector<size_t> blk_ptr(static_cast<size_t>(n_si) + 1, 0);
-    if (!rdm_rows.empty() && row_ptr != nullptr) {
+    if (!rdm_rows.empty()) {
 #pragma omp parallel
         {
             std::vector<size_t> local(static_cast<size_t>(n_si), 0);
 #pragma omp for schedule(dynamic, 32) nowait
             for (int i = 0; i < n_si; ++i) {
                 const int K = si_cassette.K_indices[i];
-                for (int64_t r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
+                for (int64_t r = rdm_rows.row_begin(K); r < rdm_rows.row_end(K); ++r) {
                     const int key_j = rdm_rows.key_j(r);
                     if (key_j == K) continue;
                     const int j = si_cassette.local_index(key_j);
@@ -98,12 +97,12 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     // the partners and carries r along. Keys are unique within a row, so the sorted
     // slice does not depend on the fill order.
     std::vector<std::pair<int, int64_t>> blk(blk_ptr[n_si]);
-    if (!rdm_rows.empty() && row_ptr != nullptr) {
+    if (!rdm_rows.empty()) {
         std::vector<size_t> cur(blk_ptr.begin(), blk_ptr.end() - 1);
 #pragma omp parallel for schedule(dynamic, 32)
         for (int i = 0; i < n_si; ++i) {
             const int K = si_cassette.K_indices[i];
-            for (int64_t r = row_ptr[K]; r < row_ptr[K + 1]; ++r) {
+            for (int64_t r = rdm_rows.row_begin(K); r < rdm_rows.row_end(K); ++r) {
                 const int key_j = rdm_rows.key_j(r);
                 if (key_j == K) continue;
                 const int j = si_cassette.local_index(key_j);
@@ -159,9 +158,10 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
         auto emit_diagonal = [&](int i, size_t& at) {
             const int K = si_cassette.K_indices[i];
             si_cassette.compute_C_L(K, fons, C_K, fon_cache.data());
+            const studio::IntSpan Ms = si_cassette.config_microstate_writes(K);
             for (int p = 0; p < N_act; ++p) {
                 double n_p = 0.0;
-                for (int M : si_cassette.config_microstate_writes(K)) {
+                for (int M : Ms) {
                     const auto& m = si_cassette.microstate(M);
                     n_p += C_K[M] * static_cast<double>(m.alpha[p] + m.beta[p]);
                 }

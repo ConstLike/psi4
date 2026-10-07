@@ -1011,7 +1011,7 @@ StateNaturalOrbitals compute_state_natural(const PropertyContext& ctx,
                                            const std::vector<double>& rho_adiab) {
     timer_on("REKS: compute_state_natural");
     ScopedStage _ss_csn(ctx.stage, "state_natural");
-    if (sir.n_states < 1 || !ctx.frame.catalog.data) {
+    if (sir.n_states < 1 || !ctx.frame.catalog.loaded()) {
         timer_off("REKS: compute_state_natural");
         return {};
     }

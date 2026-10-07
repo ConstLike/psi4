@@ -159,7 +159,7 @@ struct Reel {
     std::vector<SharedMatrix> K_act;
     std::vector<SharedMatrix> wK_act;
 
-    /// Lagrangians (size catalog.data->n_lagrangian_pairs)
+    /// Lagrangians (size catalog.n_lagrangian_pairs())
     std::vector<double> lagrangians;
 
     /// True after SCF; assemble_F_reks_MO must not run again.

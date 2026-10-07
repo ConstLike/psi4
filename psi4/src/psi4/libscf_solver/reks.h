@@ -120,12 +120,12 @@ class REKS : public HF {
     /// Rebuilt once per init from the SA cassette.
     std::vector<reks::studio::FonBlock> fon_blocks_;
 
-    /// Blob sector -> run sector ordinal, -1 when a blob sector is not part of this
-    /// run. Built once at init.
+    /// Catalog (shelf) sector -> run sector ordinal, -1 when a catalog sector is not
+    /// part of this run. Built once at init.
     std::vector<int> blob_to_run_sector_;
 
-    /// Run sector ordinal s -> blob sector index (the inverse of blob_to_run_sector_
-    /// over declared sectors). Size = number of declared run sectors.
+    /// Run sector ordinal s -> catalog (shelf) sector index (the inverse of
+    /// blob_to_run_sector_ over declared sectors). Size = number of declared run sectors.
     std::vector<int> run_to_blob_;
 
     /// Build fon_blocks_ from the SA cassette. Idempotent.
@@ -143,12 +143,12 @@ class REKS : public HF {
             ? blob_to_run_sector_[b] : -1;
     }
 
-    /// Catalog view bound to run sector s's blob manifold: sector-local config
+    /// Catalog view bound to run sector s's catalog manifold: sector-local config
     /// indices and names resolve within that sector's block, and n_generations()
-    /// reflects it. Cheap value copy (the blob buffer is shared by pointer).
+    /// reflects it. Cheap value copy (the shelf is shared by pointer).
     [[nodiscard]] reks::studio::Catalog catalog_sector_view(int s) const {
         reks::studio::Catalog c = catalog_;
-        c.active_sector = run_to_blob_[s];
+        c.bind(run_to_blob_[s]);
         return c;
     }
 

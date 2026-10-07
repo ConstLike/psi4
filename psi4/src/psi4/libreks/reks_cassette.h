@@ -31,6 +31,7 @@
 #include "reks_arch.h"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace psi {
@@ -95,8 +96,7 @@ struct Cassette {
     int  n_generations_agg_ = -1;
 
     /// Global config id -> position in K_indices, over the span the ids cover:
-    /// local_of_[K - K_lo_], -1 for a config outside this cassette. Built in
-    /// make_cassette.
+    /// local_of_[K - K_lo_], -1 for a config outside this cassette.
     int                K_lo_ = 0;
     std::vector<int>   local_of_;
 
@@ -128,17 +128,14 @@ struct Cassette {
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
 
-    /// SI per-pair formulas. Valid for any (K_i, K_j).
+    /// SI per-pair formula, for two configs of one sector.
     double compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const;
 
-    /// Shared determinants, held by determinant: row d spans
-    /// [shared_det_row_ptr()[d], shared_det_row_ptr()[d+1]) of shared_det_holder, and a
-    /// holder names the config expanding over d together with the term carrying its
-    /// coefficient c_{config,D}. The config pairs of the derivative-coupling channel are
-    /// the holder pairs of one row.
-    int                    n_shared_det_rows()  const;   ///< determinants, one CSR row each
-    const int64_t*         shared_det_row_ptr() const;
-    const SharedDetHolder* shared_det_holder()  const;
+    /// Shared determinants of the cassette's sector, held by determinant (see SharedDets):
+    /// a holder names the config expanding over d (run K) together with the term carrying
+    /// its coefficient c_{config,D}. The config pairs of the derivative-coupling channel
+    /// are the holder pairs of one row.
+    SharedDets shared_dets() const;
 
     /// Value and FON derivative of one holder's coefficient:
     ///   value = c_{config,D}(fons),  deriv = dc_{config,D}/dx,  x the FON DOF
@@ -147,7 +144,7 @@ struct Cassette {
                                    int gen, int g, int comp, double& value, double& deriv) const;
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
-    /// (global L) and, via config_dep, also the per-generation geminal-read slots.
+    /// (run L) and, via config_dep, also the per-generation geminal-read slots.
     /// Both views point into the mapped blob (process lifetime).
     IntSpan       config_microstate_writes(int K) const;
     ConfigDepView config_dep(int K) const;
@@ -171,29 +168,36 @@ struct Cassette {
     /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
 
-    /// Root of the mapped blob; offsets in the catalog tables resolve against it.
-    const uint8_t* base() const { return catalog_.base; }
+    // The accessors below read the pools of the cassette's one sector and throw when its
+    // configs span several sectors.
 
-    /// Cursor over the catalog's pair rows (see PairRowCursor): row K holds the pairs
+    /// The catalog bound to the cassette's sector.
+    const Catalog& sector_catalog() const;
+
+    /// Cursor over the sector's pair rows (see PairRowCursor): row K holds the pairs
     /// (K, K_j), K_j ascending, each decoded with the window groups `what` names.
-    PairRowCursor pair_cursor(unsigned what) const { return PairRowCursor(catalog_, what); }
+    PairRowCursor pair_cursor(unsigned what) const;
     /// fon_value_ref()[k] are row ids into fon_value(); factor, fon_value and
-    /// fon_value_ref number rows over the whole catalog.
-    const OccupationFactor*       factor() const;
-    int                           n_factor() const;
-    const FonValue* fon_value()     const { return catalog_.fon_value(catalog_.base); }
-    const int*      fon_value_ref() const { return catalog_.fon_value_ref(catalog_.base); }
+    /// fon_value_ref number rows over the sector's whole file.
+    const OccupationFactor* factor()        const;
+    int                     n_factor()      const;
+    const FonValue*         fon_value()     const;
+    const int*              fon_value_ref() const;
 
-    /// Coupling tables of the bound sector: factor selector and windows, per-channel
-    /// value and index pools, coefficient palette.
-    coupling::CouplingPools coupling_pools() const { return catalog_.coupling_pools(); }
+    /// Coupling tables of the sector: factor selector and windows, per-channel value
+    /// and index pools, coefficient palette.
+    coupling::CouplingPools coupling_pools() const;
 
-    /// Ordered (signed) transition-RDM block index, CSR over key_i: row K spans
-    /// [gamma_row_ptr()[K], gamma_row_ptr()[K+1]) with key_j ascending inside it.
+    /// File microstate id -> run L of the sector's file, null when the file numbers its
+    /// microstates as the run does; the pair windows' microstate ids are file ids.
+    const int* file_l_run() const;
+    /// Microstates of the sector's file: the extent of the file ids.
+    int        file_n_microstates() const;
+
+    /// Ordered (signed) transition-RDM block index, CSR over key_i (see GammaBlocks).
     /// Blocks absent from it are identically zero, in both the ordered and the
     /// symmetric reading.
-    GammaBlocks    gamma_block()   const { return catalog_.gamma_block(catalog_.base); }
-    const int64_t* gamma_row_ptr() const { return catalog_.gamma_row_ptr(catalog_.base); }
+    GammaBlocks gamma_blocks() const;
     /// Evaluate one gamma block's cells, gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>, into
     /// positions p*N_active + q (transpose=false, the row K_i) or q*N_active + p
     /// (transpose=true, the partner row K_j holding the transposed block); `out` must
@@ -220,8 +224,8 @@ struct Cassette {
     int geminal_width(int g) const { return geminal_widths[g]; }
     /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
     IntSpan geminal_orbital_span(int g) const {
-        const GeminalTemplate& t = catalog_.geminal_templates(catalog_.base)[g];
-        return IntSpan{ catalog_.geminal_orbitals(catalog_.base) + t.orb_off, t.orb_n };
+        const GeminalTemplate& t = catalog_.geminal_templates()[g];
+        return IntSpan{ catalog_.geminal_orbitals() + t.orb_off, t.orb_n };
     }
     int geminal_orbital(int g, int j) const { return geminal_orbital_span(g)[j]; }
 
@@ -246,8 +250,7 @@ struct Cassette {
     const std::vector<int>& microstates()  const { return microstates_active; }
     bool active(int L) const { return active_L[L] != 0; }
 
-    /// n_total_microstates = n_catalog_microstates() + n_extra_microstates(),
-    /// the calculation's global-L extent (catalog + runtime extra).
+    /// Global-L extent: n_total_microstates = n_catalog_microstates() + n_extra_microstates().
     int n_extra_microstates() const {
         return static_cast<int>(extra_microstates.size());
     }
@@ -264,14 +267,41 @@ struct Cassette {
     }
 
    private:
+    /// A config of the cassette resolved once: its file (index into the shelf's files and
+    /// file_pools_), its weight cell and its dependency closure, microstate writes in run L.
+    struct ConfigRecord {
+        int               file   = 0;
+        const WeightCell* weight = nullptr;
+        ConfigDepView     dep;
+    };
+
+    /// Record of config K resolved from the catalog.
+    static ConfigRecord resolve_record_(const Catalog& cat, int K);
+    /// Record of config K: the stored one for a config of the cassette, else
+    /// resolve_record_.
+    ConfigRecord record_(int K) const;
+    /// Throws unless the cassette's configs lie in one sector; `what` names the caller.
+    void require_one_sector_(const char* what) const;
+
+    /// Bound to the configs' sector when they lie in one.
     Catalog catalog_{};
+    /// Shelf sector of every config, -1 when they span several.
+    int sector_span_ = -1;
+    /// Parallel to K_indices.
+    std::vector<ConfigRecord> records_;
+    /// Run-L microstate writes of the records whose file numbers microstates its own way.
+    std::shared_ptr<const std::vector<int>> writes_run_;
+    struct MissCache;
+    std::shared_ptr<MissCache> miss_;
+    /// Block-evaluator pools of every shelf file.
+    std::vector<BlockPools> file_pools_;
 
     friend Cassette make_cassette(Catalog, std::vector<int>, std::vector<double>,
                                   CassetteRole, std::vector<Microstate>,
                                   std::vector<double>);
 };
 
-/// Builds a Cassette over K_indices from catalog: derives microstates_active,
+/// Builds a Cassette over K_indices (run K) from catalog: derives microstates_active,
 /// geminals_active_pool_ and tiles_active as the dependency union of every K in
 /// K_indices. SA role unions each config's diagonal H[K,K] dependencies; SI role
 /// adds every pairwise off-diagonal H[K_i,K_j] dependency. K_weights is parallel
@@ -283,6 +313,31 @@ Cassette make_cassette(Catalog                 catalog,
                        CassetteRole              role,
                        std::vector<Microstate>   extra_microstates = {},
                        std::vector<double>       extra_weights     = {});
+
+/// A run-L array read in the microstate ids of a one-sector cassette's file: the run
+/// array itself when the file numbers microstates as the run does, else a copy gathered
+/// once, v[l] = run[l_run[l]], l < file_n_microstates().
+template <class T>
+class FileLView {
+  public:
+    FileLView(const Cassette& cassette, const std::vector<T>& run) {
+        const int* l_run = cassette.file_l_run();
+        if (l_run == nullptr) {
+            p_ = run.data();
+            return;
+        }
+        own_.resize(static_cast<size_t>(cassette.file_n_microstates()));
+        for (size_t l = 0; l < own_.size(); ++l) own_[l] = run[l_run[l]];
+        p_ = own_.data();
+    }
+    FileLView(const FileLView&) = delete;
+    FileLView& operator=(const FileLView&) = delete;
+    const T* data() const { return p_; }
+
+  private:
+    std::vector<T> own_;
+    const T*       p_ = nullptr;
+};
 
 /// Run-wide active set. Indices are GLOBAL catalog L; no remap.
 ///
