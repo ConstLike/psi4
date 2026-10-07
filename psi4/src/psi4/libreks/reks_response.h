@@ -44,18 +44,6 @@ struct TargetDensities {
     SharedMatrix W_ew;           ///< nmo x nmo MO energy-weighted (Pulay) density
 };
 
-/// One SI pair's residual-NAC response densities: the FON-response
-/// weights C_eff (from the FON adjoint zeta_n), the MO density P_zM = C_eff
-/// occupation + the z_M orbital-rotation term, and the energy-weighted (Pulay)
-/// density W_resid. Response-only (no value/carrier channel); W_resid is the
-/// residual analog of the state W_ew, built from the same Lagrangian-Fock
-/// machinery driven by (z_M, zeta_n).
-struct ResidualDensities {
-    std::vector<double> C_eff;   ///< global-L FON-response weights (from zeta_n)
-    SharedMatrix P_zM;           ///< nmo x nmo MO residual density
-    SharedMatrix W_resid;        ///< nmo x nmo MO energy-weighted (Pulay) density
-};
-
 /// SA-ensemble orbital occupations f^SA over the MO space: core 1, active =
 /// SA-ensemble occupation / 2, virtual 0. fons is the SA cassette's sector
 /// snapshot (reel.fon_state[sa_cassette.sector()]).
@@ -63,23 +51,6 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
                                           const studio::FONSnapshot& fons,
                                           const std::vector<int>& active_mo_indices,
                                           int Ncore, int nmo);
-
-/// Residual analog of build_target_densities, driven by the pair multiplier
-/// z_M and back-substituted FON adjoint zeta_n (cpreks::PairResidual).
-/// W_resid = sym(B(z_M) + [z_M,B0]) + sym(occupation Fock rows of C_eff).
-/// BZ is B(z_M) in z_M's sign convention (cpreks::PairResidual::B, accumulated
-/// by the block solve).
-ResidualDensities build_residual_densities(
-    const cpreks::RotationSpace& rot,
-    const cpreks::FonSystem& fsys,
-    const cpreks::AEffEngine& aeff,
-    const SharedMatrix& BZ,
-    const studio::Cassette& sa_cassette,
-    const studio::Reel& reel,
-    int Ncore,
-    const std::vector<int>& active_mo_indices,
-    const std::vector<double>& z_M,
-    const std::vector<double>& zeta_n);
 
 /// Build C~_L and P^r of one solved target.
 /// C~_L = sol.W_L + sum_v y_v dC^SA_L/dn_v + sum_r y1_r dC^{Kp(r)}_L/dn_r.

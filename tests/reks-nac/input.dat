@@ -3,7 +3,8 @@
 import numpy as np
 
 # H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,3]], pair (0,1): residual, model,
-# d_full = model + residual. References FD-verified: d_full to 2e-4, model to 2e-6.
+# d_full = model + residual. References FD-verified (wavefunction overlap, z of every atom):
+# d_full to 2.5e-5, model to 1.3e-5.
 psi4.core.clean_options()
 
 molecule h4 {
@@ -51,9 +52,9 @@ model = np.asarray(wfn.array_variable(f"SSR NAC MODEL 0 1 CASSETTE {ce}"))
 dfull = np.asarray(wfn.array_variable(f"SSR NAC 0 1 CASSETTE {ce}"))
 
 # z-components; x, y vanish on the chain axis.  #TEST
-REF_RESID = [+0.0810778677, -0.1852999273, +0.2193987655, -0.1151767059]  #TEST
+REF_RESID = [+0.0550073059, -0.1771174775, +0.2370761294, -0.1149659577]  #TEST
 REF_MODEL = [+0.0717472196, -0.1761780444, +0.2149633197, -0.1105324949]  #TEST
-REF_DFULL = [+0.1528250873, -0.3614779717, +0.4343620852, -0.2257092008]  #TEST
+REF_DFULL = [+0.1267545347, -0.3532955042, +0.4520393719, -0.2254984024]  #TEST
 
 ATOL = 1.0e-5
 for a in range(4):  #TEST

@@ -712,21 +712,12 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Reel& reel,
                                      const std::vector<int>& active_mo_indices,
                                      const ActiveEriTiles& active_eri,
-                                     double hf_exchange_fraction) {
+                                     double hf_exchange_fraction,
+                                     std::vector<std::vector<double>> extra_Y) {
     if (si_results.size() != si_cassettes.size())
         throw PSIEXCEPTION("REKS cpreks::assemble_fon_rhs: one SI result per SI cassette.");
     // FON state is per run sector; the SA side reads its own cassette's sector.
     const auto& fons = reel.fon_state[sa_cassette.sector()];
-    const int n_sa = fsys.n_sa();
-    const int n_rx = fsys.n_relax();
-    // The SA variables keyed by FON DOF for the relax forcing rows dG_r/dn_sa.
-    studio::grad::FonVarIndex sa_index(union_si_cassette.geminal_widths);
-    for (const FonVar& v : fsys.sa) sa_index.add(v.gen, v.g, v.comp);
-    const int n_micro_u = union_si_cassette.n_catalog_microstates();
-    std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
-    std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
-    std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
-    std::vector<double> dG_sa(static_cast<size_t>(n_sa), 0.0);
 
     std::vector<FonRhs> rhs(deck.targets.size());
     // The pair derivatives are the cassette's: one assembly per cassette over
@@ -744,17 +735,32 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
         for (size_t k = 0; k < targets_of[ce].size(); ++k)
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
     }
-    for (size_t t = 0; t < deck.targets.size(); ++t) {
-        FonRhs& r = rhs[t];
+    for (auto& Y : extra_Y) rhs.push_back(FonRhs{std::move(Y), {}});
+
+    const int n_sa = fsys.n_sa();
+    const int n_rx = fsys.n_relax();
+    // The SA variables keyed by FON DOF for the relax forcing rows dG_r/dn_sa.
+    studio::grad::FonVarIndex sa_index(union_si_cassette.geminal_widths);
+    for (const FonVar& v : fsys.sa) sa_index.add(v.gen, v.g, v.comp);
+    const int n_micro_u = union_si_cassette.n_catalog_microstates();
+    std::vector<double> dC_u(static_cast<size_t>(n_micro_u), 0.0);
+    std::vector<double> d2C_u(static_cast<size_t>(n_micro_u), 0.0);
+    std::vector<double> d2Cm_u(static_cast<size_t>(n_micro_u), 0.0);
+    // dG_r/dn_sa, the Jacobian rows of the relax variables over the SA variables
+    // (same policy as J), row-major n_rx x n_sa; shared by every RHS.
+    std::vector<double> dG_sa(static_cast<size_t>(n_rx) * n_sa, 0.0);
+    if (!rhs.empty())
+        for (int rr = 0; rr < n_rx; ++rr)
+            relax_jacobian_row(union_si_cassette, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
+                               fons, reel.E_L, dC_u, d2C_u, d2Cm_u,
+                               dG_sa.data() + static_cast<size_t>(rr) * n_sa);
+    // Relax forcing of the SA block: Y[sa] += y1 . dG/dn_sa.
+    for (FonRhs& r : rhs) {
         r.y1 = solve_relax_multipliers(fsys, r.Y);
-        // Relax forcing of the SA block: Y[sa] += y1 . dG/dn_sa, the Jacobian
-        // rows of the relax variables over the SA variables (same policy as J).
         for (int rr = 0; rr < n_rx; ++rr) {
             if (r.y1[rr] == 0.0) continue;
-            std::fill(dG_sa.begin(), dG_sa.end(), 0.0);
-            relax_jacobian_row(union_si_cassette, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
-                               fons, reel.E_L, dC_u, d2C_u, d2Cm_u, dG_sa.data());
-            for (int v = 0; v < n_sa; ++v) r.Y[v] += r.y1[rr] * dG_sa[v];
+            const double* row = dG_sa.data() + static_cast<size_t>(rr) * n_sa;
+            for (int v = 0; v < n_sa; ++v) r.Y[v] += r.y1[rr] * row[v];
         }
     }
     return rhs;
@@ -762,13 +768,13 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
 
 ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
-                                    const std::vector<FonVar>& sa) {
+                                    const std::vector<FonVar>& vars) {
     ResidualFonTable table;
-    const int n_sa = static_cast<int>(sa.size());
-    table.n_sa = n_sa;
+    const int n_var = static_cast<int>(vars.size());
+    table.n_var = n_var;
 
     const studio::SharedDets dets = si_cassette.shared_dets();
-    if (dets.empty() || n_sa == 0) return table;
+    if (dets.empty() || n_var == 0) return table;
 
     // Holders of determinant D = configs containing D. local_index maps a holder's run
     // config index to its SI position, -1 outside the pool (skipped). Per in-pool
@@ -781,17 +787,18 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
             if (p < 0) continue;
             table.pos.push_back(p);
             table.c.push_back(0.0);
-            table.dc.resize(table.dc.size() + n_sa);
-            double* dc_h = table.dc.data() + table.dc.size() - n_sa;
-            for (int k = 0; k < n_sa; ++k)
-                si_cassette.eval_shared_det_coeff_jet(dets.term(hIdx), fons, sa[k].gen, sa[k].g,
-                                                      sa[k].comp, table.c.back(), dc_h[k]);
+            table.dc.resize(table.dc.size() + n_var);
+            double* dc_h = table.dc.data() + table.dc.size() - n_var;
+            for (int k = 0; k < n_var; ++k)
+                si_cassette.eval_shared_det_coeff_jet(dets.term(hIdx), fons, vars[k].gen,
+                                                      vars[k].g, vars[k].comp, table.c.back(),
+                                                      dc_h[k]);
         }
         // Fewer than two in-pool holders: no pair, row dropped.
         if (table.pos.size() - first < 2) {
             table.pos.resize(first);
             table.c.resize(first);
-            table.dc.resize(first * n_sa);
+            table.dc.resize(first * n_var);
             continue;
         }
         table.row.push_back(static_cast<int64_t>(table.pos.size()));
@@ -802,9 +809,9 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
 std::vector<double> residual_fon_weight(const ResidualFonTable& table,
                                         const reks::SIResult& sir, int I, int J) {
     const int n_si = sir.n_states;                 // coeffs row stride
-    const int n_sa = table.n_sa;
-    std::vector<double> w(static_cast<size_t>(n_sa), 0.0);
-    std::vector<double> u(static_cast<size_t>(n_sa));
+    const int n_var = table.n_var;
+    std::vector<double> w(static_cast<size_t>(n_var), 0.0);
+    std::vector<double> u(static_cast<size_t>(n_var));
     const double* a_I = sir.coeffs.data() + static_cast<size_t>(I) * n_si;
     const double* a_J = sir.coeffs.data() + static_cast<size_t>(J) * n_si;
     for (size_t d = 0; d + 1 < table.row.size(); ++d) {
@@ -813,16 +820,16 @@ std::vector<double> residual_fon_weight(const ResidualFonTable& table,
         for (int64_t h = table.row[d]; h < table.row[d + 1]; ++h) {
             const double aI = a_I[table.pos[h]];
             const double aJ = a_J[table.pos[h]];
-            const double* dc_h = table.dc.data() + h * n_sa;
+            const double* dc_h = table.dc.data() + h * n_var;
             const double aIc = aI * table.c[h];
             const double diag = aIc * aJ;
             t += aIc;
-            for (int k = 0; k < n_sa; ++k) {
+            for (int k = 0; k < n_var; ++k) {
                 u[k] += aJ * dc_h[k];
                 w[k] -= diag * dc_h[k];
             }
         }
-        for (int k = 0; k < n_sa; ++k) w[k] += t * u[k];
+        for (int k = 0; k < n_var; ++k) w[k] += t * u[k];
     }
     return w;
 }
@@ -860,6 +867,28 @@ inline void add_rot(std::vector<double>& X, const RotationSpace& rot, int nmo,
 }
 
 }  // namespace
+
+XResult residual_source(const RotationSpace& rot, int nmo,
+                        const std::vector<int>& active_mo_indices,
+                        const std::vector<double>& M_active, int n_total) {
+    const int N_act = static_cast<int>(active_mo_indices.size());
+    XResult res;
+    res.X.assign(static_cast<size_t>(rot.n()), 0.0);
+    res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
+    res.W_L.assign(static_cast<size_t>(n_total), 0.0);
+    double** Mv = res.M_value->pointer(0);
+    for (int ap = 0; ap < N_act; ++ap) {
+        for (int aq = ap + 1; aq < N_act; ++aq) {
+            const double m = M_active[static_cast<size_t>(ap) * N_act + aq];
+            const int p = active_mo_indices[ap];
+            const int q = active_mo_indices[aq];
+            add_rot(res.X, rot, nmo, p, q, -m);
+            Mv[p][q] += 0.25 * m;
+            Mv[q][p] -= 0.25 * m;
+        }
+    }
+    return res;
+}
 
 SharedMatrix CarrierAggregates::lag_CY_occ(const SharedMatrix& Ca, int Ncore, double scale) const {
     if (!any_lag()) return nullptr;
@@ -3237,9 +3266,7 @@ std::vector<TargetSolution> solve_targets(
     const scf::FockExchangePolicy& pol,
     int Ncore,
     const std::vector<int>& active_mo_indices,
-    const std::vector<std::vector<double>>& pair_M_active,
-    const std::vector<std::vector<double>>& pair_w,
-    std::vector<PairResidual>* pair_resids,
+    int n_pairs,
     double solve_tol,
     int solve_max_iter,
     int print_lvl,
@@ -3286,10 +3313,10 @@ std::vector<TargetSolution> solve_targets(
         const int p = book.targets[t];
         fold_rows(xrs[t], class_rows(cache, pol, sa_cassette, Ncore, book.W[p],
                                      xc_rows ? book.rows[p] : SharedMatrix{}));
-        sols[t].M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
+        if (!xrs[t].carriers.fock_A.empty())
+            sols[t].M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
     }
-    // The MO Fock cache has no reader past the fold: the rounds work off the
-    // row JK and the XC response sweep. Released here, not after the solve.
+    // The MO Fock cache has no reader past the fold; released here.
     cache = FockCacheMO();
 
     // Carrier kernel: ONE JK serves every target's carrier aggregates.
@@ -3322,45 +3349,15 @@ std::vector<TargetSolution> solve_targets(
     RHSs[ti] = std::move(RHS);
     }
 
-    // Residual-NAC columns: one carrier-free RHS per adiabatic pair, appended
-    // to the same batch. z_M solves A z_M = vec(M) - Omega H_nn^{-1} w; the
-    // block solver negates, so RHS = -vec(M) + Omega H_nn^{-1} w. vec(M) maps the
-    // antisymmetric active block into the rotation space over active p < q pairs
-    // (add_rot carries the sign).
-    const int n_pairs = static_cast<int>(pair_M_active.size());
-    if (static_cast<int>(pair_w.size()) != n_pairs) {
-        throw PSIEXCEPTION(
-            "REKS cpreks::solve_targets: pair_M_active / pair_w size mismatch.");
-    }
-    std::vector<std::vector<double>> resid_hinv_w(static_cast<size_t>(n_pairs));
-    {
-        const int N_act = static_cast<int>(active_mo_indices.size());
-        for (int pi = 0; pi < n_pairs; ++pi) {
-            std::vector<double> vecM(static_cast<size_t>(rot.n()), 0.0);
-            for (int ap = 0; ap < N_act; ++ap)
-                for (int aq = ap + 1; aq < N_act; ++aq)
-                    add_rot(vecM, rot, nmo, active_mo_indices[ap],
-                            active_mo_indices[aq],
-                            pair_M_active[pi][static_cast<size_t>(ap) * N_act + aq]);
-            resid_hinv_w[pi] = hnn_solve(fsys, pair_w[pi]);
-            std::vector<double> RHS(static_cast<size_t>(rot.n()), 0.0);
-            for (int t = 0; t < rot.n(); ++t) RHS[t] = -vecM[t];
-            for (int v = 0; v < n_sa; ++v)
-                for (int t = 0; t < rot.n(); ++t)
-                    RHS[t] += A.omega_at(v, t) * resid_hinv_w[pi][v];
-            RHSs.push_back(std::move(RHS));
-        }
-    }
-
-    // Equations line: the state targets, then two equations per coupling pair (transition
-    // column = the last n_pairs deck targets, and the residual column).
-    const int n_state_eqs = nT - n_pairs;
+    // Equations line: the state targets, then two equations per coupling pair (its
+    // transition column and its residual column, the last 2 n_pairs entries).
+    const int n_state_eqs = nT - 2 * n_pairs;
     std::string solve_header = header;
-    report::append_printf(solve_header, "Equations = %d: %d state%s", nT + n_pairs, n_state_eqs,
+    report::append_printf(solve_header, "Equations = %d: %d state%s", nT, n_state_eqs,
                           n_state_eqs == 1 ? "" : "s");
     if (n_pairs > 0) {
         std::string pairs;
-        for (int t = n_state_eqs; t < nT; ++t) {
+        for (int t = n_state_eqs; t < n_state_eqs + n_pairs; ++t) {
             if (!pairs.empty()) pairs += ", ";
             pairs += static_cast<size_t>(t) < target_labels.size()
                          ? target_labels[t]
@@ -3385,41 +3382,6 @@ std::vector<TargetSolution> solve_targets(
             sols[ti].solve_applies = applies[ti];
             sols[ti].solve_resid = resids[ti];
             sols[ti].solve_rounds = rounds;
-        }
-        if (pair_resids && n_pairs > 0) {
-            pair_resids->resize(static_cast<size_t>(n_pairs));
-            for (int pi = 0; pi < n_pairs; ++pi) {
-                (*pair_resids)[pi].z_M = std::move(Zs[nT + pi]);
-                (*pair_resids)[pi].B = std::move(BZs[nT + pi]);
-                // FON adjoint back-substitution, identical operator sequence to
-                // the state y below (with Y' -> -w, Z -> z_M):
-                //   zeta_n = -H_nn^{-1}(-w + Omega z_M) = H_nn^{-1} w - H_nn^{-1} Omega z_M.
-                // omega_dot maps the orbital z_M into FON space (Omega); the
-                // -H_nn^{-1} Omega z_M orbital-coupling term is what the state's y
-                // carries via Omega^T Z, and it is not optional.
-                std::vector<double>& zn = (*pair_resids)[pi].zeta_n;
-                zn.assign(static_cast<size_t>(n_sa), 0.0);
-                if (n_sa > 0) {
-                    const std::vector<double> oz =
-                        A.omega_dot((*pair_resids)[pi].z_M);
-                    std::vector<double> b(static_cast<size_t>(n_sa), 0.0);
-                    for (int v = 0; v < n_sa; ++v) b[v] = -pair_w[pi][v] + oz[v];
-                    const std::vector<double> hz = hnn_solve(fsys, b);
-                    for (int v = 0; v < n_sa; ++v) zn[v] = -hz[v];
-                }
-                // Leading minus of the adjoint contraction: the NAC residual formula is
-                //   residual = -z_M^T B_theta^x - zeta_n^T B_n^x + chD,
-                // with both multiplier contractions carrying the minus. The state's
-                // Z,y already carry it through their negated RHS (A Z = -X',
-                // y = -H_nn^{-1}(Y' + Omega^T Z)); the residual RHS here is the bare
-                // +M,+w (A z_M = +M - Omega H_nn^{-1} w), so z_M and zeta_n absorb
-                // the minus by negation instead (B(z_M) is linear in z_M and follows
-                // it). chD contracts the fixed transition block M directly, not
-                // z_M/zeta_n, so M is left unnegated.
-                for (double& z : (*pair_resids)[pi].z_M) z = -z;
-                (*pair_resids)[pi].B->scale(-1.0);
-                for (double& z : zn) z = -z;
-            }
         }
     }
 

@@ -192,7 +192,7 @@ TargetDensities build_target_densities(
     {
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
         M_tot->add(sol.M_value);
-        M_tot->add(sol.M_kernel);
+        if (sol.M_kernel) M_tot->add(sol.M_kernel);
         M_tot->add(BZ);
         M_tot->add(aeff.sa_fold_fock(sol.y));
 
@@ -237,99 +237,6 @@ TargetDensities build_target_densities(
     out.P_relax->hermitivitize();
     return out;
 }
-
-ResidualDensities build_residual_densities(
-    const cpreks::RotationSpace& rot,
-    const cpreks::FonSystem& fsys,
-    const cpreks::AEffEngine& aeff,
-    const SharedMatrix& BZ,
-    const studio::Cassette& sa_cassette,
-    const studio::Reel& reel,
-    int Ncore,
-    const std::vector<int>& active_mo_indices,
-    const std::vector<double>& z_M,
-    const std::vector<double>& zeta_n) {
-    // FON state is per run sector; the SA side reads its own cassette's sector.
-    const auto& fons = reel.fon_state[sa_cassette.sector()];
-    const int nmo = reel.Ca_fock_transform->colspi()[0];
-    const int n_active = sa_cassette.n_active_orbitals();
-
-    ResidualDensities out;
-    out.C_eff.assign(
-        static_cast<size_t>(sa_cassette.n_total_microstates()), 0.0);
-
-    // FON-response weights, folded over each var's configs:
-    //   C_eff[L] = sum_v zeta_n[v] sum_k K_weights[k] dC^SA_L/dn_v
-    {
-        std::vector<double> dC(
-            static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-        std::vector<double> d2C(dC.size(), 0.0);
-        for (int v = 0; v < fsys.n_sa(); ++v) {
-            if (zeta_n[v] == 0.0) continue;
-            const cpreks::FonVar& var = fsys.sa[v];
-            for (size_t k = 0; k < sa_cassette.K_indices.size(); ++k) {
-                const int K = sa_cassette.K_indices[k];
-                sa_cassette.compute_weight_derivs(var.gen, K, var.g, var.comp, fons, dC, d2C);
-                for (int L : sa_cassette.config_microstate_writes(K))
-                    out.C_eff[L] += zeta_n[v] * sa_cassette.K_weights[k] * dC[L];
-            }
-        }
-    }
-
-    out.P_zM = std::make_shared<Matrix>("P_zM", nmo, nmo);
-    double** P = out.P_zM->pointer(0);
-
-    // (1) FON-response occupation density: C_eff-weighted microstate occupations
-    // (the 1e / core-Hamiltonian channel of the FON response, mirroring the
-    // state relaxed density's occupation part).
-    {
-        double csum = 0.0;
-        for (double c : out.C_eff) csum += c;
-        for (int u = 0; u < Ncore; ++u) P[u][u] += 2.0 * csum;
-        for (size_t L = 0; L < out.C_eff.size(); ++L) {
-            if (out.C_eff[L] == 0.0) continue;
-            const auto& m = sa_cassette.microstate(static_cast<int>(L));
-            for (int i = 0; i < n_active; ++i) {
-                const double n_tot = static_cast<double>(m.alpha[i] + m.beta[i]);
-                if (n_tot != 0.0)
-                    P[active_mo_indices[i]][active_mo_indices[i]] +=
-                        out.C_eff[L] * n_tot;
-            }
-        }
-    }
-
-    // (2) Orbital-response density from z_M: 2 z_M_pq (f^SA_q - f^SA_p),
-    // symmetric, both slots.
-    {
-        const std::vector<double> f_sa =
-            sa_active_occupations(sa_cassette, fons, active_mo_indices, Ncore, nmo);
-        for (int t = 0; t < rot.n(); ++t) {
-            const auto& pq = rot.pairs[t];
-            const double val = 2.0 * z_M[t] * (f_sa[pq.second] - f_sa[pq.first]);
-            P[pq.first][pq.second] += val;
-            P[pq.second][pq.first] += val;
-        }
-    }
-
-    // Energy-weighted (Pulay) density W_resid = sym(M_resid), the residual analog
-    // of the state W_ew (build_target_densities). Response-only: the orbital
-    // multiplier z_M gives the Lagrangian-Fock Jacobian B(z_M) plus its Pulay
-    // correction [z_M, B0]; the FON adjoint fold C_eff (from zeta_n) gives the
-    // occupation Fock rows. NO value/kernel channel -- the residual is a coupling
-    // vector, not an energy gradient.
-    {
-        auto M_orb = BZ->clone();
-        M_orb->add(aeff.lagrangian_fock_W_delta(z_M));
-        const SharedMatrix M_fon = aeff.sa_fold_fock(zeta_n);
-        M_orb->hermitivitize();
-        M_fon->hermitivitize();
-        out.W_resid = M_orb;
-        out.W_resid->add(M_fon);
-        out.W_resid->set_name("W_resid");
-    }
-    return out;
-}
-
 
 }  // namespace response
 }  // namespace reks

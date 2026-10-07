@@ -148,9 +148,12 @@ vals["h4 |mu T1T2|"] = float(np.linalg.norm(tdm[0]))
 
 # Reversed pair: d_10 = -s d_01, s = ratio of the T1*T2 phase products of the two runs, from <T1|nabla|T2>.
 _, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_VEL"],
-                           "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[], [], [[1, 0]], []]}, grad=True)
+                           "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[[2, 1]], [], [[1, 0]], []]},
+              grad=True)
 s = np.sign(p01 @ arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0])
 compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
+s = np.sign(p12 @ pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2))
+compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC)")  #TEST
 
 # (4,4) gradients of T_PPS1 (cassette 1, followed root) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.
 g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [0], [], [0]],
