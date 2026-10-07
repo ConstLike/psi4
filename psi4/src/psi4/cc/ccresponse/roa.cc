@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -50,7 +50,6 @@
 #include "MOInfo.h"
 #include "Params.h"
 #include "Local.h"
-#define EXTERN
 #include "globals.h"
 
 namespace psi {
@@ -67,7 +66,6 @@ void roa(std::shared_ptr<Wavefunction> ref_wfn) {
     double **tensor_rl0, **tensor_rl1, **tensor_pl0, **tensor_pl1;
     char **cartcomp, pert[32], pert_x[32], pert_y[32];
     int alpha, beta, gamma, i, j, k, l, irrep;
-    double omega_nm, omega_ev, omega_cm;
     char lbl1[32], lbl2[32], lbl3[32], lbl4[32];
     int compute_rl = 0, compute_pl = 0;
     psio_address next;

@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -42,7 +42,6 @@
 
 #include "MOInfo.h"
 #include "Params.h"
-#define EXTERN
 #include "globals.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 // MKL Header
@@ -80,13 +79,11 @@ double EaT_RHF() {
     double ET, *ET_array;
     dpdfile2 fIJ, fAB, fIA, L1;
     dpdbuf4 T2, L2, Eints, Dints, *Fints_array;
-    FILE *ijkfile;
 
     timer_on("ET_RHF");
 
     nirreps = moinfo.nirreps;
     const auto& occpi = moinfo.occpi;
-    const auto& virtpi = moinfo.virtpi;
     occ_off = moinfo.occ_off;
     vir_off = moinfo.vir_off;
 
@@ -268,7 +265,6 @@ double EaT_RHF() {
 
 void EaT_RHF_thread(EaT_RHF_thread_data *data) {
     int h, nirreps, cnt_ijk;
-    int Gp, p, nump;
     int nrows, ncols, nlinks;
     int Gijk, Gid, Gkd, Gjd, Gil, Gkl, Gjl;
     int Gab, Gba, Gbc, Gcb, Gac, Gca;

@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -36,7 +36,6 @@
 #include "cclambda.h"
 #include "MOInfo.h"
 #include "Params.h"
-#define EXTERN
 #include "globals.h"
 
 namespace psi {
@@ -59,8 +58,6 @@ void denom_rhf(const struct L_Params& L_params) {
     dpdfile2 FAE, FMI;
     dpdfile2 dIA;
     dpdfile4 dIjAb;
-    dpdbuf4 d, bdIJAB, bdijab, bdIjAb;
-    double tval;
     int nirreps, L_irr;
     int h, i, j, a, b, ij, ab;
     int I, J, A, B;
@@ -151,7 +148,6 @@ void denom_uhf(const struct L_Params& L_params) {
     int nirreps, h, i, j, a, b, ij, ab, I, J, A, B, isym, jsym, asym, bsym, m, e;
     int *aocc_off, *bocc_off, *avir_off, *bvir_off, L_irr;
     dpdfile2 LFMIt, LFmit, LFaet, LFAEt;
-    dpdfile2 FMI, Fmi, FAE, Fae;
     dpdfile2 dIA, dia;
     dpdfile4 dIJAB, dijab, dIjAb;
     double Fii, Fjj, Faa, Fbb;
@@ -391,8 +387,6 @@ void denom_rohf(const struct L_Params& L_params) {
     dpdfile2 LFAEt, LFaet, LFMIt, LFmit;
     dpdfile2 dIA, dia;
     dpdfile4 dIJAB, dijab, dIjAb;
-    dpdbuf4 d, bdIJAB, bdijab, bdIjAb;
-    double tval;
     int nirreps, L_irr;
     int h, i, j, a, b, ij, ab;
     int I, J, A, B;

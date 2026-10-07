@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2024 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -34,7 +34,6 @@
 
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/dimension.h"
-#include "psi4/libmints/matrix.h"
 #include "psi4/libmints/mintshelper.h"
 
 #include <Einsums/TensorAlgebra.hpp>
@@ -67,7 +66,9 @@ void MP2F12::common_init() {
     f12_read_ints_ = options_.get_bool("F12_READ_INTS");
 
     std::vector<OrbitalSpace> bs_ = {};
-    nobs_ = reference_wavefunction_->basisset()->nbf();
+    // Number of orbitals, not basis functions: the two differ when linear
+    // dependencies have been removed from the orbital basis.
+    nobs_ = reference_wavefunction_->nmo();
     nocc_ = reference_wavefunction_->doccpi()[0];
     nvir_ = nobs_ - nocc_;
     nfrzn_ = reference_wavefunction_->frzcpi()[0];
@@ -426,6 +427,9 @@ double MP2F12::t_(const int& p, const int& q, const int& r, const int& s) {
         return 0.375;
     } else if (q == r && p == s) {
         return 0.125;
+    }
+    else {
+        throw PsiException("Logic invalid for indices p, q, r, s", __FILE__, __LINE__);
     }
 }
 

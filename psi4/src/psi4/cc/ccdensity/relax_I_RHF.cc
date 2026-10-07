@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -34,7 +34,6 @@
 #include "MOInfo.h"
 #include "Params.h"
 #include "Frozen.h"
-#define EXTERN
 #include "globals.h"
 
 namespace psi {
@@ -52,9 +51,6 @@ void relax_I_RHF() {
     int h, nirreps, i, j, e;
 
     nirreps = moinfo.nirreps;
-    const auto& occpi = moinfo.occpi;
-    const auto& virtpi = moinfo.virtpi;
-    const auto& openpi = moinfo.openpi;
 
     /* I(I,A) = I'(I,A) - sum_M f(I,M) D(orb)(A,M) */
     global_dpd_->file2_init(&I, PSIF_CC_OEI, 0, 0, 1, "I'IA");

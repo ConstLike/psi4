@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -108,7 +108,6 @@ void DPD::T3_AAB(double ***W1, int nirreps, int I, int Gi, int J, int Gj, int K,
     int Gd, Gl;
     int Gid, Gjd, Gkd;
     int Gab, Gcb, Gca, Gac, Gbc;
-    int Gla, Glb, Glc;
     int Gil, Gjl, Gkl;
     int a, b, c, A, B, C;
     int ab;

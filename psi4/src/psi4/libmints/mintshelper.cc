@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -228,6 +228,36 @@ std::shared_ptr<PetiteList> MintsHelper::petite_list() const {
 std::shared_ptr<PetiteList> MintsHelper::petite_list(bool val) const {
     auto pt = std::make_shared<PetiteList>(basisset_, integral_, val);
     return pt;
+}
+
+SharedMatrix MintsHelper::cartao_to_ao_transform() const {
+    const int nbf = basisset_->nbf();
+    const int nao = basisset_->nao();
+    auto transform = std::make_shared<Matrix>("CartAO -> AO transform", nbf, nao);
+
+    if (!basisset_->has_puream()) {
+        for (int i = 0; i < nbf; ++i) {
+            transform->set(i, i, 1.0);
+        }
+        return transform;
+    }
+
+    auto tp = transform->pointer();
+    for (int ish = 0; ish != basisset_->nshell(); ++ish) {
+        const auto &shell = basisset_->shell(ish);
+        const int shell_pure_start = basisset_->shell_to_basis_function(ish);
+        const int shell_cart_start = basisset_->shell_to_ao_function(ish);
+
+        const SphericalTransform &st = *integral_->spherical_transform(shell.am());
+        SphericalTransformIter iter(st);
+        for (iter.first(); !iter.is_done(); iter.next()) {
+            const int pure = shell_pure_start + iter.pureindex();
+            const int cart = shell_cart_start + iter.cartindex();
+            tp[pure][cart] += iter.coef();
+        }
+    }
+
+    return transform;
 }
 
 std::shared_ptr<BasisSet> MintsHelper::basisset() const { return basisset_; }
@@ -518,7 +548,6 @@ void MintsHelper::grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAO
         size_t oQ = basisset_->shell(Q).function_index();
         size_t aQ = basisset_->shell(Q).ncenter();
 
-        size_t offset = nP * nQ;
         double perm = (P == Q ? 1.0 : 2.0);
 
         // Px
@@ -2408,7 +2437,6 @@ std::map<std::string, SharedMatrix> MintsHelper::metric_grad(std::map<std::strin
         int aQ = auxiliary->shell(Q).ncenter();
         int oQ = auxiliary->shell(Q).function_index();
 
-        int ncart = cP * cQ;
         const double *Px = buffers[0];
         const double *Py = buffers[1];
         const double *Pz = buffers[2];
@@ -2690,7 +2718,6 @@ SharedMatrix MintsHelper::three_idx_grad(const std::string &aux_name, const std:
             int aN = primary->shell(N).ncenter();
             int oN = primary->shell(N).function_index();
 
-            int ncart = cP * cM * cN;
             const double *Px = buffers[0];
             const double *Py = buffers[1];
             const double *Pz = buffers[2];
@@ -2986,7 +3013,6 @@ std::vector<SharedMatrix> MintsHelper::ao_overlap_half_deriv1_helper(const std::
 
         GInt->compute_shell_deriv1(P, Q);
         const auto &buffers = GInt->buffers();
-        int offset = 0;
         if (aP == atom && half_der_side == "LEFT") {
             // Px
             for (int p = 0; p < nP; p++) {

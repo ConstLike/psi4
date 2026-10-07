@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -138,7 +138,6 @@ int ras_set3(int nirreps, int nmo, int *orbspi, int *docc, int *socc, int *frdoc
     int i, irrep, point, tmpi, cnt = 0;
     int errcod, errbad = 0;
     int *used, *offset, **tras;
-    int *tmp_frdocc, *tmp_fruocc;
     bool parsed_ras1 = false, parsed_ras2 = false;
     bool parsed_ras3 = false, parsed_ras4 = false;
     bool parsed_frozen_docc = false, parsed_restr_docc = false;

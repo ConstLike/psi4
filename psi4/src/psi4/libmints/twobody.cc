@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -304,7 +304,6 @@ void TwoBodyAOInt::create_sieve_pair_info(const std::shared_ptr<BasisSet> bs, Pa
     bs4_ = original_bs4_;
 
     screening_threshold_squared_ = screening_threshold_ * screening_threshold_;
-    double screening_threshold_over_max = screening_threshold_ / max_integral_;
     double screening_threshold_squared_over_max = screening_threshold_squared_ / max_integral_;
 
     shell_pairs.clear();

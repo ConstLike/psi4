@@ -3,7 +3,7 @@
  *
  * Psi4: an open-source quantum chemistry software package
  *
- * Copyright (c) 2007-2025 The Psi4 Developers.
+ * Copyright (c) 2007-2026 The Psi4 Developers.
  *
  * The copyrights for code used from other parties are included in
  * the corresponding files.
@@ -304,7 +304,6 @@ void RKSFunctions::compute_orbitals(std::shared_ptr<BlockOPoints> block, bool fo
 
     int npoints = block->npoints();
     const std::vector<int>& function_map = block->functions_local_to_global();
-    int nglobal = max_functions_;
     int nlocal = function_map.size();
 
     // => Build local C matrix <= //
@@ -565,7 +564,6 @@ void UKSFunctions::compute_orbitals(std::shared_ptr<BlockOPoints> block, bool fo
 
     int npoints = block->npoints();
     const std::vector<int>& function_map = block->functions_local_to_global();
-    int nglobal = max_functions_;
     int nlocal = function_map.size();
 
     // => Build local C matrix <= //
