@@ -134,19 +134,35 @@ BondViews make_bond_views(const Matrix& C, int n_core, int n_act, const Matrix& 
     return bv;
 }
 
-std::vector<double> atom_operators(const Matrix& X, const Matrix& W,
-                                   const std::vector<std::vector<int>>& atom_to_ao) {
+std::vector<double> atom_products(const Matrix& X, const Matrix& W,
+                                  const std::vector<std::vector<int>>& atom_to_ao) {
     const int N = X.coldim(0);
     const size_t N2 = static_cast<size_t>(N) * N;
     double** x = X.pointer(0);
     double** w = W.pointer(0);
-    std::vector<double> g(atom_to_ao.size() * N2, 0.0);
+    std::vector<double> y(atom_to_ao.size() * N2, 0.0);
     for (size_t A = 0; A < atom_to_ao.size(); ++A) {
-        double* gA = &g[A * N2];
+        double* yA = &y[A * N2];
         for (int mu : atom_to_ao[A])
             for (int p = 0; p < N; ++p)
-                for (int q = 0; q < N; ++q)
-                    gA[static_cast<size_t>(p) * N + q] += 0.5 * (x[mu][p] * w[mu][q] + w[mu][p] * x[mu][q]);
+                for (int q = 0; q < N; ++q) yA[static_cast<size_t>(p) * N + q] += x[mu][p] * w[mu][q];
+    }
+    return y;
+}
+
+std::vector<double> atom_operators(const Matrix& X, const Matrix& W,
+                                   const std::vector<std::vector<int>>& atom_to_ao) {
+    const int N = X.coldim(0);
+    const size_t N2 = static_cast<size_t>(N) * N;
+    std::vector<double> g = atom_products(X, W, atom_to_ao);
+    for (size_t A = 0; A < atom_to_ao.size(); ++A) {
+        double* gA = &g[A * N2];
+        for (int p = 0; p < N; ++p)
+            for (int q = p; q < N; ++q) {
+                const double s = 0.5 * (gA[static_cast<size_t>(p) * N + q] + gA[static_cast<size_t>(q) * N + p]);
+                gA[static_cast<size_t>(p) * N + q] = s;
+                gA[static_cast<size_t>(q) * N + p] = s;
+            }
     }
     return g;
 }
@@ -162,6 +178,25 @@ std::vector<double> atom_traces(const Matrix& M, const std::vector<std::vector<i
 void state_views(const BondViews& bv, const double* rho, DensityViews& v) {
     rank_n_update(*bv.DcS, *bv.C_act, rho, *bv.SC_act, v.DS);
     rank_n_update(*bv.Lc, *bv.HC_act, rho, *bv.HC_act, v.L);
+}
+
+std::vector<double> active_pair_products(const std::vector<double>& Y, const double* q, int N,
+                                         int n_atom) {
+    const size_t N2 = static_cast<size_t>(N) * N;
+    std::vector<double> b(static_cast<size_t>(n_atom) * n_atom, 0.0);
+    if (N == 0 || n_atom == 0) return b;
+    // P_A = Y_A q (one GEMM over the stacked atoms), P'_A = P_A^T, b_AB = <P_A, P'_B>_F.
+    std::vector<double> P(static_cast<size_t>(n_atom) * N2), Pt(P.size());
+    C_DGEMM('N', 'N', n_atom * N, N, N, 1.0, const_cast<double*>(Y.data()), N, const_cast<double*>(q),
+            N, 0.0, P.data(), N);
+    for (int A = 0; A < n_atom; ++A)
+        for (int s = 0; s < N; ++s)
+            for (int t = 0; t < N; ++t)
+                Pt[A * N2 + static_cast<size_t>(s) * N + t] = P[A * N2 + static_cast<size_t>(t) * N + s];
+    C_DGEMM('N', 'T', n_atom, n_atom, static_cast<int>(N2), 1.0, P.data(), static_cast<int>(N2),
+            Pt.data(), static_cast<int>(N2), 0.0, b.data(), n_atom);
+    for (int A = 0; A < n_atom; ++A) b[static_cast<size_t>(A) * n_atom + A] = 0.0;
+    return b;
 }
 
 DensityViews ao_views(const Matrix& S, const Matrix& S_half, const Matrix& P) {
@@ -340,7 +375,7 @@ std::vector<FragmentCouplings> fragment_couplings(
     const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
     const std::vector<double>& rho_adiab, const std::vector<double>& gL,
     const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
-    int n_frag) {
+    int n_frag, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L) {
     std::vector<FragmentCouplings> out;
     if (n_frag < 2 || atom_fragment.empty() || n_rep < 2 || N < 1 || rho_adiab.empty() ||
         charges_L.empty() || charges_M.empty())
@@ -385,12 +420,14 @@ std::vector<FragmentCouplings> fragment_couplings(
     };
     const auto qL = fragment_charges(charges_L, tr_charges_L);
     const auto qM = fragment_charges(charges_M, tr_charges_M);
+    const bool spin = !spins_L.empty();
+    const auto sL = spin ? fragment_charges(spins_L, tr_spins_L) : std::vector<double>{};
 
     // x^F = (1/2) T W_F^T with T the stacked T_m (rows m = 1..n_rep-1, N^2 columns) and
     // W_F rows G^F T_n + T_n G^F.
     const int n_exc = n_rep - 1;
     std::vector<double> xf;
-    if (n_rep >= 3) {
+    if (n_rep >= 3 && !spin) {
         std::vector<double> Tst(static_cast<size_t>(n_exc) * N2);
         for (int m = 1; m < n_rep; ++m)
             std::copy_n(&rho_adiab[static_cast<size_t>(m) * N2], N2, &Tst[static_cast<size_t>(m - 1) * N2]);
@@ -424,6 +461,10 @@ std::vector<FragmentCouplings> fragment_couplings(
             two_state(D, n_rep, 0, c.fcd_lowdin, c.fcd_lowdin_contrast);
             for (size_t k = 0; k < nq; ++k) D[k] = qM[F * nq + k] - qM[G * nq + k];
             two_state(D, n_rep, 0, c.fcd_mulliken, c.fcd_mulliken_contrast);
+            if (spin) {
+                for (size_t k = 0; k < nq; ++k) D[k] = sL[F * nq + k] - sL[G * nq + k];
+                two_state(D, n_rep, 0, c.fsd, c.fsd_contrast);
+            }
             if (!xf.empty()) {
                 D.resize(nx);
                 for (size_t k = 0; k < nx; ++k) D[k] = xf[F * nx + k] - xf[G * nx + k];

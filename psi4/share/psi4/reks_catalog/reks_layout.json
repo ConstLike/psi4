@@ -1,6 +1,6 @@
 {
-  "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
-  "format_version": 25,
+  "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
+  "format_version": 26,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -22,6 +22,7 @@
     "pair_shape_ref": {"pack": "for"},
     "pair_stream_off": {"pack": "for"},
     "gamma_row_ptr": {"pack": "<q"},
+    "spin_gamma_row_ptr": {"pack": "<q"},
     "cell_window": {"pack": "for"},
     "term_window": {"pack": "for"},
     "factor_ref": {"pack": "for"},
@@ -92,7 +93,7 @@
   },
   "_value_rows_doc": "(window, coeff[, pair]): sector-local FON window, coeff_palette row, Lagrangian pair. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1136,
+    "size": 1200,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -198,6 +199,14 @@
       "w_gamma_block_cell_off",
       "w_gamma_block_key_j",
       "w_gamma_block_cell_n",
+      "n_spin_gamma_block",
+      "off_spin_gamma_row_ptr",
+      "off_spin_gamma_block",
+      "offb_spin_gamma_block",
+      "based_spin_gamma_block",
+      "w_spin_gamma_block_cell_off",
+      "w_spin_gamma_block_key_j",
+      "w_spin_gamma_block_cell_n",
       "n_shared_det_rows",
       "off_shared_det_row_ptr",
       "off_shared_det_holder",

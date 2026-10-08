@@ -143,6 +143,58 @@ for name in ("MULLIKEN CHARGES", "LOWDIN CHARGES", "TRANSITION MULLIKEN CHARGES"
     compare_values(np.zeros(q.shape[0]), q.sum(axis=1), 1.0e-9, f"2S=2: {name.lower()} sum to 0")  #TEST
 compare_values(1, int(wfn.has_array_variable("REKS SECTOR 1 SSR FCD MULLIKEN COUPLINGS 1 2 K=2")),  #TEST
                "2S=2: fragment couplings of fragments 1 and 2 stored")  #TEST
+compare_values(0, int(any("SECTOR 1" in k and "FED" in k for k in wfn.array_variables())), "2S = 2: no FED")  #TEST
+compare_values(1, int(wfn.has_array_variable("REKS SECTOR 1 SSR FSD COUPLINGS 1 2 K=2")), "2S = 2: FSD stored")  #TEST
+
+# Spin density at M_S = S of the 2S = 2 (K=2) and 2S = 4 (K=3) states: tr Q = 2S, spins sum to 2S;
+# open-shell Mayer / Wiberg-Lowdin and Lowdin spins = OEProp UHF branch on Da,b = C (P +- Q) C^T / 2
+# (no core in H4), C = NO_AO U^T the active orbitals; Mulliken spins = sum_{mu in A} (C Q C^T S)_mumu.
+mol_h4, S_ao = wfn.molecule(), np.asarray(wfn.S())
+ao2atom = [wfn.basisset().function_to_center(mu) for mu in range(wfn.basisset().nbf())]
+spin_wfn = wfn
+core.clean()
+set_options({"reference": "uhf", "guess": "core", "scf_type": "pk"})
+uhf_mol = mol_h4.clone()
+uhf_mol.set_multiplicity(5)
+_, host = energy("hf", return_wfn=True, molecule=uhf_mol)
+off = ~np.eye(4, dtype=bool)
+dev = np.zeros(6)
+for sec, K, spin2 in ((1, 2, 2), (2, 3, 4)):
+    pre = f"REKS SECTOR {sec} SSR "
+    mayer, wiberg = arr(spin_wfn, pre + f"MAYER INDICES K={K}"), arr(spin_wfn, pre + f"WIBERG LOWDIN INDICES K={K}")
+    spM, spL = arr(spin_wfn, pre + f"MULLIKEN SPINS K={K}"), arr(spin_wfn, pre + f"LOWDIN SPINS K={K}")
+    for k in range(spM.shape[0]):
+        P = arr(spin_wfn, pre + f"1-RDM ACTIVE STATE={k} K={K}")
+        Q = arr(spin_wfn, pre + f"SPIN 1-RDM ACTIVE STATE={k} K={K}")
+        C = arr(spin_wfn, pre + f"NATURAL ORBITALS AO STATE={k} K={K}") @ \
+            arr(spin_wfn, pre + f"NATURAL ORBITALS ACTIVE STATE={k} K={K}").T
+        host.Da().np[:] = C @ (0.5 * (P + Q)) @ C.T
+        host.Db().np[:] = C @ (0.5 * (P - Q)) @ C.T
+        oeprop(host, "MAYER_INDICES", "WIBERG_LOWDIN_INDICES", "LOWDIN_CHARGES", title="UHF ORACLE")
+        QS = C @ Q @ C.T @ S_ao
+        mull = np.bincount(ao2atom, weights=np.diag(QS), minlength=4)
+        dev = np.maximum(dev, [abs(np.trace(Q) - spin2), abs(spM[k].sum() - spin2),
+                               np.abs(mayer[k].reshape(4, 4) - np.asarray(host.variable("MAYER INDICES")))[off].max(),
+                               np.abs(wiberg[k].reshape(4, 4) - np.asarray(host.variable("WIBERG LOWDIN INDICES")))[off].max(),
+                               np.abs(spL[k] - np.asarray(host.variable("LOWDIN SPINS")).ravel()).max(),
+                               np.abs(spM[k] - mull).max()])
+for v, what in zip(dev, ("tr Q = 2S", "Mulliken spins sum to 2S", "Mayer = OEProp UHF", "Wiberg = OEProp UHF",  #TEST
+                         "Lowdin spins = OEProp", "Mulliken spins = (C Q C^T S)_AA")):  #TEST
+    compare_values(0.0, v, 1.0e-10, f"2S = 2, 4 states: {what}")  #TEST
+
+# FSD on an inversion-symmetric H4 (fragment 1 <-> 2): D_mm = 0, so a g/u pair (mu_IJ != 0) has |V| = |dE|/2.
+p1, c = np.array([0.10, 0.90, 1.30]), np.array([0.05, 0.45, 1.95])
+X_SYM = np.array([np.zeros(3), p1, 2 * c - p1, 2 * c]) / BOHR
+_, w = reks("h4", X_SYM, {**SA44, "si_reks_2spin": [2], "si_reks_configs": [[["full"]]], "si_reks_print_states": 0,
+                          "si_reks_analysis": ["FRAGMENT_COUPLINGS", "TRANSITION_DIPOLE"]})
+E_sym = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()
+V_fsd = arr(w, "REKS SECTOR 1 SSR FSD COUPLINGS 1 2 K=0")
+mu_sym = arr(w, "REKS SECTOR 1 SSR TRANSITION DIPOLES K=0")
+gu = [(I, J) for I in range(V_fsd.shape[0]) for J in range(I + 1, V_fsd.shape[0])
+      if np.linalg.norm(pair_row(mu_sym, I, J)) > 1.0e-4]
+compare_values([0.5 * abs(E_sym[J] - E_sym[I]) for I, J in gu], [abs(V_fsd[I, J]) for I, J in gu], 1.0e-10,  #TEST
+               f"FSD: |V| = |dE|/2 over the {len(gu)} g/u triplet pairs of symmetric H4")  #TEST
+
 vals["h4 mu T1"] = arr(wfn, "REKS SECTOR 1 SSR PERMANENT DIPOLES K=2")[0]
 vals["h4 |mu T1T2|"] = float(np.linalg.norm(tdm[0]))
 

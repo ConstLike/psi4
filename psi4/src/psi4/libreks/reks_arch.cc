@@ -197,13 +197,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 25u;
+constexpr uint32_t kBlobVersion   = 26u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x744dec67241fdb8bULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0xe7516f29fb1fe4b6ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -621,6 +621,10 @@ void validate_for_pools(const CatalogData* h, const std::string& path) {
          h->based_diag_overlap_ref, 1, {h->w_diag_overlap_ref}},
         {"gamma_block", h->off_gamma_block, h->offb_gamma_block, h->based_gamma_block, 3,
          {h->w_gamma_block_cell_off, h->w_gamma_block_key_j, h->w_gamma_block_cell_n}},
+        {"spin_gamma_block", h->off_spin_gamma_block, h->offb_spin_gamma_block,
+         h->based_spin_gamma_block, 3,
+         {h->w_spin_gamma_block_cell_off, h->w_spin_gamma_block_key_j,
+          h->w_spin_gamma_block_cell_n}},
         {"diag_factor_ref", h->off_diag_factor_ref, h->offb_diag_factor_ref,
          h->based_diag_factor_ref, 1, {h->w_diag_factor_ref}},
         {"cell_window", h->off_cell_window, h->offb_cell_window, h->based_cell_window, 1,
@@ -981,6 +985,23 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
             if (rp[k + 1] <= rp[k])
                 throw PSIEXCEPTION(what + "config " + std::to_string(k) +
                                    " owns no diagonal overlap row");
+    }
+    // Spin-density rows: a CSR over all configs tiling [0, n_spin_gamma_block); a config of a
+    // 2S > 0 sector holds at least its diagonal block (trace 2 S_KK), a 2S = 0 config none.
+    const int64_t* spin_rp = f.pool<int64_t>(h.off_spin_gamma_row_ptr);
+    if (h.n_spin_gamma_block > 0 &&
+        (spin_rp == nullptr || spin_rp[0] != 0 || spin_rp[h.n_configs] != h.n_spin_gamma_block))
+        throw PSIEXCEPTION(what + "spin-density row pointer does not tile its blocks");
+    for (int64_t b = 0; b < h.n_sectors; ++b) {
+        const SectorEntry& se = f.sectors()[b];
+        for (int64_t k = se.config_start; k < se.config_start + se.config_count; ++k) {
+            const int64_t n_rows =
+                h.n_spin_gamma_block > 0 ? spin_rp[k + 1] - spin_rp[k] : 0;
+            if (se.spin2 > 0 ? n_rows <= 0 : n_rows != 0)
+                throw PSIEXCEPTION(what + "config " + std::to_string(k) + " of 2S = " +
+                                   std::to_string(se.spin2) + " holds " +
+                                   std::to_string(n_rows) + " spin-density rows");
+        }
     }
     // Tiles name active orbitals, are canonical (r <= s) and distinct.
     std::vector<uint8_t> tile_seen(static_cast<size_t>(M) * M, 0);

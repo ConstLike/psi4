@@ -681,6 +681,15 @@ struct CatalogData {
     uint64_t off_gamma_block;  uint64_t offb_gamma_block;  int64_t based_gamma_block;
     int64_t  w_gamma_block_cell_off;  int64_t w_gamma_block_key_j;  int64_t w_gamma_block_cell_n;
 
+    // Spin density per unit M_S of the 2S > 0 sectors, same block layout as gamma, diagonal
+    // blocks included: Qt^{jk}_{pq} = (1/S) <j,S| E^alpha_pq - E^beta_pq |k,S>, Q(M_S) = M_S Qt,
+    // Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. Empty (offset 0) for 2S = 0.
+    int64_t  n_spin_gamma_block;
+    uint64_t off_spin_gamma_row_ptr;                      // int64[n_configs + 1], CSR over K_i
+    uint64_t off_spin_gamma_block;  uint64_t offb_spin_gamma_block;  int64_t based_spin_gamma_block;
+    int64_t  w_spin_gamma_block_cell_off;  int64_t w_spin_gamma_block_key_j;
+    int64_t  w_spin_gamma_block_cell_n;
+
     // Shared-determinant tables, the derivative-coupling channel sum_D c_iD grad c_jD,
     // held BY DETERMINANT: shared_det_row_ptr[d]..[d+1] are the holders of determinant
     // d, a holder is (term, config), and a term's FON monomial is a global factor_window
@@ -843,6 +852,15 @@ struct CatalogFile {
                          {hdr.w_gamma_block_cell_off, hdr.w_gamma_block_key_j,
                           hdr.w_gamma_block_cell_n}),
                 pool<int64_t>(hdr.off_gamma_row_ptr), k_shift};
+    }
+    /// Spin-density blocks Qt^{K_i,K_j} (per unit M_S, diagonal included) and their CSR row
+    /// pointer over K_i, read in run K; empty for 2S = 0 files.
+    GammaBlocks spin_gamma_blocks() const {
+        return {for_pool(hdr.off_spin_gamma_block, hdr.offb_spin_gamma_block,
+                         hdr.based_spin_gamma_block,
+                         {hdr.w_spin_gamma_block_cell_off, hdr.w_spin_gamma_block_key_j,
+                          hdr.w_spin_gamma_block_cell_n}),
+                pool<int64_t>(hdr.off_spin_gamma_row_ptr), k_shift};
     }
     /// Shared determinants, held by determinant; holder configs read in run K.
     SharedDets shared_dets() const {
@@ -1061,6 +1079,7 @@ struct Catalog {
     int                     k_shift()        const { return file_->k_shift; }
     coupling::CouplingPools coupling_pools() const { return file_->coupling_pools(bound_sector()); }
     GammaBlocks             gamma_blocks()   const { return file_->gamma_blocks(); }
+    GammaBlocks             spin_gamma_blocks() const { return file_->spin_gamma_blocks(); }
     SharedDets              shared_dets()    const { return file_->shared_dets(); }
     BlockPools              block_pools()    const { return file_->block_pools(); }
     const OccupationFactor* factor()         const { return file_->factor(); }
@@ -1291,10 +1310,13 @@ static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) 
 static_assert(sizeof(SectorEntry) == 120 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1136 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(sizeof(CatalogData) == 1200 && alignof(CatalogData) == 8, "CatalogData");
 static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 712 &&
                   offsetof(CatalogData, off_weight_cell) == 752,
               "CatalogData diagonal overlap fields at reks_layout.json header fields 89-93");
+static_assert(offsetof(CatalogData, n_spin_gamma_block) == 824 &&
+                  offsetof(CatalogData, n_shared_det_rows) == 888,
+              "CatalogData spin-density fields at reks_layout.json header fields 103-110");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 

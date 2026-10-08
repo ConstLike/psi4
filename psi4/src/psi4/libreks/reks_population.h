@@ -43,6 +43,7 @@ namespace pop {
 ///   Lowdin    q_A = Z_A - sum_{mu in A} (S^1/2 D S^1/2)_mumu
 ///   Mayer     B_AB = sum_{mu in A, nu in B} (D S)_munu (D S)_numu
 ///   Wiberg    W_AB = sum_{mu in A, nu in B} L_munu L_numu,  L = S^1/2 D S^1/2
+/// Open shell (OEProp UHF branch), Q = D^alpha - D^beta: B_AB[D] + B_AB[Q], W_AB[D] + W_AB[Q].
 /// Bond-index matrices are n_atom x n_atom, row-major, symmetric, zero diagonal.
 
 /// The two metric views of one density: DS = D S and L = S^1/2 D S^1/2 (nso x nso).
@@ -78,12 +79,25 @@ BondViews make_bond_views(const Matrix& C, int n_core, int n_act, const Matrix& 
 std::vector<double> atom_operators(const Matrix& X, const Matrix& W,
                                    const std::vector<std::vector<int>>& atom_to_ao);
 
+/// Unsymmetrized atomic products y^A_pq = sum_{mu in A} X_mu,p W_mu,q, stored as
+/// atom_operators (whose g^A = (y^A + y^A^T) / 2).
+std::vector<double> atom_products(const Matrix& X, const Matrix& W,
+                                  const std::vector<std::vector<int>>& atom_to_ao);
+
 /// Atomic diagonal sums t_A = sum_{mu in A} M_mumu.
 std::vector<double> atom_traces(const Matrix& M, const std::vector<std::vector<int>>& atom_to_ao);
 
 /// Views of D_I = 2 D_core + C_act rho C_act^T, rho the N x N row-major active 1-RDM,
 /// written into v (its matrices allocated on first use, reused on later calls).
 void state_views(const BondViews& bv, const double* rho, DensityViews& v);
+
+/// Bond-index term of an active-only density Q_AO = C_act q C_act^T, q symmetric N x N
+/// row-major, without forming Q_AO:
+///   b_AB = sum_{mu in A, nu in B} X_munu X_numu = tr(Y_A q Y_B q),  A != B,  b_AA = 0,
+/// Mayer X = Q_AO S with Y = atom_products(C_act, S C_act), Wiberg X = S^1/2 Q_AO S^1/2 with
+/// Y = atom_products(S^1/2 C_act, S^1/2 C_act); Y stored as atom_products returns it.
+std::vector<double> active_pair_products(const std::vector<double>& Y, const double* q, int N,
+                                         int n_atom);
 
 /// Views of a full AO density P.
 DensityViews ao_views(const Matrix& S, const Matrix& S_half, const Matrix& P);
@@ -183,33 +197,42 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
 /// FED over excited states m, n = 1..n_rep-1, T_m = rho^(0m), G^F = sum_{A in F} gL^A:
 ///   x^F_mn = (1/2)[tr(T_m^T G^F T_n) + tr(T_m G^F T_n^T)] = (1/2) <T_m, G^F T_n + T_n G^F>,
 ///   Dx_mn = x^F_mn - x^G_mn   (x^F_mm = h_F + e_F of the pair 0 -> m).
-/// Coupling of m < n with D = Dq or Dx, stored symmetric (V_nm = V_mn), diagonal 0:
+/// FSD over states m, n = 0..n_rep-1 of a 2S > 0 sector (You, Z.-Q.; Hsu, C.-P. J. Chem.
+/// Phys. 2010, 133, 074105), the Lowdin spin populations in place of the charges of FCD:
+///   s^F_mn = sum_{A in F} s_A(m) (m = n) or <m|s_A|n> (m != n),  Ds_mn = s^F_mn - s^G_mn.
+/// FED is not computed in a 2S > 0 sector (its reference state 0 is not the ground state S0).
+/// Coupling of m < n with D = Dq, Dx or Ds, stored symmetric (V_nm = V_mn), diagonal 0:
 ///   V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2),
+/// invariant to the scale of D, so the M_S of s cancels in FSD.
 /// NaN where the denominator is below 1e-10 e (roundoff). Each V has a contrast
 /// |D_mm - D_nn| at the same index: the difference of the two states in fragment
-/// charge (FCD) or excitation (FED).
+/// charge (FCD), excitation (FED) or spin (FSD).
 struct FragmentCouplings {
     int F = 0, G = 0;
     int n_rep = 0;
     std::vector<double> fcd_lowdin;    ///< [m * n_rep + n]
     std::vector<double> fcd_mulliken;  ///< [m * n_rep + n]
-    std::vector<double> fed;           ///< [(m-1) * (n_rep-1) + (n-1)]; empty for n_rep < 3
+    std::vector<double> fed;           ///< [(m-1) * (n_rep-1) + (n-1)]; empty for n_rep < 3 or 2S > 0
+    std::vector<double> fsd;           ///< [m * n_rep + n]; empty for 2S = 0
     std::vector<double> fcd_lowdin_contrast;    ///< |D_mm - D_nn|, indexed as fcd_lowdin
     std::vector<double> fcd_mulliken_contrast;  ///< |D_mm - D_nn|, indexed as fcd_mulliken
     std::vector<double> fed_contrast;           ///< |D_mm - D_nn|, indexed as fed
+    std::vector<double> fsd_contrast;           ///< |D_mm - D_nn|, indexed as fsd
 };
 
 /// Couplings of every fragment pair F < G. charges_* are [n_rep * n_atom] state charges,
 /// tr_charges_* [n_pairs * n_atom] transition charges (rows si_pair_index), rho_adiab the
 /// ordered adiabatic 1-RDM blocks [(I * n_rep + J) * N^2], gL [A * N^2 + pq], energies
-/// [>= n_rep], atom_fragment[A] the 0-based fragment of atom A. Empty for n_frag < 2,
-/// empty atom_fragment, empty rho_adiab or charges, or n_rep < 2.
+/// [>= n_rep], atom_fragment[A] the 0-based fragment of atom A; spins_L / tr_spins_L the
+/// Lowdin spin populations laid out as the charges, non-empty for a 2S > 0 sector (FSD
+/// instead of FED). Empty for n_frag < 2, empty atom_fragment, empty rho_adiab or charges,
+/// or n_rep < 2.
 std::vector<FragmentCouplings> fragment_couplings(
     const std::vector<double>& charges_L, const std::vector<double>& charges_M,
     const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
     const std::vector<double>& rho_adiab, const std::vector<double>& gL,
     const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
-    int n_frag);
+    int n_frag, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L);
 
 }  // namespace pop
 }  // namespace reks

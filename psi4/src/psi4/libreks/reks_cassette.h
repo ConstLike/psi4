@@ -195,6 +195,9 @@ struct Cassette {
     /// Blocks absent from it are identically zero, in both the ordered and the
     /// symmetric reading.
     GammaBlocks gamma_blocks() const;
+    /// Spin-density block index Qt^{K_i,K_j} (per unit M_S, diagonal blocks included), same
+    /// layout and cell pools as gamma_blocks(); empty for a 2S = 0 sector.
+    GammaBlocks spin_gamma_blocks() const;
     /// Evaluate one gamma block's cells, gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>, into
     /// positions p*N_active + q (transpose=false, the row K_i) or q*N_active + p
     /// (transpose=true, the partner row K_j holding the transposed block); `out` must

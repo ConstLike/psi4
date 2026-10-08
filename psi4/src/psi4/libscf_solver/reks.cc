@@ -1253,6 +1253,20 @@ void REKS::finalize() {
                 rho_adiab = reks::rdm::adiabatic(rho_diab, cassette, sir, sir.n_prop);
             }
 
+            // Spin density of a 2S > 0 cassette at M_S = S, Q^(IJ) = S sum_{K,L} c_I^K c_J^L Qt^(KL),
+            // in rho_adiab's layout; empty for 2S = 0.
+            std::vector<double> q_adiab;
+            const int spin2 = cassette_spin2(cassette);
+            if (have_props && sir.n_prop > 0 && spin2 > 0 &&
+                (tasks.needs(an::kMullikenCharges) || tasks.needs(an::kLowdinCharges) ||
+                 tasks.needs_bonds() || tasks.needs(an::kDensities))) {
+                ScopedTimer _st_q("REKS: build_spin_density");
+                q_adiab = reks::rdm::adiabatic(
+                    reks::rdm::diabatic(reel_, cassette, reks::rdm::Channel::Spin), cassette, sir,
+                    sir.n_prop);
+                C_DSCAL(q_adiab.size(), 0.5 * spin2, q_adiab.data(), 1);
+            }
+
             const auto& sa_micro = sa_cassette_.microstates();
             const bool print_tables =
                 !sa_micro.empty() &&
@@ -1260,7 +1274,7 @@ void REKS::finalize() {
                 reports(2);
 
             const rp::SIProperties props =
-                rp::compute_state_properties(pctx, sir, rho_adiab, prop_ints, bond_views);
+                rp::compute_state_properties(pctx, sir, rho_adiab, q_adiab, prop_ints, bond_views);
             si_velocity_moments_[i] = VelocityMoments{sir.n_prop, props.vel_dipole};
             rp::StateNTO nto;
             if (tasks.needs(an::kNto)) nto = rp::compute_state_nto(pctx, sir, rho_adiab);
@@ -1275,7 +1289,8 @@ void REKS::finalize() {
                     props.charges_L, props.charges_M, props.tr_charges_L, props.tr_charges_M,
                     rho_adiab, prop_ints.gL, sir.energies, sir.n_prop,
                     sa_cassette_.n_active_orbitals(), atom_fragment,
-                    atom_fragment.empty() ? 1 : molecule_->nfragments());
+                    atom_fragment.empty() ? 1 : molecule_->nfragments(), props.spins_L,
+                    props.tr_spins_L);
             reks::StateNaturalOrbitals nos;
             if (tasks.needs(an::kNoOccupations))
                 nos = rp::compute_state_natural(pctx, cassette, sir, rho_adiab);
@@ -1397,9 +1412,9 @@ void REKS::finalize() {
             rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, s, sir, props, alias,
                                           rho_diab);
             if (tasks.wants(an::kDensities))
-                rp::register_density_wfn_variables(*this, si_cassette_pos, s, rho_adiab, sir.n_prop,
-                                                   sir.n_store, sa_cassette_.n_active_orbitals(),
-                                                   alias);
+                rp::register_density_wfn_variables(*this, si_cassette_pos, s, rho_adiab, q_adiab,
+                                                   sir.n_prop, sir.n_store,
+                                                   sa_cassette_.n_active_orbitals(), alias);
             if (tasks.wants(an::kNto))
                 rp::register_nto_wfn_variables(*this, si_cassette_pos, s, nto, sir.n_store,
                                                bond_views.C_act, alias);
@@ -4398,6 +4413,8 @@ std::string REKS::references_block(bool nac) const {
     if (printed(rp::kPrintedFed))
         analysis.emplace_back("FED", "Hsu, C.-P.; You, Z.-Q.; Chen, H.-C. J. Phys. Chem. C 2008, "
                                      "112, 1204.");
+    if (printed(rp::kPrintedFsd))
+        analysis.emplace_back("FSD", "You, Z.-Q.; Hsu, C.-P. J. Chem. Phys. 2010, 133, 074105.");
     if (printed(rp::kPrintedEkt)) {
         analysis.emplace_back("Extended Koopmans' theorem",
                               "Smith, D. W.; Day, O. W. J. Chem. Phys. 1975, 62, 113.");
@@ -4888,6 +4905,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 ps.quad[c] = q_nuc->get(c) + d.P_ao->vector_dot(ao_quadrupole[c]);
                 q->set(0, 0, c, ps.quad[c]);
             }
+            // Spin-summed P^r only: no relaxed spin density exists, so a 2S > 0 root's
+            // relaxed bond indices carry no B[Q] term.
             const auto views = reks::pop::ao_views(*S_, *S_half_, *d.P_ao);
             ps.charges = reks::pop::charges(views, atom_to_ao_, Z);
             ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);

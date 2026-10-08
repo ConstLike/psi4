@@ -47,9 +47,13 @@ namespace rdm {
 /// (angular momentum, nabla, derivative coupling) their antisymmetric part. Blocks
 /// the catalog does not declare are identically zero and carry no entry; a declared
 /// cell is kept even when its value vanishes at the current FONs.
-/// Diagonal blocks hold p == q only:
+/// Charge channel: diagonal blocks hold p == q only,
 ///   rho^(KK)_{pp} = sum_M C_M^(K)(fons) * (alpha[p] + beta[p]),
 /// p != q inside K = L being identically zero in REKS.
+/// Spin channel (2S > 0 sectors): the spin density per unit M_S of the catalog,
+///   rho^(KL)_{pq} = Qt^{K,L}_{pq} = (1/S) <K,S|E^alpha_pq - E^beta_pq|L,S>,   Q(M_S) = M_S Qt,
+/// diagonal blocks read from the catalog rows (the sector microstates mix M_S); empty
+/// rows for a 2S = 0 sector.
 struct DiabaticRdm {
     int                 n_si     = 0;
     int                 n_active = 0;
@@ -62,9 +66,13 @@ struct DiabaticRdm {
     bool   empty() const { return n_si < 1; }
 };
 
+/// Density a DiabaticRdm holds: spin-summed E_pq or spin density per unit M_S.
+enum class Channel { Charge, Spin };
+
 /// Build the diabatic 1-RDM of si_cassette at the Reel's current FONs.
 DiabaticRdm diabatic(const studio::Reel&      reel,
-                     const studio::Cassette&  si_cassette);
+                     const studio::Cassette&  si_cassette,
+                     Channel                  channel = Channel::Charge);
 
 /// Antisymmetric active block of the adiabatic transition RDM for state pair
 /// (I, J): M[p*N_act + q] = gamma^IJ[p][q] - gamma^IJ[q][p], the orbital

@@ -65,6 +65,7 @@ enum PrintedAnalysis : int {
     kPrintedFragmentCt,
     kPrintedFcd,
     kPrintedFed,
+    kPrintedFsd,
     kPrintedEkt,
     kPrintedAnalysisCount
 };
@@ -110,6 +111,11 @@ struct SIProperties {
     /// -<I|N_A|J> with N_A the Mulliken or Lowdin population operator of atom A.
     std::vector<double> charges_M, charges_L;        ///< [n_rep * n_atom]
     std::vector<double> tr_charges_M, tr_charges_L;  ///< [n_pairs * n_atom]
+    /// Atomic spin populations of 2S > 0 states at M_S = S, [n_rep * n_atom]:
+    /// s_A(I) = sum_pq Q^I_pq g^A_pq, sum_A s_A = 2S; tr_spins_L the Lowdin transition
+    /// spin populations <I|s_A|J> [n_pairs * n_atom] (FSD input). Empty for 2S = 0.
+    std::vector<double> spins_M, spins_L;
+    std::vector<double> tr_spins_L;
     /// Mayer and Wiberg-Lowdin bond indices of the state densities, [n_rep * n_atom^2].
     std::vector<double> mayer, wiberg;
     /// Moments of order l = 3..multipole_order, entry l - 3, Cartesian components in
@@ -231,8 +237,11 @@ PropertyIntegralCache build_property_integral_cache(const PropertyContext& ctx,
 /// stride sir.n_prop) -- permanent multipoles; electric transition moments with f_len;
 /// velocity / magnetic moments with f_vel and rotatory strengths; atomic charges of
 /// states and pairs; bond indices of the states. A group not computed stays empty.
+/// q_adiab: the adiabatic spin density at M_S = S in rho_adiab's layout, empty for 2S = 0;
+/// non-empty, it adds the atomic spin populations and the open-shell bond-index term.
 SIProperties compute_state_properties(const PropertyContext& ctx, const SIResult& sir,
                                       const std::vector<double>& rho_adiab,
+                                      const std::vector<double>& q_adiab,
                                       const PropertyIntegralCache& ints,
                                       const pop::BondViews& bv);
 
@@ -330,9 +339,12 @@ void register_natural_wfn_variables(Wavefunction& wfn, int K, int s,
 
 /// DENSITIES: "SSR 1-RDM ACTIVE STATE=k" (N_act x N_act, bare alias when
 /// primary_alias) of the leading n_store states and "SSR 1-RDM ADIABATIC" (K-suffixed
-/// only; rows I*n_store+J, cols p*N_act+q) gathered from rho_adiab (stride n_prop).
+/// only; rows I*n_store+J, cols p*N_act+q) gathered from rho_adiab (stride n_prop); for a
+/// 2S > 0 cassette also "SSR SPIN 1-RDM ACTIVE STATE=k", the spin density at M_S = S from
+/// q_adiab (same layout, empty for 2S = 0).
 void register_density_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const std::vector<double>& rho_adiab, int n_prop,
+                                    const std::vector<double>& rho_adiab,
+                                    const std::vector<double>& q_adiab, int n_prop,
                                     int n_store, int N_act, bool primary_alias);
 
 /// Register "SSR RADICAL INDICES" (n x [y0, y1, N_D, N_U, N_U,nl], bare alias when

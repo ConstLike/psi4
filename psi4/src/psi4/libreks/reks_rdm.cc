@@ -45,7 +45,8 @@ namespace reks {
 namespace rdm {
 
 DiabaticRdm diabatic(const studio::Reel&      reel,
-                     const studio::Cassette&  si_cassette) {
+                     const studio::Cassette&  si_cassette,
+                     Channel                  channel) {
     DiabaticRdm out;
     out.n_si     = static_cast<int>(si_cassette.K_indices.size());
     out.n_active = si_cassette.n_active_orbitals();
@@ -64,9 +65,11 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                             fons, &f_interp, fon_cache);
 
     // blk_ptr: CSR row pointer of the local-row adjacency. Row i (K_indices[i]) counts
-    // the gamma blocks r in [row_begin(K), row_end(K)) whose partner key_j maps to a
-    // local index, once per direction (i->j and j->i).
-    const studio::GammaBlocks rdm_rows = si_cassette.gamma_blocks();
+    // the blocks r in [row_begin(K), row_end(K)) whose partner key_j maps to a local
+    // index, once per direction (i->j and j->i); a spin block with key_j == K once.
+    const bool spin = channel == Channel::Spin;
+    const studio::GammaBlocks rdm_rows =
+        spin ? si_cassette.spin_gamma_blocks() : si_cassette.gamma_blocks();
 
     // An entry lands in the row of both its ends, so a thread walking row i writes
     // into row j as well; the counters are per thread and reduced after the region.
@@ -80,7 +83,10 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                 const int K = si_cassette.K_indices[i];
                 for (int64_t r = rdm_rows.row_begin(K); r < rdm_rows.row_end(K); ++r) {
                     const int key_j = rdm_rows.key_j(r);
-                    if (key_j == K) continue;
+                    if (key_j == K) {
+                        if (spin) ++local[i];
+                        continue;
+                    }
                     const int j = si_cassette.local_index(key_j);
                     if (j < 0) continue;
                     ++local[i];
@@ -104,7 +110,14 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
             const int K = si_cassette.K_indices[i];
             for (int64_t r = rdm_rows.row_begin(K); r < rdm_rows.row_end(K); ++r) {
                 const int key_j = rdm_rows.key_j(r);
-                if (key_j == K) continue;
+                if (key_j == K) {
+                    if (!spin) continue;
+                    size_t at_i;
+#pragma omp atomic capture
+                    at_i = cur[i]++;
+                    blk[at_i] = {i, r};
+                    continue;
+                }
                 const int j = si_cassette.local_index(key_j);
                 if (j < 0) continue;
                 size_t at_i, at_j;
@@ -121,16 +134,17 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     for (int i = 0; i < n_si; ++i)
         std::sort(blk.begin() + blk_ptr[i], blk.begin() + blk_ptr[i + 1]);
 
-    // Row sizes: N_act diagonal entries plus the distinct positions of each block.
-    // The prefix sum is the row pointer the fill below writes into.
+    // Row sizes: the distinct positions of each block, plus N_act diagonal entries in the
+    // charge channel. The prefix sum is the row pointer the fill below writes into.
     const size_t N2 = static_cast<size_t>(N_act) * static_cast<size_t>(N_act);
+    const size_t n_diag = spin ? 0 : static_cast<size_t>(N_act);
     out.row_ptr.assign(static_cast<size_t>(n_si) + 1, 0);
 #pragma omp parallel
     {
         std::vector<unsigned char> seen(N2, 0);
 #pragma omp for schedule(dynamic, 32)
         for (int i = 0; i < n_si; ++i) {
-            size_t cnt = static_cast<size_t>(N_act);
+            size_t cnt = n_diag;
             for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
                 const studio::GammaBlock br = rdm_rows[blk[z].second];
                 cnt += static_cast<size_t>(
@@ -146,7 +160,8 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     out.col_pq.resize(nnz);
     out.val.resize(nnz);
 
-    // Rows are independent once their offsets are fixed; the scratch is per thread.
+    // Rows are independent once their offsets are fixed; the scratch is per thread. The
+    // spin channel's diagonal block is a catalog block like any other.
     int mismatch_row = -1;
 #pragma omp parallel
     {
@@ -175,7 +190,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
 #pragma omp for schedule(dynamic, 32)
         for (int i = 0; i < n_si; ++i) {
             size_t at = out.row_ptr[i];
-            bool diagonal_done = false;
+            bool diagonal_done = spin;
             for (size_t z = blk_ptr[i]; z < blk_ptr[i + 1]; ++z) {
                 const int L = blk[z].first;
                 if (!diagonal_done && L > i) {

@@ -58,7 +58,7 @@ const std::array<TaskName, kTaskCount>& task_names() {
         {kRadical, "RADICAL", "radical indices, unpaired atomic populations"},
         {kNto, "NTO", "natural transition orbitals"},
         {kExciton, "EXCITON", "exciton and CT descriptors, hole/electron populations, NDOs"},
-        {kFragmentCouplings, "FRAGMENT_COUPLINGS", "FCD and FED fragment couplings"},
+        {kFragmentCouplings, "FRAGMENT_COUPLINGS", "FCD and FED (FSD for 2S > 0) fragment couplings"},
     }};
     return table;
 }

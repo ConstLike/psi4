@@ -70,7 +70,7 @@ constexpr int kNtoPrintWeights = 3;
 // this (no orbital picture).
 constexpr double kOrbitalPictureOmegaMin = 0.05;
 // A fragment coupling prints "-" when the two states differ by less than this in fragment
-// charge (FCD, e) or excitation (FED), |D_II - D_JJ|: the two-state formula
+// charge (FCD, e), excitation (FED) or spin (FSD), |D_II - D_JJ|: the two-state formula
 // V = dE D_IJ / sqrt((D_II - D_JJ)^2 + 4 D_IJ^2) then tends to dE/2 or divides noise.
 constexpr double kFragmentContrastMin = 0.1;
 // An FCD row is marked ill-conditioned when its Lowdin and Mulliken V_F differ in sign or
@@ -350,6 +350,7 @@ PropertyIntegralCache build_property_integral_cache(const PropertyContext& ctx,
 
 SIProperties compute_state_properties(const PropertyContext& ctx, const SIResult& sir,
                                       const std::vector<double>& rho_adiab,
+                                      const std::vector<double>& q_adiab,
                                       const PropertyIntegralCache& ints,
                                       const pop::BondViews& bv) {
     namespace an = reks::analysis;
@@ -476,47 +477,85 @@ SIProperties compute_state_properties(const PropertyContext& ctx, const SIResult
     // q_A(I) = Z_A - N_A(core) - pop(I,I) and q_A(I,J) = -pop(I,J). With transition
     // charges every block (I*n_rep+J) enters one DGEMM; without, only the diagonal
     // blocks, rows at stride (n_rep+1) N_act^2.
+    // The same contraction over the spin density X = Q (M_S = S, core 0) gives the spin
+    // populations s_A(I) = pop(I,I) and s_A(I,J) = pop(I,J).
     const bool pair_charges = tasks.needs(an::kTransitionCharges);
-    auto charges_of = [&](const std::vector<double>& g, const std::vector<double>& core,
-                          std::vector<double>& states, std::vector<double>& pairs) {
-        const int n_blk = pair_charges ? n_rep * n_rep : n_rep;
-        const int lda = static_cast<int>(pair_charges ? N2 : (n_rep + 1) * N2);
-        const int diag = pair_charges ? n_rep + 1 : 1;
+    auto populations_of = [&](const std::vector<double>& X, const std::vector<double>& g,
+                              const std::vector<double>* core, bool with_pairs,
+                              std::vector<double>& states, std::vector<double>& pairs) {
+        const int n_blk = with_pairs ? n_rep * n_rep : n_rep;
+        const int lda = static_cast<int>(with_pairs ? N2 : (n_rep + 1) * N2);
+        const int diag = with_pairs ? n_rep + 1 : 1;
+        const double sign = core ? -1.0 : 1.0;
         std::vector<double> pop(static_cast<size_t>(n_blk) * n_atom);
         C_DGEMM('N', 'T', n_blk, n_atom, static_cast<int>(N2), 1.0,
-                const_cast<double*>(rho_adiab.data()), lda, const_cast<double*>(g.data()),
+                const_cast<double*>(X.data()), lda, const_cast<double*>(g.data()),
                 static_cast<int>(N2), 0.0, pop.data(), n_atom);
         states.assign(static_cast<size_t>(n_rep) * n_atom, 0.0);
         for (int I = 0; I < n_rep; ++I) {
             const double* pII = &pop[static_cast<size_t>(I) * diag * n_atom];
             for (int A = 0; A < n_atom; ++A)
-                states[static_cast<size_t>(I) * n_atom + A] = ints.Z[A] - core[A] - pII[A];
+                states[static_cast<size_t>(I) * n_atom + A] =
+                    (core ? ints.Z[A] - (*core)[A] : 0.0) + sign * pII[A];
         }
-        if (!pair_charges) return;
+        if (!with_pairs) return;
         pairs.assign(static_cast<size_t>(n_pairs) * n_atom, 0.0);
         for (int I = 0; I < n_rep; ++I)
             for (int J = I + 1; J < n_rep; ++J) {
                 const double* pIJ = &pop[static_cast<size_t>(I * n_rep + J) * n_atom];
                 const size_t row = static_cast<size_t>(reks::si_pair_index(I, J, n_rep)) * n_atom;
-                for (int A = 0; A < n_atom; ++A) pairs[row + A] = -pIJ[A];
+                for (int A = 0; A < n_atom; ++A) pairs[row + A] = sign * pIJ[A];
             }
     };
     if (tasks.needs(an::kMullikenCharges) || pair_charges)
-        charges_of(ints.gM, ints.qM_core, out.charges_M, out.tr_charges_M);
+        populations_of(rho_adiab, ints.gM, &ints.qM_core, pair_charges, out.charges_M,
+                       out.tr_charges_M);
     if (tasks.needs(an::kLowdinCharges) || pair_charges)
-        charges_of(ints.gL, ints.qL_core, out.charges_L, out.tr_charges_L);
+        populations_of(rho_adiab, ints.gL, &ints.qL_core, pair_charges, out.charges_L,
+                       out.tr_charges_L);
+    // Spin populations of 2S > 0 states; Lowdin pair-resolved for fragment couplings.
+    if (!q_adiab.empty()) {
+        std::vector<double> unused;
+        if (tasks.needs(an::kMullikenCharges))
+            populations_of(q_adiab, ints.gM, nullptr, false, out.spins_M, unused);
+        if (tasks.needs(an::kLowdinCharges))
+            populations_of(q_adiab, ints.gL, nullptr, tasks.needs(an::kFragmentCouplings),
+                           out.spins_L, out.tr_spins_L);
+    }
 
-    // Bond indices of the state densities, one state's metric views at a time.
+    // Bond indices of the state densities, one state's metric views at a time; a 2S > 0
+    // state adds the spin term B[Q].
     if (tasks.needs_bonds()) {
         const size_t n_atom2 = static_cast<size_t>(n_atom) * n_atom;
         out.mayer.assign(static_cast<size_t>(n_rep) * n_atom2, 0.0);
         out.wiberg.assign(static_cast<size_t>(n_rep) * n_atom2, 0.0);
         reks::pop::DensityViews views;
+        // B_AB[Q] = tr(Y_A Q Y_B Q), A != B; Y_A = sum_{mu in A} X_mu W_mu^T (Mayer: X = C_act,
+        // W = S C_act; Wiberg: X = W = S^1/2 C_act, so Y_A = gL^A).
+        std::vector<double> y_mayer, y_wiberg;
+        if (!q_adiab.empty()) {
+            if (tasks.needs(an::kMayerIndices))
+                y_mayer = reks::pop::atom_products(*bv.C_act, *bv.SC_act, ctx.atom_to_ao);
+            if (tasks.needs(an::kWibergLowdinIndices))
+                y_wiberg = ints.gL.empty() ? reks::pop::atom_products(*bv.HC_act, *bv.HC_act, ctx.atom_to_ao)
+                                           : ints.gL;
+        }
+        auto add_spin = [&](const std::vector<double>& y, const double* q, double* b) {
+            if (y.empty()) return;
+            const auto bq = reks::pop::active_pair_products(y, q, N_act, n_atom);
+            for (size_t ab = 0; ab < n_atom2; ++ab) b[ab] += bq[ab];
+        };
         for (int I = 0; I < n_rep; ++I) {
+            double* mayer = &out.mayer[I * n_atom2];
+            double* wiberg = &out.wiberg[I * n_atom2];
             reks::pop::state_views(bv, block(I, I), views);
             const auto b = reks::pop::bond_indices(views, ctx.ao2atom, n_atom);
-            std::copy(b.mayer.begin(), b.mayer.end(), out.mayer.begin() + I * n_atom2);
-            std::copy(b.wiberg.begin(), b.wiberg.end(), out.wiberg.begin() + I * n_atom2);
+            std::copy(b.mayer.begin(), b.mayer.end(), mayer);
+            std::copy(b.wiberg.begin(), b.wiberg.end(), wiberg);
+            if (q_adiab.empty()) continue;
+            const double* q = &q_adiab[(static_cast<size_t>(I) * n_rep + I) * N2];
+            add_spin(y_mayer, q, mayer);
+            add_spin(y_wiberg, q, wiberg);
         }
     }
 
@@ -781,6 +820,19 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
         if (mulliken && lowdin) buf.push_back('\n');
         if (lowdin) charges("Lowdin", props.charges_L, false);
     }
+    const bool spins_M = mulliken && !props.spins_M.empty();
+    const bool spins_L = lowdin && !props.spins_L.empty();
+    if (spins_M || spins_L) {
+        reks::report::append_subsection(
+            buf, title("Atomic spin populations (unrelaxed state spin density, M_S = S)"));
+        if (spins_M) charges("Mulliken", props.spins_M, false);
+        if (spins_M && spins_L) buf.push_back('\n');
+        if (spins_L) charges("Lowdin", props.spins_L, false);
+        reks::report::append_legend(
+            buf, "Spin population of each atom: s_A = sum_{mu in A} (Q S)_mumu (Mulliken),\n"
+                 "(S^1/2 Q S^1/2)_mumu (Lowdin); Q = D^alpha - D^beta of the M_S = S component,\n"
+                 "sum_A s_A = 2S. Another M_S scales s_A by M_S/S.");
+    }
     if (tr_charges && n_print > 1) {
         reks::report::append_subsection(buf, title("Transition charges"));
         charges("Mulliken", props.tr_charges_M, true);
@@ -832,6 +884,9 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
         reks::report::append_legend(
             buf, "Bond order of each atom pair in each state: " + indices + "; pairs with index >= " +
                      min + " in any state.\n" +
+                     (cassette_spin2(ctx, cassette) > 0
+                          ? "Open shell: B[D] + B[Q], Q = D^alpha - D^beta of the M_S = S component.\n"
+                          : "") +
                      "Qualitative for correlated states; compare between states, not with integer bond orders.");
     } else if (mayer || wiberg) {
         reks::report::append_subsection(buf, title("Bond indices (unrelaxed state density matrix)"));
@@ -982,8 +1037,8 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         if (n_pairs > 0) pair_array("SSR TRANSITION MULTIPOLES" + L, props.tr_mpole[k].data(), nc);
     }
 
-    // Charges [state or pair][atom]; bond indices [state][A * n_atom + B] of the
-    // spin-summed state density.
+    // Charges [state or pair][atom]; bond indices [state][A * n_atom + B] (B[D] + B[Q] for
+    // 2S > 0).
     if (stored(an::kMullikenCharges, props.charges_M))
         rows("SSR MULLIKEN CHARGES", props.charges_M.data(), n_rep, n_atom);
     if (stored(an::kLowdinCharges, props.charges_L))
@@ -992,6 +1047,11 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         pair_array("SSR TRANSITION MULLIKEN CHARGES", props.tr_charges_M.data(), n_atom);
         pair_array("SSR TRANSITION LOWDIN CHARGES", props.tr_charges_L.data(), n_atom);
     }
+    // Spin populations of 2S > 0 states at M_S = S [state][atom].
+    if (stored(an::kMullikenCharges, props.spins_M))
+        rows("SSR MULLIKEN SPINS", props.spins_M.data(), n_rep, n_atom);
+    if (stored(an::kLowdinCharges, props.spins_L))
+        rows("SSR LOWDIN SPINS", props.spins_L.data(), n_rep, n_atom);
     if (stored(an::kMayerIndices, props.mayer))
         rows("SSR MAYER INDICES", props.mayer.data(), n_rep, n_atom2);
     if (stored(an::kWibergLowdinIndices, props.wiberg))
@@ -1391,7 +1451,8 @@ void register_natural_wfn_variables(Wavefunction& wfn, int K, int s,
 }
 
 void register_density_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const std::vector<double>& rho_adiab, int n_prop,
+                                    const std::vector<double>& rho_adiab,
+                                    const std::vector<double>& q_adiab, int n_prop,
                                     int n_store, int N_act, bool primary_alias) {
     const int n_rep = std::min(n_store, n_prop);
     const int N = N_act;
@@ -1399,14 +1460,19 @@ void register_density_wfn_variables(Wavefunction& wfn, int K, int s,
     const size_t N2 = static_cast<size_t>(N) * N;
     const std::string suf = " K=" + std::to_string(K);
 
-    // State densities rho^(k) = block (k, k), row-major N x N.
-    for (int k = 0; k < n_rep; ++k) {
-        const std::string base = "SSR 1-RDM ACTIVE STATE=" + std::to_string(k);
-        auto M = flat_matrix("SSR 1-RDM ACTIVE" + suf + " STATE=" + std::to_string(k),
-                             &rho_adiab[(static_cast<size_t>(k) * n_prop + k) * N2], N, N);
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-        if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
-    }
+    // State densities rho^(k) = block (k, k), row-major N x N, and of a 2S > 0 state its
+    // spin density Q^(k) at M_S = S.
+    auto state_blocks = [&](const std::string& name, const std::vector<double>& X) {
+        for (int k = 0; k < n_rep; ++k) {
+            const std::string base = name + " STATE=" + std::to_string(k);
+            auto M = flat_matrix(name + suf + " STATE=" + std::to_string(k),
+                                 &X[(static_cast<size_t>(k) * n_prop + k) * N2], N, N);
+            wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
+            if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
+        }
+    };
+    state_blocks("SSR 1-RDM ACTIVE", rho_adiab);
+    if (!q_adiab.empty()) state_blocks("SSR SPIN 1-RDM ACTIVE", q_adiab);
 
     // Adiabatic 1-RDM rho^(IJ) = <I|E_pq|J> (bra I; the (J,I) block is the transpose,
     // off-diagonal blocks are not symmetrized): rows I*n_rep+J, cols p*N+q, gathered
@@ -1862,18 +1928,52 @@ void print_fragment_couplings(const PropertyContext& ctx,
                         n_fed - static_cast<int>(fed_pairs.size()), n_fed, lim.c_str());
             }
         }
+        // FSD (2S > 0 sector): every pair of states, D from the Lowdin spin populations.
+        const bool fsd = !c.fsd.empty();
+        const std::string fs = "s(F" + std::to_string(c.F + 1) + ") - s(F" + std::to_string(c.G + 1) + ")";
+        if (fsd) {
+            std::vector<std::pair<int, int>> fsd_pairs;
+            for (int m = 0; m < n_print; ++m)
+                for (int n = m + 1; n < n_print; ++n) {
+                    const size_t mn = static_cast<size_t>(m) * n_rep + n;
+                    if (shown(c.fsd[mn], c.fsd_contrast[mn])) fsd_pairs.emplace_back(m, n);
+                }
+            buf.push_back('\n');
+            note_last = true;
+            if (fsd_pairs.empty()) {
+                reks::report::append_legend(buf, "FSD (fragment spin difference): no pair of states "
+                                                 "with |D_I - D_J| >= " + lim + ",\nD = " + fs +
+                                                 " (none printed)");
+            } else {
+                mark_printed(ctx, kPrintedFsd);
+                buf.append("      FSD (fragment spin difference), all pairs of states\n");
+                std::string head;
+                reks::report::append_printf(head, "      %-*s%18s%20s\n", w, "Coupling",
+                                            "V_F Lowdin [Eh]", "V_F Lowdin [meV]");
+                table(head, fsd_pairs, [&](int m, int n) {
+                    const size_t mn = static_cast<size_t>(m) * n_rep + n;
+                    value(c.fsd[mn], c.fsd_contrast[mn]);
+                });
+                note_last = static_cast<int>(fsd_pairs.size()) < n_fcd;
+                if (note_last)
+                    put("      %d of %d pairs not printed (|D_I - D_J| < %s)\n",
+                        n_fcd - static_cast<int>(fsd_pairs.size()), n_fcd, lim.c_str());
+            }
+        }
         if (note_last) buf.push_back('\n');
         std::string legend =
             "Diabatic coupling V_F between F" + std::to_string(c.F + 1) + " and F" +
-            std::to_string(c.G + 1) + ": FCD = charge-transfer coupling, D = " + fg + ";\n"
-            "FED = excitation-transfer coupling, D = " + fx + ". Larger |V_F| = stronger\n"
-            "inter-fragment coupling. Printed: pairs with |D_I - D_J| >= " + lim + ".";
+            std::to_string(c.G + 1) + ": FCD = charge-transfer coupling, D = " + fg + ";\n" +
+            (fsd ? "FSD = spin (triplet) energy-transfer coupling, D = " + fs + " (Lowdin spins). "
+                 : "FED = excitation-transfer coupling, D = " + fx + ". ") +
+            "Larger |V_F| = stronger\ninter-fragment coupling. Printed: pairs with |D_I - D_J| >= " +
+            lim + ".";
         if (flagged)
             reks::report::append_printf(legend,
                                         "\n* = Lowdin and Mulliken V_F differ in sign or by more "
                                         "than a factor %g:\nthe pair is ill-conditioned, V_F not usable.",
                                         kFragmentPartitionRatio);
-        if (c.fed.empty() || n_print < 3) legend += "\nFED requires >= 3 printed states.";
+        if (!fsd && (c.fed.empty() || n_print < 3)) legend += "\nFED requires >= 3 printed states.";
         reks::report::append_legend(buf, legend);
     }
     print_text(buf);
@@ -1896,6 +1996,7 @@ void register_coupling_wfn_variables(Wavefunction& wfn, int K, int s,
         record(coupling_name("FCD LOWDIN", c), c.fcd_lowdin, c.n_rep, m);
         record(coupling_name("FCD MULLIKEN", c), c.fcd_mulliken, c.n_rep, m);
         if (!c.fed.empty()) record(coupling_name("FED", c), c.fed, c.n_rep - 1, m - 1);
+        if (!c.fsd.empty()) record(coupling_name("FSD", c), c.fsd, c.n_rep, m);
     }
 }
 

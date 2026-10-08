@@ -457,6 +457,11 @@ GammaBlocks Cassette::gamma_blocks() const {
     return catalog_.gamma_blocks();
 }
 
+GammaBlocks Cassette::spin_gamma_blocks() const {
+    require_one_sector_("spin_gamma_blocks");
+    return catalog_.spin_gamma_blocks();
+}
+
 SharedDets Cassette::shared_dets() const {
     require_one_sector_("shared_dets");
     return catalog_.shared_dets();

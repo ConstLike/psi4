@@ -185,7 +185,8 @@ Table format_table(const EktState& st, const std::vector<std::string>& mo_labels
         report::append_printf(t.foot,
                               "\n%s: %d negative natural occupations, lowest %.3e; strengths may leave 0..1 by as much.",
                               density.c_str(), n_neg, min_dropped);
-    if (st.spin_averaged) t.foot += "\nNon-singlet state: spin-averaged EKT.";
+    if (st.spin_averaged)
+        t.foot += "\nNon-singlet state: spin-averaged EKT; strength = alpha/beta average of the pole strengths.";
     return t;
 }
 
