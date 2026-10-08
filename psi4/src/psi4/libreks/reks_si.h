@@ -52,9 +52,11 @@ inline constexpr double kDampExponent = 3.27;
 /// coupling window is decoded once and feeds both channels.
 ///   H[i,i] = sum_L C_L(K_i) * E_L[L]
 ///   H[i,j] = coupling tables over factor(), reel.fock_aa and active_eri; 0 uncoupled
-///   S[i,i] = 1; S[i,j] = pure-FON overlap channel; 0 when the pair carries none
-/// `packs`: the bound sector's three- and four-orbital selector rows, sector numbering
-/// (decode_selector_packs over the cassette's catalog sector).
+///   S[i,i] = pure-FON diagonal overlap rows of K_i (config_overlap_rows), the FON norm
+///            of an unnormalized configuration; 1 for a self-normalized one
+///   S[i,j] = pure-FON overlap channel; 0 when the pair carries none
+/// At REKS_REPORT_LEVEL 4 prints max_i |sum_L C_L(K_i) - S[i,i]|.
+/// `packs`: the bound sector's three- and four-orbital selector rows, sector numbering.
 /// B50 scaling fires when hf_exchange_fraction < 1. H sized n*n, S to its overlap
 /// blocks, n_out = K_indices.size().
 void build_hamiltonian_overlap(const studio::Reel&             reel,
@@ -69,7 +71,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const ActiveEriTiles*             active_eri = nullptr);
 
 /// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
-/// diagonalization when S == I (off-diagonal magnitude below 1e-12) and to
+/// diagonalization when S == I (|S_ij|, i != j, and |S_ii - 1| below 1e-12) and to
 /// rank-revealing Lowdin generalized diagonalization otherwise, whose null space is
 /// s_k <= sigma = overlap_cutoff * max_k s_k over the eigenvalues s_k of S (SIResult.overlap_sigma).
 ///

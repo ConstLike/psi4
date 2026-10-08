@@ -145,6 +145,22 @@ v, g_fd = directional_fd(h3p_c1, u3_s0)
 compare_values(g_fd, np.sum(g.np * v), 6, "u3 C1: S0 gradient . v = finite difference")  #TEST
 compare_values(ref["u3 g.v"], np.sum(g.np * v), 7, "u3 C1: S0 gradient . v")  #TEST
 
+# Same SA, SI 2S=0 pool 'full': the DES configurations carry S_KK != 1, so the S1 gradient holds the
+# -E dS_KK/dn term; S1 gradient vs FD.
+u3_full = {**u3, "si_reks_2spin": [0], "si_reks_configs": [[["full"]]]}
+reks(2, 3, [3], {**u3_full, "si_reks_grad": [[1]]})
+g1, wfn = gradient("hf", return_wfn=True)
+
+
+def u3_full_s1():
+    reks(2, 3, [3], u3_full)
+    _, w = energy("hf", return_wfn=True)
+    return roots(w)[1]
+
+
+v, g_fd = directional_fd(h3p_c1, u3_full_s1)
+compare_values(g_fd, np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")  #TEST
+
 # reks23_u3, D3h H3+ at R_e and x2, default SA pool; at x2 E_SA(ORBITAL) = E_SA(CFM).
 for s in (1, 2):
     build_mol(f"h3p_s{s}", h3p(float(s)), "1 1")

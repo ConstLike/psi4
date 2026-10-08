@@ -123,6 +123,26 @@ inline void add_config_weights(const studio::Cassette& cassette, const ConfigWei
     for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
 }
 
+// dS_KK/dn_v of every config of the cassette, config-major out[i * n_var + v], from
+// the config's diagonal overlap rows S_KK = sum_rows coeff prod(factor window); the
+// variables are those of the index fon_deriv was built over.
+std::vector<double> diag_dS_all(const studio::Cassette& cassette,
+                                const studio::coupling::CouplingPools& cp,
+                                const double* fon_cache,
+                                const studio::grad::FonDerivCache& fon_deriv, int n_var) {
+    const int n = static_cast<int>(cassette.K_indices.size());
+    std::vector<double> out(static_cast<size_t>(n) * n_var, 0.0);
+    studio::grad::FonDerivAcc acc(n_var);
+    for (int i = 0; i < n; ++i) {
+        studio::grad::eval_pair_dS_dn_all(cassette.config_overlap_rows(cassette.K_indices[i]), cp,
+                                          fon_cache, fon_deriv, acc);
+        double* row = out.data() + static_cast<size_t>(i) * n_var;
+        for (int v : acc.touched) row[v] = acc.out[v];
+        acc.clear();
+    }
+    return out;
+}
+
 // Catalog bound to the sector this cassette's configs live in. The coupling value
 // pools and the fock/eri selector columns are numbered from that sector's first row,
 // so a pool read through any other sector lands on foreign rows.
@@ -517,20 +537,6 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     constexpr double p1 = 0.619;
     constexpr double p2 = 3.27;
 
-    // Normalization hypothesis of the Y diagonal: self-normalized
-    // configs, S_KK == 1 identically in n, so the -E_m dS_KK/dn term vanishes.
-    for (int i = 0; i < n; ++i) {
-        const double S_KK = si_cassette.compute_S_overlap(
-            si_cassette.K_indices[i], si_cassette.K_indices[i], fons);
-        if (std::abs(S_KK - 1.0) > 1e-10) {
-            throw PSIEXCEPTION(
-                "REKS cpreks::assemble_Y: config K = " +
-                std::to_string(si_cassette.K_indices[i]) +
-                " is not self-normalized (S_KK = " + std::to_string(S_KK) +
-                "); the diagonal -E_m dS_KK/dn term of Y_m is not coded.");
-        }
-    }
-
     // Pair rows are read per config K_i; a pair is stored once, under the lower
     // key, and a partner absent from the pool is skipped.
     const studio::Catalog& cat = cassette_view(si_cassette);
@@ -602,10 +608,20 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         for (int v = 0; v < n_var; ++v)
             if (dHd[v] != 0.0) diag_vars[i].push_back(v);
     }
+    // Diagonal overlap derivatives dSdiag[i * n_var + v] = dS_KK/dn_v (K = K_i).
+    const std::vector<double> dSdiag =
+        diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
 
     // Report level 4: the differentiated diagonal against the SI Hamiltonian's, and
-    // every dH_KK/dn_v against (H_KK(n_v + h) - H_KK(n_v - h)) / 2h.
+    // every dH_KK/dn_v, dS_KK/dn_v against (X_KK(n_v + h) - X_KK(n_v - h)) / 2h.
     if (report::reports(4)) {
+        auto S_diag = [&](const studio::FONSnapshot& at) {
+            std::vector<double> S(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i)
+                S[i] = studio::coupling::eval_pair_S(
+                    si_cassette.config_overlap_rows(si_cassette.K_indices[i]), cp, at, nullptr);
+            return S;
+        };
         for (int i = 0; i < n; ++i) {
             const double h_si = H_si[static_cast<size_t>(i) * n + i];
             if (std::abs(Hdiag[i] - h_si) > 1e-10)
@@ -621,9 +637,11 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
             const std::vector<double> Hp = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            const std::vector<double> Sp = S_diag(work);
             cell.n[x.comp] -= 2.0 * h;
             cell.n[x.width - 1] += 2.0 * h;
             const std::vector<double> Hm = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            const std::vector<double> Sm = S_diag(work);
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
             for (int i = 0; i < n; ++i) {
@@ -633,6 +651,12 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                     outfile->Printf("  [GRAD-Y] dH_KK/dn check: K %d var (gen %d, g %d) analytic "
                                     "%.8e  FD %.8e\n",
                                     si_cassette.K_indices[i], x.gen, x.g, an, fd);
+                const double fd_s = (Sp[i] - Sm[i]) / (2.0 * h);
+                const double an_s = dSdiag[static_cast<size_t>(i) * n_var + v];
+                if (std::abs(fd_s - an_s) > 1e-5 * std::max(1.0, std::abs(an_s)))
+                    outfile->Printf("  [GRAD-Y] dS_KK/dn check: K %d var (gen %d, g %d) analytic "
+                                    "%.8e  FD %.8e\n",
+                                    si_cassette.K_indices[i], x.gen, x.g, an_s, fd_s);
             }
         }
         outfile->Printf("  [GRAD-Y] checks done: cassette sector %d, %d configs, %d variables\n",
@@ -656,8 +680,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // the S-metric annihilates the null components without correction.
     // H and S are the SI result's; the targets own only the contractions Hc,
     // Sc and the projection p = S^+ c. With every overlap block 1 x 1 the
-    // cassette has no S-derivative channel at all (dS/dn == 0 on every pair),
-    // so the correction is an identical zero and is skipped.
+    // correction is an identical zero and is skipped: no pair carries dS, and on
+    // the diagonal r_K p_K = 0 (S_KK > sigma puts e_K in the range, r_K = 0;
+    // S_KK <= sigma drops it from S^+, p_K = 0).
     std::vector<int> state_t;
     for (int t = 0; t < nT; ++t)
         if (!is_pair[t]) state_t.push_back(t);
@@ -707,12 +732,17 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         }
     }
 
+    // Diagonal: Y_v += w_KK (dH_KK/dn_v - E_m dS_KK/dn_v) + 2 r_K p_K dS_KK/dn_v,
+    // w_KK = b_K c_K (b = c for a state target); r p = 0 for transition columns.
     for (int i = 0; i < n; ++i) {
         const double* dHd = dHdiag.data() + static_cast<size_t>(i) * n_var;
+        const double* dSd = dSdiag.data() + static_cast<size_t>(i) * n_var;
         for (int t = 0; t < nT; ++t) {
             const double w_ii = cb[t][i] * c[t][i];
+            const double s_ii = -E_m[t] * w_ii + 2.0 * r_null[static_cast<size_t>(t) * n + i] *
+                                                     p_vec[static_cast<size_t>(t) * n + i];
             double* Yt = Y.data() + static_cast<size_t>(t) * y_stride;
-            for (int v = 0; v < n_var; ++v) Yt[v] += w_ii * dHd[v];
+            for (int v = 0; v < n_var; ++v) Yt[v] += w_ii * dHd[v] + s_ii * dSd[v];
         }
     }
 
@@ -744,9 +774,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 const studio::coupling::PairValues& win = cur.values();
                 dEH(win, dH);
                 dES(win, dS);
-                // Rank-deficient-S correction: 2 r_null^T (dS/dn) p, off-diagonal
-                // (dS_KK/dn == 0). Inert when r_null == 0 (non-singular S) and
-                // zero-by-construction for transition columns.
+                // Rank-deficient-S correction 2 r_null^T (dS/dn) p, off-diagonal
+                // part 2 (r_i p_j + r_j p_i) dS_ij. Inert when r_null == 0 (non-singular
+                // S) and zero-by-construction for transition columns.
                 for (int t = 0; t < nT; ++t) {
                     w_ij[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
                     const double* rn = r_null.data() + static_cast<size_t>(t) * n;
@@ -917,9 +947,32 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
     ResidualFonTable table;
     const int n_var = static_cast<int>(vars.size());
     table.n_var = n_var;
+    if (n_var == 0) return table;
+
+    // dS_KK/dn_k of every config over vars; a variable of another run sector is
+    // indexed unslotted, so its column stays zero.
+    {
+        const int s_c = si_cassette.sector();
+        studio::grad::FonVarIndex index(si_cassette.geminal_widths);
+        for (const FonVar& var : vars) {
+            if (var.s == s_c)
+                index.add(var.gen, var.g, var.comp);
+            else
+                index.add_unslotted(var.gen, var.g, var.comp);
+        }
+        const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+        std::vector<double> fon_cache;
+        studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
+                                fons, &f_interp, fon_cache);
+        studio::grad::FonDerivCache fon_deriv;
+        studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
+                                            cp.fon_value_ref, index, fons, &f_interp, &df_interp,
+                                            fon_deriv);
+        table.dS_diag = diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+    }
 
     const studio::SharedDets dets = si_cassette.shared_dets();
-    if (dets.empty() || n_var == 0) return table;
+    if (dets.empty()) return table;
 
     // Holders of determinant D = configs containing D. local_index maps a holder's run
     // config index to its SI position, -1 outside the pool (skipped). Per in-pool
@@ -980,6 +1033,17 @@ std::vector<double> residual_fon_weight(const ResidualFonTable& table,
             }
         }
         for (int k = 0; k < n_var; ++k) w[k] += t * u[k];
+    }
+    // Same-holder terms over every determinant of K: sum_D c_KD dc_KD/dn_k = 1/2 dS_KK/dn_k.
+    if (!table.dS_diag.empty()) {
+        if (table.dS_diag.size() != static_cast<size_t>(n_si) * n_var)
+            throw PSIEXCEPTION("REKS cpreks::residual_fon_weight: the table's dS_KK/dn rows are "
+                               "not the SI result's dimension.");
+        for (int p = 0; p < n_si; ++p) {
+            const double aa = 0.5 * a_I[p] * a_J[p];
+            const double* dS_p = table.dS_diag.data() + static_cast<size_t>(p) * n_var;
+            for (int k = 0; k < n_var; ++k) w[k] += aa * dS_p[k];
+        }
     }
     return w;
 }

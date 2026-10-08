@@ -226,7 +226,7 @@ constexpr double kTwinOverlapMin = 0.95;
 constexpr double kClosestMin = 0.5;
 
 // Pairs of catalog indices (K_a, K_b) of the configurations of `cassette` with
-// |S_ab| >= kTwinOverlapMin, S = the SI overlap matrix of `sir`.
+// |S_ab| / sqrt(S_aa S_bb) >= kTwinOverlapMin, S = the SI overlap matrix of `sir`.
 std::vector<std::pair<int, int>> twin_configurations(const reks::studio::Cassette& cassette,
                                                      const reks::SIResult& sir) {
     std::vector<std::pair<int, int>> twins;
@@ -234,10 +234,9 @@ std::vector<std::pair<int, int>> twin_configurations(const reks::studio::Cassett
     for (int c = 0; c < S.n_blocks(); ++c) {
         const std::vector<int>& idx = S.blocks[c];
         const int b = S.dim(c);
-        const double* tile = S.tile(c);
         for (int r = 0; r < b; ++r)
             for (int s = r + 1; s < b; ++s)
-                if (std::abs(tile[static_cast<size_t>(r) * b + s]) >= kTwinOverlapMin)
+                if (std::abs(reks::normalized_overlap(sir, idx[r], idx[s])) >= kTwinOverlapMin)
                     twins.emplace_back(cassette.K_indices[idx[r]], cassette.K_indices[idx[s]]);
     }
     return twins;
@@ -1433,8 +1432,8 @@ void REKS::finalize() {
         print_state_summary(std::move(state_summary), e_ref.E,
                             reks::report::state_label(e_ref.spin2, 0, e_ref.K), summary_twins);
 
-        // Heisenberg J between neighbouring spin manifolds: lowest reported root of each
-        // 2S over its cassettes.
+        // Per 2S: the cassette with the lowest root E_0, and its
+        //   E_config = min_K H_KK / S_KK  over configurations with S_KK > overlap_sigma.
         std::map<int, reks::report::SpinManifoldLow> low_of;
         for (size_t i = 0; i < si_cassettes_.size(); ++i) {
             const reks::SIResult& sir = si_results_[i];
@@ -1443,8 +1442,12 @@ void REKS::finalize() {
             const auto it = low_of.find(spin2);
             if (it == low_of.end() || sir.energies[0] < it->second.E) {
                 const size_t n = static_cast<size_t>(sir.n_states);
-                double e_cfg = sir.hamiltonian[0];
-                for (size_t j = 1; j < n; ++j) e_cfg = std::min(e_cfg, sir.hamiltonian[j * n + j]);
+                double e_cfg = std::numeric_limits<double>::infinity();
+                for (size_t j = 0; j < n; ++j) {
+                    const double s_jj = sir.overlap.at(static_cast<int>(j), static_cast<int>(j));
+                    if (s_jj > sir.overlap_sigma)
+                        e_cfg = std::min(e_cfg, sir.hamiltonian[j * n + j] / s_jj);
+                }
                 low_of[spin2] = {spin2, static_cast<int>(i), sir.energies[0], e_cfg};
             }
         }

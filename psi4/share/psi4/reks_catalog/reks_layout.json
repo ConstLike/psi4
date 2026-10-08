@@ -1,6 +1,6 @@
 {
-  "_doc": "reksMM.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
-  "format_version": 24,
+  "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
+  "format_version": 25,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -27,6 +27,8 @@
     "factor_ref": {"pack": "for"},
     "factor_window": {"pack": "for"},
     "diag_factor_ref": {"pack": "for"},
+    "diag_overlap_row_ptr": {"pack": "<q"},
+    "diag_overlap_ref": {"pack": "for"},
     "fon_value_ref": {"pack": "<i"},
     "sa_default": {"pack": "<i"},
     "config_label": {"pack": "<I"},
@@ -90,7 +92,7 @@
   },
   "_value_rows_doc": "(window, coeff[, pair]): sector-local FON window, coeff_palette row, Lagrangian pair. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1096,
+    "size": 1136,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -182,6 +184,11 @@
       "based_overlap_value",
       "w_overlap_value_window",
       "w_overlap_value_coeff",
+      "off_diag_overlap_row_ptr",
+      "off_diag_overlap_ref",
+      "offb_diag_overlap_ref",
+      "based_diag_overlap_ref",
+      "w_diag_overlap_ref",
       "off_weight_cell",
       "n_gamma_block",
       "off_gamma_row_ptr",

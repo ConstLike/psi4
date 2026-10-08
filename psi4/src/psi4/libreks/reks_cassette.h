@@ -123,9 +123,6 @@ struct Cassette {
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
 
-    /// SI per-pair formula, for two configs of one sector.
-    double compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const;
-
     /// Shared determinants of the cassette's sector, held by determinant (see SharedDets):
     /// a holder names the config expanding over d (run K) together with the term carrying
     /// its coefficient c_{config,D}. The config pairs of the derivative-coupling channel
@@ -140,9 +137,14 @@ struct Cassette {
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
     /// (run L) and, via config_dep, also the per-generation geminal-read slots.
-    /// Both views point into the mapped blob (process lifetime).
+    /// Both views stay valid for the cassette's lifetime (mapped blob, or the cassette's
+    /// run-L copy of the writes of a sector-file config).
     IntSpan       config_microstate_writes(int K) const;
     ConfigDepView config_dep(int K) const;
+    /// Overlap_value rows of the diagonal overlap of config K, ids local to K's sector:
+    ///   S_KK = coupling::eval_pair_S(config_overlap_rows(K), coupling_pools(), fons).
+    /// K must be a config of the cassette; never empty; valid for the cassette's lifetime.
+    I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
     const LagrangianPair&   lagrangian_pair(int p) const;
@@ -263,10 +265,12 @@ struct Cassette {
    private:
     /// A config of the cassette resolved once: its file (index into the shelf's files and
     /// file_pools_), its weight cell and its dependency closure, microstate writes in run L.
+    /// overlap_rows: its diagonal overlap ids, set for the configs of records_.
     struct ConfigRecord {
         int               file   = 0;
         const WeightCell* weight = nullptr;
         ConfigDepView     dep;
+        I64Span           overlap_rows;
     };
 
     /// Record of config K resolved from the catalog.
@@ -285,6 +289,8 @@ struct Cassette {
     std::vector<ConfigRecord> records_;
     /// Run-L microstate writes of the records whose file numbers microstates its own way.
     std::shared_ptr<const std::vector<int>> writes_run_;
+    /// Diagonal overlap ids of the records, back to back.
+    std::shared_ptr<const std::vector<int64_t>> overlap_rows_;
     struct MissCache;
     std::shared_ptr<MissCache> miss_;
     /// Block-evaluator pools of every shelf file.

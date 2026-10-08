@@ -111,12 +111,6 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
 
-    // S[i,i] = 1 by normalization.
-    for (int i = 0; i < n; ++i) {
-        const int c = S.block_of[i];
-        S.tile(c)[static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i]] = 1.0;
-    }
-
     // C_K holds C_L(K_i); compute_C_L sizes it on first touch per thread.
     thread_local std::vector<double> C_K;
 
@@ -126,23 +120,38 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
                             fons, &f_interp, fon_cache);
 
+    const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+
+    // Diagonal: H[i,i] = sum_L C_L(K_i) E_L, S[i,i] = the config's diagonal overlap rows.
+    // At report level 4, norm_err = max_i |sum_L C_L(K_i) - S[i,i]| (H[i,i] at E_L = 1).
+    const bool check_norm = reports(4);
+    double norm_err = 0.0;
     double* const H_data = H.data();
     const size_t stride = static_cast<size_t>(n);
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) reduction(max : norm_err)
     for (int i = 0; i < n; ++i) {
         const int K_i = si_cassette.K_indices[i];
         si_cassette.compute_C_L(K_i, fons, C_K, fon_cache.data());
-        double E_K = 0.0;
-        for (int L : si_cassette.config_microstate_writes(K_i))
+        double E_K = 0.0, C_sum = 0.0;
+        for (int L : si_cassette.config_microstate_writes(K_i)) {
             E_K += C_K[L] * E_L[L];
+            C_sum += C_K[L];
+        }
         H_data[static_cast<size_t>(i) * stride + i] = E_K;
+        const double S_ii = studio::coupling::eval_pair_S(si_cassette.config_overlap_rows(K_i), cp,
+                                                          fons, fon_cache.data());
+        const int c = S.block_of[i];
+        S.tile(c)[static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i]] = S_ii;
+        if (check_norm) norm_err = std::max(norm_err, std::abs(C_sum - S_ii));
     }
+    if (check_norm)
+        outfile->Printf("\n  SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = %.3e over %d configs\n",
+                        norm_err, n);
 
     // Off-diagonals: uncoupled (i,j) keep 0.0 from assign(); B50 damping uses the
     // diagonal filled above and the pair's damped flag.
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
 
-    const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
     // The pair windows name microstates in the file's ids.
     const studio::FileLView<double> E_file(si_cassette, E_L);
     const studio::FileLView<int>    fock_row_file(si_cassette, reel.fock_aa_row);
@@ -227,7 +236,7 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double
     // evec_stride = n for lapack_diagonalize, that column count otherwise.
     std::vector<double> evals, evecs;
     int evec_stride = n;
-    if (max_offdiag < 1e-12) {
+    if (max_offdiag < 1e-12 && S.max_diagonal_deviation() < 1e-12) {
         if (reports(4))
             outfile->Printf("\n  SI Eigenproblem: standard (S = I), dimension %d\n", n);
         timer_on("REKS: si_diagonalize");

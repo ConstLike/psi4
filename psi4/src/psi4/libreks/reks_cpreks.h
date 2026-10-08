@@ -191,21 +191,24 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
 /// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_var + k] = dc_hD/dn_k
 /// over the FON variables vars, at the snapshot of the cassette's sector (zero for a
 /// variable of another sector). Determinants with fewer than two in-pool holders are
-/// omitted.
+/// omitted. dS_diag[p * n_var + k] = dS_KK/dn_k of the config at SI position p, from
+/// its diagonal overlap rows (zero for a variable of another sector).
 struct ResidualFonTable {
     int n_var = 0;
     std::vector<int64_t> row;
     std::vector<int> pos;
     std::vector<double> c;
     std::vector<double> dc;
+    std::vector<double> dS_diag;
 };
 ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
                                     const std::vector<FonVar>& vars);
 
 /// Residual-NAC FON weight w for the adiabatic state pair (I, J):
-///   w_k = sum_D sum_{h != h' in D} a_hI c_hD a_h'J dc_h'D/dn_k
-///       = sum_D [ (sum_h a_hI c_hD)(sum_h' a_h'J dc_h'D/dn_k) - sum_h a_hI a_hJ c_hD dc_hD/dn_k ],
+///   w_k = sum_D sum_{h != h' in D} a_hI c_hD a_h'J dc_h'D/dn_k + 1/2 sum_K a_KI a_KJ dS_KK/dn_k
+///       = sum_D [ (sum_h a_hI c_hD)(sum_h' a_h'J dc_h'D/dn_k) - sum_h a_hI a_hJ c_hD dc_hD/dn_k ]
+///         + 1/2 sum_K a_KI a_KJ dS_KK/dn_k,
 /// with a_hI = sir.coeffs[I*n_si + pos[h]], n_si = sir.n_states. Length n_var,
 /// indexed like the vars the table was built from.
 std::vector<double> residual_fon_weight(const ResidualFonTable& table,

@@ -71,6 +71,15 @@ void translate_writes(const int* l_run, const int* src, int n, int* dst) {
     std::sort(dst, dst + n);
 }
 
+// The diagonal overlap ids of file config k of f, appended to dst.
+void append_overlap_rows(const CatalogFile& f, int k, std::vector<int64_t>& dst) {
+    const int64_t* rp = f.diag_overlap_row_ptr();
+    const size_t at = dst.size();
+    const int n = static_cast<int>(rp[k + 1] - rp[k]);
+    dst.resize(at + static_cast<size_t>(n));
+    f.diag_overlap_ref().gather(rp[k], n, 0, dst.data() + at);
+}
+
 }  // namespace
 
 /// Records of configs outside the cassette, resolved on first request; each owns its
@@ -183,6 +192,20 @@ Cassette make_cassette(Catalog                 catalog,
             at += n_w;
         }
         c.writes_run_ = std::move(buf);
+    }
+    // Diagonal overlap ids of every config, in one buffer the cassette owns.
+    {
+        auto buf = std::make_shared<std::vector<int64_t>>();
+        std::vector<size_t> at(c.records_.size() + 1, 0);
+        for (size_t i = 0; i < c.records_.size(); ++i) {
+            const CatalogFile& f = files[c.records_[i].file];
+            append_overlap_rows(f, c.K_indices[i] - f.k_shift, *buf);
+            at[i + 1] = buf->size();
+        }
+        for (size_t i = 0; i < c.records_.size(); ++i)
+            c.records_[i].overlap_rows =
+                I64Span{buf->data() + at[i], static_cast<int>(at[i + 1] - at[i])};
+        c.overlap_rows_ = std::move(buf);
     }
 
     // ms_seen[L] stamps microstate L active; ids are dense in [0, n_microstates). Geminals
@@ -396,23 +419,6 @@ int Cassette::count_RDM_cells(int64_t cell_off, int cell_n, int N_active, unsign
                            cell_off, cell_n, N_active, seen);
 }
 
-double Cassette::compute_S_overlap(int K_i, int K_j, const FONSnapshot& fons) const {
-    // S_KK = 1 by normalization; the diagonal carries no pair record, so it is explicit.
-    // Off the diagonal S is symmetric and a pair is stored once, under the lower key.
-    int a = K_i, b = K_j;
-    if (a > b) std::swap(a, b);
-    if (a == b) return 1.0;
-    if (a < 0 || a >= catalog_.n_configs()) return 0.0;
-    // A pair decodes from the start of its row: walk row a of a's sector up to partner b.
-    // Two spin manifolds share no pair, so a partner of another sector finds none.
-    Catalog view = catalog_;
-    view.bind(catalog_.sector_of_config(a));
-    PairRowCursor cur(view, PairRowCursor::kValues);
-    cur.seek_row(a);
-    if (!cur.find(b) || cur.shape().n_overlap_ref == 0) return 0.0;
-    return coupling::eval_pair_S(cur.values().overlap_ref, view.coupling_pools(), fons, nullptr);
-}
-
 const Catalog& Cassette::sector_catalog() const {
     require_one_sector_("sector_catalog");
     return catalog_;
@@ -476,6 +482,14 @@ IntSpan Cassette::config_microstate_writes(int K) const {
 
 ConfigDepView Cassette::config_dep(int K) const {
     return record_(K).dep;
+}
+
+I64Span Cassette::config_overlap_rows(int K) const {
+    const int i = local_index(K);
+    if (i < 0)
+        throw PSIEXCEPTION("Cassette::config_overlap_rows: config " + std::to_string(K) +
+                           " is not in the cassette.");
+    return records_[i].overlap_rows;
 }
 
 const Microstate& Cassette::microstate(int L) const {

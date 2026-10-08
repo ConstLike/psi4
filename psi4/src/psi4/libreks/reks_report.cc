@@ -1011,11 +1011,14 @@ void append_value_table(std::string& buf, const std::string& corner,
 }
 
 namespace {
-// Nearly dependent configuration pairs: |S_ij| above this bound.
+// Nearly dependent configuration pairs: |S_ij| / sqrt(S_ii S_jj) above this bound.
 constexpr double kNearDependent = 0.99;
 
-// Largest |V_ij|, V_ij = H_ij - S_ij (H_ii + H_jj)/2, over the configuration pairs with
-// |S_ij| > kNearDependent and the pair (i, j); i = -1 when no pair is that close.
+// Largest |V_ij| over the configuration pairs with |S~_ij| > kNearDependent and the pair
+// (i, j), in the normalized configurations (~):
+//   S~_ij = S_ij / sqrt(S_ii S_jj),  H~_ii = H_ii / S_ii,  H~_ij = H_ij / sqrt(S_ii S_jj),
+//   V_ij  = H~_ij - S~_ij (H~_ii + H~_jj)/2;
+// i = -1 when no pair is that close.
 struct NearDependentCoupling {
     double v = 0.0;
     int i = -1, j = -1;
@@ -1028,14 +1031,15 @@ NearDependentCoupling near_dependent_coupling(const reks::SIResult& sir) {
     const size_t n = static_cast<size_t>(sir.n_states);
     for (int c = 0; c < S.n_blocks(); ++c) {
         const int b = S.dim(c);
-        const double* tile = S.tile(c);
         for (int r = 0; r < b; ++r)
             for (int s = r + 1; s < b; ++s) {
-                const double s_ij = tile[static_cast<size_t>(r) * b + s];
+                const int i = S.blocks[c][r], j = S.blocks[c][s];
+                const double s_ij = reks::normalized_overlap(sir, i, j);
                 if (std::abs(s_ij) <= kNearDependent) continue;
-                const size_t i = S.blocks[c][r], j = S.blocks[c][s];
-                const double v = std::abs(H[i * n + j] - s_ij * 0.5 * (H[i * n + i] + H[j * n + j]));
-                if (out.i < 0 || v > out.v) out = {v, static_cast<int>(i), static_cast<int>(j)};
+                const double s_ii = S.at(i, i), s_jj = S.at(j, j);
+                const double v = std::abs(H[i * n + j] / std::sqrt(s_ii * s_jj) -
+                                          s_ij * 0.5 * (H[i * n + i] / s_ii + H[j * n + j] / s_jj));
+                if (out.i < 0 || v > out.v) out = {v, i, j};
             }
     }
     return out;
@@ -1084,7 +1088,8 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     }
     const NearDependentCoupling nd = near_dependent_coupling(sir);
     if (nd.i >= 0)
-        put("      %-22smax |V| = %.4f mEh over pairs with |S_ij| > %.2f (%s / %s)\n", "Consistency",
+        put("      %-22smax |V| = %.4f mEh over pairs with |S_ij|/sqrt(S_ii S_jj) > %.2f (%s / %s)\n",
+            "Consistency",
             nd.v * 1000.0, kNearDependent, name(nd.i).c_str(), name(nd.j).c_str());
     if (counters && n > 1)
         put("      %-22s%lld off-diagonal terms read %d distinct values\n", "Reuse", off_terms,
@@ -1101,12 +1106,14 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     const int n_pairs = n * (n - 1) / 2;
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    if (n_overlap == 0) {
+    const double diag_dev = S.max_diagonal_deviation();
+    if (n_overlap == 0 && diag_dev < 1e-12) {
         put("      %-22sS = I (no overlapping pair)\n", "Overlap");
         put("      %-22sH c = E c, dimension %d\n", "Eigenproblem", n);
     } else {
         put("      %-22sS != I: %d of %d pairs overlap", "Overlap", n_overlap, n_pairs);
         if (reports(3)) put(" (%lld terms)", sir.stats.overlap_terms);
+        if (diag_dev >= 1e-12) put(", max |S_ii - 1| = %.2e", diag_dev);
         buf.push_back('\n');
         put("      %-22sH c = E S c, dimension %d\n", "Eigenproblem", n);
     }
@@ -1177,7 +1184,8 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
         rows.push_back({"ref", cell("%.12f", ref.E), cell("%.3f", 0.0),
                         ref_label + " of cassette " + std::to_string(ref.K)});
     std::vector<int> order(n);
-    // Pairs (i, j), i < j, of configurations listed in one row with |S_ij| > kOverlapNote.
+    // Pairs (i, j), i < j, of configurations listed in one row with |S_ij| / sqrt(S_ii S_jj)
+    // > kOverlapNote.
     constexpr double kOverlapNote = 0.5;
     std::vector<std::pair<int, int>> overlapping;
     for (int k = 0; k < n_rep; ++k) {
@@ -1198,7 +1206,7 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
         for (int a = 0; a < n_listed; ++a)
             for (int b = a + 1; b < n_listed; ++b) {
                 const std::pair<int, int> p = std::minmax(order[a], order[b]);
-                if (std::abs(sir.overlap.at(p.first, p.second)) > kOverlapNote &&
+                if (std::abs(reks::normalized_overlap(sir, p.first, p.second)) > kOverlapNote &&
                     std::find(overlapping.begin(), overlapping.end(), p) == overlapping.end())
                     overlapping.push_back(p);
             }
@@ -1232,8 +1240,8 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
     // the legend.
     if (!overlapping.empty()) {
         buf.push_back('\n');
-        append_printf(buf, "      Overlap S_ij of configuration pairs listed in the same row "
-                           "with |S_ij| > %.1f:\n", kOverlapNote);
+        append_printf(buf, "      Overlap S_ij / sqrt(S_ii S_jj) of configuration pairs listed in the same row "
+                           "above %.1f in magnitude:\n", kOverlapNote);
         constexpr size_t kPerRow = 4;
         int wa = 0, wb = 0;
         for (const auto& [i, j] : overlapping) {
@@ -1246,7 +1254,7 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
             append_printf(buf, "%-*s / %-*s  %5.2f", wa,
                           si_config_name(cassette, cassette.K_indices[i]).c_str(), wb,
                           si_config_name(cassette, cassette.K_indices[j]).c_str(),
-                          sir.overlap.at(i, j));
+                          reks::normalized_overlap(sir, i, j));
             if (p % kPerRow == kPerRow - 1 || p + 1 == overlapping.size()) buf.push_back('\n');
         }
         buf.push_back('\n');

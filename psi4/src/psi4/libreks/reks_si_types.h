@@ -75,6 +75,16 @@ struct BlockedMatrix {
         return data[off[c] + static_cast<size_t>(pos_of[i]) * blocks[c].size() + pos_of[j]];
     }
 
+    /// max_i |M[i,i] - 1|.
+    double max_diagonal_deviation() const {
+        double d = 0.0;
+        for (int c = 0; c < n_blocks(); ++c) {
+            const size_t b = blocks[c].size();
+            for (size_t r = 0; r < b; ++r) d = std::max(d, std::abs(data[off[c] + r * b + r] - 1.0));
+        }
+        return d;
+    }
+
     /// Lay the tiles out over `parts` and zero them.
     void reset(int dim_n, std::vector<std::vector<int>> parts) {
         n = dim_n;
@@ -116,7 +126,8 @@ struct SIResult {
     int n_physical = 0;              ///< Number of physical eigenstates: rank of S minus the ghost roots;
                                      ///< prefix [0, n_physical) is physical, the rest carry the sentinel
                                      ///< energy (ghosts first, then the null space); equals n_states iff
-                                     ///< S == I and no root lies above the ghost window.
+                                     ///< no S eigenvalue lies at or below overlap_sigma and no root
+                                     ///< lies above the ghost window.
     int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
                                      ///< (more than SI_GHOST_WINDOW above the lowest root).
     double overlap_sigma = 0.0;      ///< Null-space threshold on the S eigenvalues; 0 when S == I
@@ -135,6 +146,14 @@ struct SIResult {
                       ///< packing count of every per-state and per-pair property array
     int n_vec   = 0;  ///< eigenvector rows kept in coeffs: n_prop, the ordered roots, >= 1
 };
+
+/// Overlap of the normalized configurations i and j, S_ij / sqrt(S_ii S_jj); 0 when S_ii or
+/// S_jj lies at or below overlap_sigma (a configuration inside the overlap null space).
+inline double normalized_overlap(const SIResult& sir, int i, int j) {
+    const double s_ii = sir.overlap.at(i, i), s_jj = sir.overlap.at(j, j);
+    if (s_ii <= sir.overlap_sigma || s_jj <= sir.overlap_sigma) return 0.0;
+    return sir.overlap.at(i, j) / std::sqrt(s_ii * s_jj);
+}
 
 /// State counts an SI cassette asks for before the eigensolve; -1 = every physical root.
 struct StateRequest {

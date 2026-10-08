@@ -664,6 +664,11 @@ struct CatalogData {
     int64_t  n_overlap_value;  uint64_t off_overlap_value;  uint64_t offb_overlap_value;
     int64_t  based_overlap_value;
     int64_t  w_overlap_value_window;  int64_t w_overlap_value_coeff;
+    // Diagonal overlap: S_KK = sum over the overlap_value rows diag_overlap_ref[row_ptr[k] ..
+    // row_ptr[k+1]) of coeff * prod(window), ids local to config k's sector; no row is empty.
+    uint64_t off_diag_overlap_row_ptr;                    // int64[n_configs + 1], CSR over k
+    uint64_t off_diag_overlap_ref;  uint64_t offb_diag_overlap_ref;  int64_t based_diag_overlap_ref;
+    int64_t  w_diag_overlap_ref;
     uint64_t off_weight_cell;                             // one WeightCell per config, in config order
 
     // Transition 1-RDM, stored ONLY in its ordered (signed) form: a block carries
@@ -775,6 +780,13 @@ struct CatalogFile {
     const uint32_t*         config_types()      const { return pool<uint32_t>(hdr.off_config_types); }
     /// One weight cell per file config, in config order.
     const WeightCell*       weight_cell()       const { return pool<WeightCell>(hdr.off_weight_cell); }
+    /// CSR boundaries over file config k of diag_overlap_ref, int64[n_configs + 1].
+    const int64_t*          diag_overlap_row_ptr() const { return pool<int64_t>(hdr.off_diag_overlap_row_ptr); }
+    /// Overlap_value ids of each config's S_KK, local to the config's sector.
+    ForPool diag_overlap_ref() const {
+        return for_pool(hdr.off_diag_overlap_ref, hdr.offb_diag_overlap_ref,
+                        hdr.based_diag_overlap_ref, {hdr.w_diag_overlap_ref});
+    }
     const OccupationFactor* factor()            const { return pool<OccupationFactor>(hdr.off_factor); }
     /// Coefficient palette of the file (no sector origin).
     const Coeff*            coeff_palette()     const { return pool<Coeff>(hdr.off_coeff_palette); }
@@ -1279,7 +1291,10 @@ static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) 
 static_assert(sizeof(SectorEntry) == 120 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1096 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(sizeof(CatalogData) == 1136 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 712 &&
+                  offsetof(CatalogData, off_weight_cell) == 752,
+              "CatalogData diagonal overlap fields at reks_layout.json header fields 89-93");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 

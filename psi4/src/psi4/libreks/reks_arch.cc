@@ -197,13 +197,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 24u;
+constexpr uint32_t kBlobVersion   = 25u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x81620aedd825300fULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x744dec67241fdb8bULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -617,6 +617,8 @@ void validate_for_pools(const CatalogData* h, const std::string& path) {
          h->based_msenergy_value, 2, {h->w_msenergy_value_window, h->w_msenergy_value_coeff}},
         {"overlap_value", h->off_overlap_value, h->offb_overlap_value, h->based_overlap_value,
          2, {h->w_overlap_value_window, h->w_overlap_value_coeff}},
+        {"diag_overlap_ref", h->off_diag_overlap_ref, h->offb_diag_overlap_ref,
+         h->based_diag_overlap_ref, 1, {h->w_diag_overlap_ref}},
         {"gamma_block", h->off_gamma_block, h->offb_gamma_block, h->based_gamma_block, 3,
          {h->w_gamma_block_cell_off, h->w_gamma_block_key_j, h->w_gamma_block_cell_n}},
         {"diag_factor_ref", h->off_diag_factor_ref, h->offb_diag_factor_ref,
@@ -970,6 +972,16 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     if (next != h.n_configs)
         throw PSIEXCEPTION(what + "the sector config blocks cover " + std::to_string(next) +
                            " of its " + std::to_string(h.n_configs) + " configs");
+    // Every config owns a non-empty run of diagonal overlap rows, the runs tiling from 0.
+    if (h.n_configs > 0) {
+        const int64_t* rp = f.diag_overlap_row_ptr();
+        if (rp == nullptr || f.diag_overlap_ref().empty() || rp[0] != 0)
+            throw PSIEXCEPTION(what + "carries no diagonal overlap rows");
+        for (int64_t k = 0; k < h.n_configs; ++k)
+            if (rp[k + 1] <= rp[k])
+                throw PSIEXCEPTION(what + "config " + std::to_string(k) +
+                                   " owns no diagonal overlap row");
+    }
     // Tiles name active orbitals, are canonical (r <= s) and distinct.
     std::vector<uint8_t> tile_seen(static_cast<size_t>(M) * M, 0);
     for (int64_t t = 0; t < h.n_tile_palette; ++t) {

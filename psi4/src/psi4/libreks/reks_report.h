@@ -266,13 +266,14 @@ struct EnergyReference {
 /// w_j = c_j (S c)_j (the three largest |w_j| of at least 0.1 %, further ones above 5 %).
 /// A cassette other than ref.K opens with the reference row, labelled "ref". State labels
 /// are the cassette forms of state_label. Under the table the w_j legend, then a grid of
-/// every pair of configurations listed in one row with |S_ij| > 0.5. w = si::state_weights(sir).
+/// every pair of configurations listed in one row with |S_ij| / sqrt(S_ii S_jj) > 0.5.
+/// w = si::state_weights(sir).
 void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>& w,
                             const studio::Cassette& cassette, int K, int spin2,
                             const EnergyReference& ref);
 
 /// Lowest SI root of one spin manifold over all its cassettes: energy E, found in
-/// cassette K; E_config = lowest configuration energy (min H_ii) of cassette K.
+/// cassette K; E_config = lowest configuration energy (min H_ii / S_ii) of cassette K.
 struct SpinManifoldLow {
     int spin2 = 0;
     int K = 0;
