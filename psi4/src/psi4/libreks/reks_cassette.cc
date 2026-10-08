@@ -381,8 +381,7 @@ void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
         d2C.resize(catalog_.n_microstates());
     for (int L : r.dep.microstate_writes) { dC[L] = 0.0; d2C[L] = 0.0; }
     if (!r.weight) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::f_interp_jet, geminal_widths.data() };
     eval_weight_deriv(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, dctx,
                       gen, g, comp, dC, d2C);
 }
@@ -398,8 +397,7 @@ void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
     // Same DOF twice is not a mixed derivative; distinct comps of one geminal are.
     if (gen_i == gen_j && g_i == g_j && c_i == c_j) return;
     if (!r.weight) return;
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::f_interp_jet, geminal_widths.data() };
     eval_weight_mixed_deriv(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, dctx,
                             gen_i, g_i, c_i, gen_j, g_j, c_j, d2C_mixed);
 }
@@ -469,8 +467,7 @@ SharedDets Cassette::shared_dets() const {
 void Cassette::eval_shared_det_coeff_jet(int64_t term, const FONSnapshot& fons,
                                          int gen, int g, int comp, double& value, double& deriv) const {
     const CatalogFile& f = catalog_.file();
-    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::df_interp,
-                   ::psi::reks::d2f_interp, geminal_widths.data() };
+    DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::f_interp_jet, geminal_widths.data() };
     eval_shared_det_term_jet(f.shared_det_term()[term], f.factor(), f.factor_ref(),
                              f.factor_window(), f.coeff_palette(), f.fon_value(),
                              f.fon_value_ref(), fons, dctx, gen, g, comp, value, deriv);

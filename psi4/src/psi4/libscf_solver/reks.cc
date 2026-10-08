@@ -2502,7 +2502,7 @@ void REKS::reks_common_init() {
             }
             if (!seen.insert(K).second) {
                 reks::report::input_error(
-                    "SA_REKS_CONFIGS: duplicate config (local) " + std::to_string(K - start) +
+                    "SA_REKS_CONFIGS: duplicate config " + reks::report::si_config_name(cv, K) +
                     " in " + where + " (each config at most once per block).");
             }
         }

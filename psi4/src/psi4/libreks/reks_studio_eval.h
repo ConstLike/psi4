@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "reks_arch.h"
+#include "reks_math.h"
 #include "psi4/libmints/typedefs.h"   // SharedMatrix
 
 namespace psi {
@@ -187,8 +188,7 @@ inline void eval_weight(const BlockPools& bp, int64_t cell_off, int cell_n, cons
 // occupations.
 struct DerivCtx {
     double (*f_interp)(double);
-    double (*df_interp)(double);
-    double (*d2f_interp)(double);
+    FJet (*f_jet)(double);
     const int* geminal_width;   ///< geminal_width[g] = orbital count of geminal slot g
 };
 
@@ -242,9 +242,9 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
                 dP  = dP  * vs + P * ds;
                 P   = P   * vs;
             }
-            double v  = ctx.f_interp(P);
-            double df = ctx.df_interp(P);
-            return { v, df * dP, ctx.d2f_interp(P) * dP * dP + df * d2P };
+            if (dP == 0.0 && d2P == 0.0) return { ctx.f_interp(P), 0.0, 0.0 };
+            const FJet j = ctx.f_jet(P);
+            return { j.f, j.d1 * dP, j.d2 * dP * dP + j.d1 * d2P };
         }
     }
 }
@@ -288,9 +288,9 @@ inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValu
                  0.5 * d2Rij / sq - 0.25 * dRi * dRj / (R * sq) };
     }
     // kFactorInterp: f_interp(R) over the same window
-    const double df = ctx.df_interp(R);
-    return { ctx.f_interp(R), df * dRi, df * dRj,
-             ctx.d2f_interp(R) * dRi * dRj + df * d2Rij };
+    if (dRi == 0.0 && dRj == 0.0 && d2Rij == 0.0) return { ctx.f_interp(R), 0.0, 0.0, 0.0 };
+    const FJet j = ctx.f_jet(R);
+    return { j.f, j.d1 * dRi, j.d1 * dRj, j.d2 * dRi * dRj + j.d1 * d2Rij };
 }
 
 // dC_L/dx and d2C_L/dx2 over a weight row's cells; x = FON DOF (gen, g, comp).

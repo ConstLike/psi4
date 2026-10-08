@@ -95,7 +95,7 @@ CASES = [
     ("sa_ladder_overrun", {'reks': [4, 4], 'sa_reks_configs': [[0], [0], [0], [0]]},
      ["SA_REKS_CONFIGS", "4 SA blocks", "block 2 -> 2S=4"], H4, 1),
     ("sa_index_range", {'reks': [4, 4], 'sa_reks_configs': [0, 100]}, ["SA_REKS_CONFIGS", "100", "[0, 18)"], H4, 1),
-    ("sa_duplicate", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 0]}, ["SA_REKS_CONFIGS", "duplicate"], H4, 1),
+    ("sa_duplicate", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 0]}, ["SA_REKS_CONFIGS", "duplicate config PPS1"], H4, 1),
     ("sa_unknown_token", {'reks': [4, 4], 'sa_reks_configs': ['nosuchconfig']}, ["'nosuchconfig'", "PPS1"], H4, 1),
     ("sa_exclude", {'reks': [4, 4], 'sa_reks_configs': ['full', 'exclude:sps']}, ["SA_REKS_CONFIGS", "'exclude:sps'"],
      H4, 1),

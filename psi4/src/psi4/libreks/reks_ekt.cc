@@ -102,7 +102,7 @@ Table format_table(const EktState& st, const std::vector<std::string>& mo_labels
     std::vector<int> order;
     order.reserve(nmo);
     double pole_sum = 0.0;
-    // Eigenvalues below -tau are genuinely negative; |p| <= tau is the zero band.
+    // Dropped occupations p < -tau are counted as negative; |p| <= tau is the zero band.
     int n_neg = 0;
     double min_dropped = 0.0;
     for (double p : res.dropped_occ) {
@@ -172,6 +172,7 @@ Table format_table(const EktState& st, const std::vector<std::string>& mo_labels
         t.low_occ = t.low_occ || row.group == kLowOcc;
         t.rows.push_back(std::move(row));
     }
+    // Sum rule: sum_k pole_k = (1/2) sum_i n_i over the kept natural occupations n_i.
     double tr_kept = 0.0;
     for (double p : res.nat_occ) tr_kept += p;
     report::append_printf(t.foot,
@@ -182,9 +183,8 @@ Table format_table(const EktState& st, const std::vector<std::string>& mo_labels
         report::append_printf(t.foot, "\nSum rule violated: half the sum of occupations = %.10f.", 0.5 * tr_kept);
     if (n_neg > 0)
         report::append_printf(t.foot,
-                              "\n%s has %d negative natural occupations (lowest %.3e): the relaxed density is not "
-                              "N-representable;\nstrengths may lie outside 0..1 by up to %.3e.",
-                              density.c_str(), n_neg, min_dropped, margin);
+                              "\n%s: %d negative natural occupations, lowest %.3e; strengths may leave 0..1 by as much.",
+                              density.c_str(), n_neg, min_dropped);
     if (st.spin_averaged) t.foot += "\nNon-singlet state: spin-averaged EKT.";
     return t;
 }

@@ -2006,13 +2006,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_double("REKS_CI_TOPOGRAPHY_GAP", 5e-3);
         /*- Extended Koopmans' theorem ionization energies, pole strengths and
             Dyson orbitals (EKT-SSR; Filatov, M.; Lee, S.; Choi, C. H. J. Chem.
-            Theory Comput. 2020, 16, 4489, Eq. 15-16), from the energy-derivative pair of the
-            CP-REKS response: the energy-weighted density W and the relaxed
-            density D of each state of SI_REKS_PROPERTY_FOR, computed by
-            energy() and gradient() alike. Without such states the target is
-            the SA-REKS ensemble
-            (the single-state REKS ground state for weights (1, 0)) from the
-            generalized Fock and the FON density, computed by energy(). Each
+            Theory Comput. 2020, 16, 4489, Eq. 15-16), from the energy-derivative
+            pair of the CP-REKS response: the energy-weighted density W and the
+            relaxed density D of each state of SI_REKS_PROPERTY_FOR, computed by
+            energy() and gradient() alike. For a state of a 2S > 0 cassette the
+            EKT is spin-averaged (spin-summed D). Without such states the target
+            is the SA-REKS ensemble (the single-state REKS ground state for
+            weights (1, 0)) from the generalized Fock and the FON density,
+            computed by energy(). Each
             state publishes
             "<P> EKT IONIZATION ENERGIES<S>" (Hartree, ascending), "<P> EKT
             POLE STRENGTHS<S>" (per spin), "<P> EKT NATURAL OCCUPATIONS<S>"

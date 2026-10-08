@@ -69,7 +69,8 @@ constexpr double SI_SENTINEL_ENERGY = 1e11;
 constexpr double SI_GHOST_WINDOW = 100.0;
 }  // namespace constants
 
-/// Interpolant f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1].
+/// f(x) = x^e(x), e = 1 - c (x + delta), c = 1/(2(1+delta)), x = n_p*n_q in [0,1].
+/// f = 0 for x <= 0, f = 1 for x >= 1.
 inline double f_interp(double x) {
     if (x <= 0.0) return 0.0;
     if (x >= 1.0) return 1.0;
@@ -80,23 +81,15 @@ inline double f_interp(double x) {
     return std::pow(x, exponent);
 }
 
-/// df/dx = f * (exponent/x - c*ln(x)) for x in (0,1); zero at boundaries.
-inline double df_interp(double x) {
-    if (x <= 1e-14) return 0.0;
-    if (x >= 1.0) return 0.0;
+/// Value and first two derivatives of f_interp at one point.
+struct FJet { double f, d1, d2; };
 
-    const double c = 0.5 / (1.0 + delta_interp);
-    const double exponent = 1.0 - c * (x + delta_interp);
-    const double f = std::pow(x, exponent);
-    const double log_x = std::log(x);
-
-    return f * (exponent / x - c * log_x);
-}
-
-/// d2f/dx2 = f * ((exp/x - c*ln x)^2 - exp/x^2 - 2c/x); zero at boundaries.
-inline double d2f_interp(double x) {
-    if (x <= 1e-14) return 0.0;
-    if (x >= 1.0) return 0.0;
+/// f = f_interp(x), d1 = f'(x) = f t1, d2 = f''(x) = f (t1^2 + t2) on (0,1] with
+/// t1 = e/x - c ln x, t2 = -e/x^2 - 2c/x; d1 = d2 = 0 for x <= 1e-14 and x > 1.
+/// f'(1) = 1/2 (left derivative): the pair window x = n(2-n) peaks at x = 1 for n = 1.
+inline FJet f_interp_jet(double x) {
+    if (x > 1.0) return {1.0, 0.0, 0.0};
+    if (x <= 1e-14) return {f_interp(x), 0.0, 0.0};
 
     const double c = 0.5 / (1.0 + delta_interp);
     const double exponent = 1.0 - c * (x + delta_interp);
@@ -106,8 +99,11 @@ inline double d2f_interp(double x) {
     const double term1 = exponent / x - c * log_x;
     const double term2 = -exponent / (x * x) - 2.0 * c / x;
 
-    return f * (term1 * term1 + term2);
+    return {f, f * term1, f * (term1 * term1 + term2)};
 }
+
+/// f'(x) of f_interp_jet.
+inline double df_interp(double x) { return f_interp_jet(x).d1; }
 
 /// Stable permutation ordering occ[0..width-1] non-increasing:
 /// occ[perm[0]] >= occ[perm[1]] >= ... >= occ[perm[width-1]], ties keeping their
