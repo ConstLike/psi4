@@ -49,6 +49,8 @@ enum Task : int {
     kMTdm,                   ///< magnetic transition moments, rotatory strengths
     kMullikenCharges,        ///< Mulliken charges of the states
     kLowdinCharges,          ///< Lowdin charges of the states
+    kMullikenSpins,          ///< Mulliken spin populations of 2S > 0 states
+    kLowdinSpins,            ///< Lowdin spin populations of 2S > 0 states
     kTransitionCharges,      ///< Mulliken and Lowdin transition charges
     kMayerIndices,           ///< Mayer bond indices
     kWibergLowdinIndices,    ///< Wiberg-Lowdin bond indices

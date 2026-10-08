@@ -1879,26 +1879,31 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             OSCILLATOR STRENGTHS VELOCITY); M_TDM (SSR MAGNETIC TRANSITION
             DIPOLES, SSR ROTATORY STRENGTHS); E_TDM_VEL and M_TDM share the
             velocity and magnetic moments table; MULLIKEN_CHARGES (SSR MULLIKEN
-            CHARGES); LOWDIN_CHARGES (SSR LOWDIN CHARGES); TRANSITION_CHARGES
+            CHARGES); LOWDIN_CHARGES (SSR LOWDIN CHARGES); MULLIKEN_SPINS (SSR
+            MULLIKEN SPINS, 2S > 0, M_S = S); LOWDIN_SPINS (SSR LOWDIN SPINS,
+            2S > 0, M_S = S); TRANSITION_CHARGES
             (SSR TRANSITION MULLIKEN CHARGES, SSR TRANSITION LOWDIN CHARGES);
             MAYER_INDICES (SSR MAYER INDICES); WIBERG_LOWDIN_INDICES (SSR
             WIBERG LOWDIN INDICES); NO_OCCUPATIONS (SSR NATURAL OCCUPATIONS,
             SSR NATURAL ORBITALS ACTIVE/AO STATE=k); DENSITIES (SSR 1-RDM
-            ACTIVE STATE=k, SSR 1-RDM ADIABATIC); RADICAL (SSR RADICAL
+            ACTIVE STATE=k, SSR 1-RDM ADIABATIC; 2S > 0 also SSR SPIN 1-RDM
+            ACTIVE STATE=k at M_S = S); RADICAL (SSR RADICAL
             INDICES, SSR UNPAIRED ATOMIC POPULATIONS); NTO (SSR NTO WEIGHTS,
             HOLES, PARTICLES); EXCITON (SSR EXCITON DESCRIPTORS, SSR
             DIFFERENCE DENSITY EIGENVALUES, SSR CT OMEGA ATOMS, SSR EXCITON
             HOLE/PARTICLE POPULATIONS, SSR CT FRAGMENT descriptors and
             populations, SSR NDO AO); FRAGMENT_COUPLINGS (SSR FCD LOWDIN / FCD
-            MULLIKEN / FED COUPLINGS); ALL (every block). Blocks another
-            selected block needs are computed without being printed or stored:
-            RADICAL needs NO_OCCUPATIONS, FRAGMENT_COUPLINGS the state and
-            transition charges, NTO the exciton Omega, M_TDM the transition
-            dipoles. Config-space arrays follow REKS_REPORT_LEVEL 3. -*/
+            MULLIKEN / FED COUPLINGS; 2S > 0: FSD in place of FED); ALL (every
+            block). Blocks another selected block needs are computed without
+            being printed or stored: RADICAL needs NO_OCCUPATIONS,
+            FRAGMENT_COUPLINGS the state and transition charges and the Lowdin
+            spins, NTO the exciton Omega, M_TDM the transition dipoles.
+            Config-space arrays follow REKS_REPORT_LEVEL 3. -*/
         options.add("SI_REKS_ANALYSIS", new ArrayType());
         /*- Smallest |X(Sj) - X(Si)| printed in the state-to-state change tables
             of the bond indices (MAYER_INDICES, WIBERG_LOWDIN_INDICES) and atomic
-            charges (MULLIKEN_CHARGES, LOWDIN_CHARGES, e); smaller changes print
+            charges and spin populations (MULLIKEN_CHARGES, LOWDIN_CHARGES,
+            MULLIKEN_SPINS, LOWDIN_SPINS, e); smaller changes print
             "-", rows and tables without such a change are omitted. -*/
         options.add_double("SI_REKS_ANALYSIS_CHANGE_MIN", 0.1);
         /*- SI state targeting, the single REKS surface-selection option:

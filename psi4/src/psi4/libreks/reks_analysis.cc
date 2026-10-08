@@ -50,6 +50,8 @@ const std::array<TaskName, kTaskCount>& task_names() {
         {kMTdm, "M_TDM", "magnetic transition moments, rotatory strengths"},
         {kMullikenCharges, "MULLIKEN_CHARGES", "Mulliken charges of the states"},
         {kLowdinCharges, "LOWDIN_CHARGES", "Lowdin charges of the states"},
+        {kMullikenSpins, "MULLIKEN_SPINS", "Mulliken spin populations of the 2S > 0 states"},
+        {kLowdinSpins, "LOWDIN_SPINS", "Lowdin spin populations of the 2S > 0 states"},
         {kTransitionCharges, "TRANSITION_CHARGES", "Mulliken and Lowdin transition charges"},
         {kMayerIndices, "MAYER_INDICES", "Mayer bond indices of the states"},
         {kWibergLowdinIndices, "WIBERG_LOWDIN_INDICES", "Wiberg-Lowdin bond indices of the states"},
@@ -79,8 +81,8 @@ bool Request::needs_moments() const {
 bool Request::needs_velocity() const { return computed[kETdmVel] || computed[kMTdm]; }
 
 bool Request::needs_populations() const {
-    return computed[kMullikenCharges] || computed[kLowdinCharges] ||
-           computed[kTransitionCharges] || computed[kRadical] || computed[kExciton] ||
+    return computed[kMullikenCharges] || computed[kLowdinCharges] || computed[kMullikenSpins] ||
+           computed[kLowdinSpins] || computed[kTransitionCharges] || computed[kRadical] || computed[kExciton] ||
            computed[kFragmentCouplings];
 }
 
@@ -99,7 +101,7 @@ void close(Request& r) {
     auto& c = r.computed;
     if (c[kRadical]) c[kNoOccupations] = true;
     if (c[kFragmentCouplings])
-        c[kMullikenCharges] = c[kLowdinCharges] = c[kTransitionCharges] = true;
+        c[kMullikenCharges] = c[kLowdinCharges] = c[kTransitionCharges] = c[kLowdinSpins] = true;
     if (c[kNto]) c[kExciton] = true;
     if (c[kETdmVel] || c[kMTdm]) c[kETdmVel] = c[kMTdm] = true;
     if (c[kMTdm]) c[kTransitionDipole] = true;

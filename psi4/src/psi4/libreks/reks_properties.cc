@@ -516,9 +516,9 @@ SIProperties compute_state_properties(const PropertyContext& ctx, const SIResult
     // Spin populations of 2S > 0 states; Lowdin pair-resolved for fragment couplings.
     if (!q_adiab.empty()) {
         std::vector<double> unused;
-        if (tasks.needs(an::kMullikenCharges))
+        if (tasks.needs(an::kMullikenSpins))
             populations_of(q_adiab, ints.gM, nullptr, false, out.spins_M, unused);
-        if (tasks.needs(an::kLowdinCharges))
+        if (tasks.needs(an::kLowdinSpins))
             populations_of(q_adiab, ints.gL, nullptr, tasks.needs(an::kFragmentCouplings),
                            out.spins_L, out.tr_spins_L);
     }
@@ -676,9 +676,11 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     const bool tr_charges = tasks.wants(an::kTransitionCharges) && !props.tr_charges_M.empty();
     const bool mayer = tasks.wants(an::kMayerIndices) && !props.mayer.empty();
     const bool wiberg = tasks.wants(an::kWibergLowdinIndices) && !props.wiberg.empty();
+    const bool spins_M = tasks.wants(an::kMullikenSpins) && !props.spins_M.empty();
+    const bool spins_L = tasks.wants(an::kLowdinSpins) && !props.spins_L.empty();
     const bool mpole = !props.mpole.empty();
-    if (n_print < 1 ||
-        !(dipole || quad || tr_quad || mulliken || lowdin || tr_charges || mayer || wiberg || mpole))
+    if (n_print < 1 || !(dipole || quad || tr_quad || mulliken || lowdin || spins_M || spins_L ||
+                         tr_charges || mayer || wiberg || mpole))
         return;
     const int n_atom = ctx.molecule->natom();
     const std::vector<std::string> atom = atom_labels(*ctx.molecule);
@@ -739,7 +741,9 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     }
 
     // Multipoles of order l >= 3: states and pairs I < J, components x^a y^b z^c (a + b + c = l)
-    // in lexicographic order, the order of props.mpole[l - 3].
+    // in lexicographic order, the order of props.mpole[l - 3]; pair rows grouped by I.
+    std::vector<int> pair_I;
+    for (int I = 0; I < n_print; ++I) pair_I.insert(pair_I.end(), n_print - 1 - I, I);
     for (size_t o = 0; o < props.mpole.size(); ++o) {
         const int l = static_cast<int>(o) + 3;
         std::vector<std::string> comp;
@@ -754,17 +758,11 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
             return props.mpole[o][static_cast<size_t>(k) * nc + c];
         });
         if (n_print > 1) {
-            std::vector<std::string> pair_lab;
-            std::vector<int> pair_idx;
-            for (int I = 0; I < n_print; ++I)
-                for (int J = I + 1; J < n_print; ++J) {
-                    pair_lab.push_back(reks::report::pair_label(spin2, I, J, K));
-                    pair_idx.push_back(reks::si_pair_index(I, J, n_rep));
-                }
             buf.push_back('\n');
-            reks::report::append_value_table(buf, "Transition", pair_lab, comp, [&](int p, int c) {
-                return props.tr_mpole[o][static_cast<size_t>(pair_idx[p]) * nc + c];
-            });
+            reks::report::append_value_table(
+                buf, "Transition", pair_head, comp,
+                [&](int p, int c) { return props.tr_mpole[o][static_cast<size_t>(pair_row[p]) * nc + c]; },
+                pair_I);
         }
         reks::report::append_legend(
             buf, "Cartesian multipole moment of order " + std::to_string(l) + " (e a0^" + std::to_string(l) +
@@ -773,7 +771,6 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                      (n_print > 1 ? "; transition <I|-sum_i x_i^a y_i^b z_i^c|J>." : "."));
     }
 
-    // Charges: rows atoms, columns printed states (or pairs).
     // Changes X(j, r) - X(i, r) between printed states i < j: one table per i, columns
     // Si->Sj; rows with |change| >= change_min (SI_REKS_ANALYSIS_CHANGE_MIN) in some column,
     // smaller changes "-"; a table without such a row is omitted.
@@ -820,8 +817,6 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
         if (mulliken && lowdin) buf.push_back('\n');
         if (lowdin) charges("Lowdin", props.charges_L, false);
     }
-    const bool spins_M = mulliken && !props.spins_M.empty();
-    const bool spins_L = lowdin && !props.spins_L.empty();
     if (spins_M || spins_L) {
         reks::report::append_subsection(
             buf, title("Atomic spin populations (unrelaxed state spin density, M_S = S)"));
@@ -831,7 +826,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
         reks::report::append_legend(
             buf, "Spin population of each atom: s_A = sum_{mu in A} (Q S)_mumu (Mulliken),\n"
                  "(S^1/2 Q S^1/2)_mumu (Lowdin); Q = D^alpha - D^beta of the M_S = S component,\n"
-                 "sum_A s_A = 2S. Another M_S scales s_A by M_S/S.");
+                 "sum_A s_A = 2 M_S; another M_S scales s_A by M_S/S.");
     }
     if (tr_charges && n_print > 1) {
         reks::report::append_subsection(buf, title("Transition charges"));
@@ -885,7 +880,9 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
             buf, "Bond order of each atom pair in each state: " + indices + "; pairs with index >= " +
                      min + " in any state.\n" +
                      (cassette_spin2(ctx, cassette) > 0
-                          ? "Open shell: B[D] + B[Q], Q = D^alpha - D^beta of the M_S = S component.\n"
+                          ? "Open shell: B_AB = sum_{mu in A, nu in B} [(D S)_munu (D S)_numu + (Q S)_munu (Q S)_numu] "
+                            "(Mayer),\nS^1/2 X S^1/2 in place of X S, X = D, Q (Wiberg-Lowdin); D = D^alpha + D^beta, "
+                            "Q = D^alpha - D^beta of the M_S = S component.\n"
                           : "") +
                      "Qualitative for correlated states; compare between states, not with integer bond orders.");
     } else if (mayer || wiberg) {
@@ -1048,9 +1045,9 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         pair_array("SSR TRANSITION LOWDIN CHARGES", props.tr_charges_L.data(), n_atom);
     }
     // Spin populations of 2S > 0 states at M_S = S [state][atom].
-    if (stored(an::kMullikenCharges, props.spins_M))
+    if (stored(an::kMullikenSpins, props.spins_M))
         rows("SSR MULLIKEN SPINS", props.spins_M.data(), n_rep, n_atom);
-    if (stored(an::kLowdinCharges, props.spins_L))
+    if (stored(an::kLowdinSpins, props.spins_L))
         rows("SSR LOWDIN SPINS", props.spins_L.data(), n_rep, n_atom);
     if (stored(an::kMayerIndices, props.mayer))
         rows("SSR MAYER INDICES", props.mayer.data(), n_rep, n_atom2);
@@ -1520,7 +1517,10 @@ void print_state_radical(const PropertyContext& ctx, const naturals::RadicalIndi
                                          "N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the\n"
                                          "active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),\n"
                                          "N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2\n"
-                                         "(Head-Gordon, nonlinear).");
+                                         "(Head-Gordon, nonlinear)." +
+                                         (spin2 > 0 ? "\n2S > 0: the spin-unpaired electrons count too (N_D >= N_U >= 2S); "
+                                                      "a LUNO opened by the spin gives y ~ 1."
+                                                    : ""));
     print_text(buf);
 }
 
@@ -1964,10 +1964,11 @@ void print_fragment_couplings(const PropertyContext& ctx,
         std::string legend =
             "Diabatic coupling V_F between F" + std::to_string(c.F + 1) + " and F" +
             std::to_string(c.G + 1) + ": FCD = charge-transfer coupling, D = " + fg + ";\n" +
-            (fsd ? "FSD = spin (triplet) energy-transfer coupling, D = " + fs + " (Lowdin spins). "
-                 : "FED = excitation-transfer coupling, D = " + fx + ". ") +
-            "Larger |V_F| = stronger\ninter-fragment coupling. Printed: pairs with |D_I - D_J| >= " +
-            lim + ".";
+            (fsd ? "FSD = spin energy-transfer coupling, D = " + fs + ", s = Lowdin spin population.\n" +
+                       "Larger |V_F| = stronger inter-fragment coupling. Printed: pairs with |D_I - D_J| >= " +
+                       lim + "."
+                 : "FED = excitation-transfer coupling, D = " + fx + ". Larger |V_F| = stronger\n" +
+                       "inter-fragment coupling. Printed: pairs with |D_I - D_J| >= " + lim + ".");
         if (flagged)
             reks::report::append_printf(legend,
                                         "\n* = Lowdin and Mulliken V_F differ in sign or by more "

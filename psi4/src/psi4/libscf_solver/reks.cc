@@ -1258,7 +1258,7 @@ void REKS::finalize() {
             std::vector<double> q_adiab;
             const int spin2 = cassette_spin2(cassette);
             if (have_props && sir.n_prop > 0 && spin2 > 0 &&
-                (tasks.needs(an::kMullikenCharges) || tasks.needs(an::kLowdinCharges) ||
+                (tasks.needs(an::kMullikenSpins) || tasks.needs(an::kLowdinSpins) ||
                  tasks.needs_bonds() || tasks.needs(an::kDensities))) {
                 ScopedTimer _st_q("REKS: build_spin_density");
                 q_adiab = reks::rdm::adiabatic(

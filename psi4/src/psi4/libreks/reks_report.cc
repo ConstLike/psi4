@@ -981,7 +981,8 @@ void append_pair_rows(std::string& buf, int n, const std::function<void(int, int
 
 void append_value_table(std::string& buf, const std::string& corner,
                         const std::vector<std::string>& rows, const std::vector<std::string>& cols,
-                        const std::function<double(int, int)>& value) {
+                        const std::function<double(int, int)>& value,
+                        const std::vector<int>& group) {
     const int n_row = static_cast<int>(rows.size());
     const int n_col = static_cast<int>(cols.size());
     // Label column >= 10 and value columns >= 12 wide, each at least 2 blanks wider than its
@@ -995,6 +996,7 @@ void append_value_table(std::string& buf, const std::string& corner,
     for (int c = 0; c < n_col; ++c) append_printf(head, "%*s", wc, cols[c].c_str());
     head.push_back('\n');
     for (int r = 0; r < n_row; ++r) {
+        if (r > 0 && !group.empty() && group[r] != group[r - 1]) body.push_back('\n');
         append_printf(body, "      %-*s", wl, rows[r].c_str());
         for (int c = 0; c < n_col; ++c) {
             const double v = value(r, c);

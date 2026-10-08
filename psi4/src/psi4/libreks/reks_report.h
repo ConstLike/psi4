@@ -234,10 +234,12 @@ void append_pair_rows(std::string& buf, int n, const std::function<void(int, int
 /// Rows x columns table: a header line (corner, then the column heads right-aligned), a
 /// rule, the rows (label, values %.6f, NaN as "-", negative zeros unsigned), a rule; rules as
 /// wide as the widest line. Label column max(10, widest corner/row label + 2), value columns
-/// max(12, widest column head + 2).
+/// max(12, widest column head + 2). With group (one id per row), a blank line separates
+/// rows whose ids differ, as append_pair_rows separates the pairs of one I.
 void append_value_table(std::string& buf, const std::string& corner,
                         const std::vector<std::string>& rows, const std::vector<std::string>& cols,
-                        const std::function<double(int, int)>& value);
+                        const std::function<double(int, int)>& value,
+                        const std::vector<int>& group = {});
 
 /// "Hamiltonian" subsection of SI cassette K (n_cassettes SI cassettes in the run): key/value
 /// lines of the dimensions (configurations, microstates, matrix elements), the largest
