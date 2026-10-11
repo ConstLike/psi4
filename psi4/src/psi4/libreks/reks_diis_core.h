@@ -56,8 +56,9 @@ class DiisCore {
     explicit DiisCore(int max_vectors) : max_vectors_(max_vectors) {}
 
     /// Appends error to the ring, setting last_max_error_ = max_k |error[k]|. Once the ring holds
-    /// max_vectors_ entries, overwrites the smallest-|q| slot. Precondition: every stored error
-    /// has the same length; err_size_ is taken from the last store and indexes every slot.
+    /// max_vectors_ entries, overwrites the oldest-seq slot: the ring is the sliding window of
+    /// the last max_vectors_ stores. Precondition: every stored error has the same length;
+    /// err_size_ is taken from the last store and indexes every slot.
     StoreResult store(std::vector<double> error) {
         const int n_err = static_cast<int>(error.size());
         last_max_error_ = n_err > 0 ? std::abs(error[C_IDAMAX(n_err, error.data(), 1)]) : 0.0;
@@ -73,17 +74,11 @@ class DiisCore {
             hist_.push_back(std::move(slot));
             sr.wrote = static_cast<int>(hist_.size()) - 1;
         } else {
-            int min_idx = 0;
-            double min_q = std::abs(hist_[0].q);
-            for (int i = 1; i < static_cast<int>(hist_.size()); ++i) {
-                double qi = std::abs(hist_[i].q);
-                if (qi < min_q) {
-                    min_q = qi;
-                    min_idx = i;
-                }
-            }
-            hist_[min_idx] = std::move(slot);
-            sr.wrote = min_idx;
+            int oldest = 0;
+            for (int i = 1; i < static_cast<int>(hist_.size()); ++i)
+                if (hist_[i].seq < hist_[oldest].seq) oldest = i;
+            hist_[oldest] = std::move(slot);
+            sr.wrote = oldest;
         }
         last_store_idx_ = sr.wrote;
         if (gram_err_size_ == err_size_)
@@ -348,7 +343,7 @@ class DiisCore {
 
     struct Slot {
         std::vector<double> error;
-        double q = 0.0;  ///< coefficient from the last extrapolate(), 0 until then
+        double q = 0.0;  ///< coefficient from the last extrapolate(), 0 until then; reported only
         long   seq = 0;  ///< store order (larger = newer); not the slot order once eviction starts
     };
 

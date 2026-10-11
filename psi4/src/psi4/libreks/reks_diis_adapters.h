@@ -358,7 +358,9 @@ class OrbAdapter final : public IEngineAdapter {
         engine_->store(std::move(cum_trial), error);
         std::vector<double> kappa_opt = engine_->extrapolate();
         const bool extrap_ok = !kappa_opt.empty();
-        if (!extrap_ok) kappa_opt = base_map(error, ctx);
+        const bool damp = damp_next_;
+        damp_next_ = false;
+        if (!extrap_ok) kappa_opt = base_map(error, ctx, damp);
 
         const bool capped = engine_->apply_step_cap(kappa_opt);
         if (capped && report::reports(4)) {
@@ -435,19 +437,15 @@ class OrbAdapter final : public IEngineAdapter {
         return p ? *p : empty;
     }
 
-    /// With damp_next_ set (by restart or retain-rewind), a damped Newton step (alpha*Newton,
-    /// alpha = orb_base_map_damp); otherwise the r-GDIIS cumulative trial (previous cumulative +
-    /// Newton).
-    std::vector<double> base_map(const std::vector<double>& nw, const StepContext& ctx) {
+    /// Base map from the current frame point: kappa = cum_kappa + alpha * Newton, alpha =
+    /// orb_base_map_damp on the step right after a restart or retain-rewind (damp), else 1.
+    static std::vector<double> base_map(const std::vector<double>& nw, const StepContext& ctx,
+                                        bool damp) {
+        const double alpha = damp ? ctx.orb_base_map_damp : 1.0;
+        const bool size_ok = ctx.cum_kappa && ctx.cum_kappa->size() == nw.size();
         std::vector<double> kappa(nw.size(), 0.0);
-        if (damp_next_) {
-            for (size_t k = 0; k < nw.size(); ++k) kappa[k] = ctx.orb_base_map_damp * nw[k];
-            damp_next_ = false;
-        } else {
-            const bool size_ok = ctx.cum_kappa && ctx.cum_kappa->size() == nw.size();
-            for (size_t k = 0; k < nw.size(); ++k)
-                kappa[k] = (size_ok ? (*ctx.cum_kappa)[k] : 0.0) + nw[k];
-        }
+        for (size_t k = 0; k < nw.size(); ++k)
+            kappa[k] = (size_ok ? (*ctx.cum_kappa)[k] : 0.0) + alpha * nw[k];
         return kappa;
     }
 
@@ -463,7 +461,7 @@ class OrbAdapter final : public IEngineAdapter {
     }
 
     OrbitalDIISEngine* engine_;
-    bool damp_next_ = false;  ///< next base map is damped (set by restart or retain-rewind)
+    bool damp_next_ = false;  ///< the next step damps its base map (set by restart or retain-rewind)
     unsigned long epoch_ = 0; ///< live anchor-frame identity; owned here, minted in reanchor
 };
 

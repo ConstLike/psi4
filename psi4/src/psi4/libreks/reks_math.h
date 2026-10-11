@@ -345,23 +345,28 @@ inline bool diis_bordered_coefficients(const double* G, int m,
     return true;
 }
 
-/// Pollock-Rebholz angle filter over a set of Pulay error vectors.
+/// Pollock-Rebholz angle filter over the difference columns of a set of Pulay error vectors.
 ///
-///   sigma_i = |orthogonal component of e_i vs span of newer survivors| / |e_i|
-///           = sin(angle to that span); drop e_i when sigma_i < angle_tol (near-collinear).
+///   d_i     = e_i - e_a,  a = newest (anchor)
+///   sigma_i = |orthogonal component of d_i vs span of newer surviving d| / |d_i|
+///           = sin(angle to that span); drop e_i when sigma_i < angle_tol.
 ///
-/// Swept newest-first (largest seq); the newest vector is the anchor, always kept
-/// (Pollock-Rebholz Thm 3.1 -> survivor Gram condition bounded). A vector whose norm
-/// exceeds 1/sqrt(stale_delta) times the newest is dropped before the angle test
-/// (Chupin stale-drop). survivors are returned in ascending physical-index order with
-/// co-sorted sigmas (anchor sigma = +inf). Empty survivors signals a zero-norm anchor.
+/// min |sum_i c_i e_i| s.t. sum_i c_i = 1 is min_g |e_a + sum_{i != a} g_i d_i|; the filter
+/// bounds the angles between the column-normalised d_i (Pollock-Rebholz Alg. 2.4).
+/// Swept newest-first (largest seq); the anchor is always kept. Before the angle test e_i is
+/// dropped when
+///   |e_i|^2 >= |e_a|^2 / stale_delta     (Chupin stale-drop), or
+///   |d_i|^2 <= |e_a|^2 / coeff_norm_max  (short difference: its LS coefficient
+///                                         |g_i| ~ |e_a| / |d_i| >= sqrt(coeff_norm_max)).
+/// Survivors are returned in ascending physical-index order with co-sorted sigmas
+/// (anchor sigma = +inf). Empty survivors signals a zero-norm anchor.
 ///
 /// E: n row pointers, E[i] = e_i and err_size long; seq[i]: store sequence of slot i.
 ///
 /// Ref: Pollock, S.; Rebholz, L. G. SIAM J. Sci. Comput. 2023, 45, A1571, Alg. 2.4
 ///      (angle filter); Chupin, M. et al. ESAIM: M2AN 2021, 55, 2785, Alg. 4 (stale-drop).
 inline void diis_angle_filter(const double* const* E, const long* seq, int n, int err_size,
-                              double angle_tol, double stale_delta,
+                              double angle_tol, double stale_delta, double coeff_norm_max,
                               std::vector<int>& survivors, std::vector<double>& sigmas,
                               std::vector<double>& q_scratch) {
     survivors.clear();
@@ -381,7 +386,7 @@ inline void diis_angle_filter(const double* const* E, const long* seq, int n, in
     }
     const double enew2 = norm2[anchor];
 
-    // Orthonormal residuals of the kept vectors, n x err_size, sized once so the row pointers
+    // Orthonormal residuals of the kept differences, n x err_size, sized once so the row pointers
     // taken below stay valid as n_q grows; only the first n_q rows are ever written.
     q_scratch.resize(static_cast<size_t>(n) * err_size);
     std::vector<double>& Q = q_scratch;
@@ -397,10 +402,19 @@ inline void diis_angle_filter(const double* const* E, const long* seq, int n, in
         if (idx != anchor && !(enorm > 0.0)) continue;
         if (!survivors.empty() && stale_delta * enorm * enorm >= enew2) continue;  // Chupin stale-drop
 
+        if (idx == anchor) {
+            sigmas.push_back(std::numeric_limits<double>::infinity());
+            survivors.push_back(idx);
+            continue;
+        }
+
         const double* ei = E[idx];
         C_DCOPY(err_size, const_cast<double*>(ei), 1, r.data(), 1);
-        // MODIFIED Gram-Schmidt: each projection is subtracted from the running r right
-        // after the preceding one, keeping orthogonality loss O(kappa).
+        C_DAXPY(err_size, -1.0, const_cast<double*>(E[anchor]), 1, r.data(), 1);
+        const double dnorm2 = C_DDOT(err_size, r.data(), 1, r.data(), 1);
+        if (coeff_norm_max * dnorm2 <= enew2) continue;  // short-difference drop
+        const double dnorm = std::sqrt(dnorm2);
+        // Modified Gram-Schmidt: projections are subtracted from the running r one by one.
         for (int q = 0; q < n_q; ++q) {
             double* qk = Q.data() + static_cast<size_t>(q) * err_size;
             const double proj = C_DDOT(err_size, r.data(), 1, qk, 1);
@@ -409,16 +423,14 @@ inline void diis_angle_filter(const double* const* E, const long* seq, int n, in
         // sqrt of the plain sum of squares, not C_DNRM2: the scaled recurrence returns
         // a slightly different value.
         const double rnorm = std::sqrt(C_DDOT(err_size, r.data(), 1, r.data(), 1));
-        const double sigma = rnorm / enorm;
+        const double sigma = rnorm / dnorm;
 
-        const bool keep = survivors.empty()  // anchor: kept unconditionally (rnorm == enorm > 0)
-                          || sigma >= angle_tol;
-        if (keep) {
+        if (sigma >= angle_tol) {
             // Element-wise divide, not a C_DSCAL by the reciprocal: that would add a rounding.
             double* qnew = Q.data() + static_cast<size_t>(n_q) * err_size;
             for (int k = 0; k < err_size; ++k) qnew[k] = r[k] / rnorm;
             ++n_q;
-            sigmas.push_back(survivors.empty() ? std::numeric_limits<double>::infinity() : sigma);
+            sigmas.push_back(sigma);
             survivors.push_back(idx);
         }
     }

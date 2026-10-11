@@ -2165,8 +2165,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Enable the angle filter with stale-drop in the GVB-DIIS conditioning chain, which is
             the identity on a well-conditioned Gram. Default true. !expert -*/
         options.add_bool("REKS_DIIS_COND_ANGLE_FILTER", true);
-        /*- Angle-filter cutoff c_s: minimum sin(angle) of a candidate error vector to the
-            kept span for the vector to be retained. Default 0.1. !expert -*/
+        /*- Angle-filter cutoff: minimum sine of the angle between e_i - e_newest and the span
+            of the already retained differences for error vector i to be kept. Default 0.1.
+            !expert -*/
         options.add_double("REKS_DIIS_COND_ANGLE_CUTOFF", 0.1);
         /*- Stale-drop threshold delta of the GVB-DIIS angle filter, dropping any error vector
             whose norm exceeds (1/sqrt(delta)) times the newest error norm, 0 = off.

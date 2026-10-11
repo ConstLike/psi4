@@ -69,12 +69,13 @@ class IConditioningPolicy {
     virtual int priority() const = 0;       ///< fixed chain slot (lower runs first)
 };
 
-/// Pollock-Rebholz angle filter with folded Chupin stale-drop. Prunes near-collinear survivors
-/// on the error subspace (MGS-on-E), co-pruning the matching weights.
+/// Pollock-Rebholz angle filter with folded Chupin stale-drop and short-difference drop
+/// (|d_i|^2 <= |e_newest|^2 / coeff_norm_max, d_i = e_i - e_newest). Prunes survivors whose
+/// differences d_i are near-collinear (MGS on the differences), co-pruning the matching weights.
 class AngleFilterPolicy : public IConditioningPolicy {
    public:
-    AngleFilterPolicy(double angle_tol, double stale_delta)
-        : angle_tol_(angle_tol), stale_delta_(stale_delta) {}
+    AngleFilterPolicy(double angle_tol, double stale_delta, double coeff_norm_max)
+        : angle_tol_(angle_tol), stale_delta_(stale_delta), coeff_norm_max_(coeff_norm_max) {}
 
     int priority() const override { return 20; }
 
@@ -94,7 +95,7 @@ class AngleFilterPolicy : public IConditioningPolicy {
         std::vector<int> kept_local;
         std::vector<double> sigmas;
         diis_angle_filter(subE.data(), subSeq.data(), m, v.err_size, angle_tol_, stale_delta_,
-                          kept_local, sigmas, q_scratch_);
+                          coeff_norm_max_, kept_local, sigmas, q_scratch_);
 
         ConditionedSystem out = in;
         out.survivors.clear();
@@ -109,6 +110,7 @@ class AngleFilterPolicy : public IConditioningPolicy {
    private:
     double angle_tol_;
     double stale_delta_;
+    double coeff_norm_max_;
     /// MGS scratch, persisted across refine() calls to avoid reallocation.
     mutable std::vector<double> q_scratch_;
 };
@@ -227,7 +229,8 @@ class ConditioningChain {
 inline ConditioningChain assemble_conditioning_chain(const DiisConfig& cfg) {
     ConditioningChain chain(cfg.kappa_bypass, cfg.svd_rcond, cfg.coeff_norm_max);
     if (cfg.cond_angle_filter)
-        chain.add(std::make_shared<AngleFilterPolicy>(cfg.angle_tol, cfg.stale_delta));
+        chain.add(std::make_shared<AngleFilterPolicy>(cfg.angle_tol, cfg.stale_delta,
+                                                      cfg.coeff_norm_max));
     if (cfg.cond_tikhonov)
         chain.add(std::make_shared<TikhonovPolicy>(cfg.tikhonov_scale));
     return chain;
