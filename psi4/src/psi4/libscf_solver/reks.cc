@@ -6727,7 +6727,7 @@ double REKS::active_pr_min() const {
     return pr_min;
 }
 
-// Pair rotation. For an orbital pair (a, b) of one gen-0 geminal, rotated as
+// Geminal delocalization. For an orbital pair (a, b) of one gen-0 geminal, rotated as
 //   a' = cos(th) a + sin(th) b,   b' = -sin(th) a + cos(th) b,
 // the Loewdin IPR of the pair is
 //   IPR_ab(th) = IPR_ab(0) + A (1 - cos 4th) + B sin 4th,
@@ -6738,10 +6738,10 @@ double REKS::active_pr_min() const {
 // to the minimum. Below r = 64 eps IPR_ab(0) the pair IPR is rotation-invariant to roundoff and the pair
 // is left alone. Jacobi sweeps over the pairs of every gen-0 geminal repeat until a sweep rotates nothing;
 // each rotation lowers the geminal IPR by 2 r x > r.
-bool REKS::pair_rotation_start() {
+bool REKS::geminal_deloc_start() {
     const int n_act = static_cast<int>(active_mo_indices_.size());
-    pair_rotation_C0_ = Ca_->clone();
-    pair_rotation_E0_ = energies_["REKS SA"];
+    geminal_deloc_C0_ = Ca_->clone();
+    geminal_deloc_E0_ = energies_["REKS SA"];
 
     auto pidx = [n_act](int i, int j) {
         if (i > j) std::swap(i, j);
@@ -6812,7 +6812,7 @@ bool REKS::pair_rotation_start() {
     }
 
     if (reports(2)) {
-        outfile->Printf("\n  ==> REKS Pair Rotation <==\n\n");
+        outfile->Printf("\n  ==> REKS Geminal Delocalization <==\n\n");
         if (rows.empty()) {
             outfile->Printf("    No geminal orbital pair with x > 1/2.\n\n");
         } else {
@@ -6832,20 +6832,20 @@ bool REKS::pair_rotation_start() {
 }
 
 // Keeps the rotated solution if converged with E_SA < E_SA(before) - E_CONVERGENCE; otherwise restores
-// the orbitals saved in pair_rotation_start. Returns true when the SCF restarts.
-bool REKS::pair_rotation_finish(bool converged) {
+// the orbitals saved in geminal_deloc_start. Returns true when the SCF restarts.
+bool REKS::geminal_deloc_finish(bool converged) {
     const double E1 = energies_["REKS SA"];
-    const bool keep = converged && E1 < pair_rotation_E0_ - options_.get_double("E_CONVERGENCE");
+    const bool keep = converged && E1 < geminal_deloc_E0_ - options_.get_double("E_CONVERGENCE");
     if (reports(2)) {
-        outfile->Printf("\n  ==> REKS Pair Rotation <==\n\n");
-        outfile->Printf("    E_SA before rotation   %20.12f\n", pair_rotation_E0_);
+        outfile->Printf("\n  ==> REKS Geminal Delocalization <==\n\n");
+        outfile->Printf("    E_SA before rotation   %20.12f\n", geminal_deloc_E0_);
         outfile->Printf("    E_SA after rotation    %20.12f%s\n", E1, converged ? "" : "  (not converged)");
         outfile->Printf("    %s\n\n", keep ? "Rotated solution kept (lower E_SA)."
                                           : "Rotated solution rejected; SCF restarts from the orbitals before "
                                             "the rotation.");
     }
     if (keep) return false;
-    restart_orbital_solvers(pair_rotation_C0_);
+    restart_orbital_solvers(geminal_deloc_C0_);
     return true;
 }
 

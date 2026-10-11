@@ -492,9 +492,9 @@ class REKS : public HF {
     /// iteration, no READ FON guess, Ca_ = C, iteration_ = -1. The FON is relaxed from these orbitals.
     void restart_orbital_solvers(const SharedMatrix& C);
 
-    /// Pair rotation: converged orbitals and SA energy before the rotation.
-    SharedMatrix pair_rotation_C0_;
-    double pair_rotation_E0_ = 0.0;
+    /// Geminal delocalization: converged orbitals and SA energy before the rotation.
+    SharedMatrix geminal_deloc_C0_;
+    double geminal_deloc_E0_ = 0.0;
 
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
     double gorb_rms(double gorb_fro) const { return gorb_fro / nmopi_[0]; }
@@ -722,14 +722,14 @@ class REKS : public HF {
         guess_fon_upper_[s][gen] = fon;
     }
 
-    /// REKS_PAIR_ROTATION, after the SCF converged: rotates every intra-geminal orbital pair whose
+    /// REKS_GEMINAL_DELOC, after the SCF converged: rotates every intra-geminal orbital pair whose
     /// Loewdin frame lies past the midpoint of its IPR rotation curve (x > 1/2) to the IPR minimum and
     /// restarts the orbital solvers from the rotated orbitals. False when no pair rotated.
-    bool pair_rotation_start();
+    bool geminal_deloc_start();
     /// After the SCF from the rotated orbitals: keeps it when converged with E_SA below the
     /// pre-rotation E_SA by more than E_CONVERGENCE; otherwise restarts the orbital solvers from the
     /// pre-rotation orbitals and returns true (one more SCF rebuilds that solution).
-    bool pair_rotation_finish(bool converged);
+    bool geminal_deloc_finish(bool converged);
 
     /// Total microstate count (Catalog basis).
     [[nodiscard]] int n_microstates() const {

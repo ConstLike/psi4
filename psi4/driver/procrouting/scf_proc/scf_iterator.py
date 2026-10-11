@@ -703,16 +703,16 @@ def scf_finalize_energy(self):
             core.print_out("    There's still a negative eigenvalue. Try modifying FOLLOW_STEP_SCALE\n")
             core.print_out("    or increasing MAX_ATTEMPTS (not available for PK integrals).\n")
 
-    # REKS pair rotation: SCF from the rotated orbitals; a rotated SCF that does not converge
-    # lower in E_SA is replaced by the SCF from the orbitals before the rotation.
-    if isinstance(self, core.REKS) and core.get_option('SCF', 'REKS_PAIR_ROTATION'):
-        if self.pair_rotation_start():
+    # REKS geminal delocalization: SCF from the rotated orbitals; a rotated SCF that does not
+    # converge lower in E_SA is replaced by the SCF from the orbitals before the rotation.
+    if isinstance(self, core.REKS) and core.get_option('SCF', 'REKS_GEMINAL_DELOC'):
+        if self.geminal_deloc_start():
             try:
                 self.iterations()
                 converged = True
             except SCFConvergenceError:
                 converged = False
-            if self.pair_rotation_finish(converged):
+            if self.geminal_deloc_finish(converged):
                 _iterate(self)
 
     # At this point, we are not doing any more SCF cycles

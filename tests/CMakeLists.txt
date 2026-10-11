@@ -121,7 +121,7 @@ foreach(test_name aediis-1
                   reks-wide-geminals
                   reks-shared-core-xc
                   reks-misc
-                  reks-pair-rotation
+                  reks-geminal-deloc
                   reks-input-errors
                   reks-c2h4-si-properties
                   reks-state-props-c2h4

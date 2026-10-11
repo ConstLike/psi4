@@ -1,4 +1,4 @@
-#! REKS_PAIR_ROTATION on 90 deg twisted C2H4 SSR(2,2)+T1: from the localized frame (the delocalized solution's active pair rotated by 45 deg, n = 2) every orbital solver ends at the lower delocalized solution reached by the 0 -> 90 deg chain (BH&HLYP, n = 1), and keeps the lower localized solution where it is the variational one (HF).
+#! REKS_GEMINAL_DELOC on 90 deg twisted C2H4 SSR(2,2)+T1: from the localized frame (the delocalized solution's active pair rotated by 45 deg, n = 2) every orbital solver ends at the lower delocalized solution reached by the 0 -> 90 deg chain (BH&HLYP, n = 1), and keeps the lower localized solution where it is the variational one (HF).
 
 import numpy as np
 
@@ -59,12 +59,12 @@ for method, basis, solvers in (("bhhlyp", "6-31g", ("ORBITAL", "CFM", "TRAH")), 
     for name in solvers:
         opts = SOLVERS[name]
         e_off, n_off, _ = reks(method, basis, c2h4(90), opts, seed)
-        e_on, n_on, _ = reks(method, basis, c2h4(90), {**opts, "reks_pair_rotation": True}, seed)
+        e_on, n_on, _ = reks(method, basis, c2h4(90), {**opts, "reks_geminal_deloc": True}, seed)
         compare_values(2.0, max(n_off, 2.0 - n_off), 4, f"{method} {name}: localized seed stays at n = 2")  #TEST
         if method == "bhhlyp":
             compare(True, e_off > e_deloc + 1.0e-3, f"{name}: localized solution above the delocalized one")  #TEST
-            compare_values(e_deloc, e_on, TOL_E, f"{name}: pair rotation reaches the delocalized solution")  #TEST
-            compare_values(1.0, n_on, 4, f"{name}: pair rotation, n = 1")  #TEST
+            compare_values(e_deloc, e_on, TOL_E, f"{name}: geminal delocalization reaches the delocalized solution")  #TEST
+            compare_values(1.0, n_on, 4, f"{name}: geminal delocalization, n = 1")  #TEST
         else:
             compare(True, e_off < e_deloc - 1.0e-3, f"hf {name}: localized solution below the delocalized one")  #TEST
             compare_values(e_off, e_on, TOL_E, f"hf {name}: rotated SCF rejected, localized solution kept")  #TEST

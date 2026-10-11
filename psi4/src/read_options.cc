@@ -2126,12 +2126,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             GVB-DIIS once REKS_GVB_DIIS_START and the formulation's activation gate are met.
             Default false. -*/
         options.add_bool("REKS_USE_TRAH", false);
-        /*- After the SCF converges, rotate every orbital pair of a generation-0 geminal whose
-            Loewdin frame lies past the midpoint between the minimum and the maximum of the pair's
-            atomic-population IPR along the pair rotation (x > 1/2) exactly to the IPR minimum,
-            converge the SCF again from the rotated orbitals, and keep the solution with the lower
-            SA-REKS energy. Default false. -*/
-        options.add_bool("REKS_PAIR_ROTATION", false);
+        /*- Delocalization trial of the generation-0 geminals after the SCF converges: every
+            orbital pair of a geminal whose Loewdin frame lies past the midpoint between the minimum
+            and the maximum of the pair's atomic-population IPR along the pair rotation (x > 1/2) is
+            rotated exactly to the IPR minimum (most delocalized frame), the SCF is converged again
+            from the rotated orbitals, and the solution with the lower SA-REKS energy is kept.
+            Default false. -*/
+        options.add_bool("REKS_GEMINAL_DELOC", false);
         /*- Use the GVB-DIIS accelerator for REKS orbital optimization, in the formulation
             selected by REKS_DIIS_FORMULATION. Default true. -*/
         options.add_bool("REKS_GVB_DIIS", true);
