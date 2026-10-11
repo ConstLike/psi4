@@ -40,7 +40,7 @@ from .constants import constants
 from .vecutil import *
 from .exceptions import *
 from .libmintscoordentry import NumberValue, VariableValue, CartesianEntry, ZMatrixEntry
-from .libmintspointgrp import SymmOps, similar, SymmetryOperation, PointGroup
+from .libmintspointgrp import SymmOps, similar, SymmetryOperation, PointGroup, PointGroups
 
 
 LINEAR_A_TOL = 1.0E-2  # When sin(a) is below this, we consider the angle to be linear
@@ -2519,6 +2519,12 @@ class LibmintsMolecule():
 
             if found:
                 pg_bits |= symm_bit[g]
+
+        # Operations passing tol one by one need not form a group (two mirrors pass, their product C2
+        # moves an off-axis atom twice as far): keep the largest group made of passing operations.
+        if pg_bits not in PointGroups.values():
+            pg_bits = max((bits for bits in PointGroups.values() if bits & ~pg_bits == 0),
+                          key=lambda bits: bin(bits).count('1'))
 
         return PointGroup(pg_bits)
 

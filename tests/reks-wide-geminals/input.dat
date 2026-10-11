@@ -161,6 +161,24 @@ def u3_full_s1():
 v, g_fd = directional_fd(h3p_c1, u3_full_s1)
 compare_values(g_fd, np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")  #TEST
 
+# FON box with margin 2e-2 (dependent occupation 2 - n_a - n_b >= 0.02): TRAH from the converged orbitals
+# descends to a minimum with the dependent occupation on the bound; GVB-DIIS (projected-Newton FON micro-solver)
+# started there stays on it.
+core.set_active_molecule(h3p_c1)
+reks(2, 3, [3], u3)
+energy("hf", return_wfn=True)[1].to_file("u3_c1_seed")
+e_box = {}
+for name, opts, seed in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": False}, "u3_c1_seed.npy"),
+                         ("GVB-DIIS CFM", {}, "u3_c1_trah.npy")):
+    reks(2, 3, [3], {**u3, **opts, "reks_fon_micro_bound_margin": 2e-2, "maxiter": 300})
+    e_box[name], wfn = energy("hf", return_wfn=True, restart_file=seed)
+    if name == "TRAH":
+        wfn.to_file("u3_c1_trah")
+    n_free = wfn.array_variable("REKS FON").np.ravel()
+    compare_values(0.02, 2.0 - n_free.sum(), 10,  #TEST
+                   f"u3 C1 {name}, margin 2e-2: dependent occupation on the bound")  #TEST
+compare_values(e_box["TRAH"], e_box["GVB-DIIS CFM"], 9, "u3 C1, margin 2e-2: E_SA GVB-DIIS = TRAH")  #TEST
+
 # reks23_u3, D3h H3+ at R_e and x2, default SA pool; at x2 E_SA(ORBITAL) = E_SA(CFM).
 for s in (1, 2):
     build_mol(f"h3p_s{s}", h3p(float(s)), "1 1")

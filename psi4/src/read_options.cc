@@ -2105,10 +2105,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             curvature is flipped, so the Newton step descends also at a saddle. Default 1e-8.
             !expert -*/
         options.add_double("REKS_FON_MICRO_MIN_EIGENVALUE", 1e-8);
-        /*- Interior margin of the SA-REKS SCF FON micro-solver box (GVB-DIIS path): the
-            solver optimizes FONs over [margin, 2 - margin] rather than the closed [0, 2], a
-            generation floor (REKS_N_FON and siblings) overriding its lower end. Must lie in
-            (0, 1). The TRAH step and the SI FON relaxation keep their own boxes. Default 1e-8.
+        /*- Interior margin of the SA-REKS SCF FON box: the FON micro-solver (GVB-DIIS path), the
+            TRAH step and the READ FON restore keep FONs in [margin, 2 - margin] rather than the
+            closed [0, 2], a generation floor (REKS_N_FON and siblings) overriding its lower end. A
+            FON pushed past its bound stops on it and counts as converged there. Must lie in (0, 1).
+            The SI FON relaxation keeps its own box. Default 1e-8.
             !expert -*/
         options.add_double("REKS_FON_MICRO_BOUND_MARGIN", 1e-8);
         /*- Boundary skin of the generation-0 FON multi-start scan: a converged seed whose FONs

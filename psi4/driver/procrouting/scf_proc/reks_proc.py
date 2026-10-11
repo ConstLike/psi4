@@ -503,9 +503,10 @@ def missing_restart_error(name, read_filename):
 def stage_restart_npy(molecule, restart_file, caller, announce=True):
     """Stage a user orbital .npy into the checkpoint the first SCF reads, set GUESS=READ.
 
-    findif points run as separate tasks that bypass energy()'s restart_file path, so
-    the file is copied to <prefix>.180.npy under the active WRITER_FILE_LABEL (caller
-    pins it). Non-.npy items ignored.
+    Each item is copied to <prefix>.180.npy under the active WRITER_FILE_LABEL.
+    Every item must name an existing .npy orbital file (`<item>` or `<item>.npy`);
+    otherwise raises ValidationError (not a .npy / wrong type) or FileNotFoundError
+    before any SCF.
     """
     restart_items = restart_file
     if not isinstance(restart_items, (list, tuple)):
@@ -513,10 +514,27 @@ def stage_restart_npy(molecule, restart_file, caller, announce=True):
     psi_scratch = core.IOManager.shared_object().get_default_path()
     prefix = os.path.split(os.path.abspath(core.get_writer_file_prefix(molecule.name())))[1]
     for item in restart_items:
-        is_numpy_file = (os.path.isfile(item) and item.endswith(".npy")) or os.path.isfile(item + ".npy")
-        if not is_numpy_file:
-            continue
+        if not isinstance(item, (str, os.PathLike)):
+            raise ValidationError(f"{caller}(restart_file={item!r}): restart_file takes the path of a .npy "
+                                  "orbital file written by wfn.to_file(), e.g. restart_file='orbitals.npy'.")
+        item = os.fspath(item)
         src = item if item.endswith(".npy") else item + ".npy"
+        if not os.path.isfile(src):
+            if os.path.isfile(item):
+                raise ValidationError(
+                    f"{caller}(restart_file='{item}'): not a .npy orbital file. {caller}() reads only the "
+                    ".npy file written by wfn.to_file(); binary checkpoints are read by energy() alone.")
+            raise FileNotFoundError(
+                f"{caller}(restart_file='{item}'): orbital file not found.\n"
+                f"  looked for: {os.path.abspath(src)}\n"
+                f"  current directory: {os.getcwd()}\n"
+                "The orbitals were asked to be read and there is nothing to read: the name is misspelt or the\n"
+                "path does not lead to the file. A relative path is taken from the current directory at the\n"
+                "moment of the call; a driver that changes directory (e.g. PyUNIxMD runs in its scratch\n"
+                "directory) needs an absolute path:\n"
+                "    seed = os.path.abspath('orbitals.npy')   # at the top of the script\n"
+                f"    psi4.{caller}(..., restart_file=seed)\n"
+                "The file is the one written by wfn.to_file('orbitals') (the .npy suffix is added).")
         shutil.copy(src, os.path.join(psi_scratch, prefix + ".180.npy"))
         core.set_local_option('SCF', 'GUESS', 'READ')
         if announce:

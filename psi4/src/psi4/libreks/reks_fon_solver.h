@@ -76,6 +76,68 @@ struct FonBlockSpec {
 /// bound, or a block sum this close to its budget, is on the facet.
 constexpr double kFacetWindow = 1e-10;
 
+/// Lower edge of a generation's FON box [lo, 2 - margin]: lo = floor (REKS_<G>_FON)
+/// if set (>= 0), else margin (REKS_FON_MICRO_BOUND_MARGIN).
+inline double fon_lower_bound(double floor, double margin) { return floor >= 0.0 ? floor : margin; }
+
+/// x <- P(x), the Euclidean projection onto the feasible set: per block the interval
+/// [lb, budget] (width 1) or the simplex {x_i >= lb_i, sum_i x_i <= budget} (width > 1).
+inline void project_fon_blocks(std::vector<double>& x, const std::vector<FonBlockSpec>& blocks) {
+    thread_local std::vector<double> sub;
+    for (const FonBlockSpec& b : blocks) {
+        if (b.width == 1) {
+            x[b.offset] = std::max(b.lb[0], std::min(b.budget, x[b.offset]));
+            continue;
+        }
+        sub.assign(x.begin() + b.offset, x.begin() + b.offset + b.width);
+        simplex::simplex_project(sub, b.lb, b.budget);
+        for (int i = 0; i < b.width; ++i) x[b.offset + i] = sub[i];
+    }
+}
+
+/// y = P(x - g), the projected-gradient point; returns the KKT residual ||y - x||.
+inline double fon_projected_step(const std::vector<double>& x, const std::vector<double>& g,
+                                 const std::vector<FonBlockSpec>& blocks, std::vector<double>& y) {
+    y.resize(x.size());
+    for (size_t i = 0; i < x.size(); ++i) y[i] = x[i] - g[i];
+    project_fon_blocks(y, blocks);
+    double s = 0.0;
+    for (size_t i = 0; i < x.size(); ++i) s += (y[i] - x[i]) * (y[i] - x[i]);
+    return std::sqrt(s);
+}
+
+/// Coordinate i held on its bound: g_i = 0, row and column i of H (n x n, row-major) zero, H_ii = 1.
+inline void freeze_coordinate(std::vector<double>& g, std::vector<double>& H, int n, int i) {
+    for (int k = 0; k < n; ++k) {
+        H[i * n + k] = 0.0;
+        H[k * n + i] = 0.0;
+    }
+    H[i * n + i] = 1.0;
+    g[i] = 0.0;
+}
+
+/// Sum facet over the coordinates F:  g <- P g,  H <- P H P,  P = I - u u^T,  u = 1_F / sqrt(|F|)
+/// (H n x n, row-major).
+inline void project_sum_facet(std::vector<double>& g, std::vector<double>& H, int n, const std::vector<int>& F) {
+    const double inv = 1.0 / static_cast<double>(F.size());
+    double gm = 0.0;
+    for (int i : F) gm += g[i];
+    gm *= inv;
+    for (int i : F) g[i] -= gm;
+    for (int k = 0; k < n; ++k) {
+        double cm = 0.0;
+        for (int i : F) cm += H[i * n + k];
+        cm *= inv;
+        for (int i : F) H[i * n + k] -= cm;
+    }
+    for (int i = 0; i < n; ++i) {
+        double rm = 0.0;
+        for (int k : F) rm += H[i * n + k];
+        rm *= inv;
+        for (int k : F) H[i * n + k] -= rm;
+    }
+}
+
 struct MicroSolverConfig {
     int max_nr_iter = 50;
     int max_ls_iter = 20;
@@ -151,7 +213,7 @@ public:
 
         MicroSolverResult result;
         result.fon = start;
-        project(result.fon, blocks);
+        project_fon_blocks(result.fon, blocks);
         std::vector<double>& x = result.fon;
 
         double E = obj.energy(x);
@@ -163,9 +225,7 @@ public:
         for (int iter = 0; iter < cfg.max_nr_iter; ++iter) {
             g = obj.gradient(x);
 
-            for (int i = 0; i < ndim_; ++i) y[i] = x[i] - g[i];
-            project(y, blocks);
-            const double r = distance(y, x);
+            const double r = fon_projected_step(x, g, blocks, y);
             result.residual = r;
 
             if (cfg.gradient_tol > 0.0 && r < cfg.gradient_tol) {
@@ -193,7 +253,7 @@ public:
 
             // Projected full step: the step test, and the energy-resolution test.
             for (int i = 0; i < ndim_; ++i) x_trial[i] = x[i] + d[i];
-            project(x_trial, blocks);
+            project_fon_blocks(x_trial, blocks);
             double dE_full = 0.0, sq_full = 0.0;
             for (int i = 0; i < ndim_; ++i) {
                 const double s = x_trial[i] - x[i];
@@ -226,7 +286,7 @@ public:
                         for (int i = 0; i < ndim_; ++i) {
                             x_trial[i] = x[i] + alpha * d[i];
                         }
-                        project(x_trial, blocks);
+                        project_fon_blocks(x_trial, blocks);
                         for (int i = 0; i < ndim_; ++i) {
                             const double s = x_trial[i] - x[i];
                             dE_lin += g[i] * s;
@@ -327,39 +387,15 @@ private:
         std::vector<double> g = g_in;
         std::vector<double> H = H_in;
 
-        for (int i = 0; i < n; ++i) {
-            if (!frozen[i]) continue;
-            for (int k = 0; k < n; ++k) {
-                H[i * n + k] = 0.0;
-                H[k * n + i] = 0.0;
-            }
-            H[i * n + i] = 1.0;
-            g[i] = 0.0;
-        }
+        for (int i = 0; i < n; ++i)
+            if (frozen[i]) freeze_coordinate(g, H, n, i);
         for (size_t b = 0; b < blocks.size(); ++b) {
             if (!sum_on[b]) continue;
             const FonBlockSpec& blk = blocks[b];
             std::vector<int> F;
             for (int c = 0; c < blk.width; ++c)
                 if (!frozen[blk.offset + c]) F.push_back(blk.offset + c);
-            if (F.empty()) continue;
-            const double inv = 1.0 / static_cast<double>(F.size());
-            double gm = 0.0;
-            for (int i : F) gm += g[i];
-            gm *= inv;
-            for (int i : F) g[i] -= gm;
-            for (int k = 0; k < n; ++k) {
-                double cm = 0.0;
-                for (int i : F) cm += H[i * n + k];
-                cm *= inv;
-                for (int i : F) H[i * n + k] -= cm;
-            }
-            for (int i = 0; i < n; ++i) {
-                double rm = 0.0;
-                for (int k : F) rm += H[i * n + k];
-                rm *= inv;
-                for (int k : F) H[i * n + k] -= rm;
-            }
+            if (!F.empty()) project_sum_facet(g, H, n, F);
         }
 
         if (n == 1) {
@@ -402,30 +438,9 @@ private:
         }
     }
 
-    static void project(std::vector<double>& x, const std::vector<FonBlockSpec>& blocks) {
-        // Scratch reused across blocks and calls; assign() overwrites it, so no
-        // state carries over.
-        thread_local std::vector<double> sub;
-        for (const FonBlockSpec& b : blocks) {
-            if (b.width == 1) {
-                x[b.offset] = std::max(b.lb[0], std::min(b.budget, x[b.offset]));
-                continue;
-            }
-            sub.assign(x.begin() + b.offset, x.begin() + b.offset + b.width);
-            simplex::simplex_project(sub, b.lb, b.budget);
-            for (int i = 0; i < b.width; ++i) x[b.offset + i] = sub[i];
-        }
-    }
-
     static double norm(const std::vector<double>& v) {
         double s = 0.0;
         for (double x : v) s += x * x;
-        return std::sqrt(s);
-    }
-
-    static double distance(const std::vector<double>& a, const std::vector<double>& b) {
-        double s = 0.0;
-        for (size_t i = 0; i < a.size(); ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
         return std::sqrt(s);
     }
 };

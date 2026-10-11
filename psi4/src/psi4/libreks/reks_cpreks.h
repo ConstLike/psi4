@@ -103,9 +103,9 @@ struct FonSystem {
 /// Build the FON block from the deck's v-range, each DOF classified against the
 /// box its optimizer converged it in: frozen when clamped on a box edge with
 /// the residual pushing through it, free when stationary within stat_tol in
-/// the DOF's own units. The SA box is the SCF's, [lo, sa_fon_ceiling]:
-/// ceiling = 2 - REKS_FON_MICRO_BOUND_MARGIN, lo = sa_fon_floor[gen] (REKS_<G>_FON)
-/// if >= 0, else 2 - ceiling (= the margin).
+/// the DOF's own units. The SA box is the SCF's,
+/// [fon_lower_bound(sa_fon_floor[gen], fon_margin), 2 - fon_margin] with
+/// sa_fon_floor = REKS_<G>_FON and fon_margin = REKS_FON_MICRO_BOUND_MARGIN.
 /// The relax box is fon_relax's. relax_pools[s] must be the SI pool of run sector
 /// s the energy run's fon_relax used (the deck derived relax_vars from it); every
 /// variable is read in its own sector's snapshot fon_state[s]. Throws on a DOF
@@ -117,7 +117,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::vector<studio::FONSnapshot>& fon_state,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
-                           double sa_fon_ceiling,
+                           double fon_margin,
                            double stat_tol = 1e-5);
 
 /// Y_m of every listed target of one SI cassette over the full flat v-range

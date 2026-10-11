@@ -52,7 +52,8 @@ struct TrahStepContext {
     studio::Reel& reel;                                    ///< E_L, C_L, F_MO_arows_*_L read; fon_state, trah_K, trah_Ca_act_rot written
     const std::vector<studio::FonBlock>& fon_blocks;       ///< (sector, gen) blocks; offsets reassigned on a local copy
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
-    SharedMatrix Ca;                                       ///< MO coefficients; active columns rotated in place
+    double fon_margin;                                     ///< FON box [fon_lower or margin, 2 - margin]
+    SharedMatrix Ca;                                     ///< MO coefficients; active columns rotated in place
     int Ncore;
     double x_alpha;                                        ///< hybrid exact-exchange coefficient
     bool read_guess;                                       ///< READ MO guess and a READ FON guess present on entry
@@ -68,14 +69,14 @@ struct TrahStepContext {
     std::function<void(std::vector<double>&, int)> ipr_hessian;  ///< adds the IPR Hessian into H (N x N)
     std::function<void(double)> ipr_report;                ///< IPR print with max|g_orb|; null = off
     std::function<std::vector<char>()> aa_frozen;          ///< same-role aa rotations (i<j packing), not stepped
-
-    bool clear_read_guess = false;                         ///< OUT: READ FON guess consumed by a boundary-trap escape
 };
 
-/// ||dE/dn|| over the free FON DOFs of every FON block, a DOF at its bound with the gradient
-/// pointing outward excluded: n >= 2 - 1e-8 with g < 0, n <= lo + 1e-8 with g > 0.
+/// Projected-gradient residual of the FONs, ||P(n - g) - n||, g = dE/dn, P the projection onto the FON
+/// box of fon_block_specs with lo = fon_lower[gen] if set, else margin, and budget 2 - margin.
+/// n - g inside the box -> |g|; FON on its bound with g pointing outward -> 0; otherwise the distance
+/// from n to the bound.
 double kkt_fon_gradient_norm(const std::vector<studio::FonBlock>& fon_blocks,
-                             const std::array<double, studio::kMaxGen>& fon_lower,
+                             const std::array<double, studio::kMaxGen>& fon_lower, double fon_margin,
                              const studio::Cassette& sa_cassette, const studio::Reel& reel);
 
 /// Ca(:, Ncore:Ncore+n_act) <- Ca(:, Ncore:Ncore+n_act) U, U n_act x n_act; scratch nso x n_act,
@@ -95,8 +96,6 @@ class TrahDriver {
 
    private:
     TRAHState state_;
-    /// READ guess with all FON pinned at a bound gave a zero step; the next call resets FON.
-    bool read_boundary_trap_ = false;
 };
 
 }  // namespace reks

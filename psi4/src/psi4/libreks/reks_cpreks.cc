@@ -262,8 +262,9 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::vector<studio::FONSnapshot>& fon_state,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
-                           double sa_fon_ceiling,
+                           double fon_margin,
                            double stat_tol) {
+    const double sa_fon_ceiling = 2.0 - fon_margin;
     // Variable classification: the KKT active set of the box [lo, hi] the
     // DOF's optimizer converged it in, read within that optimizer's own clamp
     // window w (the micro solver's facet window kFacetWindow; the SCF's TRAH
@@ -315,7 +316,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                     h_sa += w_K * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
                 const double p = fons.layers[gen][g].n[comp];
-                const double lo = (sa_fon_floor[gen] >= 0.0) ? sa_fon_floor[gen] : 2.0 - sa_fon_ceiling;
+                const double lo = fon_lower_bound(sa_fon_floor[gen], fon_margin);
                 switch (classify(p, lo, sa_fon_ceiling, kTrahWindow, g_sa, h_sa)) {
                     case Kind::Pinned:
                         outfile->Printf(

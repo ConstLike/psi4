@@ -490,9 +490,12 @@ class REKS : public HF {
 
     /// Per-generation FON lower bound, indexed by generation (0=n, 1=m, 2=u, ...).
     /// reks_fon_lower_[g] >= 0 pins active generation-g geminal FONs to
-    /// [reks_fon_lower_[g], 2]; < 0 disables. Set from REKS_<G>_FON options,
+    /// [reks_fon_lower_[g], 2 - fon_bound_margin_]; < 0 disables. Set from REKS_<G>_FON options,
     /// each defaulting to -1.
     std::array<double, reks::studio::kMaxGen> reks_fon_lower_{};
+    /// SCF FON box [floor_g or margin, 2 - margin], margin = REKS_FON_MICRO_BOUND_MARGIN; shared by the
+    /// FON micro-solver, the TRAH step and the READ-FON restore.
+    double fon_bound_margin_ = 1e-8;
 
 
     reks::ConvergenceTrace trace_;
@@ -597,11 +600,6 @@ class REKS : public HF {
         for (const auto& m : guess_fon_) if (m) return true;
         return false;
     }
-    /// Clear every sector's READ FON guess (boundary-trap escape).
-    void clear_read_fon_guess() {
-        for (auto& m : guess_fon_) m.reset();
-    }
-
     /// Allocates SCF matrices with beta aliased to alpha (REKS is restricted);
     /// sets the report level from REKS_REPORT_LEVEL, then dispatches to subclass_init().
     void reks_common_init();

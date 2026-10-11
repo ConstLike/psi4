@@ -28,6 +28,8 @@
 
 #include "reks_trah.h"
 
+#include "reks_fon_solver.h"
+#include "reks_fon_step.h"
 #include "reks_gradient_engine.h"
 #include "reks_math.h"
 #include "reks_objectives.h"
@@ -51,19 +53,19 @@ namespace reks {
 using report::reports;
 
 double kkt_fon_gradient_norm(const std::vector<studio::FonBlock>& fon_blocks,
-                             const std::array<double, studio::kMaxGen>& fon_lower,
+                             const std::array<double, studio::kMaxGen>& fon_lower, double fon_margin,
                              const studio::Cassette& sa_cassette, const studio::Reel& reel) {
     double norm_sq = 0.0;
     for (const auto& blk : fon_blocks) {
         if (blk.count == 0) continue;
-        const double lo = fon_lower[blk.gen] >= 0.0 ? fon_lower[blk.gen] : 0.0;
+        const double lo = fon_lower_bound(fon_lower[blk.gen], fon_margin);
         const auto g = REKSGradientEngine::compute_fon_gradient(blk.s, blk.gen, sa_cassette,
                                                                 reel.fon_state[blk.s], reel.E_L);
         const auto fon = fon_vector(reel, sa_cassette, blk.s, blk.gen);
-        for (int k = 0; k < blk.count; ++k) {
-            const bool locked = (fon[k] >= 2.0 - 1e-8 && g[k] < 0.0) || (fon[k] <= lo + 1e-8 && g[k] > 0.0);
-            if (!locked) norm_sq += g[k] * g[k];
-        }
+        std::vector<double> y;
+        const double r =
+            fon_projected_step(fon, g, fon_block_specs(sa_cassette, blk.s, blk.gen, lo, 2.0 - fon_margin), y);
+        norm_sq += r * r;
     }
     return std::sqrt(norm_sq);
 }
@@ -82,7 +84,6 @@ void rotate_active_columns(Matrix& Ca, int Ncore, int n_act, const Matrix& U, Sh
 void TrahDriver::configure() {
     state_ = TRAHState();
     state_.trust_radius = 0.1;
-    read_boundary_trap_ = false;
 }
 
 void TrahDriver::step(TrahStepContext& ctx) {
@@ -93,7 +94,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
     auto& reel = ctx.reel;
     const auto& active = ctx.active;
     const int iter = ctx.iteration;
-    bool read_guess = ctx.read_guess;
+    const bool read_guess = ctx.read_guess;
 
     int n_act = static_cast<int>(active.size());
     int n_rot = n_act * (n_act - 1) / 2;
@@ -104,11 +105,10 @@ void TrahDriver::step(TrahStepContext& ctx) {
     std::vector<studio::FonBlock> blocks = ctx.fon_blocks;
     int N = n_rot;
     for (auto& blk : blocks) { blk.offset = N; N += blk.count; }
-    // Per-generation FON floor: REKS_<G>_FON if set (>= 0), else open lower 0.
-    // Floors are uniform across sectors, so they key on generation only.
-    auto fon_floor = [&](int gen) {
-        return ctx.fon_lower[gen] >= 0.0 ? ctx.fon_lower[gen] : 0.0;
-    };
+    // FON box [fon_floor(gen), fon_ceiling]: floor = fon_lower_bound(REKS_<G>_FON, margin);
+    // ceiling = 2 - margin. Floors depend on generation only.
+    auto fon_floor = [&](int gen) { return fon_lower_bound(ctx.fon_lower[gen], ctx.fon_margin); };
+    const double fon_ceiling = 2.0 - ctx.fon_margin;
     // SA-sector and gen 0 (n, PPS) FON count.
     const int sa_s = cass.sector();
     const int n_fon = static_cast<int>(cass.geminals_active_gen(0).size());
@@ -169,7 +169,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
                 for (int j = 0; j < w; ++j) reel.fon_state[sa_s].layers[0][g].n[j] = centroid[j];
             }
         };
-        if (read_guess && !read_boundary_trap_) {
+        if (read_guess) {
             // FON already holds the restored READ guess; keep as-is.
             if (reports(4)) {
                 outfile->Printf(
@@ -179,19 +179,6 @@ void TrahDriver::step(TrahStepContext& ctx) {
                 for (size_t k = 0; k < fv.size(); ++k)
                     outfile->Printf(" %.10f", fv[k]);
                 outfile->Printf("\n");
-            }
-        } else if (read_guess && read_boundary_trap_) {
-            // READ boundary trap escape: prev step was zero (KKT + g_orb=0), so
-            // reset to equal occupancy and let TRAH explore the full landscape.
-            seed_gen0_equal_occupancy();
-            read_boundary_trap_ = false;
-            read_guess = false;
-            ctx.clear_read_guess = true;
-            if (reports(4)) {
-                auto ci_fon = fon_init_from_ci(sa_s, cass, reel.E_L, iter);
-                outfile->Printf("  [TRAH] iter=%d BOUNDARY TRAP ESCAPE: CI-init FON (raw):", iter);
-                for (size_t k = 0; k < ci_fon.size(); ++k) outfile->Printf(" %.6f", ci_fon[k]);
-                outfile->Printf(" -> reset to equal occupancy (explore full landscape)\n");
             }
         } else {
             // Cold path: CI-init from noisy early E_L is unreliable; start at
@@ -250,7 +237,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
         for (int k = 0; k < blk.count; ++k) x_current[blk.offset + k] = fv[k];
     }
 
-    // Bounds: kappa in [-max_kappa, max_kappa]; FON in [fon_floor(gen), 2].
+    // Bounds: kappa in [-max_kappa, max_kappa]; FON in [fon_floor(gen), fon_ceiling].
     double max_kappa = 0.3;
     std::vector<double> lower(N), upper(N);
     for (int i = 0; i < n_rot; ++i) {
@@ -261,33 +248,58 @@ void TrahDriver::step(TrahStepContext& ctx) {
         const double lo = fon_floor(blk.gen);
         for (int k = 0; k < blk.count; ++k) {
             lower[blk.offset + k] = lo;
-            upper[blk.offset + k] = 2.0;
+            upper[blk.offset + k] = fon_ceiling;
         }
     }
 
-    // KKT elimination: zero gradient/row/col for boundary-locked FON;
-    // prevents phantom leakage through H_of into other variables. Each
-    // generation honours its own lower bound (e.g. the REKS_M_FON floor on m).
+    // KKT elimination: a FON on a bound with the gradient pushing outward gets g = 0, zero
+    // Hessian row/column and unit diagonal, so it does not couple into other variables.
+    std::vector<char> fon_locked(N, 0);
     for (const auto& blk : blocks) {
         const std::string chan = studio::fon_channel_name(blk.gen, blk.s);
         for (int k = 0; k < blk.count; ++k) {
             int idx = blk.offset + k;
             double fon_k = x_current[idx];
             double g_fon_k = gh.g[idx];
-            bool locked_upper = (fon_k >= upper[idx] - 1e-8) && (g_fon_k < 0);
-            bool locked_lower = (fon_k <= lower[idx] + 1e-8) && (g_fon_k > 0);
+            bool locked_upper = (fon_k >= upper[idx] - kFacetWindow) && (g_fon_k < 0);
+            bool locked_lower = (fon_k <= lower[idx] + kFacetWindow) && (g_fon_k > 0);
             if (locked_upper || locked_lower) {
-                gh.g[idx] = 0.0;
-                for (int j = 0; j < N; ++j) {
-                    gh.H[idx * N + j] = 0.0;
-                    gh.H[j * N + idx] = 0.0;
-                }
-                gh.H[idx * N + idx] = 1.0;
+                fon_locked[idx] = 1;
+                freeze_coordinate(gh.g, gh.H, N, idx);
                 if (reports(4)) {
                     outfile->Printf("  [TRAH] iter=%d KKT-eliminate %sfon%d (f=%.6f, g=%+.6f)\n",
                                     iter, chan.c_str(), k, fon_k, g_fon_k);
                 }
             }
+        }
+    }
+
+    // Sum facet of a wide geminal (sum of its free occupations at fon_ceiling, i.e. the dependent
+    // occupation at its bound) with the gradient pushing outward (mean_F g < 0 over the free coordinates F
+    // not locked above): the step is restricted to the facet. With u = 1_F / sqrt(|F|) and P = I - u u^T on F,
+    //   g <- P g,   H <- P H P + u u^T,
+    // so the normal component of the Newton step vanishes and couplings leak only within the facet.
+    for (const auto& blk : blocks) {
+        for (const auto& spec : fon_block_specs(cass, blk.s, blk.gen, fon_floor(blk.gen), fon_ceiling, blk.offset)) {
+            if (spec.width < 2) continue;
+            std::vector<int> F;
+            double sum = 0.0, g_mean = 0.0;
+            for (int c = 0; c < spec.width; ++c) {
+                const int idx = spec.offset + c;
+                sum += x_current[idx];
+                if (!fon_locked[idx]) F.push_back(idx);
+            }
+            if (F.empty() || spec.budget - sum > kFacetWindow) continue;
+            for (int idx : F) g_mean += gh.g[idx];
+            g_mean /= static_cast<double>(F.size());
+            if (g_mean >= 0.0) continue;
+            project_sum_facet(gh.g, gh.H, N, F);
+            const double inv = 1.0 / static_cast<double>(F.size());
+            for (int a : F)
+                for (int b : F) gh.H[a * N + b] += inv;
+            if (reports(4))
+                outfile->Printf("  [TRAH] iter=%d KKT-eliminate %s sum facet at offset %d (sum=%.6f, mean g=%+.6f)\n",
+                                iter, studio::fon_channel_name(blk.gen, blk.s).c_str(), spec.offset, sum, g_mean);
         }
     }
 
@@ -378,7 +390,8 @@ void TrahDriver::step(TrahStepContext& ctx) {
                 double fon = x_current[idx];
                 double s_fon = step_result.step[idx];
                 double fon_new = fon + s_fon;
-                if (std::abs(s_fon) < 1e-12 && (fon >= 2.0 - 1e-8 || fon <= 1e-8)) {
+                if (std::abs(s_fon) < 1e-12 &&
+                    (fon >= upper[idx] - kFacetWindow || fon <= lower[idx] + kFacetWindow)) {
                     outfile->Printf(" %sfon%d=%.4f(clamped,delta=0)", chan.c_str(), k, fon);
                 } else {
                     outfile->Printf(" %sfon%d=%.4f->%.4f(delta=%+.6f)", chan.c_str(), k, fon, fon_new, s_fon);
@@ -390,25 +403,6 @@ void TrahDriver::step(TrahStepContext& ctx) {
         for (int c = n_rot; c < N; ++c) s_fon_sq += step_result.step[c] * step_result.step[c];
         double s_total = std::sqrt(s_orb_sq + s_fon_sq);
         outfile->Printf(" orb_frac=%.4f\n", s_total > 1e-15 ? std::sqrt(s_orb_sq) / s_total : 0.0);
-    }
-
-    // READ boundary trap: zero step + all-FON KKT-locked = wrong basin.
-    if (read_guess && !state_.initialized) {
-        double step_norm_trap = 0.0;
-        for (int i = 0; i < N; ++i) step_norm_trap += step_result.step[i] * step_result.step[i];
-        step_norm_trap = std::sqrt(step_norm_trap);
-        if (step_norm_trap < 1e-10) {
-            read_boundary_trap_ = true;
-            // Do NOT mark initialized; CI-init must re-run.
-            if (reports(4)) {
-                outfile->Printf(
-                    "  [TRAH] iter=%d BOUNDARY TRAP DETECTED: ||step||=%.2e, "
-                    "will restart FON via CI-init on next iteration\n",
-                    iter, step_norm_trap);
-            }
-            timer_off("REKS: combined_step");
-            return;
-        }
     }
 
     // Store |g|^2 and its step-predicted value after the step.
@@ -470,10 +464,9 @@ void TrahDriver::step(TrahStepContext& ctx) {
         state_.prev_step_on_boundary = step_result.step_on_boundary;
     }
 
-    // Apply FON step, one block per (sector, generation): fon_post = clamp(fon_pre
-    // + step, [0,2]). Margin guard caps the first entry into the margin zone at
-    // +/- fon_bnd_margin from a bound; once inside, small steps reach it naturally.
-    constexpr double fon_bnd_margin = 1e-8;
+    // Apply FON step, one block per (sector, generation): fon_post = P(fon_pre + step), P the
+    // projection onto the FON box of the micro-solver (per geminal: free occupations >= fon_floor(gen),
+    // their sum <= fon_ceiling); a FON pushed past its bound stops on it.
     std::vector<std::vector<double>> fon_pre(blocks.size()), fon_post(blocks.size());
     for (size_t bi = 0; bi < blocks.size(); ++bi) {
         const auto& blk = blocks[bi];
@@ -481,16 +474,9 @@ void TrahDriver::step(TrahStepContext& ctx) {
         fon_post[bi].resize(blk.count);
         for (int k = 0; k < blk.count; ++k) {
             fon_pre[bi][k] = x_current[blk.offset + k];
-            double new_fon = fon_pre[bi][k] + step_result.step[blk.offset + k];
-            new_fon = std::max(0.0, std::min(2.0, new_fon));
-            if (new_fon >= 2.0 - fon_bnd_margin && fon_pre[bi][k] < 2.0 - fon_bnd_margin) {
-                new_fon = 2.0 - fon_bnd_margin;
-            }
-            if (new_fon <= fon_bnd_margin && fon_pre[bi][k] > fon_bnd_margin) {
-                new_fon = fon_bnd_margin;
-            }
-            fon_post[bi][k] = new_fon;
+            fon_post[bi][k] = fon_pre[bi][k] + step_result.step[blk.offset + k];
         }
+        project_fon_blocks(fon_post[bi], fon_block_specs(cass, blk.s, blk.gen, fon_floor(blk.gen), fon_ceiling));
         set_fon_vector(reel, cass, blk.s, blk.gen, fon_post[bi]);
     }
 

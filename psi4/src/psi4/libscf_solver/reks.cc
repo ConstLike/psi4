@@ -915,9 +915,9 @@ void REKS::guess() {
     // gen 0 from guess_fon_[s], gen >= 1 from guess_fon_upper_[s][gen]. src[r][k] =
     // free occupation n[r] of active geminal k (r < width_k - 1; rows short of that
     // read 0), the dependent n[width-1] = 2 - sum_r n[r]. Free occupations clamp into
-    // (0, 2); a column-count mismatch clears that generation's guess.
+    // the SCF box [margin, 2 - margin]; a column-count mismatch clears that generation's guess.
     if (catalog_.loaded()) {
-        constexpr double fon_bnd_margin = 1e-8;
+        const double fon_bnd_margin = fon_bound_margin_;
         // One entry "n: n_a = 1.970714, n_b = 1.390406" per restored FON set, each value
         // labelled by its active orbital.
         std::vector<std::string> restored;
@@ -2209,6 +2209,7 @@ void REKS::reks_common_init() {
     const double fon_bound_margin = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
     if (!(fon_bound_margin > 0.0 && fon_bound_margin < 1.0))
         reks::report::input_error("REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).", false);
+    fon_bound_margin_ = fon_bound_margin;
     const double fon_floor_max = 2.0 - fon_bound_margin;
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
         char up = static_cast<char>(reks::studio::generation_letter(gen) - 'a' + 'A');
@@ -4544,7 +4545,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
         deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
-        fon_micro_cfg_.upper_bound);
+        fon_bound_margin_);
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
@@ -5767,7 +5768,8 @@ void REKS::form_F() {
         F_gen_ = build_generalized_fock();
         f_gen_fresh = true;
         trah_gorb_norm_ = compute_full_gradient_norm(F_gen_, same_role_aa_frozen());
-        trah_gfon_norm_ = reks::kkt_fon_gradient_norm(fon_blocks_, reks_fon_lower_, sa_cassette_, reel_);
+        trah_gfon_norm_ =
+            reks::kkt_fon_gradient_norm(fon_blocks_, reks_fon_lower_, fon_bound_margin_, sa_cassette_, reel_);
     }
 
     assemble_F_reks();
@@ -6098,6 +6100,7 @@ void REKS::form_C_step(double shift) {
                                   reel_,
                                   fon_blocks_,
                                   reks_fon_lower_,
+                                  fon_bound_margin_,
                                   Ca_,
                                   Ncore_,
                                   functional_->x_alpha(),
@@ -6116,7 +6119,6 @@ void REKS::form_C_step(double shift) {
             ctx.ipr_report = [this](double g_orb_max) { print_ipr_iteration_diagnostic(iteration_, g_orb_max); };
         ctx.aa_frozen = [this]() { return same_role_aa_frozen(); };
         trah_->step(ctx);
-        if (ctx.clear_read_guess) clear_read_fon_guess();
     }
 
     int N = nmopi_[0];

@@ -58,6 +58,7 @@
 #include <sstream>
 #include <regex>
 #include <array>
+#include <bitset>
 
 #include "psi4/libpsi4util/PsiOutStream.h"
 
@@ -1933,6 +1934,20 @@ std::shared_ptr<PointGroup> Molecule::find_highest_point_group(double tol) const
         if (found) {
             pg_bits |= symm_bit[g];
         }
+    }
+
+    // Operations passing tol one by one need not form a group (two mirrors pass, their product C2
+    // moves an off-axis atom twice as far): keep the largest group made of passing operations.
+    // Order = qcdb PointGroups, so both pick the same group on a tie.
+    const std::array<unsigned char, 16> groups = {
+        PointGroups::C1,  PointGroups::Ci,   PointGroups::C2X,  PointGroups::C2Y,  PointGroups::C2Z,  PointGroups::CsZ,
+        PointGroups::CsY, PointGroups::CsX,  PointGroups::D2,   PointGroups::C2vX, PointGroups::C2vY, PointGroups::C2vZ,
+        PointGroups::C2hX, PointGroups::C2hY, PointGroups::C2hZ, PointGroups::D2h};
+    if (std::find(groups.begin(), groups.end(), pg_bits) == groups.end()) {
+        unsigned char best = PointGroups::C1;
+        for (unsigned char bits : groups)
+            if ((bits & ~pg_bits) == 0 && std::bitset<8>(bits).count() > std::bitset<8>(best).count()) best = bits;
+        pg_bits = best;
     }
 
     auto pg = std::make_shared<PointGroup>(pg_bits);

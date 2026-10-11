@@ -1,5 +1,7 @@
 #! REKS input errors: malformed REKS/SA/SI decks and refused driver requests raise naming the offending option; REKS wavefunction accessors and catalog probes.
 
+import shutil
+
 import numpy as np
 import psi4
 
@@ -232,6 +234,13 @@ DRIVER_CASES = [
      reks_call(restart_file=GUESS)),
     ("read_puream", {'basis': 'cc-pvtz', 'puream': False}, ["PUREAM", "28 basis-function rows"],
      reks_call(restart_file=GUESS_TZ)),
+    # restart_file naming no file stops before any SCF
+    ("restart_missing_gradient", {}, ["gradient(restart_file='missing_orbitals.npy')", "orbital file not found"],
+     reks_call(fn=psi4.gradient, restart_file="missing_orbitals.npy")),
+    ("restart_missing_optimize", {}, ["optimize(restart_file='missing_orbitals')", "missing_orbitals.npy"],
+     reks_call(fn=psi4.optimize, restart_file="missing_orbitals")),
+    ("restart_missing_hessian", {}, ["hessian(restart_file='missing_orbitals.npy')", "os.path.abspath"],
+     reks_call(fn=psi4.hessian, restart_file="missing_orbitals.npy")),
 ]
 
 n_raised = 0
@@ -271,6 +280,20 @@ psi4.energy('hf', molecule=rhf_molecule, return_wfn=True)[1].to_file(GUESS_TZ)
 
 for label, opts, wants, call in DRIVER_CASES:
     run_case(label, dict({'reks': [2, 2]}, **opts), wants, H2_FRAME, 1, call)
+
+# restart_file names starting with no/on/yes/true/off stay file names: the same guess under three names
+# gives the same REKS(2,2) energy.
+e_named = {}
+for name in (GUESS, "normal.npy", "one.npy"):
+    if name != GUESS:
+        shutil.copyfile(GUESS, name)
+    psi4.core.clean()
+    psi4.core.clean_options()
+    named_molecule = psi4.geometry(f"0 1\n{H2_FRAME}", name="named_restart")
+    psi4.set_options(dict(BASE, reks=[2, 2]))
+    e_named[name] = psi4.energy('hf', molecule=named_molecule, restart_file=name)
+for name in ("normal.npy", "one.npy"):
+    compare_values(e_named[GUESS], e_named[name], 9, f"restart_file={name!r} read as a file")  #TEST
 
 # He2 REKS(2,2) 6-31G (one core orbital, active MO columns [1, 2]) from a 2-orbital STO-3G RHF guess.
 HE2_FRAME = HE2 + "\nno_com\nno_reorient"

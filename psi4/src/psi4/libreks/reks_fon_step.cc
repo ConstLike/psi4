@@ -232,19 +232,21 @@ bool FonStep::relax(FonStepContext& ctx) {
             auto obj  = build_geminal_objective(sec, 0, cass, snap, reel.E_L);
             FONMicroSolver init_solver(n_dof_s);
 
-            // One simplex block per geminal, over its free vars
-            // [off, off + width_g - 1) of the flat FON vector.
             MicroSolverConfig init_blk_cfg = init_cfg;
-            for (int off = 0, gi = 0; gi < P_s; ++gi) {
-                const int wf = cass.geminal_width(gen0[gi]) - 1;
-                init_blk_cfg.blocks.push_back({off, wf, init_blk_cfg.upper_bound,
-                                               std::vector<double>(wf, init_blk_cfg.lower_bound)});
-                off += wf;
-            }
+            init_blk_cfg.blocks =
+                fon_block_specs(cass, sec, 0, init_blk_cfg.lower_bound, init_blk_cfg.upper_bound);
 
+            // Boundary: a free occupation within bnd_skin of 0 or 2, or the dependent occupation
+            // 2 - sum of a wide geminal's free occupations within bnd_skin of 0.
             auto is_boundary = [&](const std::vector<double>& f) {
                 for (int p = 0; p < n_dof_s; ++p)
                     if (std::min(f[p], 2.0 - f[p]) <= bnd_skin) return true;
+                for (const FonBlockSpec& b : init_blk_cfg.blocks) {
+                    if (b.width < 2) continue;
+                    double sum = 0.0;
+                    for (int c = 0; c < b.width; ++c) sum += f[b.offset + c];
+                    if (2.0 - sum <= bnd_skin) return true;
+                }
                 return false;
             };
 
@@ -337,11 +339,8 @@ bool FonStep::relax(FonStepContext& ctx) {
         return true;
     }
 
-    // Box [lo, 2 - margin]: lo = REKS_<G>_FON if set (>= 0), else the margin.
+    // Box [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
     const double fon_upper = cfg_.upper_bound;
-    auto fon_lower = [&](int gen) {
-        return ctx.fon_lower[gen] >= 0.0 ? ctx.fon_lower[gen] : cfg_.lower_bound;
-    };
 
     // gen-0 crossing record, keyed by the aggregate pair position (union of all
     // sectors' gen-0 pairs); ORs across sectors that share the pair.
@@ -364,7 +363,7 @@ bool FonStep::relax(FonStepContext& ctx) {
             if (Pg == 0) continue;  // no active geminals: skip the zero-dim DSYEV.
             const int n_dof_gen = n_free_fon_dofs(sec, gen, cass);
 
-            const double lo = fon_lower(gen);
+            const double lo = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
             std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
 
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
@@ -374,14 +373,7 @@ bool FonStep::relax(FonStepContext& ctx) {
             MicroSolverConfig cfg = cfg_;
             cfg.lower_bound = lo;
             cfg.collect_history = reports(5);
-            // One simplex block per geminal, over its free vars
-            // [off, off + width_g - 1) of the flat FON vector.
-            for (int off = 0, gi = 0; gi < Pg; ++gi) {
-                const int wf = cass.geminal_width(gem[gi]) - 1;
-                cfg.blocks.push_back({off, wf, cfg.upper_bound,
-                                      std::vector<double>(wf, cfg.lower_bound)});
-                off += wf;
-            }
+            cfg.blocks = fon_block_specs(cass, sec, gen, lo, cfg.upper_bound);
 
             auto res = solver.solve(obj, x0, cfg);
 
