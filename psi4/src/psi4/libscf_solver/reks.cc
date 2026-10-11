@@ -3693,6 +3693,9 @@ REKS::ResponseRequest REKS::parse_response_request() const {
     {
         Data& src = options_["SI_REKS_GRAD"];
         const int n = static_cast<int>(src.size());
+        if (n > static_cast<int>(si_cassettes_.size()))
+            reks::report::input_error("SI_REKS_GRAD: " + std::to_string(n) + " order list(s) for " +
+                                      std::to_string(si_cassettes_.size()) + " SI cassette(s).");
         req.grad_orders.reserve(n);
         for (int i = 0; i < n; ++i) {
             if (src[i].type() != "array")
