@@ -315,7 +315,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                     h_sa += w_K * diag_d2H(sa_cassette, K, E_L, d2C);
                 }
                 const double p = fons.layers[gen][g].n[comp];
-                const double lo = std::max(sa_fon_floor[gen], 0.0);
+                const double lo = (sa_fon_floor[gen] >= 0.0) ? sa_fon_floor[gen] : 2.0 - sa_fon_ceiling;
                 switch (classify(p, lo, sa_fon_ceiling, kTrahWindow, g_sa, h_sa)) {
                     case Kind::Pinned:
                         outfile->Printf(
@@ -3178,8 +3178,7 @@ std::vector<std::vector<double>> solve_gcr_block(
 
     // Jacobi preconditioner: |diagonal| of the 1e + Schur channels (floored
     // in A.diagonal()); the relative floor keeps a zero row finite. dmax is
-    // also the scale of A_eff (a lower bound of its 2-norm) for the
-    // null-direction test below.
+    // also the scale of A_eff for the null-direction test below.
     const std::vector<double> diag = A.diagonal();
     std::vector<double> dpre(static_cast<size_t>(n));
     double dmax = 0.0;
@@ -3189,18 +3188,24 @@ std::vector<std::vector<double>> solve_gcr_block(
     auto norm2 = [n](const std::vector<double>& v) {
         return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
-    // eta = nq/q0 carries the apply's roundoff eps as relative error eps/eta;
-    // per step |a| this offsets the recursive residual by |a| eps/eta, so over
-    // a solve (sum|a| ~ |b|) recursive and explicit residuals part by
-    // |b| eps/eta. Below tol*max(1,|b|) needs eta > eps*min(|b|,1)/tol; the
-    // cap keeps eta ~ 1 (independent directions) safe at tight tol.
-    const double eta_dep =
-        std::min(1.0e-2, 10.0 * std::numeric_limits<double>::epsilon() / tol);
+    // Roundoff: a direction accepted at eta = nq/q0 is rescaled by 1/nq, so
+    // its stored image errs by ~eps |A| / (eta q0); the recursive residual
+    // drifts from b - A Z by eps |A| sum_j |a_j| / (eta_j q0_j) over a cycle.
+    // eta_dep bounds 1/eta (the cap keeps eta ~ 1 safe at tight tol); the
+    // explicit check restarts the search space from b - A Z.
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double eta_dep = std::min(1.0e-2, 10.0 * eps / tol);
+    // Explicit-residual floor (apply roundoff ~eps |A| |Z_t|): target t closes
+    // at max(thresh_t, floor_t), floor_t = c_floor eps anorm |Z_t|,
+    // anorm = max(dmax, max |A d| over unit search directions).
+    const double c_floor = 10.0;
+    double anorm = dmax;
 
     // Solve A Z = -RHS per target: b_t = -RHS_t, residual r_t = b_t - A Z_t;
     // a zero RHS is solved by Z = 0 without entering the loop.
     std::vector<std::vector<double>> b(static_cast<size_t>(nT)), R(static_cast<size_t>(nT));
     std::vector<double> thresh(static_cast<size_t>(nT), 0.0), rhs_norm(static_cast<size_t>(nT), 0.0);
+    std::vector<double> rfloor(static_cast<size_t>(nT), 0.0);
     std::vector<char> live(static_cast<size_t>(nT), 0);
     for (int t = 0; t < nT; ++t) {
         Z[t].assign(static_cast<size_t>(n), 0.0);
@@ -3215,13 +3220,14 @@ std::vector<std::vector<double>> solve_gcr_block(
     auto active_targets = [&]() {
         std::vector<int> act;
         for (int t = 0; t < nT; ++t)
-            if (live[t] && norm2(R[t]) > thresh[t]) act.push_back(t);
+            if (live[t] && norm2(R[t]) > std::max(thresh[t], rfloor[t])) act.push_back(t);
         return act;
     };
 
     // Shared search space: rows of P (directions) and Q = A P (orthonormal
-    // images), flat [m][n]. Every target's Z_t = sum_j (q_j . b_t) p_j is its
-    // least-squares solution over span{p_j}; R_t is the matching residual.
+    // images), flat [m][n]. From the cycle start (Z0_t, R0_t), every target's
+    // Z_t = Z0_t + sum_j (q_j . R0_t) p_j is its least-squares solution over
+    // Z0_t + span{p_j}; R_t is the matching residual.
     std::vector<double> P, Q;
     int m = 0;
     // Projects q onto the complement of span{Q} (twice: classical
@@ -3267,9 +3273,10 @@ std::vector<std::vector<double>> solve_gcr_block(
         std::vector<int> act = active_targets();
         if (act.empty()) {
             // Explicit residuals of every live target from one batched apply
-            // of the solutions: B(Z_t) and the reported norm; a target whose
-            // recursive residual drifted below threshold goes on from the
-            // explicit one.
+            // of the solutions: B(Z_t), the reported norm and the roundoff
+            // floor. If a target's explicit residual is above
+            // max(thresh, floor), every live target goes on from its explicit
+            // residual in a fresh search space.
             std::vector<std::vector<double>> Zl;
             std::vector<int> lt;
             for (int t = 0; t < nT; ++t)
@@ -3288,14 +3295,18 @@ std::vector<std::vector<double>> solve_gcr_block(
                 ++tr[t].applies;
                 for (int i = 0; i < n; ++i) R[t][i] = b[t][i] - AZ[k][i];
                 resid_norms[t] = norm2(R[t]);
+                rfloor[t] = c_floor * eps * anorm * norm2(Z[t]);
                 max_r = std::max(max_r, resid_norms[t]);
                 Bs[t] = Bl[k];
             }
             act = active_targets();
             if (print_lvl > 1)
-                outfile->Printf("      (explicit residuals: max |R| = %.3e, %zu target(s) above threshold)\n",
+                outfile->Printf("      (explicit residuals: max |R| = %.3e, %zu target(s) open)\n",
                                 max_r, act.size());
             if (act.empty()) break;
+            P.clear();
+            Q.clear();
+            m = 0;
         }
         if (round >= max_iter) {
             double max_r = 0.0, max_th = 0.0;
@@ -3364,6 +3375,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             // direction whose image vanishes on the scale of A_eff is a null
             // direction, whose least-squares step would be unbounded.
             const double q0 = norm2(q);
+            anorm = std::max(anorm, q0);
             orthogonalize(d, q);
             const double nq = norm2(q);
             if (nq <= std::max(eta_dep * q0, 1e-12 * dmax)) {
@@ -3392,7 +3404,8 @@ std::vector<std::vector<double>> solve_gcr_block(
             msg << std::scientific;
             msg.precision(3);
             msg << "REKS cpreks::solve_gcr_block: no new search direction at round " << round + 1
-                << " (A_eff singular on the search space; degenerate SA solution; max |R| = "
+                << " (every proposed direction is dependent on the search space or null on the scale"
+                << " of A_eff; max |R| = "
                 << max_r << " over " << act.size() << " open target(s)).";
             throw PSIEXCEPTION(msg.str());
         }
@@ -3414,7 +3427,19 @@ std::vector<std::vector<double>> solve_gcr_block(
     }
     n_rounds = round;
 
-    if (print_lvl) outfile->Printf("%s      Z-vectors converged in %d iterations.\n", rule.c_str(), round);
+    if (print_lvl) {
+        int at_floor = 0;
+        double max_floor_r = 0.0;
+        for (int t = 0; t < nT; ++t)
+            if (live[t] && resid_norms[t] > thresh[t]) {
+                ++at_floor;
+                max_floor_r = std::max(max_floor_r, resid_norms[t]);
+            }
+        outfile->Printf("%s      Z-vectors converged in %d iterations.\n", rule.c_str(), round);
+        if (at_floor)
+            outfile->Printf("      %d target(s) closed at the roundoff floor %g eps |A| |Z| (max |R| = %.3e).\n",
+                            at_floor, c_floor, max_floor_r);
+    }
 
     // Z-vector profile (reks_debug > 0): applies = columns of A_eff, rounds =
     // batched applies, the search-space dimension, the RHS Gram spectrum and
