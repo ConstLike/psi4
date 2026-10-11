@@ -61,10 +61,9 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
     gvb_gate_streak_req_ = cfg.gate_streak;
     cfm_activation_gorb_ = cfg.cfm_activation_gorb;
     activation_gradient_ = cfg.activation_gradient;
-    // The adjudication band is the quadratic-model energy of one Newton step at
-    // curvature guard_band_B, the guard's own threshold.
+    // Adjudication band = max(e_convergence, model energy decrease of the Newton step at the best iterate).
     outcome_guard_.configure(cfg.e_convergence, dcfg.fon_branch_tol,
-                             dcfg.guard_band_B, dcfg.guard_latch_grace, dcfg.restart_budget,
+                             dcfg.guard_latch_grace, dcfg.restart_budget,
                              dcfg.mon_progress_eps, dcfg.guard_landing_rtol,
                              dcfg.mon_nonmonotone_m);
 
@@ -430,7 +429,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         snap_ctx.Ca_ref = &Ca_ref_;
         snap_ctx.cum_kappa = &orbital_diis_cum_kappa_;
         gvb_best_engine_memento_ = diis_controller_.active()->snapshot(snap_ctx);
-        outcome_guard_.on_capture(gvb_best_E_, gvb_best_gorb_);
+        outcome_guard_.on_capture(gvb_best_E_, gvb_best_gorb_, gvb_best_gorb_ / ctx.nmo < gvb_d_conv_);
     }
 
     if (!gvb_null_step_) {
@@ -462,6 +461,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         step_ctx.n_fon_dbg         = fon_dbg.empty() ? nullptr : &fon_dbg;
 
         StepResult sr = diis_controller_.step(step_ctx);
+        if (gvb_best_iter_ == ctx.iteration) outcome_guard_.on_best_model_decrease(sr.model_decrease);
         gvb_prev_did_extrap_         = sr.extrap_ok;
         orbital_cap_fired_this_iter_ = sr.cap_fired;
     } else {

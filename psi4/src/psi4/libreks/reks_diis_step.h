@@ -43,7 +43,7 @@ namespace reks {
 ///   CurvatureProvider::prepare  -> per-block tables of h_ii
 ///   assemble_B                  -> B = -h/2 + gamma
 ///   DenominatorPolicy::shape    -> denom = -max(|B|, B_floor)
-///   raw_step                    -> A / denom
+///   raw_step                    -> A / denom, model_dE += |A * raw|
 ///
 /// Tables hold h_ii = -H_ii, the negated frozen-Fock 1e orbital-Hessian diagonal,
 /// so assemble_B yields B_1e = +H_ii/2.
@@ -186,8 +186,12 @@ class DenominatorPolicy {
     double b_floor_ = DiisConfig{}.B_floor;
 };
 
-/// Newton step for one rotation.
-inline double raw_step(double A, double denom) { return A / denom; }
+/// Newton step for one rotation; adds its model energy decrease |A raw| = A^2 / |denom| to model_dE.
+inline double raw_step(double A, double denom, double& model_dE) {
+    const double raw = A / denom;
+    model_dE += std::abs(A * raw);
+    return raw;
+}
 
 /// Per-block Frobenius norms and max|g| of the orbital gradient, accumulated beside the
 /// running total of orbital_gradient_norm().

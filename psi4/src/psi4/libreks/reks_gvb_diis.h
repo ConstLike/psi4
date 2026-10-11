@@ -119,6 +119,11 @@ class GVBDIISEngine {
         corr.gamma_ca = &gamma_ca;
 
         const DenominatorPolicy denom_policy(config_);
+        // Model energy decrease of the Newton step, sum_i |A_i raw_i| = sum_i A_i^2 / |denom_i|.
+        last_model_decrease_ = 0.0;
+        auto step_term = [this](double A, double denom) {
+            return raw_step(A, denom, last_model_decrease_);
+        };
 
         // Active-active off-diag (Eq. 3.15b').
         {
@@ -143,7 +148,7 @@ class GVBDIISEngine {
                     bool clamped = denom_policy.clamped(B);
 
                     double gap = static_cast<double>(aj - ai) * ls;
-                    Fg[ai][aj] = raw_step(A, denom) * gap;
+                    Fg[ai][aj] = step_term(A, denom) * gap;
                     Fg[aj][ai] = Fg[ai][aj];
 
                     if (report::reports(4)) {
@@ -178,7 +183,7 @@ class GVBDIISEngine {
                 bool clamped = denom_policy.clamped(B);
 
                 double gap = static_cast<double>(a - c) * ls;
-                Fg[c][a] = raw_step(A, denom) * gap;
+                Fg[c][a] = step_term(A, denom) * gap;
                 Fg[a][c] = Fg[c][a];
 
                 if (report::reports(5)) {
@@ -207,7 +212,7 @@ class GVBDIISEngine {
                     bool clamped = denom_policy.clamped(B);
 
                     double gap = static_cast<double>(v - c) * ls;
-                    Fg[c][v] = raw_step(A, denom) * gap;
+                    Fg[c][v] = step_term(A, denom) * gap;
                     Fg[v][c] = Fg[c][v];
 
                     if (report::reports(5)) {
@@ -238,7 +243,7 @@ class GVBDIISEngine {
                     bool clamped = denom_policy.clamped(B);
 
                     double gap = static_cast<double>(v - a) * ls;
-                    Fg[a][v] = raw_step(A, denom) * gap;
+                    Fg[a][v] = step_term(A, denom) * gap;
                     Fg[v][a] = Fg[a][v];
 
                     if (report::reports(5)) {
@@ -357,11 +362,15 @@ class GVBDIISEngine {
     /// DIIS coefficients c_i from the last extrapolate() call, slot-indexed.
     std::vector<double> last_coefficients() const { return core_.last_coefficients(); }
 
+    /// Model energy decrease of the Newton step of the last build_multishell_fock().
+    double last_model_decrease() const { return last_model_decrease_; }
+
    private:
     DiisConfig config_;
     DiisCore core_;
     ConditioningChain chain_;
     std::vector<SharedMatrix> F_AO_;       ///< F^g (AO) payload, keyed by core slot
+    mutable double last_model_decrease_ = 0.0;
 };
 
 }  // namespace reks

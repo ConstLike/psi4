@@ -7063,7 +7063,6 @@ void REKS::build_orbital_solvers() {
     dcfg.mon_suppress_window = options_.get_int("REKS_DIIS_MON_SUPPRESS_WINDOW");
     dcfg.mon_nonmonotone_m = options_.get_int("REKS_DIIS_MON_NONMONOTONE_M");
     dcfg.guard_latch_grace = options_.get_int("REKS_DIIS_GUARD_LATCH_GRACE");
-    dcfg.guard_band_B      = options_.get_double("REKS_DIIS_GUARD_BAND_B");
     dcfg.guard_landing_rtol = options_.get_double("REKS_DIIS_GUARD_LANDING_TOLERANCE");
     dcfg.mon_progress_eps  = options_.get_double("REKS_DIIS_MON_PROGRESS_EPS");
     dcfg.fon_branch_tol    = options_.get_double("REKS_DIIS_FON_BRANCH_CUTOFF");

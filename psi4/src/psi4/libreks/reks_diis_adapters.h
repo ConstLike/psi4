@@ -81,9 +81,10 @@ struct StepContext {
 struct StepResult {
     bool extrap_ok = false;  ///< an extrapolated step was taken (vs the base map)
     bool cap_fired = false;  ///< ORB step cap fired this step
+    double model_decrease = 0.0;  ///< model energy decrease of the Newton step at this iterate
 };
 
-/// Frame captured for an A9 rewind. Empty for CFM, whose AO history is frame-free.
+/// Frame captured for a rewind. Empty for CFM, whose AO history is frame-free.
 struct EngineMemento {
     SharedMatrix        Ca_ref;      ///< ORB frame anchor; null for CFM
     std::vector<double> cum_kappa;   ///< ORB cumulative kappa
@@ -250,7 +251,7 @@ class CfmAdapter final : public IEngineAdapter {
                 outfile->Printf("\n");
             }
         }
-        return {extrap_ok, false};
+        return {extrap_ok, false, engine_->last_model_decrease()};
     }
 
     /// AO error is frame-independent: a restart is a plain history clear.
@@ -387,7 +388,7 @@ class OrbAdapter final : public IEngineAdapter {
         ctx.reel_F_reks->copy(F_reks_AO);
         (*ctx.Fa)->copy(ctx.reel_F_reks);
         (*ctx.Fb)->copy(*ctx.Fa);
-        return {extrap_ok, capped};
+        return {extrap_ok, capped, engine_->last_model_decrease()};
     }
 
     /// cum_kappa is frame-relative: restart clears history AND re-anchors the frame to the current

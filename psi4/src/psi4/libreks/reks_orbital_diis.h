@@ -207,13 +207,15 @@ class OrbitalDIISEngine {
         const DenominatorPolicy denom_policy(config_);
         const bool sat = config_.two_level_saturation;
 
+        // Model energy decrease of the Newton step: sum_i |A_i raw_i| = sum_i A_i^2 / |denom_i|.
+        last_model_decrease_ = 0.0;
         // Raw Newton step x = A/denom; two_level_saturation bounds it with the eigenvector
         // angle of a 2-level rotation:
         //   small x: 0.5*atan(2x) ~= x - 4x^3/3 + ...   (Newton recovers)
         //   large x: 0.5*atan(2x) -> sign(x) * pi/4      (saturates)
         auto step_value = [&](double A, double B_total) -> double {
             const double denom = denom_policy.shape(B_total);
-            double raw = raw_step(A, denom);
+            const double raw = raw_step(A, denom, last_model_decrease_);
             return sat ? 0.5 * std::atan(2.0 * raw) : raw;
         };
 
@@ -229,7 +231,7 @@ class OrbitalDIISEngine {
             const double denom = denom_policy.shape(B_total);
             outfile->Printf("  %-4s %5d %5d  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %s\n",
                             blk, p, q, A, B_1e, B_total - B_1e, B_total, denom, kap,
-                            (sat && std::abs(kap) < std::abs(raw_step(A, denom))) ? "YES" : "no");
+                            (sat && std::abs(kap) < std::abs(A / denom)) ? "YES" : "no");
         };
 
         // Block 0: core-active
@@ -449,11 +451,15 @@ class OrbitalDIISEngine {
 
     std::vector<double> last_coefficients() const { return core_.last_coefficients(); }
 
+    /// Model energy decrease of the last compute_newton_rotation() step.
+    double last_model_decrease() const { return last_model_decrease_; }
+
    private:
     DiisConfig config_;
     DiisCore core_;
     ConditioningChain chain_;
     std::vector<std::vector<double>> cum_kappa_;  ///< cumulative-kappa payload, keyed by core slot
+    mutable double last_model_decrease_ = 0.0;
 };
 
 }  // namespace reks

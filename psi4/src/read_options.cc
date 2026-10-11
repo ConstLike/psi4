@@ -2213,10 +2213,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Consecutive basin-false iterations after which the GVB-DIIS OutcomeGuard clears its
             basin latch. Default 3. !expert -*/
         options.add_int("REKS_DIIS_GUARD_LATCH_GRACE", 3);
-        /*- Curvature B of the GVB-DIIS OutcomeGuard adjudication band
-            band = max(E_CONVERGENCE, g_best^2 / (2 B)), below which an energy departure is not a
-            verdict. Default 0.1. !expert -*/
-        options.add_double("REKS_DIIS_GUARD_BAND_B", 0.1);
         /*- Relative tolerance of the GVB-DIIS rewind-landing fingerprint match: a landing repeats
             when the best SA energy and the best orbital gradient norm both reproduce the recorded
             landing to within it. Default 1e-12. !expert -*/

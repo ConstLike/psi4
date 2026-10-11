@@ -37,24 +37,23 @@
 namespace psi {
 namespace reks {
 
-/// Outcome-state adjudicator: the energy-band departure verdicts (basin transition B vs
-/// localization signature S) and the restart budget. E_sa and fon_disp (FON displacement from
-/// the best iterate) enter through observe(); E_best and g_best are the on_capture() mirrors;
-/// tau_E, theta_f and band_B come from configure().
+/// Energy-band departure verdicts (basin transition B vs localization signature S) and the
+/// restart budget. fon_disp = FON displacement from the best iterate; E_best, g_best = energy
+/// and orbital gradient of the captured best iterate.
 ///
-///   band = max(tau_E, g_best^2 / (2 band_B))   [g^2/(2B): quadratic-model energy at curvature B]
+///   dE_best = sum_i A_i^2 / |denom_i|           [model energy decrease of the Newton step at best]
+///   band = max(tau_E, dE_best)
 ///   B    = (E_sa <= E_best - band) AND (fon_disp >= theta_f)
 ///   S    = (E_sa <  E_best - band) AND (fon_disp <  theta_f)
-///          AND (g_best^2 / (2 band_B) <= tau_E)          [stationary-grade best]
+///          AND (best met the SCF orbital-gradient convergence criterion)   [stationary best]
 /// Both are false while best is unset.
 class OutcomeGuard {
    public:
-    void configure(double tau_E, double theta_f, double band_B, int latch_grace,
+    void configure(double tau_E, double theta_f, int latch_grace,
                    int restart_budget, double progress_eps, double landing_rtol,
                    int nonmonotone_m) {
         tau_e_ = tau_E;
         theta_f_ = theta_f;
-        band_b_ = band_B;
         latch_grace_ = latch_grace;
         restart_budget_ = restart_budget;
         progress_eps_ = progress_eps;
@@ -98,13 +97,19 @@ class OutcomeGuard {
         }
     }
 
-    void on_capture(double E_sa, double gorb) {
+    /// converged: the captured iterate meets the SCF orbital-gradient convergence criterion.
+    void on_capture(double E_sa, double gorb, bool converged) {
         // Reset the restart streak only on a relative gorb drop >= progress_eps_.
         if (best_gorb_mirror_ >= 0.0 && gorb <= (1.0 - progress_eps_) * best_gorb_mirror_)
             restarts_since_improvement_ = 0;
         best_e_sa_ = E_sa;
         best_gorb_mirror_ = gorb;
+        best_converged_ = converged;
+        best_model_de_ = 0.0;
     }
+
+    /// Model energy decrease of the Newton step at the best iterate captured this iteration.
+    void on_best_model_decrease(double dE) { best_model_de_ = dE; }
 
     /// Precondition: called only after a basin transition (B) has fired.
     void on_best_invalidated() {
@@ -165,9 +170,7 @@ class OutcomeGuard {
 
     bool best_set() const { return best_gorb_mirror_ >= 0.0; }
 
-    double band() const {
-        return std::max(tau_e_, best_gorb_mirror_ * best_gorb_mirror_ / (2.0 * band_b_));
-    }
+    double band() const { return std::max(tau_e_, best_model_de_); }
 
     bool b_raw() const {
         return have_cur_ && best_set() && cur_e_sa_ <= best_e_sa_ - band() &&
@@ -176,13 +179,11 @@ class OutcomeGuard {
 
     bool s_raw() const {
         return have_cur_ && best_set() && cur_e_sa_ < best_e_sa_ - band() &&
-               cur_fon_disp_ < theta_f_ &&
-               best_gorb_mirror_ * best_gorb_mirror_ / (2.0 * band_b_) <= tau_e_;
+               cur_fon_disp_ < theta_f_ && best_converged_;
     }
 
     double tau_e_ = 1e-7;
     double theta_f_ = 0.1;
-    double band_b_ = 0.1;
     int    latch_grace_ = 3;
     int    restart_budget_ = 2;
     double progress_eps_ = 1e-2;
@@ -191,6 +192,8 @@ class OutcomeGuard {
 
     double best_e_sa_ = 0.0;
     double best_gorb_mirror_ = -1.0;  ///< < 0 marks best unset; best_e_sa_ is meaningless then
+    double best_model_de_ = 0.0;      ///< model energy decrease of the Newton step at the best iterate
+    bool   best_converged_ = false;   ///< the best iterate met the SCF orbital-gradient criterion
     bool   basin_latch_ = false;
     int    latch_clear_streak_ = 0;
     int    b_fire_count_ = 0;
