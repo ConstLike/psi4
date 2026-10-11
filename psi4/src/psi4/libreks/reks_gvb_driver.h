@@ -81,10 +81,6 @@ struct GvbFockContext {
     double x_alpha;                                   ///< exact-exchange coefficient of the gamma vectors
     std::function<SharedMatrix()> build_F_gen;        ///< generalized Fock at the current MOs
     std::function<std::vector<char>()> aa_frozen;     ///< aa pairs out of the CFM gate gradient (i<j packing)
-    /// IPR basin guard: stateful, called at most once per on_fock, on the monitor-review path only.
-    std::function<bool()> ipr_basin_guard;
-    std::function<void(std::vector<double>&)> ipr_diag_aa;  ///< IPR Hessian aa diagonal for the step
-    std::function<void(const SharedMatrix&)> ipr_report;    ///< IPR iteration print at F_gen; null = off
 };
 
 /// GVB-DIIS (Muller, R. P. et al. J. Chem. Phys. 1994, 100, 1226), ORBITAL engine by default (Ionova, I. V.;

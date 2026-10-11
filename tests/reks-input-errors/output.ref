@@ -94,7 +94,6 @@ CASES = [
     # option ranges
     ("report_level", {'reks': [2, 2], 'reks_report_level': 9}, ["REKS_REPORT_LEVEL", "got 9"], H2, 1),
     ("interp_delta", {'reks': [2, 2], 'reks_fon_interp_delta': -0.1}, ["REKS_FON_INTERP_DELTA"], H2, 1),
-    ("ipr_negative", {'reks': [2, 2], 'reks_deloc_ipr_penalty': -0.1}, ["REKS_DELOC_IPR_PENALTY"], H2, 1),
     ("print_states", {'reks': [2, 2], 'si_reks_print_states': -2}, ["SI_REKS_PRINT_STATES", "-2"], H2, 1),
     ("overlap_cutoff", {'reks': [2, 2], 'si_reks_overlap_cutoff': 0.0}, ["SI_REKS_OVERLAP_CUTOFF"], H2, 1),
     ("gate_streak", {'reks': [2, 2], 'reks_gvb_diis': True, 'reks_gvb_gate_streak': 0},
@@ -247,17 +246,13 @@ DRIVER_CASES = [
     ("property_response", {}, ["'DIPOLE_POLARIZABILITIES'", "linear-response"],
      reks_call(fn=psi4.properties, properties=['dipole_polarizabilities'])),
     ("grad_dertype", {}, ["dertype 2", "REKS"], reks_call(fn=psi4.gradient, dertype=2)),
-    ("grad_si_mgga_cd_ipr", {'si_reks_grad': [[0]], 'scf_type': 'cd', 'reks_deloc_ipr_penalty': 0.01},
-     ["SI-REKS", "m06-l (MGGA)", "SCF_TYPE CD", "REKS_DELOC_IPR_PENALTY", "dertype=0"],
+    ("grad_si_mgga_cd", {'si_reks_grad': [[0]], 'scf_type': 'cd'},
+     ["SI-REKS", "m06-l (MGGA)", "SCF_TYPE CD", "dertype=0"],
      reks_call('m06-l', fn=psi4.gradient)),
     ("grad_si_catalog_pool", {'reks': [14, 14], 'si_reks_grad': [[0]], 'si_reks_configs': []},
      ["SI-REKS", "no gradient catalog", "SI_REKS_CONFIGS empty"], reks_call(fn=psi4.gradient)),
     ("grad_sa_dt1_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD"], reks_call(fn=psi4.gradient, dertype=1)),
-    ("grad_sa_dt1_ipr", {'reks_deloc_ipr_penalty': 0.01}, ["SA-REKS", "REKS_DELOC_IPR_PENALTY"],
-     reks_call(fn=psi4.gradient, dertype=1)),
     ("grad_sa_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD", "dertype=0"], reks_call(fn=psi4.gradient)),
-    ("grad_sa_ipr", {'reks_deloc_ipr_penalty': 0.01}, ["SA-REKS", "REKS_DELOC_IPR_PENALTY", "dertype=0"],
-     reks_call(fn=psi4.gradient)),
     # GUESS_ACTIVE_WINDOW against the READ guess
     ("window_needs_read", {'guess_active_window': ['HOMO', 'LUMO']}, ["GUESS_ACTIVE_WINDOW", "GUESS READ"],
      reks_call()),
@@ -1591,87 +1586,6 @@ Scratch directory: /tmp/psi4_scratch/
 
   interp_delta raised RuntimeError: Fatal Error: REKS input error: REKS_FON_INTERP_DELTA must be >= 0.
     interp_delta: 'REKS_FON_INTERP_DELTA'.................................................PASSED
-
-Scratch directory: /tmp/psi4_scratch/
-   => Libint2 <=
-
-    Primary   basis highest AM E, G, H:  6, 6, 3
-    Auxiliary basis highest AM E, G, H:  7, 7, 4
-    Onebody   basis highest AM E, G, H:  -, -, -
-    Solid Harmonics ordering:            Gaussian
-
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:22:18 2026
-
-   => Loading Basis Set <=
-
-    Name: 6-31G(D)
-    Role: ORBITAL
-    Keyword: BASIS
-    atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
-
-
-         ---------------------------------------------------------
-                                   SCF
-               by Justin Turney, Rob Parrish, Andy Simmonett
-                          and Daniel G. A. Smith
-                             REKS Reference
-                        1 Threads,    500 MiB Core
-         ---------------------------------------------------------
-
-  ==> Geometry <==
-
-    Molecular point group: c1
-    Full point group: D_inf_h
-
-    Geometry (in Angstrom), charge = 0, multiplicity = 1:
-
-       Center              X                  Y                   Z               Mass       
-    ------------   -----------------  -----------------  -----------------  -----------------
-         H            0.000000000000     0.000000000000    -0.800000000000     1.007825032230
-         H            0.000000000000     0.000000000000     0.800000000000     1.007825032230
-
-  Running in c1 symmetry.
-
-  Rotational constants: A = ************  B =     13.06777  C =     13.06777 [cm^-1]
-  Rotational constants: A = ************  B = 391761.80194  C = 391761.80194 [MHz]
-  Nuclear repulsion =    0.330735756668750
-
-  Charge       = 0
-  Multiplicity = 1
-  Electrons    = 2
-  Nalpha       = 1
-  Nbeta        = 1
-
-  ==> Algorithm <==
-
-  SCF Algorithm Type is PK.
-  DIIS disabled.
-  MOM disabled.
-  Fractional occupation disabled.
-  Guess Type is SAD.
-  Energy threshold   = 1.00e-06
-  Density threshold  = 1.00e-06
-  Integral threshold = 1.00e-12
-
-  ==> Primary Basis <==
-
-  Basis Set: 6-31G(D)
-    Blend: 6-31G(D)
-    Number of shells: 4
-    Number of basis functions: 4
-    Number of Cartesian functions: 4
-    Spherical Harmonics?: false
-    Max angular momentum: 0
-
-
-  ========================= REKS INPUT ERROR =========================
-  REKS_DELOC_IPR_PENALTY must be >= 0.
-  ====================================================================
-
-
-  ipr_negative raised RuntimeError: Fatal Error: REKS input error: REKS_DELOC_IPR_PENALTY must be >= 0.
-    ipr_negative: 'REKS_DELOC_IPR_PENALTY'................................................PASSED
 
 Scratch directory: /tmp/psi4_scratch/
    => Libint2 <=
@@ -12074,12 +11988,11 @@ Scratch directory: /tmp/psi4_scratch/
 
 Scratch directory: /tmp/psi4_scratch/
 
-  grad_si_mgga_cd_ipr raised ValidationError: gradient: the analytic SI-REKS gradient is unavailable with functional m06-l (MGGA); SCF_TYPE CD; REKS_DELOC_IPR_PENALTY != 0. Use 'dertype=0' (finite differences):
-    grad_si_mgga_cd_ipr: 'SI-REKS'........................................................PASSED
-    grad_si_mgga_cd_ipr: 'm06-l (MGGA)'...................................................PASSED
-    grad_si_mgga_cd_ipr: 'SCF_TYPE CD'....................................................PASSED
-    grad_si_mgga_cd_ipr: 'REKS_DELOC_IPR_PENALTY'.........................................PASSED
-    grad_si_mgga_cd_ipr: 'dertype=0'......................................................PASSED
+  grad_si_mgga_cd raised ValidationError: gradient: the analytic SI-REKS gradient is unavailable with functional m06-l (MGGA); SCF_TYPE CD. Use 'dertype=0' (finite differences):
+    grad_si_mgga_cd: 'SI-REKS'............................................................PASSED
+    grad_si_mgga_cd: 'm06-l (MGGA)'.......................................................PASSED
+    grad_si_mgga_cd: 'SCF_TYPE CD'........................................................PASSED
+    grad_si_mgga_cd: 'dertype=0'..........................................................PASSED
 
 Scratch directory: /tmp/psi4_scratch/
 
@@ -12096,23 +12009,10 @@ Scratch directory: /tmp/psi4_scratch/
 
 Scratch directory: /tmp/psi4_scratch/
 
-  grad_sa_dt1_ipr raised ValidationError: gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the SA-REKS energy but not to the analytic gradient. Use 'dertype=0' (finite differences).
-    grad_sa_dt1_ipr: 'SA-REKS'............................................................PASSED
-    grad_sa_dt1_ipr: 'REKS_DELOC_IPR_PENALTY'.............................................PASSED
-
-Scratch directory: /tmp/psi4_scratch/
-
   grad_sa_cd raised ValidationError: gradient: the analytic SA-REKS gradient is unavailable with SCF_TYPE CD. Use 'dertype=0' (finite differences):
     grad_sa_cd: 'SA-REKS'.................................................................PASSED
     grad_sa_cd: 'SCF_TYPE CD'.............................................................PASSED
     grad_sa_cd: 'dertype=0'...............................................................PASSED
-
-Scratch directory: /tmp/psi4_scratch/
-
-  grad_sa_ipr raised ValidationError: gradient: the analytic SA-REKS gradient is unavailable with REKS_DELOC_IPR_PENALTY != 0. Use 'dertype=0' (finite differences):
-    grad_sa_ipr: 'SA-REKS'................................................................PASSED
-    grad_sa_ipr: 'REKS_DELOC_IPR_PENALTY'.................................................PASSED
-    grad_sa_ipr: 'dertype=0'..............................................................PASSED
 
 Scratch directory: /tmp/psi4_scratch/
    => Libint2 <=

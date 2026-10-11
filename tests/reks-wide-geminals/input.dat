@@ -4,11 +4,11 @@ import itertools
 import numpy as np
 
 ref = {                                                                                          #TEST
-    "u3 E_SA": -0.940902554760,                                                                  #TEST
-    "u3 FON": [1.786654281695, 0.202784132914],                                                  #TEST
-    "u3 S": [-1.097996375386, -0.825388858755, -0.796169882114, -0.653203034867],                #TEST
-    "u3 T": [-1.037188978638, -0.998827819505, -0.785555417098],                                 #TEST
-    "u3 g.v": -0.017206897303,                                                                   #TEST
+    "u3 E_SA": -0.942017848208,                                                                  #TEST
+    "u3 FON": [1.765924111422, 0.229058436958],                                                  #TEST
+    "u3 S": [-1.094089380179, -0.844453456689, -0.758132251223, -0.630364598349],                #TEST
+    "u3 T": [-1.052603159773, -1.006107240863, -0.768432977303],                                 #TEST
+    "u3 g.v": -0.027045111108,                                                                   #TEST
     "u3 s=1 E_SA": -0.593940464475,                                                              #TEST
     "u3 s=1 FON": [1.999966817841, 0.000022008219],                                              #TEST
     "u3 s=2 E_SA": -0.866640616419,                                                              #TEST
@@ -120,12 +120,19 @@ grad_pools = [core.reks_si_grad_catalog_available(N, M, s2, u)
 compare_values(True, all(grad_pools), "width catalogs carry gradient pools in every sector")  #TEST
 
 # reks23_u3, C1 H3+ x2: SA [PPS1, OSSa1, OSSb1] 0.5/0.25/0.25, SI 2S=0 (PPS1 + OSS) and 2S=2, S0 gradient vs FD.
-h3p_c1 = build_mol("h3p_c1", h3p(2.0, c1=True), "1 1")
+# Hot seed: TRAH chain from R_e (SAD) through x1.25, x1.5, x1.75 to x2; every x2 calculation restarts from it.
 u3 = {"sa_reks_configs": ["PPS1", "OSSa1", "OSSb1"], "sa_reks_weights": [0.5, 0.25, 0.25],
       "reks_diis_formulation": "cfm", "maxiter": 200, "d_convergence": 9,
       "si_reks_2spin": [0, 2], "si_reks_configs": [[["PPS1", "OSS*"]], [["full"]]]}
+seed = {}
+for s in (1.0, 1.25, 1.5, 1.75, 2.0):
+    mol = build_mol("h3p_c1" if s == 2.0 else f"h3p_c1_s{s}", h3p(s, c1=True), "1 1")
+    reks(2, 3, [3], {**u3, "reks_use_trah": True, "reks_gvb_diis": False})
+    energy("hf", return_wfn=True, **seed)[1].to_file("u3_c1_seed")
+    seed = {"restart_file": "u3_c1_seed.npy"}
+h3p_c1 = mol
 reks(2, 3, [3], {**u3, "si_reks_grad": [[0]]})
-g, wfn = gradient("hf", return_wfn=True)
+g, wfn = gradient("hf", return_wfn=True, **seed)
 t_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u3 E_SA"], e_sa_of(wfn), 8, "u3 C1: E_SA")  #TEST
 compare_values(ref["u3 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u3 C1: FON n_a, n_b")  #TEST
@@ -137,7 +144,7 @@ compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u3 C1: S0 gradient trans
 
 def u3_s0():
     reks(2, 3, [3], u3)
-    _, w = energy("hf", return_wfn=True)
+    _, w = energy("hf", return_wfn=True, **seed)
     return roots(w)[0]
 
 
@@ -149,34 +156,32 @@ compare_values(ref["u3 g.v"], np.sum(g.np * v), 7, "u3 C1: S0 gradient . v")  #T
 # -E dS_KK/dn term; S1 gradient vs FD.
 u3_full = {**u3, "si_reks_2spin": [0], "si_reks_configs": [[["full"]]]}
 reks(2, 3, [3], {**u3_full, "si_reks_grad": [[1]]})
-g1, wfn = gradient("hf", return_wfn=True)
+g1, wfn = gradient("hf", return_wfn=True, **seed)
 
 
 def u3_full_s1():
     reks(2, 3, [3], u3_full)
-    _, w = energy("hf", return_wfn=True)
+    _, w = energy("hf", return_wfn=True, **seed)
     return roots(w)[1]
 
 
 v, g_fd = directional_fd(h3p_c1, u3_full_s1)
 compare_values(g_fd, np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")  #TEST
 
-# FON box with margin 2e-2 (dependent occupation 2 - n_a - n_b >= 0.02): TRAH from the converged orbitals
-# descends to a minimum with the dependent occupation on the bound; GVB-DIIS (projected-Newton FON micro-solver)
+# FON box with margin 2e-2 (every occupation n_a, n_b, 2 - n_a - n_b >= 0.02): TRAH from the converged orbitals
+# descends to a minimum with the smallest occupation on the bound; GVB-DIIS (projected-Newton FON micro-solver)
 # started there stays on it.
 core.set_active_molecule(h3p_c1)
-reks(2, 3, [3], u3)
-energy("hf", return_wfn=True)[1].to_file("u3_c1_seed")
 e_box = {}
-for name, opts, seed in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": False}, "u3_c1_seed.npy"),
-                         ("GVB-DIIS CFM", {}, "u3_c1_trah.npy")):
+for name, opts, start in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": False}, "u3_c1_seed.npy"),
+                          ("GVB-DIIS CFM", {}, "u3_c1_trah.npy")):
     reks(2, 3, [3], {**u3, **opts, "reks_fon_micro_bound_margin": 2e-2, "maxiter": 300})
-    e_box[name], wfn = energy("hf", return_wfn=True, restart_file=seed)
+    e_box[name], wfn = energy("hf", return_wfn=True, restart_file=start)
     if name == "TRAH":
         wfn.to_file("u3_c1_trah")
     n_free = wfn.array_variable("REKS FON").np.ravel()
-    compare_values(0.02, 2.0 - n_free.sum(), 10,  #TEST
-                   f"u3 C1 {name}, margin 2e-2: dependent occupation on the bound")  #TEST
+    compare_values(0.02, min(n_free.min(), 2.0 - n_free.sum()), 10,  #TEST
+                   f"u3 C1 {name}, margin 2e-2: smallest occupation on the bound")  #TEST
 compare_values(e_box["TRAH"], e_box["GVB-DIIS CFM"], 9, "u3 C1, margin 2e-2: E_SA GVB-DIIS = TRAH")  #TEST
 
 # reks23_u3, D3h H3+ at R_e and x2, default SA pool; at x2 E_SA(ORBITAL) = E_SA(CFM).

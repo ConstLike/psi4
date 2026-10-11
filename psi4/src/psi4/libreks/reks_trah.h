@@ -61,13 +61,12 @@ struct TrahStepContext {
     bool gvb_active;                                       ///< GVB-DIIS active (print only)
     int n_sa_microstates;                                  ///< print only
     StageBucket* stage;                                    ///< bucket of the "combined_step" stage; null = off
+    double e_convergence = 0.0;                            ///< E_CONVERGENCE: energy scale of a negative-curvature step
 
     std::function<SharedMatrix()> build_F_gen;             ///< generalized Fock at the current MOs, after the FON seed
     /// Active-MO ERI tiles for the given canonical active pairs (p <= q).
     std::function<ActiveEriTiles(const std::vector<std::pair<int, int>>&)> active_eri;
     std::function<std::vector<double>()> xc_hessian;       ///< XC-kernel act-act Hessian block (empty for HF)
-    std::function<void(std::vector<double>&, int)> ipr_hessian;  ///< adds the IPR Hessian into H (N x N)
-    std::function<void(double)> ipr_report;                ///< IPR print with max|g_orb|; null = off
     std::function<std::vector<char>()> aa_frozen;          ///< same-role aa rotations (i<j packing), not stepped
 };
 
@@ -94,8 +93,12 @@ class TrahDriver {
     /// One step: writes ctx.reel.fon_state and rotates the active columns of ctx.Ca.
     void step(TrahStepContext& ctx);
 
+    /// The last step carried a component along a negative-curvature mode of the minimization block.
+    [[nodiscard]] bool negative_curvature_step() const { return nc_step_; }
+
    private:
     TRAHState state_;
+    bool nc_step_ = false;
 };
 
 }  // namespace reks

@@ -69,8 +69,7 @@ namespace reks {
 ///
 /// Newton step:
 ///   A_pq   = F_gen[q][p] - F_gen[p][q]
-///   B_pq   = -H_diag_pq/2 + gamma_pq + ipr_pq   // active-active
-///   B_pq   = -H_diag_pq/2 + gamma_pq            // core-active
+///   B_pq   = -H_diag_pq/2 + gamma_pq            // active-active, core-active
 ///   B_pq   = -H_diag_pq/2                       // core-virt and active-virt
 ///   denom  = -max(|B_pq|, B_floor)
 ///   e_pq   = A_pq / denom                       // Newton step in kappa
@@ -173,8 +172,6 @@ class OrbitalDIISEngine {
     /// @param gamma_aa        Two-electron Hessian correction, active-active pairs
     /// @param gamma_ca        Two-electron Hessian correction, core-active pairs
     /// @param iteration       Iter number for tagging output
-    /// @param ipr_diag_aa     IPR Hessian diagonal, active-active pairs; length n_rot,
-    ///                        zero-filled when IPR is off.
     std::vector<double> compute_newton_rotation(
         SharedMatrix F_gen,
         const std::vector<double>& curv_diag,
@@ -182,8 +179,7 @@ class OrbitalDIISEngine {
         int Ncore, int nmo,
         const std::vector<double>& gamma_aa = {},
         const std::vector<double>& gamma_ca = {},
-        int iteration = -1,
-        const std::vector<double>& ipr_diag_aa = {}) const {
+        int iteration = -1) const {
 
         const int n_act = static_cast<int>(active_mo_indices.size());
         const int first_virt = (n_act > 0) ? active_mo_indices.back() + 1 : Ncore;
@@ -207,7 +203,6 @@ class OrbitalDIISEngine {
         BAssemblyInputs corr;
         corr.gamma_aa = &gamma_aa;
         corr.gamma_ca = &gamma_ca;
-        corr.ipr_diag_aa = &ipr_diag_aa;
 
         const DenominatorPolicy denom_policy(config_);
         const bool sat = config_.two_level_saturation;
@@ -225,7 +220,7 @@ class OrbitalDIISEngine {
         if (report::reports(5)) {
             outfile->Printf("  [Kappa-DBG] iter=%d per-rotation Newton steps:\n", iteration);
             outfile->Printf("  %-4s %5s %5s  %12s  %12s  %12s  %12s  %12s  %12s  %s\n", "blk", "p",
-                            "q", "A", "B_1e", "gamma+ipr", "B_total", "denom", "kappa", "sat?");
+                            "q", "A", "B_1e", "gamma", "B_total", "denom", "kappa", "sat?");
         }
         auto dbg_row = [&](const char* blk, int p, int q, double A, double H, double B_total,
                            double kap) {

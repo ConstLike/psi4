@@ -2082,16 +2082,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Generation-7 (z-geminal) FON lower bound; semantics as REKS_N_FON.
             Default -1.0 (disabled). -*/
         options.add_double("REKS_Z_FON", -1.0);
-        /*- Coefficient lambda in Ha of the IPR delocalization penalty
-            E_pen = lambda * sum_i sum_A p_A(i)^2 on the REKS active orbitals, p_A(i) being the
-            atomic population of active MO i on atom A. Default 0.0 (penalty off). -*/
-        options.add_double("REKS_DELOC_IPR_PENALTY", 0.0);
-        /*- Population analysis used by the IPR penalty: LOWDIN (S^{1/2} transformation) or
-            MULLIKEN. Default LOWDIN. -*/
-        options.add_str("REKS_DELOC_IPR_METHOD", "LOWDIN", "LOWDIN MULLIKEN");
-        /*- Consecutive IPR-basin-guard fires without a net IPR decrease after which the guard
-            disables itself for the rest of the SCF. Default 10. -*/
-        options.add_int("REKS_DELOC_IPR_GUARD_STREAK_LIMIT", 10);
         /*- Newton-Raphson iteration cap of the FON micro-solver, per geminal block and SCF
             iteration. Default 20. !expert -*/
         options.add_int("REKS_FON_MICRO_NR_MAXITER", 20);
@@ -2136,6 +2126,12 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             GVB-DIIS once REKS_GVB_DIIS_START and the formulation's activation gate are met.
             Default false. -*/
         options.add_bool("REKS_USE_TRAH", false);
+        /*- After the SCF converges, rotate every orbital pair of a generation-0 geminal whose
+            Loewdin frame lies past the midpoint between the minimum and the maximum of the pair's
+            atomic-population IPR along the pair rotation (x > 1/2) exactly to the IPR minimum,
+            converge the SCF again from the rotated orbitals, and keep the solution with the lower
+            SA-REKS energy. Default false. -*/
+        options.add_bool("REKS_PAIR_ROTATION", false);
         /*- Use the GVB-DIIS accelerator for REKS orbital optimization, in the formulation
             selected by REKS_DIIS_FORMULATION. Default true. -*/
         options.add_bool("REKS_GVB_DIIS", true);

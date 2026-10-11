@@ -84,9 +84,10 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
             }
 }
 
-// Relabel geminal g0's orbitals by perm: permutes the Ca columns of its orbital span and the
-// n[] of every generation's geminal on that span, leaving the energy invariant.
-void relabel_wide_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
+// Relabel the orbitals of geminal g0 (any width w) by perm: new orbital k = old orbital perm[k]
+// of its span, for the Ca columns and the n[] of every generation's geminal on that span.
+// The energy is invariant.
+void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
     const auto& span = ctx.sa_cassette.geminal_orbital_span(g0);
     const int w = span.size();
     const int nso = ctx.Ca->rowdim();
@@ -140,68 +141,6 @@ bool FonStep::relax(FonStepContext& ctx) {
 #endif
 
     if (!initialized_) {
-#ifndef NDEBUG
-        // A single-sector run must leave a pre-seeded higher-generation FON untouched
-        // by the fgap loop: snapshot before, compare after.
-        std::vector<std::vector<double>> dbg_fon_pre;
-        if (n_sec == 1) dbg_fon_pre = capture_fons(reel, cass, ctx.fon_blocks);
-#endif
-        // Order each active geminal's Ca columns by eps ascending (a READ guess can
-        // arrive inverted). Multi-sector runs permute all sectors' FONs so they stay
-        // consistent with the shared column swap.
-        bool any_swap = false;
-        if (ctx.epsilon) {
-            double* eps = ctx.epsilon->pointer(0);
-            for (int p = 0; p < P; ++p) {
-                const int g = gen0_pool[p];
-                const int w = cass.geminal_width(g);
-                const auto orbs = cass.geminal_orbital_span(g);
-                std::vector<int> mo(w);
-                for (int j = 0; j < w; ++j) mo[j] = ctx.active[orbs[j]];
-                // Bubble the geminal's columns into ascending-eps order; at width 2
-                // this is the single bonding/antibonding swap.
-                for (int a = 0; a < w - 1; ++a) {
-                    for (int b = 0; b < w - 1 - a; ++b) {
-                        const int i_idx = mo[b];
-                        const int j_idx = mo[b + 1];
-                        const double gap = eps[j_idx] - eps[i_idx];
-                        if (gap >= 0.0) continue;
-                        if (reports(4)) {
-                            outfile->Printf(
-                                "  [GVB-FON] iter=%d INV-SWAP pair %d (fgap=%+.6f -> swap MO %d <-> %d)\n",
-                                iteration, p, gap, i_idx, j_idx);
-                        }
-                        for (int row = 0; row < nso; ++row) {
-                            double tmp = ctx.Ca->get(row, i_idx);
-                            ctx.Ca->set(row, i_idx, ctx.Ca->get(row, j_idx));
-                            ctx.Ca->set(row, j_idx, tmp);
-                        }
-                        double e_tmp = eps[i_idx];
-                        eps[i_idx] = eps[j_idx];
-                        eps[j_idx] = e_tmp;
-                        ctx.swapped = true;
-                        any_swap = true;
-                        // The two columns just traded places, so the occupations naming
-                        // them must trade too -- for any width, not only for a pair.
-                        // Single-sector runs solve the FONs from scratch below and must
-                        // not have a pre-seeded higher generation mutated here.
-                        if (n_sec > 1) {
-                            std::vector<int> swap(w);
-                            for (int k = 0; k < w; ++k) swap[k] = k;
-                            swap[b] = b + 1;
-                            swap[b + 1] = b;
-                            permute_geminal_fons(ctx, g, swap, p);
-                        }
-                    }
-                }
-            }
-        }
-#ifndef NDEBUG
-        if (n_sec == 1)
-            assert(capture_fons(reel, cass, ctx.fon_blocks) == dbg_fon_pre &&
-                   "site-1 fgap swap reflected a FON in a single-sector run");
-#endif
-
         // SA pool with no active n-geminals (OSS-only, extra-determinant-only,
         // DOSS_SPS-only): no n-FON to seed. A zero-dimension FONMicroSolver would
         // call LAPACK DSYEV with N=0.
@@ -331,8 +270,25 @@ bool FonStep::relax(FonStepContext& ctx) {
                 outfile->Printf("  [GVB-FON] iter=%d init: FON=(", iteration);
                 for (int p = 0; p < n_dof_s; ++p)
                     outfile->Printf("%.6f%s", best_fon[p], p + 1 < n_dof_s ? "," : "");
-                outfile->Printf(")%s\n", any_swap ? " (after fgap inv-swap)" : "");
+                outfile->Printf(")\n");
             }
+        }
+
+        // Relabel each active gen-0 geminal to descending seed occupation n (a READ guess can arrive
+        // with the occupied orbital second). Columns and the occupations naming them permute
+        // together in all sectors and generations, so the energy is unchanged.
+        const auto& seed_fons = reel.fon_state[cass.sector()];
+        for (int p = 0; p < P; ++p) {
+            const int g = gen0_pool[p];
+            const auto perm = descending_perm(seed_fons.layers[0][g].n.data(), cass.geminal_width(g));
+            bool ordered = true;
+            for (int k = 0; k < static_cast<int>(perm.size()); ++k)
+                if (perm[k] != k) { ordered = false; break; }
+            if (ordered) continue;
+            if (reports(4))
+                outfile->Printf("  [GVB-FON] iter=%d seed relabel geminal %d (descending occupation)\n", iteration, g);
+            relabel_geminal(ctx, g, perm);
+            ctx.swapped = true;
         }
 
         initialized_ = true;
@@ -442,7 +398,7 @@ bool FonStep::relax(FonStepContext& ctx) {
                 if (reports(4))
                     outfile->Printf("  [GVB-FON] iter=%d relabel geminal %d (descending occupation)\n",
                                     iteration, g0);
-                relabel_wide_geminal(ctx, g0, perm);
+                relabel_geminal(ctx, g0, perm);
                 ctx.swapped = true;
             }
             continue;

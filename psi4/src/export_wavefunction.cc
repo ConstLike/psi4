@@ -471,6 +471,15 @@ void export_wavefunction(py::module& m) {
              "must have that generation's active-geminal entries. Boundary clamping identical "
              "to guess_fon.",
              "gen"_a, "fon"_a, "s"_a = 0)
+        .def("pair_rotation_start", &scf::REKS::pair_rotation_start,
+             "REKS_PAIR_ROTATION on a converged SCF: rotates every geminal orbital pair with Loewdin frame "
+             "position x > 1/2 to its IPR minimum and restarts the orbital solvers from the rotated orbitals. "
+             "False when no pair rotated.")
+        .def("pair_rotation_finish", &scf::REKS::pair_rotation_finish,
+             "After the SCF from the rotated orbitals: keeps it when converged and lower in E_SA by more than "
+             "E_CONVERGENCE (returns false); otherwise restarts the orbital solvers from the orbitals before the "
+             "rotation (returns true: one more SCF).",
+             "converged"_a)
         .def_static("state_label", static_cast<std::string (*)(int, int)>(&reks::report::state_label),
                     "Label of 0-based root k of a cassette of spin 2S = spin2: S<k> for a singlet, "
                     "T<k+1>, Q<k+1>, Sp, N, U, Tr for 2S = 2 .. 12.",

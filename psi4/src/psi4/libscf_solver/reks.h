@@ -328,8 +328,7 @@ class REKS : public HF {
     int zvector_rounds() const { return zvector_rounds_; }
 
     /// The SA ensemble as a sweep target (no deck): C_eff = C_L, P = sum_L C_L
-    /// (Da_L + Db_L), W = sym(C F_gen C^T) from the generalized Fock. Throws
-    /// when the IPR penalty is on (it enters E_SA but has no derivative here).
+    /// (Da_L + Db_L), W = sym(C F_gen C^T) from the generalized Fock.
     SweepTarget build_sa_sweep_target();
 
     /// Post-SCF stage bucket; null below report level 4.
@@ -411,42 +410,24 @@ class REKS : public HF {
                             const reks::StageBucket& bucket,
                             double phase_total_seconds) const;
 
-    SharedMatrix                      S_half_;           ///< S^{1/2} (IPR, population analysis), built in reks_common_init
-    std::vector<int>                  ao2atom_;          ///< AO -> atom center
-    std::vector<std::vector<int>>     atom_to_ao_;       ///< inverse map
-    int                               n_atoms_ipr_ = 0;  ///< molecule_->natom()
+    SharedMatrix                      S_half_;       ///< S^{1/2} (population analysis), built in reks_common_init
+    std::vector<int>                  ao2atom_;      ///< AO -> atom center
+    std::vector<std::vector<int>>     atom_to_ao_;   ///< inverse map
+    int                               n_atoms_ = 0;  ///< molecule_->natom()
 
-    double      lambda_ipr_ = 0.0;       ///< REKS_DELOC_IPR_PENALTY (constant over SCF)
-    std::string ipr_method_ = "LOWDIN";  ///< LOWDIN | MULLIKEN
-
-    /// Last-computed IPR diagnostics: total penalty, energy term, max gradient.
-    mutable double last_ipr_total_ = 0.0;
-    mutable double last_ipr_epen_  = 0.0;
-    mutable double last_ipr_gmax_  = 0.0;
-
-    /// Lowdin-population memo keyed on a clone of the active columns of Ca_:
+    /// Loewdin-population memo keyed on a clone of the active columns of Ca_:
     /// p_A/a_A reused while those columns compare equal, recomputed when Ca_ rotates.
-    mutable SharedMatrix                          ipr_pop_Ca_act_;
-    mutable std::vector<std::vector<double>>      ipr_pop_p_A_;
-    mutable std::vector<std::vector<double>>      ipr_pop_a_A_;
-
-    /// Rolling IPR history (2-slot): previous and previous-previous iteration.
-    double ipr_prev_     = -1.0;
-    double ipr_prevprev_ = -1.0;
-
-    /// Streak fail-safe: guard disables itself when target basin is unreachable.
-    int    ipr_guard_streak_           = 0;
-    double ipr_guard_streak_start_ipr_ = -1.0;
-    bool   ipr_guard_disabled_         = false;
-    int    ipr_guard_streak_limit_     = 10;  ///< REKS_DELOC_IPR_GUARD_STREAK_LIMIT
+    mutable SharedMatrix                          loewdin_memo_Ca_act_;
+    mutable std::vector<std::vector<double>>      loewdin_memo_p_A_;
+    mutable std::vector<std::vector<double>>      loewdin_memo_a_A_;
 
     /// Build S^{1/2}, ao2atom, atom_to_ao. Throws on non-c1 or singular S.
-    void build_ipr_static_data();
+    void build_population_maps();
 
-    /// Loewdin populations + pair overlaps for current Ca.
+    /// Loewdin populations of the active MOs and their pair transition populations,
+    /// Ctil = S^{1/2} Ca:
     ///   p_A[i][A] = sum_{mu in A} Ctil_{mu i}^2
-    ///   a_A[pair_idx(i,j)][A] = sum_{mu in A} Ctil_{mu i} Ctil_{mu j}  (upper-triangle)
-    /// LOWDIN uses Ctil = S^{1/2} * Ca; MULLIKEN uses the symmetric mixed-product form.
+    ///   a_A[pair_idx(i,j)][A] = sum_{mu in A} Ctil_{mu i} Ctil_{mu j}  (i < j)
     void compute_loewdin_populations(
         std::vector<std::vector<double>>& p_A,
         std::vector<std::vector<double>>& a_A) const;
@@ -454,34 +435,6 @@ class REKS : public HF {
     /// Smallest active-MO participation ratio, PR_i = 1 / sum_A p_A(i)^2, over the
     /// populations of compute_loewdin_populations. -1.0 when no active space is set.
     double active_pr_min() const;
-
-    /// Return E_pen = lambda * IPR_total. Populates last_ipr_{total,epen}.
-    double compute_ipr_penalty_energy() const;
-
-    /// Add IPR contribution to the MO-basis generalized Fock active-active
-    /// block:  F_gen[p,q] += 2*lambda * sum_A p_A(p) * a_A(p,q).
-    void add_ipr_contribution_to_F_gen(SharedMatrix F_gen) const;
-
-    /// Add full IPR Hessian contribution (on- and off-diagonal) into hess
-    /// active-active block. hess is row-major [N x N] with N the joint dimension
-    /// CombinedGradient carries; only [0..n_rot) x [0..n_rot) is touched.
-    void add_ipr_contribution_to_hessian(
-        std::vector<double>& hess, int N) const;
-
-    /// Diagonal of the active-active IPR Hessian, one entry per rotation pair
-    /// (p<q), in the same units as add_ipr_contribution_to_hessian.
-    void ipr_hessian_diag_aa(std::vector<double>& diag_out) const;
-
-    /// Per-iteration IPR diagnostic: summary line, plus n/m-FON line and, at report
-    /// level 5, the per-pair gradient dump.
-    void print_ipr_iteration_diagnostic(int iter, double g_orb_max) const;
-
-    /// Advances the IPR history/streak; returns true on a basin-divide crossing.
-    /// Never fires unless lambda_ipr > 0.
-    bool ipr_basin_guard_prestep();
-
-    /// Final summary after SCF convergence.
-    void print_ipr_final_diagnostic() const;
 
     /// Per-geminal orbital widths from the REKS_GEMINAL_WIDTHS array option. Empty =
     /// all geminals 2-orbital (standard REKS). When set, for REKS(N,M): one width per
@@ -532,6 +485,16 @@ class REKS : public HF {
 
     /// FON micro-solver settings (REKS_FON_MICRO_*), shared by fon_step_ and the response.
     reks::MicroSolverConfig fon_micro_cfg_;
+
+    /// Fresh fon_step_, trah_ (use_trah_) and gvb_ (use_gvb_diis_, settings REKS_GVB_* / REKS_DIIS_*).
+    void build_orbital_solvers();
+    /// State of a fresh start from the orbitals C alone: new orbital solvers, no staged step, no SAD
+    /// iteration, no READ FON guess, Ca_ = C, iteration_ = -1. The FON is relaxed from these orbitals.
+    void restart_orbital_solvers(const SharedMatrix& C);
+
+    /// Pair rotation: converged orbitals and SA energy before the rotation.
+    SharedMatrix pair_rotation_C0_;
+    double pair_rotation_E0_ = 0.0;
 
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
     double gorb_rms(double gorb_fro) const { return gorb_fro / nmopi_[0]; }
@@ -759,6 +722,15 @@ class REKS : public HF {
         guess_fon_upper_[s][gen] = fon;
     }
 
+    /// REKS_PAIR_ROTATION, after the SCF converged: rotates every intra-geminal orbital pair whose
+    /// Loewdin frame lies past the midpoint of its IPR rotation curve (x > 1/2) to the IPR minimum and
+    /// restarts the orbital solvers from the rotated orbitals. False when no pair rotated.
+    bool pair_rotation_start();
+    /// After the SCF from the rotated orbitals: keeps it when converged with E_SA below the
+    /// pre-rotation E_SA by more than E_CONVERGENCE; otherwise restarts the orbital solvers from the
+    /// pre-rotation orbitals and returns true (one more SCF rebuilds that solution).
+    bool pair_rotation_finish(bool converged);
+
     /// Total microstate count (Catalog basis).
     [[nodiscard]] int n_microstates() const {
         return sa_cassette_.n_catalog_microstates();
@@ -939,9 +911,6 @@ class REKS : public HF {
     /// REKS_REPORT_LEVEL 3: the primary reference of each method this run used, ACS style;
     /// nac = nonadiabatic couplings were computed.
     [[nodiscard]] std::string references_block(bool nac) const;
-    /// IPR delocalization-penalty strength; 0.0 = penalty off.
-    [[nodiscard]] double lambda_ipr() const { return lambda_ipr_; }
-
     /// Gradient-tract print verbosity, 0=silent, 1=flow/energies, 2=matrices, 3=all,
     /// read off REKS_REPORT_LEVEL: level 2 is the plain run report and the silent
     /// baseline here, and every level above it opens one more tier.

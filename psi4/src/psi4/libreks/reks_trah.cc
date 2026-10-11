@@ -35,6 +35,7 @@
 #include "reks_objectives.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
+#include "reks_scf.h"
 #include "reks_simplex.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
@@ -84,6 +85,7 @@ void rotate_active_columns(Matrix& Ca, int Ncore, int n_act, const Matrix& U, Sh
 void TrahDriver::configure() {
     state_ = TRAHState();
     state_.trust_radius = 0.1;
+    nc_step_ = false;
 }
 
 void TrahDriver::step(TrahStepContext& ctx) {
@@ -220,16 +222,6 @@ void TrahDriver::step(TrahStepContext& ctx) {
             " != combined_step joint size " + std::to_string(N) +
             "; engine/host FON layout mismatch.");
 
-    // IPR penalty Hessian (gradient already routed through F_gen).
-    ctx.ipr_hessian(gh.H, N);
-
-    if (ctx.ipr_report) {
-        double g_orb_max = 0.0;
-        for (int i = 0; i < n_rot; ++i)
-            g_orb_max = std::max(g_orb_max, std::abs(gh.g[i]));
-        ctx.ipr_report(g_orb_max);
-    }
-
     // x_current = [kappa=0..., FON blocks in (s, gen) order...].
     std::vector<double> x_current(N, 0.0);
     for (const auto& blk : blocks) {
@@ -330,6 +322,10 @@ void TrahDriver::step(TrahStepContext& ctx) {
     // direction there (the cold-start centroid n = 1 sits on a maximum of E(n), the
     // bonding/antibonding rotation far from the pair's optimum) is walked down, and
     // the joint solve follows only the inter-pair modes to their stationary value.
+    // v_nc: lowest eigenvector of the concave minimization block, embedded in the joint vector;
+    // H_true: the joint Hessian before the |lambda| rebuild.
+    double lam_nc = 0.0;
+    std::vector<double> v_nc, H_true;
     {
         std::vector<int> unit_of(n_act, -1);
         const auto& gem0 = cass.geminals_active_gen(0);
@@ -350,6 +346,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
                 for (int b = 0; b < nm; ++b) Hmm[a * nm + b] = gh.H[min_set[a] * N + min_set[b]];
             lapack_diagonalize(Hmm.data(), nm, evals, evecs);
             if (evals.front() < 0.0) {
+                H_true = gh.H;
                 // Hmm' = V |Lambda| V^T; V[k*nm + i] = k-th component of eigenvector i.
                 for (int a = 0; a < nm; ++a)
                     for (int b = 0; b < nm; ++b) {
@@ -358,6 +355,9 @@ void TrahDriver::step(TrahStepContext& ctx) {
                             h += evecs[a * nm + i] * std::abs(evals[i]) * evecs[b * nm + i];
                         gh.H[min_set[a] * N + min_set[b]] = h;
                     }
+                lam_nc = evals.front();
+                v_nc.assign(N, 0.0);
+                for (int a = 0; a < nm; ++a) v_nc[min_set[a]] = evecs[a * nm];
                 if (reports(4)) {
                     outfile->Printf("  [TRAH] iter=%d minimization block concave, |H| applied; evals:", iter);
                     for (double ev : evals) outfile->Printf(" %+.4e", ev);
@@ -368,10 +368,17 @@ void TrahDriver::step(TrahStepContext& ctx) {
     }
 
     // Trust radius from the previous step's residual prediction: the KKT-reduced
-    // gradient is the residual the step solver drives to zero.
+    // gradient is the residual the step solver drives to zero. A step along negative
+    // curvature leaves a stationary point downhill, where the residual grows by design:
+    // it is judged by the energy, rho = (E_prev - E_now) / predicted energy decrease.
     const double gnorm_sq = C_DDOT(N, gh.g.data(), 1, gh.g.data(), 1);
+    const double e_now = scf::compute_E_SA(cass, reel.E_L, reel.C_L);
     if (state_.initialized) {
-        TrustRegionSolver::update_trust_radius(gnorm_sq, state_);
+        if (!state_.prev_nc_step)
+            TrustRegionSolver::update_trust_radius(gnorm_sq, state_);
+        else if (state_.prev_pred_energy_decrease > 0.0)
+            TrustRegionSolver::update_trust_radius_rho(
+                (state_.prev_energy - e_now) / state_.prev_pred_energy_decrease, state_);
         if (reports(4)) {
             outfile->Printf("  [TRAH] iter=%d |g|^2 prev=%.3e pred=%.3e now=%.3e rho=%8.4f TR=%.4f\n",
                             iter, state_.prev_gnorm_sq, state_.prev_pred_gnorm_sq, gnorm_sq,
@@ -380,6 +387,40 @@ void TrahDriver::step(TrahStepContext& ctx) {
     }
 
     auto step_result = TrustRegionSolver::compute_step(gh.g, gh.H, lower, upper, x_current, state_);
+
+    // Negative curvature of the minimization block (trust-region hard case): the true quadratic model
+    // falls without bound along v_nc, so the step is filled up to the trust radius along it,
+    //   s <- s + sigma tau v_nc,   tau = sqrt(TR^2 - ||s||^2),   sigma = -sign(g . v_nc) (+1 at g . v_nc = 0),
+    // tau cut back to the box [lower, upper]. A stationary point that is concave in the minimization
+    // block is thereby left instead of returned as converged. A mode whose model gain over the trust
+    // radius, |lambda| TR^2 / 2, is below E_CONVERGENCE (a null mode, lambda at roundoff) gives no step.
+    nc_step_ = false;
+    if (0.5 * std::abs(lam_nc) * state_.trust_radius * state_.trust_radius > ctx.e_convergence && lam_nc < 0.0) {
+        auto& s = step_result.step;
+        const double tau2 = state_.trust_radius * state_.trust_radius - C_DDOT(N, s.data(), 1, s.data(), 1);
+        if (tau2 > 0.0) {
+            const double sigma = (C_DDOT(N, gh.g.data(), 1, v_nc.data(), 1) > 0.0) ? -1.0 : 1.0;
+            double tau = std::sqrt(tau2);
+            for (int i = 0; i < N; ++i) {
+                const double d = sigma * v_nc[i];
+                if (d > 0.0) tau = std::min(tau, (upper[i] - x_current[i] - s[i]) / d);
+                if (d < 0.0) tau = std::min(tau, (lower[i] - x_current[i] - s[i]) / d);
+            }
+            if (tau > 0.0) {
+                for (int i = 0; i < N; ++i) s[i] += sigma * tau * v_nc[i];
+                nc_step_ = true;
+                step_result.step_on_boundary = true;
+                step_result.predicted_decrease =
+                    TrustRegionSolver::predicted_decrease(gh.g.data(), gh.H.data(), s.data(), N);
+                step_result.pred_gnorm_sq = TrustRegionSolver::predicted_gnorm_sq(gh.g.data(), gh.H.data(), s.data(), N);
+                state_.prev_pred_energy_decrease =
+                    TrustRegionSolver::predicted_decrease(gh.g.data(), H_true.data(), s.data(), N);
+                if (reports(4))
+                    outfile->Printf("  [TRAH] iter=%d negative-curvature step: lambda=%+.4e tau=%.4e\n", iter, lam_nc,
+                                    tau);
+            }
+        }
+    }
 
     if (reports(4) && step_result.n_active_bounds > 0) {
         outfile->Printf("  [AUTOPILOT] iter=%d BOUNDS: %d vars clamped.", iter, step_result.n_active_bounds);
@@ -462,6 +503,8 @@ void TrahDriver::step(TrahStepContext& ctx) {
             state_.prev_pred_cross[bi] = step_result.pred_cross[bi];
         }
         state_.prev_step_on_boundary = step_result.step_on_boundary;
+        state_.prev_nc_step = nc_step_;
+        state_.prev_energy = e_now;
     }
 
     // Apply FON step, one block per (sector, generation): fon_post = P(fon_pre + step), P the

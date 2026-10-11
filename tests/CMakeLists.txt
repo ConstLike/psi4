@@ -119,9 +119,9 @@ foreach(test_name aediis-1
                   reks-config-pools
                   reks-spin-sectors
                   reks-wide-geminals
-                  reks-deloc-ipr
                   reks-shared-core-xc
                   reks-misc
+                  reks-pair-rotation
                   reks-input-errors
                   reks-c2h4-si-properties
                   reks-state-props-c2h4

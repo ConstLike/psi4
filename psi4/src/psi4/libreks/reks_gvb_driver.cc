@@ -310,7 +310,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
     // Trajectory verdict on the step just applied: VerdictMonitor rewinds to the best iterate
     // on a ||g_orb|| increase beyond rho and escalates a rewind streak to a restart;
     // CycleMonitor restarts the base map on a no-progress stall or an ORB cap-streak.
-    // Pre-step directives (basin transition, orbital swap, IPR basin guard) are evaluated
+    // Pre-step directives (basin transition, orbital swap) are evaluated
     // before the review and compose rewind-before-restart.
     if (!s_adjudicated) {
         TrajectoryView traj;
@@ -323,8 +323,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         traj.last_rollback_iter = ctrl_state_.last_rollback_iter();
         traj.energy_descent = outcome_guard_.energy_descent();
 
-        const bool ipr_guard_fires = ctx.ipr_basin_guard ? ctx.ipr_basin_guard() : false;
-        MonitorAction pre = diis_controller_.pre_step_directive(swap_detected, ipr_guard_fires, basin_fire);
+        MonitorAction pre = diis_controller_.pre_step_directive(swap_detected, basin_fire);
         const ResolvedAction act = diis_controller_.review(traj);
 
         // Quiescence ladder: past the restart budget, monitor verdicts escalate
@@ -332,7 +331,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         // newest vector (damped base map) -- the surviving history breaks the rewind
         // replay. FALLBACK: once a landing recurs on an unchanged best in RETAIN, DIIS
         // keeps running with monitor verdicts discarded until convergence or MAXITER.
-        // Structural directives (basin transition, swap, IPR) stay live throughout.
+        // Structural directives (basin transition, swap) stay live throughout.
         QuiesceInputs qin;
         qin.rung = ctrl_state_.rung();
         qin.quiesced = outcome_guard_.budget_exhausted();
@@ -434,8 +433,6 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         outcome_guard_.on_capture(gvb_best_E_, gvb_best_gorb_);
     }
 
-    if (ctx.ipr_report) ctx.ipr_report(F_gen);
-
     if (!gvb_null_step_) {
         // Solve through the active adapter: build payload + error, store, extrapolate
         // (else base map), apply -- CFM diagonalizes F^opt, ORB accumulates kappa for the
@@ -443,8 +440,6 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         std::vector<double> gamma_aa, gamma_ca;
         scf::compute_gamma_vectors(ctx.Ncore, static_cast<int>(ctx.active.size()), ctx.reel, ctx.sa_cassette,
                                    ctx.x_alpha, ctx.iteration, gamma_aa, gamma_ca);
-        std::vector<double> ipr_diag_aa;
-        ctx.ipr_diag_aa(ipr_diag_aa);
 
         std::vector<double> fon_dbg;
         if (reports(4) && !orbital_runtime_active_)
@@ -457,7 +452,6 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         step_ctx.nmo               = ctx.nmo;
         step_ctx.gamma_aa          = &gamma_aa;
         step_ctx.gamma_ca          = &gamma_ca;
-        step_ctx.ipr_diag_aa       = &ipr_diag_aa;
         step_ctx.SC                = ctx.SC;
         step_ctx.F_reks_MO         = ctx.reel.F_reks_MO;
         step_ctx.reel_F_reks       = ctx.reel.F_reks;

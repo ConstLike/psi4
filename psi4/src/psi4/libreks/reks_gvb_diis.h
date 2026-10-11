@@ -66,21 +66,18 @@ class GVBDIISEngine {
     /// Same-shell off-diag: 0.
     /// Off-diag pair (i,j), Eq. 3.15b': F^g[i][j] = (A_ij / denom_ij) * gap_ij,
     ///   A_ij     = F_gen[j][i] - F_gen[i][j]
-    ///   B_ij     = B^{1e}_ij + gamma_ij + ipr_ij     active-active
-    ///   B_ij     = B^{1e}_ij + gamma_ij              core-active
+    ///   B_ij     = B^{1e}_ij + gamma_ij              active-active, core-active
     ///   B_ij     = B^{1e}_ij                         core-virtual, active-virtual
     ///   denom_ij = -max(|B_ij|, B_floor)
     ///   gap_ij   = (j - i) * level_shift
     /// B^{1e} = -H_diag/2, H_diag from the curvature diagonals T / R_k throughout;
-    /// ipr_ij = -ipr_diag_aa/2 (same -H/2 convention); gamma_ij = gamma_aa / gamma_ca as passed.
+    /// gamma_ij = gamma_aa / gamma_ca as passed.
     ///
     /// @param F_gen           Asymmetric generalized Fock (nmo x nmo)
     /// @param curv_diag       Curvature diagonals T (row 0) and R_k (row 1 + k), nmo each
     /// @param gamma_aa        Two-electron gamma, active-active (empty = off); i<j pair index
     /// @param gamma_ca        Two-electron gamma, core-active (empty = off); [c*n_act + k]
     /// @param iteration       SCF iteration number for tagging output
-    /// @param ipr_diag_aa     IPR Hessian diagonal, active-active; i<j pair index. Always
-    ///                        length n_rot from the host, zero-filled when IPR is off.
     /// @return F^g in MO basis (nmo x nmo, symmetric)
     SharedMatrix build_multishell_fock(
         SharedMatrix F_gen,
@@ -89,8 +86,7 @@ class GVBDIISEngine {
         int Ncore, int nmo,
         const std::vector<double>& gamma_aa = {},
         const std::vector<double>& gamma_ca = {},
-        int iteration = -1,
-        const std::vector<double>& ipr_diag_aa = {}) const {
+        int iteration = -1) const {
 
         auto F_g = std::make_shared<Matrix>("F^g MO", nmo, nmo);
         double** Fg = F_g->pointer(0);
@@ -121,7 +117,6 @@ class GVBDIISEngine {
         BAssemblyInputs corr;
         corr.gamma_aa = &gamma_aa;
         corr.gamma_ca = &gamma_ca;
-        corr.ipr_diag_aa = &ipr_diag_aa;
 
         const DenominatorPolicy denom_policy(config_);
 

@@ -63,7 +63,6 @@ struct StepContext {
     // Optional Hessian corrections; null = off.
     const std::vector<double>* gamma_aa = nullptr;
     const std::vector<double>* gamma_ca = nullptr;
-    const std::vector<double>* ipr_diag_aa = nullptr;
 
     // Apply targets / AO transform.
     SharedMatrix  SC;            ///< AO<-MO map S*Ca
@@ -147,7 +146,7 @@ class CfmAdapter final : public IEngineAdapter {
         const int nmo = ctx.nmo;
         auto F_g_MO = engine_->build_multishell_fock(
             ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, nmo,
-            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration, deref(ctx.ipr_diag_aa));
+            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration);
 
         // DIIS error = F^g masked to the occupied rows (core + active), taken to AO. The mask
         // drops the diagonal (artificial: F^g[i,i] = i*level_shift) and the virt-virt block:
@@ -347,7 +346,7 @@ class OrbAdapter final : public IEngineAdapter {
     StepResult run_step(const StepContext& ctx) override {
         auto error = engine_->compute_newton_rotation(
             ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, ctx.nmo,
-            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration, deref(ctx.ipr_diag_aa));
+            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration);
 
         // r-GDIIS: cum_trial = previous cumulative + Newton (zeroed if the frame resized).
         std::vector<double> cum_trial = *ctx.cum_kappa;

@@ -55,6 +55,9 @@
 /// The trust radius is driven by the residual, not the energy: rho compares the
 /// achieved reduction of ||g||^2 with the reduction the linear model g + H s
 /// predicted for the step (the energy can rise on the way to a saddle).
+/// After a hard-case step (s <- s + sigma tau v_nc along a negative-curvature mode v_nc of
+/// the minimization block, filling the trust radius) the residual grows by design, so rho is
+/// the energy ratio (E_prev - E_now) / (-(g^T s + s^T H s / 2)) with the unmodified Hessian.
 ///
 /// References:
 ///   Nocedal, J.; Wright, S. J. Numerical Optimization, 2nd ed.; Springer: New York, 2006;
@@ -102,6 +105,12 @@ struct TRAHState {
     bool initialized = false;      ///< Has a step been taken?
     double prev_rho = 1.0;         ///< rho from previous step (actual/predicted residual reduction)
     bool prev_step_on_boundary = false;  ///< Whether previous step hit TR boundary
+    /// Previous step carried a negative-curvature component: its rho is the energy ratio
+    /// (E_prev - E_now) / prev_pred_energy_decrease, prev_pred_energy_decrease = -(g^T s + s^T H s / 2)
+    /// with the unmodified Hessian.
+    bool prev_nc_step = false;
+    double prev_energy = 0.0;
+    double prev_pred_energy_decrease = 0.0;
 
     static constexpr double TR_MIN = 0.01;  ///< Minimum trust radius
     static constexpr double TR_MAX = 2.0;   ///< Maximum trust radius
@@ -234,8 +243,11 @@ class TrustRegionSolver {
     static void update_trust_radius(double gnorm_sq, TRAHState& state) {
         const double pred_reduction = state.prev_gnorm_sq - state.prev_pred_gnorm_sq;
         if (pred_reduction <= 1e-24) return;
+        update_trust_radius_rho((state.prev_gnorm_sq - gnorm_sq) / pred_reduction, state);
+    }
 
-        const double rho = (state.prev_gnorm_sq - gnorm_sq) / pred_reduction;
+    /// Trust-radius schedule above for a given agreement ratio rho.
+    static void update_trust_radius_rho(double rho, TRAHState& state) {
         state.prev_rho = rho;
 
         if (rho > 0.75) {

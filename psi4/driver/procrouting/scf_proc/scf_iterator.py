@@ -82,6 +82,15 @@ def scf_compute_energy(self):
         self.initialize()
     self.iteration_energies = []
 
+    _iterate(self)
+
+    scf_energy = self.finalize_energy()
+    return scf_energy
+
+
+def _iterate(self):
+    """Runs iterations(); a run past MAXITER raises when FAIL_ON_MAXITER, otherwise proceeds.
+    Returns whether the SCF converged."""
     try:
         self.iterations()
     except SCFConvergenceError as e:
@@ -91,14 +100,11 @@ def scf_compute_energy(self):
             # A P::e fn to either throw or protest upon nonconvergence
             # die_if_not_converged()
             raise e
-        else:
-            core.print_out("  Energy and/or wave function did not converge, but proceeding anyway.\n\n")
-    else:
-        core.print_out("\n  Energy and wave function converged.\n" if isinstance(self, core.REKS)
-                       else "  Energy and wave function converged.\n\n")
-
-    scf_energy = self.finalize_energy()
-    return scf_energy
+        core.print_out("  Energy and/or wave function did not converge, but proceeding anyway.\n\n")
+        return False
+    core.print_out("\n  Energy and wave function converged.\n" if isinstance(self, core.REKS)
+                   else "  Energy and wave function converged.\n\n")
+    return True
 
 
 def _build_jk(wfn, memory):
@@ -697,6 +703,18 @@ def scf_finalize_energy(self):
             core.print_out("    There's still a negative eigenvalue. Try modifying FOLLOW_STEP_SCALE\n")
             core.print_out("    or increasing MAX_ATTEMPTS (not available for PK integrals).\n")
 
+    # REKS pair rotation: SCF from the rotated orbitals; a rotated SCF that does not converge
+    # lower in E_SA is replaced by the SCF from the orbitals before the rotation.
+    if isinstance(self, core.REKS) and core.get_option('SCF', 'REKS_PAIR_ROTATION'):
+        if self.pair_rotation_start():
+            try:
+                self.iterations()
+                converged = True
+            except SCFConvergenceError:
+                converged = False
+            if self.pair_rotation_finish(converged):
+                _iterate(self)
+
     # At this point, we are not doing any more SCF cycles
     #   and we can compute and print final quantities.
 
@@ -840,10 +858,9 @@ def scf_print_energies(self):
     epe = self.get_energies('PE Energy')
     ke = self.get_energies('Kinetic')
 
-    e_ipr = self.get_energies('IPR Penalty')
     hf_energy = enuc + e1 + e2
     dft_energy = hf_energy + exc + ed + evv10
-    total_energy = dft_energy + e_ipr + eefp + epcm + edd + epe
+    total_energy = dft_energy + eefp + epcm + edd + epe
     full_qm = (not core.get_option('SCF', 'PCM') and not core.get_option('SCF', 'DDX') and not core.get_option('SCF', 'PE')
                and not hasattr(self.molecule(), 'EFP'))
 
@@ -855,8 +872,6 @@ def scf_print_energies(self):
         core.print_out("    DFT Exchange-Correlation Energy = {:24.16f}\n".format(exc))
         core.print_out("    Empirical Dispersion Energy =     {:24.16f}\n".format(ed))
         core.print_out("    VV10 Nonlocal Energy =            {:24.16f}\n".format(evv10))
-    if e_ipr != 0.0:
-        core.print_out("    IPR Penalty Energy =              {:24.16f}\n".format(e_ipr))
     if core.get_option('SCF', 'PCM'):
         core.print_out("    PCM Polarization Energy =         {:24.16f}\n".format(epcm))
     if core.get_option('SCF', 'DDX'):

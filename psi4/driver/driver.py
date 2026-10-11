@@ -641,7 +641,7 @@ def gradient(name, **kwargs):
     #   for HF and LDA/GGA functionals (and their hybrids) with an emitted gradient
     #   catalog. Both analytic paths run the per-microstate JK-derivative sweep
     #   through the SCF_TYPE-matched JKGrad engine, so they pair with every SCF_TYPE
-    #   that has such an engine; the IPR penalty and VV10 energies have no nuclear
+    #   that has such an engine; the VV10 energy has no nuclear
     #   derivative. Finite differences run only on an explicit dertype=0; an
     #   infeasible analytic request raises ValidationError.
     if core.get_global_option('REFERENCE') == 'REKS':
@@ -662,7 +662,6 @@ def gradient(name, **kwargs):
         _reks_scf_type = core.get_option('SCF', 'SCF_TYPE')
         _reks_analytic_eri = _reks_scf_type in ('PK', 'DIRECT', 'OUT_OF_CORE',
                                                 'DF', 'MEM_DF', 'DISK_DF')
-        _reks_ipr = core.get_option('SCF', 'REKS_DELOC_IPR_PENALTY') != 0.0
         if not _reks_is_sa:
             # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid,
             # range-separated) functional (MGGA has no f_xc kernel in the
@@ -707,8 +706,6 @@ def gradient(name, **kwargs):
                     _reks_si_why.append(f"functional {lowername} (MGGA)")
             if not _reks_analytic_eri:
                 _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
-            if _reks_ipr:
-                _reks_si_why.append("REKS_DELOC_IPR_PENALTY != 0")
             if not _reks_catalog:
                 _reks_si_why.append("no gradient catalog for this REKS variant")
             if not _reks_si_pool:
@@ -732,16 +729,10 @@ def gradient(name, **kwargs):
                 f"gradient: the analytic SA-REKS gradient has no JK-derivative engine for "
                 f"SCF_TYPE {_reks_scf_type}. Use an SCF_TYPE in (PK, DIRECT, OUT_OF_CORE, "
                 f"DF, MEM_DF, DISK_DF), or 'dertype=0' (finite differences).")
-        elif _reks_dt == 1 and _reks_ipr:
-            raise ValidationError(
-                f"gradient: REKS_DELOC_IPR_PENALTY != 0 contributes to the SA-REKS energy "
-                f"but not to the analytic gradient. Use 'dertype=0' (finite differences).")
-        elif _reks_dt is None and (not _reks_analytic_eri or _reks_ipr):
-            _reks_why = (f"SCF_TYPE {_reks_scf_type}" if not _reks_analytic_eri
-                         else "REKS_DELOC_IPR_PENALTY != 0")
+        elif _reks_dt is None and not _reks_analytic_eri:
             raise ValidationError(
                 f"gradient: the analytic SA-REKS gradient is unavailable with "
-                f"{_reks_why}. Use 'dertype=0' (finite differences):\n"
+                f"SCF_TYPE {_reks_scf_type}. Use 'dertype=0' (finite differences):\n"
                 "\n"
                 f"    psi4.gradient('{lowername}', dertype=0)")
 

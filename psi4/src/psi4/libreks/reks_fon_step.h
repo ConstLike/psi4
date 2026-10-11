@@ -61,18 +61,18 @@ struct FonStepContext {
     const std::vector<int>& active;                        ///< active MO indices (absolute, 0-based)
     const studio::Cassette& sa_cassette;
     studio::Reel& reel;                                    ///< E_L read; fon_state written
-    const std::vector<studio::FonBlock>& fon_blocks;       ///< (sector, gen) blocks of the debug FON snapshot
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
     SharedMatrix Ca;                                       ///< MO coefficients; geminal columns permuted in place
-    SharedVector epsilon;                                  ///< orbital energies; null skips the fgap inv-swap
     bool swapped = false;                                  ///< OUT: an orbital-column swap occurred
 };
 
 /// FON relaxation over each (sector, generation) block's free FON DOFs (sum_g (width_g - 1); the
 /// dependent n[width-1] = 2 - sum is not a DOF). First call: per-sector multi-start NR over
 /// {(1,...,1), CI-init, per-geminal simplex vertices when any width > 2}, keeping the lowest-E_SA
-/// interior candidate. Later calls: per-(sector, generation) joint NR from the current FON snapshot,
-/// then relabel of the gen-0 geminals to descending occupation.
+/// interior candidate (lowest overall when none is interior); then relabel of each active gen-0
+/// geminal to descending SA occupation, Ca columns together with their occupations (all sectors and
+/// generations). Later calls: per-(sector, generation) joint NR from the current FON snapshot, then
+/// relabel of the gen-0 geminals to descending occupation.
 class FonStep {
    public:
     /// Micro-solver settings and the boundary skin of the gen-0 multi-start scan.
@@ -82,8 +82,12 @@ class FonStep {
     /// energies are not computed yet (nothing changed).
     bool relax(FonStepContext& ctx);
 
+    /// Marks the FON as seeded (relaxed outside relax(), e.g. a TRAH step): the next relax() skips the
+    /// multi-start and runs the joint NR from the current FON.
+    void mark_seeded() { initialized_ = true; }
+
    private:
-    bool initialized_ = false;  ///< The first relax() seeds the FON
+    bool initialized_ = false;
 
     /// Settings shared by both relax() micro-solves; block-local overrides are the
     /// per-generation lower bound and the history switch.
