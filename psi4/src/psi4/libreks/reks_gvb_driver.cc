@@ -60,6 +60,7 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
     gvb_scf_maxiter_ = cfg.maxiter;
     gvb_gate_streak_req_ = cfg.gate_streak;
     cfm_activation_gorb_ = cfg.cfm_activation_gorb;
+    activation_gradient_ = cfg.activation_gradient;
     // The adjudication band is the quadratic-model energy of one Newton step at
     // curvature guard_band_B, the guard's own threshold.
     outcome_guard_.configure(cfg.e_convergence, dcfg.fon_branch_tol,
@@ -176,15 +177,16 @@ void GvbDiisDriver::activate(GvbFockContext& ctx) {
 }
 
 bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
-    // Activation gate: ORBITAL activates immediately; CFM waits for gorb < gorb_thresh
-    // unless TRAH is off. f_gen_current: the gate already built this iteration's
-    // generalized Fock into F_gen.
+    // Activation gate: ORBITAL activates immediately, or after a TRAH warmup with
+    // activation_gradient_ once gorb < gorb_thresh; CFM waits for gorb < gorb_thresh unless
+    // TRAH is off.
+    // f_gen_current: the gate already built this iteration's generalized Fock into F_gen.
     SharedMatrix F_gen;
     bool f_gen_current = false;
     if (!ctrl_state_.is_active() && ctx.iteration >= gvb_diis_start_) {
         bool gate_passes = false;
         double gorb_check = 0.0;
-        if (diis_formulation_ == DIISFormulation::ORBITAL) {
+        if (diis_formulation_ == DIISFormulation::ORBITAL && !(activation_gradient_ && ctx.use_trah)) {
             gate_passes = true;
         } else {
             F_gen = ctx.build_F_gen();

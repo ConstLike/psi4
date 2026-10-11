@@ -2151,10 +2151,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- SCF iteration at which GVB-DIIS starts; earlier iterations run TRAH when
             REKS_USE_TRAH is on, otherwise the plain F_reks burn-in. Default 3. -*/
         options.add_int("REKS_GVB_DIIS_START", 3);
-        /*- Orbital-gradient threshold ||g_orb||_F below which the CFM formulation activates
-            GVB-DIIS once REKS_GVB_DIIS_START is reached, inert without REKS_USE_TRAH and ignored
-            by the ORBITAL formulation. Default 1e-3. !expert -*/
+        /*- Threshold on ||g_orb||_F for activating GVB-DIIS after the TRAH warmup, once
+            REKS_GVB_DIIS_START is reached. Always applied with CFM; with ORBITAL only under
+            REKS_DIIS_ACTIVATION GRADIENT. Inert without REKS_USE_TRAH. Default 1e-3. !expert -*/
         options.add_double("REKS_DIIS_CFM_ACTIVATION_GORB", 1e-3);
+        /*- When ORBITAL GVB-DIIS takes over from the TRAH warmup: ITERATION at
+            REKS_GVB_DIIS_START; GRADIENT also requires ||g_orb||_F below
+            REKS_DIIS_CFM_ACTIVATION_GORB. Inert without REKS_USE_TRAH. Default ITERATION.
+            !expert -*/
+        options.add_str("REKS_DIIS_ACTIVATION", "ITERATION", "ITERATION GRADIENT");
         /*- Enable the post-hoc acceptance verdict on extrapolated GVB-DIIS steps, whose trip
             ratio is REKS_DIIS_MON_VERDICT_RHO. Default true. !expert -*/
         options.add_bool("REKS_GVB_ROBUST_VERDICT", true);

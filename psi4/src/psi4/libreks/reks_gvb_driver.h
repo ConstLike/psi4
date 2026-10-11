@@ -58,6 +58,7 @@ struct GvbDriverConfig {
     int gate_streak = 2;                ///< REKS_GVB_GATE_STREAK
     bool orbital_formulation = true;    ///< REKS_DIIS_FORMULATION == ORBITAL
     double cfm_activation_gorb = 1e-3;  ///< REKS_DIIS_CFM_ACTIVATION_GORB
+    bool activation_gradient = false;   ///< REKS_DIIS_ACTIVATION == GRADIENT (ORBITAL gate on gorb)
 };
 
 /// Inputs of one GvbDiisDriver::on_fock call; the references are valid for that call only.
@@ -202,6 +203,7 @@ class GvbDiisDriver {
     bool gvb_diis_had_swaps_ = false;           ///< Orbital swaps since the last active on_fock
     int gvb_diis_start_ = 5;                    ///< First iteration to use F^g (burn-in with F_reks)
     double cfm_activation_gorb_ = 1e-3;         ///< CFM activation threshold on ||g_orb||_F
+    bool activation_gradient_ = false;          ///< ORBITAL activation also gated on ||g_orb||_F
 
     /// Best-iterate memento: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies,
     /// FONs and engine frame form one snapshot, captured and restored together.

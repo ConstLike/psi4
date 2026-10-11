@@ -3122,6 +3122,7 @@ void REKS::reks_common_init() {
             reks::report::input_error("REKS_GVB_GATE_STREAK must be >= 1.", false);
         gcfg.orbital_formulation = options_.get_str("REKS_DIIS_FORMULATION") == "ORBITAL";
         gcfg.cfm_activation_gorb = options_.get_double("REKS_DIIS_CFM_ACTIVATION_GORB");
+        gcfg.activation_gradient = options_.get_str("REKS_DIIS_ACTIVATION") == "GRADIENT";
         gvb_ = std::make_unique<reks::GvbDiisDriver>();
         gvb_->configure(gcfg);
     }
