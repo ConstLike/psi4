@@ -61,6 +61,19 @@ constexpr double kLowOccupation = 0.1;
 /// Header of the Dyson-composition column.
 const std::string kDysonHead = "Dyson orbital (MO share [%])";
 
+/// V (n x n, columns) = eigenvectors of Matrix::diagonalize(..., descending), eigenvalues e.
+/// In place: canonical_eigenbasis on -e (ascending), i.e. canonical basis per degenerate span,
+/// fixed phases.
+void canonical_descending_eigenbasis(Matrix& V, const Vector& e) {
+    const int n = V.rowdim(0);
+    std::vector<double> neg_e(n);
+    for (int c = 0; c < n; ++c) neg_e[c] = -e.get(c);
+    double* v = V.pointer(0)[0];
+    std::vector<double> vecs(v, v + static_cast<size_t>(n) * n);
+    canonical_eigenbasis(neg_e, vecs, n, kDegenerateEigen);
+    std::copy(vecs.begin(), vecs.end(), v);
+}
+
 /// Row groups of an EKT table, in print order: numbered peaks, low-occupation poles,
 /// unphysical poles.
 enum RowGroup { kPeak = 0, kLowOcc, kUnphysical, kGroups };
@@ -293,6 +306,7 @@ EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double 
     auto V = std::make_shared<Matrix>("EKT reduced natural orbitals", r, r);
     auto p = std::make_shared<Vector>("EKT natural occupations", r);
     T->diagonalize(V, p, descending);
+    canonical_descending_eigenbasis(*V, *p);
     int n_kept = 0;
     while (n_kept < r && p->get(n_kept) > tau) ++n_kept;
     if (n_kept == 0)
@@ -324,6 +338,7 @@ EktResult solve(const SharedMatrix& W, const SharedMatrix& D, int n_occ, double 
     res.ctilde = std::make_shared<Matrix>("EKT eigenvectors (kept-NO basis)", n_kept, n_kept);
     auto eps = std::make_shared<Vector>("EKT eps", n_kept);
     Wt->diagonalize(res.ctilde, eps, descending);
+    canonical_descending_eigenbasis(*res.ctilde, *eps);
     res.ip.resize(n_kept);
     for (int k = 0; k < n_kept; ++k) res.ip[k] = -eps->get(k);
 
