@@ -8,7 +8,7 @@ import numpy as np
 # DFT/SG1: no grid-weight derivative, 3.8e-7 (BHHLYP T1), 3.9e-6 (BLYP S0) -> tol 1e-5.
 # psi4 findif (5 points, 0.0025): truncation 6e-8 -> tol 1e-6.
 # TPSS references: analytic values, confirmed by 5-point FD along directions that keep the DFT grid
-# frame fixed (SG1: T1 3.2e-10, C1 NH3 S0 8.5e-11) and by Richardson finite field (mu_z 1.5e-10).
+# frame fixed (SG1: T1 3.2e-10, C1 NH3 S0 5.7e-11) and by Richardson finite field (mu_z 1.5e-10).
 h = 0.0025
 fd_tol, fd_tol_dft = 1.0e-6, 1.0e-5
 
@@ -138,10 +138,10 @@ R_nh3 = np.array([[0.00, 0.00, 0.20],
                   [-0.95, 1.65, -0.55],
                   [-0.80, -1.75, -0.30]])
 g, _ = analytic("NHHH", R_nh3, {**h2o_pk, "si_reks_grad": [[0]]}, "tpss")
-ref = np.array([[0.022308302925, -0.017820116109, 0.019175594620],
-                [-0.009948460260, 0.003702145483, -0.001007777492],
-                [-0.009174373978, 0.039523115277, -0.015028345571],
-                [-0.003185468687, -0.025405144651, -0.003139471557]])
+ref = np.array([[0.022338827948, -0.017936443515, 0.018876306826],
+                [-0.009888270427, 0.003715380367, -0.000901749318],
+                [-0.009242631321, 0.039579735964, -0.014954194882],
+                [-0.003207926200, -0.025358672816, -0.003020362627]])
 compare_values(ref, g.np, 9, "TPSS C1 NH3 SI S0 gradient")  #TEST
 
 # TPSS relaxed SI dipoles mu_z(S0, S1, S2) of H2O.
@@ -175,7 +175,7 @@ compare_values(np.array([-0.951964134175, 0.117232600950, 1.306435083780]), mu, 
 # v_nh3 = v_nh3.reshape(4, 3) / np.linalg.norm(v_nh3)
 # fd = directional_fd("NHHH", R_nh3, v_nh3, h2o_pk, "tpss", lambda w: ssr(w, 0))
 # g, _ = analytic("NHHH", R_nh3, {**h2o_pk, "si_reks_grad": [[0]]}, "tpss")
-# compare_values(fd, along(g.np, v_nh3), 1.0e-9, "TPSS C1 NH3 SI S0 gradient: analytic = FD")  # 8.5e-11
+# compare_values(fd, along(g.np, v_nh3), 1.0e-9, "TPSS C1 NH3 SI S0 gradient: analytic = FD")  # 5.7e-11
 #
 # Relaxed dipoles vs finite field, H' = +F.mu: mu_z(I) = (4 D(F) - D(2F)) / 3, D(F) = (E_I(F) - E_I(-F)) / (2 F).
 # mol = molecule_at("OHH", R_h2o)

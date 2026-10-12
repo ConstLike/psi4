@@ -264,7 +264,7 @@ h01, a01 = si_mixing(wfn)
 compare_integers(1, int(h01 > 1.0e-3 and a01 > 0.05), "LiH: SI mixing exercised (|H_01| > 1e-3, |a_0 a_1| > 0.05)")  #TEST
 ip0, pole0 = check_state(wfn, 0, 4, "LiH S0")
 ip1, pole1 = check_state(wfn, 1, 4, "LiH S1")
-REF_LIH = {"ip0": 0.1498916695, "pole0": 0.4357255590, "ip1": 0.1002485862, "pole1": 0.2945450326}  #TEST
+REF_LIH = {"ip0": 0.1533232330, "pole0": 0.4517309540, "ip1": 0.1007066310, "pole1": 0.3800574623}  #TEST
 compare_values(REF_LIH["ip0"], ip0[0], 1.0e-5, "LiH S0: first IP")  #TEST
 compare_values(REF_LIH["pole0"], pole0[0], 1.0e-5, "LiH S0: first pole")  #TEST
 compare_values(REF_LIH["ip1"], ip1[0], 1.0e-5, "LiH S1: first IP")  #TEST
@@ -430,8 +430,8 @@ def check_cassette_state(wfn, root, cassette, n_elec, label):
 
 
 REF = {  #TEST
-    (0, 0): (0.2805338202, 0.6980945294),  #TEST
-    (1, 0): (0.2693669970, 0.7729939266),  #TEST
+    (0, 0): (0.2805337588, 0.6980934859),  #TEST
+    (1, 0): (0.2693669863, 0.7729937595),  #TEST
     (1, 4): (0.1231560543, 0.0283232114),  #TEST
 }  #TEST
 first = {}

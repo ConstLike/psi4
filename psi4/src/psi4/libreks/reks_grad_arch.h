@@ -298,18 +298,16 @@ using coupling::ValTerm;
 /// on entry, the touched variables listed on exit): sum over channels (msenergy,
 /// threeorb, fourorb) of the FON product-rule derivative times the FON-independent
 /// channel value. `win` holds the pair's value channels, read through the coupling
-/// tables `cp` and selector rows `packs`. The three-orbital channel reads the active
-/// Fock element of its spin selector, row fock_act_row[L] of fock_act; E_L and
-/// fock_act_row are indexed by the microstate ids of the pools' file.
+/// tables `cp` and selector rows `packs`. The three-orbital channel reads x3[index], the
+/// value of its index row (threeorb_values); E_L is indexed by the microstate ids of the
+/// pools' file.
 /// fon_cache / fon_deriv are the pool's factor values (build_fon_cache) and
 /// derivatives (build_fon_deriv_cache) at the snapshot.
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
                          const double* E_L,
-                         const int* fock_act_row,
-                         const std::vector<double>& fock_act,
-                         int n_active,
+                         const double* x3,
                          const ActiveEriTiles& active_eri,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,

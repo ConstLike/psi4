@@ -77,9 +77,7 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
                          const double* E_L,
-                         const int* fock_act_row,
-                         const std::vector<double>& fock_act,
-                         int n_active,
+                         const double* x3,
                          const ActiveEriTiles& active_eri,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
@@ -94,10 +92,8 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
         const coupling::ThreeOrbTerm f =
             coupling::gather_threeorb(cp, packs.threeorb.data(), win.threeorb_ref[t]);
-        const double fval =
-            coupling::active_fock(fock_act, fock_act_row[f.microstate], n_active, f.spin, f.p, f.q);
         grad_fon_product_deriv_all(cp.factor_ref, f.fon_off, f.fon_n, fon_cache, fon_deriv,
-                                   f.coeff, fval, acc);
+                                   f.coeff, x3[f.index], acc);
     }
     for (int t = 0; t < win.fourorb_ref.n; ++t) {
         const coupling::FourOrbTerm g =

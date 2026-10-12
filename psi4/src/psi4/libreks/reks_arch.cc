@@ -589,6 +589,55 @@ void decode_records(CatalogFile& e) {
     }
 }
 
+// Partner of every three-orbital index row (see coupling::ThreeOrbPartner): a K1 row
+// (L, p, q, s) pairs with L' = L, p <-> q in spin s, found in the file's microstate table
+// as L' itself (spin s) or as its mirror (spin 3 - s); a spin-0 row pairs with itself.
+void resolve_threeorb_partners(CatalogFile& f, const coupling::ThreeOrbIndex* ti,
+                               const std::string& what) {
+    const int     n_orb = static_cast<int>(f.hdr.n_active_orbitals);
+    const int64_t n_idx = f.hdr.n_threeorb_index;
+    const int     n_ms  = static_cast<int>(f.microstates.size());
+    std::vector<std::pair<uint64_t, int>> by_key(f.microstates.size());
+    for (int L = 0; L < n_ms; ++L) by_key[L] = {microstate_key(f.microstates[L], n_orb), L};
+    std::sort(by_key.begin(), by_key.end());
+    auto find = [&](const Microstate& m) {
+        const uint64_t k = microstate_key(m, n_orb);
+        auto it = std::lower_bound(by_key.begin(), by_key.end(), std::make_pair(k, -1));
+        return it != by_key.end() && it->first == k ? it->second : -1;
+    };
+
+    f.threeorb_partner.resize(static_cast<size_t>(n_idx));
+    for (int64_t i = 0; i < n_idx; ++i) {
+        const coupling::ThreeOrbIndex& r = ti[i];
+        coupling::ThreeOrbPartner& pt = f.threeorb_partner[i];
+        if (r.microstate < 0 || r.microstate >= n_ms || r.p < 0 || r.p >= n_orb || r.q < 0 ||
+            r.q >= n_orb)
+            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
+                               " names a microstate or an orbital outside the catalog");
+        if (r.spin == 0) {
+            pt = {r.microstate, 0};
+            continue;
+        }
+        Microstate m = f.microstates[r.microstate];
+        auto& occ = r.spin == 1 ? m.alpha : m.beta;
+        if (occ[r.p] == occ[r.q])
+            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
+                               " is no one-electron excitation of its microstate");
+        std::swap(occ[r.p], occ[r.q]);
+        const int L = find(m);
+        if (L >= 0) {
+            pt = {L, r.spin};
+            continue;
+        }
+        std::swap(m.alpha, m.beta);
+        const int M = find(m);
+        if (M < 0)
+            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
+                               ": the partner determinant is not in the microstate table");
+        pt = {M, 3 - r.spin};
+    }
+}
+
 // Every non-empty FOR pool must have offset widths ForPool reads and a based mask over
 // its k fields, with a bases region exactly when the mask is not zero; an empty pool
 // has mask 0.
@@ -792,6 +841,25 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     return p;
 }
 
+std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
+                                    const int* fock_act_row, const std::vector<double>& fock_act,
+                                    int n_active) {
+    int n_rows = 0;
+    for (size_t k = 0; k < packs.threeorb.size(); k += 2)
+        n_rows = std::max(n_rows, packs.threeorb[k] + 1);
+    std::vector<double> x(static_cast<size_t>(n_rows), std::numeric_limits<double>::quiet_NaN());
+    for (int r = 0; r < n_rows; ++r) {
+        const coupling::ThreeOrbIndex&   ip = cp.threeorb_index[r];
+        const coupling::ThreeOrbPartner& pt = cp.threeorb_partner[r];
+        const int row_L = fock_act_row[ip.microstate];
+        const int row_P = fock_act_row[pt.microstate];
+        if (row_L < 0 || row_P < 0) continue;
+        x[r] = 0.5 * (coupling::active_fock(fock_act, row_L, n_active, ip.spin, ip.p, ip.q)
+                      + coupling::active_fock(fock_act, row_P, n_active, pt.spin, ip.p, ip.q));
+    }
+    return x;
+}
+
 PairRowCursor::PairRowCursor(const Catalog& cat, unsigned what)
     : base_(cat.file().base),
       row_ptr_(cat.file().pair_row_ptr()),
@@ -967,6 +1035,7 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
                 throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
                                    " carries spin selector " + std::to_string(ti[i].spin) +
                                    " outside {0, 1, 2}");
+        resolve_threeorb_partners(f, ti, what);
     }
 
     // The sector blocks tile [0, n_configs) in table order.
@@ -1141,13 +1210,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
     // Run microstates and tiles: first seen over the files in ascending 2S, keyed by the
     // packed occupations alpha | beta << M and by (r, s). A file whose ids land on
     // themselves keeps empty maps; a one-file shelf is its file's numbering.
-    auto ms_key = [M](const Microstate& m) {
-        uint64_t key = 0;
-        for (int i = 0; i < M; ++i)
-            key |= (static_cast<uint64_t>(m.alpha[i] != 0) << i) |
-                   (static_cast<uint64_t>(m.beta[i] != 0) << (M + i));
-        return key;
-    };
+    auto ms_key = [M](const Microstate& m) { return microstate_key(m, M); };
     int64_t n_run_ms    = files[0].hdr.n_microstates;
     int64_t n_run_tiles = files[0].hdr.n_tile_palette;
     std::vector<Microstate> new_ms;   // run microstates past the first file's
@@ -1688,9 +1751,7 @@ double eval_pair_H(const PairValues& win,
                    const SelectorPacks& packs,
                    const FONSnapshot& fons,
                    const double* E_L,
-                   const int* fock_act_row,
-                   const std::vector<double>& fock_act,
-                   int n_active,
+                   const double* x3,
                    const reks::ActiveEriTiles& active_eri,
                    const double* fon_cache) {
     auto fonp = [&](int64_t off, int n) {
@@ -1706,9 +1767,7 @@ double eval_pair_H(const PairValues& win,
     }
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
         const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb.data(), win.threeorb_ref[t]);
-        const double fval =
-            active_fock(fock_act, fock_act_row[f.microstate], n_active, f.spin, f.p, f.q);
-        v += f.coeff * fonp(f.fon_off, f.fon_n) * fval;
+        v += f.coeff * fonp(f.fon_off, f.fon_n) * x3[f.index];
     }
     for (int t = 0; t < win.fourorb_ref.n; ++t) {
         const FourOrbTerm g = gather_fourorb(cp, packs.fourorb.data(), win.fourorb_ref[t]);

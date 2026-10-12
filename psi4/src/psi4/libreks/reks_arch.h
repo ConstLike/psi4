@@ -251,6 +251,15 @@ inline int base_density_index(const Microstate& m, int n_active, bool beta) {
     return idx;
 }
 
+/// Packed occupations of a microstate, alpha | beta << n_active (bit i = orbital i occupied).
+inline uint64_t microstate_key(const Microstate& m, int n_active) {
+    uint64_t key = 0;
+    for (int i = 0; i < n_active; ++i)
+        key |= (static_cast<uint64_t>(m.alpha[i] != 0) << i) |
+               (static_cast<uint64_t>(m.beta[i] != 0) << (n_active + i));
+    return key;
+}
+
 /// Geminal g spans orb_n (its width, >= 2) active orbitals listed at
 /// geminal_orbitals[orb_off .. orb_off+orb_n), orb_off an element index and not a byte
 /// offset; scheme groups geminals sharing a coupling pattern (scheme 0 = canonical SCF
@@ -478,8 +487,7 @@ struct ValueRows {
 // selector rows factor_ref[fon_off .. fon_off + fon_n).
 struct ValTerm { double coeff; int64_t fon_off; int fon_n; };
 
-// coeff * prod(fons) * F_L[p, q], the active Fock element of microstate L picked by spin
-// (see active_fock); index is the threeorb_index row.
+// coeff * prod(fons) * X[index], X the value of the threeorb_index row (threeorb_values).
 struct ThreeOrbTerm { int index; int microstate; int p; int q; int spin;
                       double coeff; int64_t fon_off; int fon_n; };
 // coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI; index is the
@@ -492,6 +500,13 @@ struct FourOrbTerm { int index; int p; int q; int r; int s;
 // F^alpha_L - F^beta_L, 1 F^alpha_L, 2 F^beta_L, with
 // F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC).
 struct ThreeOrbIndex { int microstate; int p; int q; int spin; };
+
+// Second determinant of a three-orbital row, resolved at load. A K1 row (spin 1|2) of
+// ket L is the excitation p <-> q in spin s, and its element is the bra/ket mean
+//   1/2 [F^s_L + F^s_L'](p, q),  L' = L with p, q swapped in spin s,
+// read as F^s'_M of the catalog microstate M = L' (s' = s) or M = mirror(L') (s' = 3 - s,
+// since F^alpha of a mirror is F^beta of the original). A spin-0 row is its own partner.
+struct ThreeOrbPartner { int microstate; int spin; };
 
 // Active Fock element (p, q) of microstate row `row` of fock_act (per row: F^alpha block,
 // then F^beta block, n_active^2 each, row-major) by spin selector:
@@ -521,6 +536,7 @@ struct CouplingPools {
     const Coeff*            coeff_palette = nullptr;
     ValueRows               msenergy_value;
     const ThreeOrbIndex*    threeorb_index = nullptr;
+    const ThreeOrbPartner*  threeorb_partner = nullptr;   ///< parallel to threeorb_index
     ValueRows               threeorb_value;
     const FourOrbIndex*     fourorb_index  = nullptr;
     ValueRows               fourorb_value;
@@ -741,6 +757,8 @@ struct CatalogFile {
     std::vector<Microstate>           microstates;
     std::vector<ConfigDep>            config_dep;
     std::vector<coupling::PairShape>  pair_shape;
+    /// Partner of every threeorb_index row, file microstate ids (see ThreeOrbPartner).
+    std::vector<coupling::ThreeOrbPartner> threeorb_partner;
     /// Blob offset of the value column of each selector region (past its index column).
     uint64_t threeorb_value_off = 0;
     uint64_t fourorb_value_off  = 0;
@@ -918,6 +936,9 @@ struct CatalogFile {
                                  se.base_msenergy_value);
         cp.threeorb_index = rebased(pool<coupling::ThreeOrbIndex>(h.off_threeorb_index),
                                     se.base_threeorb_index);
+        cp.threeorb_partner = threeorb_partner.empty()
+                                  ? nullptr
+                                  : threeorb_partner.data() + se.base_threeorb_index;
         cp.threeorb_value = rows(h.off_threeorb_value, h.offb_threeorb_value, h.based_threeorb_value,
                                  {h.w_threeorb_value_window, h.w_threeorb_value_coeff},
                                  se.base_threeorb_value);
@@ -1122,6 +1143,14 @@ struct SelectorPacks {
 /// Decode the bound sector's band of each selector column: the rows from its origin
 /// to the next sector's origin, or to the column's end for the last sector.
 SelectorPacks decode_selector_packs(const Catalog& cat);
+
+/// Value of every three-orbital index row the sector's selector rows name, once per Fock
+/// build: X[r] = 1/2 [F_L + F_L'](p, q), L and L' the row's microstate and partner
+/// (ThreeOrbPartner), read from their fock_act rows (file microstate ids). A row whose
+/// microstate or partner has no Fock row is NaN; no pair of the cassette references it.
+std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
+                                    const int* fock_act_row, const std::vector<double>& fock_act,
+                                    int n_active);
 
 /// The last up to kWindowSlots non-empty windows of one pair-window kind in the current
 /// CSR row: slot s is buffer (slots >> 8s) & 0xff, kNoBuffer when the row holds fewer

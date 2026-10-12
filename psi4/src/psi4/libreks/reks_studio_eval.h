@@ -377,18 +377,14 @@ namespace coupling {
 /// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. `win` carries the pair's
 /// three Hamiltonian value channels (msenergy, threeorb, fourorb), read through the
 /// bound sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
-/// evaluates each FON factor directly. The per-microstate Fock enters through its
-/// active blocks, row fock_act_row[L] of fock_act, picked by the threeorb row's spin
-/// selector (active_fock). E_L and
-/// fock_act_row are indexed by the microstate ids of the pools' file.
+/// evaluates each FON factor directly. A threeorb term reads x3[index], the value of its
+/// index row (threeorb_values). E_L is indexed by the microstate ids of the pools' file.
 double eval_pair_H(const PairValues& win,
                    const CouplingPools& cp,
                    const SelectorPacks& packs,
                    const FONSnapshot& fons,
                    const double* E_L,
-                   const int* fock_act_row,
-                   const std::vector<double>& fock_act,
-                   int n_active,
+                   const double* x3,
                    const reks::ActiveEriTiles& active_eri,
                    const double* fon_cache = nullptr);
 
