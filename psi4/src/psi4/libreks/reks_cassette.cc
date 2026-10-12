@@ -290,28 +290,6 @@ Cassette make_cassette(Catalog                 catalog,
             }
         }
 
-        // A three-orbital term reads the Fock of its row's partner too (ThreeOrbPartner):
-        // every row of the cassette's sectors whose microstate is stamped stamps its partner.
-        {
-            std::set<int> shelf_sectors;
-            for (int K : c.K_indices) shelf_sectors.insert(catalog.sector_of_config(K));
-            for (int s : shelf_sectors) {
-                const ShelfSector& ss = catalog.shelf().sectors[s];
-                const CatalogFile& f  = files[ss.file];
-                std::vector<uint8_t>& ms = ms_file[ss.file];
-                if (ms.empty() || f.threeorb_partner.empty()) continue;
-                const SectorEntry* se = f.sectors();
-                const int64_t lo = static_cast<int64_t>(se[ss.file_sector].base_threeorb_index);
-                const int64_t hi = ss.file_sector + 1 < f.hdr.n_sectors
-                                       ? static_cast<int64_t>(se[ss.file_sector + 1].base_threeorb_index)
-                                       : f.hdr.n_threeorb_index;
-                const coupling::ThreeOrbIndex* ti =
-                    f.pool<coupling::ThreeOrbIndex>(f.hdr.off_threeorb_index);
-                for (int64_t r = lo; r < hi; ++r)
-                    if (ms[ti[r].microstate]) ms[f.threeorb_partner[r].microstate] = 1;
-            }
-        }
-
         for (size_t f = 0; f < n_files; ++f) {
             const int* l_run = files[f].l_run_map();
             for (size_t l = 0; l < ms_file[f].size(); ++l)

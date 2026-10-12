@@ -197,13 +197,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 27u;
+constexpr uint32_t kBlobVersion   = 28u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x75e54539a3f829b1ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x2c1f4ee9e5b470b1ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -589,55 +589,6 @@ void decode_records(CatalogFile& e) {
     }
 }
 
-// Partner of every three-orbital index row (see coupling::ThreeOrbPartner): a K1 row
-// (L, p, q, s) pairs with L' = L, p <-> q in spin s, found in the file's microstate table
-// as L' itself (spin s) or as its mirror (spin 3 - s); a spin-0 row pairs with itself.
-void resolve_threeorb_partners(CatalogFile& f, const coupling::ThreeOrbIndex* ti,
-                               const std::string& what) {
-    const int     n_orb = static_cast<int>(f.hdr.n_active_orbitals);
-    const int64_t n_idx = f.hdr.n_threeorb_index;
-    const int     n_ms  = static_cast<int>(f.microstates.size());
-    std::vector<std::pair<uint64_t, int>> by_key(f.microstates.size());
-    for (int L = 0; L < n_ms; ++L) by_key[L] = {microstate_key(f.microstates[L], n_orb), L};
-    std::sort(by_key.begin(), by_key.end());
-    auto find = [&](const Microstate& m) {
-        const uint64_t k = microstate_key(m, n_orb);
-        auto it = std::lower_bound(by_key.begin(), by_key.end(), std::make_pair(k, -1));
-        return it != by_key.end() && it->first == k ? it->second : -1;
-    };
-
-    f.threeorb_partner.resize(static_cast<size_t>(n_idx));
-    for (int64_t i = 0; i < n_idx; ++i) {
-        const coupling::ThreeOrbIndex& r = ti[i];
-        coupling::ThreeOrbPartner& pt = f.threeorb_partner[i];
-        if (r.microstate < 0 || r.microstate >= n_ms || r.p < 0 || r.p >= n_orb || r.q < 0 ||
-            r.q >= n_orb)
-            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
-                               " names a microstate or an orbital outside the catalog");
-        if (r.spin == 0) {
-            pt = {r.microstate, 0};
-            continue;
-        }
-        Microstate m = f.microstates[r.microstate];
-        auto& occ = r.spin == 1 ? m.alpha : m.beta;
-        if (occ[r.p] == occ[r.q])
-            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
-                               " is no one-electron excitation of its microstate");
-        std::swap(occ[r.p], occ[r.q]);
-        const int L = find(m);
-        if (L >= 0) {
-            pt = {L, r.spin};
-            continue;
-        }
-        std::swap(m.alpha, m.beta);
-        const int M = find(m);
-        if (M < 0)
-            throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
-                               ": the partner determinant is not in the microstate table");
-        pt = {M, 3 - r.spin};
-    }
-}
-
 // Every non-empty FOR pool must have offset widths ForPool reads and a based mask over
 // its k fields, with a bases region exactly when the mask is not zero; an empty pool
 // has mask 0.
@@ -838,24 +789,25 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
         if (active(g) && g.hi == g.rows && g.end != g.stop)
             throw PSIEXCEPTION("REKS catalog blob " + f.path + ": a selector region decodes to a "
                                "length off its header byte count");
+    for (size_t k = 0; k < p.threeorb.size(); k += 2)
+        p.n_threeorb_index = std::max(p.n_threeorb_index, p.threeorb[k] + 1);
+    for (size_t k = 0; k < p.fourorb.size(); k += 2)
+        p.n_fourorb_index = std::max(p.n_fourorb_index, p.fourorb[k] + 1);
     return p;
 }
 
 std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
                                     const int* fock_act_row, const std::vector<double>& fock_act,
                                     int n_active) {
-    int n_rows = 0;
-    for (size_t k = 0; k < packs.threeorb.size(); k += 2)
-        n_rows = std::max(n_rows, packs.threeorb[k] + 1);
+    const int n_rows = packs.n_threeorb_index;
     std::vector<double> x(static_cast<size_t>(n_rows), std::numeric_limits<double>::quiet_NaN());
     for (int r = 0; r < n_rows; ++r) {
-        const coupling::ThreeOrbIndex&   ip = cp.threeorb_index[r];
-        const coupling::ThreeOrbPartner& pt = cp.threeorb_partner[r];
-        const int row_L = fock_act_row[ip.microstate];
-        const int row_P = fock_act_row[pt.microstate];
-        if (row_L < 0 || row_P < 0) continue;
-        x[r] = 0.5 * (coupling::active_fock(fock_act, row_L, n_active, ip.spin, ip.p, ip.q)
-                      + coupling::active_fock(fock_act, row_P, n_active, pt.spin, ip.p, ip.q));
+        const coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
+        const int row1 = fock_act_row[ip.microstate1];
+        const int row2 = fock_act_row[ip.microstate2];
+        if (row1 < 0 || row2 < 0) continue;
+        x[r] = 0.5 * (coupling::active_fock(fock_act, row1, n_active, ip.spin1, ip.p, ip.q)
+                      + coupling::active_fock(fock_act, row2, n_active, ip.spin2, ip.p, ip.q));
     }
     return x;
 }
@@ -1027,15 +979,23 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     }
     decode_records(f);
 
-    // Every three-orbital index row selects F^alpha - F^beta (0), F^alpha (1) or F^beta (2).
+    // Every three-orbital index row: halves on catalog microstates with spin codes in
+    // {1, 2, 3, 4}, (microstate1, spin1) < (microstate2, spin2), p and q active orbitals.
     if (h.n_threeorb_index > 0) {
         const coupling::ThreeOrbIndex* ti = f.pool<coupling::ThreeOrbIndex>(h.off_threeorb_index);
-        for (int64_t i = 0; i < h.n_threeorb_index; ++i)
-            if (ti[i].spin < 0 || ti[i].spin > 2)
+        const int64_t n_ms  = h.n_microstates;
+        const int64_t n_orb = h.n_active_orbitals;
+        for (int64_t i = 0; i < h.n_threeorb_index; ++i) {
+            const coupling::ThreeOrbIndex& r = ti[i];
+            const bool ok = r.microstate1 >= 0 && r.microstate1 < n_ms && r.microstate2 >= 0 &&
+                            r.microstate2 < n_ms && r.spin1 >= 1 && r.spin1 <= 4 && r.spin2 >= 1 &&
+                            r.spin2 <= 4 && r.p >= 0 && r.p <= r.q && r.q < n_orb &&
+                            std::make_pair(r.microstate1, r.spin1) < std::make_pair(r.microstate2, r.spin2);
+            if (!ok)
                 throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
-                                   " carries spin selector " + std::to_string(ti[i].spin) +
-                                   " outside {0, 1, 2}");
-        resolve_threeorb_partners(f, ti, what);
+                                   " is not two ordered halves (catalog microstate, spin code 1-4) "
+                                   "on active orbitals p <= q");
+        }
     }
 
     // The sector blocks tile [0, n_configs) in table order.
@@ -1147,8 +1107,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
     }
     std::vector<CatalogFile>& files = shelf->files;
 
-    // Files of one catalog share the geminal layout and the lagrangian pairs, and no
-    // config label appears in two of them.
+    // Files of one catalog share the geminal layout, and no config label appears in two of them.
     if (files.size() > 1) {
         const CatalogFile& f0 = files[0];
         // Length of a file's geminal_orbitals: the sum of its template widths.
@@ -1170,11 +1129,6 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
                             sizeof(int) * static_cast<size_t>(n_orb)))
                 throw PSIEXCEPTION("REKS catalog " + stem + ": " + f0.path + " and " + f.path +
                                    " disagree on the geminal layout; they are not one catalog.");
-            if (h.n_lagrangian_pairs != h0.n_lagrangian_pairs ||
-                !same_bytes(f.lagrangian_pairs(), f0.lagrangian_pairs(),
-                            sizeof(LagrangianPair) * static_cast<size_t>(h.n_lagrangian_pairs)))
-                throw PSIEXCEPTION("REKS catalog " + stem + ": " + f0.path + " and " + f.path +
-                                   " disagree on the lagrangian pairs; they are not one catalog.");
             for (int64_t k = 0; k < h.n_configs; ++k)
                 if (!labels.insert(f.config_label(static_cast<int>(k))).second)
                     throw PSIEXCEPTION("REKS catalog " + stem + ": config label '" +
@@ -1283,12 +1237,10 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
     }
     shelf->geminal_templates = f0.geminal_templates();
     shelf->geminal_orbitals  = f0.geminal_orbitals();
-    shelf->lagrangian_pairs  = f0.lagrangian_pairs();
     shelf->n_microstates      = n_run_ms;
     shelf->n_tile_palette     = n_run_tiles;
     shelf->n_configs          = k;
     shelf->n_geminals         = f0.hdr.n_geminals;
-    shelf->n_lagrangian_pairs = f0.hdr.n_lagrangian_pairs;
     shelf->n_active_orbitals  = f0.hdr.n_active_orbitals;
     shelf->n_electrons        = f0.hdr.n_electrons;
     for (const CatalogFile& f : files) {

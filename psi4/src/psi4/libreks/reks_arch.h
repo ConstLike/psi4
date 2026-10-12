@@ -488,36 +488,33 @@ struct ValueRows {
 struct ValTerm { double coeff; int64_t fon_off; int fon_n; };
 
 // coeff * prod(fons) * X[index], X the value of the threeorb_index row (threeorb_values).
-struct ThreeOrbTerm { int index; int microstate; int p; int q; int spin;
-                      double coeff; int64_t fon_off; int fon_n; };
+struct ThreeOrbTerm { int index; double coeff; int64_t fon_off; int fon_n; };
 // coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI; index is the
 // fourorb_index row.
 struct FourOrbTerm { int index; int p; int q; int r; int s;
                      double coeff; int64_t fon_off; int fon_n; };
 
-// Index part of a three-orbital coupling (microstate L, active p <= q, spin selector);
-// joined to its value row via an (index id, value id) selector row. spin 0 selects
-// F^alpha_L - F^beta_L, 1 F^alpha_L, 2 F^beta_L, with
-// F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC).
-struct ThreeOrbIndex { int microstate; int p; int q; int spin; };
+// Index part of a three-orbital coupling, two halves on active p <= q; joined to its
+// value row via an (index id, value id) selector row:
+//   X = 1/2 [F^{spin1}_{microstate1}(p,q) + F^{spin2}_{microstate2}(p,q)],
+//   spin 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta, 4 F^beta - F^alpha,
+//   F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC).
+// A K1 row's halves are its ket and bra determinants (F^alpha of a mirror determinant is
+// F^beta of the stored one); a K2b row's halves are its two Fock-difference carriers.
+struct ThreeOrbIndex { int microstate1; int p; int q; int spin1; int microstate2; int spin2; };
 
-// Second determinant of a three-orbital row, resolved at load. A K1 row (spin 1|2) of
-// ket L is the excitation p <-> q in spin s, and its element is the bra/ket mean
-//   1/2 [F^s_L + F^s_L'](p, q),  L' = L with p, q swapped in spin s,
-// read as F^s'_M of the catalog microstate M = L' (s' = s) or M = mirror(L') (s' = 3 - s,
-// since F^alpha of a mirror is F^beta of the original). A spin-0 row is its own partner.
-struct ThreeOrbPartner { int microstate; int spin; };
+// Signs of (F^alpha, F^beta) by spin code 1-4: 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta,
+// 4 F^beta - F^alpha.
+inline constexpr int kSpinSign[5][2] = {{0, 0}, {1, 0}, {0, 1}, {1, -1}, {-1, 1}};
 
 // Active Fock element (p, q) of microstate row `row` of fock_act (per row: F^alpha block,
-// then F^beta block, n_active^2 each, row-major) by spin selector:
-// 0 -> F^alpha - F^beta, 1 -> F^alpha, 2 -> F^beta.
+// then F^beta block, n_active^2 each, row-major) by spin code (kSpinSign).
 inline double active_fock(const std::vector<double>& fock_act, int row, int n_active, int spin, int p,
                           int q) {
     const size_t na2 = static_cast<size_t>(n_active) * n_active;
     const double* Fa = fock_act.data() + static_cast<size_t>(row) * 2 * na2;
     const size_t pq = static_cast<size_t>(p) * n_active + q;
-    if (spin == 0) return Fa[pq] - Fa[na2 + pq];
-    return spin == 1 ? Fa[pq] : Fa[na2 + pq];
+    return kSpinSign[spin][0] * Fa[pq] + kSpinSign[spin][1] * Fa[na2 + pq];
 }
 
 // Index part of a four-orbital coupling (p, q, r, s); joined to its value row via an
@@ -536,7 +533,6 @@ struct CouplingPools {
     const Coeff*            coeff_palette = nullptr;
     ValueRows               msenergy_value;
     const ThreeOrbIndex*    threeorb_index = nullptr;
-    const ThreeOrbPartner*  threeorb_partner = nullptr;   ///< parallel to threeorb_index
     ValueRows               threeorb_value;
     const FourOrbIndex*     fourorb_index  = nullptr;
     ValueRows               fourorb_value;
@@ -555,10 +551,9 @@ struct CouplingPools {
 // Reassemble a three-orbital row from its index and value pools, selected by the
 // (index id, value id) selector row t.
 inline ThreeOrbTerm gather_threeorb(const CouplingPools& cp, const int* selector, int64_t t) {
-    const int            id = selector[2 * t];
-    const ThreeOrbIndex& ip = cp.threeorb_index[id];
-    const ValTerm        v  = cp.val(cp.threeorb_value, selector[2 * t + 1]);
-    return ThreeOrbTerm{id, ip.microstate, ip.p, ip.q, ip.spin, v.coeff, v.fon_off, v.fon_n};
+    const int     id = selector[2 * t];
+    const ValTerm v  = cp.val(cp.threeorb_value, selector[2 * t + 1]);
+    return ThreeOrbTerm{id, v.coeff, v.fon_off, v.fon_n};
 }
 
 inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const int* selector, int64_t t) {
@@ -612,8 +607,7 @@ struct PairValues {
 }  // namespace coupling
 
 // Offset-ABI catalog header (POD, trivially-copyable): counts are int64, and byte
-// offsets are ABSOLUTE from the blob base with an empty pool at offset 0. Resolve
-// offsets via the Catalog accessors below. A count is stored only where nothing else
+// offsets are ABSOLUTE from the blob base with an empty pool at offset 0. A count is stored only where nothing else
 // gives it: a pool's extent is what its references reach (the last selector id, the
 // last window end, the last CSR boundary), so no reader here needs the rest.
 struct CatalogData {
@@ -621,7 +615,6 @@ struct CatalogData {
     int64_t n_configs;
     int64_t n_geminals;              ///< slot g names a (scheme, pair), generation-independent
     int64_t n_generations;           ///< FON generations, max over sectors (per-sector count in SectorEntry)
-    int64_t n_lagrangian_pairs;
     int64_t n_active_orbitals;
     int64_t n_electrons;             ///< active electrons; N==M variants have n_electrons == n_active_orbitals
 
@@ -633,8 +626,7 @@ struct CatalogData {
     // active-orbital indices in [0, n_active_orbitals), one contiguous run per geminal;
     // its length is the sum of the template widths.
     uint64_t off_geminal_orbitals;
-    uint64_t off_lagrangian_pairs;   // count n_lagrangian_pairs
-    uint64_t off_config_dep;         // count n_configs (ConfigDep records)
+    uint64_t off_config_dep;        // count n_configs (ConfigDep records)
     uint64_t off_config_label;       // count n_configs (u32[] of relative label offsets)
     uint64_t off_config_definition;  // count n_configs (u32[])
     uint64_t off_config_meta;        // count n_configs (ConfigMeta records)
@@ -757,8 +749,6 @@ struct CatalogFile {
     std::vector<Microstate>           microstates;
     std::vector<ConfigDep>            config_dep;
     std::vector<coupling::PairShape>  pair_shape;
-    /// Partner of every threeorb_index row, file microstate ids (see ThreeOrbPartner).
-    std::vector<coupling::ThreeOrbPartner> threeorb_partner;
     /// Blob offset of the value column of each selector region (past its index column).
     uint64_t threeorb_value_off = 0;
     uint64_t fourorb_value_off  = 0;
@@ -806,7 +796,6 @@ struct CatalogFile {
     const SectorEntry*      sectors()           const { return pool<SectorEntry>(hdr.off_sectors); }
     const GeminalTemplate*  geminal_templates() const { return pool<GeminalTemplate>(hdr.off_geminal_templates); }
     const int*              geminal_orbitals()  const { return pool<int>(hdr.off_geminal_orbitals); }
-    const LagrangianPair*   lagrangian_pairs()  const { return pool<LagrangianPair>(hdr.off_lagrangian_pairs); }
     const Tile*             tile_palette()      const { return pool<Tile>(hdr.off_tile_palette); }
     const ConfigMeta*       config_meta()       const { return pool<ConfigMeta>(hdr.off_config_meta); }
     /// Relative label offsets of the distinct config types, in first-appearance order.
@@ -936,9 +925,6 @@ struct CatalogFile {
                                  se.base_msenergy_value);
         cp.threeorb_index = rebased(pool<coupling::ThreeOrbIndex>(h.off_threeorb_index),
                                     se.base_threeorb_index);
-        cp.threeorb_partner = threeorb_partner.empty()
-                                  ? nullptr
-                                  : threeorb_partner.data() + se.base_threeorb_index;
         cp.threeorb_value = rows(h.off_threeorb_value, h.offb_threeorb_value, h.based_threeorb_value,
                                  {h.w_threeorb_value_window, h.w_threeorb_value_coeff},
                                  se.base_threeorb_value);
@@ -987,22 +973,19 @@ struct CatalogShelf {
 
     // Run tables. Microstates and tiles are first seen over the files in ascending 2S;
     // they point into the first file when no later file adds one, else into the owned
-    // copies below. Geminal templates, geminal orbitals and lagrangian pairs are
-    // identical in every file.
+    // copies below. Geminal templates and geminal orbitals are identical in every file.
     std::vector<Microstate> run_microstates;
     std::vector<Tile>       run_tiles;
     const Microstate*      microstates       = nullptr;
     const Tile*            tiles             = nullptr;
     const GeminalTemplate* geminal_templates = nullptr;
     const int*             geminal_orbitals  = nullptr;
-    const LagrangianPair*  lagrangian_pairs  = nullptr;
 
     // Counts that size run arrays.
     int64_t n_microstates      = 0;
     int64_t n_configs          = 0;
     int64_t n_geminals         = 0;
     int64_t n_generations      = 0;   ///< max over files
-    int64_t n_lagrangian_pairs = 0;
     int64_t n_active_orbitals  = 0;
     int64_t n_electrons        = 0;
     int64_t n_tile_palette     = 0;
@@ -1046,7 +1029,6 @@ struct Catalog {
     int  n_configs()          const { return static_cast<int>(shelf_->n_configs); }
     int  n_geminals()         const { return static_cast<int>(shelf_->n_geminals); }
     int  n_generations()      const { return static_cast<int>(shelf_->n_generations); }
-    int  n_lagrangian_pairs() const { return static_cast<int>(shelf_->n_lagrangian_pairs); }
     int  n_active_orbitals()  const { return static_cast<int>(shelf_->n_active_orbitals); }
     int  n_electrons()        const { return static_cast<int>(shelf_->n_electrons); }
     int  n_tile_palette()     const { return static_cast<int>(shelf_->n_tile_palette); }
@@ -1055,7 +1037,6 @@ struct Catalog {
     const Tile&            tile(int t)         const { return shelf_->tiles[t]; }
     const GeminalTemplate* geminal_templates() const { return shelf_->geminal_templates; }
     const int*             geminal_orbitals()  const { return shelf_->geminal_orbitals; }
-    const LagrangianPair*  lagrangian_pairs()  const { return shelf_->lagrangian_pairs; }
 
     // Shelf sector table; b is a shelf sector in [0, n_sectors_available()).
     int n_sectors_available() const { return static_cast<int>(shelf_->sectors.size()); }
@@ -1138,6 +1119,8 @@ struct DefaultInitAllocator : std::allocator<T> {
 struct SelectorPacks {
     std::vector<int, DefaultInitAllocator<int>> threeorb;   ///< 2 ints per row
     std::vector<int, DefaultInitAllocator<int>> fourorb;
+    int n_threeorb_index = 0;   ///< 1 + the largest index id the threeorb rows name
+    int n_fourorb_index  = 0;   ///< 1 + the largest index id the fourorb rows name
 };
 
 /// Decode the bound sector's band of each selector column: the rows from its origin
@@ -1145,9 +1128,9 @@ struct SelectorPacks {
 SelectorPacks decode_selector_packs(const Catalog& cat);
 
 /// Value of every three-orbital index row the sector's selector rows name, once per Fock
-/// build: X[r] = 1/2 [F_L + F_L'](p, q), L and L' the row's microstate and partner
-/// (ThreeOrbPartner), read from their fock_act rows (file microstate ids). A row whose
-/// microstate or partner has no Fock row is NaN; no pair of the cassette references it.
+/// build: X[r] = 1/2 [F^{spin1}_{microstate1} + F^{spin2}_{microstate2}](p, q), read from
+/// the halves' fock_act rows (file microstate ids). A row with a half that has no Fock
+/// row is NaN; no pair of the cassette references it.
 std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
                                     const int* fock_act_row, const std::vector<double>& fock_act,
                                     int n_active);
@@ -1322,8 +1305,7 @@ static_assert(sizeof(FonValue) == 12 && alignof(FonValue) == 4, "FonValue");
 static_assert(sizeof(Coeff) == 8 && alignof(Coeff) == 8, "Coeff");
 static_assert(sizeof(CellIndex) == 8 && alignof(CellIndex) == 4, "CellIndex");
 static_assert(sizeof(GeminalTemplate) == 12 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
-static_assert(sizeof(LagrangianPair) == 8 && alignof(LagrangianPair) == 4, "LagrangianPair");
-static_assert(sizeof(coupling::ThreeOrbIndex) == 16 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
+static_assert(sizeof(coupling::ThreeOrbIndex) == 24 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
 static_assert(sizeof(coupling::FourOrbIndex) == 16 && alignof(coupling::FourOrbIndex) == 4, "FourOrbIndex");
 static_assert(sizeof(WeightCell) == 12 && alignof(WeightCell) == 4, "WeightCell");
 static_assert(offsetof(WeightCell, cell_n) == 8, "WeightCell.cell_n");
@@ -1338,13 +1320,13 @@ static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) 
 static_assert(sizeof(SectorEntry) == 112 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1144 && alignof(CatalogData) == 8, "CatalogData");
-static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 656 &&
-                  offsetof(CatalogData, off_weight_cell) == 696,
-              "CatalogData diagonal overlap fields at reks_layout.json header fields 82-87");
-static_assert(offsetof(CatalogData, n_spin_gamma_block) == 768 &&
-                  offsetof(CatalogData, n_shared_det_rows) == 832,
-              "CatalogData spin-density fields at reks_layout.json header fields 96-104");
+static_assert(sizeof(CatalogData) == 1128 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 640 &&
+                  offsetof(CatalogData, off_weight_cell) == 680,
+              "CatalogData diagonal overlap fields at reks_layout.json header fields 80-85");
+static_assert(offsetof(CatalogData, n_spin_gamma_block) == 752 &&
+                  offsetof(CatalogData, n_shared_det_rows) == 816,
+              "CatalogData spin-density fields at reks_layout.json header fields 94-102");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 

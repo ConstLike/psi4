@@ -1329,11 +1329,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // (p, q, r, s) rows behind tens of millions of term references -- so the
     // term weights are summed per index row and each row's sum reaches the
     // carriers once, after the loop.
-    int n_idx3 = 0, n_idx4 = 0;
-    for (size_t k = 0; k < packs.threeorb.size(); k += 2)
-        n_idx3 = std::max(n_idx3, packs.threeorb[k] + 1);
-    for (size_t k = 0; k < packs.fourorb.size(); k += 2)
-        n_idx4 = std::max(n_idx4, packs.fourorb[k] + 1);
+    const int n_idx3 = packs.n_threeorb_index;
+    const int n_idx4 = packs.n_fourorb_index;
     std::vector<double> w3(static_cast<size_t>(n_idx3) * nT, 0.0);
     std::vector<double> w4(static_cast<size_t>(n_idx4) * nT, 0.0);
 
@@ -1423,23 +1420,19 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int i = 0; i < n; ++i)
             add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
 
-        // Three-orbital rows: a term of weight w on (1/2)[F_L + F_L'](p,q) puts w/2 on
-        // each (microstate, spin selector) half; the selector maps
-        //   spin 0: F^a - F^b -> +w/2 on F^a, -w/2 on F^b
-        //   spin 1: F^a       -> +w/2 on F^a
-        //   spin 2: F^b       -> +w/2 on F^b
+        // Three-orbital rows: a term of weight w on (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q)
+        // puts kSpinSign[s] * w/2 on (F^a, F^b) of each half.
         auto add_half = [&](int L, int spin, int p, int q, double w) {
-            if (spin != 2) res.carriers.add_fock(L, 0, p, q, w);
-            if (spin == 0) res.carriers.add_fock(L, 1, p, q, -w);
-            if (spin == 2) res.carriers.add_fock(L, 1, p, q, w);
+            const int* sign = studio::coupling::kSpinSign[spin];
+            if (sign[0] != 0) res.carriers.add_fock(L, 0, p, q, sign[0] * w);
+            if (sign[1] != 0) res.carriers.add_fock(L, 1, p, q, sign[1] * w);
         };
         for (int r = 0; r < n_idx3; ++r) {
             const double w = w3[static_cast<size_t>(r) * nT + t];
             if (w == 0.0) continue;
             const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
-            const studio::coupling::ThreeOrbPartner& pt = cp.threeorb_partner[r];
-            add_half(run_L(ip.microstate), ip.spin, ip.p, ip.q, 0.5 * w);
-            add_half(run_L(pt.microstate), pt.spin, ip.p, ip.q, 0.5 * w);
+            add_half(run_L(ip.microstate1), ip.spin1, ip.p, ip.q, 0.5 * w);
+            add_half(run_L(ip.microstate2), ip.spin2, ip.p, ip.q, 0.5 * w);
         }
         // Four-orbital (K2c ERI) rows: Coulomb weights at the raw index positions
         // (rotation entries are MO elements of J(C_x C_y^T)).

@@ -1,6 +1,6 @@
 {
   "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
-  "format_version": 27,
+  "format_version": 28,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -91,21 +91,19 @@
   },
   "_value_rows_doc": "(window, coeff): sector-local FON window, coeff_palette row. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1144,
+    "size": 1128,
     "align": 8,
     "fields": [
       "n_microstates",
       "n_configs",
       "n_geminals",
       "n_generations",
-      "n_lagrangian_pairs",
       "n_active_orbitals",
       "n_electrons",
       "label_table_off",
       "off_microstates",
       "off_geminal_templates",
       "off_geminal_orbitals",
-      "off_lagrangian_pairs",
       "off_config_dep",
       "off_config_label",
       "off_config_definition",
@@ -320,25 +318,18 @@
         "orb_n"
       ]
     },
-    "LagrangianPair": {
-      "pack": "<2i",
-      "size": 8,
-      "align": 4,
-      "fields": [
-        "orb_from",
-        "orb_to"
-      ]
-    },
     "ThreeOrbIndex": {
-      "_doc": "Fock element of microstate L = microstate, active MO indices p <= q (F symmetric): spin 0 F^alpha_L(p,q) - F^beta_L(p,q), 1 F^alpha_L(p,q), 2 F^beta_L(p,q). F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC with DFT).",
-      "pack": "<4i",
-      "size": 16,
+      "_doc": "Fock index row, two halves on active MO indices p <= q (F symmetric): value = 1/2 [F^{spin1}_{microstate1}(p,q) + F^{spin2}_{microstate2}(p,q)]. Spin code: 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta, 4 F^beta - F^alpha. Halves canonical: (microstate1, spin1) < (microstate2, spin2) lexicographically, never equal; microstates global. F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC with DFT). A K1 term c (p|F|q)_[D] is one row, halves on the ket D and the bra D' (D with the sigma occupations of p and q toggled), each as (L of canon(X), sigma) if X is spin-canonical, else (L of flip(X), sigma-bar), spin 1 on a self-mirror X; a K2b Fock-difference term is one row (L1, 4 if the common orbital is alpha else 3), (L2, 4). The value row's coeff is the term's coefficient.",
+      "pack": "<6i",
+      "size": 24,
       "align": 4,
       "fields": [
-        "microstate",
+        "microstate1",
         "p",
         "q",
-        "spin"
+        "spin1",
+        "microstate2",
+        "spin2"
       ]
     },
     "FourOrbIndex": {
