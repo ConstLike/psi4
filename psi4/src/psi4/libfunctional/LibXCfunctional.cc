@@ -174,6 +174,7 @@ LibXCFunctional::LibXCFunctional(std::string xc_name, bool unpolarized) {
         gga_ = true;
         meta_ = true;
     }
+    laplacian_ = xc_functional_->info->flags & XC_FLAGS_NEEDS_LAPLACIAN;
 
     // Set any other parameters
     user_omega_ = false;

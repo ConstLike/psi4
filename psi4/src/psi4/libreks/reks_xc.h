@@ -229,7 +229,7 @@ class MicrostateXC {
     /// memo_budget_doubles; every other key a pattern weights is evaluated at
     /// first-derivative level only. The microstates flagged in core_rows_of_L (empty:
     /// none) join the sweep and get the core MO rows of their potentials off the same
-    /// point coefficients. LDA/GGA; throws for MGGA and VV10. Prints one summary line for
+    /// point coefficients. LDA/GGA/MGGA; throws for VV10. Prints one summary line for
     /// the memo.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                    const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
@@ -253,8 +253,8 @@ class MicrostateXC {
 
     /// XC nuclear gradient (natom x 3) of every target in ONE block-outer sweep over the
     /// grid: basis-function derivatives plus the grid response (partition-weight
-    /// derivatives and rigid translation of every point with its parent atom). The
-    /// energy term supports LDA/GGA/MGGA; a target with a response requires LDA/GGA.
+    /// derivatives and rigid translation of every point with its parent atom), energy
+    /// and response terms for LDA/GGA/MGGA.
     /// Every canonical key in use is evaluated at first-derivative level per block; the
     /// kernel slices of the response come from memo (may be null or partial) where the
     /// key has a slab and are evaluated at deriv 2 otherwise. Throws for VV10 and for
@@ -333,7 +333,7 @@ class MicrostateXC {
         /// One thread's buffers.
         struct Thread {
             SharedMatrix Cloc, chi, chix, chiy, chiz;
-            SharedMatrix Sd, TapAcc, Vloc, MbpT;
+            SharedMatrix Sd, TapAcc, Vloc;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row staging: TAwide/M1w inside the active block, TapWide/TAwide/M1w/M2S on
             /// the Tap path, wa with Q4/phi4 (project_class_rows) or core_work (a wide row
@@ -443,7 +443,8 @@ class MicrostateXC {
             std::shared_ptr<SuperFunctional> bworker;
             /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
             /// table S [(key, spin)][ng][max_points] and the AO projection work (T npoints x
-            /// nlocal, Vloc nlocal x nlocal); the full AO class matrices are the result's,
+            /// nlocal: the tap rows of the DSYR2K, then the add_tau_ao rows of the meta-GGA
+            /// tau term; Vloc nlocal x nlocal); the full AO class matrices are the result's,
             /// shared by the threads under one lock per matrix.
             std::map<std::string, SharedVector> bin_memo;
             std::shared_ptr<SuperFunctional> bworker_memo;
@@ -495,14 +496,14 @@ class MicrostateXC {
         };
         struct Thread {
             /// MO values of the occupied window on the block when the chi cache does not
-            /// hold it: chi4 [ng][max_points][n_p], chi_rows its row pointers (as in
+            /// hold it: chi4 [nb][max_points][n_p], chi_rows its row pointers (as in
             /// ResponseScratch::Thread).
             SharedMatrix Cloc;
             std::vector<double> chi4;
             std::vector<double*> chi_rows;
             /// Response columns on the block, the responding targets side by side: ClocY
             /// max_functions x (n_resp n_p), lam4 = phi ClocY with its gradient
-            /// [ng][max_points][n_resp n_p] and its row pointers.
+            /// [nb][max_points][n_resp n_p] and its row pointers.
             SharedMatrix ClocY;
             std::vector<double> lam4;
             std::vector<double*> lam_rows;
@@ -514,15 +515,17 @@ class MicrostateXC {
             std::vector<double> vals1, vals2;
             /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
             std::vector<double> vec1;
-            /// Response pieces per responding target [n_resp][1+nact][4][max_points], the
-            /// string trial densities built from them [n_resp][n_strings][4][max_points], one
-            /// (target, L) trial density [8][max_points], its coefficients [9][max_points], the
-            /// carrier factors of one microstate range [4][max_points][n_slots x nact].
+            /// Response pieces per responding target [n_resp][1+nact][ng][max_points], the
+            /// string trial densities built from them [n_resp][n_strings][ng][max_points], one
+            /// (target, L) trial density [2][ng][max_points], its coefficients (sD^a, sD^b,
+            /// vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points], the carrier factors of one
+            /// microstate range [nb][max_points][n_slots x nact]; ng the coefficient channels
+            /// (1, 4, or 5 with t), nb the basis channels (1 or 4).
             std::vector<double> pieces, dstr, trial, rcoef, ucar;
-            /// String accumulators: base-density family per target [ntargets][n_strings][ngD]
+            /// String accumulators: base-density family per target [ntargets][n_strings][ng]
             /// [max_points], response-density family per responding target [n_resp][n_strings]
-            /// [4][max_points]; their class folds accD [ntargets][1+nact][ngD][max_points] and
-            /// accP [n_resp][1+nact][4][max_points]; carrier factors [n_resp][max_points][nact]
+            /// [ng][max_points]; their class folds accD [ntargets][1+nact][ng][max_points] and
+            /// accP [n_resp][1+nact][ng][max_points]; carrier factors [n_resp][max_points][nact]
             /// and [n_resp][3][max_points][nact]; partition-weight integrand per target
             /// [ntargets][max_points].
             std::vector<double> accE, accPS, accD, accP, R, R2, I;

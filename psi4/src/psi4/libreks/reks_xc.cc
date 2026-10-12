@@ -274,16 +274,19 @@ std::vector<OutputRoute> kernel_slice_routes(int nslices, const std::vector<doub
     return routes;
 }
 
-/// Routes of the first derivatives V_RHO_A, V_RHO_B and, for GGA, V_GAMMA_AA/AB/BB into
-/// slices 0.. of every pair's region: the potential inputs of one (alpha, beta) pair.
+/// Routes of the first derivatives V_RHO_A, V_RHO_B, for GGA V_GAMMA_AA/AB/BB and for
+/// meta-GGA V_TAU_A/B into slices 0.. of every pair's region: the potential inputs of one
+/// (alpha, beta) pair.
 std::vector<OutputRoute> potential_routes(int ansatz, const std::vector<double*>& base) {
     std::vector<OutputRoute> routes = {{"V_RHO_A", 0, &base}, {"V_RHO_B", 1, &base}};
     if (ansatz >= 1) routes.insert(routes.end(), {{"V_GAMMA_AA", 2, &base}, {"V_GAMMA_AB", 3, &base},
                                                   {"V_GAMMA_BB", 4, &base}});
+    if (ansatz >= 2) routes.insert(routes.end(), {{"V_TAU_A", 5, &base}, {"V_TAU_B", 6, &base}});
     return routes;
 }
-constexpr int kNumPotentialValues = 5;
-constexpr int kNumLdaPotentialValues = 2;
+
+/// Slices of potential_routes: 2 (LDA), 5 (GGA), 7 (meta-GGA).
+int potential_value_count(int ansatz) { return (ansatz >= 2) ? 7 : (ansatz >= 1) ? 5 : 2; }
 
 /// Kernel source of one key in use: a memo slab (possibly through the mirror) or an
 /// on-the-fly slot evaluated per block.
@@ -545,7 +548,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int nb = basis_channel_count(ansatz);
     const int ng = coef_channel_count(ansatz);
     const int nslices = kernel_slice_count(ansatz);
-    const int ne = (ansatz >= 1) ? kNumPotentialValues : kNumLdaPotentialValues;
+    const int ne = potential_value_count(ansatz);
     const bool response = (shape.sweep == 0);
     const int nsd = shape.n_strings + 1;
     const int gsd = (ansatz >= 1) ? nsd : 1;
@@ -588,9 +591,8 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
             ts.eval_slab.assign((size_t)shape.n_eval * nslices * max_points, 0.0);
             if (shape.n_eval) {
                 // With the exchange split off, the key worker evaluates the correlation
-                // part and the exchange worker every string, both at deriv 2. Meta-GGA
-                // keys stay whole: ExchangeStrings carries no tau second derivatives.
-                const bool split = split_exchange() && ansatz < 2;
+                // part and the exchange worker the strings of the keys, both at deriv 2.
+                const bool split = split_exchange();
                 KernelWorker kw;
                 kw.build(split ? *c_functional_ : *functional_, ansatz, 2, shape.chunk * max_points);
                 ts.bin = std::move(kw.bin);
@@ -672,21 +674,22 @@ int MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vect
 }
 
 // Weighted potential patterns. On a block the potential of (L, s) is V^s_L = phi^T T + T^T phi
-// with T_P = a0 phi_P + a . grad phi_P, a0 = 0.5 w v_rho^s and a = w vec^s (the energy-term
-// vectors of potential_gradient_vectors), so a pattern's class coefficients are the
-// W-weighted sums of the (a0, a) of its microstates:
+// + sum_P a_t grad phi_P . grad phi_P^T with T_P = a0 phi_P + a . grad phi_P, a0 = 0.5 w v_rho^s,
+// a = w vec^s (the energy-term vectors of potential_gradient_vectors) and, for meta-GGA,
+// a_t = w v_tau^s, so a pattern's class coefficients are the W-weighted sums of the
+// (a0, a[, a_t]) of its microstates:
 //   A_W[core](P) = sum_{L,s} W_L a_{L,s}(P),   A_W[i](P) = sum_{L,s} W_L n^s_{L,i} a_{L,s}(P).
 // The functional is evaluated once per canonical key (the mirror microstate of a key has
 // the same two spin densities exchanged, so its coefficients are the key's with the
-// spins exchanged), the (a0, a) of every key and spin go into one table S, and the class
-// coefficients of every pattern are the DGEMM acc = CW S with the weight matrix CW built
-// before the sweep. The full AO class matrices follow by one DSYR2K per class.
+// spins exchanged), the (a0, a[, a_t]) of every key and spin go into one table S, and the
+// class coefficients of every pattern are the DGEMM acc = CW S with the weight matrix CW
+// built before the sweep. The full AO class matrices follow by one DSYR2K per class (and
+// the two sign-split DSYRKs per direction of add_tau_ao for meta-GGA).
 PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                              const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
                                              const std::vector<char>& core_rows_of_L) {
     const char* who = "MicrostateXC::compute_patterns";
     check_functional(*functional_, set.Ca, who);
-    if (functional_->ansatz() >= 2) throw PSIEXCEPTION(std::string(who) + ": MGGA not supported.");
     if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int npat = static_cast<int>(patterns.size());
     const int nmo = set.Ca->colspi()[0];
@@ -697,7 +700,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const int ansatz = functional_->ansatz();
     const bool shared_core = shared_core_rows(Ncore, ansatz);
     const int nslices = kernel_slice_count(ansatz);
-    const int ne = (ansatz >= 1) ? kNumPotentialValues : kNumLdaPotentialValues;
+    const int ne = potential_value_count(ansatz);
     const int ng = coef_channel_count(ansatz);
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
@@ -887,6 +890,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             sd.gx = ts.SDgx->pointer(); sd.gy = ts.SDgy->pointer(); sd.gz = ts.SDgz->pointer();
             sd.gam = ts.SDgam->pointer();
         }
+        if (ansatz >= 2) sd.tau = ts.SDtau->pointer();
         double* S = ts.S.data();
         double* acc = ts.acc.data();
         KernelWorker kw_eval;
@@ -945,7 +949,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             if (n_eval) evaluate_string_pairs(kw_eval, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
 
             // Point coefficients of every canonical pair and spin: a0 = 0.5 w v_rho^s,
-            // a = w vec^s, rows (u, s) of S.
+            // a = w vec^s, a_t = w v_tau^s (meta-GGA), rows (u, s) of S.
             mark = std::chrono::steady_clock::now();
             for (int u = 0; u < n_canon; ++u) {
                 const double* vals = ts.eval_slab.data() + (size_t)u * ne * npoints;
@@ -953,6 +957,10 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                     double* a0 = S + (size_t)(2 * u + s) * cls_stride;
                     const double* vr = vals + (size_t)s * npoints;
                     for (int P = 0; P < npoints; ++P) a0[P] = 0.5 * w[P] * vr[P];
+                    if (ansatz < 2) continue;
+                    double* at = a0 + 4 * (size_t)max_points;
+                    const double* vt = vals + (size_t)(5 + s) * npoints;
+                    for (int P = 0; P < npoints; ++P) at[P] = w[P] * vt[P];
                 }
                 if (ansatz < 1) continue;
                 const SpinPointValues rho_a = sd.spin(canon_all[u].first, ansatz);
@@ -1007,7 +1015,8 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             split.cw += seconds_since(mark);
 
             // Full AO class matrices: V_cls = phi^T T + T^T phi with T_P = a0 phi_P + a . grad phi_P,
-            // the upper triangle from DSYR2K scattered onto both triangles.
+            // plus sum_P a_t grad phi_P . grad phi_P^T (meta-GGA, add_tau_ao on T), the upper
+            // triangle scattered onto both triangles.
             mark = std::chrono::steady_clock::now();
             for (int p = 0; p < npat; ++p) {
                 double** T = ts.T->pointer();
@@ -1018,6 +1027,9 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                                      a + 3 * max_points, phi, phix, phiy, phiz, T);
                     C_DSYR2K('U', 'T', nlocal, npoints, 1.0, phi[0], b.coll_funcs, T[0], max_functions, 0.0, Vl[0],
                              max_functions);
+                    if (ansatz >= 2)
+                        vmicro::add_tau_ao(npoints, nlocal, a + 4 * max_points, phix, phiy, phiz, T, max_functions,
+                                           Vl, max_functions);
                     const size_t m = (size_t)p * (1 + nact) + cls;
                     std::lock_guard<std::mutex> guard(ao_lock[m]);
                     vmicro::scatter_upper(nlocal, Vl, function_map, ao_p[m]);
@@ -1126,7 +1138,15 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
     const int n_eval = static_cast<int>(eval_pairs.size());
     const int chunk = batch_chunk(n_eval, max_points);
-    const int chunk_x = batch_chunk(v.n_strings, max_points);
+    // The strings of the on-the-fly keys, the only rows of the exchange table they read.
+    std::vector<int> x_ids;
+    for (const auto& pr : eval_pairs) {
+        x_ids.push_back(pr.first);
+        x_ids.push_back(pr.second);
+    }
+    std::sort(x_ids.begin(), x_ids.end());
+    x_ids.erase(std::unique(x_ids.begin(), x_ids.end()), x_ids.end());
+    const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
 
     ResponseScratch::Shape shape;
     shape.sweep = 0;
@@ -1267,7 +1287,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
                 for (int e = 0; e < n_eval; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)e * nslices * npoints;
                 if (xs) {
                     xs->set_block(npoints);
-                    evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
+                    evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs, &x_ids);
                 }
                 evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
             }
@@ -1413,15 +1433,18 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
 // with per-point coefficients (s, vec) and a rank-structured density D; the code
 // forms T_P = -2 w (s phi_P + vec . grad phi_P), U = T D and contracts U with grad phi
 // (term 1), and for GGA T2_d = -2 w vec_d (phi D) with the AO hessian (term 2), the
-// MGGA tau term riding on term 2 with (d_d phi) D. With D = sum_o N_o Ca_o Ca_o^T the
-// per-orbital coefficients are accumulated on the grid per class before ONE skinny
-// DGEMM per block and target:
-//   energy term of (L, s):     (v_rho^s, 2 v_gss grad rho^s + v_gab grad rho^s')  weight C_eff[L] N^s_{L,o}
-//   f''-chain of the response: (sD^s, vD^s) of response_gradient_coefficients        weight N^s_{L,o}
+// MGGA tau term (coefficient t) riding on term 2 with (d_d phi) D:
+//   T2_d += -2 w t (d_d phi D),   d/dR_A d_d phi_m = -d_k d_d phi_m (m on A).
+// With D = sum_o N_o Ca_o Ca_o^T the per-orbital coefficients are accumulated on the grid
+// per class before ONE skinny DGEMM per block and target:
+//   energy term of (L, s):     (v_rho^s, 2 v_gss grad rho^s + v_gab grad rho^s'[, v_tau^s])  weight C_eff[L] N^s_{L,o}
+//   f''-chain of the response: (sD^s, vD^s[, tD^s]) of response_gradient_coefficients       weight N^s_{L,o}
 //   f'-chain of the response:  the energy-term coefficients on the response density
 //                              P^s_L = w[L] sum_o N_o (B_o Ca_o^T + Ca_o B_o^T) + Ca_act A Ca_act^T,
 //                              B = CY_occ: weight w[L] N^s_{L,o} on the (lam_o, chi_o) pairs and
-//                              the carrier factors R_q = sum_p A_qp (T c_p).
+//                              the carrier factors R_q = sum_p A_qp (T c_p); its tau term
+//                              -2 w b_t (Ca_o d_d lam_o + B_o d_d chi_o) and -2 w v_tau sum_q
+//                              Ca_q u^d_q (u^d = A d_d chi) rides on term 2.
 // The grid response rides in the same pass: the Becke weight derivative of every point
 // once, against the per-target integrand sum_L C_eff e_L + zkI, and the rigid
 // translation as minus the per-point row sums of the same contractions, binned to
@@ -1475,8 +1498,6 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         resolve_response_column(*tg.resp, n_micro, nbf_, n_p, nact, who, A_of[t], pair_on[t], L_on, has_Z[t]);
         if (std::find(pair_on[t].begin(), pair_on[t].end(), 1) != pair_on[t].end()) resp_index[t] = n_resp++;
     }
-    if (n_resp && ansatz >= 2)
-        throw PSIEXCEPTION(std::string(who) + ": the XC response gradient does not support MGGA.");
     const SetView v = view_set(set, nbf_, &L_on, who);
     if (v.L_use.empty()) return G;
     const int n_use = static_cast<int>(v.L_use.size());
@@ -1554,9 +1575,10 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);
-    const int ngD = (ansatz >= 2) ? 5 : ((ansatz >= 1) ? 4 : 1);   // S, Vx, Vy, Vz, Tau
-    const int ngP = (ansatz >= 1) ? 4 : 1;
-    const int ngR = (ansatz >= 1) ? 4 : 1;                          // response pieces per class
+    const int nb = basis_channel_count(ansatz);    // chi, lam, carrier factors: value (+ x, y, z)
+    const int ngD = coef_channel_count(ansatz);    // base-density family: S, Vx, Vy, Vz (+ Tau)
+    const int ngP = coef_channel_count(ansatz);    // response-density family: S, Vx, Vy, Vz (+ Tau)
+    const int ngR = coef_channel_count(ansatz);    // response pieces and trials: rho, x, y, z (+ t)
     const size_t clsD = (size_t)ngD * max_points, tgtD = (size_t)(1 + nact) * clsD, strD = (size_t)v.n_strings * clsD;
     const size_t clsP = (size_t)ngP * max_points, tgtP = (size_t)(1 + nact) * clsP, strP = (size_t)v.n_strings * clsP;
     const size_t clsR = (size_t)ngR * max_points, tgtR = (size_t)(1 + nact) * clsR, strR = (size_t)v.n_strings * clsR;
@@ -1593,12 +1615,12 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         for (int th = 0; th < num_threads_; ++th) {
             auto& ts = sc.threads[th];
             ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-            ts.chi4.assign((size_t)ngR * max_points * n_p, 0.0);
-            ts.chi_rows.assign((size_t)ngR * max_points, nullptr);
+            ts.chi4.assign((size_t)nb * max_points * n_p, 0.0);
+            ts.chi_rows.assign((size_t)nb * max_points, nullptr);
             if (n_resp) {
                 ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, n_resp * n_p);
-                ts.lam4.assign((size_t)ngR * max_points * n_resp * n_p, 0.0);
-                ts.lam_rows.assign((size_t)ngR * max_points, nullptr);
+                ts.lam4.assign((size_t)nb * max_points * n_resp * n_p, 0.0);
+                ts.lam_rows.assign((size_t)nb * max_points, nullptr);
             }
             ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
             ts.SDgx = std::make_shared<Matrix>("SDgx", gsd, max_points);
@@ -1611,9 +1633,9 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             ts.vec1.assign((size_t)6 * max_points, 0.0);
             ts.pieces.assign((size_t)n_resp * tgtR, 0.0);
             ts.dstr.assign((size_t)n_resp * strR, 0.0);
-            ts.trial.assign((size_t)8 * max_points, 0.0);
-            ts.rcoef.assign((size_t)9 * max_points, 0.0);
-            ts.ucar.assign((size_t)ngR * max_points * n_slots * nact, 0.0);
+            ts.trial.assign((size_t)2 * ngR * max_points, 0.0);
+            ts.rcoef.assign((size_t)((ansatz >= 2) ? 11 : 9) * max_points, 0.0);
+            ts.ucar.assign((size_t)nb * max_points * n_slots * nact, 0.0);
             ts.accE.assign((size_t)ntargets * strD, 0.0);
             ts.accPS.assign((size_t)n_resp * strP, 0.0);
             ts.accD.assign((size_t)ntargets * tgtD, 0.0);
@@ -1708,14 +1730,25 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         double* dstr = ts.dstr.data();
         double* trial = ts.trial.data();
         const double* Occ = v.occ_matrix.data();
-        SpinPointValues p_a, p_b;
-        p_a.rho = trial; p_a.gx = trial + max_points; p_a.gy = trial + 2 * max_points; p_a.gz = trial + 3 * max_points;
-        p_b.rho = trial + 4 * max_points; p_b.gx = trial + 5 * max_points; p_b.gy = trial + 6 * max_points; p_b.gz = trial + 7 * max_points;
+        // Trial densities of one (target, L) pair: alpha (rho[, x, y, z][, t]), then beta.
+        SpinPointValues p_s[2];
+        for (int s = 0; s < 2; ++s) {
+            double* base = trial + (size_t)s * clsR;
+            p_s[s].rho = base;
+            if (ansatz >= 1) {
+                p_s[s].gx = base + max_points;
+                p_s[s].gy = base + 2 * max_points;
+                p_s[s].gz = base + 3 * max_points;
+            }
+            if (ansatz >= 2) p_s[s].t = base + 4 * max_points;
+        }
         double* rcoef = ts.rcoef.data();
         double* sDa = rcoef; double* sDb = rcoef + max_points;
         double* vDa[3] = {rcoef + 2 * max_points, rcoef + 3 * max_points, rcoef + 4 * max_points};
         double* vDb[3] = {rcoef + 5 * max_points, rcoef + 6 * max_points, rcoef + 7 * max_points};
         double* zkI = rcoef + 8 * max_points;
+        double* tDa = (ansatz >= 2) ? rcoef + 9 * max_points : nullptr;
+        double* tDb = (ansatz >= 2) ? rcoef + 10 * max_points : nullptr;
         double* accE = ts.accE.data();
         double* accPS = ts.accPS.data();
         double* accD = ts.accD.data();
@@ -1750,12 +1783,12 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         }
         for (int s = 0; s < nslices; ++s) routes_d2.push_back({kernel_slice_name(s), ne1 + s, &dst_d2});
         const double* kslice[kNumKernelSlices] = {nullptr};
-        // Carrier factors of the current microstate range: ngR channels of
+        // Carrier factors of the current microstate range: nb channels of
         // [max_points][n_slots x nact], the targets' carriers at consecutive slots.
         const int ldu = n_slots * nact;
         const size_t ucar_channel = (size_t)max_points * ldu;
         double* ucar[4] = {ts.ucar.data(), nullptr, nullptr, nullptr};
-        for (int g = 1; g < ngR; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
+        for (int g = 1; g < nb; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
         std::vector<int> slot_off(ntargets, 0);
 
 #pragma omp for schedule(guided)
@@ -1924,14 +1957,14 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                         }
                         assemble_trial_density(npoints, Ncore, nact, ansatz, max_points, wl,
                                                ds + (size_t)(s ? sb : sa) * clsR, cr[s], chi, chix, chiy, chiz,
-                                               trial + (size_t)4 * s * max_points);
+                                               trial + (size_t)s * clsR);
                     }
                     response_gradient_coefficients(npoints, ansatz, cutoff, rho_s[0], rho_s[1], v_rho[0], v_rho[1],
-                                                   kslice, p_a, p_b, sDa, sDb, vDa[0], vDa[1], vDa[2],
-                                                   vDb[0], vDb[1], vDb[2], zkI);
+                                                   v_tau[0], v_tau[1], kslice, p_s[0], p_s[1], sDa, sDb, vDa[0],
+                                                   vDa[1], vDa[2], vDb[0], vDb[1], vDb[2], tDa, tDb, zkI);
                     for (int P = 0; P < npoints; ++P) I_t[P] += zkI[P];
-                    // f''-chain on the base-density family (LDA/GGA: ngD = 1 or 4 slices).
-                    const double* fpp[2][4] = {{sDa, vDa[0], vDa[1], vDa[2]}, {sDb, vDb[0], vDb[1], vDb[2]}};
+                    // f''-chain on the base-density family, ngD slices (sD, vD[, tD]).
+                    const double* fpp[2][5] = {{sDa, vDa[0], vDa[1], vDa[2], tDa}, {sDb, vDb[0], vDb[1], vDb[2], tDb}};
                     accumulate_string_pair(npoints, ngD, max_points, 1.0, fpp[0], fpp[1], aE + (size_t)sa * clsD,
                                            aE + (size_t)sb * clsD);
                     // f'-chain on the response-density family, the target's response weight w[L].
@@ -1944,7 +1977,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                     // u^d = A grad_d chi of the range (A symmetric):
                     //   R_q  += -2 w [v_rho u_q + sum_d vec1_d u^d_q]
                     //         = sum_p A_qp (-2 w)(v_rho chi_p + vec1 . grad chi_p),
-                    //   R2_{d,q} += -2 w vec1_d u_q.
+                    //   R2_{d,q} += -2 w vec1_d u_q   (+ -2 w v_tau u^d_q for meta-GGA).
                     for (int s = 0; s < 2; ++s) {
                         if (!cr[s].u) continue;
                         double* Rr = R + (size_t)r * stride_R;
@@ -1969,6 +2002,13 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                                 R2x[q] += fx * u[q];
                                 R2y[q] += fy * u[q];
                                 R2z[q] += fz * u[q];
+                            }
+                            if (ansatz < 2) continue;
+                            const double ft = m2w * v_tau[s][P];
+                            for (int q = 0; q < nact; ++q) {
+                                R2x[q] += ft * ux[q];
+                                R2y[q] += ft * uy[q];
+                                R2z[q] += ft * uz[q];
                             }
                         }
                     }
@@ -2023,6 +2063,11 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                                     tc += bd * chi_d[d][P][o];
                                     Q[(size_t)d * npoints + P][o] += m2w * bd * lam[P][l0 + o];
                                     Q2[(size_t)d * npoints + P][o] = m2w * bd * chi[P][o];
+                                    if (ansatz >= 2) {
+                                        const double bt = b[(size_t)4 * max_points];
+                                        Q[(size_t)d * npoints + P][o] += m2w * bt * lam_d[d][P][l0 + o];
+                                        Q2[(size_t)d * npoints + P][o] += m2w * bt * chi_d[d][P][o];
+                                    }
                                 }
                             }
                             tC[P][o] = m2w * tc;

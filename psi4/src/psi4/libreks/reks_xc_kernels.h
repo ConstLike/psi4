@@ -91,6 +91,32 @@ inline void tap_rows(int npoints, int nlocal, int ansatz, const double* a0, cons
     }
 }
 
+// Meta-GGA tau term of a local AO potential, upper triangle of Vloc (row stride ldv):
+//   Vloc += sum_P a_t(P) sum_d phid[P]^T phid[P],   d = x, y, z,
+// as two DSYRKs per direction over the rows sqrt|a_t(P)| phid[P][0..nlocal): the a_t > 0
+// rows fill buf from row 0, the a_t < 0 rows from row npoints - 1 down, a_t = 0 is
+// skipped. buf holds npoints rows of at least nlocal (row stride ldb); its contents are
+// overwritten.
+inline void add_tau_ao(int npoints, int nlocal, const double* a_t, double** phix, double** phiy, double** phiz,
+                       double** buf, int ldb, double** Vloc, int ldv) {
+    double** phid[3] = {phix, phiy, phiz};
+    for (int d = 0; d < 3; ++d) {
+        int n_pos = 0, n_neg = 0;
+        for (int P = 0; P < npoints; ++P) {
+            const double a = a_t[P];
+            if (a == 0.0) continue;
+            const int r = (a > 0.0) ? n_pos++ : npoints - ++n_neg;
+            double* row = buf[0] + (size_t)r * ldb;
+            const double s = std::sqrt(std::fabs(a));
+            const double* src = phid[d][P];
+            for (int k = 0; k < nlocal; ++k) row[k] = s * src[k];
+        }
+        if (n_pos > 0) C_DSYRK('U', 'T', nlocal, n_pos, 1.0, buf[0], ldb, 1.0, Vloc[0], ldv);
+        if (n_neg > 0)
+            C_DSYRK('U', 'T', nlocal, n_neg, -1.0, buf[0] + (size_t)(npoints - n_neg) * ldb, ldb, 1.0, Vloc[0], ldv);
+    }
+}
+
 // V[g(m)][g(n)] += Vloc[m][n] over the upper triangle m <= n of the local block, mirrored to n > m.
 inline void scatter_upper(int nlocal, double** Vloc, const std::vector<int>& function_map, double** V) {
     for (int ml = 0; ml < nlocal; ++ml) {
@@ -275,10 +301,14 @@ inline void pack_string_point_values(int npoints, int ansatz, size_t off, int sa
 /// spin (the beta name reads the column of str_b) with the column weight; a pair gets
 /// 0.5 V from each string, so 0.5 V_a + 0.5 V_b = g[rho_a] + g[rho_b], and every
 /// alpha/beta cross derivative (V_GAMMA_AB, V_RHO_A_RHO_B, the mixed gamma-gamma and
-/// rho-gamma ones) is zero. The table holds, per string, the columns the worker provides
-/// among the candidates of its derivative level: V, V_RHO_A, V_GAMMA_AA, V_TAU_A at
-/// deriv 1, plus V_RHO_A_RHO_A, V_RHO_A_GAMMA_AA, V_GAMMA_AA_GAMMA_AA at deriv 2; row[s] is
-/// string s's region on the current block, [ncol][npoints].
+/// rho-gamma ones) is zero. The tau second derivatives of E^u follow alike:
+/// d2/drho dtau = g_{rho tau} / 2, d2/dsigma dtau = g_{gamma tau} / 4, d2/dtau2 =
+/// g_{tau tau} / 2. The table holds, per string, the columns the worker
+/// provides among the candidates of its derivative level, with their weights:
+///   deriv 1: V 0.5, V_RHO_A 1, V_GAMMA_AA 2, V_TAU_A 1;
+///   deriv 2: V_RHO_A_RHO_A 2, V_RHO_A_GAMMA_AA 4, V_GAMMA_AA_GAMMA_AA 8,
+///            V_RHO_A_TAU_A 2, V_GAMMA_AA_TAU_A 4, V_TAU_A_TAU_A 2;
+/// row[s] is string s's region on the current block, [ncol][npoints].
 struct ExchangeStrings {
     /// One table column: the worker output stored, the beta-string name it also serves,
     /// and the weight of its add-in.
@@ -301,7 +331,10 @@ struct ExchangeStrings {
             {"V_TAU_A", "V_TAU_B", 1.0},
             {"V_RHO_A_RHO_A", "V_RHO_B_RHO_B", 2.0},
             {"V_RHO_A_GAMMA_AA", "V_RHO_B_GAMMA_BB", 4.0},
-            {"V_GAMMA_AA_GAMMA_AA", "V_GAMMA_BB_GAMMA_BB", 8.0}};
+            {"V_GAMMA_AA_GAMMA_AA", "V_GAMMA_BB_GAMMA_BB", 8.0},
+            {"V_RHO_A_TAU_A", "V_RHO_B_TAU_B", 2.0},
+            {"V_GAMMA_AA_TAU_A", "V_GAMMA_BB_TAU_B", 4.0},
+            {"V_TAU_A_TAU_A", "V_TAU_B_TAU_B", 2.0}};
         columns.clear();
         for (const Column& c : candidates)
             if (worker.values().count(c.name)) columns.push_back(c);
@@ -664,6 +697,32 @@ struct VxPoint {
     double a0, ax, ay, az, at, b0, bx, by, bz, bt;
 };
 
+/// The tau-slice increments of the f_xc kernel at one point for a trial pair (rho_ak, rho_bk)
+/// with trial gamma contractions (gamma_aak, gamma_abk, gamma_bbk) and t_ak, t_bk:
+///   da  = f_{a,ta} t_ak + f_{a,tb} t_bk           (db: f_{b,ta}, f_{b,tb})
+///   gaa = f_{gaa,ta} t_ak + f_{gaa,tb} t_bk       (gab, gbb likewise)
+///   ta  = f_{a,ta} rho_ak + f_{b,ta} rho_bk + f_{gaa,ta} gamma_aak + f_{gab,ta} gamma_abk
+///         + f_{gbb,ta} gamma_bbk + f_{ta,ta} t_ak + f_{ta,tb} t_bk   (tb by the spin mirror).
+struct MetaPointIncrements {
+    double da, db, gaa, gab, gbb, ta, tb;
+};
+
+VMICRO_POINT_INLINE MetaPointIncrements meta_point_increments(int P, const MetaKernelSlices& m, double rak,
+                                                              double rbk, double gamma_aak, double gamma_abk,
+                                                              double gamma_bbk, double tak, double tbk) {
+    MetaPointIncrements r;
+    r.da = m.f_a_ta[P] * tak + m.f_a_tb[P] * tbk;
+    r.db = m.f_b_ta[P] * tak + m.f_b_tb[P] * tbk;
+    r.gaa = m.f_gaa_ta[P] * tak + m.f_gaa_tb[P] * tbk;
+    r.gab = m.f_gab_ta[P] * tak + m.f_gab_tb[P] * tbk;
+    r.gbb = m.f_gbb_ta[P] * tak + m.f_gbb_tb[P] * tbk;
+    r.ta = m.f_a_ta[P] * rak + m.f_b_ta[P] * rbk + m.f_gaa_ta[P] * gamma_aak + m.f_gab_ta[P] * gamma_abk +
+           m.f_gbb_ta[P] * gamma_bbk + m.f_ta_ta[P] * tak + m.f_ta_tb[P] * tbk;
+    r.tb = m.f_a_tb[P] * rak + m.f_b_tb[P] * rbk + m.f_gaa_tb[P] * gamma_aak + m.f_gab_tb[P] * gamma_abk +
+           m.f_gbb_tb[P] * gamma_bbk + m.f_ta_tb[P] * tak + m.f_tb_tb[P] * tbk;
+    return r;
+}
+
 /// The GGA kernel at one point (VxPoint contract above), wl the effective weight. With
 /// Meta the meta-GGA terms are added from the tau slices m and the trial t_ak, t_bk of
 /// the pair: the tau chain of the V and W coefficients,
@@ -704,16 +763,15 @@ VMICRO_POINT_INLINE VxPoint vx_gga_point(int P, double wl, const LdaKernelSlices
 
     VxPoint t;
     if (Meta) {
-        const double tak = rho_ak.t[P], tbk = rho_bk.t[P];
-        a0 += m.f_a_ta[P] * tak + m.f_a_tb[P] * tbk;
-        b0 += m.f_b_ta[P] * tak + m.f_b_tb[P] * tbk;
-        t_aa += m.f_gaa_ta[P] * tak + m.f_gaa_tb[P] * tbk;
-        t_ab += m.f_gab_ta[P] * tak + m.f_gab_tb[P] * tbk;
-        t_bb += m.f_gbb_ta[P] * tak + m.f_gbb_tb[P] * tbk;
-        t.at = wl * (m.f_a_ta[P] * rak + m.f_b_ta[P] * rbk + m.f_gaa_ta[P] * gamma_aak + m.f_gab_ta[P] * gamma_abk +
-                     m.f_gbb_ta[P] * gamma_bbk + m.f_ta_ta[P] * tak + m.f_ta_tb[P] * tbk);
-        t.bt = wl * (m.f_a_tb[P] * rak + m.f_b_tb[P] * rbk + m.f_gaa_tb[P] * gamma_aak + m.f_gab_tb[P] * gamma_abk +
-                     m.f_gbb_tb[P] * gamma_bbk + m.f_ta_tb[P] * tak + m.f_tb_tb[P] * tbk);
+        const MetaPointIncrements inc =
+            meta_point_increments(P, m, rak, rbk, gamma_aak, gamma_abk, gamma_bbk, rho_ak.t[P], rho_bk.t[P]);
+        a0 += inc.da;
+        b0 += inc.db;
+        t_aa += inc.gaa;
+        t_ab += inc.gab;
+        t_bb += inc.gbb;
+        t.at = wl * inc.ta;
+        t.bt = wl * inc.tb;
     } else {
         t.at = 0.0;
         t.bt = 0.0;
@@ -1237,10 +1295,10 @@ inline void assemble_trial_density(int npoints, int Ncore, int nact, int ansatz,
     }
 }
 
-/// Per-point coefficients of the XC response gradient d/dR tr(P^a V^a[rho] + P^b V^b[rho])
-/// at one base density (rho_a, rho_b) for one response density pair (p_a, p_b): the
-/// f''-chain against the moving base density, scalar sD^s and vector vD^s per spin, and
-/// the bilinear integrand zkI of the partition-weight term. With
+/// GGA (Meta: meta-GGA) per-point coefficients of the XC response gradient
+/// d/dR tr(P^a V^a[rho] + P^b V^b[rho]) at the base density (rho_a, rho_b) for the response
+/// density pair (p_a, p_b): the f''-chain against the moving base density, scalar sD^s and
+/// vector vD^s per spin, and the bilinear integrand zkI of the partition-weight term. With
 ///   G_aa = 2 grad rho_a . grad p_a,  G_bb = 2 grad rho_b . grad p_b,
 ///   G_ab = grad rho_a . grad p_b + grad rho_b . grad p_a,
 ///   zkI  = v_a p_a + v_b p_b + v_gaa G_aa + v_gab G_ab + v_gbb G_bb,
@@ -1248,18 +1306,81 @@ inline void assemble_trial_density(int npoints, int Ncore, int nact, int ansatz,
 ///   A_gaa = f_{a,gaa} p_a + f_{b,gaa} p_b + f_{gaa,gaa} G_aa + f_{gaa,gab} G_ab + f_{gaa,gbb} G_bb
 ///   (A_gab, A_gbb likewise),
 ///   vD_a = 2 A_gaa grad rho_a + A_gab grad rho_b + 2 v_gaa grad p_a + v_gab grad p_b,
-/// and beta by the spin mirror. The f'' pieces (sD, the A_g terms of vD) are zero where
-/// |rho_a| + |rho_b| <= rho_cutoff; zkI and the f' half of vD are not screened. The
-/// f'-chain against the moving response density uses the energy-term coefficients
-/// (v_rho^s, 2 v_gss grad rho^s + v_gab grad rho^s') and is not formed here. k[j] is
-/// kernel slice j (KernelSlice order) on the block; LDA (ansatz 0) writes sD and zkI only.
+/// and beta by the spin mirror. For meta-GGA (t_pa, t_pb the trial t of the pair, v_ta,
+/// v_tb the tau first derivatives) the tau slices add the increments of
+/// meta_point_increments at (p_a, p_b, G_aa, G_ab, G_bb, t_pa, t_pb): da to sD_a, db to
+/// sD_b, gaa / gab / gbb to A_gaa / A_gab / A_gbb, and
+///   tD_a = ta,  tD_b = tb,   zkI += v_ta t_pa + v_tb t_pb.
+/// The f'' pieces (sD, the A_g terms of vD, tD) are zero where |rho_a| + |rho_b| <=
+/// rho_cutoff; zkI and the f' half of vD are not screened. The f'-chain against the
+/// moving response density uses the energy-term coefficients (v_rho^s, 2 v_gss grad
+/// rho^s + v_gab grad rho^s'[, v_tau^s]) and is not formed here. v_tau_a, v_tau_b, tDa,
+/// tDb are used only with Meta.
+template <bool Meta>
+inline void response_gradient_gga(int npoints, double rho_cutoff, const SpinPointValues& rho_a,
+                                  const SpinPointValues& rho_b, const double* v_rho_a, const double* v_rho_b,
+                                  const double* v_tau_a, const double* v_tau_b, const LdaKernelSlices& l,
+                                  const GgaKernelSlices& s, const MetaKernelSlices& m, const SpinPointValues& p_a,
+                                  const SpinPointValues& p_b, double* sDa, double* sDb, double* vDax, double* vDay,
+                                  double* vDaz, double* vDbx, double* vDby, double* vDbz, double* tDa, double* tDb,
+                                  double* zkI) {
+    for (int P = 0; P < npoints; ++P) {
+        const double pa = p_a.rho[P], pb = p_b.rho[P];
+        const double gax = rho_a.gx[P], gay = rho_a.gy[P], gaz = rho_a.gz[P];
+        const double gbx = rho_b.gx[P], gby = rho_b.gy[P], gbz = rho_b.gz[P];
+        const double gpax = p_a.gx[P], gpay = p_a.gy[P], gpaz = p_a.gz[P];
+        const double gpbx = p_b.gx[P], gpby = p_b.gy[P], gpbz = p_b.gz[P];
+        const bool live = (std::fabs(rho_a.rho[P]) + std::fabs(rho_b.rho[P]) > rho_cutoff);
+        const double Gaa = 2.0 * (gax * gpax + gay * gpay + gaz * gpaz);
+        const double Gbb = 2.0 * (gbx * gpbx + gby * gpby + gbz * gpbz);
+        const double Gab = gax * gpbx + gay * gpby + gaz * gpbz + gbx * gpax + gby * gpay + gbz * gpaz;
+        zkI[P] = v_rho_a[P] * pa + v_rho_b[P] * pb + s.v_gaa[P] * Gaa + s.v_gab[P] * Gab + s.v_gbb[P] * Gbb;
+        double da = l.f_aa[P] * pa + l.f_ab[P] * pb + s.f_a_gaa[P] * Gaa + s.f_a_gab[P] * Gab + s.f_a_gbb[P] * Gbb;
+        double db = l.f_ab[P] * pa + l.f_bb[P] * pb + s.f_b_gaa[P] * Gaa + s.f_b_gab[P] * Gab + s.f_b_gbb[P] * Gbb;
+        double Aaa = s.f_a_gaa[P] * pa + s.f_b_gaa[P] * pb + s.f_gaa_gaa[P] * Gaa + s.f_gaa_gab[P] * Gab +
+                     s.f_gaa_gbb[P] * Gbb;
+        double Aab = s.f_a_gab[P] * pa + s.f_b_gab[P] * pb + s.f_gaa_gab[P] * Gaa + s.f_gab_gab[P] * Gab +
+                     s.f_gab_gbb[P] * Gbb;
+        double Abb = s.f_a_gbb[P] * pa + s.f_b_gbb[P] * pb + s.f_gaa_gbb[P] * Gaa + s.f_gab_gbb[P] * Gab +
+                     s.f_gbb_gbb[P] * Gbb;
+        if (Meta) {
+            const double tpa = p_a.t[P], tpb = p_b.t[P];
+            const MetaPointIncrements inc = meta_point_increments(P, m, pa, pb, Gaa, Gab, Gbb, tpa, tpb);
+            zkI[P] += v_tau_a[P] * tpa + v_tau_b[P] * tpb;
+            da += inc.da;
+            db += inc.db;
+            Aaa += inc.gaa;
+            Aab += inc.gab;
+            Abb += inc.gbb;
+            tDa[P] = live ? inc.ta : 0.0;
+            tDb[P] = live ? inc.tb : 0.0;
+        }
+        sDa[P] = live ? da : 0.0;
+        sDb[P] = live ? db : 0.0;
+        const double Agaa = live ? Aaa : 0.0;
+        const double Agab = live ? Aab : 0.0;
+        const double Agbb = live ? Abb : 0.0;
+        vDax[P] = 2.0 * Agaa * gax + Agab * gbx + 2.0 * s.v_gaa[P] * gpax + s.v_gab[P] * gpbx;
+        vDay[P] = 2.0 * Agaa * gay + Agab * gby + 2.0 * s.v_gaa[P] * gpay + s.v_gab[P] * gpby;
+        vDaz[P] = 2.0 * Agaa * gaz + Agab * gbz + 2.0 * s.v_gaa[P] * gpaz + s.v_gab[P] * gpbz;
+        vDbx[P] = 2.0 * Agbb * gbx + Agab * gax + 2.0 * s.v_gbb[P] * gpbx + s.v_gab[P] * gpax;
+        vDby[P] = 2.0 * Agbb * gby + Agab * gay + 2.0 * s.v_gbb[P] * gpby + s.v_gab[P] * gpay;
+        vDbz[P] = 2.0 * Agbb * gbz + Agab * gaz + 2.0 * s.v_gbb[P] * gpbz + s.v_gab[P] * gpaz;
+    }
+}
+
+/// Dispatches on ansatz (0 LDA, 1 GGA, >= 2 meta-GGA) to the coefficient set of
+/// response_gradient_gga; k[j] is kernel slice j (KernelSlice order) on the block. LDA
+/// writes sD and zkI only, GGA adds vD, meta-GGA adds tD (v_tau_a, v_tau_b, tDa, tDb may be
+/// null below meta-GGA).
 inline void response_gradient_coefficients(int npoints, int ansatz, double rho_cutoff,
                                            const SpinPointValues& rho_a, const SpinPointValues& rho_b,
-                                           const double* v_rho_a, const double* v_rho_b,
-                                           const double* const* k,
+                                           const double* v_rho_a, const double* v_rho_b, const double* v_tau_a,
+                                           const double* v_tau_b, const double* const* k,
                                            const SpinPointValues& p_a, const SpinPointValues& p_b,
                                            double* sDa, double* sDb, double* vDax, double* vDay, double* vDaz,
-                                           double* vDbx, double* vDby, double* vDbz, double* zkI) {
+                                           double* vDbx, double* vDby, double* vDbz, double* tDa, double* tDb,
+                                           double* zkI) {
     // The f'' pieces are formed at every point and kept only where the base density is
     // live (a select on finished values, so a screened point never reads a rejected one).
     const LdaKernelSlices l = unpack_lda_slices(k);
@@ -1276,36 +1397,14 @@ inline void response_gradient_coefficients(int npoints, int ansatz, double rho_c
         return;
     }
     const GgaKernelSlices s = unpack_gga_slices(k);
-    for (int P = 0; P < npoints; ++P) {
-        const double pa = p_a.rho[P], pb = p_b.rho[P];
-        const double gax = rho_a.gx[P], gay = rho_a.gy[P], gaz = rho_a.gz[P];
-        const double gbx = rho_b.gx[P], gby = rho_b.gy[P], gbz = rho_b.gz[P];
-        const double gpax = p_a.gx[P], gpay = p_a.gy[P], gpaz = p_a.gz[P];
-        const double gpbx = p_b.gx[P], gpby = p_b.gy[P], gpbz = p_b.gz[P];
-        const bool live = (std::fabs(rho_a.rho[P]) + std::fabs(rho_b.rho[P]) > rho_cutoff);
-        const double Gaa = 2.0 * (gax * gpax + gay * gpay + gaz * gpaz);
-        const double Gbb = 2.0 * (gbx * gpbx + gby * gpby + gbz * gpbz);
-        const double Gab = gax * gpbx + gay * gpby + gaz * gpbz + gbx * gpax + gby * gpay + gbz * gpaz;
-        zkI[P] = v_rho_a[P] * pa + v_rho_b[P] * pb + s.v_gaa[P] * Gaa + s.v_gab[P] * Gab + s.v_gbb[P] * Gbb;
-        const double da = l.f_aa[P] * pa + l.f_ab[P] * pb + s.f_a_gaa[P] * Gaa + s.f_a_gab[P] * Gab + s.f_a_gbb[P] * Gbb;
-        const double db = l.f_ab[P] * pa + l.f_bb[P] * pb + s.f_b_gaa[P] * Gaa + s.f_b_gab[P] * Gab + s.f_b_gbb[P] * Gbb;
-        const double Aaa = s.f_a_gaa[P] * pa + s.f_b_gaa[P] * pb + s.f_gaa_gaa[P] * Gaa + s.f_gaa_gab[P] * Gab +
-                           s.f_gaa_gbb[P] * Gbb;
-        const double Aab = s.f_a_gab[P] * pa + s.f_b_gab[P] * pb + s.f_gaa_gab[P] * Gaa + s.f_gab_gab[P] * Gab +
-                           s.f_gab_gbb[P] * Gbb;
-        const double Abb = s.f_a_gbb[P] * pa + s.f_b_gbb[P] * pb + s.f_gaa_gbb[P] * Gaa + s.f_gab_gbb[P] * Gab +
-                           s.f_gbb_gbb[P] * Gbb;
-        sDa[P] = live ? da : 0.0;
-        sDb[P] = live ? db : 0.0;
-        const double Agaa = live ? Aaa : 0.0;
-        const double Agab = live ? Aab : 0.0;
-        const double Agbb = live ? Abb : 0.0;
-        vDax[P] = 2.0 * Agaa * gax + Agab * gbx + 2.0 * s.v_gaa[P] * gpax + s.v_gab[P] * gpbx;
-        vDay[P] = 2.0 * Agaa * gay + Agab * gby + 2.0 * s.v_gaa[P] * gpay + s.v_gab[P] * gpby;
-        vDaz[P] = 2.0 * Agaa * gaz + Agab * gbz + 2.0 * s.v_gaa[P] * gpaz + s.v_gab[P] * gpbz;
-        vDbx[P] = 2.0 * Agbb * gbx + Agab * gax + 2.0 * s.v_gbb[P] * gpbx + s.v_gab[P] * gpax;
-        vDby[P] = 2.0 * Agbb * gby + Agab * gay + 2.0 * s.v_gbb[P] * gpby + s.v_gab[P] * gpay;
-        vDbz[P] = 2.0 * Agbb * gbz + Agab * gaz + 2.0 * s.v_gbb[P] * gpbz + s.v_gab[P] * gpaz;
+    if (ansatz >= 2) {
+        const MetaKernelSlices m = unpack_meta_slices(k);
+        response_gradient_gga<true>(npoints, rho_cutoff, rho_a, rho_b, v_rho_a, v_rho_b, v_tau_a, v_tau_b, l, s, m,
+                                    p_a, p_b, sDa, sDb, vDax, vDay, vDaz, vDbx, vDby, vDbz, tDa, tDb, zkI);
+    } else {
+        const MetaKernelSlices m = {};
+        response_gradient_gga<false>(npoints, rho_cutoff, rho_a, rho_b, v_rho_a, v_rho_b, v_tau_a, v_tau_b, l, s, m,
+                                     p_a, p_b, sDa, sDb, vDax, vDay, vDaz, vDbx, vDby, vDbz, tDa, tDb, zkI);
     }
 }
 

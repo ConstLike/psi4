@@ -526,6 +526,15 @@ bool SuperFunctional::is_meta() const {
     }
     return false;
 }
+bool SuperFunctional::needs_laplacian() const {
+    for (const auto& func: x_functionals_) {
+        if (func->needs_laplacian()) return true;
+    }
+    for (const auto& func: c_functionals_) {
+        if (func->needs_laplacian()) return true;
+    }
+    return false;
+}
 bool SuperFunctional::is_unpolarized() const {
     // Need to make sure they are all the same
     std::vector<bool> bool_arr;

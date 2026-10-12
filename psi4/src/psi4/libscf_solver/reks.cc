@@ -683,6 +683,10 @@ void REKS::setup_potential() {
                 "VV10 nonlocal correlation (" + functional_->name() + ") is not available "
                 "with REKS: no per-microstate VV10 energy or potential; choose a "
                 "functional without the -V/NL term.", false);
+        if (functional_->needs_laplacian())
+            reks::report::input_error(
+                "Laplacian-dependent meta-GGA (" + functional_->name() + ") is not supported by "
+                "psi4: the density Laplacian is not computed; choose a functional without it.", false);
         rv_potential_ = std::make_shared<psi::RV>(functional_, basisset_, options_);
         rv_potential_->initialize();
         // The microstate XC sweeps the RV grid with the RV point workers (and their
@@ -4431,10 +4435,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     if (!grad_deck_built_) {
         throw PSIEXCEPTION("REKS::build_response_data: no response deck.");
     }
-    if (functional_->needs_xc() && functional_->ansatz() >= 2)
-        throw PSIEXCEPTION(
-            "REKS::build_response_data: no analytic CP-REKS response for "
-            "MGGA functionals; use dertype=0.");
     ScopedStage _ss_grd(stage_bucket(), "grad_response_data");
 
     // Without a following gradient only the property targets are solved.

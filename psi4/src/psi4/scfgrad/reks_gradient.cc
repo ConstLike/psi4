@@ -165,10 +165,6 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     if (targets.empty()) throw PSIEXCEPTION("reks_gradient: empty target set");
     const bool sa_only = !wfn->has_si_gradient_deck();
 
-    if (!sa_only && functional->needs_xc() && functional->ansatz() >= 2)
-        throw PSIEXCEPTION("reks_gradient: no analytic SI gradient for MGGA "
-                           "functionals; use dertype=0.");
-
     // Engine whitelist; keep in sync with the REKS gate in driver.py
     // gradient(). build_JKGrad's substring dispatch would mis-route composite
     // SCF_TYPEs (DFDIRJ+*) to DFJKGrad against a non-DF energy, and a

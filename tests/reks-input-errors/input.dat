@@ -197,6 +197,7 @@ DRIVER_CASES = [
     ("mom", {'mom_start': 3}, ["MOM_START"], reks_call()),
     ("frac", {'frac_start': 3}, ["FRAC_START"], reks_call()),
     ("vv10", {}, ["VV10", "WB97X-V"], reks_call('wb97x-v')),
+    ("laplacian", {}, ["Laplacian-dependent meta-GGA", "ZLP"], reks_call('zlp')),
     ("grac", {'dft_grac_shift': 0.1}, ["DFT_GRAC_SHIFT"], reks_call('pbe')),
     # refused driver requests, raised before the SCF
     ("basis_guess", {'basis_guess': True}, ["BASIS_GUESS"], reks_call()),
@@ -207,7 +208,7 @@ DRIVER_CASES = [
      reks_call(fn=psi4.properties, properties=['dipole_polarizabilities'])),
     ("grad_dertype", {}, ["dertype 2", "REKS"], reks_call(fn=psi4.gradient, dertype=2)),
     ("grad_si_mgga_cd", {'si_reks_grad': [[0]], 'scf_type': 'cd'},
-     ["SI-REKS", "m06-l (MGGA)", "SCF_TYPE CD", "dertype=0"],
+     ["SI-REKS", "SCF_TYPE CD", "dertype=0"],
      reks_call('m06-l', fn=psi4.gradient)),
     ("grad_si_catalog_pool", {'reks': [14, 14], 'si_reks_grad': [[0]], 'si_reks_configs': []},
      ["SI-REKS", "no gradient catalog", "SI_REKS_CONFIGS empty"], reks_call(fn=psi4.gradient)),

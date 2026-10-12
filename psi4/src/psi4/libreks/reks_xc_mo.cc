@@ -285,7 +285,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                 ts.E1cof = std::make_shared<Matrix>("E1cof", n_acc * ncof, max_points);
                 ts.TapAcc = std::make_shared<Matrix>("TapAcc", max_points, max_functions);
                 ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
-                if (ansatz >= 2) ts.MbpT = std::make_shared<Matrix>("MbpT", max_points, max_functions);
             }
             if (ansatz >= 1) {
                 ts.chix = std::make_shared<Matrix>("chix", max_points, nchi);
@@ -445,7 +444,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
             double** E1cof    = want_e1 ? ts.E1cof->pointer() : nullptr;
             double** TapAcc   = want_e1 ? ts.TapAcc->pointer() : nullptr;
             double** Vloc_p   = want_e1 ? ts.Vloc->pointer() : nullptr;
-            double** MbpT     = (want_e1 && ansatz >= 2) ? ts.MbpT->pointer() : nullptr;
             double** SDrho = ts.SDrho->pointer();
             double** SDgx  = (ansatz >= 1) ? ts.SDgx->pointer() : nullptr;
             double** SDgy  = (ansatz >= 1) ? ts.SDgy->pointer() : nullptr;
@@ -910,19 +908,13 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                     const double* Ay = E1cof[p * ncof + 2];
                     const double* Az = E1cof[p * ncof + 3];
                     vmicro::tap_rows(npoints, nlocal, ansatz, A0, Ax, Ay, Az, phi, phix, phiy, phiz, TapAcc);
-                    // V_loc = phi^T TapAcc + TapAcc^T phi (LSDA+GGA), upper triangle, plus the
-                    // symmetric sum_d phid^T diag(STau) phid (meta) over the whole square.
+                    // V_loc = phi^T TapAcc + TapAcc^T phi (LSDA+GGA) plus the meta term
+                    // sum_d phid^T diag(STau) phid (add_tau_ao on TapAcc), upper triangle.
                     C_DSYR2K('U', 'T', nlocal, npoints, 1.0, phi[0], coll_funcs, TapAcc[0], max_functions, 0.0,
                              Vloc_p[0], max_functions);
-                    if (ansatz >= 2) {
-                        double** phid_arr[3] = {phix, phiy, phiz};
-                        for (int d = 0; d < 3; ++d) {
-                            double** phid = phid_arr[d];
-                            for (int P = 0; P < npoints; ++P)
-                                for (int ml = 0; ml < nlocal; ++ml) MbpT[P][ml] = st[P]*phid[P][ml];
-                            C_DGEMM('T','N', nlocal, nlocal, npoints, 1.0, phid[0], coll_funcs, MbpT[0], max_functions, 1.0, Vloc_p[0], max_functions);
-                        }
-                    }
+                    if (ansatz >= 2)
+                        vmicro::add_tau_ao(npoints, nlocal, st, phix, phiy, phiz, TapAcc, max_functions, Vloc_p,
+                                           max_functions);
                     // The accumulator is shared; only the scatter of this block into it is
                     // serialized, and only against the same accumulator.
                     acc_lock[p].lock();

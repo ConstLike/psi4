@@ -68,6 +68,8 @@ class Functional {
     bool gga_;
     // Is Meta?
     bool meta_;
+    // Depends on the density Laplacian?
+    bool laplacian_;
     // Is LRC?
     bool lrc_;
     // Unpolarized? (restricted)
@@ -140,6 +142,7 @@ class Functional {
     std::string xclib_description() const { return xclib_description_; }
 
     bool is_meta() const { return meta_; }
+    bool needs_laplacian() const { return laplacian_; }
     bool is_gga() const { return gga_; }
     bool is_lrc() const { return lrc_; }
     bool is_unpolarized() const { return unpolarized_; }

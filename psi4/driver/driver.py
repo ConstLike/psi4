@@ -638,11 +638,11 @@ def gradient(name, **kwargs):
 
     # * REKS derivative routing. SA-REKS (empty SI_REKS_GRAD) has an analytic
     #   gradient; SI/state-specific REKS has an analytic per-state response gradient
-    #   for HF and LDA/GGA functionals (and their hybrids) with an emitted gradient
-    #   catalog. Both analytic paths run the per-microstate JK-derivative sweep
-    #   through the SCF_TYPE-matched JKGrad engine, so they pair with every SCF_TYPE
-    #   that has such an engine; the VV10 energy has no nuclear
-    #   derivative. Finite differences run only on an explicit dertype=0; an
+    #   for HF and LDA/GGA/meta-GGA functionals (and their hybrids and range-separated
+    #   variants) with an emitted gradient catalog. Both analytic paths run the
+    #   per-microstate JK-derivative sweep through the SCF_TYPE-matched JKGrad engine,
+    #   so they pair with every SCF_TYPE that has such an engine. VV10 is refused by
+    #   the REKS SCF. Finite differences run only on an explicit dertype=0; an
     #   infeasible analytic request raises ValidationError.
     if core.get_global_option('REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
@@ -663,10 +663,8 @@ def gradient(name, **kwargs):
         _reks_analytic_eri = _reks_scf_type in ('PK', 'DIRECT', 'OUT_OF_CORE',
                                                 'DF', 'MEM_DF', 'DISK_DF')
         if not _reks_is_sa:
-            # Analytic SI gradient feasibility: an HF or LDA/GGA(-hybrid,
-            # range-separated) functional (MGGA has no f_xc kernel in the
-            # response solve), a JK-derivative engine, an emitted gradient
-            # catalog for the variant, and an SI pool to target.
+            # Analytic SI gradient feasibility: a JK-derivative engine, an
+            # emitted gradient catalog for the variant, and an SI pool to target.
             _reks_orders = _reks_grad_orders()
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_spec = core.get_option('SCF', 'REKS')
@@ -690,7 +688,6 @@ def gradient(name, **kwargs):
                              or core.reks_si_grad_catalog_available(
                                  int(round(_reks_spec[0])), int(round(_reks_spec[1])),
                                  _reks_spin, _reks_units))
-            _reks_is_hf = lowername in ('hf', 'scf')
             # SI pool: unset option (and its alias) means the DEFAULT pool
             # (one cassette of all configs); explicitly-set empty means SA-only.
             _reks_si_pool = True
@@ -699,11 +696,6 @@ def gradient(name, **kwargs):
                     _reks_si_pool = any(core.get_option('SCF', _reks_si_opt))
                     break
             _reks_si_why = []
-            if not _reks_is_hf:
-                from psi4.driver.procrouting.dft import build_superfunctional as _reks_build_sup
-                _reks_sup = _reks_build_sup(lowername, restricted=False)[0]
-                if _reks_sup.is_meta():
-                    _reks_si_why.append(f"functional {lowername} (MGGA)")
             if not _reks_analytic_eri:
                 _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
             if not _reks_catalog:

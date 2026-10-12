@@ -283,6 +283,7 @@ class SuperFunctional {
     bool needs_grac() const { return grac_x_functional_ != nullptr || grac_c_functional_ != nullptr; };
     bool PSI_API is_unpolarized() const;
     bool PSI_API is_meta() const;
+    bool PSI_API needs_laplacian() const;
     bool PSI_API is_gga() const;
     bool is_x_lrc() const { return x_omega_ != 0.0; }
     bool is_c_lrc() const { return c_omega_ != 0.0; }

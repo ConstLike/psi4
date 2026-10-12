@@ -343,7 +343,7 @@ class REKS : public HF {
     /// target is solved and the gradient/NAC targets are packed as nuclear-sweep
     /// targets (AO); without it only the property targets are solved and
     /// nothing is packed. Needs the deck, the SCF JK and XC engines and the
-    /// collocation cache alive; throws for MGGA functionals.
+    /// collocation cache alive.
     std::vector<SweepTarget> build_response_data(bool gradient_follows);
 
     /// The Z-vector solver's "key = value" header lines: what the solve serves (relaxed

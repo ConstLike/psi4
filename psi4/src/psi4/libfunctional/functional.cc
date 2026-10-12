@@ -39,6 +39,7 @@ void Functional::common_init() {
     lrc_ = false;
     gga_ = false;
     meta_ = false;
+    laplacian_ = false;
     name_ = "";
     description_ = "";
     citation_ = "";
