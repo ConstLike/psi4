@@ -345,8 +345,7 @@ void build_si_microstate_focks(const studio::Reel&                  reel,
                                bool                               needs_xc,
                                std::vector<double>&               E_L);
 
-/// Build coupling Fock F_reks_MO and accumulate Lagrangian multipliers in
-/// reel.lagrangians. Driven over the SCF pool sa_cassette.microstates().
+/// Build coupling Fock F_reks_MO. Driven over the SCF pool sa_cassette.microstates().
 ///
 /// Pre:
 ///   reel.fon_state is current.
@@ -355,7 +354,6 @@ void build_si_microstate_focks(const studio::Reel&                  reel,
 ///   C_L[L] populated by scf::compute_weights; size = n_total_microstates.
 /// Post:
 ///   F_reks_MO is symmetric, MO-basis coupling Fock.
-///   reel.lagrangians resized to sa_cassette.n_lagrangian_pairs() and filled.
 void assemble_F_reks_MO(studio::Reel&                        reel,
                         const studio::Cassette&              sa_cassette,
                         const std::vector<double>&         C_L,

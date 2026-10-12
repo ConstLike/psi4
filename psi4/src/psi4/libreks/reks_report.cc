@@ -1559,8 +1559,7 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
     const int N = cassette.n_active_orbitals();
     if (N < 2) return;
 
-    const std::vector<studio::LagrangianPair> lagrangian_pairs =
-        cassette.lagrangian_pairs_view();
+    const std::vector<studio::LagrangianPair> lagrangian_pairs = cassette.lagrangian_pairs();
 
     std::vector<std::pair<int,int>> pairs;
     pairs.reserve(static_cast<size_t>(N) * (N - 1) / 2);

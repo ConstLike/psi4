@@ -1005,18 +1005,14 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                         int                                Ncore,
                         int                                N,
                         SharedMatrix                       F_reks_MO) {
-    if (reel.lagrangians_frozen) {
+    if (reel.post_scf_frozen) {
         throw PSIEXCEPTION(
-            "scf::assemble_F_reks_MO called after lagrangians frozen "
-            "(post-SCF). This invariant guards Stage III / compute_si from "
-            "rebuilding the coupling Fock and Lagrangians.");
+            "scf::assemble_F_reks_MO called after the SCF: the coupling Fock of the "
+            "state of record is not rebuilt post-SCF.");
     }
     F_reks_MO->zero();
-    reel.lagrangians.assign(
-        static_cast<size_t>(sa_cassette.n_lagrangian_pairs()), 0.0);
 
     const int n_active       = sa_cassette.n_active_orbitals();
-    const int n_pairs        = sa_cassette.n_lagrangian_pairs();
     double**  F              = F_reks_MO->pointer(0);
 
     // f_eff is independent of L (depends only on reel.fon_state).
@@ -1059,10 +1055,6 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
             W_diag_b[i] = (f_eff[i] > constants::FON_THRESHOLD)
                               ? 0.5 * Cl * n_beta[i]  / f_eff[i] : 0.0;
         }
-        // Bulk off-diagonal blocks (core-core, virt-virt, core-virt) are read at
-        // the uniform weight 0.5*C_L; their L-sum is 0.5 * F_acc_MO (added once
-        // after this loop), not accumulated per-L here.
-
         // Active diagonal
         for (int i = 0; i < n_active; ++i) {
             int ai = act[i];
@@ -1099,19 +1091,9 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                 F[ai][aj] += Wij_a * Farows_a[i][aj] + Wij_b * Farows_b[i][aj];
             }
         }
-
-        // Lagrange multiplier per pair (orb_from -> orb_to):
-        //   lambda_p += sum_s C_L n_s[orb_from] * F_arows_s[orb_from][act[orb_to]]
-        for (int p = 0; p < n_pairs; ++p) {
-            const auto& pr = sa_cassette.lagrangian_pair(p);
-            int aj = act[pr.orb_to];
-            reel.lagrangians[p] +=
-                Cl * (n_alpha[pr.orb_from] * Farows_a[pr.orb_from][aj]
-                    + n_beta [pr.orb_from] * Farows_b[pr.orb_from][aj]);
-        }
     }
 
-    // Uniform-weight bulk (core-core, virt-virt, core-virt) = 0.5 * F_acc_MO.
+    // Core-core, virt-virt, core-virt blocks: sum_L 0.5 C_L F_MO_L = 0.5 F_acc_MO.
     {
         double** Facc = reel.F_acc_MO->pointer(0);
         for (int i = 0; i < Ncore; ++i)

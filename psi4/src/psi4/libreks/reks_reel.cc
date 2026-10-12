@@ -87,8 +87,8 @@ void allocate_reel(Reel& reel,
     reel.D_core = std::make_shared<Matrix>("D_core", nsopi, nsopi);
     reel.base_density_e1.assign(n_base, 0.0);
 
-    reel.lagrangians.assign(catalog.n_lagrangian_pairs(), 0.0);
-    reel.lagrangians_frozen = false;
+    reel.lagrangians.clear();
+    reel.post_scf_frozen = false;
 
     reel.temp_buffer = std::make_shared<Matrix>("temp_buffer", nso, nso);
 }

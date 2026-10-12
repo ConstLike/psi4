@@ -1310,8 +1310,6 @@ bool has_diabatic_rdm(const Catalog& cat);
 /// sorted lexicographically. Empty when the cassette reads no tile.
 std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&   cassette);
 
-/// Owning-vector copy of the catalog's lagrangian_pairs (length n_lagrangian_pairs).
-std::vector<LagrangianPair> lagrangian_pairs_view(const Catalog& cat);
 
 // Compile-time ABI lock: fixed-stride struct geometry + semantic constants must equal the
 // reks_layout.json single source (drives the runtime layout fingerprint; a drift breaks the

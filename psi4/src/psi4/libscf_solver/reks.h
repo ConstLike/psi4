@@ -833,7 +833,7 @@ class REKS : public HF {
 
     /// Number of Lagrangian elements (variant-global).
     [[nodiscard]] int n_lagrangians() const {
-        return sa_cassette_.n_lagrangian_pairs();
+        return static_cast<int>(sa_cassette_.lagrangian_pairs().size());
     }
 
     /// Dimension of the SI Hamiltonian (variant config count, HS excluded).

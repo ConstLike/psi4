@@ -522,12 +522,25 @@ const Microstate& Cassette::microstate(int L) const {
                          : extra_microstates[L - n_catalog];
 }
 
-const LagrangianPair& Cassette::lagrangian_pair(int p) const {
-    return catalog_.lagrangian_pairs()[p];
-}
-
-std::vector<LagrangianPair> Cassette::lagrangian_pairs_view() const {
-    return reks::studio::lagrangian_pairs_view(catalog_);
+std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
+    // o_i = orbitals of the i-th scheme-0 geminal template. Pairs, each as (min, max):
+    //   intra: (o_i[a], o_i[b]), a < b, for every i
+    //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
+    std::vector<IntSpan> units;
+    for (int g = 0; g < n_geminals(); ++g)
+        if (geminal_templates()[g].scheme == 0) units.push_back(geminal_orbital_span(g));
+    std::vector<LagrangianPair> pairs;
+    auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
+    for (const IntSpan& u : units)
+        for (int a = 0; a < u.n; ++a)
+            for (int b = a + 1; b < u.n; ++b) add(u[a], u[b]);
+    for (size_t i = 0; i < units.size(); ++i)
+        for (size_t j = i + 1; j < units.size(); ++j)
+            for (bool same_slot : {false, true})
+                for (int a = 0; a < units[i].n; ++a)
+                    for (int b = 0; b < units[j].n; ++b)
+                        if ((a == b) == same_slot) add(units[i][a], units[j][b]);
+    return pairs;
 }
 
 const GeminalTemplate* Cassette::geminal_templates() const {
@@ -541,7 +554,6 @@ int Cassette::n_generations()         const {
     if (n_generations_agg_ >= 0) return n_generations_agg_;
     return catalog_.sector_n_generations();
 }
-int Cassette::n_lagrangian_pairs()    const { return catalog_.n_lagrangian_pairs(); }
 int Cassette::n_configs()             const { return catalog_.n_configs(); }
 int Cassette::n_electrons()           const { return catalog_.n_electrons(); }
 int Cassette::n_orbitals_per_geminal() const {

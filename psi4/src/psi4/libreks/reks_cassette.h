@@ -147,8 +147,8 @@ struct Cassette {
     I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
-    const LagrangianPair&   lagrangian_pair(int p) const;
-    std::vector<LagrangianPair> lagrangian_pairs_view() const;
+    /// Lagrangian pairs (orb_from, orb_to) of the scheme-0 geminal templates.
+    std::vector<LagrangianPair> lagrangian_pairs() const;
     /// Geminal templates: one table shared across all FON generations (geometry
     /// is generation-independent). Length n_geminals().
     const GeminalTemplate*  geminal_templates() const;
@@ -159,7 +159,6 @@ struct Cassette {
     int n_active_orbitals()     const;
     int n_geminals()            const;   ///< total geminal slots in the catalog, generation-independent
     int n_generations()         const;   ///< FON generations = active pairs = M/2
-    int n_lagrangian_pairs()    const;
     int n_configs()             const;
     int n_electrons()           const;
     /// Widest geminal of the catalog, from the templates.

@@ -1736,12 +1736,6 @@ std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {
     return {pairs.begin(), pairs.end()};
 }
 
-std::vector<LagrangianPair> lagrangian_pairs_view(const Catalog& cat) {
-    const LagrangianPair* lp = cat.lagrangian_pairs();
-    return lp != nullptr ? std::vector<LagrangianPair>(lp, lp + cat.n_lagrangian_pairs())
-                         : std::vector<LagrangianPair>{};
-}
-
 namespace coupling {
 
 // H_{KL} for one SI coupling pair: sum over the msenergy/threeorb/fourorb channels, each

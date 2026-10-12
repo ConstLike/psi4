@@ -1076,7 +1076,16 @@ void REKS::finalize() {
 
     if (gvb_) report_convergence_quality();
 
-    reel_.lagrangians_frozen = true;
+    // Lagrangian of pair (from, to): lambda = sum_L C_L sum_s n^s_L[from] F^s_L[from, to]
+    // = F_gen[a_from, a_to] at the state of record.
+    reel_.lagrangians.clear();
+    if (catalog_.loaded()) {
+        SharedMatrix F_gen = build_generalized_fock();
+        for (const auto& pr : sa_cassette_.lagrangian_pairs())
+            reel_.lagrangians.push_back(
+                F_gen->get(active_mo_indices_[pr.orb_from], active_mo_indices_[pr.orb_to]));
+    }
+    reel_.post_scf_frozen = true;
 
     // Persists each active FON generation + active-space metadata, and the sector
     // count as "REKS N SECTORS": sector 0 keeps unqualified names (byte-stable
@@ -5809,10 +5818,6 @@ void REKS::form_F() {
         outfile->Printf("\n  === REKS Coupling Fock Matrix ===\n");
         outfile->Printf("  tr(F_reks_AO) = %15.10f\n", reel_.F_reks->trace());
         outfile->Printf("  tr(F_reks_MO) = %15.10f\n", reel_.F_reks_MO->trace());
-        const auto& lagr = reel_.lagrangians;
-        for (size_t i = 0; i < lagr.size(); ++i) {
-            outfile->Printf("  lagrangian[%zu] = %15.10f\n", i, lagr[i]);
-        }
 
         double** Fmo = reel_.F_reks_MO->pointer(0);
         outfile->Printf("  REKS Fock diagonal: ");
