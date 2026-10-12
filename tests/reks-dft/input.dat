@@ -1,4 +1,4 @@
-#! REKS(2,2) DFT: stretched H2 with LDA/GGA/meta-GGA/RSH (TRAH, GVB-DIIS, READ/SAD), M06-L HeH+ all-active with ghost, H2 BLYP/M06-L from SAD, H2 no-K functionals plain vs GVB-DIIS.
+#! REKS(2,2) DFT: stretched H2 with LDA/GGA/meta-GGA/RSH (TRAH, GVB-DIIS, READ/SAD), M06-L HeH+ all-active with ghost, H2 BLYP/M06-L from SAD, H2 no-K functionals plain vs GVB-DIIS, C2 cc-pVTZ TPSS/M08-SO energy and SA gradient.
 
 import json
 import numpy as np
@@ -133,4 +133,22 @@ for functional in ("svwn", "m06-l"):
 for gvb in (False, True):
     e_sa, _ = reks_nok("wpbe", reks_gvb_diis=gvb, reks_diis_formulation="ORBITAL")
     compare_values(nok_ref["wpbe"], e_sa, 1.0e-7, f"wPBE GVB-DIIS={gvb} E_SA")  #TEST
+core.clean()
+
+# C2 cc-pVTZ, R = 1.25 A, TPSS and M08-SO from SAD: E_SA, n_a and the analytic SA-REKS
+# gradient (z component on atom 2); grid blocks wider than the Tap-row bound of the MO sweep.
+c2_ref = {"tpss": (-75.9313969450, 1.99674699, -0.04853481),     #TEST
+          "m08-so": (-75.7591274849, 1.71948311, 0.06042896)}    #TEST
+for functional in ("tpss", "m08-so"):
+    core.clean()
+    core.clean_options()
+    geometry("0 1\nC 0.0 0.0 0.0\nC 0.0 0.0 1.25\nsymmetry c1\nno_com\nno_reorient",
+             name=f"c2_{functional.replace('-', '')}")
+    set_options({"basis": "cc-pvtz", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "e_convergence": 10, "d_convergence": 7, "level_shift": 1.0, "level_shift_cutoff": 0.0})
+    g, wfn = gradient(functional, dertype=1, return_wfn=True)
+    e_ref, fon_ref, gz_ref = c2_ref[functional]  #TEST
+    compare_values(e_ref, wfn.energy(), 1.0e-7, f"C2 {functional} E_SA")  #TEST
+    compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 1.0e-5, f"C2 {functional} n_a")  #TEST
+    compare_values(gz_ref, g.np[1, 2], 1.0e-6, f"C2 {functional} SA gradient")  #TEST
 core.clean()

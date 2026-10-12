@@ -140,9 +140,12 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     const bool want_crows = !crows_a.empty();
     const int r0 = want_crows ? 0 : Ncore;
     const int nrow = n_p - r0;
+    // The slice coefficients carry no tau channel (the meta-GGA tau term goes through
+    // meta_dir on every path), so the row projections read them at the GGA level.
+    const int slice_ansatz = std::min(ansatz, 1);
     // On the coefficient path every row of a slice reads the slice's one (a0, a): a wide
     // row window takes the two-product form of project_core_rows.
-    const bool shared_rows = !project_in_block && !tap_rows && vmicro::shared_core_rows(nrow, ansatz);
+    const bool shared_rows = !project_in_block && !tap_rows && vmicro::shared_core_rows(nrow, slice_ansatz);
     if (want_crows && (crows_a.size() != (size_t)n_micro || crows_b.size() != (size_t)n_micro))
         throw PSIEXCEPTION("MicrostateXC::compute_mo: crows must hold one matrix per microstate.");
     if (want_crows && project_in_block)
@@ -694,11 +697,11 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                             }
                         } else if (nlocal > 0) {
                             if (shared_rows)
-                                project_core_rows(npoints, nlocal, nrow, ansatz, nw, Vcof[w0], slice_layout, r0,
+                                project_core_rows(npoints, nlocal, nrow, slice_ansatz, nw, Vcof[w0], slice_layout, r0,
                                                   coll_funcs, phi, phix, phiy, phiz, chi, chix, chiy, chiz, nchi,
                                                   *ts.core_work, nrow, 0, wa);
                             else
-                                project_class_rows(npoints, nlocal, nrow, nrow, ansatz, nw, Vcof[w0], slice_layout,
+                                project_class_rows(npoints, nlocal, nrow, nrow, slice_ansatz, nw, Vcof[w0], slice_layout,
                                                    r0, coll_funcs, max_functions, phi, phix, phiy, phiz, phi4, chi, chix,
                                                    chiy, chiz, Q4, ld_taw, nrow, 0, wa);
                             const auto scatter_mark = std::chrono::steady_clock::now();
