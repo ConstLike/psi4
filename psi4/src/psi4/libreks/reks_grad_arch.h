@@ -291,46 +291,26 @@ void sa_weight_derivs_add(const Cassette& sa_cassette, int s, int gen, int g, in
                           std::vector<double>& out, std::vector<double>& dC,
                           std::vector<double>& d2C);
 
-/// dW[w]/dx of the FON DOF (gen, g, comp) of run sector s for every lagrangian w.
-/// Zero when the SA pool of sector s does not read (gen, g).
-std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int s, int gen, int g, int comp,
-                                  const std::vector<FONSnapshot>& fon_state,
-                                  const std::vector<SharedMatrix>& F_arows_a_L,
-                                  const std::vector<SharedMatrix>& F_arows_b_L,
-                                  const std::vector<int>& active_mo_indices);
-
-/// The variables whose lagrangian derivative dW/dx_v is not identically zero,
-/// with those vectors: entry k is variable var[k] with dW[k] over the lagrangians.
-struct LagrangianDerivs {
-    std::vector<int>                 var;
-    std::vector<std::vector<double>> dW;
-};
-
 /// A decoded value row: coefficient and FON window.
 using coupling::ValTerm;
 
 /// d(H_{K_i,K_j})/dx_v for every response variable v, accumulated into acc (zero
 /// on entry, the touched variables listed on exit): sum over channels (msenergy,
-/// threeorb, oneorb, fourorb) of the FON product-rule derivative times the
-/// channel value; the one-orbital channel additionally adds coeff*prod(fons) *
-/// dW_v[pair] for the variables the lagrangian W[pair] depends on. `win` carries
-/// the pair's value channels, read through the coupling tables `cp` and selector
-/// rows `packs`. The three-orbital channel contracts against the active block of
-/// the per-microstate Fock spin difference, row fock_aa_row[L] of fock_aa; E_L and
-/// fock_aa_row are indexed by the microstate ids of the pools' file.
+/// threeorb, fourorb) of the FON product-rule derivative times the FON-independent
+/// channel value. `win` holds the pair's value channels, read through the coupling
+/// tables `cp` and selector rows `packs`. The three-orbital channel reads the active
+/// Fock element of its spin selector, row fock_act_row[L] of fock_act; E_L and
+/// fock_act_row are indexed by the microstate ids of the pools' file.
 /// fon_cache / fon_deriv are the pool's factor values (build_fon_cache) and
 /// derivatives (build_fon_deriv_cache) at the snapshot.
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
                          const double* E_L,
-                         const int* fock_aa_row,
-                         const std::vector<double>& fock_aa,
+                         const int* fock_act_row,
+                         const std::vector<double>& fock_act,
                          int n_active,
                          const ActiveEriTiles& active_eri,
-                         const std::vector<double>& lagrangians,
-                         const LagrangianDerivs& dW,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc);

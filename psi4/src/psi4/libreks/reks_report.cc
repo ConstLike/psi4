@@ -672,47 +672,109 @@ void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
 
 void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
     if (!reports(2)) return;
-    outfile->Printf("\n   => Pairing schemes (GVB(2,2) geminal pairs) <=\n\n");
+    outfile->Printf("\n   => Pairing schemes (geminal orbitals) <=\n\n");
 
     const studio::GeminalTemplate* tpl = sa.geminal_templates();
     const int ng = sa.n_geminals();
     std::vector<int> scheme_order;
+    std::vector<int> widths;
     for (int g = 0; g < ng; ++g) {
         const int s = tpl[g].scheme;
         if (std::find(scheme_order.begin(), scheme_order.end(), s) == scheme_order.end())
             scheme_order.push_back(s);
+        const int w = sa.geminal_width(g);
+        if (std::find(widths.begin(), widths.end(), w) == widths.end()) widths.push_back(w);
     }
+    std::sort(widths.begin(), widths.end());
     for (int s : scheme_order) {
-        std::string pairs;
+        std::string gems;
         bool first = true;
         for (int g = 0; g < ng; ++g) {
             if (tpl[g].scheme != s) continue;
-            if (!first) pairs += " & ";
-            // Width > 2 geminals: orbitals j >= 2 do not appear in the pair label.
-            pairs += "(" + orbital_label(sa.geminal_orbital(g, 0)) + "," +
-                     orbital_label(sa.geminal_orbital(g, 1)) + ")";
+            if (!first) gems += " & ";
+            gems += "(";
+            for (int j = 0; j < sa.geminal_width(g); ++j)
+                gems += (j ? "," : "") + orbital_label(sa.geminal_orbital(g, j));
+            gems += ")";
             first = false;
         }
-        outfile->Printf("      Scheme %d: %s\n", s, pairs.c_str());
+        outfile->Printf("      Scheme %d: %s\n", s, gems.c_str());
     }
 
-    std::string buf = "\n      Geminals of the pair (p,q)\n"
-                      "        Singlet, paired (two closed-shell microstates)\n"
-                      "          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|\n"
-                      "                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|\n"
-                      "          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|\n"
-                      "                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|\n"
-                      "        Singlet open-shell\n"
-                      "          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|\n"
-                      "                        +1/sqrt(2.0) * |q,p_|\n";
-    if (show_triplet)
-        buf += "        Triplet open-shell\n"
-               "          Phi_Tp(p,q) = |p,q|                        [M_S=+1]\n"
-               "          Phi_To(p,q) = +1/sqrt(2.0) * |p,q_|\n"
-               "                        -1/sqrt(2.0) * |q,p_|        [M_S=0]\n"
-               "          Phi_Tm(p,q) = |p_,q_|                      [M_S=-1]\n";
-    buf += "        FON constraint: n_p + n_q = 2.0\n\n";
-    append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).");
+    std::string buf;
+    auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
+    for (int K : widths) {
+        if (K == 2) {
+            buf += "\n      Geminals of the pair (p,q)\n"
+                   "        Singlet, paired (two closed-shell microstates)\n"
+                   "          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|\n"
+                   "                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|\n"
+                   "          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|\n"
+                   "                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|\n"
+                   "        Singlet open-shell\n"
+                   "          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|\n"
+                   "                        +1/sqrt(2.0) * |q,p_|\n";
+            if (show_triplet)
+                buf += "        Triplet open-shell\n"
+                       "          Phi_Tp(p,q) = |p,q|                        [M_S=+1]\n"
+                       "          Phi_To(p,q) = +1/sqrt(2.0) * |p,q_|\n"
+                       "                        -1/sqrt(2.0) * |q,p_|        [M_S=0]\n"
+                       "          Phi_Tm(p,q) = |p_,q_|                      [M_S=-1]\n";
+            buf += "        FON constraint: n_p + n_q = 2.0\n";
+            continue;
+        }
+        // Width K over orbitals (p1..pK), pairs k = 1..C, C = K(K-1)/2, lexicographic (i,j), i < j;
+        // signs s = (+1, -1, ..., -1) of the closed-shell root.
+        //   Phi_S0      = sum_p s_p sqrt(n_p / 2) |p,p_|
+        //   Phi_Sk      = sqrt(n_j / 2) |i,i_| - s_i s_j sqrt(n_i / 2) |j,j_|,  norm (n_i + n_j) / 2
+        //   Phi_S(C+k)  = (|i,j_| + |j,i_|) / sqrt(2)
+        //   Phi_Tko     = (|i,j_| - |j,i_|) / sqrt(2)   [M_S = 0]
+        std::string args;
+        for (int p = 1; p <= K; ++p) args += (p > 1 ? ",p" : "p") + std::to_string(p);
+        std::vector<std::pair<int, int>> pairs;
+        for (int i = 1; i <= K; ++i)
+            for (int j = i + 1; j <= K; ++j) pairs.emplace_back(i, j);
+        const int C = static_cast<int>(pairs.size());
+        put("\n      Geminals of width %d over (%s); Phi_X(o1,...,o%d) takes p1 = o1, ..., p%d = o%d\n", K,
+            args.c_str(), K, K, K);
+        std::string plist;
+        for (int k = 0; k < C; ++k)
+            append_printf(plist, "%s%c = (p%d,p%d)", k ? ", " : "", 'a' + k, pairs[k].first, pairs[k].second);
+        put("        Orbital pair x of the configs OSSx, DESx, Tx: %s\n", plist.c_str());
+        buf += "        Singlet, closed shell\n";
+        put("          %-12s= +1/sqrt(2.0) * sqrt(n_p1) * |p1,p1_|\n", "Phi_S0");
+        for (int p = 2; p <= K; ++p)
+            put("          %-12s  -1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|\n", "", p, p, p);
+        for (int k = 0; k < C; ++k) {
+            const auto [i, j] = pairs[k];
+            const char sj = i == 1 ? '+' : '-';
+            const std::string name = "Phi_S" + std::to_string(k + 1);
+            put("          %-12s= +1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|\n", name.c_str(), j, i, i);
+            put("          %-12s  %c1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|    norm (n_p%d + n_p%d)/2\n", "", sj, i,
+                j, j, i, j);
+        }
+        buf += "        Singlet open-shell\n";
+        for (int k = 0; k < C; ++k) {
+            const auto [i, j] = pairs[k];
+            const std::string name = "Phi_S" + std::to_string(C + k + 1);
+            put("          %-12s= +1/sqrt(2.0) * |p%d,p%d_| +1/sqrt(2.0) * |p%d,p%d_|\n", name.c_str(), i, j, j, i);
+        }
+        if (show_triplet) {
+            buf += "        Triplet open-shell [M_S=0]\n";
+            for (int k = 0; k < C; ++k) {
+                const auto [i, j] = pairs[k];
+                const std::string name = "Phi_T" + std::to_string(k + 1) + "o";
+                put("          %-12s= +1/sqrt(2.0) * |p%d,p%d_| -1/sqrt(2.0) * |p%d,p%d_|\n", name.c_str(), i, j,
+                    j, i);
+            }
+        }
+        std::string sum;
+        for (int p = 1; p <= K; ++p) sum += (p > 1 ? " + n_p" : "n_p") + std::to_string(p);
+        put("        FON constraint: %s = 2.0\n", sum.c_str());
+    }
+    buf += "\n";
+    append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a "
+                       "geminal sum to 2.");
     outfile->Printf(buf);
 }
 
@@ -1139,8 +1201,8 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     if (n > 1 && reports(3)) {
         const reks::HamiltonianStats& st = sir.stats;
         static const char* const channel[reks::HamiltonianStats::kChannels] = {
-            "microstate energies E_L", "spin-Fock differences (F^a - F^b)_pq",
-            "Lagrangians eps_pq", "active ERI (pq|rs)"};
+            "microstate energies E_L", "microstate Fock elements F_L(pq)",
+            "active ERI (pq|rs)"};
         std::string head, rows;
         append_printf(head, "      %-38s%7s%10s%17s\n", "Off-diagonal channel", "Pairs", "Terms",
                       "Distinct values");

@@ -51,8 +51,8 @@ void allocate_reel(Reel& reel,
     reel.F_MO_arows_a_L.assign(n_micro_total, SharedMatrix{});
     reel.F_MO_arows_b_L.assign(n_micro_total, SharedMatrix{});
 
-    reel.fock_aa_row.assign(n_micro_total, -1);
-    reel.fock_aa.clear();
+    reel.fock_act_row.assign(n_micro_total, -1);
+    reel.fock_act.clear();
 
     reel.F_alpha_AO_buffer = std::make_shared<Matrix>(
         "F_alpha_AO_buffer", nsopi, nsopi);

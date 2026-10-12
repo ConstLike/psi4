@@ -375,21 +375,21 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, int64_t cell_off, int 
 namespace coupling {
 
 /// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. `win` carries the pair's
-/// four value channels (msenergy, threeorb, oneorb, fourorb), read through the bound
-/// sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
-/// evaluates each FON factor directly. The per-microstate Fock enters only as the
-/// active block of its spin difference, row fock_aa_row[L] of fock_aa. E_L and
-/// fock_aa_row are indexed by the microstate ids of the pools' file.
+/// three Hamiltonian value channels (msenergy, threeorb, fourorb), read through the
+/// bound sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
+/// evaluates each FON factor directly. The per-microstate Fock enters through its
+/// active blocks, row fock_act_row[L] of fock_act, picked by the threeorb row's spin
+/// selector (active_fock). E_L and
+/// fock_act_row are indexed by the microstate ids of the pools' file.
 double eval_pair_H(const PairValues& win,
                    const CouplingPools& cp,
                    const SelectorPacks& packs,
                    const FONSnapshot& fons,
                    const double* E_L,
-                   const int* fock_aa_row,
-                   const std::vector<double>& fock_aa,
+                   const int* fock_act_row,
+                   const std::vector<double>& fock_act,
                    int n_active,
                    const reks::ActiveEriTiles& active_eri,
-                   const std::vector<double>& lagrangians,
                    const double* fon_cache = nullptr);
 
 /// S_ij = <K_i|K_j> pure-FON SI overlap over the pair's overlap channel. A null

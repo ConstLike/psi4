@@ -296,34 +296,34 @@ def case_c2h4_44_veltdm_cassettes():
         compare_values(f_len[K], f_vel[K], 0.10 * f_len[K],  #TEST
                        f"f_len vs f_vel S0->S{J} cassette {K} within 10 %")  #TEST
 
-    # Cassette 1: 0.81523 = determinant-level oracle; cassette 0: stored reference.
-    compare_values(0.81523, f_vel[1], 4, "f_vel S0->S7 cassette 1 vs determinant oracle")  #TEST
+    # Cassette 1: 0.81565 = determinant-level oracle; cassette 0: stored reference.
+    compare_values(0.81565, f_vel[1], 4, "f_vel S0->S7 cassette 1 vs determinant oracle")  #TEST
     compare_values(0.82224, f_vel[0], 4, "f_vel S0->S3 cassette 0")  #TEST
 
     # <S0|nabla|SJ>, rows J = 1..n-1; row sign = arbitrary SI eigenvector phase.
     P_REF = {  #TEST
         0: [  #TEST
-            [0.0, 0.0, 0.00022506],  #TEST
-            [0.0, 0.0, 0.00785814],  #TEST
-            [0.0, 0.0, -0.60617329],  #TEST
-            [0.0, 0.0, -0.00001239],  #TEST
+            [0.0, 0.0, 0.00034460],  #TEST
+            [0.0, 0.0, 0.00785802],  #TEST
+            [0.0, 0.0, -0.60617321],  #TEST
+            [0.0, 0.0, -0.00015250],  #TEST
         ],  #TEST
         1: [  #TEST
-            [0.0, -0.00017512, 0.0],  #TEST
-            [0.0, 0.0, 0.00039445],  #TEST
-            [0.0, 0.0, 0.01247512],  #TEST
-            [0.0, -0.00007807, 0.0],  #TEST
-            [0.0, 0.0, 0.00025547],  #TEST
-            [0.0, 0.0, 0.00004343],  #TEST
-            [0.0, 0.0, 0.60797379],  #TEST
-            [0.0, 0.0, 0.00012834],  #TEST
-            [0.0, -0.00007233, 0.0],  #TEST
-            [0.0, 0.0, 0.00108276],  #TEST
-            [0.0, 0.0, -0.03854346],  #TEST
-            [0.0, 0.0, -0.00003191],  #TEST
-            [0.0, 0.00004276, 0.0],  #TEST
-            [0.0, 0.0, -0.06724243],  #TEST
-            [0.0, 0.0, -0.00069051],  #TEST
+            [0.0, -0.00016350, 0.0],  #TEST
+            [0.0, 0.0, 0.00078796],  #TEST
+            [0.0, 0.0, 0.01207299],  #TEST
+            [0.0, -0.00005609, 0.0],  #TEST
+            [0.0, 0.0, 0.00027013],  #TEST
+            [0.0, 0.0, 0.00017836],  #TEST
+            [0.0, 0.0, 0.60828301],  #TEST
+            [0.0, 0.0, 0.00071662],  #TEST
+            [0.0, -0.00008276, 0.0],  #TEST
+            [0.0, 0.0, 0.00150519],  #TEST
+            [0.0, 0.0, -0.03743503],  #TEST
+            [0.0, 0.0, -0.00078775],  #TEST
+            [0.0, 0.00005374, 0.0],  #TEST
+            [0.0, 0.0, -0.06686913],  #TEST
+            [0.0, 0.0, -0.00477413],  #TEST
         ],  #TEST
     }  #TEST
     for K, ref in P_REF.items():  #TEST
@@ -605,7 +605,9 @@ def case_c2h4_44_state_props():
                 "difference density eigenvalues", "NDO orthonormality", "NDO attachment", "NDO detachment",  #TEST
                 "NDO tr A = tr D = p", "hole/particle populations", "sum h = sum e = Omega"):  #TEST
         compare_values(0.0, dev[key], TOL, f"{key} vs AO oracle")  #TEST
-    for key in ("NTO reconstruction", "NTO orthonormality", "NTO sum w"):  #TEST
+    # Pairs within kDegenerateEigen share one rotation: T = U diag(s) V^T holds to the pair splitting of s.
+    compare_values(0.0, dev["NTO reconstruction"], TOL, "NTO reconstruction")  #TEST
+    for key in ("NTO orthonormality", "NTO sum w"):  #TEST
         compare_values(0.0, dev[key], TOL_NTO, key)  #TEST
 
     # (d) Molden files

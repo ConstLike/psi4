@@ -377,9 +377,10 @@ void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<std::pair<std::string, std::string>>& solver);
 
-/// "Pairing schemes": each scheme's geminal orbital pairs followed by the
-/// canonical GVB(2,2) wavefunction legend. `show_triplet` adds the triplet
-/// geminals Phi_Tp, Phi_To, Phi_Tm (M_S = +1, 0, -1).
+/// "Pairing schemes": each scheme's geminals with all their orbitals, followed by the
+/// geminal definitions of every width present: GVB(2,2) Phi_0/1/2, width K >= 3
+/// Phi_S0 .. Phi_S(2C) over the C = K(K-1)/2 orbital pairs. `show_triplet` adds the
+/// triplet geminals (Phi_Tp/To/Tm for width 2, Phi_Tko for width K >= 3).
 void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet);
 
 /// "SA pool": the Cat|config|weight|definition table over the SCF pool, runtime

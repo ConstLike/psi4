@@ -68,12 +68,14 @@ struct Reel {
     std::vector<SharedMatrix>        F_MO_arows_a_L;
     std::vector<SharedMatrix>        F_MO_arows_b_L;
 
-    /// Active-space block of the per-microstate MO Fock spin difference,
-    /// (F_MO_a - F_MO_b)(p, Ncore + q) over p, q < n_active, row-major per microstate.
-    ///   fock_aa_row[L] : row of fock_aa, -1 until L is first built
-    ///   fock_aa        : rows of n_active^2, appended in first-build order
-    std::vector<int>    fock_aa_row;
-    std::vector<double> fock_aa;
+    /// Active-space blocks of the per-microstate MO Fock of both spins,
+    /// F_MO_s(p, Ncore + q) over p, q < n_active: per microstate one row of
+    /// 2 n_active^2, F_MO_a block then F_MO_b block, each row-major (read:
+    /// studio::coupling::active_fock).
+    ///   fock_act_row[L] : row of fock_act, -1 until L is first built
+    ///   fock_act        : rows appended in first-build order
+    std::vector<int>    fock_act_row;
+    std::vector<double> fock_act;
 
     /// Pair ERIs of the GVB-DIIS gamma correction over the core+active MOs q < n_p,
     /// [row * slot_diag_stride + q], from the last curvature AO->MO transform: row
@@ -196,7 +198,7 @@ void release_fock_workspace(Reel& reel);
 /// Drops the whole SCF workspace once the energy phase (SI, properties,
 /// response) is over: the Fock-build workspace above, the per-L Vxc stores and
 /// the MO diagonals. The record stays: Ca snapshot, FONs, E_L, C_L,
-/// lagrangians, fock_aa, F_MO active rows and F_acc_MO (the SA gradient reads
+/// lagrangians, fock_act, F_MO active rows and F_acc_MO (the SA gradient reads
 /// the last three through build_generalized_fock).
 void release_workspace(Reel& reel);
 

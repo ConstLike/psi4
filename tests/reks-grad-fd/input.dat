@@ -8,7 +8,7 @@ import numpy as np
 # DFT/SG1: no grid-weight derivative, 3.8e-7 (BHHLYP T1), 3.9e-6 (BLYP S0) -> tol 1e-5.
 # psi4 findif (5 points, 0.0025): truncation 6e-8 -> tol 1e-6.
 # TPSS references: analytic values, confirmed by 5-point FD along directions that keep the DFT grid
-# frame fixed (SG1: T1 3.2e-10, C1 NH3 S0 9.4e-11) and by Richardson finite field (mu_z 1.5e-10).
+# frame fixed (SG1: T1 3.2e-10, C1 NH3 S0 8.5e-11) and by Richardson finite field (mu_z 1.5e-10).
 h = 0.0025
 fd_tol, fd_tol_dft = 1.0e-6, 1.0e-5
 
@@ -138,10 +138,10 @@ R_nh3 = np.array([[0.00, 0.00, 0.20],
                   [-0.95, 1.65, -0.55],
                   [-0.80, -1.75, -0.30]])
 g, _ = analytic("NHHH", R_nh3, {**h2o_pk, "si_reks_grad": [[0]]}, "tpss")
-ref = np.array([[0.022359921791, -0.017948185121, 0.018851460532],
-                [-0.009924728218, 0.003712875124, -0.000888193056],
-                [-0.009238220438, 0.039577961139, -0.014950273436],
-                [-0.003196973135, -0.025342651142, -0.003012994040]])
+ref = np.array([[0.022308302925, -0.017820116109, 0.019175594620],
+                [-0.009948460260, 0.003702145483, -0.001007777492],
+                [-0.009174373978, 0.039523115277, -0.015028345571],
+                [-0.003185468687, -0.025405144651, -0.003139471557]])
 compare_values(ref, g.np, 9, "TPSS C1 NH3 SI S0 gradient")  #TEST
 
 # TPSS relaxed SI dipoles mu_z(S0, S1, S2) of H2O.
@@ -175,7 +175,7 @@ compare_values(np.array([-0.951964134175, 0.117232600950, 1.306435083780]), mu, 
 # v_nh3 = v_nh3.reshape(4, 3) / np.linalg.norm(v_nh3)
 # fd = directional_fd("NHHH", R_nh3, v_nh3, h2o_pk, "tpss", lambda w: ssr(w, 0))
 # g, _ = analytic("NHHH", R_nh3, {**h2o_pk, "si_reks_grad": [[0]]}, "tpss")
-# compare_values(fd, along(g.np, v_nh3), 1.0e-9, "TPSS C1 NH3 SI S0 gradient: analytic = FD")  # 9.4e-11
+# compare_values(fd, along(g.np, v_nh3), 1.0e-9, "TPSS C1 NH3 SI S0 gradient: analytic = FD")  # 8.5e-11
 #
 # Relaxed dipoles vs finite field, H' = +F.mu: mu_z(I) = (4 D(F) - D(2F)) / 3, D(F) = (E_I(F) - E_I(-F)) / (2 F).
 # mol = molecule_at("OHH", R_h2o)
@@ -204,9 +204,9 @@ compare_values(np.array([[0.0, 0.033960709558, -0.021205011570],
 g, _ = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[1]], "reks_cpreks_conv": 1e-10, "reks_cpreks_maxiter": 60,
                                "reks_grad_degen_tol": 1.0}, "hf", external_potentials=point_charges)
 # compare_values(fd, along(g.np, v_h2o), fd_tol, "HF S1 gradient with external point charges: analytic = FD")
-compare_values(np.array([[0.008698881293, 0.012269935500, -0.113339599247],
-                         [-0.009949979573, -0.086937790849, 0.051703245663],
-                         [-0.008949919624, 0.075247775849, 0.048429333657]]), g.np, 9,
+compare_values(np.array([[0.008882206035, 0.012319779142, -0.113345374354],
+                         [-0.009998387278, -0.086970272699, 0.051718581506],
+                         [-0.009004615591, 0.075236182666, 0.048406187498]]), g.np, 9,
                "HF S1 gradient with external point charges")  #TEST
 
 # H4 REKS(4,4) bent chain: S0 and S2 gradients (S2 gaps 0.058, 0.172 Eh).
@@ -216,14 +216,14 @@ h4 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "
 _, wfn = analytic("HHHH", R_h4, {**h4, "si_reks_grad": [[0, 2]]}, "hf")
 # compare_values(fd, np.array([along(wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np, v_h4) for m in (0, 2)]),
 #                fd_tol, "H4 (4,4) SI S0, S2 gradients: analytic = FD")
-ref_h4 = {0: np.array([[-0.005406741917, 0.019149871789, -0.031612484106],
-                       [0.000150319681, 0.054389520037, 0.107563159359],
-                       [0.009903577567, -0.058580812293, -0.114317740771],
-                       [-0.004647155331, -0.014958579532, 0.038367065518]]),
-          2: np.array([[0.007868568582, 0.025483375704, 0.055380689477],
-                       [-0.009447157816, -0.010042483945, 0.011766163050],
-                       [-0.010848839711, 0.015851138922, -0.011288454621],
-                       [0.012427428945, -0.031292030681, -0.055858397906]])}
+ref_h4 = {0: np.array([[-0.005496624053, 0.019155413529, -0.036241772093],
+                       [0.000071029373, 0.057197270556, 0.113557649227],
+                       [0.010292820613, -0.061664536720, -0.120382233174],
+                       [-0.004867225933, -0.014688147365, 0.043066356041]]),
+          2: np.array([[0.007362086040, 0.030900858339, 0.054938670358],
+                       [-0.008092497786, -0.014714557367, 0.012047191116],
+                       [-0.011686664444, 0.009449042774, -0.009936349734],
+                       [0.012417076190, -0.025635343746, -0.057049511741]])}
 for m in (0, 2):
     compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np, 9,  #TEST
                    f"H4 (4,4) SI S{m} gradient")  #TEST

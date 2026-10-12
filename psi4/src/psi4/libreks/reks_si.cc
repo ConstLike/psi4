@@ -98,7 +98,6 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
                             const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
-                            const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
                             BlockedMatrix&                    S,
@@ -154,7 +153,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     // The pair windows name microstates in the file's ids.
     const studio::FileLView<double> E_file(si_cassette, E_L);
-    const studio::FileLView<int>    fock_row_file(si_cassette, reel.fock_aa_row);
+    const studio::FileLView<int>    fock_row_file(si_cassette, reel.fock_act_row);
 
     // One visit per pair, one window decode for both channels; writes disjoint
     // across iterations. Row lengths vary widely -- dynamic scheduling.
@@ -176,8 +175,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                 const studio::coupling::PairValues& win = cur.values();
                 double H_ij = studio::coupling::eval_pair_H(
                     win, cp, packs, fons, E_file.data(),
-                    fock_row_file.data(), reel.fock_aa, si_cassette.n_active_orbitals(),
-                    *active_eri, lagrangians, fon_cache.data());
+                    fock_row_file.data(), reel.fock_act, si_cassette.n_active_orbitals(),
+                    *active_eri, fon_cache.data());
 
                 // H_ii, H_jj: written by the earlier loop, already final here.
                 if (b50_active && sh.damped) {
@@ -398,8 +397,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                 }
                 const cp::PairValues& win = cur.values();
                 const int n_ms = win.msenergy_ref.n / 2;
-                const int counts[kC] = {n_ms, win.threeorb_ref.n, win.oneorb_ref.n,
-                                        win.fourorb_ref.n};
+                const int counts[kC] = {n_ms, win.threeorb_ref.n, win.fourorb_ref.n};
                 for (int c = 0; c < kC; ++c) {
                     if (counts[c] == 0) continue;
                     ++s.pairs[c];
@@ -415,15 +413,10 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                     hit(1, f.index);
                     s.fon_factors += f.fon_n;
                 }
-                for (int t = 0; t < win.oneorb_ref.n; ++t) {
-                    const int64_t r = win.oneorb_ref[t];
-                    hit(2, pools.oneorb_row.pair(r));
-                    s.fon_factors += pools.val(pools.oneorb_row, r).fon_n;
-                }
                 for (int t = 0; t < win.fourorb_ref.n; ++t) {
                     const cp::FourOrbTerm g =
                         cp::gather_fourorb(pools, packs.fourorb.data(), win.fourorb_ref[t]);
-                    hit(3, g.index);
+                    hit(2, g.index);
                     s.fon_factors += g.fon_n;
                 }
             }

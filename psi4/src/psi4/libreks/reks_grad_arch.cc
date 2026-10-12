@@ -53,14 +53,12 @@ namespace studio {
 namespace grad {
 
 bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units) {
-    // Available = the catalog carries CP-REKS Lagrangian pools; an energy-only
-    // catalog has none. The variant_supported guard keeps a missing variant at
-    // false; an existing-but-corrupt blob throws from make_catalog. The widths
-    // pick the blob file; the spin manifold is a sector inside it, so only
-    // make_catalog selects on the latter.
+    // True when the variant's catalog is installed and binds the spin manifold.
+    // A missing variant gives false; a corrupt blob or an absent manifold throws
+    // from make_catalog (the widths pick the blob file, the manifold a sector in it).
     if (!variant_supported(N, M, units)) return false;
-    const Catalog cat = make_catalog(N, M, spin, units);
-    return cat.n_lagrangian_pairs() > 0 && cat.has_oneorb();
+    make_catalog(N, M, spin, units);
+    return true;
 }
 
 void sa_weight_derivs_add(const Cassette& sa_cassette, int s, int gen, int g, int comp,
@@ -75,46 +73,14 @@ void sa_weight_derivs_add(const Cassette& sa_cassette, int s, int gen, int g, in
     }
 }
 
-std::vector<double> lagrangian_dW(const Cassette& sa_cassette,
-                                  int s, int gen, int g, int comp,
-                                  const std::vector<FONSnapshot>& fon_state,
-                                  const std::vector<SharedMatrix>& F_arows_a_L,
-                                  const std::vector<SharedMatrix>& F_arows_b_L,
-                                  const std::vector<int>& active_mo_indices) {
-    const int n_pairs = sa_cassette.n_lagrangian_pairs();
-    std::vector<double> dW(static_cast<size_t>(n_pairs), 0.0);
-    // d C^SA_L / dx over the FON DOF (gen, g, comp) of sector s; extra
-    // determinants are constant.
-    std::vector<double> dC_L(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    std::vector<double> dC(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(sa_cassette.n_catalog_microstates()), 0.0);
-    sa_weight_derivs_add(sa_cassette, s, gen, g, comp, fon_state, 1.0, dC_L, dC, d2C);
-    for (int L : sa_cassette.microstates()) {
-        if (L >= sa_cassette.n_catalog_microstates()) continue;
-        if (dC_L[L] == 0.0) continue;
-        const Microstate& micro = sa_cassette.microstate(L);
-        double** Fa = F_arows_a_L[L]->pointer(0);
-        double** Fb = F_arows_b_L[L]->pointer(0);
-        for (int p = 0; p < n_pairs; ++p) {
-            const LagrangianPair& pr = sa_cassette.lagrangian_pair(p);
-            const int col = active_mo_indices[pr.orb_to];
-            dW[p] += dC_L[L] * (micro.alpha[pr.orb_from] * Fa[pr.orb_from][col]
-                              + micro.beta[pr.orb_from]  * Fb[pr.orb_from][col]);
-        }
-    }
-    return dW;
-}
-
 void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const coupling::CouplingPools& cp,
                          const SelectorPacks& packs,
                          const double* E_L,
-                         const int* fock_aa_row,
-                         const std::vector<double>& fock_aa,
+                         const int* fock_act_row,
+                         const std::vector<double>& fock_act,
                          int n_active,
                          const ActiveEriTiles& active_eri,
-                         const std::vector<double>& lagrangians,
-                         const LagrangianDerivs& dW,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc) {
@@ -128,24 +94,10 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
         const coupling::ThreeOrbTerm f =
             coupling::gather_threeorb(cp, packs.threeorb.data(), win.threeorb_ref[t]);
-        // Active block of F_MO_a - F_MO_b: row = f.p, column = f.q, both in active order.
-        const double fval = fock_aa[static_cast<size_t>(fock_aa_row[f.microstate]) * n_active * n_active
-                                    + static_cast<size_t>(f.p) * n_active + f.q];
+        const double fval =
+            coupling::active_fock(fock_act, fock_act_row[f.microstate], n_active, f.spin, f.p, f.q);
         grad_fon_product_deriv_all(cp.factor_ref, f.fon_off, f.fon_n, fon_cache, fon_deriv,
                                    f.coeff, fval, acc);
-    }
-    for (int t = 0; t < win.oneorb_ref.n; ++t) {
-        const int64_t r    = win.oneorb_ref[t];
-        const int     pair = cp.oneorb_row.pair(r);
-        const ValTerm w    = cp.val(cp.oneorb_row, r);
-        grad_fon_product_deriv_all(cp.factor_ref, w.fon_off, w.fon_n, fon_cache, fon_deriv,
-                                   w.coeff, lagrangians[pair], acc);
-        if (dW.var.empty()) continue;
-        const double* f = acc.win_fac.data();
-        double P = 1.0;
-        for (int i = 0; i < w.fon_n; ++i) P *= f[i];
-        for (size_t k = 0; k < dW.var.size(); ++k)
-            acc.add(dW.var[k], w.coeff * P * dW.dW[k][pair]);
     }
     for (int t = 0; t < win.fourorb_ref.n; ++t) {
         const coupling::FourOrbTerm g =

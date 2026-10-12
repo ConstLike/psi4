@@ -285,10 +285,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
             for (int idx : F) g_mean += gh.g[idx];
             g_mean /= static_cast<double>(F.size());
             if (g_mean >= 0.0) continue;
-            project_sum_facet(gh.g, gh.H, N, F);
-            const double inv = 1.0 / static_cast<double>(F.size());
-            for (int a : F)
-                for (int b : F) gh.H[a * N + b] += inv;
+            restrict_to_sum_facet(gh.g, gh.H, N, F);
             if (reports(4))
                 outfile->Printf("  [TRAH] iter=%d KKT-eliminate %s sum facet at offset %d (sum=%.6f, mean g=%+.6f)\n",
                                 iter, studio::fon_channel_name(blk.gen, blk.s).c_str(), spec.offset, sum, g_mean);

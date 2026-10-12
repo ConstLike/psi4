@@ -80,6 +80,7 @@ compute(const std::vector<double>& rho_adiab,
     std::vector<double> evecs;
     for (int k = 0; k < n_st; ++k) {
         lapack_diagonalize(&out.rdm[static_cast<size_t>(k) * N2], N, evals, evecs);
+        canonical_eigenbasis(evals, evecs, N, kDegenerateEigen);
         for (int alpha = 0; alpha < N; ++alpha) {
             const int src = N - 1 - alpha;
             out.occupations[static_cast<size_t>(k) * N + alpha] = evals[src];

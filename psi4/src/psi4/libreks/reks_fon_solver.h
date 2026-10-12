@@ -116,14 +116,19 @@ inline void freeze_coordinate(std::vector<double>& g, std::vector<double>& H, in
     g[i] = 0.0;
 }
 
-/// Sum facet over the coordinates F:  g <- P g,  H <- P H P,  P = I - u u^T,  u = 1_F / sqrt(|F|)
-/// (H n x n, row-major).
-inline void project_sum_facet(std::vector<double>& g, std::vector<double>& H, int n, const std::vector<int>& F) {
+/// Vector part of the sum-facet projection over the coordinates F:  g <- P g,  P = I - u u^T,
+/// u = 1_F / sqrt(|F|).
+inline void project_sum_facet_vector(std::vector<double>& g, const std::vector<int>& F) {
     const double inv = 1.0 / static_cast<double>(F.size());
     double gm = 0.0;
     for (int i : F) gm += g[i];
     gm *= inv;
     for (int i : F) g[i] -= gm;
+}
+
+/// Matrix part of the sum-facet projection:  H <- P H P  (H n x n, row-major).
+inline void project_sum_facet_matrix(std::vector<double>& H, int n, const std::vector<int>& F) {
+    const double inv = 1.0 / static_cast<double>(F.size());
     for (int k = 0; k < n; ++k) {
         double cm = 0.0;
         for (int i : F) cm += H[i * n + k];
@@ -136,6 +141,29 @@ inline void project_sum_facet(std::vector<double>& g, std::vector<double>& H, in
         rm *= inv;
         for (int k : F) H[i * n + k] -= rm;
     }
+}
+
+/// Sum facet over the coordinates F:  g <- P g,  H <- P H P,  P = I - u u^T,  u = 1_F / sqrt(|F|)
+/// (H n x n, row-major).
+inline void project_sum_facet(std::vector<double>& g, std::vector<double>& H, int n, const std::vector<int>& F) {
+    project_sum_facet_vector(g, F);
+    project_sum_facet_matrix(H, n, F);
+}
+
+/// Matrix of the Newton system restricted to the tangent of the sum facet F:  H <- P H P + u u^T,
+/// so the solution x of H x = P g has u^T x = 0 (H n x n, row-major).
+inline void restrict_matrix_to_sum_facet(std::vector<double>& H, int n, const std::vector<int>& F) {
+    project_sum_facet_matrix(H, n, F);
+    const double inv = 1.0 / static_cast<double>(F.size());
+    for (int a : F)
+        for (int b : F) H[a * n + b] += inv;
+}
+
+/// Newton system restricted to the tangent of the sum facet F:  g <- P g,  H <- P H P + u u^T.
+inline void restrict_to_sum_facet(std::vector<double>& g, std::vector<double>& H, int n,
+                                  const std::vector<int>& F) {
+    project_sum_facet_vector(g, F);
+    restrict_matrix_to_sum_facet(H, n, F);
 }
 
 struct MicroSolverConfig {

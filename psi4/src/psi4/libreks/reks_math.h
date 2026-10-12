@@ -298,6 +298,51 @@ inline void lapack_diagonalize(const double* A, int n,
     }
 }
 
+/// Canonical orthonormal basis of the span of columns [c0, c0 + m) of V (n x n, row-major,
+/// V[i*n + c] = component i of vector c), overwritten in place. With P' the projector onto the
+/// part of the span not yet covered, the next vector is P' e_j / |P' e_j| for the first j with
+/// |P' e_j|^2 >= 0.5 / n (exists: sum_j |P' e_j|^2 = rank P' >= 1), so its component j is
+/// positive. The result depends on the span alone, not on the basis or phases of the input.
+inline void canonical_span(std::vector<double>& V, int n, int c0, int m) {
+    std::vector<double> P(static_cast<size_t>(n) * n, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < n; ++k) {
+            double s = 0.0;
+            for (int c = c0; c < c0 + m; ++c) s += V[static_cast<size_t>(i) * n + c] * V[static_cast<size_t>(k) * n + c];
+            P[static_cast<size_t>(i) * n + k] = s;
+        }
+    const double floor = 0.5 / n;
+    std::vector<double> u(n);
+    int c = c0;
+    for (int j = 0; j < n && c < c0 + m; ++j) {
+        double w2 = 0.0;
+        for (int i = 0; i < n; ++i) w2 += P[static_cast<size_t>(i) * n + j] * P[static_cast<size_t>(i) * n + j];
+        if (w2 < floor) continue;
+        const double inv = 1.0 / std::sqrt(w2);
+        for (int i = 0; i < n; ++i) u[i] = P[static_cast<size_t>(i) * n + j] * inv;
+        for (int i = 0; i < n; ++i) V[static_cast<size_t>(i) * n + c] = u[i];
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < n; ++k) P[static_cast<size_t>(i) * n + k] -= u[i] * u[k];
+        ++c;
+    }
+}
+
+/// Eigenvalue spacing below which eigenvectors are treated as one degenerate subspace.
+inline constexpr double kDegenerateEigen = 1e-10;
+
+/// Brings eigenvectors of lapack_diagonalize (ascending eigenvalues, row-major as there) to
+/// canonical form: each run of eigenvalues with consecutive spacing < tol is one span,
+/// replaced by canonical_span.
+inline void canonical_eigenbasis(const std::vector<double>& eigenvalues, std::vector<double>& eigenvectors,
+                                 int n, double tol) {
+    for (int c0 = 0; c0 < n;) {
+        int c1 = c0 + 1;
+        while (c1 < n && eigenvalues[c1] - eigenvalues[c1 - 1] < tol) ++c1;
+        canonical_span(eigenvectors, n, c0, c1 - c0);
+        c0 = c1;
+    }
+}
+
 /// Bordered constrained-least-squares DIIS coefficients (Pulay equations).
 ///
 /// Solves  min_c c^T G c  s.t.  1^T c = 1,  G the error-Gram (G_ij = <e_i,e_j>),

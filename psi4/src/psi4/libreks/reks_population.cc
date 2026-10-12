@@ -257,6 +257,7 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
     }
 
     lapack_diagonalize(delta, N, out.delta_eigenvalues, out.delta_eigenvectors);
+    canonical_eigenbasis(out.delta_eigenvalues, out.delta_eigenvectors, N, kDegenerateEigen);
     for (double lambda : out.delta_eigenvalues)
         if (lambda > 0.0) out.moments[kExcPromotion] += lambda;
 

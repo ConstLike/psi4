@@ -6,16 +6,16 @@ import numpy as np
 ref = {                                                                                          #TEST
     "u3 E_SA": -0.942017848208,                                                                  #TEST
     "u3 FON": [1.765924111422, 0.229058436958],                                                  #TEST
-    "u3 S": [-1.094089380179, -0.844453456689, -0.758132251223, -0.630364598349],                #TEST
-    "u3 T": [-1.052603159773, -1.006107240863, -0.768432977303],                                 #TEST
-    "u3 g.v": -0.027045111108,                                                                   #TEST
+    "u3 S": [-1.095546892049, -0.905838353036, -0.756690658090, -0.568963783264],                #TEST
+    "u3 T": [-1.013632369397, -1.006087483989, -0.807423524552],                                 #TEST
+    "u3 g.v": -0.022630955069,                                                                 #TEST
     "u3 s=1 E_SA": -0.593940464475,                                                              #TEST
     "u3 s=1 FON": [1.999966817841, 0.000022008219],                                              #TEST
     "u3 s=2 E_SA": -0.866640616419,                                                              #TEST
     "u3 s=2 FON": [1.633940341237, 0.366059647614],                                              #TEST
     "u3 relax E_SA": -0.791684350980,                                                            #TEST
     "u3 relax FON": [1.906048163490, 0.046975921158],                                            #TEST
-    "u3 relax S": [-1.095247620316, -0.819003786876, -0.790998416169, -0.629434196839],          #TEST
+    "u3 relax S": [-1.094561685387, -0.873490239962, -0.791684351097, -0.574947743753],        #TEST
     "u4 E_SA": -14.371091079349,                                                                 #TEST
     "u4 FON": [1.821227758036, 0.059590793274, 0.059590738099],                                  #TEST
     "u4 S": [-14.578433010466, -14.374289758107, -14.374289754155, -14.374289747682,             #TEST
@@ -24,24 +24,24 @@ ref = {                                                                         
              -14.331862065248, -14.331862063636, -14.331862060300],                              #TEST
     "u23 E_SA": -2.141067221745,                                                                 #TEST
     "u23 FON": [[1.690338858927, 1.754379363064], [-1.0, 0.213646278703]],                       #TEST
-    "u23 S": [-2.146723103509, -1.848752147854, -1.801809391571, -1.713620737090,                #TEST
-              -1.659393481133],                                                                  #TEST
-    "u23 Q": [-2.000746784950, -1.992902488167, -1.960781617863, -1.779201287306,                #TEST
-              -1.743903267150],                                                                  #TEST
-    "u23 g.v": -0.019026141342,                                                                  #TEST
+    "u23 S": [-2.141086455307, -1.944726750098, -1.807237528509, -1.713813288975,                #TEST
+              -1.563434837941],                                                                  #TEST
+    "u23 Q": [-2.000463533393, -1.976982333887, -1.960683333437, -1.777853584760,                #TEST
+              -1.761552659957],                                                                  #TEST
+    "u23 g.v": -0.021579726939,                                                                #TEST
     "u23 relax E_SA": -1.780063674049,                                                           #TEST
     "u23 relax n": [[1.799990756385, 1.820800442994], [-1.0, 0.000403242792]],                   #TEST
     "u23 relax m": [[1.767334886506, 1.791556849250], [-1.0, 0.000446409048]],                   #TEST
-    "u23 relax S": [-2.093036598645, -1.890204161196, -1.800966805243, -1.675924796868,          #TEST
-                    -1.648905585099],                                                            #TEST
+    "u23 relax S": [-2.107497813480, -1.913047694117, -1.786379661489, -1.676050725787,          #TEST
+                    -1.626062052178],                                                          #TEST
     "u33 E_SA": -1.600403312406,                                                                 #TEST
     "u33 FON": [1.673975403062, 1.559676081409, 0.323837894943, 0.435887193312],                 #TEST
-    "u33 S": [-1.800348131775, -1.655365180802, -1.627578029644, -1.610560306297,                #TEST
-              -1.595344549874, -1.497530377485, -1.416096610963],                                #TEST
-    "u33 Q": [-1.918640870120, -1.887369447624, -1.867737796682, -1.858625617814,                #TEST
-              -1.818720431322, -1.815462513245, -1.812503657483, -1.800396610640,                #TEST
-              -1.775182679126, -1.770073966084, -1.738449681961, -1.738072777882,                #TEST
-              -1.725842949730, -1.725382752340, -1.650258716298],                                #TEST
+    "u33 S": [-1.800374102777, -1.666581954601, -1.655365181321, -1.610534335180,                #TEST
+              -1.595344550723, -1.495637989515, -1.378985072724],                                #TEST
+    "u33 Q": [-1.888273095496, -1.867593972822, -1.866744023638, -1.851432374879,                #TEST
+              -1.816705681921, -1.815462514098, -1.813016141989, -1.801511949542,                #TEST
+              -1.771456655394, -1.770864964208, -1.737290023853, -1.736841743760,                #TEST
+              -1.725842949765, -1.725378515583, -1.714305865544],                              #TEST
 }                                                                                                #TEST
 
 
@@ -167,6 +167,38 @@ def u3_full_s1():
 
 v, g_fd = directional_fd(h3p_c1, u3_full_s1)
 compare_values(g_fd, np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")  #TEST
+
+# reks24_u4, C1 H3+ x2, TRAH from the RHF orbitals, SI 2S=0 (PPS1 + OSS): the dependent occupation
+# 2 - n_a - n_b - n_c ends on its bound, so the FON response runs on the sum facet. 'sa': SA [PPS1]
+# (SA occupations on the margin); 'relax': SA [OSSa1, OSSb1, OSSc1] 0.2/0.3/0.5, PPS1 SI-only (relaxed
+# occupations on the fon_relax floor). S0..S3 gradient . v vs FD.
+activate(h3p_c1)
+core.clean_options()
+set_options({"basis": "cc-pvdz", "scf_type": "pk", "d_convergence": 10})
+energy("hf", return_wfn=True)[1].to_file("h3p_c1_rhf")
+facet_pools = {"sa": {"sa_reks_configs": ["PPS1"]},
+               "relax": {"sa_reks_configs": ["OSSa1", "OSSb1", "OSSc1"], "sa_reks_weights": [0.2, 0.3, 0.5]}}
+facet_digits = {"sa": 4, "relax": 7}
+for name, pool in facet_pools.items():
+    u4_facet = {**pool, "si_reks_configs": [[["PPS1", "OSS*"]]], "reks_use_trah": True, "reks_gvb_diis": False,
+                "e_convergence": 12, "d_convergence": 10, "maxiter": 300}
+    reks(2, 4, [4], u4_facet)
+    _, wfn = energy("hf", return_wfn=True, restart_file="h3p_c1_rhf.npy")
+    wfn.to_file(f"u4_facet_{name}")
+    n_free = wfn.array_variable("REKS FON K=0").np.ravel()
+    compare_values(1e-8, 2.0 - n_free.sum(), 12, f"u4 C1 {name}: dependent occupation on its bound")  #TEST
+    reks(2, 4, [4], {**u4_facet, "si_reks_grad": [[0, 1, 2, 3]]})
+    _, wfn = gradient("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
+    g4 = [wfn.array_variable(f"SSR ROOT {k} GRADIENT CASSETTE 0").np for k in range(4)]
+
+    def u4_roots():
+        reks(2, 4, [4], u4_facet)
+        _, w = energy("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
+        return roots(w)[:4]
+
+    v, g_fd = directional_fd(h3p_c1, u4_roots, h=2e-3)
+    compare_values(g_fd, np.array([np.sum(gk * v) for gk in g4]), facet_digits[name],  #TEST
+                   f"u4 C1 {name}: S0..S3 gradient . v = finite difference on the sum facet")  #TEST
 
 # FON box with margin 2e-2 (every occupation n_a, n_b, 2 - n_a - n_b >= 0.02): TRAH from the converged orbitals
 # descends to a minimum with the smallest occupation on the bound; GVB-DIIS (projected-Newton FON micro-solver)

@@ -90,6 +90,19 @@ struct FonSystem {
     /// `sa` (H_nn[v,w] = sum_L d2C^SA_L/dn_v dn_w E_L).
     std::vector<double> H_nn;
 
+    /// Sum facets of SA slots (width >= 3) with the dependent occupation 2 - sum_comp n
+    /// on its lower bound: each entry holds the positions in `sa` of the slot's free
+    /// components (>= 2), whose sum the response keeps fixed.
+    std::vector<std::vector<int>> sa_facets;
+
+    /// Same for the relax variables of one slot and primary config; positions in `relax`.
+    std::vector<std::vector<int>> relax_facets;
+
+    /// LU factor (LAPACK DGETRF, with its pivots) of H_nn restricted to the tangents of
+    /// sa_facets, P H_nn P + sum_F u_F u_F^T.
+    std::vector<double> H_nn_lu;
+    std::vector<int>    H_nn_piv;
+
     /// Relax Jacobian J[r,s] = dG_r/dn_s, G_r = dH_{K_prim(r)}/dn_r over the
     /// SI pool of r's sector; row-major |relax| x |relax|. Every entry analytic
     /// (primary-config second weight derivatives, mixed across DOFs of any
@@ -105,12 +118,15 @@ struct FonSystem {
 /// the residual pushing through it, free when stationary within stat_tol in
 /// the DOF's own units. The SA box is the SCF's,
 /// [fon_lower_bound(sa_fon_floor[gen], fon_margin), 2 - fon_margin] with
-/// sa_fon_floor = REKS_<G>_FON and fon_margin = REKS_FON_MICRO_BOUND_MARGIN.
-/// The relax box is fon_relax's. relax_pools[s] must be the SI pool of run sector
-/// s the energy run's fon_relax used (the deck derived relax_vars from it); every
-/// variable is read in its own sector's snapshot fon_state[s]. Throws on a DOF
-/// that is neither -- an unconverged FON, or a primary-K attribution that
-/// disagrees with what fon_relax actually converged.
+/// sa_fon_floor = REKS_<G>_FON and fon_margin = REKS_FON_MICRO_BOUND_MARGIN,
+/// applied to every occupation of a slot including the dependent one, 2 - sum_comp n;
+/// a dependent occupation on its lower bound makes the slot's sum a facet
+/// (FonSystem::sa_facets) and the components are classified on its tangent.
+/// The relax box is fon_relax's (relax_facets likewise). relax_pools[s] must be the SI
+/// pool of run sector s the energy run's fon_relax used (the deck derived relax_vars from
+/// it); variable (s, ...) is read in fon_state[s]. Throws on a DOF that is neither frozen
+/// nor free (unconverged FON, or a primary-K attribution that disagrees with what
+/// fon_relax converged).
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::Cassette>& relax_pools,
@@ -136,12 +152,9 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// result: its damped Hamiltonian feeds the damping chain and, with its blocked
 /// overlap, the rank-deficient-S correction (H c, S c, S^+ c); the targets'
 /// (c, E_m) are its eigenpairs, built at the snapshot fon_state[s] of the
-/// cassette's run sector s. The FON channel reaches the variables of sector s;
-/// the lagrangian channel (SI couplings through the SA lagrangians) reaches the
-/// SA variables of every sector through dW, the lagrangian derivatives over the SA
-/// variables (dW.var = positions in fsys.sa), each at its own snapshot.
-/// fock_aa_row/fock_aa are reel.fock_aa_row/reel.fock_aa: the active block of each
-/// microstate's MO Fock spin difference, which is what the SI coupling channels read.
+/// cassette's run sector s; the pair derivatives reach the SA and relax variables
+/// of sector s (sa_cassette supplies the geminal widths of the variable index).
+/// fock_act_row/fock_act: the active blocks of each microstate's MO Fock of both spins.
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
@@ -150,11 +163,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const reks::SIResult& sir,
                                             const std::vector<studio::FONSnapshot>& fon_state,
                                             const std::vector<double>& E_L,
-                                            const studio::grad::LagrangianDerivs& dW,
-                                            const std::vector<int>& fock_aa_row,
-                                            const std::vector<double>& fock_aa,
+                                            const std::vector<int>& fock_act_row,
+                                            const std::vector<double>& fock_act,
                                             const ActiveEriTiles& active_eri,
-                                            const std::vector<double>& lagrangians,
                                             double hf_exchange_fraction);
 
 /// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA
@@ -183,7 +194,6 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Cassette& sa_cassette,
                                      const std::vector<studio::Cassette>& relax_pools,
                                      const studio::Reel& reel,
-                                     const std::vector<int>& active_mo_indices,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
                                      std::vector<std::vector<double>> extra_Y = {});
@@ -239,18 +249,10 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 /// prefactor and the damping factor.
 ///
 /// fock_A: per (microstate L of the global SA space, spin s) the symmetric
-/// nact x nact aggregate of the three-orbital (K2b) terms' weight * C_s' C_r^T
+/// nact x nact aggregate of the three-orbital terms' weight * C_s' C_r^T
 /// one-sided transition densities, S^{L,s}[r][s'] = S^{L,s}[s'][r] = sum of the
 /// term weights at (r, s') and at (s', r); row-major block (2 L + s) nact^2, an
 /// all-zero block = no carrier of that (L, s).
-///
-/// lag_W: the one-orbital (lagrangian) terms' weights per lagrangian pair,
-/// W[from][to] row-major. The pair's expansion over the SA ensemble is
-/// rank-structured: every weighted SA microstate L carries per spin the
-/// aggregate C^SA_L (N^s_L W + W^T N^s_L), N^s_L its active occupations, i.e.
-/// the density C^SA_L (Ca_act W^T N^s_L Ca_act^T + transpose) -- the shape of a
-/// xc::ResponseColumn with w = C^SA and CY_occ = [0_core | Ca_act W^T], and
-/// every ensemble contraction of it is a pattern sum over C^SA_L n^s_{L,from}.
 ///
 /// eri_W: the K2c ERI terms' Coulomb weights, nact^2 x nact^2 row-major,
 /// W[(p,q)][(r,s)] = sum of the term weights at the raw index positions of
@@ -259,14 +261,12 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 struct CarrierAggregates {
     int n_active = 0;
     std::vector<double> fock_A;
-    std::vector<double> lag_W;
     std::vector<double> eri_W;
 
     /// Zeroed tables for n_total microstates over nact active orbitals.
     void allocate(int n_total, int nact) {
         n_active = nact;
         fock_A.assign(static_cast<size_t>(n_total) * 2 * nact * nact, 0.0);
-        lag_W.assign(static_cast<size_t>(nact) * nact, 0.0);
         eri_W.assign(static_cast<size_t>(nact) * nact * nact * nact, 0.0);
     }
     int n_total() const {
@@ -281,9 +281,6 @@ struct CarrierAggregates {
         A[static_cast<size_t>(s) * n_active + r] += weight;
         A[static_cast<size_t>(r) * n_active + s] += weight;
     }
-    void add_lag(int from, int to, double weight) {
-        lag_W[static_cast<size_t>(from) * n_active + to] += weight;
-    }
     void add_eri(int p, int q, int r, int s, double weight) {
         const size_t na2 = static_cast<size_t>(n_active) * n_active;
         eri_W[(static_cast<size_t>(p) * n_active + q) * na2 + static_cast<size_t>(r) * n_active + s] += weight;
@@ -295,27 +292,18 @@ struct CarrierAggregates {
             if (A[k] != 0.0) return true;
         return false;
     }
-    bool any_lag() const {
-        for (double w : lag_W)
-            if (w != 0.0) return true;
-        return false;
-    }
     bool any_eri() const {
         for (double w : eri_W)
             if (w != 0.0) return true;
         return false;
     }
-    /// [0_core | Ca_act W^T] over the occupied window [0, Ncore + nact): the CY_occ
-    /// of the lagrangian channel's response column (Ca's active columns at
-    /// [Ncore, Ncore + nact)), scaled; null when W == 0.
-    SharedMatrix lag_CY_occ(const SharedMatrix& Ca, int Ncore, double scale) const;
 };
 
 /// X_m of one target over the rotation space, WITHOUT the potential-response
 /// (kernel) channel -- that channel contracts the carrier aggregates through
 /// the batched JK/f_xc kernel apply. X holds the occupation-difference channel
 /// (diagonal + off-diagonal E + damping chain) and the stored-arows rotation
-/// entries of the Fock/lagrangian channels.
+/// entries of the Fock channel.
 struct XResult {
     std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq
                                           ///< (transition column:
@@ -485,8 +473,8 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
 /// carrier-kernel RHS channel. Precomputes every target-independent piece
 /// from the pattern book and the MO JK cache: the SA-ensemble weighted Focks
 /// (full MO; 1e commutator channel) and the per-variable Omega class rows and
-/// vectors (FON fold); H_nn itself stays in fsys and is re-solved per
-/// generation (DGESV, no cached factor) on every apply's Schur fold. The 2e
+/// vectors (FON fold); every apply's Schur fold solves with the LU factor of
+/// H_nn kept in fsys (FonSystem::H_nn_lu). The 2e
 /// channel runs one RowJK round per apply; with XC content (the book carries
 /// pattern rows) it adds the per-microstate f_xc kernel (xc::MicrostateXC::compute_response
 /// at each L's densities, alpha-beta coupled) to the same row aggregates over

@@ -104,11 +104,11 @@ struct BlockedMatrix {
 };
 
 /// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.
-/// Channels: 0 microstate energies E_L, 1 spin-Fock differences (F^a - F^b)_pq,
-/// 2 Lagrangians eps_pq, 3 active ERI (pq|rs). A term is one coeff * FON monomial * value
-/// summand; distinct = different values of the channel read by the terms.
+/// Channels: 0 microstate energies E_L, 1 microstate Fock elements F^sigma_L(p,q) (one
+/// spin block or F^a - F^b), 2 active ERI (pq|rs). A term is one coeff * FON monomial *
+/// value summand; distinct = different values of the channel read by the terms.
 struct HamiltonianStats {
-    static constexpr int kChannels = 4;
+    static constexpr int kChannels = 3;
     long long diag_terms = 0;          ///< summands C_L(K) E_L of the diagonal elements
     int n_coupled = 0;                 ///< configuration pairs with a catalog entry
     int n_damped = 0;                  ///< pairs coupled through (pq|rs) alone

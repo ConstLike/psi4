@@ -1193,13 +1193,44 @@ StateNTO compute_state_nto(const PropertyContext& ctx, const SIResult& sir,
                     out.weights[t * static_cast<size_t>(N) + k] = s[k] * s[k] / n2;
                 out.pr[t] = n2 * n2 / n4;
             }
-            double* h = &out.holes[t * N2];
-            double* p = &out.particles[t * N2];
+            // Canonical pairs: within each group of equal singular values (descending s) the
+            // holes go to canonical_span and the particles follow with the same rotation,
+            // V <- V (U^T U'); the null space (s below kDegenerateEigen) holds two unrelated
+            // bases, each put in canonical_span on its own.
+            std::vector<double> hc(N2), pc(N2);
             for (int r = 0; r < N; ++r)
                 for (int k = 0; k < N; ++k) {
-                    h[static_cast<size_t>(r) * N + k] = u[r][k];
-                    p[static_cast<size_t>(r) * N + k] = vt[k][r];
+                    hc[static_cast<size_t>(r) * N + k] = u[r][k];
+                    pc[static_cast<size_t>(r) * N + k] = vt[k][r];
                 }
+            for (int c0 = 0; c0 < N;) {
+                int c1 = c0 + 1;
+                while (c1 < N && s[c1 - 1] - s[c1] < kDegenerateEigen) ++c1;
+                const int m = c1 - c0;
+                if (s[c0] < kDegenerateEigen) {
+                    canonical_span(hc, N, c0, m);
+                    canonical_span(pc, N, c0, m);
+                } else {
+                    std::vector<double> h_old(hc);
+                    canonical_span(hc, N, c0, m);
+                    std::vector<double> R(static_cast<size_t>(m) * m, 0.0);
+                    for (int a = 0; a < m; ++a)
+                        for (int b = 0; b < m; ++b)
+                            for (int r = 0; r < N; ++r)
+                                R[static_cast<size_t>(a) * m + b] +=
+                                    h_old[static_cast<size_t>(r) * N + c0 + a] * hc[static_cast<size_t>(r) * N + c0 + b];
+                    for (int r = 0; r < N; ++r) {
+                        std::vector<double> row(m, 0.0);
+                        for (int b = 0; b < m; ++b)
+                            for (int a = 0; a < m; ++a)
+                                row[b] += pc[static_cast<size_t>(r) * N + c0 + a] * R[static_cast<size_t>(a) * m + b];
+                        for (int b = 0; b < m; ++b) pc[static_cast<size_t>(r) * N + c0 + b] = row[b];
+                    }
+                }
+                c0 = c1;
+            }
+            std::copy(hc.begin(), hc.end(), &out.holes[t * N2]);
+            std::copy(pc.begin(), pc.end(), &out.particles[t * N2]);
         }
     }
     _ss_nto.release();

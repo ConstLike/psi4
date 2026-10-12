@@ -276,7 +276,7 @@ void add_exchange_pattern(SharedMatrix out, const studio::Reel& reel,
 ///   reel.F_MO_arows_*_L[L] populated for the L's, n_active x mo_width.
 ///   reel.F_MO_diag_*_L[L] sized mo_width for the L's, valid over the active window
 ///     [Ncore, Ncore + n_active) and zero outside it.
-///   reel.fock_aa_row[L] / reel.fock_aa carry the active block of F_MO_a - F_MO_b.
+///   reel.fock_act_row[L] / reel.fock_act carry the active blocks of F_MO_a and F_MO_b.
 ///   reel.slot_diag (stride Ncore + n_active) / reel.curv_diag (stride nmo) filled when
 ///     want_curvature, their strides zero otherwise; reel.temp_buffer and
 ///     reel.curv_AO_buffer clobbered when want_curvature.
@@ -297,21 +297,21 @@ void build_sa_focks_MO(
 /// the SA cassette's active set, occupation read via sa_cassette. Reuses the
 /// JK cache from the last SCF iteration (Ca/Da unchanged); no build_jk_cache
 /// call. Built over the active MO window with no MO diagonal; the active
-/// block is stored in reel.fock_aa and the per-L rows released before return.
+/// blocks are stored in reel.fock_act and the per-L rows released before return.
 ///
 /// Pre:
 ///   reel.Ca_fock_transform: SCF-snapshot Ca (set per SCF iter by caller);
 ///     shared MO basis for SA and SI L's.
 ///   reel JK cache (J_core/J_act/...) valid from the last SCF iteration.
 /// Post:
-///   reel.fock_aa_row[L] / reel.fock_aa carry the active-block Fock difference
+///   reel.fock_act_row[L] / reel.fock_act carry the active Fock blocks of both spins
 ///   for each si_cassette microstate not in the SA cassette's active set;
 ///   reel.E_Fa/Fb_L, reel.E_xc_L, reel.tr_D_Vxc_*_L filled for them.
 ///   reel.F_MO_*/Vxc_* rows of those L's released again.
 ///   reel.temp_buffer clobbered.
 /// keep_full_mo_rows: build these microstates' MO Fock rows over the whole MO range
-/// and leave them in the Reel. The energy tract needs only the active block, which
-/// reel.fock_aa keeps, so it releases the rows; the analytic SI gradient's rotation
+/// and leave them in the Reel. The energy tract needs only the active blocks, which
+/// reel.fock_act keeps, so it releases the rows; the analytic SI gradient's rotation
 /// channel reads F_MO_arows_*[L](p, v) for every MO v and needs them retained.
 void fill_missing_si_focks(
     studio::Reel&                          reel,

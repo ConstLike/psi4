@@ -4,7 +4,7 @@ import numpy as np
 
 TOL = 1.0e-10
 
-ref_ssr = np.array([-2.853854857837, -2.406118658694, -0.909590274043])    #TEST
+ref_ssr = np.array([-2.859071905574, -2.395926380307, -0.914565504692])    #TEST
 ref_sa = -2.627499142924                                                       #TEST
 
 heh = geometry("""

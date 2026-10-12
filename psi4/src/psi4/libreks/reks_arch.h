@@ -306,7 +306,6 @@ struct SectorEntry {
     uint64_t base_fourorb_index;
     uint64_t base_fourorb_value;
     uint64_t base_fourorb_selector;    ///< ROW origin in fourorb_selector (2 ints per row)
-    uint64_t base_oneorb_row;
     uint64_t base_overlap_value;
     uint64_t base_factor_ref;          ///< first factor_ref row the sector's windows span
     uint64_t base_factor_window;       ///< origin of the factor_window ids the value rows carry
@@ -462,37 +461,49 @@ inline Term load_term(const BlockPools& bp, int64_t t) {
                 static_cast<int>(bp.term_window[w + 1] - lo)};
 }
 
-// Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 5-channel decomposition
-// (microstate energy, three-orbital, one-orbital, four-orbital, overlap-FON).
+// Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 4-channel decomposition
+// (microstate energy, three-orbital, four-orbital, overlap-FON).
 namespace coupling {
 
-// A value-row FOR pool, fields (window, coeff); the one-orbital pool adds (pair).
-// window is a factor_window id counted from the owning sector's base_factor_window,
-// coeff a row of coeff_palette, pair a row of lagrangian_pairs.
+// A value-row FOR pool, fields (window, coeff). window is a factor_window id counted
+// from the owning sector's base_factor_window, coeff a row of coeff_palette.
 struct ValueRows {
     ForPool pool;
     bool    empty() const { return pool.empty(); }
     int64_t window(int64_t r) const { return pool.at(r, 0); }
     int     coeff(int64_t r)  const { return static_cast<int>(pool.at(r, 1)); }
-    int     pair(int64_t r)   const { return static_cast<int>(pool.at(r, 2)); }
 };
 
 // One decoded value row: its palette coefficient and its FON window, the factor
 // selector rows factor_ref[fon_off .. fon_off + fon_n).
 struct ValTerm { double coeff; int64_t fon_off; int fon_n; };
 
-// coeff * prod(fons) * (F^alpha_L - F^beta_L)[p, q]; index is the threeorb_index row.
-// Filatov, M. et al. J. Chem. Phys. 2017, 147, 064104, Appendix B, Eqs. B2, B38-B49.
-struct ThreeOrbTerm { int index; int microstate; int p; int q;
+// coeff * prod(fons) * F_L[p, q], the active Fock element of microstate L picked by spin
+// (see active_fock); index is the threeorb_index row.
+struct ThreeOrbTerm { int index; int microstate; int p; int q; int spin;
                       double coeff; int64_t fon_off; int fon_n; };
 // coeff * prod(fons) * (p,q|r,s)   spatial Mulliken active-orbital ERI; index is the
 // fourorb_index row.
 struct FourOrbTerm { int index; int p; int q; int r; int s;
                      double coeff; int64_t fon_off; int fon_n; };
 
-// Index part of a three-orbital coupling (microstate L, p, q); joined to its value row
-// via an (index id, value id) selector row.
-struct ThreeOrbIndex { int microstate; int p; int q; };
+// Index part of a three-orbital coupling (microstate L, active p <= q, spin selector);
+// joined to its value row via an (index id, value id) selector row. spin 0 selects
+// F^alpha_L - F^beta_L, 1 F^alpha_L, 2 F^beta_L, with
+// F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC).
+struct ThreeOrbIndex { int microstate; int p; int q; int spin; };
+
+// Active Fock element (p, q) of microstate row `row` of fock_act (per row: F^alpha block,
+// then F^beta block, n_active^2 each, row-major) by spin selector:
+// 0 -> F^alpha - F^beta, 1 -> F^alpha, 2 -> F^beta.
+inline double active_fock(const std::vector<double>& fock_act, int row, int n_active, int spin, int p,
+                          int q) {
+    const size_t na2 = static_cast<size_t>(n_active) * n_active;
+    const double* Fa = fock_act.data() + static_cast<size_t>(row) * 2 * na2;
+    const size_t pq = static_cast<size_t>(p) * n_active + q;
+    if (spin == 0) return Fa[pq] - Fa[na2 + pq];
+    return spin == 1 ? Fa[pq] : Fa[na2 + pq];
+}
 
 // Index part of a four-orbital coupling (p, q, r, s); joined to its value row via an
 // (index id, value id) selector row.
@@ -513,7 +524,6 @@ struct CouplingPools {
     ValueRows               threeorb_value;
     const FourOrbIndex*     fourorb_index  = nullptr;
     ValueRows               fourorb_value;
-    ValueRows               oneorb_row;
     ValueRows               overlap_value;
 
     /// Row r of a value pool: coeff_palette[coeff(r)] and the FON window
@@ -532,7 +542,7 @@ inline ThreeOrbTerm gather_threeorb(const CouplingPools& cp, const int* selector
     const int            id = selector[2 * t];
     const ThreeOrbIndex& ip = cp.threeorb_index[id];
     const ValTerm        v  = cp.val(cp.threeorb_value, selector[2 * t + 1]);
-    return ThreeOrbTerm{id, ip.microstate, ip.p, ip.q, v.coeff, v.fon_off, v.fon_n};
+    return ThreeOrbTerm{id, ip.microstate, ip.p, ip.q, ip.spin, v.coeff, v.fon_off, v.fon_n};
 }
 
 inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const int* selector, int64_t t) {
@@ -560,8 +570,8 @@ inline constexpr int kMsCopy           = 1;
 /// Dependency window kinds: [0] microstates, [1 + gen] geminals of generation gen,
 /// [1 + kMaxGen] tiles.
 inline constexpr int kDepKinds = 2 + kMaxGen;
-/// Value window kinds, in stream order: msenergy, threeorb, oneorb, fourorb, overlap.
-inline constexpr int kValueKinds = 5;
+/// Value window kinds, in stream order: msenergy, threeorb, fourorb, overlap.
+inline constexpr int kValueKinds = 4;
 
 /// Count and mode tuple a pair's windows follow, in pair-window order; pairs with
 /// identical tuples share one row via pair_shape_ref.
@@ -569,17 +579,16 @@ struct PairShape {
     int damped;               // pair coupled through the four-orbital channel alone; damped
     PairDeps deps;            // the three dependency windows: microstates, geminals, tiles
     int n_msenergy_ref;       // (L, value id) elements; 2*n_msenergy_ref ints in the window
-    int n_threeorb_ref, n_oneorb_ref, n_fourorb_ref, n_overlap_ref;
+    int n_threeorb_ref, n_fourorb_ref, n_overlap_ref;
     std::array<int8_t, kDepKinds>   dep_mode{};     // window mode per dependency kind
     std::array<int8_t, kValueKinds> value_mode{};   // window mode per value kind (msenergy: kMs*)
 };
 
-/// The five value channels of one pair, decoded out of its varint block. Ids are
+/// The four value channels of one pair, decoded out of its varint block. Ids are
 /// sector-local rows of the bound sector's pools.
 struct PairValues {
     I64Span msenergy_ref;     ///< 2*n_msenergy_ref ints: (L, value id) pairs into msenergy_value
     I64Span threeorb_ref;     ///< selector rows of threeorb_selector
-    I64Span oneorb_ref;       ///< rows of oneorb_row
     I64Span fourorb_ref;      ///< selector rows of fourorb_selector
     I64Span overlap_ref;      ///< rows of overlap_value
 };
@@ -634,7 +643,7 @@ struct CatalogData {
     int64_t  w_pair_shape_ref;
     uint64_t off_pair_stream_off;  uint64_t offb_pair_stream_off;  int64_t based_pair_stream_off;
     int64_t  w_pair_stream_off;
-    int64_t  n_pair_shape;    uint64_t off_pair_shape;    // (15 + 2*n_generations) int32 per shape
+    int64_t  n_pair_shape;    uint64_t off_pair_shape;    // (13 + 2*n_generations) int32 per shape
     uint64_t off_pair_stream;  uint64_t pair_stream_bytes;
 
     int64_t  n_factor;        uint64_t off_factor;        // OccupationFactor pool (coupling + block selectors)
@@ -655,9 +664,6 @@ struct CatalogData {
     int64_t  based_fourorb_value;
     int64_t  w_fourorb_value_window;  int64_t w_fourorb_value_coeff;
     int64_t n_fourorb_selector;  uint64_t off_fourorb_selector;  int64_t fourorb_selector_bytes;
-    int64_t  n_oneorb_row;  uint64_t off_oneorb_row;  uint64_t offb_oneorb_row;
-    int64_t  based_oneorb_row;
-    int64_t  w_oneorb_row_window;  int64_t w_oneorb_row_coeff;  int64_t w_oneorb_row_pair;
     int64_t  n_msenergy_value;  uint64_t off_msenergy_value;  uint64_t offb_msenergy_value;
     int64_t  based_msenergy_value;
     int64_t  w_msenergy_value_window;  int64_t w_msenergy_value_coeff;
@@ -920,9 +926,6 @@ struct CatalogFile {
         cp.fourorb_value  = rows(h.off_fourorb_value, h.offb_fourorb_value, h.based_fourorb_value,
                                  {h.w_fourorb_value_window, h.w_fourorb_value_coeff},
                                  se.base_fourorb_value);
-        cp.oneorb_row     = rows(h.off_oneorb_row, h.offb_oneorb_row, h.based_oneorb_row,
-                                 {h.w_oneorb_row_window, h.w_oneorb_row_coeff, h.w_oneorb_row_pair},
-                                 se.base_oneorb_row);
         cp.overlap_value  = rows(h.off_overlap_value, h.offb_overlap_value, h.based_overlap_value,
                                  {h.w_overlap_value_window, h.w_overlap_value_coeff},
                                  se.base_overlap_value);
@@ -983,7 +986,6 @@ struct CatalogShelf {
     int64_t n_electrons        = 0;
     int64_t n_tile_palette     = 0;
     bool    has_gamma          = false;   ///< some file carries transition-RDM blocks
-    bool    has_oneorb         = false;   ///< some file carries one-orbital coupling rows
 
     /// Shelf sector holding run config K; -1 if K is out of range.
     int sector_of_config(int K) const {
@@ -1028,7 +1030,6 @@ struct Catalog {
     int  n_electrons()        const { return static_cast<int>(shelf_->n_electrons); }
     int  n_tile_palette()     const { return static_cast<int>(shelf_->n_tile_palette); }
     bool has_gamma()          const { return shelf_->has_gamma; }
-    bool has_oneorb()         const { return shelf_->has_oneorb; }
     const Microstate*      microstates()       const { return shelf_->microstates; }
     const Tile&            tile(int t)         const { return shelf_->tiles[t]; }
     const GeminalTemplate* geminal_templates() const { return shelf_->geminal_templates; }
@@ -1144,7 +1145,7 @@ struct FreshLagState {
 
 /// Sequential decoder of the pair section, one CSR row at a time. A pair's window is
 /// coded against its references, the last kWindowSlots non-empty windows of the same kind
-/// earlier in the same row (see coupling::kWindowOwn), and the threeorb, oneorb and
+/// earlier in the same row (see coupling::kWindowOwn), and the threeorb and
 /// fourorb kinds' own windows against their kind's FreshLagState, which every window of
 /// the kind walks; so a row decodes from its first pair on and a skipped pair is still
 /// decoded. The cursor keeps one WindowRing per window kind; each non-empty window
@@ -1295,7 +1296,7 @@ static_assert(sizeof(Coeff) == 8 && alignof(Coeff) == 8, "Coeff");
 static_assert(sizeof(CellIndex) == 8 && alignof(CellIndex) == 4, "CellIndex");
 static_assert(sizeof(GeminalTemplate) == 12 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
 static_assert(sizeof(LagrangianPair) == 8 && alignof(LagrangianPair) == 4, "LagrangianPair");
-static_assert(sizeof(coupling::ThreeOrbIndex) == 12 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
+static_assert(sizeof(coupling::ThreeOrbIndex) == 16 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
 static_assert(sizeof(coupling::FourOrbIndex) == 16 && alignof(coupling::FourOrbIndex) == 4, "FourOrbIndex");
 static_assert(sizeof(WeightCell) == 12 && alignof(WeightCell) == 4, "WeightCell");
 static_assert(offsetof(WeightCell, cell_n) == 8, "WeightCell.cell_n");
@@ -1307,16 +1308,16 @@ static_assert(sizeof(Tile) == 8 && alignof(Tile) == 4, "Tile");
 static_assert(sizeof(ConfigMeta) == 8 && alignof(ConfigMeta) == 4, "ConfigMeta");
 static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) == 6 &&
               offsetof(ConfigMeta, n_psi2) == 7, "ConfigMeta field offsets");
-static_assert(sizeof(SectorEntry) == 120 && alignof(SectorEntry) == 8, "SectorEntry");
+static_assert(sizeof(SectorEntry) == 112 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1200 && alignof(CatalogData) == 8, "CatalogData");
-static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 712 &&
-                  offsetof(CatalogData, off_weight_cell) == 752,
-              "CatalogData diagonal overlap fields at reks_layout.json header fields 89-93");
-static_assert(offsetof(CatalogData, n_spin_gamma_block) == 824 &&
-                  offsetof(CatalogData, n_shared_det_rows) == 888,
-              "CatalogData spin-density fields at reks_layout.json header fields 103-110");
+static_assert(sizeof(CatalogData) == 1144 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 656 &&
+                  offsetof(CatalogData, off_weight_cell) == 696,
+              "CatalogData diagonal overlap fields at reks_layout.json header fields 82-87");
+static_assert(offsetof(CatalogData, n_spin_gamma_block) == 768 &&
+                  offsetof(CatalogData, n_shared_det_rows) == 832,
+              "CatalogData spin-density fields at reks_layout.json header fields 96-104");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 

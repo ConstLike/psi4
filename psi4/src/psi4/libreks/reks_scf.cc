@@ -747,7 +747,7 @@ void build_sa_focks_MO(
     std::vector<std::vector<double>> w_a_L(chunk, std::vector<double>(n_active));
     std::vector<std::vector<double>> w_b_L(chunk, std::vector<double>(n_active));
 
-    reel.fock_aa.reserve(reel.fock_aa.size() + static_cast<size_t>(nL) * n_act2);
+    reel.fock_act.reserve(reel.fock_act.size() + static_cast<size_t>(nL) * 2 * n_act2);
 
     auto fill_coef = [&](double* c, const double* w_s) {
         c[0] = 1.0;
@@ -831,21 +831,24 @@ void build_sa_focks_MO(
                 C_DAXPY(arow_w, 1.0, Vxb, 1, reel.F_MO_arows_b_L[L]->pointer(0)[0], 1);
             }
 
-            // Active block of the spin difference. Appended on first build,
+            // Active blocks of both spins, F_a then F_b. Appended on first build,
             // overwritten on every later one.
-            int aa_row = reel.fock_aa_row[L];
-            if (aa_row < 0) {
-                aa_row = static_cast<int>(reel.fock_aa.size() / n_act2);
-                reel.fock_aa_row[L] = aa_row;
-                reel.fock_aa.resize(reel.fock_aa.size() + n_act2);
+            int act_row = reel.fock_act_row[L];
+            if (act_row < 0) {
+                act_row = static_cast<int>(reel.fock_act.size() / (2 * n_act2));
+                reel.fock_act_row[L] = act_row;
+                reel.fock_act.resize(reel.fock_act.size() + 2 * n_act2);
             }
-            double*       aa = reel.fock_aa.data() + static_cast<size_t>(aa_row) * n_act2;
+            double*       aa = reel.fock_act.data() + static_cast<size_t>(act_row) * 2 * n_act2;
+            double*       bb = aa + n_act2;
             const double* Fa = reel.F_MO_arows_a_L[L]->pointer(0)[0] + act_col;
             const double* Fb = reel.F_MO_arows_b_L[L]->pointer(0)[0] + act_col;
             for (int p = 0; p < n_active; ++p) {
                 const size_t off = static_cast<size_t>(p) * mo_width;
-                for (int q = 0; q < n_active; ++q)
-                    aa[p * n_active + q] = Fa[off + q] - Fb[off + q];
+                for (int q = 0; q < n_active; ++q) {
+                    aa[p * n_active + q] = Fa[off + q];
+                    bb[p * n_active + q] = Fb[off + q];
+                }
             }
         }
     }
@@ -959,7 +962,7 @@ void fill_missing_si_focks(
     build_sa_focks_MO(reel, sa_cassette, L_to_build, Ncore, functional, jk, H,
                       D_core, /*want_curvature=*/false, mo_lo, mo_width);
 
-    // The active block lives in reel.fock_aa, so the energy tract has no further use
+    // The active blocks live in reel.fock_act, so the energy tract has no further use
     // for these rows and they are released. The gradient's rotation channel does read
     // them, and then they stay.
     if (keep_full_mo_rows) return;

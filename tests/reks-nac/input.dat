@@ -111,7 +111,7 @@ d = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0"))
 p01 = np.asarray(wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0"))[0]
 sum_d = d.sum(axis=0)
 
-compare_values(0.16738, float(np.linalg.norm(p01)), 4, "|p_01| S0 -> S1")  #TEST
+compare_values(0.16521,float(np.linalg.norm(p01)), 4, "|p_01| S0 -> S1")  #TEST
 compare_arrays(-p01, sum_d, 7, "NAC translational sum rule sum_A d_A = -p_01")  #TEST
 
 # C2H4 S0/S1 MECI, PK BHHLYP/6-31G(d), SSR(2,2) 3SI: CI topography and g~, h~ vs numpy of
@@ -206,7 +206,7 @@ compare_integers(1, int(abs(E[1] - E[0]) < 1.0e-5), "MECI gap below 1e-5 Eh")  #
 compare_integers(1, int(topo[9] < 1.0), "peaked cone P < 1")  #TEST
 compare_integers(1, int(topo[10] > 1.0), "single-path cone B > 1")  #TEST
 compare_values(0.8572, topo[9], 3, "P at the MECI")  #TEST
-compare_values(1.1117, topo[10], 3, "B at the MECI")  #TEST
+compare_values(1.0580,topo[10], 3, "B at the MECI")  #TEST
 
 # H2O, HF/STO-3G, SI-REKS(2,2), pair [0,1] and [1,0] in two cold runs: d_10 = -s d_01,
 # h~_10 = s h~_01. Each cold run fixes the S0, S1 phases freely; d_IJ and h~ carry their

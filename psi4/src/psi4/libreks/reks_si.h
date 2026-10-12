@@ -51,7 +51,7 @@ inline constexpr double kDampExponent = 3.27;
 /// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
 /// coupling window is decoded once and feeds both channels.
 ///   H[i,i] = sum_L C_L(K_i) * E_L[L]
-///   H[i,j] = coupling tables over factor(), reel.fock_aa and active_eri; 0 uncoupled
+///   H[i,j] = coupling tables over factor(), reel.fock_act and active_eri; 0 uncoupled
 ///   S[i,i] = pure-FON diagonal overlap rows of K_i (config_overlap_rows), the FON norm
 ///            of an unnormalized configuration; 1 for a self-normalized one
 ///   S[i,j] = pure-FON overlap channel; 0 when the pair carries none
@@ -63,7 +63,6 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
                             const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
-                            const std::vector<double>&        lagrangians,
                             double                            hf_exchange_fraction,
                             std::vector<double>&              H,
                             BlockedMatrix&                    S,
