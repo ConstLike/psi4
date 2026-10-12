@@ -4199,9 +4199,8 @@ namespace {
 //   R^s_L = Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
 //         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = Ca Zt,
 // carried as one ResponseColumn {w = C^SA, CY_occ = CZ over the occupied
-// window, carriers A}. Channel (F): the K2c cross-Coulomb
-// pair-density bilinears of the ERI weight tensor as one active tile over the
-// active window.
+// window, carriers A}. Channel (F): the K2c cross-Coulomb pair-density
+// bilinears of the ERI weight tensor as one tile over the active window.
 void pack_two_electron_entries(
     const SharedMatrix& Ca, const std::vector<double>& C_sa,
     const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
@@ -4218,7 +4217,7 @@ void pack_two_electron_entries(
         if (active_mo_indices[i] != Ncore + i)
             throw PSIEXCEPTION("pack_two_electron_entries: active orbitals must be the "
                                "contiguous window [Ncore, Ncore + n_active).");
-    if (!carriers.fock_A.empty() && carriers.n_active != n_active)
+    if (carriers.n_active != 0 && carriers.n_active != n_active)
         throw PSIEXCEPTION("pack_two_electron_entries: carrier aggregates are not over the "
                            "active window.");
 
@@ -4230,9 +4229,8 @@ void pack_two_electron_entries(
         Zp[pq.second][pq.first] = -Z[r];
     }
 
-    // Factored response column: the SA weights over the global L space, the
-    // response orbitals CZ = Ca Zt over the occupied window, and one symmetric
-    // carrier aggregate per (L, spin), 0.5 x weight both ways.
+    // w[L] = C^SA_L; CY_occ = CZ = Ca Zt over the occupied window (dropped if all w = 0);
+    // carriers: the aggregates scaled by 0.5.
     resp.w.assign(C_sa.size(), 0.0);
     bool any_w = false;
     for (int L : sa_cassette.microstates()) {
@@ -4248,21 +4246,13 @@ void pack_two_electron_entries(
         resp.CY_occ.reset();
     }
     resp.carriers.clear();
-    for (int L = 0; L < carriers.n_total(); ++L) {
-        for (int s = 0; s < 2; ++s) {
-            if (!carriers.fock_block_nonzero(L, s)) continue;
-            reks::xc::ResponseColumn::Carrier car;
-            car.L = L;
-            car.spin = s;
-            car.A.resize(na2);
-            const double* A = carriers.fock_block(L, s);
-            for (size_t k = 0; k < na2; ++k) car.A[k] = 0.5 * A[k];
-            resp.carriers.push_back(std::move(car));
-        }
+    for (const auto& fc : carriers.fock) {
+        reks::xc::ResponseColumn::Carrier car = fc;
+        for (size_t k = 0; k < na2; ++k) car.A[k] *= 0.5;
+        resp.carriers.push_back(std::move(car));
     }
 
-    // Channel (F): the K2c cross-Coulomb bilinears as one active tile over the
-    // active window of Ca, the raw weight tensor as emitted.
+    // Channel (F): tile = raw ERI weight tensor, na2 x na2.
     tile_W.reset();
     if (carriers.any_eri()) {
         tile_W = std::make_shared<Matrix>(std::string(rt_name) + " K2c W", static_cast<int>(na2),

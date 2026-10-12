@@ -1288,10 +1288,6 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     for (XResult& res : results) {
         res.X.assign(static_cast<size_t>(rot.n()), 0.0);
         res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
-        // Carrier aggregates over the global L space of the SA cassette (the
-        // three-orbital terms name catalog microstates).
-        res.carriers.allocate(sa_cassette.n_total_microstates(),
-                              static_cast<int>(active_mo_indices.size()));
     }
 
     // Bind the coupling tables once; the three- and four-orbital selector columns are
@@ -1421,7 +1417,21 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
 
         // Three-orbital rows: a term of weight w on (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q)
-        // puts kSpinSign[s] * w/2 on (F^a, F^b) of each half.
+        // puts kSpinSign[s] * w/2 on (F^a, F^b) of each half. The carrier blocks are the
+        // keys 2 L + s (global L of the SA cassette) of the rows with nonzero weight.
+        std::vector<int> fock_keys;
+        auto key_half = [&](int L, int spin) {
+            const int* sign = studio::coupling::kSpinSign[spin];
+            for (int s = 0; s < 2; ++s)
+                if (sign[s] != 0) fock_keys.push_back(2 * L + s);
+        };
+        for (int r = 0; r < n_idx3; ++r) {
+            if (w3[static_cast<size_t>(r) * nT + t] == 0.0) continue;
+            const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
+            key_half(run_L(ip.microstate1), ip.spin1);
+            key_half(run_L(ip.microstate2), ip.spin2);
+        }
+        res.carriers.allocate(n_active, std::move(fock_keys));
         auto add_half = [&](int L, int spin, int p, int q, double w) {
             const int* sign = studio::coupling::kSpinSign[spin];
             if (sign[0] != 0) res.carriers.add_fock(L, 0, p, q, sign[0] * w);
@@ -1434,6 +1444,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             add_half(run_L(ip.microstate1), ip.spin1, ip.p, ip.q, 0.5 * w);
             add_half(run_L(ip.microstate2), ip.spin2, ip.p, ip.q, 0.5 * w);
         }
+        res.carriers.drop_zero_fock();
         // Four-orbital (K2c ERI) rows: Coulomb weights at the raw index positions
         // (rotation entries are MO elements of J(C_x C_y^T)).
         for (int r = 0; r < n_idx4; ++r) {
@@ -1447,21 +1458,12 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         // (L, s, p, q) writes the crew rows M[a(p)][:] += 0.5 w F^s_L[q][:] and
         // M[a(q)][:] += 0.5 w F^s_L[p][:] (M = (1/2) M_Delta^T); the aggregate holds
         // A[p][q] = A[q][p] = w (2w on the diagonal, where the two writes coincide),
-        // so M[a(p)][:] += 0.5 sum_q A[p][q] F^s_L[q][:] over the nonzero blocks
-        // reproduces every term.
-        for (int L = 0; L < n_total; ++L) {
-            for (int s = 0; s < 2; ++s) {
-                if (!res.carriers.fock_block_nonzero(L, s)) continue;
-                const double* A = res.carriers.fock_block(L, s);
-                double** Fp = ((s == 0) ? reel.F_MO_arows_a_L[L] : reel.F_MO_arows_b_L[L])->pointer(0);
-                for (int p = 0; p < n_active; ++p) {
-                    for (int q = 0; q < n_active; ++q) {
-                        const double a = A[p * n_active + q];
-                        if (a == 0.0) continue;
-                        C_DAXPY(nmo, 0.5 * a, Fp[q], 1, Mp[active_mo_indices[p]], 1);
-                    }
-                }
-            }
+        // so M[a(:)][:] += 0.5 A F^s_L[:][:nmo] over the blocks reproduces every
+        // term (active rows contiguous from a(0)).
+        for (xc::ResponseColumn::Carrier& car : res.carriers.fock) {
+            const SharedMatrix& F = (car.spin == 0) ? reel.F_MO_arows_a_L[car.L] : reel.F_MO_arows_b_L[car.L];
+            C_DGEMM('N', 'N', n_active, nmo, n_active, 0.5, car.A.data(), n_active,
+                    F->pointer(0)[0], F->coldim(0), 1.0, Mp[active_mo_indices[0]], nmo);
         }
 
         // X_m[pq] = d(c^T H c)/dtheta_pq, absolute. M is stored in crew
@@ -2979,19 +2981,9 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     std::vector<bool> has_eri(nT, false);
     bool any = false;
     for (size_t t = 0; t < nT; ++t) {
-        const CarrierAggregates& kc = xrs[t].carriers;
-        for (int L = 0; L < kc.n_total(); ++L) {
-            for (int s = 0; s < 2; ++s) {
-                if (!kc.fock_block_nonzero(L, s)) continue;
-                xc::ResponseColumn::Carrier car;
-                car.L = L;
-                car.spin = s;
-                car.A.assign(kc.fock_block(L, s), kc.fock_block(L, s) + na2);
-                xc_cols[t].carriers.push_back(std::move(car));
-            }
-        }
+        xc_cols[t].carriers = xrs[t].carriers.fock;
         has_fock[t] = !xc_cols[t].carriers.empty();
-        has_eri[t] = kc.any_eri();
+        has_eri[t] = xrs[t].carriers.any_eri();
         any = any || has_eri[t] || has_fock[t];
     }
     if (!any) return;
@@ -3597,7 +3589,7 @@ std::vector<TargetSolution> solve_targets(
         const int p = book.targets[t];
         fold_rows(xrs[t], class_rows(cache, pol, sa_cassette, Ncore, book.W[p],
                                      xc_rows ? book.rows[p] : SharedMatrix{}));
-        if (!xrs[t].carriers.fock_A.empty())
+        if (!xrs[t].carriers.fock.empty() || xrs[t].carriers.any_eri())
             sols[t].M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
     }
     // The MO Fock cache has no reader past the fold; released here.

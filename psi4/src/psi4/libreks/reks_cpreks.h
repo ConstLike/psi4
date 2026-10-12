@@ -36,6 +36,7 @@
 #include "reks_stage.h"
 #include "reks_xc.h"
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
@@ -241,18 +242,17 @@ struct RotationSpace {
 RotationSpace make_rotation_space(int nmo, int Ncore,
                                   const std::vector<int>& active_mo_indices);
 
-/// The potential-response carriers of one target (X_m's kernel channel, nuclear
-/// channels (E) and (F)), summed at emission over its coupling terms -- every
-/// consumer reads only these sums, which are linear in the term weights. A term
-/// weight folds the config-pair weight (2 c_K c_K' for a state target,
-/// b_K c_K' + b_K' c_K for a transition column), the term coefficient, the FON
-/// prefactor and the damping factor.
+/// Potential-response carriers of one target (X_m's kernel channel, nuclear
+/// channels (E) and (F)), summed over its coupling terms. A term weight folds the
+/// config-pair weight (2 c_K c_K' for a state target, b_K c_K' + b_K' c_K for a
+/// transition column), the term coefficient, the FON prefactor and the damping
+/// factor.
 ///
-/// fock_A: per (microstate L of the global SA space, spin s) the symmetric
-/// nact x nact aggregate of the three-orbital terms' weight * C_s' C_r^T
-/// one-sided transition densities, S^{L,s}[r][s'] = S^{L,s}[s'][r] = sum of the
-/// term weights at (r, s') and at (s', r); row-major block (2 L + s) nact^2, an
-/// all-zero block = no carrier of that (L, s).
+/// fock: one entry per written (microstate L of the global SA space, spin s),
+/// ascending in (L, s). A is the symmetric nact x nact row-major aggregate of the
+/// three-orbital terms' weight * C_s' C_r^T one-sided transition densities,
+/// A[r][s'] = A[s'][r] = sum of the term weights at (r, s') and (s', r); blocks
+/// whose weights cancel exactly are dropped by drop_zero_fock.
 ///
 /// eri_W: the K2c ERI terms' Coulomb weights, nact^2 x nact^2 row-major,
 /// W[(p,q)][(r,s)] = sum of the term weights at the raw index positions of
@@ -260,24 +260,29 @@ RotationSpace make_rotation_space(int nmo, int Ncore,
 /// term's orbital pairs, the nuclear channel (F) the cross-Coulomb pair bilinears.
 struct CarrierAggregates {
     int n_active = 0;
-    std::vector<double> fock_A;
+    std::vector<xc::ResponseColumn::Carrier> fock;
     std::vector<double> eri_W;
 
-    /// Zeroed tables for n_total microstates over nact active orbitals.
-    void allocate(int n_total, int nact) {
+    /// Zeroed aggregates over nact active orbitals: one Fock block per key 2 L + s.
+    void allocate(int nact, std::vector<int> keys) {
         n_active = nact;
-        fock_A.assign(static_cast<size_t>(n_total) * 2 * nact * nact, 0.0);
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        fock.assign(keys.size(), {});
+        for (size_t k = 0; k < keys.size(); ++k) {
+            fock[k].L = keys[k] / 2;
+            fock[k].spin = keys[k] % 2;
+            fock[k].A.assign(static_cast<size_t>(nact) * nact, 0.0);
+        }
         eri_W.assign(static_cast<size_t>(nact) * nact * nact * nact, 0.0);
     }
-    int n_total() const {
-        const size_t na2 = static_cast<size_t>(n_active) * n_active;
-        return na2 ? static_cast<int>(fock_A.size() / (2 * na2)) : 0;
-    }
-    const double* fock_block(int L, int spin) const {
-        return fock_A.data() + (static_cast<size_t>(L) * 2 + spin) * n_active * n_active;
-    }
+    /// The (L, spin) block must be one of the allocated keys.
     void add_fock(int L, int spin, int r, int s, double weight) {
-        double* A = fock_A.data() + (static_cast<size_t>(L) * 2 + spin) * n_active * n_active;
+        auto it = std::lower_bound(fock.begin(), fock.end(), std::make_pair(L, spin),
+                                   [](const xc::ResponseColumn::Carrier& c, const std::pair<int, int>& k) {
+                                       return std::make_pair(c.L, c.spin) < k;
+                                   });
+        double* A = it->A.data();
         A[static_cast<size_t>(s) * n_active + r] += weight;
         A[static_cast<size_t>(r) * n_active + s] += weight;
     }
@@ -285,12 +290,14 @@ struct CarrierAggregates {
         const size_t na2 = static_cast<size_t>(n_active) * n_active;
         eri_W[(static_cast<size_t>(p) * n_active + q) * na2 + static_cast<size_t>(r) * n_active + s] += weight;
     }
-    bool fock_block_nonzero(int L, int spin) const {
-        const double* A = fock_block(L, spin);
-        const size_t na2 = static_cast<size_t>(n_active) * n_active;
-        for (size_t k = 0; k < na2; ++k)
-            if (A[k] != 0.0) return true;
-        return false;
+    /// Removes the all-zero Fock blocks.
+    void drop_zero_fock() {
+        fock.erase(std::remove_if(fock.begin(), fock.end(),
+                                  [](const xc::ResponseColumn::Carrier& c) {
+                                      return std::all_of(c.A.begin(), c.A.end(),
+                                                         [](double a) { return a == 0.0; });
+                                  }),
+                   fock.end());
     }
     bool any_eri() const {
         for (double w : eri_W)
@@ -649,7 +656,7 @@ struct TargetSolution {
     CarrierAggregates carriers;
     std::vector<double> W_L; ///< value-channel microstate weights (XResult::W_L)
     SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows
-    SharedMatrix M_kernel;   ///< carrier-kernel crew rows; null without carrier tables
+    SharedMatrix M_kernel;   ///< carrier-kernel crew rows; null without carriers
     SharedMatrix B;          ///< B(Z): Lagrangian-Fock Jacobian rows along Z (Jacobian form)
     int solve_applies = 0;   ///< this target's columns in the A_eff applies
     double rhs_norm = 0.0;

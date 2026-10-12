@@ -134,17 +134,16 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (3) Transition part: each carrier coefficient w of h_MO[r,s] enters as
-    // w/2 at BOTH (r,s) and (s,r); the aggregates S^{L,s} hold w at both
-    // slots, so their sum over (L, s) at 0.5 is exactly that (symmetric, left
-    // unchanged by the final symmetrization).
+    // (3) Transition part: P[r,s] += 0.5 * sum_c A_c[r,s] over fock carriers c;
+    // A_c holds the coefficient w of h_MO[r,s] at both (r,s) and (s,r), so P
+    // gets w/2 at each slot (symmetric, unchanged by the final symmetrization).
     {
         const cpreks::CarrierAggregates& kc = sol.carriers;
         const int na = kc.n_active;
         const size_t na2 = static_cast<size_t>(na) * na;
         std::vector<double> S(na2, 0.0);
-        for (size_t off = 0; off < kc.fock_A.size(); off += na2)
-            for (size_t k = 0; k < na2; ++k) S[k] += kc.fock_A[off + k];
+        for (const auto& car : kc.fock)
+            for (size_t k = 0; k < na2; ++k) S[k] += car.A[k];
         for (int r = 0; r < na; ++r)
             for (int s = 0; s < na; ++s)
                 P[active_mo_indices[r]][active_mo_indices[s]] += 0.5 * S[static_cast<size_t>(r) * na + s];
