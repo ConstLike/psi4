@@ -89,10 +89,10 @@ MicroSolverConfig relax_config() {
 
 // Lowest-energy multistart result; every seed is a full Newton run, so the
 // winner must have converged -- an unconverged winner is a solver failure, not
-// a FON.
+// a FON. Result energies are relative to E_ref; E_ref is added back in the message.
 const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>& results,
                                            const SideOps& side, int K,
-                                           const std::vector<int>& gs) {
+                                           const std::vector<int>& gs, double E_ref) {
     // Strict <, ascending seed order: on a tie the lowest-index seed wins.
     size_t best = 0;
     for (size_t s = 1; s < results.size(); ++s)
@@ -103,7 +103,7 @@ const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>&
         for (size_t i = 0; i < gs.size(); ++i) g_str += (i ? "," : "") + std::to_string(gs[i]);
         char tail[96];
         std::snprintf(tail, sizeof(tail), "%d Newton iterations, KKT residual %.2e, E = %.10f",
-                      win.nr_iterations, win.residual, win.energy);
+                      win.nr_iterations, win.residual, win.energy + E_ref);
         throw PSIEXCEPTION(
             "REKS fon_relax: the lowest-energy multistart seed of channel " + side.name +
             ", primary K " + std::to_string(K) + ", geminals [" + g_str +
@@ -131,7 +131,7 @@ int find_primary_K(const studio::Cassette&  si_cassette,
 }
 
 // Width>2 SI FON relaxation for one primary-K group (K, gs) on generation side.gen.
-// Minimises E_K(x) = sum_L C_L^{K}(x) * E_L[L] over the per-geminal 2-electron simplex;
+// Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over the per-geminal 2-electron simplex;
 // L runs over K's microstate writes (C_L^{K} = 0 elsewhere). Coordinates are the free
 // comps: x[d] = n[c] of geminal gs[i] for c < w-1, w = geminal_width(gs[i]), with the
 // dependent n[w-1] = 2 - sum_{c<w-1} n[c] recomputed on every write. Simplex-vertex
@@ -142,13 +142,14 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
                          int                        K,
                          const std::vector<int>&    gs,
                          const SideOps&             side,
-                         const std::vector<double>& E_L,
+                         const std::vector<double>& dE_L,
+                         double                     E_ref,
                          studio::FONSnapshot&         snap,
                          double&                    residual) {
     const int N   = static_cast<int>(gs.size());
     const int gen = side.gen;
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
-    const int n_micro = static_cast<int>(E_L.size());
+    const int n_micro = static_cast<int>(dE_L.size());
 
     // Flatten (geminal-in-gs i, comp c) -> DOF d; gem_off[i] is geminal i's first DOF.
     std::vector<int> dof_gi, dof_ci, gem_off(N);
@@ -190,7 +191,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         write_x(x);
         si_cassette.compute_C_L(K, snap, C_K);
         double E = 0.0;
-        for (int L : Ls) E += C_K[L] * E_L[L];
+        for (int L : Ls) E += C_K[L] * dE_L[L];
         return E;
     };
     obj.gradient = [&](const std::vector<double>& x) {
@@ -199,7 +200,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         std::vector<double> g(M, 0.0);
         for (int d = 0; d < M; ++d) {
             double dE = 0.0;
-            for (int L : Ls) dE += dC[d][L] * E_L[L];
+            for (int L : Ls) dE += dC[d][L] * dE_L[L];
             g[d] = dE;
         }
         return g;
@@ -210,7 +211,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         std::vector<double> H(static_cast<size_t>(M) * M, 0.0);
         for (int d = 0; d < M; ++d) {
             double d2E = 0.0;
-            for (int L : Ls) d2E += d2C[d][L] * E_L[L];
+            for (int L : Ls) d2E += d2C[d][L] * dE_L[L];
             H[static_cast<size_t>(d) * M + d] = d2E;
         }
         for (int d = 0; d < M; ++d)
@@ -219,7 +220,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
                                                         gen, gs[dof_gi[e]], dof_ci[e], snap,
                                                         d2C_mixed);
                 double h = 0.0;
-                for (int L : Ls) h += d2C_mixed[L] * E_L[L];
+                for (int L : Ls) h += d2C_mixed[L] * dE_L[L];
                 H[static_cast<size_t>(d) * M + e] = h;
                 H[static_cast<size_t>(e) * M + d] = h;
             }
@@ -261,7 +262,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         FONMicroSolver solver(M);
         results.push_back(solver.solve(obj, seed, mcfg));
     }
-    const MicroSolverResult& win = multistart_winner(results, side, K, gs);
+    const MicroSolverResult& win = multistart_winner(results, side, K, gs, E_ref);
     const std::vector<double>& best_x = win.fon;
     residual = win.residual;
 
@@ -272,7 +273,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
 }
 
 // N-dimensional NR for one primary-K group (K, gs) on generation side.gen.
-// Minimises E_K(x) = sum_L C_L^{K}(x) * E_L[L] over x in [LB, UB]^N where
+// Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over x in [LB, UB]^N where
 // x[i] = side_fons[gs[i]].n[0]; every geminal of gs is 2 orbitals wide, wider
 // groups are handed to run_nd_group_wide.
 // Multistart from the 2^N corners of the box (cap corners inset by kSeedInset) +
@@ -284,14 +285,15 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     int                        K,
                     const std::vector<int>&    gs,
                     const SideOps&             side,
-                    const std::vector<double>& E_L,
+                    const std::vector<double>& dE_L,
+                    double                     E_ref,
                     studio::FONSnapshot&         snap,
                     double&                    residual) {
     const int N       = static_cast<int>(gs.size());
     for (int i = 0; i < N; ++i)
         if (si_cassette.geminal_width(gs[i]) > 2)
-            return run_nd_group_wide(si_cassette, K, gs, side, E_L, snap, residual);
-    const int n_micro = static_cast<int>(E_L.size());
+            return run_nd_group_wide(si_cassette, K, gs, side, dE_L, E_ref, snap, residual);
+    const int n_micro = static_cast<int>(dE_L.size());
     // compute_C_L / weight_derivs touch only config_dep(K).microstate_writes;
     // elsewhere outputs are 0. Sum only over that set.
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
@@ -379,12 +381,12 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 
         FONObjective obj;
         obj.ndim = N;
-        obj.energy = [&si_cassette, K, &E_L, &snap_t, &Ls, write_x, &C_K]
+        obj.energy = [&si_cassette, K, &dE_L, &snap_t, &Ls, write_x, &C_K]
                      (const std::vector<double>& x) {
             write_x(x);
             si_cassette.compute_C_L(K, snap_t, C_K);
             double E = 0.0;
-            for (int L : Ls) E += C_K[L] * E_L[L];
+            for (int L : Ls) E += C_K[L] * dE_L[L];
             return E;
         };
         obj.gradient = [&, N]
@@ -394,7 +396,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
             std::vector<double> grad(N, 0.0);
             for (int i = 0; i < N; ++i) {
                 double dE = 0.0;
-                for (int L : Ls) dE += dC[i][L] * E_L[L];
+                for (int L : Ls) dE += dC[i][L] * dE_L[L];
                 grad[i] = dE;
             }
             return grad;
@@ -406,14 +408,14 @@ double run_nd_group(const studio::Cassette&      si_cassette,
             std::vector<double> H(N * N, 0.0);
             for (int i = 0; i < N; ++i) {
                 double d2E = 0.0;
-                for (int L : Ls) d2E += d2C[i][L] * E_L[L];
+                for (int L : Ls) d2E += d2C[i][L] * dE_L[L];
                 H[i * N + i] = d2E;
             }
             for (int i = 0; i < N; ++i) {
                 for (int j = i + 1; j < N; ++j) {
                     mixed_derivs(K, gs[i], gs[j], snap_t, d2C_mixed);
                     double d2E_ij = 0.0;
-                    for (int L : Ls) d2E_ij += d2C_mixed[L] * E_L[L];
+                    for (int L : Ls) d2E_ij += d2C_mixed[L] * dE_L[L];
                     H[i * N + j] = d2E_ij;
                     H[j * N + i] = d2E_ij;
                 }
@@ -438,19 +440,19 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                 outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
                                 "iter=%d fon=[%s] energy=%.10f residual=%.2e step_norm=%.2e\n",
                                 side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
-                                it.iter, fmt_vec(it.fon).c_str(), it.energy,
+                                it.iter, fmt_vec(it.fon).c_str(), it.energy + E_ref,
                                 it.residual, it.step_norm);
             }
             outfile->Printf("  fon_relax %s K=%d g=[%s] seed=[%s] "
                             "FINAL iter=%d fon=[%s] energy=%.10f residual=%.2e conv=%d\n",
                             side.name.c_str(), K, g_str.c_str(), seed_str.c_str(),
                             results[s].nr_iterations, fmt_vec(results[s].fon).c_str(),
-                            results[s].energy, results[s].residual,
+                            results[s].energy + E_ref, results[s].residual,
                             results[s].converged ? 1 : 0);
         }
     }
 
-    const MicroSolverResult& win = multistart_winner(results, side, K, gs);
+    const MicroSolverResult& win = multistart_winner(results, side, K, gs, E_ref);
     const std::vector<double>& best_x = win.fon;
     residual = win.residual;
     {
@@ -470,7 +472,8 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 SideConvergence optimize_side(const studio::Cassette&      si_cassette,
                               const SideOps&             side,
                               const std::map<int, std::vector<int>>& groups,
-                              const std::vector<double>& E_L,
+                              const std::vector<double>& dE_L,
+                              double                     E_ref,
                               studio::FONSnapshot&         snap) {
     SideConvergence conv;
     conv.tol = OUTER_TOL;
@@ -487,7 +490,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
         for (const auto& kv : groups) {
             double residual = 0.0;
             max_delta = std::max(max_delta,
-                run_nd_group(si_cassette, kv.first, kv.second, side, E_L, snap, residual));
+                run_nd_group(si_cassette, kv.first, kv.second, side, dE_L, E_ref, snap, residual));
             max_residual = std::max(max_residual, residual);
         }
         if (report::reports(4)) {
@@ -536,12 +539,18 @@ Result optimize(const studio::Cassette&      si_cassette,
                            const studio::FONSnapshot&   fons_initial,
                            const std::vector<double>& E_L) {
     studio::FONSnapshot snap = fons_initial;
+    // sum_L C_L^K(n) = 1 at every FON, so E_K - E_ref = sum_L C_L^K dE_L with dE_L = E_L - E_ref;
+    // derivatives sum_L dC_L dE_L carry no common |E| offset (sum_L dC_L = 0).
+    const double E_ref = si_cassette.microstates_active.empty()
+                             ? 0.0 : E_L[si_cassette.microstates_active.front()];
+    std::vector<double> dE_L(E_L.size());
+    for (size_t L = 0; L < E_L.size(); ++L) dE_L[L] = E_L[L] - E_ref;
     const auto groups = relax_groups(si_cassette, sector_frozen(sa_cassette, sa_sector));
     // Every FON generation of the SI cassette is an independent block-coordinate side.
     Result out;
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
         SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()) };
-        out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], E_L, snap);
+        out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], dE_L, E_ref, snap);
     }
     out.layers = std::move(snap.layers);
     return out;
