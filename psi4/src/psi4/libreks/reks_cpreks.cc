@@ -1381,7 +1381,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 // Three-orbital (microstate Fock) terms: the weight of their index row.
                 for (int k = 0; k < win.threeorb_ref.n; ++k) {
                     const studio::coupling::ThreeOrbTerm f = studio::coupling::gather_threeorb(
-                        cp, packs.threeorb.data(), win.threeorb_ref[k]);
+                        cp, packs.threeorb, win.threeorb_ref[k]);
                     const double val = D * f.coeff * fonp(f.fon_off, f.fon_n);
                     double* w = w3_t.data() + static_cast<size_t>(f.index) * nT;
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
@@ -1390,7 +1390,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 // Four-orbital (K2c ERI) terms: the weight of their index row.
                 for (int k = 0; k < win.fourorb_ref.n; ++k) {
                     const studio::coupling::FourOrbTerm g = studio::coupling::gather_fourorb(
-                        cp, packs.fourorb.data(), win.fourorb_ref[k]);
+                        cp, packs.fourorb, win.fourorb_ref[k]);
                     const double val = D * g.coeff * fonp(g.fon_off, g.fon_n);
                     double* w = w4_t.data() + static_cast<size_t>(g.index) * nT;
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;

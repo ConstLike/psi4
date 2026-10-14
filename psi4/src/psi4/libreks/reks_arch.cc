@@ -665,12 +665,12 @@ inline void varint_skip(const uint8_t* data, uint64_t& off) {
 //   T odd   match of L = (T - 1)/2 + kLzMinMatch rows, then the LEB128 of d - 1 and,
 //           with `shift`, the zigzag LEB128 c:  x_{k+j} = x_{k+j-d} + c, j = 0 .. L-1,
 //           1 <= d <= k, copied row by row over rows it has just written
-// Rows [0, hi) land in x[k * stride]. With `to_end` the tokens of rows hi .. rows - 1
-// are parsed and dropped, so `off` advances past the column; without, it stops at the
-// token holding row hi - 1.
-template <ptrdiff_t stride>
+// Rows [0, hi) land in x[k]. With `to_end` the tokens of rows hi .. rows - 1 are parsed
+// and dropped, so `off` advances past the column; without, it stops at the token holding
+// row hi - 1.
+template <class T>
 void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool shift,
-                      long long hi, bool to_end, int* x) {
+                      long long hi, bool to_end, T* x) {
     long long k = 0;
     long long last = 0;
     while (k < hi) {
@@ -693,17 +693,17 @@ void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool s
                     z = varint_read_u(data, off);
                 }
                 last += unzigzag(z);
-                x[k * stride] = static_cast<int>(last);
+                x[k] = static_cast<T>(last);
             }
             for (; k < stop; ++k) varint_skip(data, off);
             continue;
         }
         const long long stop = k + static_cast<long long>((token - 1) / 2) + kLzMinMatch;
-        const ptrdiff_t back = (static_cast<ptrdiff_t>(varint_read_u(data, off)) + 1) * stride;
-        const int       c    = shift ? static_cast<int>(varint_read(data, off)) : 0;
+        const ptrdiff_t back = static_cast<ptrdiff_t>(varint_read_u(data, off)) + 1;
+        const T         c    = shift ? static_cast<T>(varint_read(data, off)) : T{0};
         const long long kept = std::min(stop, hi);
-        for (int* p = x + k * stride; k < kept; ++k, p += stride) *p = p[-back] + c;
-        last = x[(kept - 1) * stride];
+        for (T* p = x + k; k < kept; ++k, ++p) *p = p[-back] + c;
+        last = x[kept - 1];
         k = stop;
     }
     if (!to_end) return;
@@ -721,20 +721,22 @@ void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool s
     }
 }
 
-// Column c (0 index, 1 value, shift-coded) of a selector region's band [lo, hi), the
-// lz_rows column of `rows` rows starting at byte `off`, into out[2 (k - lo) + c]: in
-// place for a band from row 0, else through a column of hi rows, since a match may reach
-// any earlier row. Returns the byte the parse stopped at.
-uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long rows, int c,
+// A selector region's band [lo, hi) of one lz_rows column of `rows` rows starting at
+// byte `off` (`shift`: the shift-coded value column) into out[k - lo]: in place for a
+// band from row 0, else through a column of hi rows, since a match may reach any
+// earlier row. Returns the byte the parse stopped at.
+template <class T>
+uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long rows, bool shift,
                                 long long lo, long long hi,
-                                std::vector<int, DefaultInitAllocator<int>>& out) {
+                                std::vector<T, DefaultInitAllocator<T>>& out) {
     if (lo == 0) {
-        decode_lz_column<2>(base, off, rows, c == 1, hi, false, out.data() + c);
+        out.resize(static_cast<size_t>(hi));
+        decode_lz_column(base, off, rows, shift, hi, false, out.data());
         return off;
     }
-    std::vector<int, DefaultInitAllocator<int>> col(static_cast<size_t>(hi));
-    decode_lz_column<1>(base, off, rows, c == 1, hi, false, col.data());
-    for (long long k = lo; k < hi; ++k) out[2 * static_cast<size_t>(k - lo) + c] = col[k];
+    std::vector<T, DefaultInitAllocator<T>> col(static_cast<size_t>(hi));
+    decode_lz_column(base, off, rows, shift, hi, false, col.data());
+    out.assign(col.begin() + lo, col.end());
     return off;
 }
 
@@ -762,37 +764,39 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     struct Region {
         long long rows, lo, hi;
         uint64_t  off, voff, stop;
-        std::vector<int, DefaultInitAllocator<int>>* out;
+        SelectorColumns* out;
         uint64_t  end;
+        int       n_index;
     };
     SelectorPacks p;
     Region reg[2] = {
         {h->n_threeorb_selector, threeorb_lo, threeorb_hi, h->off_threeorb_selector,
          f.threeorb_value_off, h->off_threeorb_selector + h->threeorb_selector_bytes,
-         &p.threeorb, 0},
+         &p.threeorb, 0, 0},
         {h->n_fourorb_selector, fourorb_lo, fourorb_hi, h->off_fourorb_selector,
          f.fourorb_value_off, h->off_fourorb_selector + h->fourorb_selector_bytes,
-         &p.fourorb, 0}};
+         &p.fourorb, 0, 0}};
     auto active = [](const Region& g) { return g.rows > 0 && g.hi > g.lo; };
-    for (Region& g : reg)
-        if (active(g)) g.out->resize(2 * static_cast<size_t>(g.hi - g.lo));
+    // The index task also takes 1 + the largest index id, while the wider value column
+    // still decodes.
 #pragma omp parallel for schedule(static, 1)
     for (int t = 0; t < 4; ++t) {
         Region& g = reg[t / 2];
         if (!active(g)) continue;
-        const uint64_t off = t % 2 == 1 ? g.voff : g.off;
-        const uint64_t end = decode_selector_column(base, off, g.rows, t % 2, g.lo, g.hi, *g.out);
-        if (t % 2 == 1) g.end = end;
+        if (t % 2 == 0) {
+            decode_selector_column(base, g.off, g.rows, false, g.lo, g.hi, g.out->index);
+            for (int id : g.out->index) g.n_index = std::max(g.n_index, id + 1);
+        } else {
+            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value);
+        }
     }
     // A value column decoded to its last row ends where the header says the region does.
     for (const Region& g : reg)
         if (active(g) && g.hi == g.rows && g.end != g.stop)
             throw PSIEXCEPTION("REKS catalog blob " + f.path + ": a selector region decodes to a "
                                "length off its header byte count");
-    for (size_t k = 0; k < p.threeorb.size(); k += 2)
-        p.n_threeorb_index = std::max(p.n_threeorb_index, p.threeorb[k] + 1);
-    for (size_t k = 0; k < p.fourorb.size(); k += 2)
-        p.n_fourorb_index = std::max(p.n_fourorb_index, p.fourorb[k] + 1);
+    p.n_threeorb_index = reg[0].n_index;
+    p.n_fourorb_index  = reg[1].n_index;
     return p;
 }
 
@@ -945,6 +949,9 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     if (h.n_generations > kMaxGen) throw PSIEXCEPTION(what + "n_generations exceeds kMaxGen");
     if (h.n_active_orbitals > kMaxActiveOrb)
         throw PSIEXCEPTION(what + "n_active_orbitals exceeds kMaxActiveOrb");
+    // Selector index ids are decoded as int (SelectorColumns::index).
+    if (std::max(h.n_threeorb_index, h.n_fourorb_index) > std::numeric_limits<int>::max())
+        throw PSIEXCEPTION(what + "an index pool exceeds the int range of selector index ids");
     validate_for_pools(&h, f.path);
     // Fresh-lag tokens are read as 8-byte words and selector steps two bytes at a time:
     // 8 readable bytes must follow the pair stream and the selector regions. A small file
@@ -969,12 +976,12 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     // Each selector value column starts past its region's index column.
     uint64_t off = h.off_threeorb_selector;
     if (h.n_threeorb_selector > 0) {
-        decode_lz_column<1>(f.base, off, h.n_threeorb_selector, false, 0, true, nullptr);
+        decode_lz_column<int>(f.base, off, h.n_threeorb_selector, false, 0, true, nullptr);
         f.threeorb_value_off = off;
     }
     off = h.off_fourorb_selector;
     if (h.n_fourorb_selector > 0) {
-        decode_lz_column<1>(f.base, off, h.n_fourorb_selector, false, 0, true, nullptr);
+        decode_lz_column<int>(f.base, off, h.n_fourorb_selector, false, 0, true, nullptr);
         f.fourorb_value_off = off;
     }
     decode_records(f);
@@ -1712,11 +1719,11 @@ double eval_pair_H(const PairValues& win,
         v += e.coeff * fonp(e.fon_off, e.fon_n) * E_L[L];
     }
     for (int t = 0; t < win.threeorb_ref.n; ++t) {
-        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb.data(), win.threeorb_ref[t]);
+        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb, win.threeorb_ref[t]);
         v += f.coeff * fonp(f.fon_off, f.fon_n) * x3[f.index];
     }
     for (int t = 0; t < win.fourorb_ref.n; ++t) {
-        const FourOrbTerm g = gather_fourorb(cp, packs.fourorb.data(), win.fourorb_ref[t]);
+        const FourOrbTerm g = gather_fourorb(cp, packs.fourorb, win.fourorb_ref[t]);
         v += g.coeff * fonp(g.fon_off, g.fon_n)
                * active_eri.at(g.p, g.q, g.r, g.s);
     }

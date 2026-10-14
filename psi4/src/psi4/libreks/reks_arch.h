@@ -311,10 +311,10 @@ struct SectorEntry {
     uint64_t base_msenergy_value;      ///< row origin in msenergy_value
     uint64_t base_threeorb_index;
     uint64_t base_threeorb_value;
-    uint64_t base_threeorb_selector;   ///< ROW origin in threeorb_selector (2 ints per row)
+    uint64_t base_threeorb_selector;   ///< ROW origin in threeorb_selector (index id, value id per row)
     uint64_t base_fourorb_index;
     uint64_t base_fourorb_value;
-    uint64_t base_fourorb_selector;    ///< ROW origin in fourorb_selector (2 ints per row)
+    uint64_t base_fourorb_selector;    ///< ROW origin in fourorb_selector (index id, value id per row)
     uint64_t base_overlap_value;
     uint64_t base_factor_ref;          ///< first factor_ref row the sector's windows span
     uint64_t base_factor_window;       ///< origin of the factor_window ids the value rows carry
@@ -470,6 +470,38 @@ inline Term load_term(const BlockPools& bp, int64_t t) {
                 static_cast<int>(bp.term_window[w + 1] - lo)};
 }
 
+/// Allocator whose resize leaves new elements default-initialised (ints unset), for
+/// buffers every element of which is written after sizing: the pages are first touched
+/// by the threads that write them.
+template <class T>
+struct DefaultInitAllocator : std::allocator<T> {
+    template <class U>
+    struct rebind { using other = DefaultInitAllocator<U>; };
+    DefaultInitAllocator() = default;
+    template <class U>
+    DefaultInitAllocator(const DefaultInitAllocator<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+
+/// Decoded rows of one selector column pair: row t joins index id index[t] to value
+/// id value[t].
+struct SelectorColumns {
+    std::vector<int, DefaultInitAllocator<int>>         index;
+    std::vector<int64_t, DefaultInitAllocator<int64_t>> value;
+};
+
+/// Decoded selector rows of the bound sector's band in each column. Row 0 is the
+/// bound sector's first row, matching the pair windows' numbering.
+struct SelectorPacks {
+    SelectorColumns threeorb;
+    SelectorColumns fourorb;
+    int n_threeorb_index = 0;   ///< 1 + the largest index id the threeorb rows name
+    int n_fourorb_index  = 0;   ///< 1 + the largest index id the fourorb rows name
+};
+
 // Off-diagonal H_ij = <K_i|H|K_j> coupling IR: 4-channel decomposition
 // (microstate energy, three-orbital, four-orbital, overlap-FON).
 namespace coupling {
@@ -550,16 +582,17 @@ struct CouplingPools {
 
 // Reassemble a three-orbital row from its index and value pools, selected by the
 // (index id, value id) selector row t.
-inline ThreeOrbTerm gather_threeorb(const CouplingPools& cp, const int* selector, int64_t t) {
-    const int     id = selector[2 * t];
-    const ValTerm v  = cp.val(cp.threeorb_value, selector[2 * t + 1]);
+inline ThreeOrbTerm gather_threeorb(const CouplingPools& cp, const SelectorColumns& sel,
+                                    int64_t t) {
+    const int     id = sel.index[t];
+    const ValTerm v  = cp.val(cp.threeorb_value, sel.value[t]);
     return ThreeOrbTerm{id, v.coeff, v.fon_off, v.fon_n};
 }
 
-inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const int* selector, int64_t t) {
-    const int           id = selector[2 * t];
+inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const SelectorColumns& sel, int64_t t) {
+    const int           id = sel.index[t];
     const FourOrbIndex& ip = cp.fourorb_index[id];
-    const ValTerm       v  = cp.val(cp.fourorb_value, selector[2 * t + 1]);
+    const ValTerm       v  = cp.val(cp.fourorb_value, sel.value[t]);
     return FourOrbTerm{id, ip.p, ip.q, ip.r, ip.s, v.coeff, v.fon_off, v.fon_n};
 }
 
@@ -1095,32 +1128,6 @@ struct Catalog {
     const CatalogFile*  file_          = nullptr;
     int                 active_sector_ = -1;   ///< shelf sector
     int                 file_sector_   = -1;   ///< index into file_'s sector table
-};
-
-/// Allocator whose resize leaves new elements default-initialised (ints unset), for
-/// buffers every element of which is written after sizing: the pages are first touched
-/// by the threads that write them.
-template <class T>
-struct DefaultInitAllocator : std::allocator<T> {
-    template <class U>
-    struct rebind { using other = DefaultInitAllocator<U>; };
-    DefaultInitAllocator() = default;
-    template <class U>
-    DefaultInitAllocator(const DefaultInitAllocator<U>&) noexcept {}
-    template <class U>
-    void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
-    template <class U, class... A>
-    void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
-};
-
-/// Decoded selector rows -- (index id, value id) per row -- of the bound sector's
-/// band in each column. Row 0 is the bound sector's first row, matching the pair
-/// windows' numbering.
-struct SelectorPacks {
-    std::vector<int, DefaultInitAllocator<int>> threeorb;   ///< 2 ints per row
-    std::vector<int, DefaultInitAllocator<int>> fourorb;
-    int n_threeorb_index = 0;   ///< 1 + the largest index id the threeorb rows name
-    int n_fourorb_index  = 0;   ///< 1 + the largest index id the fourorb rows name
 };
 
 /// Decode the bound sector's band of each selector column: the rows from its origin

@@ -409,13 +409,13 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                 }
                 for (int t = 0; t < win.threeorb_ref.n; ++t) {
                     const cp::ThreeOrbTerm f =
-                        cp::gather_threeorb(pools, packs.threeorb.data(), win.threeorb_ref[t]);
+                        cp::gather_threeorb(pools, packs.threeorb, win.threeorb_ref[t]);
                     hit(1, f.index);
                     s.fon_factors += f.fon_n;
                 }
                 for (int t = 0; t < win.fourorb_ref.n; ++t) {
                     const cp::FourOrbTerm g =
-                        cp::gather_fourorb(pools, packs.fourorb.data(), win.fourorb_ref[t]);
+                        cp::gather_fourorb(pools, packs.fourorb, win.fourorb_ref[t]);
                     hit(2, g.index);
                     s.fon_factors += g.fon_n;
                 }
