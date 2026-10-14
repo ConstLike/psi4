@@ -191,8 +191,8 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             std::vector<std::vector<double>> starts;
             starts.push_back(std::vector<double>(n_dof_s, 1.0));
-            // One CI value per geminal: a usable start only where every geminal of
-            // this block has width 2, so the size test also gates the width.
+            // CI gives one value per geminal: usable only when all geminals have width 2
+            // (size == n_dof_s).
             auto fon_ci = fon_init_from_ci(sec, cass, reel.E_L, iteration, /*narrate=*/false);
             if (static_cast<int>(fon_ci.size()) == n_dof_s) {
                 bool different = false;
@@ -200,31 +200,17 @@ bool FonStep::relax(FonStepContext& ctx) {
                     if (std::abs(fon_ci[p] - 1.0) > 1e-6) { different = true; break; }
                 if (different) starts.push_back(fon_ci);
             }
-            // Simplex-vertex seeds: cartesian product over this block's geminals of
-            // each one's 2-electron simplex vertices (width_g corners, free vars
-            // n[0..w-2] of each) -> prod_g width_g start vectors of length n_dof_s.
-            // Skipped when every geminal has width 2: the vertices are then the
-            // interval endpoints, which do not change the converged result.
+            // Simplex-vertex seeds: product over geminals g of the width_g vertices of the
+            // 2-electron simplex (free vars n[0..w-2]) -> prod_g width_g starts of length
+            // n_dof_s. Skipped when all widths are 2 (vertices = interval endpoints).
             bool any_wide_geminal = false;
             for (int g : gen0)
                 if (cass.geminal_width(g) > 2) { any_wide_geminal = true; break; }
             if (any_wide_geminal) {
-                constexpr double veps = 0.01;
-                std::vector<std::vector<double>> corners{ std::vector<double>{} };
-                for (int gi = 0; gi < P_s; ++gi) {
-                    const int wg = cass.geminal_width(gen0[gi]);
-                    const auto verts = simplex::simplex_vertices(wg, veps);
-                    std::vector<std::vector<double>> expanded;
-                    expanded.reserve(corners.size() * verts.size());
-                    for (const auto& prefix : corners)
-                        for (const auto& vert : verts) {
-                            std::vector<double> s = prefix;
-                            for (int c = 0; c < wg - 1; ++c) s.push_back(vert[c]);
-                            expanded.push_back(std::move(s));
-                        }
-                    corners = std::move(expanded);
-                }
-                for (auto& s : corners) starts.push_back(std::move(s));
+                std::vector<int> widths;
+                for (int g : gen0) widths.push_back(cass.geminal_width(g));
+                for (auto& s : simplex::simplex_vertex_product(widths, simplex::kSeedInset))
+                    starts.push_back(std::move(s));
             }
 
             std::vector<double> best_interior_fon;

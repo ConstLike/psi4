@@ -104,6 +104,30 @@ inline std::vector<std::vector<double>> simplex_vertices(int width, double eps) 
     return verts;
 }
 
+/// Vertex inset eps from the simplex corners; the C_K interpolant's curvature diverges as
+/// (2 - n)^-3/2 at n = 2.
+constexpr double kSeedInset = 0.01;
+
+/// Multistart seeds over several geminals: the cartesian product of each geminal's
+/// simplex_vertices(w_g, eps), free occupations n_0..n_{w_g-2} only. prod_g w_g vectors of
+/// length sum_g (w_g - 1); the first geminal varies slowest, vertex k = 0 first.
+inline std::vector<std::vector<double>> simplex_vertex_product(const std::vector<int>& widths, double eps) {
+    std::vector<std::vector<double>> seeds{std::vector<double>{}};
+    for (int w : widths) {
+        const auto verts = simplex_vertices(w, eps);
+        std::vector<std::vector<double>> expanded;
+        expanded.reserve(seeds.size() * verts.size());
+        for (const auto& prefix : seeds)
+            for (const auto& vert : verts) {
+                std::vector<double> s = prefix;
+                s.insert(s.end(), vert.begin(), vert.end() - 1);
+                expanded.push_back(std::move(s));
+            }
+        seeds = std::move(expanded);
+    }
+    return seeds;
+}
+
 /// Centroid of the 2-electron simplex in FULL occupation space (length `width`, not the
 /// d free vars): n_i = 2/width, so sum n = 2.
 inline std::vector<double> simplex_centroid(int width) {

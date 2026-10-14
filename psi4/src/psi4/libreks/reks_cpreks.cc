@@ -496,7 +496,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             return diag_d2H(pool, Kp, E_L, d2C_rx);
         };
         // Relax variables slot by slot: consecutive variables of one sector, gen, slot and
-        // primary config, against fon_relax's box [kPairFloor | kSimplexFloor, kUpperBound].
+        // primary config, against fon_relax's box [kLowerBound, kUpperBound].
         for (size_t r0 = 0; r0 < cand.relax.size();) {
             const FonVar& v0 = cand.relax[r0];
             const int Kp = cand.relax_primary[r0];
@@ -506,15 +506,14 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 ++r1;
             const int nk = static_cast<int>(r1 - r0);
             const int width = relax_pools[v0.s].geminal_width(v0.g);
-            const double lo = width == 2 ? fon_relax::kPairFloor : fon_relax::kSimplexFloor;
             std::vector<double> p(nk), G(G_all.begin() + r0, G_all.begin() + r1),
                 H(H_all.begin() + r0, H_all.begin() + r1);
             for (int k = 0; k < nk; ++k) {
                 const FonVar& v = cand.relax[r0 + k];
                 p[k] = fon_state[v.s].layers[v.gen][v.g].n[v.comp];
             }
-            const SlotKinds sk = slot_kinds(p, G, H, width, lo, fon_relax::kUpperBound, kMicroWindow,
-                                            [&](int a, int c) {
+            const SlotKinds sk = slot_kinds(p, G, H, width, fon_relax::kLowerBound, fon_relax::kUpperBound,
+                                            kMicroWindow, [&](int a, int c) {
                                                 return a == c ? H[a]
                                                               : relax_hessian(cand.relax[r0 + a],
                                                                               cand.relax[r0 + c], Kp);

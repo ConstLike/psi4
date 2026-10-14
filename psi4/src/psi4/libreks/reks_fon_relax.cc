@@ -29,6 +29,8 @@
 #include "reks_fon_relax.h"
 
 #include "reks_fon_solver.h"
+#include "reks_fon_step.h"
+#include "reks_simplex.h"
 
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
@@ -46,13 +48,10 @@ namespace fon_relax {
 
 namespace {
 
+/// Outer Gauss-Seidel convergence: max |n_new - n_old| over all groups.
 constexpr double OUTER_TOL = 1e-7;
 /// Outer Gauss-Seidel sweeps before the relaxation is declared stuck.
 constexpr int    OUTER_MAX = 100;
-/// Inset of the multistart vertices from the n = 2 cap: the C_K interpolant's
-/// curvature diverges as (2 - n)^-3/2 there, and a seed on the cap costs tens of
-/// Newton iterations to leave it.
-constexpr double kSeedInset = 0.01;
 
 // Accessors into the generation-indexed snapshot/cassette/ConfigDep storage,
 // keyed by `gen`. `name` is this side's FON channel display name.
@@ -77,7 +76,7 @@ MicroSolverConfig relax_config() {
     MicroSolverConfig mcfg;
     mcfg.max_nr_iter     = 50;
     mcfg.max_ls_iter     = 20;
-    mcfg.lower_bound     = kPairFloor;
+    mcfg.lower_bound     = kLowerBound;
     mcfg.upper_bound     = kUpperBound;
     mcfg.gradient_tol    = 1e-10;
     mcfg.convergence_tol = 1e-12;
@@ -151,12 +150,11 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
     const int n_micro = static_cast<int>(dE_L.size());
 
-    // Flatten (geminal-in-gs i, comp c) -> DOF d; gem_off[i] is geminal i's first DOF.
-    std::vector<int> dof_gi, dof_ci, gem_off(N);
+    // Flatten (geminal-in-gs i, comp c) -> DOF d.
+    std::vector<int> dof_gi, dof_ci, widths(N);
     int M = 0;
     for (int i = 0; i < N; ++i) {
-        gem_off[i] = M;
-        const int w = si_cassette.geminal_width(gs[i]);
+        const int w = widths[i] = si_cassette.geminal_width(gs[i]);
         for (int c = 0; c < w - 1; ++c) { dof_gi.push_back(i); dof_ci.push_back(c); ++M; }
     }
 
@@ -171,7 +169,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         for (int d = 0; d < M; ++d) fons[gs[dof_gi[d]]].n[dof_ci[d]] = x[d];
         for (int i = 0; i < N; ++i) {
             auto& f = fons[gs[i]];
-            const int w = si_cassette.geminal_width(gs[i]);
+            const int w = widths[i];
             double s = 0.0;
             for (int c = 0; c < w - 1; ++c) s += f.n[c];
             f.n[w - 1] = 2.0 - s;
@@ -234,26 +232,9 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
     }
 
     auto mcfg = relax_config();
-    for (int i = 0; i < N; ++i) {
-        const int wfree = si_cassette.geminal_width(gs[i]) - 1;
-        mcfg.blocks.push_back({gem_off[i], wfree, kUpperBound,
-                               std::vector<double>(wfree, kSimplexFloor)});
-    }
+    mcfg.blocks = fon_block_specs(si_cassette, gs, kLowerBound, kUpperBound);
 
-    std::vector<std::vector<double>> seeds{ std::vector<double>{} };
-    for (int i = 0; i < N; ++i) {
-        const int w = si_cassette.geminal_width(gs[i]);
-        const auto verts = simplex::simplex_vertices(w, kSeedInset);
-        std::vector<std::vector<double>> expanded;
-        expanded.reserve(seeds.size() * verts.size());
-        for (const auto& prefix : seeds)
-            for (const auto& vert : verts) {
-                std::vector<double> s = prefix;
-                for (int c = 0; c < w - 1; ++c) s.push_back(vert[c]);
-                expanded.push_back(std::move(s));
-            }
-        seeds = std::move(expanded);
-    }
+    auto seeds = simplex::simplex_vertex_product(widths, simplex::kSeedInset);
     seeds.push_back(x_old);
 
     std::vector<MicroSolverResult> results;
@@ -276,11 +257,9 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
 // Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over x in [LB, UB]^N where
 // x[i] = side_fons[gs[i]].n[0]; every geminal of gs is 2 orbitals wide, wider
 // groups are handed to run_nd_group_wide.
-// Multistart from the 2^N corners of the box (cap corners inset by kSeedInset) +
+// Multistart from the 2^N simplex-vertex corners (inset kSeedInset from 0 and 2) +
 // start point; keeps the lowest-energy result. Returns max_i |x_new[i] - x_old[i]|;
 // residual receives the KKT residual of the winning seed.
-// Hessian diag d2E/dx_i^2 via compute_weight_derivs, off-diag d2E/dx_i dx_j
-// via compute_mixed_weight_derivs.
 double run_nd_group(const studio::Cassette&      si_cassette,
                     int                        K,
                     const std::vector<int>&    gs,
@@ -294,8 +273,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         if (si_cassette.geminal_width(gs[i]) > 2)
             return run_nd_group_wide(si_cassette, K, gs, side, dE_L, E_ref, snap, residual);
     const int n_micro = static_cast<int>(dE_L.size());
-    // compute_C_L / weight_derivs touch only config_dep(K).microstate_writes;
-    // elsewhere outputs are 0. Sum only over that set.
+    // C_L and its derivatives vanish outside config_dep(K).microstate_writes.
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
     const int gen = side.gen;
     auto weight_derivs = [&si_cassette, gen](int Kc, int g,
@@ -316,21 +294,12 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         for (int i = 0; i < N; ++i) x_old[i] = fons[gs[i]].n[0];
     }
 
-    const double lb = kPairFloor;
-    const double ub = kUpperBound - kSeedInset;
-
-    // Multistart seeds: 2^N corners of [lb, ub]^N plus x_old.
-    std::vector<std::vector<double>> seeds;
-    const int n_corners = 1 << N;
-    seeds.reserve(static_cast<size_t>(n_corners) + 1);
-    for (int mask = 0; mask < n_corners; ++mask) {
-        std::vector<double> s(N);
-        for (int i = 0; i < N; ++i) s[i] = ((mask >> i) & 1) ? ub : lb;
-        seeds.push_back(std::move(s));
-    }
+    // Multistart seeds: the 2^N simplex-vertex corners {2 - kSeedInset, kSeedInset}^N plus x_old.
+    auto seeds = simplex::simplex_vertex_product(std::vector<int>(N, 2), simplex::kSeedInset);
     seeds.push_back(x_old);
 
-    const auto mcfg = relax_config();
+    auto mcfg = relax_config();
+    mcfg.blocks = fon_block_specs(si_cassette, gs, kLowerBound, kUpperBound);
 
     auto fmt_g_list = [&gs, N]() {
         std::string s;
@@ -340,7 +309,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
         return s;
     };
-    // Comma-joined FON vector at .8f -- resolves the near-boundary regime (UB = 2 - 1e-8).
+    // Comma-joined FON vector at .8f -- resolves the box edges kLowerBound / kUpperBound.
     auto fmt_vec = [](const std::vector<double>& v) {
         std::string s;
         char buf[32];

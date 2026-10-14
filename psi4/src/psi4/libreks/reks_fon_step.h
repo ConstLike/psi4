@@ -41,18 +41,24 @@
 namespace psi {
 namespace reks {
 
-/// FON box of block (sector s, generation gen) as projection blocks, one per active geminal over its
-/// width - 1 free occupations from `offset` on: x_i >= lo, sum_i x_i <= budget (so the dependent
-/// occupation 2 - sum_i x_i >= 2 - budget).
-inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, int s, int gen, double lo,
-                                                 double budget, int offset = 0) {
+/// FON box of the geminals `gems` as projection blocks, one per geminal over its width - 1 free
+/// occupations from `offset` on: x_i >= lo, sum_i x_i <= budget (so the dependent occupation
+/// 2 - sum_i x_i >= 2 - budget).
+inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, const std::vector<int>& gems,
+                                                 double lo, double budget, int offset = 0) {
     std::vector<FonBlockSpec> specs;
-    for (int g : cass.geminals_active(s, gen)) {
+    for (int g : gems) {
         const int wf = cass.geminal_width(g) - 1;
         specs.push_back({offset, wf, budget, std::vector<double>(wf, lo)});
         offset += wf;
     }
     return specs;
+}
+
+/// fon_block_specs over the active geminals of block (sector s, generation gen).
+inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, int s, int gen, double lo,
+                                                 double budget, int offset = 0) {
+    return fon_block_specs(cass, cass.geminals_active(s, gen), lo, budget, offset);
 }
 
 /// Inputs of one FonStep::relax call; the references are valid for that call only.
