@@ -186,7 +186,8 @@ for name, pool in facet_pools.items():
     _, wfn = energy("hf", return_wfn=True, restart_file="h3p_c1_rhf.npy")
     wfn.to_file(f"u4_facet_{name}")
     n_free = wfn.array_variable("REKS FON K=0").np.ravel()
-    compare_values(1e-8, 2.0 - n_free.sum(), 12, f"u4 C1 {name}: dependent occupation on its bound")  #TEST
+    # TRAH holds the sum facet once budget - sum <= kFacetWindow = 1e-10 and steps along it.
+    compare_values(1e-8, 2.0 - n_free.sum(), 10, f"u4 C1 {name}: dependent occupation on its bound")  #TEST
     reks(2, 4, [4], {**u4_facet, "si_reks_grad": [[0, 1, 2, 3]]})
     _, wfn = gradient("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
     g4 = [wfn.array_variable(f"SSR ROOT {k} GRADIENT CASSETTE 0").np for k in range(4)]
