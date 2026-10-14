@@ -286,12 +286,14 @@ constexpr uint64_t kTokenMask[2][4] = {
 //   m = R;  per id v:  v == m -> m = m + 1,  else o = v;   R = max(R, 1 + max v).
 void fresh_walk(const int64_t* v, int n, FreshLagState& st) {
     int64_t m  = st.R;
+    int64_t o  = st.o;
     int64_t hi = v[0];
     for (int t = 0; t < n; ++t) {
         if (v[t] == m) ++m;
-        else st.o = v[t];
+        else o = v[t];
         hi = std::max(hi, v[t]);
     }
+    st.o = o;
     st.R = std::max(st.R, hi + 1);
 }
 
@@ -373,11 +375,13 @@ enum class WindowCodec { kDelta, kMsEnergy, kFreshLag };
 // leaves the ring and st alone. The blob was validated at load; the modes and slots
 // are read unchecked. Returns the window's data, null when empty.
 template <WindowCodec codec, class T>
-const T* ring_window(const uint8_t* data, uint64_t& off, int n, int mode, WindowRing<T>& r,
+const T* ring_window(const uint8_t* data, uint64_t& off_io, int n, int mode, WindowRing<T>& r,
                      FreshLagState* st) {
     using namespace coupling;
     constexpr bool ms = codec == WindowCodec::kMsEnergy;
     if (n == 0) return nullptr;
+    // A local offset: off_io may alias the int64 window stores below.
+    uint64_t off = off_io;
     const bool own = mode == (ms ? kMsOwn : kWindowOwn);
     const int  s   = own ? 0 : ms ? mode - kMsCopy : (mode - kWindowCopy) / kWindowSlotStride;
     const uint32_t p    = r.slots;
@@ -416,6 +420,7 @@ const T* ring_window(const uint8_t* data, uint64_t& off, int n, int mode, Window
     if constexpr (codec == WindowCodec::kFreshLag)
         if (!own) fresh_walk(v, n, *st);
     r.slots = (p << 8) | static_cast<uint32_t>(dst);
+    off_io = off;
     return v;
 }
 
@@ -669,8 +674,10 @@ inline void varint_skip(const uint8_t* data, uint64_t& off) {
 // and dropped, so `off` advances past the column; without, it stops at the token holding
 // row hi - 1.
 template <class T>
-void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool shift,
+void decode_lz_column(const uint8_t* data, uint64_t& off_io, long long rows, bool shift,
                       long long hi, bool to_end, T* x) {
+    // A local offset: off_io may alias the int64 stores into x.
+    uint64_t off = off_io;
     long long k = 0;
     long long last = 0;
     while (k < hi) {
@@ -706,7 +713,10 @@ void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool s
         last = x[kept - 1];
         k = stop;
     }
-    if (!to_end) return;
+    if (!to_end) {
+        off_io = off;
+        return;
+    }
     while (k < rows) {
         const uint64_t token = varint_read_u(data, off);
         if ((token & 1u) == 0) {
@@ -719,6 +729,7 @@ void decode_lz_column(const uint8_t* data, uint64_t& off, long long rows, bool s
         if (shift) varint_skip(data, off);
         k += static_cast<long long>((token - 1) / 2) + kLzMinMatch;
     }
+    off_io = off;
 }
 
 // A selector region's band [lo, hi) of one lz_rows column of `rows` rows starting at
@@ -777,15 +788,19 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
          f.fourorb_value_off, h->off_fourorb_selector + h->fourorb_selector_bytes,
          &p.fourorb, 0, 0}};
     auto active = [](const Region& g) { return g.rows > 0 && g.hi > g.lo; };
-    // The index task also takes 1 + the largest index id, while the wider value column
-    // still decodes.
+    // Task t: region t/2; even t decodes the index column and sets n_index = 1 + max id,
+    // odd t decodes the value column.
 #pragma omp parallel for schedule(static, 1)
     for (int t = 0; t < 4; ++t) {
         Region& g = reg[t / 2];
         if (!active(g)) continue;
         if (t % 2 == 0) {
             decode_selector_column(base, g.off, g.rows, false, g.lo, g.hi, g.out->index);
-            for (int id : g.out->index) g.n_index = std::max(g.n_index, id + 1);
+            // Local accumulator: the int member g.n_index may alias the int column and
+            // would force a store per row.
+            int n_index = 0;
+            for (int id : g.out->index) n_index = std::max(n_index, id + 1);
+            g.n_index = n_index;
         } else {
             g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value);
         }
