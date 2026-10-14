@@ -1829,9 +1829,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_double("SI_REKS_OVERLAP_CUTOFF", 1e-10);
         /*- Number of SI states per SI cassette whose properties are stored on
             the wavefunction (array variables, and through them Molden and cube
-            files): one integer per cassette, in cassette order (entry i
-            applies to the cassette printed as K=i, ascending spin-manifold
-            order, not necessarily the typed order of SI_REKS_2SPIN); 0 = none,
+            files): one integer per cassette, entry t = the t-th SI cassette as
+            typed (as in SI_REKS_GRAD); 0 = none,
             -1 = all. The SI Hamiltonian, overlap and eigenproblem are built at
             the full cassette dimension and SSR ENERGIES always carries every
             physical root. State properties are computed for the first

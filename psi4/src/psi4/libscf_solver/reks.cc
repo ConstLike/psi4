@@ -2631,8 +2631,8 @@ void REKS::reks_common_init() {
         si_labels = parse_2spin("SI_REKS_2SPIN",
                                 read_alias(options_, "SI_REKS_2SPIN", "REKS_SI_2SPIN"));
 
-    // Per-cassette count of stored SI states; entry i governs the cassette printed
-    // as K=i. Validated once the final cassette list is known.
+    // Per-cassette count of stored SI states; entry t governs the t-th typed cassette.
+    // Validated and mapped to canonical cassettes once the final cassette list is known.
     const bool have_si_store =
         alias_changed(options_, "SI_REKS_STORE_STATES", "REKS_SI_STORE_STATES");
     std::vector<int> si_store;
@@ -3021,14 +3021,18 @@ void REKS::reks_common_init() {
                     std::to_string(si_store[i]) + "; each value is a state count, 0 = none, "
                     "-1 = all.");
             }
-            const int dim = static_cast<int>(si_lists[i].size());
+            const int dim = static_cast<int>(si_lists[si_print_order_[i]].size());
             if (si_store[i] > dim) {
                 reks::report::input_error(
                     "SI_REKS_STORE_STATES: entry " + std::to_string(i) + " is " +
-                    std::to_string(si_store[i]) + " but SI cassette " + std::to_string(i) +
-                    " has dimension " + std::to_string(dim) + ".");
+                    std::to_string(si_store[i]) + " but its SI cassette has dimension " +
+                    std::to_string(dim) + ".");
             }
         }
+        // Entry t (typed order) -> canonical cassette si_print_order_[t].
+        std::vector<int> canonical(si_store.size());
+        for (size_t t = 0; t < si_store.size(); ++t) canonical[si_print_order_[t]] = si_store[t];
+        si_store = std::move(canonical);
     }
 
     // Symmetric-Ms proxy: the reference occupation would silently ignore user DOCC/SOCC.

@@ -273,14 +273,18 @@ for s in (-2, -1, 1, 2):
     e_4[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
 compare_values(stencil(e_4) / H_FD, float(g_4[:, 2] @ V_H6), 1.0e-6, "(6,6) lone 2S=4 cassette gradient vs 5-point FD, h = 0.01")  #TEST
 
-# SI_REKS_GRAD element t = the t-th cassette as typed in SI_REKS_2SPIN: [[0]] follows the first typed spin.
+# Per-cassette lists follow the typed cassette order of SI_REKS_2SPIN: SI_REKS_GRAD [[0]] follows the first typed
+# spin, SI_REKS_STORE_STATES [1, 2] stores 1 state of the first typed cassette and 2 of the second.
 for spins in ([2, 0], [0, 2]):
     _, w = reks("h4", X_H4, {**SA44, **QUIET, "si_reks_2spin": spins, "si_reks_configs": [[["full"]], [["full"]]],
-                             "si_reks_grad": [[0]]})
+                             "si_reks_grad": [[0]], "si_reks_store_states": [1, 2]})
     K, root = w.followed_state()
     compare_values(float(spins[0]), w.variable(f"SSR CASSETTE 2S K={K}"), 1.0e-12,  #TEST
                    f"SI_REKS_2SPIN {spins}, SI_REKS_GRAD [[0]]: followed cassette 2S = {spins[0]}")  #TEST
     compare_integers(0, root, f"SI_REKS_2SPIN {spins}, SI_REKS_GRAD [[0]]: followed root 0")  #TEST
+    K_of = {int(round(w.variable(f"SSR CASSETTE 2S K={k}"))): k for k in range(2)}
+    compare_values([1.0, 2.0], [w.variable(f"SSR STORED STATES K={K_of[s]}") for s in spins], 1.0e-12,  #TEST
+                     f"SI_REKS_2SPIN {spins}, SI_REKS_STORE_STATES [1, 2]: stored states by typed cassette")  #TEST
 
 for k in ref:  #TEST
     tol = atol["E_SA"] if "E_SA" in k else (atol["mu"] if "mu" in k else 1.0e-5)  #TEST
