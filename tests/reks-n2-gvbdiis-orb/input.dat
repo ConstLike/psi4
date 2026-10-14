@@ -1,5 +1,6 @@
-#! REKS(6,6)/aug-cc-pVTZ/BHHLYP N2 at 1.25 A, orbital GVB-DIIS from RHF guess: SA energy, SA and SI-relaxed FONs, physical SI roots for 2S = 0, 2, 4, 6.
+#! REKS(6,6)/aug-cc-pVTZ/BHHLYP N2 at 1.25 A, orbital GVB-DIIS from converged RKS BHHLYP orbitals: SA energy, SA and SI-relaxed FONs, physical SI roots for 2S = 0, 2, 4, 6.
 
+import json
 import numpy as np
 
 ref = {                                                                                        #TEST
@@ -163,10 +164,15 @@ set {
     dft_grid_name sg1
 }
 
-# RHF guess orbitals.
-set reference rhf
-set guess sad
-energy("scf")
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
 
 set_options({
     "reference": "reks", "guess": "read", "reks": [6, 6], "reks_m_fon": 1.99999999,
@@ -180,7 +186,7 @@ set_options({
     "si_reks_configs": [[["full"]], [["full"]], [["full"]], [["full"]]],
     "si_reks_store_states": [-1, -1, -1, -1],
 })
-E, wfn = energy("bhhlyp", return_wfn=True)
+E, wfn = energy("bhhlyp", restart_file=seed("n2_rks_bhhlyp"), return_wfn=True)
 
 
 def sector_name(s, base):
