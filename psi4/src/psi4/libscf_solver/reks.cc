@@ -5568,13 +5568,24 @@ void REKS::form_G() {
                 outfile->Printf("%+.6e%s", fon_hess[p * np + p], p + 1 < np ? ", " : "");
             outfile->Printf(")\n");
 
+            // Boundary: a free occupation within 0.01 of 0 or 2, or a wide geminal's dependent
+            // occupation 2 - sum of its free occupations within 0.01 of 0.
+            constexpr double kBoundarySkin = 0.01;
             for (int p = 0; p < np; ++p) {
-                if (fon_vec[p] > 1.99 || fon_vec[p] < 1.01) {
+                if (std::min(fon_vec[p], 2.0 - fon_vec[p]) <= kBoundarySkin) {
                     double newton_step = (std::abs(fon_hess[p * np + p]) > 1e-10)
                         ? -fon_grad[p] / fon_hess[p * np + p] : 0.0;
-                    outfile->Printf("  [GVB-FON] iter=%d %sBOUNDARY pair %d: f=%.8f g=%+.6e h=%+.6e newton_step=%+.6e\n",
+                    outfile->Printf("  [GVB-FON] iter=%d %sBOUNDARY free FON %d: f=%.8f g=%+.6e h=%+.6e newton_step=%+.6e\n",
                                     iteration_, sec_tok.c_str(), p, fon_vec[p], fon_grad[p], fon_hess[p * np + p], newton_step);
                 }
+            }
+            for (const reks::FonBlockSpec& b : reks::fon_block_specs(sa_cassette_, sec, 0, 0.0, 2.0)) {
+                if (b.width < 2) continue;
+                double sum = 0.0;
+                for (int c = 0; c < b.width; ++c) sum += fon_vec[b.offset + c];
+                if (2.0 - sum <= kBoundarySkin)
+                    outfile->Printf("  [GVB-FON] iter=%d %sBOUNDARY dependent FON of block at %d: 2 - sum=%.3e\n",
+                                    iteration_, sec_tok.c_str(), b.offset, 2.0 - sum);
             }
         }
     }
