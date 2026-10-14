@@ -1175,7 +1175,7 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
         buf.push_back('\n');
         put("      %-22sH c = E S c, dimension %d\n", "Eigenproblem", n);
     }
-    const int n_null = sir.n_states - sir.n_physical - sir.n_ghost;
+    const int n_null = sir.n_states - sir.s_rank;
     if (n_null > 0) {
         std::string value;
         append_printf(value,
@@ -1194,7 +1194,11 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
                       sir.overlap_sigma);
         append_key_value(buf, "Ghost states", value);
     }
-    put("      %-22s%d\n", "Independent states", sir.n_physical);
+    if (sir.iterative)
+        put("      %-22s%d of %d (lowest roots, Davidson)\n", "Computed states", sir.n_physical,
+            sir.s_rank);
+    else
+        put("      %-22s%d\n", "Independent states", sir.n_physical);
 
     // Catalog counters (sir.stats) are filled and printed from REKS_REPORT_LEVEL 3 up.
     if (n > 1 && reports(3)) {

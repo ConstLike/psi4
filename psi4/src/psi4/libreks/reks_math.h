@@ -586,6 +586,61 @@ inline void diis_constrained_lstsq_svd(const double* Fcol, int es, int m,
     }
 }
 
+/// Block-structured canonical (Lowdin) factor X = U_active diag(1/sqrt(s_active)) of a
+/// blocked S eigendecomposition: the active eigenvectors (s > sigma) grouped by block, block c
+/// owning columns [col_off[c], col_off[c+1]) and the b_c x p_c row-major tile
+/// X[x_off[c] ..], X_c[r, q] = U[comps[c][r], k] / sqrt(s[k]), k = active_idx[col_off[c] + q];
+/// null_idx lists the eigenvectors with s <= sigma. X^T S X = I on the active space.
+struct LowdinFactor {
+    std::vector<int>    active_idx;
+    std::vector<int>    null_idx;
+    std::vector<int>    col_off;   ///< nb + 1
+    std::vector<size_t> x_off;     ///< nb + 1
+    std::vector<double> X;
+    int na() const { return static_cast<int>(active_idx.size()); }
+};
+
+/// The LowdinFactor of (s_evals, s_evecs) over the blocks `comps` at null threshold sigma.
+inline LowdinFactor lowdin_factor(const std::vector<double>& s_evals,
+                                  const BlockedEigenvectors& s_evecs,
+                                  const std::vector<std::vector<int>>& comps, double sigma) {
+    const int nb = static_cast<int>(comps.size());
+    const int n = static_cast<int>(s_evals.size());
+    LowdinFactor L;
+    std::vector<std::vector<int>> cols_of(nb);
+    for (int k = 0; k < n; ++k) {
+        if (s_evals[k] > sigma) cols_of[s_evecs.block_of[k]].push_back(k);
+        else                    L.null_idx.push_back(k);
+    }
+    L.active_idx.reserve(n);
+    L.col_off.assign(nb + 1, 0);
+    for (int c = 0; c < nb; ++c) {
+        L.col_off[c] = static_cast<int>(L.active_idx.size());
+        L.active_idx.insert(L.active_idx.end(), cols_of[c].begin(), cols_of[c].end());
+    }
+    L.col_off[nb] = L.na();
+    L.x_off.assign(nb + 1, 0);
+    for (int c = 0; c < nb; ++c)
+        L.x_off[c + 1] = L.x_off[c] +
+            comps[c].size() * static_cast<size_t>(L.col_off[c + 1] - L.col_off[c]);
+    L.X.assign(L.x_off[nb], 0.0);
+    // The reciprocal is formed once per column: x * (1/y) and x / y differ in the last ulp.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int c = 0; c < nb; ++c) {
+        const int b = static_cast<int>(comps[c].size());
+        const int p = L.col_off[c + 1] - L.col_off[c];
+        double* const Xc = L.X.data() + L.x_off[c];
+        for (int q = 0; q < p; ++q) {
+            const int k = L.active_idx[L.col_off[c] + q];
+            const double inv = 1.0 / std::sqrt(s_evals[k]);
+            const int lc = s_evecs.local_col[k];
+            for (int r = 0; r < b; ++r)
+                Xc[static_cast<size_t>(r) * p + q] = s_evecs.block_row(c, r, b)[lc] * inv;
+        }
+    }
+    return L;
+}
+
 /// Solve H*c = E*S*c via rank-revealing Lowdin (canonical orthogonalization
 /// with truncation of S-null modes).
 ///
@@ -618,49 +673,20 @@ inline void generalized_diagonalize(std::vector<double>&& H_in, int n,
     // Active S-eigenvectors, grouped by block; the rest is the null space. Grouping
     // permutes the columns of X and with them the basis of Hp, and c = X cp comes out in
     // that same basis, so nothing has to be permuted back.
-    std::vector<int> null_idx;
-    std::vector<std::vector<int>> cols_of(nb);
-    for (int k = 0; k < n; ++k) {
-        if (s_evals[k] > sigma) cols_of[s_evecs.block_of[k]].push_back(k);
-        else                    null_idx.push_back(k);
-    }
-    std::vector<int> active_idx;
-    active_idx.reserve(n);
-    std::vector<int> col_off(nb + 1, 0);
-    for (int c = 0; c < nb; ++c) {
-        col_off[c] = static_cast<int>(active_idx.size());
-        active_idx.insert(active_idx.end(), cols_of[c].begin(), cols_of[c].end());
-    }
-    const int na = static_cast<int>(active_idx.size());
-    col_off[nb] = na;
+    timer_on("REKS: si_diag_lowdin");
+    LowdinFactor L = lowdin_factor(s_evals, s_evecs, comps, sigma);
+    const std::vector<int>& null_idx = L.null_idx;
+    const std::vector<int>& col_off = L.col_off;
+    const std::vector<size_t>& x_off = L.x_off;
+    std::vector<double>& X = L.X;
+    const int na = L.na();
     const int nn = static_cast<int>(null_idx.size());
 
     eigenvalues.assign(n, 0.0);
     eigenvectors.assign(static_cast<size_t>(n) * std::max(n_out, 0), 0.0);
 
+    if (na == 0) timer_off("REKS: si_diag_lowdin");
     if (na > 0) {
-        timer_on("REKS: si_diag_lowdin");
-        // Block c holds X_c[r, q] = U[comps[c][r], k] / sqrt(s[k]), b_c x p_c row-major,
-        // k = active_idx[col_off[c] + q]. The reciprocal is formed once per column:
-        // x * (1/y) and x / y differ in the last ulp.
-        std::vector<size_t> x_off(nb + 1, 0);
-        for (int c = 0; c < nb; ++c)
-            x_off[c + 1] = x_off[c] +
-                comps[c].size() * static_cast<size_t>(col_off[c + 1] - col_off[c]);
-        std::vector<double> X(x_off[nb], 0.0);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int c = 0; c < nb; ++c) {
-            const int b = static_cast<int>(comps[c].size());
-            const int p = col_off[c + 1] - col_off[c];
-            double* const Xc = X.data() + x_off[c];
-            for (int q = 0; q < p; ++q) {
-                const int k = active_idx[col_off[c] + q];
-                const double inv = 1.0 / std::sqrt(s_evals[k]);
-                const int lc = s_evecs.local_col[k];
-                for (int r = 0; r < b; ++r)
-                    Xc[static_cast<size_t>(r) * p + q] = s_evecs.block_row(c, r, b)[lc] * inv;
-            }
-        }
 
         // Hp = X^T H X, one block pair at a time: Hp[rows_a, cols_b] = X_a^T H[a,b] X_b.
         // Nothing of size n x na is ever formed -- the largest live buffer is one b_a x b_b

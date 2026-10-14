@@ -3,6 +3,7 @@ list(APPEND sources
   reks_arch.cc
   reks_cassette.cc
   reks_cpreks.cc
+  reks_davidson.cc
   reks_ekt.cc
   reks_fon_relax.cc
   reks_fon_step.cc

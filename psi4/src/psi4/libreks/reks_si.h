@@ -69,17 +69,32 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             BlockedMatrix&                    S,
                             const ActiveEriTiles*             active_eri = nullptr);
 
-/// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
-/// diagonalization when S == I (|S_ij|, i != j, and |S_ii - 1| below 1e-12) and to
-/// rank-revealing Lowdin generalized diagonalization otherwise, whose null space is
-/// s_k <= sigma = overlap_cutoff * max_k s_k over the eigenvalues s_k of S (SIResult.overlap_sigma).
+/// Largest dimension the SI_REKS_SOLVER AUTO choice diagonalizes directly (LAPACK); above it
+/// the Davidson solver computes the lowest roots.
+inline constexpr int kDirectMaxDim = 4000;
+
+/// SI eigensolver choice (SI_REKS_SOLVER) and Davidson tolerances.
+struct SolverChoice {
+    enum class Mode { Auto, Direct, Davidson };
+    Mode   mode = Mode::Auto;
+    double tol = 1e-12;       ///< SI_REKS_DAVIDSON_R_CONVERGENCE
+    double degen_tol = 1e-6;  ///< REKS_GRAD_DEGEN_TOL: cluster spacing at the edge of the computed roots
+};
+
+/// Solve the n x n SI eigenproblem H c = E S c. S == I (|S_ij|, i != j, and |S_ii - 1| below
+/// 1e-12) gives the standard problem, otherwise the generalized one through the
+/// rank-revealing Lowdin factor, whose null space is s_k <= sigma = overlap_cutoff * max_k s_k
+/// over the eigenvalues s_k of S (SIResult.overlap_sigma). Direct path (n <= kDirectMaxDim
+/// under AUTO, or DIRECT): LAPACK over the dense H formed inside this call, every root.
+/// Davidson path: the lowest roots only (SIResult.iterative; davidson in reks_davidson.h).
 ///
 /// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap,
-/// together with the blocked eigendecomposition of S whenever S has a block of size > 1;
-/// the dense H the LAPACK path needs exists only inside this call. `states` sets the
-/// state-axis counts (n_store, n_print, n_prop, n_vec) and so the eigenvector rows kept.
+/// together with the blocked eigendecomposition of S whenever S has a block of size > 1.
+/// `states` sets the state-axis counts (n_store, n_print, n_prop, n_vec) and so the
+/// eigenvector rows kept; -1 = all_roots (every physical root direct, the lowest
+/// kDavidsonAllRoots on the Davidson path).
 reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cutoff,
-                           const StateRequest& states);
+                           const StateRequest& states, const SolverChoice& solver);
 
 /// Counters of the SI Hamiltonian of si_cassette: diagonal and off-diagonal
 /// terms per coupling channel, the distinct values each channel reads, FON factors,

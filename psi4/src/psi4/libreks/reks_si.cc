@@ -28,6 +28,7 @@
 
 #include "reks_si.h"
 #include "reks_si_types.h"
+#include "reks_davidson.h"
 #include "reks_math.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
@@ -228,23 +229,26 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 }
 
 namespace {
-// State-axis counts of `req` over n_physical roots (-1 = all).
-void resolve_counts(const StateRequest& req, int n_physical, SIResult& r) {
-    auto count = [&](int want) { return want < 0 ? n_physical : std::min(n_physical, want); };
+// State-axis counts of `req` over `cap` available roots; -1 = all_roots(iterative, cap).
+void resolve_counts(const StateRequest& req, int cap, bool iterative, SIResult& r) {
+    const int all = all_roots(iterative, cap);
+    auto count = [&](int want) { return want < 0 ? all : std::min(cap, want); };
     r.n_store = count(req.store);
     r.n_print = count(req.print);
     r.n_prop = std::max(r.n_store, r.n_print);
-    r.n_vec = std::min(n_physical, std::max({1, r.n_prop, count(req.rows)}));
+    r.n_vec = std::min(cap, std::max({1, r.n_prop, count(req.rows)}));
 }
 }  // namespace
 
 reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cutoff,
-                           const StateRequest& states) {
+                           const StateRequest& states, const SolverChoice& solver) {
     reks::SIResult result;
     const int n = H.n;
     result.n_states    = n;
+    result.iterative   = solver.mode == SolverChoice::Mode::Davidson ||
+                       (solver.mode == SolverChoice::Mode::Auto && n > kDirectMaxDim);
     if (n == 0) {
-        resolve_counts(states, 0, result);
+        resolve_counts(states, 0, result.iterative, result);
         result.hamiltonian = std::move(H);
         result.overlap     = std::move(S);
         return result;
@@ -271,40 +275,30 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
         max_offdiag = std::max(max_offdiag, blk_max);
     }
 
-    // generalized_diagonalize (reks_math.h) builds only the n_vec leading eigenvectors, n_vec
-    // counted over rank(S) before the ghost-root demotion below (which can only lower it);
-    // evec_stride = n for lapack_diagonalize, that column count otherwise.
-    std::vector<double> evals, evecs;
-    int evec_stride = n;
-    if (max_offdiag < 1e-12 && S.max_diagonal_deviation() < 1e-12) {
+    // S == I (numeric test): the standard problem; otherwise the generalized one through the
+    // rank-revealing canonical (Lowdin) factor of the blocked S eigendecomposition.
+    const bool s_identity = max_offdiag < 1e-12 && S.max_diagonal_deviation() < 1e-12;
+    double sigma = 0.0, mu = 0.0;
+    if (s_identity) {
         if (reports(4))
             outfile->Printf("\n  SI Eigenproblem: standard (S = I), dimension %d\n", n);
-        timer_on("REKS: si_diagonalize");
-        timer_on("REKS: si_diag_dense");
-        std::vector<double> H_dense = H.dense();
-        timer_off("REKS: si_diag_dense");
-        lapack_diagonalize_consume(std::move(H_dense), n, evals, evecs);
-        timer_off("REKS: si_diagonalize");
-        result.n_physical = n;  // S == I: full rank, every state physical.
-        result.s_rank = n;
+        result.s_rank = n;  // S == I: full rank.
     } else {
         // S is block-diagonal under the catalog's overlap graph: each block diagonalizes
         // independently; the Lowdin transform keeps that block structure.
-        const std::vector<std::vector<int>>& comps = S.blocks;
         if (result.s_evals.empty()) {
             timer_on("REKS: si_diagonalize_overlap");
             lapack_diagonalize_blocked(S, result.s_evals, result.s_evecs);
             timer_off("REKS: si_diagonalize_overlap");
         }
         const std::vector<double>& s_evals = result.s_evals;
-        const BlockedEigenvectors& s_evecs = result.s_evecs;
 
         // Directions below sigma = overlap_cutoff * s_max are truncated and marked by the
         // sentinel energy mu/sigma.
         const double s_min = *std::min_element(s_evals.begin(), s_evals.end());
         const double s_max = *std::max_element(s_evals.begin(), s_evals.end());
-        const double sigma = overlap_cutoff * s_max;
-        const double mu    = constants::SI_SENTINEL_ENERGY * sigma;
+        sigma = overlap_cutoff * s_max;
+        mu    = constants::SI_SENTINEL_ENERGY * sigma;
         result.overlap_sigma = sigma;
         int n_near_null = 0;
         for (int i = 0; i < n; ++i) {
@@ -331,19 +325,47 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
             outfile->Printf("  s_min = %.6e, s_max = %.6e\n", s_min, s_max);
         }
 
-        // n_physical = rank of S (eigenvalues > sigma).
-        result.n_physical = n - n_near_null;
-        result.s_rank = result.n_physical;
-        resolve_counts(states, result.n_physical, result);
+        result.s_rank = n - n_near_null;  // eigenvalues of S above sigma
+    }
 
+    // evals: ascending roots; eigenvectors either as LAPACK columns of evecs (stride
+    // evec_stride; generalized_diagonalize builds only the n_vec leading ones, n_vec counted
+    // over rank(S) before the ghost demotion below, which can only lower it) or, from the
+    // Davidson solver, as rows of evec_rows (n_vec x n).
+    std::vector<double> evals, evecs, evec_rows;
+    int evec_stride = n;
+    resolve_counts(states, result.s_rank, result.iterative, result);
+    if (result.iterative) {
+        DavidsonSettings ds;
+        ds.n_vec      = result.n_vec;
+        ds.tol        = solver.tol;
+        ds.degen_tol  = solver.degen_tol;
+        ds.s_identity = s_identity;
+        ds.sigma      = sigma;
+        timer_on("REKS: si_diagonalize");
+        DavidsonResult dr = davidson(H, S, result.s_evals, result.s_evecs, ds);
+        timer_off("REKS: si_diagonalize");
+        evals = std::move(dr.energies);
+        evec_rows = std::move(dr.coeffs);
+        result.n_physical = static_cast<int>(evals.size());
+    } else if (s_identity) {
         timer_on("REKS: si_diagonalize");
         timer_on("REKS: si_diag_dense");
         std::vector<double> H_dense = H.dense();
         timer_off("REKS: si_diag_dense");
-        generalized_diagonalize(std::move(H_dense), n, s_evals, s_evecs, comps, sigma, mu,
-                                result.n_vec, evals, evecs);
+        lapack_diagonalize_consume(std::move(H_dense), n, evals, evecs);
+        timer_off("REKS: si_diagonalize");
+        result.n_physical = n;  // every state physical
+    } else {
+        timer_on("REKS: si_diagonalize");
+        timer_on("REKS: si_diag_dense");
+        std::vector<double> H_dense = H.dense();
+        timer_off("REKS: si_diag_dense");
+        generalized_diagonalize(std::move(H_dense), n, result.s_evals, result.s_evecs, S.blocks,
+                                sigma, mu, result.n_vec, evals, evecs);
         timer_off("REKS: si_diagonalize");
         evec_stride = result.n_vec;
+        result.n_physical = result.s_rank;
     }
 
     // Ghost roots: a nearly dependent configuration (s just above sigma) stays in the
@@ -374,20 +396,28 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
             if (!(result.energies[i] < kSentinelFloor))
                 throw PSIEXCEPTION("reks::si::diagonalize: physical state " +
                     std::to_string(i) + " carries sentinel energy -- ordering invariant broken");
-        for (int i = result.n_physical; i < n; ++i)
+        for (int i = result.n_physical; i < static_cast<int>(result.energies.size()); ++i)
             if (!(result.energies[i] > kSentinelFloor))
                 throw PSIEXCEPTION("reks::si::diagonalize: null-space state " +
                     std::to_string(i) + " lacks sentinel energy -- ordering invariant broken");
     }
 
-    // evecs holds states as columns (LAPACK layout); coeffs holds the first n_vec as rows.
-    resolve_counts(states, result.n_physical, result);
-    result.coeffs.resize(static_cast<size_t>(result.n_vec) * n);
+    // coeffs holds the first n_vec states as rows.
+    resolve_counts(states, result.n_physical, result.iterative, result);
+    if (result.iterative) {
+        if (evec_rows.size() < static_cast<size_t>(result.n_vec) * n)
+            throw PSIEXCEPTION("reks::si::diagonalize: the Davidson solver returned fewer eigenvectors "
+                               "than the resolved state count");
+        evec_rows.resize(static_cast<size_t>(result.n_vec) * n);
+        result.coeffs = std::move(evec_rows);
+    } else {
+        result.coeffs.resize(static_cast<size_t>(result.n_vec) * n);
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < result.n_vec; ++i) {
-        double* const c_row_i = result.coeffs.data() + static_cast<size_t>(i) * n;
-        const double* const ev = evecs.data() + i;
-        for (int j = 0; j < n; ++j) c_row_i[j] = ev[static_cast<size_t>(j) * evec_stride];
+        for (int i = 0; i < result.n_vec; ++i) {
+            double* const c_row_i = result.coeffs.data() + static_cast<size_t>(i) * n;
+            const double* const ev = evecs.data() + i;
+            for (int j = 0; j < n; ++j) c_row_i[j] = ev[static_cast<size_t>(j) * evec_stride];
+        }
     }
 
     result.hamiltonian = std::move(H);

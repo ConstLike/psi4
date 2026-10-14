@@ -219,14 +219,15 @@ GradDeck make_grad_deck(const Catalog& catalog,
     GradDeck deck;
     deck.catalog = &catalog;
 
-    // Roots of list e, sorted and unique; {-1} expands to all physical roots.
+    // Roots of list e, sorted and unique; {-1} expands to all_roots of the result.
     auto roots_of = [&](const std::vector<std::vector<int>>& lists, size_t e) {
         std::vector<int> roots;
         if (e >= lists.size() || lists[e].empty()) return roots;
         roots = lists[e];
         if (roots.size() == 1 && roots[0] == -1) {
-            roots.resize(si_results[e].n_physical);
-            for (int m = 0; m < si_results[e].n_physical; ++m) roots[m] = m;
+            const int n_all = all_roots(si_results[e].iterative, si_results[e].n_physical);
+            roots.resize(n_all);
+            for (int m = 0; m < n_all; ++m) roots[m] = m;
         }
         std::sort(roots.begin(), roots.end());
         roots.erase(std::unique(roots.begin(), roots.end()), roots.end());

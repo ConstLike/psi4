@@ -57,7 +57,8 @@ std::vector<double> SIHamiltonian::dense() const {
 }
 
 void SIHamiltonian::multiply(int nv, const double* X, double* Y,
-                             std::vector<std::vector<double>>& work, const int* block_of) const {
+                             std::vector<std::vector<double>>& work, const int* block_of,
+                             bool absolute) const {
     constexpr int kChunk = 8;
     const size_t nn = static_cast<size_t>(n);
     const bool pairs = has_pairs();
@@ -103,7 +104,7 @@ void SIHamiltonian::multiply(int nv, const double* X, double* Y,
                     for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
                         const int j = col[e];
                         if (block_of != nullptr && block_of[i] == block_of[j]) continue;
-                        const double h = val[e];
+                        const double h = absolute ? std::abs(val[e]) : val[e];
                         const double* const xj = X + static_cast<size_t>(j) * nv + c0;
                         double* const bj = B + static_cast<size_t>(j) * w;
                         for (int v = 0; v < w; ++v) {
@@ -120,7 +121,8 @@ void SIHamiltonian::multiply(int nv, const double* X, double* Y,
             for (int i = 0; i < n; ++i) {
                 double* const yi = Y + static_cast<size_t>(i) * nv + c0;
                 const double* const xi = X + static_cast<size_t>(i) * nv + c0;
-                for (int v = 0; v < w; ++v) yi[v] = block_of == nullptr ? diag[i] * xi[v] : 0.0;
+                const double d = block_of != nullptr ? 0.0 : (absolute ? std::abs(diag[i]) : diag[i]);
+                for (int v = 0; v < w; ++v) yi[v] = d * xi[v];
                 for (int s = 0; s < n_thr; ++s) {
                     const double* const bi = work[s].data() + static_cast<size_t>(i) * w;
                     for (int v = 0; v < w; ++v) yi[v] += bi[v];

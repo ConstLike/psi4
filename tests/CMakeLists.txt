@@ -133,6 +133,7 @@ foreach(test_name aediis-1
                   reks-c2h4-sigrad
                   reks-grad-fd
                   reks-nac
+                  reks-si-davidson
                   )
     add_subdirectory(${test_name})
 endforeach()

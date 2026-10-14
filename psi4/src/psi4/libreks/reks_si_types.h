@@ -39,6 +39,13 @@ namespace reks {
 /// Max columns per block when printing wide SI matrices.
 inline constexpr int kSIBlockColumns = 18;
 
+/// Roots a state count of -1 ("all") stands for over `cap` available roots: every one on the
+/// direct path, the kDavidsonAllRoots lowest on the Davidson path.
+inline constexpr int kDavidsonAllRoots = 50;
+inline int all_roots(bool iterative, int cap) {
+    return iterative ? std::min(kDavidsonAllRoots, cap) : cap;
+}
+
 /// Largest active space whose SI Hamiltonian and overlap are printed and exported as dense
 /// config-space matrices; cassettes of a larger catalog print and export neither.
 inline constexpr int kSIMatrixMaxActive = 8;
@@ -145,9 +152,10 @@ struct SIHamiltonian {
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
     /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv. The transposed
     /// half of each pair scatters into per-thread buffers of n x 8 columns, reduced in thread
-    /// order; `work` holds those buffers (one per thread) across calls.
+    /// order; `work` holds those buffers (one per thread) across calls. absolute: every
+    /// element of H enters by its absolute value (with X = |X| this is the bound |H| |X|).
     void multiply(int nv, const double* X, double* Y, std::vector<std::vector<double>>& work,
-                  const int* block_of = nullptr) const;
+                  const int* block_of = nullptr, bool absolute = false) const;
 
     /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
     std::vector<double> dense() const;
@@ -194,6 +202,8 @@ struct SIResult {
     SIHamiltonian hamiltonian;       ///< H: diagonal, block tiles, and the pair slots until released
     BlockedMatrix overlap;           ///< S; nonzero only inside the catalog's overlap blocks
     int s_rank = 0;                  ///< rank of S: eigenvalues above overlap_sigma (n_states when S == I)
+    bool iterative = false;          ///< roots from the Davidson solver: energies holds the lowest computed
+                                     ///< roots only, n_physical counts the physical ones among them
     std::vector<double> s_evals;     ///< eigenvalues of S, ascending; empty when every block is 1 x 1
     BlockedEigenvectors s_evecs;     ///< eigenvectors of S by block, as lapack_diagonalize_blocked
     HamiltonianStats stats;          ///< how H was built (filled at REKS_REPORT_LEVEL >= 3)

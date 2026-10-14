@@ -1,0 +1,74 @@
+/*
+ * @BEGIN LICENSE
+ *
+ * Psi4: an open-source quantum chemistry software package
+ *
+ * Copyright (c) 2007-2025 The Psi4 Developers.
+ *
+ * The copyrights for code used from other parties are included in
+ * the corresponding files.
+ *
+ * This file is part of Psi4.
+ *
+ * Psi4 is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, version 3.
+ *
+ * Psi4 is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with Psi4; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * @END LICENSE
+ */
+
+#pragma once
+
+#include "reks_si_types.h"
+
+#include <vector>
+
+namespace psi {
+namespace reks {
+namespace si {
+
+/// What the block Davidson solver of the SI eigenproblem is asked for.
+struct DavidsonSettings {
+    int    n_vec = 1;          ///< eigenvector rows returned (the lowest roots)
+    double tol = 1e-12;        ///< residual tolerance ||A x - theta x||_2 (Eh)
+    double degen_tol = 1e-6;   ///< spacing below which roots at the edge of the computed set form one cluster
+    bool   s_identity = false; ///< S taken as I (the direct path's numeric S == I test)
+    double sigma = 0.0;        ///< null threshold on the S eigenvalues
+};
+
+/// Lowest roots of the SI eigenproblem from the block Davidson solver.
+struct DavidsonResult {
+    std::vector<double> energies;  ///< k_t computed roots, ascending (Eh)
+    std::vector<double> coeffs;    ///< n_vec x n row-major, config-space eigenvectors
+    int       n_vec = 0;
+    int       iterations = 0;
+    long long matvecs = 0;         ///< operator applications, counted per vector
+    double    max_residual = 0.0;  ///< largest verified residual of the computed roots
+    double    max_floor = 0.0;     ///< largest rounding floor phi_k of the computed roots
+};
+
+/// Lowest eigenpairs of H c = E S c through the operator A = X'^T (H - shift S) X' on the
+/// block-rotated canonical (Lowdin) basis X' (X'^T S X' = I over the active space s > sigma):
+///   per overlap block c, X_c = U_c s_c^(-1/2) (S == I: X_c = I),
+///   M_c = X_c^T (H_cc - shift S_cc) X_c = Q_c Lambda_c Q_c^T,  X'_c = X_c Q_c,
+///   A v = Lambda v + X'^T H_x X' v,  H_x = the pairs of H joining two different blocks,
+/// shift = min_i H_ii / S_ii. Block Davidson-Liu with GD+k restart and Olsen correction,
+/// convergence of every root on its verified residual at max(tol, phi_k), phi_k the
+/// componentwise rounding bound of the computed residual. s_evals / s_evecs: the blocked
+/// eigendecomposition of S (unused when s_identity).
+DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
+                        const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
+                        const DavidsonSettings& settings);
+
+}  // namespace si
+}  // namespace reks
+}  // namespace psi

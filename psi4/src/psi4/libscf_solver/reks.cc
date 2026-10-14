@@ -3052,6 +3052,12 @@ void REKS::reks_common_init() {
             "SI_REKS_OVERLAP_CUTOFF is " + std::to_string(options_.get_double("SI_REKS_OVERLAP_CUTOFF")) +
             "; it must be positive (relative cutoff on the SI overlap eigenvalues, default 1e-10).", false);
     }
+    if (!(options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE") > 0.0)) {
+        reks::report::input_error(
+            "SI_REKS_DAVIDSON_R_CONVERGENCE is " +
+            std::to_string(options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE")) +
+            "; it must be positive (residual norm in Eh, default 1e-12).", false);
+    }
 
     use_trah_ = options_.get_bool("REKS_USE_TRAH");
     use_gvb_diis_ = options_.get_bool("REKS_GVB_DIIS");
@@ -4161,9 +4167,17 @@ void REKS::compute_si() {
                                    "si_diagonalize");
                 const reks::StateRequest states{cassette.store_states, si_print_states_,
                                                 response_req.rows(k)};
+                reks::si::SolverChoice solver;
+                const std::string mode = options_.get_str("SI_REKS_SOLVER");
+                solver.mode = mode == "DIRECT"     ? reks::si::SolverChoice::Mode::Direct
+                              : mode == "DAVIDSON" ? reks::si::SolverChoice::Mode::Davidson
+                                                   : reks::si::SolverChoice::Mode::Auto;
+                solver.tol = options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE");
+                solver.degen_tol = options_.get_double("REKS_GRAD_DEGEN_TOL");
                 si_results_[k] =
                     reks::si::diagonalize(std::move(H_si), std::move(S_si),
-                                          options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states);
+                                          options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states,
+                                          solver);
                 si_results_[k].stats = h_stats;
                 // Above kSIMatrixMaxActive active orbitals the pair slots are kept only
                 // for cassettes with ordered response roots.

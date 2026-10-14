@@ -1,0 +1,67 @@
+#! REKS(6,6)/6-31G HF for the H6 chain: SI_REKS_SOLVER DAVIDSON against DIRECT on the full singlet and triplet cassettes -- roots, the S1 SI gradient, a tolerance below the rounding floor, edge-cluster growth and the -1 = 50 lowest roots rule.
+
+import json
+import numpy as np
+
+BOHR = 0.52917721067
+Z_H6 = np.array([(i - 2.5) * 2.0 for i in range(6)]) / BOHR
+SA66 = {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]}
+SI66 = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], [["full"]]],
+        "si_reks_store_states": [3, 3], "si_reks_print_states": 3, "si_reks_analysis": []}
+
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def h6():
+    rows = [f"H 0.0 0.0 {zz:.12f}" for zz in Z_H6]
+    return geometry("\n".join(["0 1"] + rows + ["units bohr", "symmetry c1", "no_com", "no_reorient"]), name="h6_chain")
+
+
+def reks(solver, options, grad=False):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    h6()
+    set_options({"basis": "6-31g", "reference": "reks", "reks": [6, 6], "reks_m_fon": 1.99999999,
+                 "scf_type": "pk", "e_convergence": 10, "d_convergence": 9, "guess": "read",
+                 "reks_use_trah": False, "reks_gvb_diis": True, "si_reks_solver": solver,
+                 **SA66, **SI66, **options})
+    run = gradient if grad else energy
+    return run("hf", restart_file=seed("h6_R2.000_6-31g"), return_wfn=True)
+
+
+def roots(wfn, K):
+    names = [n for n in wfn.array_variables() if n.endswith(f"SSR ENERGIES K={K}")]
+    return np.asarray(wfn.array_variable(names[0])).ravel()
+
+
+# Direct reference and Davidson in the same run; both from the same hot seed.
+g_dir, w_dir = reks("direct", {"si_reks_grad": [[1], []]}, grad=True)
+g_dav, w_dav = reks("davidson", {"si_reks_grad": [[1], []]}, grad=True)
+for K, label in ((0, "singlet"), (1, "triplet")):
+    E_dir, E_dav = roots(w_dir, K), roots(w_dav, K)
+    compare_integers(1, int(len(E_dav) < len(E_dir)), f"{label}: Davidson computes the lowest roots only")  #TEST
+    compare_values(E_dir[:len(E_dav)], E_dav, 1.0e-10, f"{label}: Davidson roots = direct roots")  #TEST
+compare_values(g_dir.np, g_dav.np, 1.0e-8, "S1 SI gradient: Davidson = direct")  #TEST
+
+# A tolerance below the rounding floor converges at the floor.
+_, w_floor = reks("davidson", {"si_reks_davidson_r_convergence": 1.0e-15})
+compare_values(roots(w_dir, 0)[:3], roots(w_floor, 0)[:3], 1.0e-10, "tolerance 1e-15: roots at the rounding floor")  #TEST
+
+# A cluster tolerance spanning the computed set makes it grow to the window of the ghost cut.
+_, w_grow = reks("davidson", {"reks_grad_degen_tol": 1.0})
+E_grow = roots(w_grow, 0)
+compare_integers(1, int(len(E_grow) > len(roots(w_dav, 0))), "edge cluster: the computed set grows")  #TEST
+compare_values(roots(w_dir, 0)[:len(E_grow)], E_grow, 1.0e-10, "edge cluster: grown roots = direct roots")  #TEST
+
+# -1 on a Davidson cassette = the 50 lowest roots.
+_, w_all = reks("davidson", {"si_reks_store_states": [-1, -1]})
+compare_integers(50, int(w_all.variable("SSR STORED STATES K=0")), "store -1 on Davidson: 50 lowest roots")  #TEST
+compare_values(roots(w_dir, 0)[:50], roots(w_all, 0)[:50], 1.0e-10, "store -1 on Davidson: roots = direct roots")  #TEST

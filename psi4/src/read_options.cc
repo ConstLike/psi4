@@ -1827,13 +1827,27 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             from the canonical orthogonalization and receive the sentinel
             energy. -*/
         options.add_double("SI_REKS_OVERLAP_CUTOFF", 1e-10);
+        /*- Eigensolver of the SI problem. DIRECT: LAPACK over the dense
+            Hamiltonian of the cassette, every root (memory n^2). DAVIDSON: block
+            Davidson on the sparse Hamiltonian for the lowest roots (the stored,
+            printed and ordered ones plus a margin; -1 state counts mean the 50
+            lowest), each converged to SI_REKS_DAVIDSON_R_CONVERGENCE; no n^2
+            array. AUTO: DIRECT up to 4000 configurations, DAVIDSON above. -*/
+        options.add_str("SI_REKS_SOLVER", "AUTO", "AUTO DIRECT DAVIDSON");
+        /*- Residual norm ||(A - theta) x||_2 (Eh) every Davidson root of the SI
+            problem converges to, A the SI Hamiltonian in the orthonormalized
+            configuration basis; a root whose residual stalls at the rounding
+            level of its product is accepted there and that level is printed. -*/
+        options.add_double("SI_REKS_DAVIDSON_R_CONVERGENCE", 1e-12);
         /*- Number of SI states per SI cassette whose properties are stored on
             the wavefunction (array variables, and through them Molden and cube
             files): one integer per cassette, entry t = the t-th SI cassette as
             typed (as in SI_REKS_GRAD); 0 = none,
-            -1 = all. The SI Hamiltonian, overlap and eigenproblem are built at
-            the full cassette dimension and SSR ENERGIES always carries every
-            physical root. State properties are computed for the first
+            -1 = all (on a cassette solved by Davidson, see SI_REKS_SOLVER: the
+            50 lowest roots). The SI Hamiltonian, overlap and eigenproblem are
+            built at the full cassette dimension; SSR ENERGIES carries every
+            physical root on the direct path and the computed lowest roots on
+            the Davidson path. State properties are computed for the first
             max(SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES) states only; the
             stored arrays hold the first SI_REKS_STORE_STATES of them and the
             pairs among them. Config-space arrays (SSR COEFFICIENTS, SSR
@@ -1857,7 +1871,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             atomic charges, bond indices) and every pair table (transitions,
             moments, transition charges, NTO, exciton and fragment descriptors)
             lists the first SI_REKS_PRINT_STATES states and all pairs I < J
-            among them; 0 = none, -1 = all. Independent of
+            among them; 0 = none, -1 = all (the 50 lowest on a Davidson
+            cassette, see SI_REKS_SOLVER). Independent of
             SI_REKS_STORE_STATES (what is stored): properties are computed for
             the larger of the two. The Adiabatic states table lists every state
             with properties or an ordered root. -*/
