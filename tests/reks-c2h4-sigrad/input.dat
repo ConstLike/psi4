@@ -258,6 +258,8 @@ compare_integers(1, int("h2_tripletgrad.no.S1_cassette0.molden" in files), "sing
 e_s = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
 set si_reks_configs [[[0]], [[0, 1]]]
 set si_reks_2spin [2, 0]
+set si_reks_grad [[0], []]
+set si_reks_property_for [["T1"], []]
 e_typed, wfn2 = energy('bhhlyp', return_wfn=True)
 compare_values(e_t1, wfn2.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "triplet typed first: still K=1")  #TEST
 compare_values(e_s, wfn2.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "triplet typed first: singlets still K=0")  #TEST

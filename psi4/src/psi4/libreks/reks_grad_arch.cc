@@ -139,15 +139,16 @@ void diag_dH_all(const Cassette& cassette, int K,
 }
 
 std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
-                                  const std::vector<NacOrder>& nac_orders) {
-    for (size_t e = 0; e < orders.size(); ++e)
-        if (!orders[e].empty())
-            return {static_cast<int>(e), orders[e][0] == -1 ? 0 : orders[e][0]};
-    for (size_t e = 0; e < nac_orders.size(); ++e) {
-        if (nac_orders[e].pairs.empty()) continue;
+                                  const std::vector<NacOrder>& nac_orders,
+                                  const std::vector<int>& order) {
+    for (int e : order)
+        if (e < static_cast<int>(orders.size()) && !orders[e].empty())
+            return {e, orders[e][0] == -1 ? 0 : orders[e][0]};
+    for (int e : order) {
+        if (e >= static_cast<int>(nac_orders.size()) || nac_orders[e].pairs.empty()) continue;
         int m = nac_orders[e].pairs[0][0];
         for (const std::array<int, 2>& p : nac_orders[e].pairs) m = std::min({m, p[0], p[1]});
-        return {static_cast<int>(e), m};
+        return {e, m};
     }
     return {-1, -1};
 }
@@ -170,7 +171,8 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
-                        const std::vector<NacOrder>& nac_orders) {
+                        const std::vector<NacOrder>& nac_orders,
+                        const std::vector<int>& order) {
     if (si_cassettes.size() != si_results.size()) {
         throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
@@ -347,7 +349,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                   return a.root < b.root;
               });
 
-    const std::array<int, 2> follow = followed_state(orders, nac_orders);
+    const std::array<int, 2> follow = followed_state(orders, nac_orders, order);
     deck.followed = -1;
     for (size_t t = 0; t < deck.targets.size(); ++t)
         if (deck.targets[t].cassette == follow[0] && deck.targets[t].root == follow[1])

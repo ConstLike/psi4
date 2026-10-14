@@ -1907,21 +1907,24 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             "-", rows and tables without such a change are omitted. -*/
         options.add_double("SI_REKS_ANALYSIS_CHANGE_MIN", 0.1);
         /*- SI state targeting, the single REKS surface-selection option:
-            list-of-lists mirroring SI_REKS_CONFIGS. Inner list e = the
-            0-indexed adiabatic physical roots of SI cassette e (sorted by
-            energy, 0 = ground) whose gradients are ordered; [] = none for
+            list-of-lists mirroring SI_REKS_CONFIGS. Inner list t = the
+            0-indexed adiabatic physical roots of the t-th SI cassette as typed
+            in SI_REKS_CONFIGS (groups in SI_REKS_2SPIN order: with
+            SI_REKS_2SPIN [2, 0], list 0 is the triplet cassette), sorted by
+            energy, 0 = ground, whose gradients are ordered; [] = none for
             that cassette, [-1] = all physical roots. The FIRST-LISTED root of
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE e". Relaxed
+            is published as "SSR ROOT m GRADIENT CASSETTE K", K the printed
+            cassette index (ascending 2S, as in "SSR ENERGIES K=K"). Relaxed
             properties of a root are ordered separately, by
             SI_REKS_PROPERTY_FOR; when the followed root is among them, the
             driver sets its relaxed dipole as CURRENT DIPOLE, otherwise
             CURRENT DIPOLE is unset. Not set while SI_REKS_NAC lists pairs:
-            list e = the ascending pair roots of SI_REKS_NAC element e, so the
-            followed target is the lowest pair root of the first cassette with
-            pairs. Set with every list empty: no root ordered, SI_REKS_NAC pair
+            list e is taken as the ascending pair roots of SI_REKS_NAC element
+            e, so the followed target is the lowest pair root of the first
+            cassette with pairs. Set with every list empty: no root ordered, SI_REKS_NAC pair
             roots still join the deck as partners and the same followed rule
             applies. Not set and no SI_REKS_NAC pairs = SA ensemble, no
             gradient deck. Example: set si_reks_grad [[1, 0], []]
@@ -1929,14 +1932,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add("SI_REKS_GRAD", new ArrayType());
         /*- SI states whose properties are computed on the relaxed density
             P^r of the CP-REKS response, in energy() and gradient() alike:
-            list-of-lists mirroring SI_REKS_CONFIGS, inner list e = the states
-            of SI cassette e, [] = none. Entries are root indices (0-based, as
-            in SI_REKS_GRAD) or strings of labels, ranges a..b and lists a,b
-            mixed: "S0..5", "S0,S4", "0..3", "T1..3". A label is the spin letter
+            list-of-lists mirroring SI_REKS_CONFIGS, inner list t = the states
+            of the t-th typed SI cassette (as in SI_REKS_GRAD), [] = none.
+            Entries are root indices (0-based, as in SI_REKS_GRAD) or strings
+            of labels, ranges a..b and lists a,b mixed: "S0..5", "S0,S4", "0..3", "T1..3". A label is the spin letter
             of the cassette (S, T, Q, Sp, N, U, Tr for 2S = 0, 2, ..., 12)
             with the singlet roots counted from S0 and every other multiplicity
             from 1 (root k = T{k+1}); a letter of another spin is an input
-            error. Each state publishes "SSR ROOT k RELAXED DENSITY CASSETTE e"
+            error. Each state publishes (e = the printed cassette index K)
+            "SSR ROOT k RELAXED DENSITY CASSETTE e"
             (AO), "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +
             electronic), "SSR ROOT k RELAXED QUADRUPOLES CASSETTE e" (1 x 6,
             xx,xy,xz,yy,yz,zz, e a0^2, origin 0), "SSR ROOT k RELAXED MULLIKEN
@@ -1968,10 +1972,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             residual reached. -*/
         options.add_int("REKS_CPREKS_MAXITER", 200);
         /*- SI nonadiabatic coupling requests: list-of-lists mirroring
-            SI_REKS_CONFIGS. Element e = the pairs of SI cassette e: a list of
-            [I, J] entries, each naming two distinct 0-indexed adiabatic
-            physical roots of cassette e (sorted by energy, 0 = ground), [] =
-            none, or the string ALL = every pair over the roots of cassette e
+            SI_REKS_CONFIGS. Element t = the pairs of the t-th typed SI
+            cassette (as in SI_REKS_GRAD): a list of [I, J] entries, each
+            naming two distinct 0-indexed adiabatic physical roots of that
+            cassette (sorted by energy, 0 = ground), [] = none, or the string ALL = every pair over the roots of that cassette
             ordered in SI_REKS_GRAD. Missing trailing elements = no pairs.
             Every cassette's pairs are solved in one CP-REKS response; pairs
             across cassettes are not formed. Example: set si_reks_nac
@@ -1982,9 +1986,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             pair roots of each cassette (see SI_REKS_GRAD). SI_REKS_GRAD set:
             pair roots it does not order join the deck as partner targets,
             exempt from the REKS_GRAD_DEGEN_TOL guard (the pair coupling
-            primitives stay well-defined at a degeneracy). Duplicate pairs collapse to
-            the first listing; the reverse coupling is minus the computed one.
-            Each pair (I, J) of cassette e publishes the natom x 3 arrays (1/bohr)
+            primitives stay well-defined at a degeneracy). Duplicate pairs
+            collapse to the first listing; the reverse coupling is minus the
+            computed one. Each pair (I, J) publishes (e = the printed cassette
+            index K) the natom x 3 arrays (1/bohr)
             "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (model + residual;
             its sign follows the SI eigenvector phases),
             "SSR NAC MODEL I J CASSETTE e" (Hellmann-Feynman part) and

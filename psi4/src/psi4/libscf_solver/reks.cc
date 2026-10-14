@@ -1158,7 +1158,7 @@ void REKS::finalize() {
 
     if (!si_cassettes_.empty()) {
         {
-            // Entry i = the cassette's position in SI_REKS_CONFIGS (0..N-1).
+            // Entry i = canonical cassette index K (ascending 2S; "SSR ... K=i").
             const int N = static_cast<int>(si_cassettes_.size());
             auto list = std::make_shared<Matrix>("SSR SI LIST", 1, N);
             for (int i = 0; i < N; ++i)
@@ -1225,11 +1225,7 @@ void REKS::finalize() {
         }
 
         bool mo_consistency_printed = false;
-        reks::report::EnergyReference e_ref;
-        e_ref.K = si_print_order_.front();
-        e_ref.spin2 = cassette_spin2(si_cassettes_[e_ref.K]);
-        e_ref.E = si_results_[e_ref.K].energies.front();
-        e_ref.n_cassettes = static_cast<int>(si_cassettes_.size());
+        const reks::report::EnergyReference e_ref = si_energy_reference();
         post_si_reuse_ = PostSiReuse{};
         post_si_reuse_.rho_adiab.resize(si_cassettes_.size());
         post_si_reuse_.active_occ.resize(si_cassettes_.size());
@@ -3626,26 +3622,38 @@ REKS::SweepTarget REKS::build_sa_sweep_target() {
 }
 
 // SI_REKS_GRAD / SI_REKS_PROPERTY_FOR / SI_REKS_NAC -> per-cassette root, state and pair
-// lists; a scalar where a list belongs is an input error.
+// lists; a scalar where a list belongs is an input error. Option element t names the t-th
+// cassette as typed (SI_REKS_CONFIGS / SI_REKS_2SPIN group order) and is stored at its
+// canonical index si_print_order_[t].
+reks::report::EnergyReference REKS::si_energy_reference() const {
+    reks::report::EnergyReference ref;
+    ref.K = si_print_order_.front();
+    ref.spin2 = cassette_spin2(si_cassettes_[ref.K]);
+    ref.E = si_results_[ref.K].energies.front();
+    ref.n_cassettes = static_cast<int>(si_cassettes_.size());
+    return ref;
+}
+
 REKS::ResponseRequest REKS::parse_response_request() const {
     ResponseRequest req;
+    req.order = si_print_order_;
+    const size_t n_cass = si_cassettes_.size();
     {
         Data& src = options_["SI_REKS_GRAD"];
         const int n = static_cast<int>(src.size());
-        if (n > static_cast<int>(si_cassettes_.size()))
+        if (n > static_cast<int>(n_cass))
             reks::report::input_error("SI_REKS_GRAD: " + std::to_string(n) + " order list(s) for " +
-                                      std::to_string(si_cassettes_.size()) + " SI cassette(s).");
-        req.grad_orders.reserve(n);
-        for (int i = 0; i < n; ++i) {
-            if (src[i].type() != "array")
-                reks::report::input_error("SI_REKS_GRAD: element " + std::to_string(i) +
+                                      std::to_string(n_cass) + " SI cassette(s).");
+        if (n > 0) req.grad_orders.resize(n_cass);
+        for (int t = 0; t < n; ++t) {
+            if (src[t].type() != "array")
+                reks::report::input_error("SI_REKS_GRAD: element " + std::to_string(t) +
                                           " is not a list; SI_REKS_GRAD lists the roots of each SI "
                                           "cassette, [[k, ...], ...].");
-            std::vector<int> roots;
-            const int n_inner = static_cast<int>(src[i].size());
+            std::vector<int>& roots = req.grad_orders[si_print_order_[t]];
+            const int n_inner = static_cast<int>(src[t].size());
             roots.reserve(n_inner);
-            for (int j = 0; j < n_inner; ++j) roots.push_back(src[i][j].to_integer());
-            req.grad_orders.push_back(std::move(roots));
+            for (int j = 0; j < n_inner; ++j) roots.push_back(src[t][j].to_integer());
         }
     }
     {
@@ -3656,25 +3664,29 @@ REKS::ResponseRequest REKS::parse_response_request() const {
                 reks::report::input_error("SI_REKS_PROPERTY_FOR: element " + std::to_string(e) +
                                           " is not a list; SI_REKS_PROPERTY_FOR lists the states of "
                                           "each SI cassette, [[\"S1\", ...], ...].");
-        if (n > static_cast<int>(si_cassettes_.size()))
+        if (n > static_cast<int>(n_cass))
             reks::report::input_error("SI_REKS_PROPERTY_FOR: " + std::to_string(n) +
-                                      " list(s) for " + std::to_string(si_cassettes_.size()) +
+                                      " list(s) for " + std::to_string(n_cass) +
                                       " SI cassette(s).");
-        for (int e = 0; e < n; ++e)
-            req.prop_orders.push_back(parse_state_list(src[e], cassette_spin2(si_cassettes_[e]), e));
+        if (n > 0) req.prop_orders.resize(n_cass);
+        for (int t = 0; t < n; ++t) {
+            const int c = si_print_order_[t];
+            req.prop_orders[c] = parse_state_list(src[t], cassette_spin2(si_cassettes_[c]), t);
+        }
     }
-    // SI_REKS_NAC: element e = the coupling pairs of SI cassette e, a list of
+    // SI_REKS_NAC: element t = the coupling pairs of the t-th typed SI cassette, a list of
     // [I, J] root pairs or the string ALL.
     {
         Data& src = options_["SI_REKS_NAC"];
         const int n = static_cast<int>(src.size());
-        if (n > static_cast<int>(si_cassettes_.size()))
+        if (n > static_cast<int>(n_cass))
             reks::report::input_error("SI_REKS_NAC: " + std::to_string(n) + " list(s) for " +
-                                      std::to_string(si_cassettes_.size()) + " SI cassette(s).");
+                                      std::to_string(n_cass) + " SI cassette(s).");
         const std::string form = "; SI_REKS_NAC lists the pairs of each SI cassette, "
                                  "[[[I, J], ...], ...], or ALL in place of a cassette's list.";
-        req.nac_orders.resize(n);
+        if (n > 0) req.nac_orders.resize(n_cass);
         for (int e = 0; e < n; ++e) {
+            reks::studio::grad::NacOrder& order = req.nac_orders[si_print_order_[e]];
             const std::string t = src[e].type();
             if (t == "string" || t == "istring") {
                 std::string s = src[e].to_string();
@@ -3683,7 +3695,7 @@ REKS::ResponseRequest REKS::parse_response_request() const {
                 if (s != "ALL")
                     reks::report::input_error("SI_REKS_NAC: unknown entry '" + src[e].to_string() +
                                               "' for cassette " + std::to_string(e) + form);
-                req.nac_orders[e].all = true;
+                order.all = true;
             } else if (t == "array") {
                 for (int i = 0; i < static_cast<int>(src[e].size()); ++i) {
                     const std::string where =
@@ -3693,8 +3705,7 @@ REKS::ResponseRequest REKS::parse_response_request() const {
                     if (src[e][i].size() != 2)
                         reks::report::input_error(where + " has " + std::to_string(src[e][i].size()) +
                                                   " element(s); a state pair is [I, J].");
-                    req.nac_orders[e].pairs.push_back(
-                        {src[e][i][0].to_integer(), src[e][i][1].to_integer()});
+                    order.pairs.push_back({src[e][i][0].to_integer(), src[e][i][1].to_integer()});
                 }
             } else {
                 reks::report::input_error("SI_REKS_NAC: entry " + std::to_string(e) +
@@ -3791,16 +3802,16 @@ void REKS::print_requests(const ResponseRequest& req) const {
         if (props) {
             buf.push_back('\n');
             std::vector<std::vector<std::string>> rows;
-            for (size_t e = 0; e < req.prop_orders.size(); ++e)
-                if (!req.prop_orders[e].empty())
-                    rows.push_back({std::to_string(e), states(static_cast<int>(e), req.prop_orders[e])});
+            for (int e : req.order)
+                if (e < static_cast<int>(req.prop_orders.size()) && !req.prop_orders[e].empty())
+                    rows.push_back({std::to_string(e), states(e, req.prop_orders[e])});
             request_table({"Cassette", "States"}, rows);
         }
     }
 
     const bool nac = req.any_nac();
     const std::array<int, 2> follow =
-        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders);
+        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order);
     if (follow[0] >= 0) {
         auto roots_of = [&](int e) {
             return e < static_cast<int>(req.grad_orders.size()) ? req.grad_orders[e]
@@ -3811,7 +3822,8 @@ void REKS::print_requests(const ResponseRequest& req) const {
             std::max(req.grad_orders.size(), req.nac_orders.size()));
         std::vector<std::string> pairs(n_rows);
         std::vector<std::array<int, 2>> partners;
-        for (int e = 0; e < static_cast<int>(req.nac_orders.size()); ++e) {
+        for (int e : req.order) {
+            if (e >= static_cast<int>(req.nac_orders.size())) continue;
             const auto& o = req.nac_orders[e];
             if (o.all) pairs[e] = "all pairs of the gradient states";
             const std::vector<int> g = roots_of(e);
@@ -3837,7 +3849,8 @@ void REKS::print_requests(const ResponseRequest& req) const {
             return s;
         };
         std::vector<std::vector<std::string>> rows;
-        for (int e = 0; e < n_rows; ++e) {
+        for (int e : req.order) {
+            if (e >= n_rows) continue;
             const std::vector<int> roots = roots_of(e);
             if (roots.empty() && pairs[e].empty()) continue;
             const std::string s = roots.empty() ? "-" : marked_states(e, roots);
@@ -4180,7 +4193,7 @@ void REKS::compute_si() {
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
                 catalog_, sa_cassette_, si_cassettes_, si_pools_, si_results_, req.grad_orders,
-                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders);
+                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders, req.order);
             grad_deck_built_ = true;
         }
     }
@@ -4935,10 +4948,9 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     if (options_.get_bool("REKS_EKT")) {
         const std::vector<std::string> ekt_mo_labels = reks::report::mo_labels(report_frame());
         // Reference of the cation scale: the lowest state of the first printed cassette.
-        const int K_ref = si_print_order_.front();
-        const double E_ref = si_results_[K_ref].energies.front();
-        const std::string ref_label =
-            reks::report::state_label(cassette_spin2(si_cassettes_[K_ref]), 0, K_ref);
+        const reks::report::EnergyReference ref = si_energy_reference();
+        const double E_ref = ref.E;
+        const std::string ref_label = reks::report::state_label(ref.spin2, 0, ref.K);
         std::vector<reks::ekt::EktState> section;
         reks::rdm::DiabaticRdm rho_diab;
         for (size_t i = 0; i < props.size(); ++i) {

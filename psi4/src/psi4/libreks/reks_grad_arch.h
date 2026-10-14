@@ -431,22 +431,22 @@ struct NacOrder {
 /// The followed state of a request as (cassette, root), {-1, -1} = the SA
 /// ensemble: the FIRST-LISTED root of the first nonempty gradient order list
 /// ({-1} = all -> root 0), else the lowest pair root of the first cassette
-/// with listed pairs.
+/// with listed pairs; "first" walks the cassettes in `order` (the typed order).
 std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
-                                  const std::vector<NacOrder>& nac_orders);
+                                  const std::vector<NacOrder>& nac_orders,
+                                  const std::vector<int>& order);
 
 /// Build the response deck. orders[e] lists the gradient roots of cassette e,
 /// prop_orders[e] the property roots ({-1} = all physical roots in either);
 /// a root in both is one target with both flags. The followed target is
-/// followed_state(orders, nac_orders); a deck without gradient or NAC targets
+/// followed_state(orders, nac_orders, order); a deck without gradient or NAC targets
 /// has followed = -1. Targets are stored sorted by (cassette, root).
 /// Validates every root against its cassette's n_physical, warns on
 /// quasi-degenerate roots (|E_m - E_k| < degen_tol against any other physical
 /// root), and derives the v-range per run sector s: SA variables over
 /// sa_cassette.geminals_active(s, gen), relax variables via
 /// fon_relax::relax_groups over relax_pools[s] with that sector's SA geminals
-/// frozen -- the sets the SCF and the post-SCF fon_relax of sector s move.
-/// relax_pools[s] is the union of the SI cassettes of run sector s (empty when
+/// frozen. relax_pools[s] is the union of the SI cassettes of run sector s (empty when
 /// the sector has none).
 ///
 /// nac_orders[e] lists the coupling pairs of SI cassette e; nac_pairs are
@@ -464,7 +464,8 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& orders,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
-                        const std::vector<NacOrder>& nac_orders = {});
+                        const std::vector<NacOrder>& nac_orders,
+                        const std::vector<int>& order);
 
 }  // namespace grad
 }  // namespace studio

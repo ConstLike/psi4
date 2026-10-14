@@ -110,6 +110,9 @@ class REKS : public HF {
     /// The lowest root of si_print_order_[0] is the energy reference of every SI table.
     std::vector<int> si_print_order_;
 
+    /// The lowest root of the first typed SI cassette, si_print_order_[0].
+    [[nodiscard]] reks::report::EnergyReference si_energy_reference() const;
+
     /// SI_REKS_PRINT_STATES: states per cassette the per-state and pair tables print (0 = all).
     int si_print_states_ = 5;
 
@@ -263,11 +266,14 @@ class REKS : public HF {
     [[nodiscard]] bool si_response_requested() const;
 
     /// SI_REKS_GRAD roots, SI_REKS_PROPERTY_FOR states (labels resolved against each
-    /// cassette's spin) and SI_REKS_NAC pairs, one list per SI cassette.
+    /// cassette's spin) and SI_REKS_NAC pairs, one list per SI cassette, indexed by the
+    /// canonical cassette index; the option element t (typed order) lands on cassette
+    /// order[t] = si_print_order_[t].
     struct ResponseRequest {
         std::vector<std::vector<int>> grad_orders;
         std::vector<std::vector<int>> prop_orders;
         std::vector<reks::studio::grad::NacOrder> nac_orders;
+        std::vector<int> order;
         [[nodiscard]] bool any_properties() const {
             for (const auto& r : prop_orders)
                 if (!r.empty()) return true;
@@ -302,11 +308,11 @@ class REKS : public HF {
     };
     [[nodiscard]] ResponseRequest parse_response_request() const;
 
-    /// The followed SI state (cassette, root) of SI_REKS_GRAD / SI_REKS_NAC, the
-    /// state make_grad_deck follows; {-1, -1} = the SA ensemble.
+    /// The followed SI state (cassette, root) of SI_REKS_GRAD / SI_REKS_NAC;
+    /// {-1, -1} = the SA ensemble.
     [[nodiscard]] std::array<int, 2> followed_state() const {
         const ResponseRequest req = parse_response_request();
-        return reks::studio::grad::followed_state(req.grad_orders, req.nac_orders);
+        return reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order);
     }
 
     /// "State analysis" (SI_REKS_ANALYSIS tasks, SI_REKS_PROPERTY_FOR, REKS_EKT, the property
