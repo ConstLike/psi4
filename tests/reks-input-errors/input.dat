@@ -342,7 +342,7 @@ psi4.core.clean_options()
 names = [row[1] for row in psi4.core.reks_config_catalog(2, 2)]
 compare_strings("PPS1 OSS1 DES1 T1", " ".join(names), "reks_config_catalog(2,2) names")  #TEST
 compare_integers(30, len(psi4.core.reks_config_catalog(4, 4, 4)), "reks_config_catalog(4,4,4) size")  #TEST
-for label, args, wants in [("catalog_not_installed", (10, 10), ["reks1010.bin", "PSI4_REKS_CATALOG"]),  #TEST
+for label, args, wants in [("catalog_not_installed", (14, 14), ["reks1414.bin", "PSI4_REKS_CATALOG"]),  #TEST
                            ("catalog_no_manifold", (4, 4, 6), ["2S=6", "available 2S: 0, 2, 4"])]:  #TEST
     try:  #TEST
         psi4.core.reks_config_catalog(*args)  #TEST
