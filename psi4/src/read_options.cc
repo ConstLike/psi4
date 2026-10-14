@@ -1838,7 +1838,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             stored arrays hold the first SI_REKS_STORE_STATES of them and the
             pairs among them. Config-space arrays (SSR COEFFICIENTS, SSR
             HAMILTONIAN, SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are
-            exported from REKS_REPORT_LEVEL 3 up. An entry may not exceed its
+            exported from REKS_REPORT_LEVEL 3 up, SSR HAMILTONIAN and SSR OVERLAP
+            SPARSE up to 8 active orbitals only. An entry may not exceed its
             cassette's dimension; every count is clamped to the physical state
             count. Absent: all states, except that a cassette of 6 or more
             active orbitals whose dimension exceeds 10 stores its first 10
@@ -2116,9 +2117,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             of the SI Hamiltonian (terms per coupling channel) and the wavefunction
             arrays over the config axis (SSR COEFFICIENTS, SSR HAMILTONIAN,
             SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are quadratic in the
-            cassette dimension), 4 = per-iteration traces, pool maps, solver internals,
+            cassette dimension; SSR HAMILTONIAN and SSR OVERLAP SPARSE up to 8 active
+            orbitals only), 4 = per-iteration traces, pool maps, solver internals,
             the microstate energies of each cassette sorted by energy and SI matrices
-            wider than 150 configs, 5 = matrices over the config,
+            wider than 150 configs (H and S up to 8 active orbitals), 5 = matrices over the config,
             microstate and orbital axes. Default 2. -*/
         options.add_int("REKS_REPORT_LEVEL", 2);
         /*- Enable the TRAH solver, a trust-region Newton step on the joint active-active

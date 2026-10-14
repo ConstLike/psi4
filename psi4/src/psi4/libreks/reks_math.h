@@ -167,22 +167,6 @@ inline OvRangeBasis ov_range_basis(const double* const* Mp, int no, int nv) {
     return out;
 }
 
-/// Eigenvectors of a block-diagonal matrix, kept one block at a time: component c owns
-/// `data[off[c] .. off[c+1])` as a b_c x b_c row-major matrix, and global eigenvector j is
-/// its column `local_col[j]`, nonzero only on the rows comps[block_of[j]]. Dense storage
-/// would be n x n; this is sum_c b_c^2, far smaller whenever the b_c stay well below n.
-struct BlockedEigenvectors {
-    std::vector<double> data;
-    std::vector<size_t> off;        ///< nb + 1 offsets into data
-    std::vector<int>    block_of;   ///< n entries: eigenvector -> component
-    std::vector<int>    local_col;  ///< n entries: eigenvector -> its column in that component
-
-    /// Row `row` of component c, i.e. the coefficients of comps[c][row] over c's eigenvectors.
-    const double* block_row(int c, int row, int b) const {
-        return data.data() + off[c] + static_cast<size_t>(row) * b;
-    }
-};
-
 /// Diagonalize a real symmetric matrix stored by its blocks. Each block's eigenvectors,
 /// zero outside the block, are eigenvectors of the whole matrix, so blocks solve
 /// independently at cost sum(b^3) instead of n^3. A partition coarser than the nonzeros
@@ -244,18 +228,16 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
     }
 }
 
-/// Diagonalize a real symmetric matrix via LAPACK C_DSYEVD (divide and conquer).
+/// Diagonalize a real symmetric matrix via LAPACK C_DSYEVD (divide and conquer), working in
+/// the buffer `a` (row-major n x n; symmetric, so no transpose), which it overwrites and frees.
 /// Eigenvalues ascending; eigenvectors[i*n + j] = i-th component of the j-th eigenvector.
-/// Input A is not modified. Throws on LAPACK failure.
-inline void lapack_diagonalize(const double* A, int n,
-                               std::vector<double>& eigenvalues,
-                               std::vector<double>& eigenvectors) {
+/// Throws on LAPACK failure.
+inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
+                                       std::vector<double>& eigenvalues,
+                                       std::vector<double>& eigenvectors) {
     eigenvalues.assign(n, 0.0);
     eigenvectors.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
     if (n == 0) return;
-
-    // C_DSYEVD overwrites its input; A is symmetric, so the row-major copy needs no transpose.
-    std::vector<double> a(A, A + static_cast<size_t>(n) * static_cast<size_t>(n));
 
     // Divide and conquer needs 2n^2 + 6n + 1 doubles of workspace, and LAPACK takes lwork
     // as a 32-bit int: past n = 32768 the request cannot be expressed at all. QR iteration
@@ -296,6 +278,15 @@ inline void lapack_diagonalize(const double* A, int n,
         const double* const col_i = a.data() + i;
         for (int j = 0; j < n; ++j) row_i[j] = col_i[static_cast<size_t>(j) * n];
     }
+    std::vector<double>().swap(a);
+}
+
+/// lapack_diagonalize_consume on a copy of A; A is not modified.
+inline void lapack_diagonalize(const double* A, int n,
+                               std::vector<double>& eigenvalues,
+                               std::vector<double>& eigenvectors) {
+    lapack_diagonalize_consume(std::vector<double>(A, A + static_cast<size_t>(n) * static_cast<size_t>(n)),
+                               n, eigenvalues, eigenvectors);
 }
 
 /// Canonical orthonormal basis of the span of columns [c0, c0 + m) of V (n x n, row-major,
@@ -607,15 +598,15 @@ inline void diis_constrained_lstsq_svd(const double* Fcol, int es, int m,
 /// sentinel value (mu/sigma) with eigvec set to the S-null direction, giving
 /// c^T S c ~ 0.
 ///
-/// H_in: row-major n*n symmetric (not destroyed). Eigenvalues are sized n; eigenvectors
-/// are n x n_out, holding only the `n_out` leading columns: physical roots up to n_out,
-/// then null directions from column na on. The full n x n form is n_out = n.
+/// H_in: row-major n*n symmetric; freed once Hp is formed. Eigenvalues are sized n;
+/// eigenvectors are n x n_out, holding only the `n_out` leading columns: physical roots
+/// up to n_out, then null directions from column na on. The full n x n form is n_out = n.
 /// s_evals/s_evecs are the S eigendecomposition and `comps` the block structure it came
 /// out of -- all three are what lapack_diagonalize_blocked returns.
 /// An S eigenvector is zero outside its own block, so X is block-structured and every
 /// product below runs on b_c x p_c factors: the transform costs sum_c b_c*p_c per column
 /// instead of the dense n*na, and only the na x na eigenproblem stays dense.
-inline void generalized_diagonalize(double* H_in, int n,
+inline void generalized_diagonalize(std::vector<double>&& H_in, int n,
                                      const std::vector<double>& s_evals,
                                      const BlockedEigenvectors& s_evecs,
                                      const std::vector<std::vector<int>>& comps,
@@ -692,12 +683,12 @@ inline void generalized_diagonalize(double* H_in, int n,
 
                     // A single component covers every row and column in order, so H is
                     // already the tile.
-                    double* Hab = H_in;
+                    double* Hab = H_in.data();
                     int ldh = n;
                     if (nb > 1) {
                         H_tile.assign(static_cast<size_t>(ba) * bb, 0.0);
                         for (int r = 0; r < ba; ++r) {
-                            const double* const h_row = H_in + static_cast<size_t>(idx_a[r]) * n;
+                            const double* const h_row = H_in.data() + static_cast<size_t>(idx_a[r]) * n;
                             double* const dst = H_tile.data() + static_cast<size_t>(r) * bb;
                             for (int s = 0; s < bb; ++s) dst[s] = h_row[idx_b[s]];
                         }
@@ -713,9 +704,10 @@ inline void generalized_diagonalize(double* H_in, int n,
                 }
             }
         }
+        std::vector<double>().swap(H_in);
 
         // Symmetrize: FP noise can break exact symmetry. Load-bearing, not hygiene --
-        // lapack_diagonalize hands this row-major buffer to a column-major C_DSYEV with
+        // lapack_diagonalize_consume hands this row-major buffer to a column-major C_DSYEV with
         // uplo='U', which physically reads the lower triangle.
 #pragma omp parallel for schedule(guided)
         for (int i = 0; i < na; ++i) {
@@ -732,7 +724,7 @@ inline void generalized_diagonalize(double* H_in, int n,
 
         std::vector<double> hp_evals, hp_evecs;
         timer_on("REKS: si_diag_eigen");
-        lapack_diagonalize(Hp.data(), na, hp_evals, hp_evecs);
+        lapack_diagonalize_consume(std::move(Hp), na, hp_evals, hp_evecs);
         timer_off("REKS: si_diag_eigen");
 
         // c = X cp; column j of eigenvectors is the j-th physical eigvec in n-dim. Block c

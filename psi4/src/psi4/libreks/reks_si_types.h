@@ -39,6 +39,10 @@ namespace reks {
 /// Max columns per block when printing wide SI matrices.
 inline constexpr int kSIBlockColumns = 18;
 
+/// Largest active space whose SI Hamiltonian and overlap are printed and exported as dense
+/// config-space matrices; cassettes of a larger catalog print and export neither.
+inline constexpr int kSIMatrixMaxActive = 8;
+
 /// Default store count of an SI cassette when SI_REKS_STORE_STATES is absent: cassettes of
 /// kStoreCapMinActive or more active orbitals whose dimension exceeds kStoreCapStates
 /// store their first kStoreCapStates states; every other cassette stores all of them.
@@ -103,6 +107,59 @@ struct BlockedMatrix {
     }
 };
 
+/// Eigenvectors of a block-diagonal matrix, kept one block at a time: component c owns
+/// `data[off[c] .. off[c+1])` as a b_c x b_c row-major matrix, and global eigenvector j is
+/// its column `local_col[j]`, nonzero only on the rows comps[block_of[j]]. Storage is
+/// sum_c b_c^2 instead of n^2.
+struct BlockedEigenvectors {
+    std::vector<double> data;
+    std::vector<size_t> off;        ///< nb + 1 offsets into data
+    std::vector<int>    block_of;   ///< n entries: eigenvector -> component
+    std::vector<int>    local_col;  ///< n entries: eigenvector -> its column in that component
+
+    /// Row `row` of component c, i.e. the coefficients of comps[c][row] over c's eigenvectors.
+    const double* block_row(int c, int row, int b) const {
+        return data.data() + off[c] + static_cast<size_t>(row) * b;
+    }
+};
+
+/// SI Hamiltonian over the n configurations of a cassette, stored sparse.
+///   diag[i]                         = H_ii
+///   row i, slots row_ptr[i] .. row_ptr[i+1]: the in-cassette pairs the catalog stores under the
+///   row of K_indices[i], in the order the pair cursor visits them, col = partner j (j < i
+///   possible), val = H_ij. Each unordered pair holds one slot, zero values included, so the
+///   k-th j >= 0 pair of a cursor walk over row i sits at slot row_ptr[i] + k.
+///   blocks                          = H restricted to the overlap blocks of S (same layout),
+///   diagonal and every pair inside one block.
+struct SIHamiltonian {
+    int n = 0;
+    std::vector<double> diag;
+    std::vector<size_t> row_ptr;
+    std::vector<int>    col;
+    std::vector<double> val;
+    BlockedMatrix       blocks;
+
+    size_t nnz() const { return val.size(); }
+    bool has_pairs() const { return !row_ptr.empty(); }
+
+    /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
+    /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv. The transposed
+    /// half of each pair scatters into per-thread buffers of n x 8 columns, reduced in thread
+    /// order; `work` holds those buffers (one per thread) across calls.
+    void multiply(int nv, const double* X, double* Y, std::vector<std::vector<double>>& work,
+                  const int* block_of = nullptr) const;
+
+    /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
+    std::vector<double> dense() const;
+
+    /// Drop the pair slots; diag and blocks stay.
+    void release_pairs() {
+        std::vector<size_t>().swap(row_ptr);
+        std::vector<int>().swap(col);
+        std::vector<double>().swap(val);
+    }
+};
+
 /// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.
 /// Channels: 0 microstate energies E_L, 1 microstate Fock elements F^sigma_L(p,q) (one
 /// spin block or F^a - F^b), 2 active ERI (pq|rs). A term is one coeff * FON monomial *
@@ -110,13 +167,13 @@ struct BlockedMatrix {
 struct HamiltonianStats {
     static constexpr int kChannels = 3;
     long long diag_terms = 0;          ///< summands C_L(K) E_L of the diagonal elements
-    int n_coupled = 0;                 ///< configuration pairs with a catalog entry
-    int n_damped = 0;                  ///< pairs coupled through (pq|rs) alone
+    long long n_coupled = 0;           ///< configuration pairs with a catalog entry
+    long long n_damped = 0;            ///< pairs coupled through (pq|rs) alone
     long long fon_factors = 0;         ///< FON factors of the off-diagonal terms
-    int pairs[kChannels] = {};         ///< pairs using the channel
+    long long pairs[kChannels] = {};   ///< pairs using the channel
     long long terms[kChannels] = {};   ///< off-diagonal terms of the channel
     int distinct[kChannels] = {};      ///< distinct values the channel reads
-    int overlap_pairs = 0;             ///< pairs with an overlap channel
+    long long overlap_pairs = 0;       ///< pairs with an overlap channel
     long long overlap_terms = 0;       ///< overlap terms
 };
 
@@ -131,11 +188,14 @@ struct SIResult {
     int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
                                      ///< (more than SI_GHOST_WINDOW above the lowest root).
     double overlap_sigma = 0.0;      ///< Null-space threshold on the S eigenvalues; 0 when S == I
-    std::vector<double> energies;   ///< Eigenvalues (adiabatic state energies) [n_states]
+    std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_vec * n_states]
                                      ///< (row = presented state, col = config)
-    std::vector<double> hamiltonian; ///< H matrix, row-major [n_states * n_states]
+    SIHamiltonian hamiltonian;       ///< H: diagonal, block tiles, and the pair slots until released
     BlockedMatrix overlap;           ///< S; nonzero only inside the catalog's overlap blocks
+    int s_rank = 0;                  ///< rank of S: eigenvalues above overlap_sigma (n_states when S == I)
+    std::vector<double> s_evals;     ///< eigenvalues of S, ascending; empty when every block is 1 x 1
+    BlockedEigenvectors s_evecs;     ///< eigenvectors of S by block, as lapack_diagonalize_blocked
     HamiltonianStats stats;          ///< how H was built (filled at REKS_REPORT_LEVEL >= 3)
 
     // State-axis counts (n_states is the config-axis size), resolved from the

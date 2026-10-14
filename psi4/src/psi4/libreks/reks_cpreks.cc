@@ -32,6 +32,7 @@
 #include "reks_math.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
+#include "reks_si.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/liboptions/liboptions.h"
@@ -680,17 +681,16 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     }
     std::vector<std::vector<double>> Ys(nT);
     if (nT == 0) return Ys;
-    // The cassette's SI Hamiltonian (damped, dense) and overlap (blocked), built
+    // The cassette's SI Hamiltonian (damped, pair slots) and overlap (blocked), built
     // at the same FON snapshot the targets were solved in; c and E_m are its
     // eigenpairs.
-    if (sir.n_states != n || static_cast<int>(sir.hamiltonian.size()) != n * n ||
-        sir.overlap.n != n)
+    const SIHamiltonian& H_si = sir.hamiltonian;
+    if (sir.n_states != n || H_si.n != n || !H_si.has_pairs() || sir.overlap.n != n)
         throw PSIEXCEPTION("REKS cpreks::assemble_Y: the SI result does not carry the "
                                  "cassette's Hamiltonian and overlap at its dimension.");
-    const double* H_si = sir.hamiltonian.data();
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p1 = 0.619;
-    constexpr double p2 = 3.27;
+    constexpr double p1 = si::kDampScale;
+    constexpr double p2 = si::kDampExponent;
 
     // Pair rows are read per config K_i; a pair is stored once, under the lower
     // key, and a partner absent from the pool is skipped.
@@ -772,7 +772,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             return S;
         };
         for (int i = 0; i < n; ++i) {
-            const double h_si = H_si[static_cast<size_t>(i) * n + i];
+            const double h_si = H_si.diag[i];
             if (std::abs(Hdiag[i] - h_si) > 1e-10)
                 outfile->Printf("  [GRAD-Y] diag check: K %d H_KK %.12f SI %.12f\n",
                                 si_cassette.K_indices[i], Hdiag[i], h_si);
@@ -839,13 +839,18 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<double> r_null(static_cast<size_t>(nT) * n, 0.0);
     std::vector<double> p_vec(static_cast<size_t>(nT) * n, 0.0);
     if (nS > 0 && S_si.n_blocks() < n) {
+        // H c of every state target in one product: columns gathered into n x nS.
+        std::vector<double> C_blk(static_cast<size_t>(n) * nS), HC_blk(static_cast<size_t>(n) * nS);
+        std::vector<std::vector<double>> work;
+        for (int i = 0; i < n; ++i)
+            for (int s = 0; s < nS; ++s) C_blk[static_cast<size_t>(i) * nS + s] = c[state_t[s]][i];
+        H_si.multiply(nS, C_blk.data(), HC_blk.data(), work);
         std::vector<double> x_blk, y_blk;
         for (int s = 0; s < nS; ++s) {
             const int t = state_t[s];
             double* rn = r_null.data() + static_cast<size_t>(t) * n;
-            // r_null = H c - E_m S c: the dense H row-major, S by its tiles.
-            C_DGEMV('N', n, n, 1.0, const_cast<double*>(H_si), n, const_cast<double*>(c[t]), 1,
-                    0.0, rn, 1);
+            // r_null = H c - E_m S c: H c from the pair slots, S by its tiles.
+            for (int i = 0; i < n; ++i) rn[i] = HC_blk[static_cast<size_t>(i) * nS + s];
             for (int b = 0; b < S_si.n_blocks(); ++b) {
                 const std::vector<int>& idx = S_si.blocks[b];
                 const int bd = static_cast<int>(idx.size());
@@ -858,10 +863,10 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             }
         }
         // p = S^+ c (pseudoinverse drops the null space the SI eigensolver truncated,
-        // same threshold); the eigenvectors of S live inside its blocks.
-        std::vector<double> s_evals;
-        BlockedEigenvectors s_evecs;
-        lapack_diagonalize_blocked(S_si, s_evals, s_evecs);
+        // same threshold); the eigenvectors of S live inside its blocks and come from
+        // the SI eigensolve.
+        const std::vector<double>& s_evals = sir.s_evals;
+        const BlockedEigenvectors& s_evecs = sir.s_evecs;
         const double sigma = sir.overlap_sigma;
         for (int k = 0; k < n; ++k) {
             if (s_evals[k] <= sigma) continue;
@@ -900,8 +905,10 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // derivatives. A pair reaches the variables its H/S terms read and, when
     // damped, those its two diagonals respond to; every other variable's
     // contribution is an exact zero. Each thread sums into its own Y, folded
-    // after the region.
-#pragma omp parallel
+    // after the region. The k-th in-cassette pair of row i is pair slot
+    // row_ptr[i] + k of the SI Hamiltonian.
+    int row_mismatch = 0;
+#pragma omp parallel reduction(max : row_mismatch)
     {
         studio::grad::FonDerivAcc dH(n_var);
         studio::grad::FonDerivAcc dS(n_var);
@@ -915,10 +922,13 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
             const double* dHd_i = dHdiag.data() + static_cast<size_t>(i) * n_var;
+            const size_t slot0 = H_si.row_ptr[i], row_len = H_si.row_ptr[i + 1] - slot0;
+            size_t k = 0;
             cur.seek_row(si_cassette.K_indices[i]);
             while (cur.next()) {
                 const int j = si_cassette.local_index(cur.key_j());
                 if (j < 0) continue;
+                const size_t slot = slot0 + k++;
                 const studio::coupling::PairValues& win = cur.values();
                 dEH(win, dH);
                 dES(win, dS);
@@ -947,10 +957,10 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 // dE = H_ii - H_jj: the damped element D H is the stored H_ij, so
                 // H dD = H_ij (-4 p2 dE^3 dE').
                 double HD = 0.0, dE = 0.0, D = 1.0;
-                if (damped) {
+                if (damped && k <= row_len) {
                     collect(diag_vars[i]);
                     collect(diag_vars[j]);
-                    HD = H_si[static_cast<size_t>(i) * n + j];
+                    HD = H_si.val[slot];
                     dE = Hdiag[i] - Hdiag[j];
                     D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                 }
@@ -967,10 +977,14 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 dH.clear();
                 dS.clear();
             }
+            if (k != row_len) row_mismatch = 1;
         }
 #pragma omp critical
         C_DAXPY(Y.size(), 1.0, Y_t.data(), 1, Y.data(), 1);
     }
+    if (row_mismatch)
+        throw PSIEXCEPTION("REKS cpreks::assemble_Y: a pair row visits a different number of "
+                           "in-cassette pairs than the SI Hamiltonian stores.");
     const size_t n_flat = static_cast<size_t>(fsys.n_sa() + fsys.n_relax());
     for (int t = 0; t < nT; ++t) {
         Ys[t].assign(n_flat, 0.0);
@@ -1251,10 +1265,10 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 double hf_exchange_fraction) {
     const int nT = static_cast<int>(target_idx.size());
     const int n = static_cast<int>(si_cassette.K_indices.size());
-    if (sir.n_states != n || static_cast<int>(sir.hamiltonian.size()) != n * n)
+    const SIHamiltonian& H_si = sir.hamiltonian;
+    if (sir.n_states != n || H_si.n != n || !H_si.has_pairs())
         throw PSIEXCEPTION("REKS cpreks::assemble_X: the SI result does not carry the "
                                  "cassette's Hamiltonian at its dimension.");
-    const double* H_si = sir.hamiltonian.data();
     // Per target: ket row c and bra row cb (the ket itself for a state target,
     // quadratic form; a_I for a transition column, bilinear form). A pair's
     // term values are the cassette's; the targets differ only in the pair
@@ -1273,8 +1287,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const int n_active = si_cassette.n_active_orbitals();
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p1 = 0.619;
-    constexpr double p2 = 3.27;
+    constexpr double p1 = si::kDampScale;
+    constexpr double p2 = si::kDampExponent;
 
     // The cassette's configs read the snapshot of its run sector.
     const auto& fons = reel.fon_state[si_cassette.sector()];
@@ -1332,8 +1346,10 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // One pass over the coupled pairs, rows split across threads: every
     // channel of a pair is a scalar weight into its accumulator; the pair's
     // term value is formed once and each target's cc scales it. Each thread
-    // sums into its own tables, folded after the region.
-#pragma omp parallel
+    // sums into its own tables, folded after the region. The k-th in-cassette
+    // pair of row i is pair slot row_ptr[i] + k of the SI Hamiltonian.
+    int row_mismatch = 0;
+#pragma omp parallel reduction(max : row_mismatch)
     {
         studio::PairRowCursor cur(cat, studio::PairRowCursor::kValues);
         std::vector<double> cc(static_cast<size_t>(nT), 0.0);
@@ -1343,22 +1359,24 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         std::vector<double> w4_t(w4.size(), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
+            const size_t slot0 = H_si.row_ptr[i], row_len = H_si.row_ptr[i + 1] - slot0;
+            size_t k_pair = 0;
             cur.seek_row(si_cassette.K_indices[i]);
             while (cur.next()) {
                 const int j = si_cassette.local_index(cur.key_j());
                 if (j < 0) continue;
+                const size_t slot = slot0 + k_pair++;
                 const studio::coupling::PairValues& win = cur.values();
                 for (int t = 0; t < nT; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
 
                 double D = 1.0;
-                if (damping_live && cur.shape().damped) {
+                if (damping_live && cur.shape().damped && k_pair <= row_len) {
                     const double dE = Hdiag[i] - Hdiag[j];
                     D = p1 * std::exp(-p2 * dE * dE * dE * dE);
                     // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
                     // diagonal occupation-difference channels of K_i and K_j; the
                     // damped element D H_KL is the stored H_ij.
-                    const double chain =
-                        H_si[static_cast<size_t>(i) * n + j] * (-4.0 * p2 * dE * dE * dE);
+                    const double chain = H_si.val[slot] * (-4.0 * p2 * dE * dE * dE);
                     double* wi = wcfg_t.data() + static_cast<size_t>(i) * nT;
                     double* wj = wcfg_t.data() + static_cast<size_t>(j) * nT;
                     for (int t = 0; t < nT; ++t) {
@@ -1396,6 +1414,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                     for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
                 }
             }
+            if (k_pair != row_len) row_mismatch = 1;
         }
 #pragma omp critical
         {
@@ -1405,6 +1424,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             C_DAXPY(w4.size(), 1.0, w4_t.data(), 1, w4.data(), 1);
         }
     }
+    if (row_mismatch)
+        throw PSIEXCEPTION("REKS cpreks::assemble_X: a pair row visits a different number of "
+                           "in-cassette pairs than the SI Hamiltonian stores.");
     const int n_total = sa_cassette.n_total_microstates();
     for (int t = 0; t < nT; ++t) {
         XResult& res = results[t];

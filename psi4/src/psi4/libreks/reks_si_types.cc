@@ -31,8 +31,105 @@
 
 #include <string>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace psi {
 namespace reks {
+
+std::vector<double> SIHamiltonian::dense() const {
+    const size_t stride = static_cast<size_t>(n);
+    std::vector<double> dense_H(stride * stride, 0.0);
+    double* const H = dense_H.data();
+    for (int i = 0; i < n; ++i) H[static_cast<size_t>(i) * stride + i] = diag[i];
+    // Each unordered pair holds one slot, so every element is written by one thread.
+    if (has_pairs()) {
+#pragma omp parallel for schedule(dynamic, 16)
+        for (int i = 0; i < n; ++i)
+            for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
+                const size_t j = static_cast<size_t>(col[e]);
+                H[static_cast<size_t>(i) * stride + j] = val[e];
+                H[j * stride + i] = val[e];
+            }
+    }
+    return dense_H;
+}
+
+void SIHamiltonian::multiply(int nv, const double* X, double* Y,
+                             std::vector<std::vector<double>>& work, const int* block_of) const {
+    constexpr int kChunk = 8;
+    const size_t nn = static_cast<size_t>(n);
+    const bool pairs = has_pairs();
+    std::vector<int> first;
+    int n_thr = 1;
+
+    // Per chunk of w <= kChunk columns: B_t = the pair products of thread t, rows i of its own range
+    // (y_i += H_ij x_j) and any row j (y_j += H_ij x_i); then Y = diag X (full product) + sum_t B_t
+    // summed in thread order.
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+#ifdef _OPENMP
+            n_thr = omp_get_num_threads();
+#endif
+            // Row ranges of equal pair count: thread t owns rows [first[t], first[t+1]).
+            first.assign(n_thr + 1, n);
+            first[0] = 0;
+            const size_t total = pairs ? row_ptr[n] : 0;
+            for (int t = 1; t < n_thr && pairs; ++t) {
+                const size_t target = total * static_cast<size_t>(t) / static_cast<size_t>(n_thr);
+                first[t] = static_cast<int>(
+                    std::lower_bound(row_ptr.begin(), row_ptr.begin() + n, target) - row_ptr.begin());
+                first[t] = std::max(first[t], first[t - 1]);
+            }
+            if (work.size() < static_cast<size_t>(n_thr)) work.resize(n_thr);
+        }
+        int t = 0;
+#ifdef _OPENMP
+        t = omp_get_thread_num();
+#endif
+        // Each thread sizes and first touches its own buffer.
+        if (work[t].size() < nn * kChunk) work[t].resize(nn * kChunk);
+        for (int c0 = 0; c0 < nv; c0 += kChunk) {
+            const int w = std::min(kChunk, nv - c0);
+            double* const B = work[t].data();
+            std::fill(B, B + nn * w, 0.0);
+            if (pairs) {
+                for (int i = first[t]; i < first[t + 1]; ++i) {
+                    const double* const xi = X + static_cast<size_t>(i) * nv + c0;
+                    double acc[kChunk] = {};
+                    for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
+                        const int j = col[e];
+                        if (block_of != nullptr && block_of[i] == block_of[j]) continue;
+                        const double h = val[e];
+                        const double* const xj = X + static_cast<size_t>(j) * nv + c0;
+                        double* const bj = B + static_cast<size_t>(j) * w;
+                        for (int v = 0; v < w; ++v) {
+                            acc[v] += h * xj[v];
+                            bj[v] += h * xi[v];
+                        }
+                    }
+                    double* const bi = B + static_cast<size_t>(i) * w;
+                    for (int v = 0; v < w; ++v) bi[v] += acc[v];
+                }
+            }
+#pragma omp barrier
+#pragma omp for schedule(static)
+            for (int i = 0; i < n; ++i) {
+                double* const yi = Y + static_cast<size_t>(i) * nv + c0;
+                const double* const xi = X + static_cast<size_t>(i) * nv + c0;
+                for (int v = 0; v < w; ++v) yi[v] = block_of == nullptr ? diag[i] * xi[v] : 0.0;
+                for (int s = 0; s < n_thr; ++s) {
+                    const double* const bi = work[s].data() + static_cast<size_t>(i) * w;
+                    for (int v = 0; v < w; ++v) yi[v] += bi[v];
+                }
+            }
+            // The implicit barrier of the loop above keeps the next chunk from clearing B early.
+        }
+    }
+}
 
 ActiveEriTiles::ActiveEriTiles(int N, std::vector<std::pair<int,int>> canonical_keys)
     : N_(N), keys_(std::move(canonical_keys)) {

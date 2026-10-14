@@ -926,9 +926,12 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     if (export_config_space) {
         record_k_only("SSR COEFFICIENTS",
                       flat_matrix("SSR COEFFICIENTS" + suf, sir.coeffs.data(), sir.n_vec, n));
-        // pre-diagonalization
+    }
+    // The pre-diagonalization H and S: up to kSIMatrixMaxActive active orbitals only.
+    if (export_config_space && sa_cassette.n_active_orbitals() <= kSIMatrixMaxActive &&
+        sir.hamiltonian.has_pairs()) {
         record_k_only("SSR HAMILTONIAN",
-                      flat_matrix("SSR HAMILTONIAN" + suf, sir.hamiltonian.data(), n, n));
+                      flat_matrix("SSR HAMILTONIAN" + suf, sir.hamiltonian.dense().data(), n, n));
 
         // S is nonzero only where a catalog pair with a nonempty overlap channel joins two
         // configs; exported as (flat index, value) pairs rather than a dense n x n matrix.
@@ -954,7 +957,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
                     ++j;
                 }
         }
-        record_k_only("SSR OVERLAP SPARSE", S_sp);  // pre-diagonalization
+        record_k_only("SSR OVERLAP SPARSE", S_sp);
     }
 
     // State properties (physical states only), atomic units throughout, of the blocks

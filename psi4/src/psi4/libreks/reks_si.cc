@@ -58,8 +58,11 @@ using report::reports;
 namespace {
 
 /// Connected components of the SI configs under the pair-overlap graph (edges are pairs
-/// with a nonempty overlap channel). Numbered by the first index they claim.
-std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette) {
+/// with a nonempty overlap channel), numbered by the first index they claim, and the
+/// in-cassette pair count of each row: row_ptr[i+1] - row_ptr[i] = pairs (i, j >= 0) the
+/// cursor visits under K_indices[i].
+std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette,
+                                             std::vector<size_t>& row_ptr) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
     std::vector<int> parent(n);
     for (int i = 0; i < n; ++i) parent[i] = i;
@@ -68,15 +71,20 @@ std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette
         return x;
     };
 
+    row_ptr.assign(static_cast<size_t>(n) + 1, 0);
     studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
     for (int i = 0; i < n; ++i) {
         cur.seek_row(si_cassette.K_indices[i]);
+        size_t count = 0;
         while (cur.next()) {
             const int j = si_cassette.local_index(cur.key_j());
-            if (j < 0 || cur.shape().n_overlap_ref == 0) continue;
+            if (j < 0) continue;
+            ++count;
+            if (cur.shape().n_overlap_ref == 0) continue;
             const int ri = find(i), rj = find(j);
             if (ri != rj) parent[ri] = rj;
         }
+        row_ptr[i + 1] = row_ptr[i] + count;
     }
 
     std::vector<std::vector<int>> comps;
@@ -99,21 +107,23 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
                             double                            hf_exchange_fraction,
-                            std::vector<double>&              H,
+                            SIHamiltonian&                    H,
                             BlockedMatrix&                    S,
-                            int&                              n_out,
                             const ActiveEriTiles*             active_eri) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
-    n_out = n;
-    H.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
-    S.reset(n, overlap_blocks(si_cassette));
+    H.n = n;
+    H.diag.assign(n, 0.0);
+    S.reset(n, overlap_blocks(si_cassette, H.row_ptr));
+    H.blocks.reset(n, S.blocks);
+    H.col.assign(H.row_ptr[n], 0);
+    H.val.assign(H.row_ptr[n], 0.0);
 
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
 
     // C_K holds C_L(K_i); compute_C_L sizes it on first touch per thread.
     thread_local std::vector<double> C_K;
 
-    // FON factors depend only on the snapshot, not on the config or pair; cache once.
+    // FON factors depend only on the snapshot, not on the config or pair.
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
@@ -125,8 +135,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // At report level 4, norm_err = max_i |sum_L C_L(K_i) - S[i,i]| (H[i,i] at E_L = 1).
     const bool check_norm = reports(4);
     double norm_err = 0.0;
-    double* const H_data = H.data();
-    const size_t stride = static_cast<size_t>(n);
+    double* const H_diag = H.diag.data();
 #pragma omp parallel for schedule(static) reduction(max : norm_err)
     for (int i = 0; i < n; ++i) {
         const int K_i = si_cassette.K_indices[i];
@@ -136,19 +145,21 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
             E_K += C_K[L] * E_L[L];
             C_sum += C_K[L];
         }
-        H_data[static_cast<size_t>(i) * stride + i] = E_K;
+        H_diag[i] = E_K;
         const double S_ii = studio::coupling::eval_pair_S(si_cassette.config_overlap_rows(K_i), cp,
                                                           fons, fon_cache.data());
         const int c = S.block_of[i];
-        S.tile(c)[static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i]] = S_ii;
+        const size_t ii = static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i];
+        S.tile(c)[ii] = S_ii;
+        H.blocks.tile(c)[ii] = E_K;
         if (check_norm) norm_err = std::max(norm_err, std::abs(C_sum - S_ii));
     }
     if (check_norm)
         outfile->Printf("\n  SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = %.3e over %d configs\n",
                         norm_err, n);
 
-    // Off-diagonals: uncoupled (i,j) keep 0.0 from assign(); B50 damping uses the
-    // diagonal filled above and the pair's damped flag.
+    // Off-diagonals: one slot per in-cassette pair; B50 damping uses the diagonal filled
+    // above and the pair's damped flag.
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
 
     // The pair windows name microstates in the file's ids.
@@ -159,15 +170,18 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     // One visit per pair, one window decode for both channels; writes disjoint
     // across iterations. Row lengths vary widely -- dynamic scheduling.
+    int row_mismatch = 0;
 #pragma omp parallel
     {
         studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
-#pragma omp for schedule(dynamic, 8)
+#pragma omp for schedule(dynamic, 8) reduction(max : row_mismatch)
         for (int i = 0; i < n; ++i) {
-            double* const H_row_i = H_data + static_cast<size_t>(i) * stride;
             const int c = S.block_of[i];
             const int b = S.dim(c);
             double* const tile = S.tile(c);
+            double* const h_tile = H.blocks.tile(c);
+            const size_t slot0 = H.row_ptr[i];
+            size_t k = 0;
             cur.seek_row(si_cassette.K_indices[i]);
             while (cur.next()) {
                 const int j = si_cassette.local_index(cur.key_j());
@@ -180,24 +194,37 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
                 // H_ii, H_jj: written by the earlier loop, already final here.
                 if (b50_active && sh.damped) {
-                    const double dE = H_row_i[i] - H_data[static_cast<size_t>(j) * stride + j];
+                    const double dE = H_diag[i] - H_diag[j];
                     const double dE4 = dE * dE * dE * dE;
                     H_ij *= kDampScale * std::exp(-kDampExponent * dE4);
                 }
 
-                H_row_i[j] = H_ij;
-                H_data[static_cast<size_t>(j) * stride + i] = H_ij;
+                if (k < H.row_ptr[i + 1] - slot0) {
+                    H.col[slot0 + k] = j;
+                    H.val[slot0 + k] = H_ij;
+                }
+                ++k;
 
-                // No overlap channel: the sum is the tile's preset 0.0. Otherwise i and j
-                // share this block (overlap_blocks), so pos_of[j] indexes within the tile.
+                // A pair inside one overlap block, overlap channel or not, enters the H tile.
+                if (S.block_of[j] != c) continue;
+                const size_t ij = static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j];
+                const size_t ji = static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i];
+                h_tile[ij] = H_ij;
+                h_tile[ji] = H_ij;
+
+                // No overlap channel: the sum is the tile's preset 0.0.
                 if (sh.n_overlap_ref == 0) continue;
                 const double S_ij =
                     studio::coupling::eval_pair_S(win.overlap_ref, cp, fons, fon_cache.data());
-                tile[static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j]] = S_ij;
-                tile[static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i]] = S_ij;
+                tile[ij] = S_ij;
+                tile[ji] = S_ij;
             }
+            if (k != H.row_ptr[i + 1] - slot0) row_mismatch = 1;
         }
     }
+    if (row_mismatch)
+        throw PSIEXCEPTION("reks::si::build_hamiltonian_overlap: a pair row visits a different "
+                           "number of in-cassette pairs than the counting pass");
 }
 
 namespace {
@@ -211,10 +238,24 @@ void resolve_counts(const StateRequest& req, int n_physical, SIResult& r) {
 }
 }  // namespace
 
-reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double overlap_cutoff,
+reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cutoff,
                            const StateRequest& states) {
     reks::SIResult result;
+    const int n = H.n;
     result.n_states    = n;
+    if (n == 0) {
+        resolve_counts(states, 0, result);
+        result.hamiltonian = std::move(H);
+        result.overlap     = std::move(S);
+        return result;
+    }
+
+    // Blocked eigendecomposition of S, computed whenever S has a block of size > 1.
+    if (S.n_blocks() < n) {
+        timer_on("REKS: si_diagonalize_overlap");
+        lapack_diagonalize_blocked(S, result.s_evals, result.s_evecs);
+        timer_off("REKS: si_diagonalize_overlap");
+    }
 
     // Off-block entries are structural zeros; the sweep covers only the tiles. Block sizes
     // vary widely across the catalog; dynamic scheduling balances load.
@@ -239,18 +280,24 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double
         if (reports(4))
             outfile->Printf("\n  SI Eigenproblem: standard (S = I), dimension %d\n", n);
         timer_on("REKS: si_diagonalize");
-        lapack_diagonalize(H.data(), n, evals, evecs);
+        timer_on("REKS: si_diag_dense");
+        std::vector<double> H_dense = H.dense();
+        timer_off("REKS: si_diag_dense");
+        lapack_diagonalize_consume(std::move(H_dense), n, evals, evecs);
         timer_off("REKS: si_diagonalize");
         result.n_physical = n;  // S == I: full rank, every state physical.
+        result.s_rank = n;
     } else {
         // S is block-diagonal under the catalog's overlap graph: each block diagonalizes
         // independently; the Lowdin transform keeps that block structure.
         const std::vector<std::vector<int>>& comps = S.blocks;
-        std::vector<double> s_evals;
-        BlockedEigenvectors s_evecs;
-        timer_on("REKS: si_diagonalize_overlap");
-        lapack_diagonalize_blocked(S, s_evals, s_evecs);
-        timer_off("REKS: si_diagonalize_overlap");
+        if (result.s_evals.empty()) {
+            timer_on("REKS: si_diagonalize_overlap");
+            lapack_diagonalize_blocked(S, result.s_evals, result.s_evecs);
+            timer_off("REKS: si_diagonalize_overlap");
+        }
+        const std::vector<double>& s_evals = result.s_evals;
+        const BlockedEigenvectors& s_evecs = result.s_evecs;
 
         // Directions below sigma = overlap_cutoff * s_max are truncated and marked by the
         // sentinel energy mu/sigma.
@@ -286,11 +333,15 @@ reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double
 
         // n_physical = rank of S (eigenvalues > sigma).
         result.n_physical = n - n_near_null;
+        result.s_rank = result.n_physical;
         resolve_counts(states, result.n_physical, result);
 
         timer_on("REKS: si_diagonalize");
-        generalized_diagonalize(H.data(), n, s_evals, s_evecs, comps, sigma, mu, result.n_vec,
-                                evals, evecs);
+        timer_on("REKS: si_diag_dense");
+        std::vector<double> H_dense = H.dense();
+        timer_off("REKS: si_diag_dense");
+        generalized_diagonalize(std::move(H_dense), n, s_evals, s_evecs, comps, sigma, mu,
+                                result.n_vec, evals, evecs);
         timer_off("REKS: si_diagonalize");
         evec_stride = result.n_vec;
     }
@@ -444,10 +495,10 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
 }
 
 /// Coupled pairs of the cassette states whose catalog shape carries the damped flag.
-int damped_pairs(const studio::Cassette& si_cassette) {
+long long damped_pairs(const studio::Cassette& si_cassette) {
     const int n = static_cast<int>(si_cassette.K_indices.size());
     studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
-    int n_damped = 0;
+    long long n_damped = 0;
     for (int i = 0; i < n; ++i) {
         cur.seek_row(si_cassette.K_indices[i]);
         while (cur.next())

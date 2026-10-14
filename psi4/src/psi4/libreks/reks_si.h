@@ -56,17 +56,17 @@ inline constexpr double kDampExponent = 3.27;
 ///            of an unnormalized configuration; 1 for a self-normalized one
 ///   S[i,j] = pure-FON overlap channel; 0 when the pair carries none
 /// At REKS_REPORT_LEVEL 4 prints max_i |sum_L C_L(K_i) - S[i,i]|.
+/// B50 scaling fires when hf_exchange_fraction < 1. H holds n = K_indices.size()
+/// configurations: diagonal, one pair slot per in-cassette catalog pair (SIHamiltonian), and
+/// the overlap-block tiles; S is sized to its overlap blocks.
 /// `packs`: the bound sector's three- and four-orbital selector rows, sector numbering.
-/// B50 scaling fires when hf_exchange_fraction < 1. H sized n*n, S to its overlap
-/// blocks, n_out = K_indices.size().
 void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
                             const studio::SelectorPacks&      packs,
                             const std::vector<double>&        E_L,
                             double                            hf_exchange_fraction,
-                            std::vector<double>&              H,
+                            SIHamiltonian&                    H,
                             BlockedMatrix&                    S,
-                            int&                              n_out,
                             const ActiveEriTiles*             active_eri = nullptr);
 
 /// Solve the n x n SI eigenproblem H c = E S c. Branches to standard LAPACK
@@ -74,10 +74,11 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 /// rank-revealing Lowdin generalized diagonalization otherwise, whose null space is
 /// s_k <= sigma = overlap_cutoff * max_k s_k over the eigenvalues s_k of S (SIResult.overlap_sigma).
 ///
-/// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap;
-/// `states` sets its state-axis counts (n_store, n_print, n_prop, n_vec) and so the
-/// eigenvector rows kept.
-reks::SIResult diagonalize(std::vector<double> H, BlockedMatrix S, int n, double overlap_cutoff,
+/// H and S are consumed and handed to the returned SIResult in .hamiltonian / .overlap,
+/// together with the blocked eigendecomposition of S whenever S has a block of size > 1;
+/// the dense H the LAPACK path needs exists only inside this call. `states` sets the
+/// state-axis counts (n_store, n_print, n_prop, n_vec) and so the eigenvector rows kept.
+reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cutoff,
                            const StateRequest& states);
 
 /// Counters of the SI Hamiltonian of si_cassette: diagonal and off-diagonal
@@ -89,7 +90,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
 
 /// Number of coupled pairs of si_cassette whose catalog shape is damped (B50 applies to
 /// them when hf_exchange_fraction < 1); one pass over the pair rows, no value decode.
-int damped_pairs(const studio::Cassette& si_cassette);
+long long damped_pairs(const studio::Cassette& si_cassette);
 
 /// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
 /// (n = sir.n_states, i < sir.n_vec); each row sums to c_i^T S c_i = 1.

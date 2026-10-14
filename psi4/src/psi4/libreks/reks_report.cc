@@ -1086,8 +1086,7 @@ struct NearDependentCoupling {
 NearDependentCoupling near_dependent_coupling(const reks::SIResult& sir) {
     NearDependentCoupling out;
     const reks::BlockedMatrix& S = sir.overlap;
-    const std::vector<double>& H = sir.hamiltonian;
-    const size_t n = static_cast<size_t>(sir.n_states);
+    const reks::BlockedMatrix& H = sir.hamiltonian.blocks;
     for (int c = 0; c < S.n_blocks(); ++c) {
         const int b = S.dim(c);
         for (int r = 0; r < b; ++r)
@@ -1096,8 +1095,8 @@ NearDependentCoupling near_dependent_coupling(const reks::SIResult& sir) {
                 const double s_ij = reks::normalized_overlap(sir, i, j);
                 if (std::abs(s_ij) <= kNearDependent) continue;
                 const double s_ii = S.at(i, i), s_jj = S.at(j, j);
-                const double v = std::abs(H[i * n + j] / std::sqrt(s_ii * s_jj) -
-                                          s_ij * 0.5 * (H[i * n + i] / s_ii + H[j * n + j] / s_jj));
+                const double v = std::abs(H.at(i, j) / std::sqrt(s_ii * s_jj) -
+                                          s_ij * 0.5 * (H.at(i, i) / s_ii + H.at(j, j) / s_jj));
                 if (out.i < 0 || v > out.v) out = {v, i, j};
             }
     }
@@ -1112,7 +1111,7 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     const bool counters = reports(3);
     const reks::HamiltonianStats& st = sir.stats;
     const int n = sir.n_states;
-    const int n_pairs = n * (n - 1) / 2;
+    const long long n_pairs = 1LL * n * (n - 1) / 2;
     long long off_terms = 0;
     int reuse = 0;
     for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c) {
@@ -1134,9 +1133,9 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
          "entering the matrix elements of this cassette");
     {
         std::string note;
-        append_printf(note, "diagonal %d, off-diagonal %d", n, n_pairs);
+        append_printf(note, "diagonal %d, off-diagonal %lld", n, n_pairs);
         if (counters)
-            append_printf(note, " (%d coupled, %d zero)", st.n_coupled, n_pairs - st.n_coupled);
+            append_printf(note, " (%lld coupled, %lld zero)", st.n_coupled, n_pairs - st.n_coupled);
         grid("Matrix elements", std::to_string(n + n_pairs), note);
     }
     if (counters) {
@@ -1162,7 +1161,7 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
     const int n = sir.n_states;
     const reks::BlockedMatrix& S = sir.overlap;
     const int n_overlap = overlapping_pairs(S);
-    const int n_pairs = n * (n - 1) / 2;
+    const long long n_pairs = 1LL * n * (n - 1) / 2;
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
     const double diag_dev = S.max_diagonal_deviation();
@@ -1170,7 +1169,7 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
         put("      %-22sS = I (no overlapping pair)\n", "Overlap");
         put("      %-22sH c = E c, dimension %d\n", "Eigenproblem", n);
     } else {
-        put("      %-22sS != I: %d of %d pairs overlap", "Overlap", n_overlap, n_pairs);
+        put("      %-22sS != I: %d of %lld pairs overlap", "Overlap", n_overlap, n_pairs);
         if (reports(3)) put(" (%lld terms)", sir.stats.overlap_terms);
         if (diag_dev >= 1e-12) put(", max |S_ii - 1| = %.2e", diag_dev);
         buf.push_back('\n');
@@ -1207,7 +1206,7 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
         append_printf(head, "      %-38s%7s%10s%17s\n", "Off-diagonal channel", "Pairs", "Terms",
                       "Distinct values");
         for (int c = 0; c < reks::HamiltonianStats::kChannels; ++c)
-            append_printf(rows, "      %-38s%7d%10lld%17d\n", channel[c], st.pairs[c],
+            append_printf(rows, "      %-38s%7lld%10lld%17d\n", channel[c], st.pairs[c],
                           st.terms[c], st.distinct[c]);
         const std::string rule = fitted_rule(head + rows);
         buf += "\n" + head + rule + rows + rule;
@@ -2014,14 +2013,14 @@ void print_f_reks_mo_debug(const ReportFrame& frame) {
 
 void print_si_hamiltonian_overlap(const ReportFrame& frame, const studio::Cassette& cassette,
                                   const reks::SIResult& sir) {
-    if (sir.hamiltonian.empty()) return;
     const int nsi = sir.n_states;
-    if (nsi <= 0) return;
+    if (nsi <= 0 || !sir.hamiltonian.has_pairs()) return;
+    if (cassette.n_active_orbitals() > kSIMatrixMaxActive) return;
 
     const std::vector<int>& K_indices = cassette.K_indices;
 
-    print_si_matrix(frame.sa_cassette, "Pre-diagonalization SI Hamiltonian", sir.hamiltonian, nsi,
-                    K_indices);
+    print_si_matrix(frame.sa_cassette, "Pre-diagonalization SI Hamiltonian", sir.hamiltonian.dense(),
+                    nsi, K_indices);
     if (!sir.overlap.empty())
         print_si_matrix(frame.sa_cassette, "SI Overlap S", sir.overlap, nsi, K_indices);
 }

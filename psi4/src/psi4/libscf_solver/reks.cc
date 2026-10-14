@@ -1467,7 +1467,7 @@ void REKS::finalize() {
                 for (size_t j = 0; j < n; ++j) {
                     const double s_jj = sir.overlap.at(static_cast<int>(j), static_cast<int>(j));
                     if (s_jj > sir.overlap_sigma)
-                        e_cfg = std::min(e_cfg, sir.hamiltonian[j * n + j] / s_jj);
+                        e_cfg = std::min(e_cfg, sir.hamiltonian.diag[j] / s_jj);
                 }
                 low_of[spin2] = {spin2, static_cast<int>(i), sir.energies[0], e_cfg};
             }
@@ -1519,6 +1519,10 @@ void REKS::finalize() {
         sweep_targets_ = build_response_data(si_gradient_follows);
         if (reports(4)) log_post_scf_summary("response");
     }
+    // Above kSIMatrixMaxActive active orbitals the SI pair slots are released.
+    for (size_t k = 0; k < si_results_.size(); ++k)
+        if (si_cassettes_[k].n_active_orbitals() > reks::kSIMatrixMaxActive)
+            si_results_[k].hamiltonian.release_pairs();
     post_si_reuse_ = PostSiReuse{};
     if (si_gradient_follows) {
         // The gradient's DF engine fits with (A|B)^-1/2 applied twice, at the SCF's fitting
@@ -4122,10 +4126,9 @@ void REKS::compute_si() {
     for (size_t k = 0; k < si_cassettes_.size(); ++k) {
         const reks::studio::Cassette& cassette = si_cassettes_[k];
 
-        std::vector<double> H_si;
+        reks::SIHamiltonian H_si;
         reks::BlockedMatrix S_si;
         reks::HamiltonianStats h_stats;
-        int n_out = 0;
         {
             timer_on("REKS: compute_SI_energies");
             ScopedStage _ss_cse(reports(4) ? &post_scf_times_ : nullptr, "compute_SI_energies");
@@ -4146,7 +4149,7 @@ void REKS::compute_si() {
                 timer_on("REKS: si_build_hamiltonian_overlap");
                 reks::si::build_hamiltonian_overlap(
                     reel_, cassette, selector_packs, reel_.E_L,
-                    functional_->x_alpha(), H_si, S_si, n_out, &active_eri_pool_);
+                    functional_->x_alpha(), H_si, S_si, &active_eri_pool_);
                 timer_off("REKS: si_build_hamiltonian_overlap");
                 if (reports(3)) {
                     h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
@@ -4159,9 +4162,14 @@ void REKS::compute_si() {
                 const reks::StateRequest states{cassette.store_states, si_print_states_,
                                                 response_req.rows(k)};
                 si_results_[k] =
-                    reks::si::diagonalize(std::move(H_si), std::move(S_si), n_out,
+                    reks::si::diagonalize(std::move(H_si), std::move(S_si),
                                           options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states);
                 si_results_[k].stats = h_stats;
+                // Above kSIMatrixMaxActive active orbitals the pair slots are kept only
+                // for cassettes with ordered response roots.
+                if (cassette.n_active_orbitals() > reks::kSIMatrixMaxActive &&
+                    (!si_response_requested() || response_req.rows(k) == 0))
+                    si_results_[k].hamiltonian.release_pairs();
             }
             timer_off("REKS: compute_SI_energies");
         }
@@ -6458,9 +6466,20 @@ const reks::SIResult& REKS::primary_si_result() const {
     return si_results_.empty() ? empty : si_results_.front();
 }
 
+namespace {
+// The dense SI matrices are formed up to kSIMatrixMaxActive active orbitals only.
+void require_dense_si_matrix(const char* what, int n_active) {
+    if (n_active > reks::kSIMatrixMaxActive)
+        throw PSIEXCEPTION(std::string(what) + ": the dense SI matrix is not formed above " +
+                           std::to_string(reks::kSIMatrixMaxActive) + " active orbitals.");
+}
+}  // namespace
+
 SharedMatrix REKS::SI_hamiltonian() const {
     const reks::SIResult& sir = primary_si_result();
-    return flat_matrix("SI Hamiltonian", sir.hamiltonian.data(), sir.n_states, sir.n_states);
+    if (sir.n_states == 0) return std::make_shared<Matrix>("SI Hamiltonian", 0, 0);
+    require_dense_si_matrix("REKS::SI_hamiltonian", si_cassettes_.front().n_active_orbitals());
+    return flat_matrix("SI Hamiltonian", sir.hamiltonian.dense().data(), sir.n_states, sir.n_states);
 }
 
 SharedVector REKS::SI_energies() const {
@@ -6482,6 +6501,7 @@ SharedMatrix REKS::SI_overlap() const {
     const reks::SIResult& sir = primary_si_result();
     const reks::BlockedMatrix& blocked = sir.overlap;
     const int n = sir.n_states;
+    if (n > 0) require_dense_si_matrix("REKS::SI_overlap", si_cassettes_.front().n_active_orbitals());
     auto S = std::make_shared<Matrix>("SI Overlap", n, n);
     for (int c = 0; c < blocked.n_blocks(); ++c) {
         const std::vector<int>& idx = blocked.blocks[c];
