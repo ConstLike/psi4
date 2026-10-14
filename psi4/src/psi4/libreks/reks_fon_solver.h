@@ -52,6 +52,9 @@ struct FONObjective {
     std::function<double(const std::vector<double>&)> energy;
     std::function<std::vector<double>(const std::vector<double>&)> gradient;
     std::function<std::vector<double>(const std::vector<double>&)> hessian;
+    /// Magnitude S(x) whose eps-multiple bounds the rounding of energy(x): for E = sum_t e_t,
+    /// S = sum_t |e_t|. Unset: S = max(1, |E|).
+    std::function<double(const std::vector<double>&)> energy_scale;
 };
 
 struct MicroSolverIterInfo {
@@ -213,9 +216,9 @@ struct MicroSolverResult {
 ///   4. Projected full step s = P(x + d) - x. Converged when ||s|| <= convergence_tol:
 ///      the residual test alone is unreachable in a stiff direction (H ~ 1e6 at the
 ///      n = 2 cap puts the minimum within 1e-16 of x at |g| = 1e-10). When the
-///      predicted change g^T s is below the resolution of E, 10 eps max(1, |E|),
-///      the step is taken as is: Newton converges on the analytic gradient where an
-///      energy comparison is noise.
+///      predicted change g^T s is below the resolution of E, 10 eps S(x)
+///      (FONObjective::energy_scale), the step is taken as is: Newton converges on the
+///      analytic gradient where an energy comparison is noise.
 ///   5. Otherwise Armijo backtracking along the projection arc x(a) = P(x + a d),
 ///      a = 1, 1/2, 1/4, ...:  E(x(a)) <= E(x) + c g^T (x(a) - x), c = 1e-4. Facets
 ///      d crosses at a < 1 are entered exactly by the projection, so the next
@@ -295,8 +298,8 @@ public:
                 result.nr_iterations = iter;
                 return result;
             }
-            const double dE_res = kEnergyResolution * std::numeric_limits<double>::epsilon() *
-                                  std::max(1.0, std::abs(E));
+            const double scale = obj.energy_scale ? obj.energy_scale(x) : std::max(1.0, std::abs(E));
+            const double dE_res = kEnergyResolution * std::numeric_limits<double>::epsilon() * scale;
 
             double step_norm = step_full;
             if (std::abs(dE_full) < dE_res) {
@@ -360,8 +363,8 @@ private:
     int ndim_;
 
     static constexpr double kArmijo = 1e-4;
-    /// Predicted |dE| below kEnergyResolution * eps * max(1, |E|) is not resolvable
-    /// by an energy comparison.
+    /// Predicted |dE| below kEnergyResolution * eps * S(x) is not resolvable by an
+    /// energy comparison.
     static constexpr double kEnergyResolution = 10.0;
 
     /// W = facets active at x that the projection y = P(x - g) keeps.

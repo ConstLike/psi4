@@ -183,14 +183,28 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         x_swept = x;
     };
 
+    // S_E = sum_L |C_L dE_L| of the last energy evaluation, at x_E.
+    std::vector<double> x_E;
+    double S_E = 0.0;
+
     FONObjective obj;
     obj.ndim = M;
     obj.energy = [&](const std::vector<double>& x) {
         write_x(x);
         si_cassette.compute_C_L(K, snap, C_K);
-        double E = 0.0;
-        for (int L : Ls) E += C_K[L] * dE_L[L];
+        double E = 0.0, S = 0.0;
+        for (int L : Ls) {
+            const double t = C_K[L] * dE_L[L];
+            E += t;
+            S += std::abs(t);
+        }
+        x_E = x;
+        S_E = S;
         return E;
+    };
+    obj.energy_scale = [&](const std::vector<double>& x) {
+        if (x_E != x) obj.energy(x);
+        return S_E;
     };
     obj.gradient = [&](const std::vector<double>& x) {
         write_x(x);
@@ -336,6 +350,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         std::vector<std::vector<double>> dC(N, std::vector<double>(n_micro));
         std::vector<std::vector<double>> d2C(N, std::vector<double>(n_micro));
         std::vector<double> x_swept;
+        // S_E = sum_L |C_L dE_L| of the last energy evaluation, at x_E.
+        std::vector<double> x_E;
+        double S_E = 0.0;
 
         auto write_x = [&side, &gs, &snap_t, N](const std::vector<double>& x) {
             auto& fons = side.fons(snap_t);
@@ -350,13 +367,23 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 
         FONObjective obj;
         obj.ndim = N;
-        obj.energy = [&si_cassette, K, &dE_L, &snap_t, &Ls, write_x, &C_K]
+        obj.energy = [&si_cassette, K, &dE_L, &snap_t, &Ls, write_x, &C_K, &x_E, &S_E]
                      (const std::vector<double>& x) {
             write_x(x);
             si_cassette.compute_C_L(K, snap_t, C_K);
-            double E = 0.0;
-            for (int L : Ls) E += C_K[L] * dE_L[L];
+            double E = 0.0, S = 0.0;
+            for (int L : Ls) {
+                const double t = C_K[L] * dE_L[L];
+                E += t;
+                S += std::abs(t);
+            }
+            x_E = x;
+            S_E = S;
             return E;
+        };
+        obj.energy_scale = [&obj, &x_E, &S_E](const std::vector<double>& x) {
+            if (x_E != x) obj.energy(x);
+            return S_E;
         };
         obj.gradient = [&, N]
                        (const std::vector<double>& x) {
