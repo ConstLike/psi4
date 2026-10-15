@@ -62,8 +62,6 @@ constexpr double kDenomFloor = 1e-4;
 constexpr double kLinDep = 1e-8;
 /// Residual record: a root's residual below this fraction of its best so far.
 constexpr double kResidualRecord = 0.9;
-/// Elementwise passes over fewer elements run on one thread.
-constexpr size_t kParallelElements = size_t(1) << 17;
 constexpr unsigned long long kRandomSeed = 20261014ULL;
 
 double gamma_n(double m) { return m * kEps / (1.0 - m * kEps); }
@@ -911,7 +909,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         std::vector<char> nonzero(n_unc);
         timer_on("REKS: si_davidson_correction");
         const int mp = static_cast<int>(p_cols.size());
-#pragma omp parallel if (static_cast<size_t>(n_unc) * na >= kParallelElements)
+        // One region over the roots: the per-root P-space DGEMMs run single-threaded inside it.
+#pragma omp parallel if (n_unc > 0)
         {
             std::vector<double> Px, BP(static_cast<size_t>(2) * mp), CP(BP.size());
 #pragma omp for schedule(static)
