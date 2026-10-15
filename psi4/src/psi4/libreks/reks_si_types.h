@@ -162,13 +162,16 @@ struct SIHamiltonian {
     /// of row_partition are first touched by thread t, the thread that reads them in multiply.
     void allocate_pairs();
 
+    /// Per-thread scatter buffers of multiply (cache-line aligned).
+    using ScatterBuffers = std::vector<std::vector<double, studio::DefaultInitAllocator<double>>>;
+
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
-    /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv. The transposed
-    /// half of each pair scatters into per-thread buffers of n x kChunk columns, reduced in thread
-    /// order; `work` holds those buffers (one per thread) across calls. absolute: every
-    /// element of H enters by its absolute value (with X = |X| this is the bound |H| |X|).
-    void multiply(int nv, const double* X, double* Y, std::vector<std::vector<double>>& work,
-                  const int* block_of = nullptr, bool absolute = false) const;
+    /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv with row stride
+    /// ld >= nv. The transposed half of each pair scatters into per-thread buffers of n x kChunk
+    /// columns (`work`, one per thread), reduced in thread order.
+    /// absolute: H enters by |H_ij| and |H_ii|.
+    void multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work, const int* block_of = nullptr,
+                  bool absolute = false) const;
 
     /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
     std::vector<double> dense() const;

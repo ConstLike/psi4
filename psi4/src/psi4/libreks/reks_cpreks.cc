@@ -843,10 +843,10 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     if (nS > 0 && S_si.n_blocks() < n) {
         // H c of every state target in one product: columns gathered into n x nS.
         std::vector<double> C_blk(static_cast<size_t>(n) * nS), HC_blk(static_cast<size_t>(n) * nS);
-        std::vector<std::vector<double>> work;
+        SIHamiltonian::ScatterBuffers work;
         for (int i = 0; i < n; ++i)
             for (int s = 0; s < nS; ++s) C_blk[static_cast<size_t>(i) * nS + s] = c[state_t[s]][i];
-        H_si.multiply(nS, C_blk.data(), HC_blk.data(), work);
+        H_si.multiply(nS, nS, C_blk.data(), HC_blk.data(), work);
         std::vector<double> x_blk, y_blk;
         for (int s = 0; s < nS; ++s) {
             const int t = state_t[s];

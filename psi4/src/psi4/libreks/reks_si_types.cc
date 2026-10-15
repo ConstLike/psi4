@@ -29,7 +29,9 @@
 #include "reks_si_types.h"
 #include "psi4/libpsi4util/exception.h"
 
+#include <array>
 #include <string>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -37,6 +39,47 @@
 
 namespace psi {
 namespace reks {
+
+namespace {
+
+/// For rows i in [i0, i1), each stored pair (i, j = col[e]) with h = val[e] (|val[e]| if absolute),
+/// skipped when block_of != nullptr and block_of[i] == block_of[j]:
+///   B[i, :] += h X[j, c0 : c0 + W],  B[j, :] += h X[i, c0 : c0 + W].
+/// X has row stride ld, B has row stride W.
+template <int W>
+void pair_sweep(int i0, int i1, const size_t* row_ptr, const int* col, const double* val, const int* block_of,
+                bool absolute, const double* __restrict X, int ld, int c0, double* __restrict B) {
+    for (int i = i0; i < i1; ++i) {
+        const double* const xi = X + static_cast<size_t>(i) * ld + c0;
+        double acc[W] = {};
+        for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
+            const int j = col[e];
+            if (block_of != nullptr && block_of[i] == block_of[j]) continue;
+            const double h = absolute ? std::abs(val[e]) : val[e];
+            const double* const xj = X + static_cast<size_t>(j) * ld + c0;
+            double* const bj = B + static_cast<size_t>(j) * W;
+            for (int v = 0; v < W; ++v) {
+                acc[v] += h * xj[v];
+                bj[v] += h * xi[v];
+            }
+        }
+        double* const bi = B + static_cast<size_t>(i) * W;
+        for (int v = 0; v < W; ++v) bi[v] += acc[v];
+    }
+}
+
+using PairSweep = void (*)(int, int, const size_t*, const int*, const double*, const int*, bool, const double*, int,
+                           int, double*);
+
+/// pair_sweep<w> for w = 1..W.
+template <int... Ws>
+constexpr std::array<PairSweep, sizeof...(Ws)> pair_sweeps(std::integer_sequence<int, Ws...>) {
+    return {&pair_sweep<Ws + 1>...};
+}
+
+constexpr auto kPairSweep = pair_sweeps(std::make_integer_sequence<int, SIHamiltonian::kChunk>{});
+
+}  // namespace
 
 std::vector<double> SIHamiltonian::dense() const {
     const size_t stride = static_cast<size_t>(n);
@@ -95,9 +138,8 @@ void SIHamiltonian::allocate_pairs() {
     }
 }
 
-void SIHamiltonian::multiply(int nv, const double* X, double* Y,
-                             std::vector<std::vector<double>>& work, const int* block_of,
-                             bool absolute) const {
+void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work,
+                             const int* block_of, bool absolute) const {
     const size_t nn = static_cast<size_t>(n);
     const bool pairs = has_pairs();
     std::vector<int> first;
@@ -126,30 +168,14 @@ void SIHamiltonian::multiply(int nv, const double* X, double* Y,
             const int w = std::min(kChunk, nv - c0);
             double* const B = work[t].data();
             std::fill(B, B + nn * w, 0.0);
-            if (pairs) {
-                for (int i = first[t]; i < first[t + 1]; ++i) {
-                    const double* const xi = X + static_cast<size_t>(i) * nv + c0;
-                    double acc[kChunk] = {};
-                    for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
-                        const int j = col[e];
-                        if (block_of != nullptr && block_of[i] == block_of[j]) continue;
-                        const double h = absolute ? std::abs(val[e]) : val[e];
-                        const double* const xj = X + static_cast<size_t>(j) * nv + c0;
-                        double* const bj = B + static_cast<size_t>(j) * w;
-                        for (int v = 0; v < w; ++v) {
-                            acc[v] += h * xj[v];
-                            bj[v] += h * xi[v];
-                        }
-                    }
-                    double* const bi = B + static_cast<size_t>(i) * w;
-                    for (int v = 0; v < w; ++v) bi[v] += acc[v];
-                }
-            }
+            if (pairs)
+                kPairSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), block_of,
+                                  absolute, X, ld, c0, B);
 #pragma omp barrier
 #pragma omp for schedule(static)
             for (int i = 0; i < n; ++i) {
-                double* const yi = Y + static_cast<size_t>(i) * nv + c0;
-                const double* const xi = X + static_cast<size_t>(i) * nv + c0;
+                double* const yi = Y + static_cast<size_t>(i) * ld + c0;
+                const double* const xi = X + static_cast<size_t>(i) * ld + c0;
                 const double d = block_of != nullptr ? 0.0 : (absolute ? std::abs(diag[i]) : diag[i]);
                 for (int v = 0; v < w; ++v) yi[v] = d * xi[v];
                 for (int s = 0; s < n_thr; ++s) {

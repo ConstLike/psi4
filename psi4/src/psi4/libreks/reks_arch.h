@@ -470,20 +470,25 @@ inline Term load_term(const BlockPools& bp, int64_t t) {
                 static_cast<int>(bp.term_window[w + 1] - lo)};
 }
 
-/// Allocator whose resize leaves new elements default-initialised (ints unset), for
-/// buffers every element of which is written after sizing: the pages are first touched
-/// by the threads that write them.
+/// Allocator whose resize leaves new elements default-initialised (no zero fill), so the pages
+/// are first touched by the threads that later write them. Storage is aligned to kCacheLine bytes.
 template <class T>
-struct DefaultInitAllocator : std::allocator<T> {
-    template <class U>
-    struct rebind { using other = DefaultInitAllocator<U>; };
+struct DefaultInitAllocator {
+    using value_type = T;
+    static constexpr std::size_t kCacheLine = 64;
     DefaultInitAllocator() = default;
     template <class U>
     DefaultInitAllocator(const DefaultInitAllocator<U>&) noexcept {}
+    T* allocate(std::size_t n) {
+        return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(kCacheLine)));
+    }
+    void deallocate(T* p, std::size_t) noexcept { ::operator delete(p, std::align_val_t(kCacheLine)); }
     template <class U>
     void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
     template <class U, class... A>
     void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+    template <class U>
+    bool operator==(const DefaultInitAllocator<U>&) const noexcept { return true; }
 };
 
 /// Decoded rows of one selector column pair: row t joins index id index[t] to value

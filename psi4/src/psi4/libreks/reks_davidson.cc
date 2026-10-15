@@ -63,6 +63,8 @@ constexpr double kLinDep = 1e-8;
 /// Residual record: a root's residual below this fraction of its best so far.
 constexpr double kResidualRecord = 0.9;
 constexpr unsigned long long kRandomSeed = 20261014ULL;
+/// Basis limit per computed root: m_max = min(na, max(40, kSpaceFactor k_t)).
+constexpr int kSpaceFactor = 16;
 
 double gamma_n(double m) { return m * kEps / (1.0 - m * kEps); }
 
@@ -156,20 +158,20 @@ class LowdinOperator {
     double shift() const { return shift_; }
     const std::vector<double>& lambda() const { return lambda_; }
 
-    /// W = X' V^T: config-space rows (n x nv) of the nv Lowdin-space vectors V (rows of na).
-    /// Per block c: W[idx_c, :] = X'_c V[:, cols_c]^T (b x nv).
-    void expand(int nv, const double* V, double* W, bool absolute = false) const {
+    /// W = X' V^T: config-space rows (n x nv, row stride ld) of the nv Lowdin-space vectors V
+    /// (rows of na). Per block c: W[idx_c, :] = X'_c V[:, cols_c]^T (b x nv).
+    void expand(int nv, int ld, const double* V, double* W, bool absolute = false) const {
         const int nb = S_.n_blocks();
         const int n_thr = max_threads();
         std::vector<double> T;
         for (int c = 0; c < nb; ++c)
-            if (large(c, n_thr)) expand_block(c, nv, V, W, T, absolute, true);
+            if (large(c, n_thr)) expand_block(c, nv, ld, V, W, T, absolute, true);
 #pragma omp parallel
         {
             std::vector<double> Tl;
 #pragma omp for schedule(dynamic, 4)
             for (int c = 0; c < nb; ++c)
-                if (!large(c, n_thr)) expand_block(c, nv, V, W, Tl, absolute, false);
+                if (!large(c, n_thr)) expand_block(c, nv, ld, V, W, Tl, absolute, false);
         }
     }
 
@@ -192,23 +194,26 @@ class LowdinOperator {
             Xp_abs_.resize(Xp_.size());
             for (size_t i = 0; i < Xp_.size(); ++i) Xp_abs_[i] = std::abs(Xp_[i]);
         }
-        // W and Z: n x nv, every element written by expand / multiply.
-        grow_rows(W_, nv, true);
-        grow_rows(Z_, nv, false);
+        // W and Z: n x nv with row stride ld = nv rounded up to kChunk (every chunk of a row in one
+        // cache line); columns < nv written by expand / multiply.
+        constexpr int kc = SIHamiltonian::kChunk;
+        const int ld = (nv + kc - 1) / kc * kc;
+        grow_rows(W_, ld, true);
+        grow_rows(Z_, ld, false);
         double* const W = W_.data();
         double* const Z = Z_.data();
-        expand(nv, Vin, W, absolute);
-        H_.multiply(nv, W, Z, work_, S_.block_of.data(), absolute);
+        expand(nv, ld, Vin, W, absolute);
+        H_.multiply(nv, ld, W, Z, work_, S_.block_of.data(), absolute);
         const int n_thr = max_threads();
         std::vector<double> Zc;
         for (int c = 0; c < nb; ++c)
-            if (large(c, n_thr)) project_block(c, nv, Z, Y, Zc, absolute, true);
+            if (large(c, n_thr)) project_block(c, nv, ld, Z, Y, Zc, absolute, true);
 #pragma omp parallel
         {
             std::vector<double> Zl;
 #pragma omp for schedule(dynamic, 4)
             for (int c = 0; c < nb; ++c)
-                if (!large(c, n_thr)) project_block(c, nv, Z, Y, Zl, absolute, false);
+                if (!large(c, n_thr)) project_block(c, nv, ld, Z, Y, Zl, absolute, false);
         }
 #pragma omp parallel for collapse(2) schedule(static)
         for (int v = 0; v < nv; ++v)
@@ -262,19 +267,19 @@ class LowdinOperator {
    private:
     using RowBuffer = std::vector<double, studio::DefaultInitAllocator<double>>;
 
-    /// Grow buf to n rows of nv, content dropped. Rows are first touched by the thread that uses
+    /// Grow buf to n rows of ld, content dropped. Rows are first touched by the thread that uses
     /// them in multiply at this width: by_pairs, the rows [first[t], first[t+1]) of
     /// H_.row_partition (reads x_i of W); otherwise the static row schedule of the Y loop (writes
-    /// of Z). A narrower later apply uses the leading n nv' elements of the buffer.
-    void grow_rows(RowBuffer& buf, int nv, bool by_pairs) const {
-        const size_t len = static_cast<size_t>(H_.n) * nv;
+    /// of Z). A narrower later apply uses the leading n ld' elements of the buffer.
+    void grow_rows(RowBuffer& buf, int ld, bool by_pairs) const {
+        const size_t len = static_cast<size_t>(H_.n) * ld;
         if (buf.size() >= len) return;
         RowBuffer().swap(buf);
         buf.resize(len);
         double* const p = buf.data();
         if (!by_pairs) {
 #pragma omp parallel for schedule(static)
-            for (int i = 0; i < H_.n; ++i) std::fill_n(p + static_cast<size_t>(i) * nv, nv, 0.0);
+            for (int i = 0; i < H_.n; ++i) std::fill_n(p + static_cast<size_t>(i) * ld, ld, 0.0);
             return;
         }
         std::vector<int> first;
@@ -292,7 +297,7 @@ class LowdinOperator {
 #ifdef _OPENMP
             t = omp_get_thread_num();
 #endif
-            std::fill(p + static_cast<size_t>(first[t]) * nv, p + static_cast<size_t>(first[t + 1]) * nv, 0.0);
+            std::fill(p + static_cast<size_t>(first[t]) * ld, p + static_cast<size_t>(first[t + 1]) * ld, 0.0);
         }
     }
 
@@ -308,14 +313,14 @@ class LowdinOperator {
         return static_cast<double>(S_.dim(c)) * (col_off_[c + 1] - col_off_[c]) * n_thr > sum_bp_;
     }
 
-    /// W[idx_c, :] = X'_c V[:, cols_c]^T through the buffer T (b x nv), V rows of na; zero rows
-    /// for a block inside the S null space (p = 0). threaded: rows copied by a thread team.
-    void expand_block(int c, int nv, const double* V, double* W, std::vector<double>& T, bool absolute,
+    /// W[idx_c, :] = X'_c V[:, cols_c]^T through the buffer T (b x nv), V rows of na, W rows of ld;
+    /// zero rows for a block inside the S null space (p = 0). threaded: rows copied by a thread team.
+    void expand_block(int c, int nv, int ld, const double* V, double* W, std::vector<double>& T, bool absolute,
                       bool threaded) const {
         const int b = S_.dim(c), p = col_off_[c + 1] - col_off_[c];
         const std::vector<int>& idx = S_.blocks[c];
         if (p == 0) {
-            for (int i : idx) std::fill_n(W + static_cast<size_t>(i) * nv, nv, 0.0);
+            for (int i : idx) std::fill_n(W + static_cast<size_t>(i) * ld, nv, 0.0);
             return;
         }
         T.resize(static_cast<size_t>(b) * nv);
@@ -323,12 +328,12 @@ class LowdinOperator {
                 const_cast<double*>(V) + col_off_[c], na_, 0.0, T.data(), nv);
 #pragma omp parallel for schedule(static) if (threaded)
         for (int r = 0; r < b; ++r)
-            std::copy_n(T.data() + static_cast<size_t>(r) * nv, nv, W + static_cast<size_t>(idx[r]) * nv);
+            std::copy_n(T.data() + static_cast<size_t>(r) * nv, nv, W + static_cast<size_t>(idx[r]) * ld);
     }
 
-    /// Y[:, cols_c] = Z[idx_c, :]^T X'_c (nv x p) through the gathered rows Zc (b x nv), Y rows
-    /// of na. threaded: rows gathered by a thread team.
-    void project_block(int c, int nv, const double* Z, double* Y, std::vector<double>& Zc, bool absolute,
+    /// Y[:, cols_c] = Z[idx_c, :]^T X'_c (nv x p) through the gathered rows Zc (b x nv), Z rows of
+    /// ld, Y rows of na. threaded: rows gathered by a thread team.
+    void project_block(int c, int nv, int ld, const double* Z, double* Y, std::vector<double>& Zc, bool absolute,
                        bool threaded) const {
         const int b = S_.dim(c), p = col_off_[c + 1] - col_off_[c];
         if (p == 0) return;
@@ -336,7 +341,7 @@ class LowdinOperator {
         Zc.resize(static_cast<size_t>(b) * nv);
 #pragma omp parallel for schedule(static) if (threaded)
         for (int r = 0; r < b; ++r)
-            std::copy_n(Z + static_cast<size_t>(idx[r]) * nv, nv, Zc.data() + static_cast<size_t>(r) * nv);
+            std::copy_n(Z + static_cast<size_t>(idx[r]) * ld, nv, Zc.data() + static_cast<size_t>(r) * nv);
         C_DGEMM('T', 'N', nv, p, b, 1.0, Zc.data(), nv, const_cast<double*>(block_x(c, absolute)), p, 0.0,
                 Y + col_off_[c], na_);
     }
@@ -350,8 +355,8 @@ class LowdinOperator {
     std::vector<size_t> x_off_;
     std::vector<double> Xp_;
     std::vector<double> lambda_;
-    mutable std::vector<std::vector<double>> work_;  // multiply scatter buffers
-    mutable RowBuffer W_, Z_;                         // config-space n x nv of apply
+    mutable SIHamiltonian::ScatterBuffers work_;      // multiply scatter buffers
+    mutable RowBuffer W_, Z_;                         // config-space n x ld of apply
     mutable std::vector<double> Xp_abs_;              // |X'|, same layout as Xp_
     mutable std::map<int, long long> calls_by_width_;
     mutable long long csr_passes_ = 0;
@@ -605,10 +610,13 @@ double orth_defect(const double* B, int r, int c) {
 //     t = M r - e M x,  e = (x^T M r)/(x^T M x)
 //   the corrections, written into the free rows of V, are block-orthogonalized against V and among
 //   themselves (orthogonalize_new_rows) and appended with A t in the same rows of AV.
-// Space overflow: GD+k collapse in coefficient space
-// (Stathopoulos, A.; Saad, Y.; Wu, K. SIAM J. Sci. Comput. 1998, 19, 227;
-//  Stathopoulos, A. SIAM J. Sci. Comput. 2007, 29, 481):
-//   keep rows in R^m, in order [y_j (j < k), y_prev of the unconverged roots, c_rand],
+// Space overflow (m + n_new > m_max = min(na, max(40, kSpaceFactor k_t))): GD+k collapse in
+// coefficient space (Stathopoulos, A.; Saad, Y.; Wu, K. SIAM J. Sci. Comput. 1998, 19, 227;
+// Stathopoulos, A. SIAM J. Sci. Comput. 2007, 29, 481):
+//   keep rows in R^m, in order [y_l (l < n_keep), y_prev of the unconverged roots, c_rand],
+//   n_keep = m_min = max(k_t, 2 m_max / 5) (Stathopoulos, A.; McCombs, J. R. ACM Trans. Math. Softw.
+//   2010, 37, 21), raised through a degen_tol cluster of G's eigenvalues while the rows fit with
+//   y_prev, then lowered below it, not below k;
 //   CGS2 -> C (m_keep x m, orthonormal rows);  V <- C V,  AV <- C AV,  G <- C G C^T,  y <- C y,
 //   c_rand <- C c_rand; the pending corrections stay orthogonal to C V.
 //   y_prev: Ritz coefficients of the previous iteration, c_rand: coefficients of the random start
@@ -654,10 +662,12 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
 
     const int n_vec = std::min(set.n_vec, na);
     const int margin = std::max(4, (n_vec + 3) / 4);
-    auto max_space = [&](int k) { return std::min(na, std::max(40, 6 * k)); };
+    auto max_space = [&](int k) { return std::min(na, std::max(40, kSpaceFactor * k)); };
     int k_t = std::min(na, n_vec + margin);
     int m_max = max_space(k_t);
     if (m_max == na) k_t = na;
+    // Ritz vectors kept by a collapse (and guess vectors of the initial basis): m_min = max(k_t, 2 m_max / 5).
+    auto min_space = [&]() { return std::max(k_t, 2 * m_max / 5); };
 
     // Basis rows: m_max plus room for one block of corrections; the whole space builds none.
     auto capacity = [&]() { return m_max == na ? na : m_max + k_t; };
@@ -716,7 +726,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         std::vector<double>& Y = p_vecs;
         lapack_diagonalize_consume(std::move(Asub), m, ev, Y);
         // The embedded eigenvectors are orthonormal; V = Y_0^T E, AV = Y_0^T (A E).
-        const int m0 = std::min(m, m_max - k_t - 1);
+        const int m0 = std::min(m, min_space());
         // Rows of V are zero from reserve.
         for (int j = 0; j < m0; ++j)
             for (int a = 0; a < m; ++a) sp.V(j)[sel[a]] = Y[static_cast<size_t>(a) * m + j];
@@ -748,7 +758,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
 
     // Yr: Ritz coefficients y_j in the current V (k x m rows); Yprev: y_prev of the roots
     // prev_unconv (rows of length m).
-    std::vector<double> theta(k_t), Xr, AXr, Yr, Yprev, theta_prev;
+    // Yall: eigenvectors of G of the last Ritz step (m x m row-major, column l for G_evals[l]).
+    std::vector<double> theta(k_t), Xr, AXr, Yr, Yprev, theta_prev, Yall;
     std::vector<int> prev_unconv;
     std::vector<double> best_res(k_t, std::numeric_limits<double>::infinity());
     double best_sum = std::numeric_limits<double>::infinity();
@@ -764,7 +775,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         const int m = sp.m();
         std::vector<double> G(sp.gram());
         symmetrize(G, m);
-        std::vector<double> Y;
+        std::vector<double>& Y = Yall;
         lapack_diagonalize_consume(std::move(G), m, G_evals, Y);
         const int k = std::min(k_t, m);
         Xr.resize(static_cast<size_t>(k) * na);
@@ -1093,13 +1104,25 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         }
 
         if (sp.m() + n_new > m_max && m_max < na) {
-            // GD+k collapse in coefficient space: keep rows [y_j, y_prev, c_rand] in R^m.
+            // GD+k collapse in coefficient space: keep rows [y_l (l < n_keep), y_prev, c_rand] in R^m.
+            // n_fit = m_max - n_new - n_r (n_r = 1 with c_rand, else 0), n_ritz = max(k, n_fit - |y_prev|); n_keep from
+            // min(m_min, n_ritz): +1 while G_evals[n_keep] - G_evals[n_keep - 1] <= degen_tol and
+            // n_keep < n_ritz; then -1 while that gap holds and n_keep > k.
             timer_on("REKS: si_davidson_collapse");
             ++out.collapses;
             ++n_since_rebuild;
             const int m = sp.m();
-            std::vector<double> rows(Yr);
-            const int room = m_max - n_new - k - (c_rand.empty() ? 0 : 1);
+            const int n_r = c_rand.empty() ? 0 : 1;
+            const int n_fit = m_max - n_new - n_r;
+            const int n_ritz = std::max(k, n_fit - static_cast<int>(prev_unconv.size()));
+            auto in_cluster = [&](int l) { return l < m && G_evals[l] - G_evals[l - 1] <= set.degen_tol; };
+            int n_keep = std::min(min_space(), n_ritz);
+            while (in_cluster(n_keep) && n_keep < n_ritz) ++n_keep;
+            while (n_keep > k && in_cluster(n_keep)) --n_keep;
+            std::vector<double> rows(static_cast<size_t>(n_keep) * m);
+            for (int l = 0; l < n_keep; ++l)
+                for (int a = 0; a < m; ++a) rows[static_cast<size_t>(l) * m + a] = Yall[static_cast<size_t>(a) * m + l];
+            const int room = n_fit - n_keep;
             for (size_t u = 0; u < prev_unconv.size() && static_cast<int>(u) < room; ++u)
                 rows.insert(rows.end(), Yprev.begin() + static_cast<size_t>(u) * m,
                             Yprev.begin() + static_cast<size_t>(u + 1) * m);
@@ -1157,7 +1180,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     for (int j = 0; j < k_t; ++j) out.energies[j] = theta[j] + A.shift();
     out.n_vec = n_vec;
     std::vector<double> W(static_cast<size_t>(n) * n_vec);
-    A.expand(n_vec, Xr.data(), W.data());
+    A.expand(n_vec, n_vec, Xr.data(), W.data());
     out.coeffs.assign(static_cast<size_t>(n_vec) * n, 0.0);
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < n_vec; ++j) {
