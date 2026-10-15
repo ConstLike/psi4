@@ -62,6 +62,8 @@ constexpr double kDenomFloor = 1e-4;
 constexpr double kLinDep = 1e-8;
 /// Residual record: a root's residual below this fraction of its best so far.
 constexpr double kResidualRecord = 0.9;
+/// Elementwise passes over fewer elements run on one thread.
+constexpr size_t kParallelElements = size_t(1) << 17;
 constexpr unsigned long long kRandomSeed = 20261014ULL;
 
 double gamma_n(double m) { return m * kEps / (1.0 - m * kEps); }
@@ -480,8 +482,11 @@ double orth_defect(const std::vector<double>& B, int r, int c) {
 // Algebraic Methods; Moler, C., Shavitt, I., Eds.; LBL-8158; Lawrence Berkeley Laboratory, 1978; p 49).
 // Per iteration, with orthonormal basis V and A V stored:
 //   G = V^T A V = Y theta Y^T,  x_j = V y_j,  r_j = A x_j - theta_j x_j
-//   Olsen correction (Olsen, J.; Jorgensen, P.; Simons, J. Chem. Phys. Lett. 1990, 169, 463):
-//     P = diag(1/(theta_j - Lambda_q)),  t = P r - e P x,  e = (x^T P r)/(x^T P x)
+//   Olsen correction (Olsen, J.; Jorgensen, P.; Simons, J. Chem. Phys. Lett. 1990, 169, 463)
+//   with the P-space preconditioner M = g(theta_j - K)^-1, K = A_PP (+) Lambda_QQ, P the guess
+//   columns, A_PP = Y diag(ev) Y^T, g(d) = d with |d| raised to kDenomFloor:
+//     M = Y diag(1/g(theta_j - ev_l)) Y^T on P,  diag(1/g(theta_j - Lambda_q)) on Q,
+//     t = M r - e M x,  e = (x^T M r)/(x^T M x)
 //   t is orthogonalized twice against V (classical Gram-Schmidt) and appended.
 // Space overflow: GD+k collapse in coefficient space
 // (Stathopoulos, A.; Saad, Y.; Wu, K. SIAM J. Sci. Comput. 1998, 19, 227;
@@ -552,12 +557,17 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         apply_rows(V.data(), na, AV);
         sp.reset(std::move(V), std::move(AV));
     };
+    // P space of the preconditioner: the guess columns p_cols, A_PP = p_vecs diag(p_ev) p_vecs^T
+    // (p_vecs mp x mp row-major, column l the eigenvector of p_ev[l]); Q = the other columns.
+    std::vector<int> p_cols;
+    std::vector<double> p_ev, p_vecs;
     if (m_max == na) {
         set_full_space();
     } else {
         // Guess: A on the m lowest-Lambda columns, A_sub = E^T A E, its lowest eigenvectors
         // embedded; AV of the embedded vectors is the same combination of A E.
-        std::vector<int> sel(na);
+        std::vector<int>& sel = p_cols;
+        sel.resize(na);
         for (int q = 0; q < na; ++q) sel[q] = q;
         const int m = std::min(na, std::max(8 * k_t, 200));
         std::partial_sort(sel.begin(), sel.begin() + m, sel.end(),
@@ -574,7 +584,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         for (int a = 0; a < m; ++a)
             for (int b = 0; b < m; ++b) Asub[static_cast<size_t>(a) * m + b] = AE[static_cast<size_t>(b) * na + sel[a]];
         symmetrize(Asub, m);
-        std::vector<double> ev, Y;
+        std::vector<double>& ev = p_ev;
+        std::vector<double>& Y = p_vecs;
         lapack_diagonalize_consume(std::move(Asub), m, ev, Y);
         // The embedded eigenvectors are orthonormal; V = Y_0^T E, AV = Y_0^T (A E).
         const int m0 = std::min(m, m_max - k_t - 1);
@@ -583,7 +594,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             for (int a = 0; a < m; ++a) V0[static_cast<size_t>(j) * na + sel[a]] = Y[static_cast<size_t>(a) * m + j];
         C_DGEMM('T', 'N', m0, na, m, 1.0, Y.data(), m, AE.data(), na, 0.0, AV0.data(), na);
         sp.reset(std::move(V0), std::move(AV0));
-        // Random vector on the window columns, one preconditioner step at the lowest A_sub root.
+        // Random vector on the window columns, one diagonal preconditioner step at the lowest
+        // A_sub root.
         std::mt19937_64 gen(kRandomSeed);
         std::uniform_real_distribution<double> uni(-1.0, 1.0);
         rand_vec.assign(na, 0.0);
@@ -869,21 +881,60 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         std::vector<double> news(static_cast<size_t>(n_unc) * na);  // accepted corrections, n_new rows
         std::vector<char> nonzero(n_unc);
         timer_on("REKS: si_davidson_correction");
-#pragma omp parallel if (n_unc > 1)
-        {
-            std::vector<double> Px(na);
-#pragma omp for schedule(dynamic, 1)
+        // P part of M r and M x for all roots: B = [R_P; X_P] (2 n_unc x mp, rows u and n_unc + u
+        // of root unconv[u]) <- ((B Y) D_u) Y^T, D_u = diag(1/g(theta_j - p_ev_l)).
+        const int mp = static_cast<int>(p_cols.size());
+        std::vector<double> BP(static_cast<size_t>(2) * n_unc * mp), CP(BP.size());
+        if (mp > 0) {
             for (int u = 0; u < n_unc; ++u) {
                 const int j = unconv[u];
                 const double* x = Xr.data() + static_cast<size_t>(j) * na;
                 const double* ax = AXr.data() + static_cast<size_t>(j) * na;
+                double* const br = BP.data() + static_cast<size_t>(u) * mp;
+                double* const bx = BP.data() + static_cast<size_t>(n_unc + u) * mp;
+                for (int a = 0; a < mp; ++a) {
+                    const int q = p_cols[a];
+                    br[a] = ax[q] - theta[j] * x[q];
+                    bx[a] = x[q];
+                }
+            }
+            C_DGEMM('N', 'N', 2 * n_unc, mp, mp, 1.0, BP.data(), mp, p_vecs.data(), mp, 0.0, CP.data(), mp);
+            for (int u = 0; u < n_unc; ++u) {
+                const int j = unconv[u];
+                double* const cr = CP.data() + static_cast<size_t>(u) * mp;
+                double* const cx = CP.data() + static_cast<size_t>(n_unc + u) * mp;
+                for (int l = 0; l < mp; ++l) {
+                    const double d = 1.0 / guarded(theta[j] - p_ev[l]);
+                    cr[l] *= d;
+                    cx[l] *= d;
+                }
+            }
+            C_DGEMM('N', 'T', 2 * n_unc, mp, mp, 1.0, CP.data(), mp, p_vecs.data(), mp, 0.0, BP.data(), mp);
+        }
+#pragma omp parallel if (static_cast<size_t>(n_unc) * na >= kParallelElements)
+        {
+            std::vector<double> Px;
+#pragma omp for schedule(static)
+            for (int u = 0; u < n_unc; ++u) {
+                Px.resize(na);
+                const int j = unconv[u];
+                const double* x = Xr.data() + static_cast<size_t>(j) * na;
+                const double* ax = AXr.data() + static_cast<size_t>(j) * na;
+                const double* const mr = BP.data() + static_cast<size_t>(u) * mp;
+                const double* const mx = BP.data() + static_cast<size_t>(n_unc + u) * mp;
                 double* const t = news.data() + static_cast<size_t>(u) * na;
-                double xPr = 0.0, xPx = 0.0, pxn = 0.0;
+                // Diagonal on all columns, then the P columns overwritten by M r, M x.
                 for (int q = 0; q < na; ++q) {
                     const double p = 1.0 / guarded(theta[j] - lambda[q]);
-                    const double r = ax[q] - theta[j] * x[q];
-                    t[q] = p * r;
+                    t[q] = p * (ax[q] - theta[j] * x[q]);
                     Px[q] = p * x[q];
+                }
+                for (int a = 0; a < mp; ++a) {
+                    t[p_cols[a]] = mr[a];
+                    Px[p_cols[a]] = mx[a];
+                }
+                double xPr = 0.0, xPx = 0.0, pxn = 0.0;
+                for (int q = 0; q < na; ++q) {
                     xPr += x[q] * t[q];
                     xPx += x[q] * Px[q];
                     pxn += Px[q] * Px[q];
