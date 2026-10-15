@@ -56,6 +56,45 @@ std::vector<double> SIHamiltonian::dense() const {
     return dense_H;
 }
 
+std::vector<int> SIHamiltonian::row_partition(int n_thr) const {
+    std::vector<int> first(n_thr + 1, n);
+    first[0] = 0;
+    const bool pairs = has_pairs();
+    const size_t total = pairs ? row_ptr[n] : 0;
+    for (int t = 1; t < n_thr && pairs; ++t) {
+        const size_t target = total * static_cast<size_t>(t) / static_cast<size_t>(n_thr);
+        first[t] = static_cast<int>(
+            std::lower_bound(row_ptr.begin(), row_ptr.begin() + n, target) - row_ptr.begin());
+        first[t] = std::max(first[t], first[t - 1]);
+    }
+    return first;
+}
+
+void SIHamiltonian::allocate_pairs() {
+    const size_t total = row_ptr[n];
+    col.resize(total);
+    val.resize(total);
+    std::vector<int> first;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            int n_thr = 1;
+#ifdef _OPENMP
+            n_thr = omp_get_num_threads();
+#endif
+            first = row_partition(n_thr);
+        }
+        int t = 0;
+#ifdef _OPENMP
+        t = omp_get_thread_num();
+#endif
+        const size_t lo = row_ptr[first[t]], hi = row_ptr[first[t + 1]];
+        std::fill(col.begin() + lo, col.begin() + hi, 0);
+        std::fill(val.begin() + lo, val.begin() + hi, 0.0);
+    }
+}
+
 void SIHamiltonian::multiply(int nv, const double* X, double* Y,
                              std::vector<std::vector<double>>& work, const int* block_of,
                              bool absolute) const {
@@ -74,16 +113,7 @@ void SIHamiltonian::multiply(int nv, const double* X, double* Y,
 #ifdef _OPENMP
             n_thr = omp_get_num_threads();
 #endif
-            // Row ranges of equal pair count: thread t owns rows [first[t], first[t+1]).
-            first.assign(n_thr + 1, n);
-            first[0] = 0;
-            const size_t total = pairs ? row_ptr[n] : 0;
-            for (int t = 1; t < n_thr && pairs; ++t) {
-                const size_t target = total * static_cast<size_t>(t) / static_cast<size_t>(n_thr);
-                first[t] = static_cast<int>(
-                    std::lower_bound(row_ptr.begin(), row_ptr.begin() + n, target) - row_ptr.begin());
-                first[t] = std::max(first[t], first[t - 1]);
-            }
+            first = row_partition(n_thr);
             if (work.size() < static_cast<size_t>(n_thr)) work.resize(n_thr);
         }
         int t = 0;

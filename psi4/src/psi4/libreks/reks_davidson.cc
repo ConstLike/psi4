@@ -195,8 +195,8 @@ class LowdinOperator {
             for (size_t i = 0; i < Xp_.size(); ++i) Xp_abs_[i] = std::abs(Xp_[i]);
         }
         // W and Z: n x nv, every element written by expand / multiply.
-        if (W_.size() < static_cast<size_t>(n) * nv) W_.resize(static_cast<size_t>(n) * nv);
-        if (Z_.size() < static_cast<size_t>(n) * nv) Z_.resize(static_cast<size_t>(n) * nv);
+        grow_rows(W_, nv);
+        grow_rows(Z_, nv);
         double* const W = W_.data();
         double* const Z = Z_.data();
         expand(nv, Vin, W, absolute);
@@ -262,6 +262,35 @@ class LowdinOperator {
     }
 
    private:
+    using RowBuffer = std::vector<double, studio::DefaultInitAllocator<double>>;
+
+    /// Grow buf to n rows of nv, content dropped; rows [first[t], first[t+1]) of
+    /// H_.row_partition are first touched by thread t, the thread that reads them in multiply.
+    void grow_rows(RowBuffer& buf, int nv) const {
+        const size_t len = static_cast<size_t>(H_.n) * nv;
+        if (buf.size() >= len) return;
+        RowBuffer().swap(buf);
+        buf.resize(len);
+        double* const p = buf.data();
+        std::vector<int> first;
+#pragma omp parallel
+        {
+#pragma omp single
+            {
+                int n_thr = 1;
+#ifdef _OPENMP
+                n_thr = omp_get_num_threads();
+#endif
+                first = H_.row_partition(n_thr);
+            }
+            int t = 0;
+#ifdef _OPENMP
+            t = omp_get_thread_num();
+#endif
+            std::fill(p + static_cast<size_t>(first[t]) * nv, p + static_cast<size_t>(first[t + 1]) * nv, 0.0);
+        }
+    }
+
     /// Tile c of X' (absolute: of |X'|, built by apply before its first absolute use).
     const double* block_x(int c, bool absolute) const {
         return (absolute ? Xp_abs_.data() : Xp_.data()) + x_off_[c];
@@ -317,7 +346,7 @@ class LowdinOperator {
     std::vector<double> Xp_;
     std::vector<double> lambda_;
     mutable std::vector<std::vector<double>> work_;  // multiply scatter buffers
-    mutable std::vector<double> W_, Z_;               // config-space n x nv of apply
+    mutable RowBuffer W_, Z_;                         // config-space n x nv of apply
     mutable std::vector<double> Xp_abs_;              // |X'|, same layout as Xp_
     mutable std::map<int, long long> calls_by_width_;
     mutable long long csr_passes_ = 0;
@@ -881,47 +910,16 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         std::vector<double> news(static_cast<size_t>(n_unc) * na);  // accepted corrections, n_new rows
         std::vector<char> nonzero(n_unc);
         timer_on("REKS: si_davidson_correction");
-        // P part of M r and M x for all roots: B = [R_P; X_P] (2 n_unc x mp, rows u and n_unc + u
-        // of root unconv[u]) <- ((B Y) D_u) Y^T, D_u = diag(1/g(theta_j - p_ev_l)).
         const int mp = static_cast<int>(p_cols.size());
-        std::vector<double> BP(static_cast<size_t>(2) * n_unc * mp), CP(BP.size());
-        if (mp > 0) {
-            for (int u = 0; u < n_unc; ++u) {
-                const int j = unconv[u];
-                const double* x = Xr.data() + static_cast<size_t>(j) * na;
-                const double* ax = AXr.data() + static_cast<size_t>(j) * na;
-                double* const br = BP.data() + static_cast<size_t>(u) * mp;
-                double* const bx = BP.data() + static_cast<size_t>(n_unc + u) * mp;
-                for (int a = 0; a < mp; ++a) {
-                    const int q = p_cols[a];
-                    br[a] = ax[q] - theta[j] * x[q];
-                    bx[a] = x[q];
-                }
-            }
-            C_DGEMM('N', 'N', 2 * n_unc, mp, mp, 1.0, BP.data(), mp, p_vecs.data(), mp, 0.0, CP.data(), mp);
-            for (int u = 0; u < n_unc; ++u) {
-                const int j = unconv[u];
-                double* const cr = CP.data() + static_cast<size_t>(u) * mp;
-                double* const cx = CP.data() + static_cast<size_t>(n_unc + u) * mp;
-                for (int l = 0; l < mp; ++l) {
-                    const double d = 1.0 / guarded(theta[j] - p_ev[l]);
-                    cr[l] *= d;
-                    cx[l] *= d;
-                }
-            }
-            C_DGEMM('N', 'T', 2 * n_unc, mp, mp, 1.0, CP.data(), mp, p_vecs.data(), mp, 0.0, BP.data(), mp);
-        }
 #pragma omp parallel if (static_cast<size_t>(n_unc) * na >= kParallelElements)
         {
-            std::vector<double> Px;
+            std::vector<double> Px, BP(static_cast<size_t>(2) * mp), CP(BP.size());
 #pragma omp for schedule(static)
             for (int u = 0; u < n_unc; ++u) {
                 Px.resize(na);
                 const int j = unconv[u];
                 const double* x = Xr.data() + static_cast<size_t>(j) * na;
                 const double* ax = AXr.data() + static_cast<size_t>(j) * na;
-                const double* const mr = BP.data() + static_cast<size_t>(u) * mp;
-                const double* const mx = BP.data() + static_cast<size_t>(n_unc + u) * mp;
                 double* const t = news.data() + static_cast<size_t>(u) * na;
                 // Diagonal on all columns, then the P columns overwritten by M r, M x.
                 for (int q = 0; q < na; ++q) {
@@ -929,9 +927,26 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                     t[q] = p * (ax[q] - theta[j] * x[q]);
                     Px[q] = p * x[q];
                 }
-                for (int a = 0; a < mp; ++a) {
-                    t[p_cols[a]] = mr[a];
-                    Px[p_cols[a]] = mx[a];
+                // P part, B = [r_P x_P] (mp x 2): B <- Y D Y^T B, D = diag(1/g(theta_j - p_ev_l));
+                // its columns overwrite the P columns of M r, M x.
+                if (mp > 0) {
+                    for (int a = 0; a < mp; ++a) {
+                        const int q = p_cols[a];
+                        BP[2 * a] = ax[q] - theta[j] * x[q];
+                        BP[2 * a + 1] = x[q];
+                    }
+                    double* const Y = p_vecs.data();
+                    C_DGEMM('T', 'N', mp, 2, mp, 1.0, Y, mp, BP.data(), 2, 0.0, CP.data(), 2);
+                    for (int l = 0; l < mp; ++l) {
+                        const double d = 1.0 / guarded(theta[j] - p_ev[l]);
+                        CP[2 * l] *= d;
+                        CP[2 * l + 1] *= d;
+                    }
+                    C_DGEMM('N', 'N', mp, 2, mp, 1.0, Y, mp, CP.data(), 2, 0.0, BP.data(), 2);
+                    for (int a = 0; a < mp; ++a) {
+                        t[p_cols[a]] = BP[2 * a];
+                        Px[p_cols[a]] = BP[2 * a + 1];
+                    }
                 }
                 double xPr = 0.0, xPx = 0.0, pxn = 0.0;
                 for (int q = 0; q < na; ++q) {

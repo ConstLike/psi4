@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include "reks_arch.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -145,13 +147,20 @@ struct SIHamiltonian {
     int n = 0;
     std::vector<double> diag;
     std::vector<size_t> row_ptr;
-    std::vector<int>    col;
-    std::vector<double> val;
+    std::vector<int, studio::DefaultInitAllocator<int>>       col;
+    std::vector<double, studio::DefaultInitAllocator<double>> val;
     BlockedMatrix       blocks;
     size_t              n_intra = 0;  ///< pair slots with both configurations in one overlap block
 
     size_t nnz() const { return val.size(); }
     bool has_pairs() const { return !row_ptr.empty(); }
+
+    /// Row ranges of equal pair count over n_thr threads: thread t owns rows [first[t], first[t+1]).
+    std::vector<int> row_partition(int n_thr) const;
+
+    /// Size col / val to the row_ptr[n] slots and zero them; the slots of rows [first[t], first[t+1])
+    /// of row_partition are first touched by thread t, the thread that reads them in multiply.
+    void allocate_pairs();
 
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
     /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv. The transposed
@@ -167,8 +176,8 @@ struct SIHamiltonian {
     /// Drop the pair slots; diag and blocks stay.
     void release_pairs() {
         std::vector<size_t>().swap(row_ptr);
-        std::vector<int>().swap(col);
-        std::vector<double>().swap(val);
+        decltype(col)().swap(col);
+        decltype(val)().swap(val);
     }
 };
 

@@ -116,8 +116,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     H.diag.assign(n, 0.0);
     S.reset(n, overlap_blocks(si_cassette, H.row_ptr));
     H.blocks.reset(n, S.blocks);
-    H.col.assign(H.row_ptr[n], 0);
-    H.val.assign(H.row_ptr[n], 0.0);
+    H.allocate_pairs();
 
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
 
