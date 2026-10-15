@@ -487,10 +487,14 @@ struct DefaultInitAllocator : std::allocator<T> {
 };
 
 /// Decoded rows of one selector column pair: row t joins index id index[t] to value
-/// id value[t].
+/// id value_at(t). Value ids are held in value64 when the file's value pool count
+/// exceeds the int32 range (wide), else in value32.
 struct SelectorColumns {
     std::vector<int, DefaultInitAllocator<int>>         index;
-    std::vector<int64_t, DefaultInitAllocator<int64_t>> value;
+    std::vector<int32_t, DefaultInitAllocator<int32_t>> value32;
+    std::vector<int64_t, DefaultInitAllocator<int64_t>> value64;
+    bool wide = false;
+    int64_t value_at(int64_t t) const { return wide ? value64[t] : value32[t]; }
 };
 
 /// Decoded selector rows of the bound sector's band in each column. Row 0 is the
@@ -585,14 +589,14 @@ struct CouplingPools {
 inline ThreeOrbTerm gather_threeorb(const CouplingPools& cp, const SelectorColumns& sel,
                                     int64_t t) {
     const int     id = sel.index[t];
-    const ValTerm v  = cp.val(cp.threeorb_value, sel.value[t]);
+    const ValTerm v  = cp.val(cp.threeorb_value, sel.value_at(t));
     return ThreeOrbTerm{id, v.coeff, v.fon_off, v.fon_n};
 }
 
 inline FourOrbTerm gather_fourorb(const CouplingPools& cp, const SelectorColumns& sel, int64_t t) {
     const int           id = sel.index[t];
     const FourOrbIndex& ip = cp.fourorb_index[id];
-    const ValTerm       v  = cp.val(cp.fourorb_value, sel.value[t]);
+    const ValTerm       v  = cp.val(cp.fourorb_value, sel.value_at(t));
     return FourOrbTerm{id, ip.p, ip.q, ip.r, ip.s, v.coeff, v.fon_off, v.fon_n};
 }
 

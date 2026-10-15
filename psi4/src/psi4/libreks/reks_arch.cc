@@ -779,7 +779,11 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
         uint64_t  end;
         int       n_index;
     };
+    // Value ids lie in [0, n_value): a column is held in int64 only when n_value exceeds
+    // the int32 range.
     SelectorPacks p;
+    p.threeorb.wide = h->n_threeorb_value > std::numeric_limits<int32_t>::max();
+    p.fourorb.wide  = h->n_fourorb_value > std::numeric_limits<int32_t>::max();
     Region reg[2] = {
         {h->n_threeorb_selector, threeorb_lo, threeorb_hi, h->off_threeorb_selector,
          f.threeorb_value_off, h->off_threeorb_selector + h->threeorb_selector_bytes,
@@ -801,8 +805,10 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
             int n_index = 0;
             for (int id : g.out->index) n_index = std::max(n_index, id + 1);
             g.n_index = n_index;
+        } else if (g.out->wide) {
+            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value64);
         } else {
-            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value);
+            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
         }
     }
     // A value column decoded to its last row ends where the header says the region does.
