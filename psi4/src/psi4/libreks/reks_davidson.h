@@ -52,6 +52,7 @@ struct DavidsonResult {
     int       n_vec = 0;
     int       iterations = 0;
     long long matvecs = 0;         ///< operator applications, counted per vector
+    int       collapses = 0;       ///< GD+k collapses of the basis
     double    max_residual = 0.0;  ///< largest verified residual of the computed roots
     double    max_floor = 0.0;     ///< largest rounding floor phi_k of the computed roots
 };

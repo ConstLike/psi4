@@ -172,10 +172,11 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // One visit per pair, one window decode for both channels; writes disjoint
     // across iterations. Row lengths vary widely -- dynamic scheduling.
     int row_mismatch = 0;
+    size_t n_intra = 0;
 #pragma omp parallel
     {
         studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
-#pragma omp for schedule(dynamic, 8) reduction(max : row_mismatch)
+#pragma omp for schedule(dynamic, 8) reduction(max : row_mismatch) reduction(+ : n_intra)
         for (int i = 0; i < n; ++i) {
             const int c = S.block_of[i];
             const int b = S.dim(c);
@@ -208,6 +209,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
                 // A pair inside one overlap block, overlap channel or not, enters the H tile.
                 if (S.block_of[j] != c) continue;
+                ++n_intra;
                 const size_t ij = static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j];
                 const size_t ji = static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i];
                 h_tile[ij] = H_ij;
@@ -226,6 +228,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     if (row_mismatch)
         throw PSIEXCEPTION("reks::si::build_hamiltonian_overlap: a pair row visits a different "
                            "number of in-cassette pairs than the counting pass");
+    H.n_intra = n_intra;
 }
 
 namespace {

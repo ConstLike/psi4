@@ -139,19 +139,23 @@ struct BlockedEigenvectors {
 ///   blocks                          = H restricted to the overlap blocks of S (same layout),
 ///   diagonal and every pair inside one block.
 struct SIHamiltonian {
+    /// Columns of X carried per CSR pass of multiply.
+    static constexpr int kChunk = 8;
+
     int n = 0;
     std::vector<double> diag;
     std::vector<size_t> row_ptr;
     std::vector<int>    col;
     std::vector<double> val;
     BlockedMatrix       blocks;
+    size_t              n_intra = 0;  ///< pair slots with both configurations in one overlap block
 
     size_t nnz() const { return val.size(); }
     bool has_pairs() const { return !row_ptr.empty(); }
 
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
     /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv. The transposed
-    /// half of each pair scatters into per-thread buffers of n x 8 columns, reduced in thread
+    /// half of each pair scatters into per-thread buffers of n x kChunk columns, reduced in thread
     /// order; `work` holds those buffers (one per thread) across calls. absolute: every
     /// element of H enters by its absolute value (with X = |X| this is the bound |H| |X|).
     void multiply(int nv, const double* X, double* Y, std::vector<std::vector<double>>& work,

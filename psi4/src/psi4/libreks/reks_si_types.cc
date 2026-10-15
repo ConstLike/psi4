@@ -59,7 +59,6 @@ std::vector<double> SIHamiltonian::dense() const {
 void SIHamiltonian::multiply(int nv, const double* X, double* Y,
                              std::vector<std::vector<double>>& work, const int* block_of,
                              bool absolute) const {
-    constexpr int kChunk = 8;
     const size_t nn = static_cast<size_t>(n);
     const bool pairs = has_pairs();
     std::vector<int> first;

@@ -28,6 +28,7 @@
 
 #include "reks_davidson.h"
 #include "reks_math.h"
+#include "reks_report.h"
 #include "reks_report_level.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
@@ -37,6 +38,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -180,6 +182,8 @@ class LowdinOperator {
     void apply(int nv, const double* V, double* Y, bool absolute = false) const {
         const int n = H_.n, nb = S_.n_blocks();
         timer_on("REKS: si_davidson_matvec");
+        ++calls_by_width_[nv];
+        if (H_.has_pairs()) csr_passes_ += (nv + SIHamiltonian::kChunk - 1) / SIHamiltonian::kChunk;
         std::vector<double> Vabs;
         const double* Vin = V;
         if (absolute) {
@@ -224,6 +228,11 @@ class LowdinOperator {
         timer_off("REKS: si_davidson_matvec");
     }
 
+    /// Number of apply calls per vector count nv.
+    const std::map<int, long long>& calls_by_width() const { return calls_by_width_; }
+    /// CSR passes of multiply over all apply calls: sum of ceil(nv / kChunk).
+    long long csr_passes() const { return csr_passes_; }
+
     /// Length m of the longest addition chain into one component of the computed A v:
     /// m = (pairs touching one configuration) + (threads) + 2 b_max + 2.
     double chain_length() const {
@@ -262,6 +271,8 @@ class LowdinOperator {
     mutable std::vector<std::vector<double>> work_;  // multiply scatter buffers
     mutable std::vector<double> W_, Z_;               // config-space n x nv of apply
     mutable std::vector<double> Xp_abs_;              // |X'|, same layout as Xp_
+    mutable std::map<int, long long> calls_by_width_;
+    mutable long long csr_passes_ = 0;
 };
 
 /// Orthonormal basis rows (m x na) with their images AV under the operator.
@@ -277,6 +288,7 @@ struct Subspace {
 /// ||t|| afterwards. t is normalized on entry.
 double orthogonalize(std::vector<double>& t, const std::vector<double>& V, int m,
                      const std::vector<double>& extra, int k, int na) {
+    timer_on("REKS: si_davidson_orth");
     std::vector<double> c(static_cast<size_t>(std::max(m, k)) + 1);
     for (int pass = 0; pass < 2; ++pass) {
         if (m > 0) {
@@ -288,7 +300,9 @@ double orthogonalize(std::vector<double>& t, const std::vector<double>& V, int m
             C_DGEMV('T', k, na, -1.0, const_cast<double*>(extra.data()), na, c.data(), 1, 1.0, t.data(), 1);
         }
     }
-    return norm2(t.data(), na);
+    const double r = norm2(t.data(), na);
+    timer_off("REKS: si_davidson_orth");
+    return r;
 }
 
 }  // namespace
@@ -472,8 +486,9 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     // Explicit A x_k and the rounding bound phi_k; true when every root passes at max(tol, phi_k).
     double g_norm = 0.0;
     auto verify = [&]() {
+        timer_on("REKS: si_davidson_verify");
         const int k = static_cast<int>(Xr.size() / na);
-        std::vector<double> AX, ABS;
+        std::vector<double> AX;
         apply_rows(Xr, k, AX);
         residuals(AX);
         std::vector<double> Vt(static_cast<size_t>(na) * k), Bt(static_cast<size_t>(na) * k);
@@ -488,6 +503,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             phi[j] = gamma_op * (std::sqrt(s) + std::abs(theta[j])) + gamma_sub * g_norm;
             if (res[j] > std::max(set.tol, phi[j])) ok = false;
         }
+        timer_off("REKS: si_davidson_verify");
         return ok;
     };
     auto restart_from_ritz = [&]() {
@@ -496,13 +512,38 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         set_basis(rows, static_cast<int>(rows.size() / na));
     };
 
+    const bool trace = report::reports(4);
+    if (trace)
+        outfile->Printf("  SI Davidson iterations (%d roots, basis limit %d, na %d):\n"
+                        "     iter       m   conv    max |r|      min |r|    applications\n",
+                        k_t, m_max, na);
     for (;;) {
         ++out.iterations;
+        timer_on("REKS: si_davidson_ritz");
         std::vector<double> G_evals;
         ritz(G_evals);
         g_norm = std::max(std::abs(G_evals.front()), std::abs(G_evals.back()));
         residuals(AXr);
+        timer_off("REKS: si_davidson_ritz");
         const int k = static_cast<int>(Xr.size() / na);
+        if (trace) {
+            int n_conv = 0;
+            double r_max = 0.0, r_min = std::numeric_limits<double>::infinity();
+            for (int j = 0; j < k; ++j) {
+                if (res[j] <= set.tol) {
+                    ++n_conv;
+                } else {
+                    r_max = std::max(r_max, res[j]);
+                    r_min = std::min(r_min, res[j]);
+                }
+            }
+            if (n_conv < k)
+                outfile->Printf("    %5d  %6d  %5d   %.3e    %.3e   %10lld\n", out.iterations, sp.m(), n_conv, r_max,
+                                r_min, out.matvecs);
+            else
+                outfile->Printf("    %5d  %6d  %5d   %9s    %9s   %10lld\n", out.iterations, sp.m(), n_conv, "-", "-",
+                                out.matvecs);
+        }
 
         record = false;
         double sum = 0.0;
@@ -573,6 +614,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         for (int j = 0; j < k; ++j) {
             if (res[j] <= set.tol) continue;
             unconv.push_back(j);
+            timer_on("REKS: si_davidson_correction");
             const double* x = Xr.data() + static_cast<size_t>(j) * na;
             const double* ax = AXr.data() + static_cast<size_t>(j) * na;
             double xPr = 0.0, xPx = 0.0, pxn = 0.0;
@@ -590,8 +632,10 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                 for (int q = 0; q < na; ++q) t[q] -= e * Px[q];
             }
             const double nt = norm2(t.data(), na);
+            if (nt != 0.0)
+                for (double& v : t) v /= nt;
+            timer_off("REKS: si_davidson_correction");
             if (nt == 0.0) continue;
-            for (double& v : t) v /= nt;
             const double r = orthogonalize(t, sp.V, sp.m(), news, n_new, na);
             if (r < kLinDep) continue;
             for (double& v : t) v /= r;
@@ -612,6 +656,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         if (sp.m() + n_new > m_max && m_max < na) {
             // GD+k collapse: Ritz vectors, the random vector, previous Ritz vectors of the
             // unconverged roots; AV explicit.
+            timer_on("REKS: si_davidson_collapse");
+            ++out.collapses;
             std::vector<double> rows(Xr);
             if (!rand_vec.empty()) rows.insert(rows.end(), rand_vec.begin(), rand_vec.end());
             const int room = m_max - n_new - static_cast<int>(rows.size() / na);
@@ -632,6 +678,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             }
             news.swap(kept);
             n_new = m_new;
+            timer_off("REKS: si_davidson_collapse");
             if (!record) ++cycles_without_record;
             else cycles_without_record = 0;
             if (cycles_without_record >= 2) {
@@ -674,11 +721,21 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         out.max_residual = std::max(out.max_residual, res[j]);
         out.max_floor = std::max(out.max_floor, phi[j]);
     }
-    if (report::reports(4)) {
-        outfile->Printf("  SI Davidson: %d roots, %d iterations, %lld operator applications, shift %.10f Eh\n",
-                        k_t, out.iterations, out.matvecs, A.shift());
+    if (trace) {
+        outfile->Printf("  m: basis size; conv: roots with |r| <= %.1e; max / min |r|: over the unconverged roots;"
+                        " applications: operator applications so far, counted per vector.\n",
+                        set.tol);
+        outfile->Printf("  SI Davidson: %d roots, %d iterations, %lld operator applications, %d collapses, shift %.10f Eh\n",
+                        k_t, out.iterations, out.matvecs, out.collapses, A.shift());
         for (int j = 0; j < k_t; ++j)
             outfile->Printf("    root %3d  E = %18.12f  |r| = %.3e  phi = %.3e\n", j, out.energies[j], res[j], phi[j]);
+        std::string hist;
+        for (const auto& [nv, calls] : A.calls_by_width()) report::append_printf(hist, " %lld x %d", calls, nv);
+        outfile->Printf("    apply calls (count x vectors per call):%s\n", hist.c_str());
+        const size_t nnz = H.has_pairs() ? H.nnz() : 0;
+        const double intra_fraction = nnz > 0 ? static_cast<double>(H.n_intra) / static_cast<double>(nnz) : 0.0;
+        outfile->Printf("    CSR passes: %lld (%d vectors per pass); intra-block pair fraction f = %.4f of %zu pairs\n",
+                        A.csr_passes(), SIHamiltonian::kChunk, intra_fraction, nnz);
     }
     timer_off("REKS: si_davidson");
     return out;
