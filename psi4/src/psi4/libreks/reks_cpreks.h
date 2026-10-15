@@ -123,7 +123,8 @@ struct FonSystem {
 /// applied to every occupation of a slot including the dependent one, 2 - sum_comp n;
 /// a dependent occupation on its lower bound makes the slot's sum a facet
 /// (FonSystem::sa_facets) and the components are classified on its tangent.
-/// The relax box is fon_relax's (relax_facets likewise). relax_pools[s] must be the SI
+/// The relax box is fon_relax's, [relax_margin, 2 - relax_margin] with relax_margin =
+/// SI_REKS_FON_BOUND_MARGIN (relax_facets likewise). relax_pools[s] must be the SI
 /// pool of run sector s the energy run's fon_relax used (the deck derived relax_vars from
 /// it); variable (s, ...) is read in fon_state[s]. Throws on a DOF that is neither frozen
 /// nor free (unconverged FON, or a primary-K attribution that disagrees with what
@@ -135,6 +136,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double fon_margin,
+                           double relax_margin,
                            double stat_tol = 1e-5);
 
 /// Y_m of every listed target of one SI cassette over the full flat v-range

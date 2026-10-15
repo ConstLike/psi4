@@ -455,6 +455,9 @@ class REKS : public HF {
     /// SCF FON box [floor_g or margin, 2 - margin], margin = REKS_FON_MICRO_BOUND_MARGIN; shared by the
     /// FON micro-solver, the TRAH step and the READ-FON restore.
     double fon_bound_margin_ = 1e-8;
+    /// SI FON relaxation box [margin, 2 - margin], margin = SI_REKS_FON_BOUND_MARGIN; shared by
+    /// fon_relax and the CP-REKS at-bound classification of the relaxed FONs.
+    double si_fon_bound_margin_ = 1e-8;
 
 
     reks::ConvergenceTrace trace_;

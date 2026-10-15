@@ -85,7 +85,9 @@ inline double grad_fon_factor_deriv(const OccupationFactor& f, const FonValue* f
                     if (k != j) rest *= fon_value_at(fv[value_ref[f.window_off + k]], fons);
                 dr += dvj * rest;
             }
-            return dr == 0.0 ? 0.0 : 0.5 / std::sqrt(r) * dr;
+            // The radical's derivative at r = 0 is taken as 0, as in the factor jet.
+            if (dr == 0.0 || r <= 0.0) return 0.0;
+            return 0.5 / std::sqrt(r) * dr;
         }
         default: {                                   // kFactorInterp
             double P = 1.0, dP = 0.0;                // Horner fold, sub-factors linear

@@ -262,12 +262,14 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double fon_margin,
+                           double relax_margin,
                            double stat_tol) {
     const double sa_fon_ceiling = 2.0 - fon_margin;
     // Variable classification: the KKT active set of the box [lo, hi] the
     // DOF's optimizer converged it in, read within that optimizer's own clamp
-    // window w (the micro solver's facet window kFacetWindow; the SCF's TRAH
-    // clamps a FON step onto its bound, 1e-8 below the cap).
+    // window w (relax DOFs: the micro solver's facet window kFacetWindow; SA
+    // DOFs: kTrahWindow = 1e-8, a fixed window around the SCF box edges, onto
+    // which the SCF micro solver and TRAH project a FON pushed past them).
     //   active constraint: p within w of an edge, dE/dn pushing outward
     //     (dE/dn < 0 at hi, > 0 at lo), |dE/dn| > stat_tol, and the free
     //     stationary point of the local quadratic model, p - G/H, beyond the
@@ -497,7 +499,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             return diag_d2H(pool, Kp, E_L, d2C_rx);
         };
         // Relax variables slot by slot: consecutive variables of one sector, gen, slot and
-        // primary config, against fon_relax's box [kLowerBound, kUpperBound].
+        // primary config, against fon_relax's box [relax_margin, 2 - relax_margin].
         for (size_t r0 = 0; r0 < cand.relax.size();) {
             const FonVar& v0 = cand.relax[r0];
             const int Kp = cand.relax_primary[r0];
@@ -513,7 +515,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 const FonVar& v = cand.relax[r0 + k];
                 p[k] = fon_state[v.s].layers[v.gen][v.g].n[v.comp];
             }
-            const SlotKinds sk = slot_kinds(p, G, H, width, fon_relax::kLowerBound, fon_relax::kUpperBound,
+            const SlotKinds sk = slot_kinds(p, G, H, width, relax_margin, 2.0 - relax_margin,
                                             kMicroWindow, [&](int a, int c) {
                                                 return a == c ? H[a]
                                                               : relax_hessian(cand.relax[r0 + a],

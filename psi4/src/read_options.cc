@@ -1839,6 +1839,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             configuration basis; a root whose residual stalls at the rounding
             level of its product is accepted there and that level is printed. -*/
         options.add_double("SI_REKS_DAVIDSON_R_CONVERGENCE", 1e-12);
+        /*- Interior margin m of the SI FON relaxation box: the generation FONs the SI cassettes
+            relax on top of the SA pool stay in [m, 2 - m] (a wide geminal: each occupation >= m,
+            their sum <= 2 - m), and CP-REKS classifies those FONs as at-bound against the same
+            box. A FON pushed past its bound stops on it and counts as converged there. Must lie
+            in [0, 1). Below about 1e-13 the pair occupation 2 - n is not resolved in double
+            precision (ulp(2) = 4.4e-16), so such values act as 0. The SCF box is
+            REKS_FON_MICRO_BOUND_MARGIN. Default 1e-8.
+            !expert -*/
+        options.add_double("SI_REKS_FON_BOUND_MARGIN", 1e-8);
         /*- Number of SI states per SI cassette whose properties are stored on
             the wavefunction (array variables, and through them Molden and cube
             files): one integer per cassette, entry t = the t-th SI cassette as
@@ -2119,7 +2128,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             TRAH step and the READ FON restore keep FONs in [margin, 2 - margin] rather than the
             closed [0, 2], a generation floor (REKS_N_FON and siblings) overriding its lower end. A
             FON pushed past its bound stops on it and counts as converged there. Must lie in (0, 1).
-            The SI FON relaxation keeps its own box. Default 1e-8.
+            The SI FON relaxation box is SI_REKS_FON_BOUND_MARGIN. Default 1e-8.
             !expert -*/
         options.add_double("REKS_FON_MICRO_BOUND_MARGIN", 1e-8);
         /*- Boundary skin of the generation-0 FON multi-start scan: a converged seed whose FONs

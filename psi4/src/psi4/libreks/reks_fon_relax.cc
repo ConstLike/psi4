@@ -70,14 +70,14 @@ struct SideOps {
     }
 };
 
-// Micro solver settings of the post-SCF relaxation: KKT residual 1e-10, or a
-// projected Newton step of 1e-12 (stiff directions at the n = 2 cap).
-MicroSolverConfig relax_config() {
+// Micro solver settings of the post-SCF relaxation: box [margin, 2 - margin], KKT
+// residual 1e-10, or a projected Newton step of 1e-12 (stiff directions at the n = 2 cap).
+MicroSolverConfig relax_config(double margin) {
     MicroSolverConfig mcfg;
     mcfg.max_nr_iter     = 50;
     mcfg.max_ls_iter     = 20;
-    mcfg.lower_bound     = kLowerBound;
-    mcfg.upper_bound     = kUpperBound;
+    mcfg.lower_bound     = margin;
+    mcfg.upper_bound     = 2.0 - margin;
     mcfg.gradient_tol    = 1e-10;
     mcfg.convergence_tol = 1e-12;
     mcfg.min_eigenvalue  = 1e-8;
@@ -143,6 +143,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
                          const SideOps&             side,
                          const std::vector<double>& dE_L,
                          double                     E_ref,
+                         double                     margin,
                          studio::FONSnapshot&         snap,
                          double&                    residual) {
     const int N   = static_cast<int>(gs.size());
@@ -245,8 +246,8 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
         for (int d = 0; d < M; ++d) x_old[d] = fons[gs[dof_gi[d]]].n[dof_ci[d]];
     }
 
-    auto mcfg = relax_config();
-    mcfg.blocks = fon_block_specs(si_cassette, gs, kLowerBound, kUpperBound);
+    auto mcfg = relax_config(margin);
+    mcfg.blocks = fon_block_specs(si_cassette, gs, mcfg.lower_bound, mcfg.upper_bound);
 
     auto seeds = simplex::simplex_vertex_product(widths, simplex::kSeedInset);
     seeds.push_back(x_old);
@@ -268,7 +269,7 @@ double run_nd_group_wide(const studio::Cassette&      si_cassette,
 }
 
 // N-dimensional NR for one primary-K group (K, gs) on generation side.gen.
-// Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over x in [LB, UB]^N where
+// Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over x in [margin, 2 - margin]^N where
 // x[i] = side_fons[gs[i]].n[0]; every geminal of gs is 2 orbitals wide, wider
 // groups are handed to run_nd_group_wide.
 // Multistart from the 2^N simplex-vertex corners (inset kSeedInset from 0 and 2) +
@@ -280,12 +281,13 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     const SideOps&             side,
                     const std::vector<double>& dE_L,
                     double                     E_ref,
+                    double                     margin,
                     studio::FONSnapshot&         snap,
                     double&                    residual) {
     const int N       = static_cast<int>(gs.size());
     for (int i = 0; i < N; ++i)
         if (si_cassette.geminal_width(gs[i]) > 2)
-            return run_nd_group_wide(si_cassette, K, gs, side, dE_L, E_ref, snap, residual);
+            return run_nd_group_wide(si_cassette, K, gs, side, dE_L, E_ref, margin, snap, residual);
     const int n_micro = static_cast<int>(dE_L.size());
     // C_L and its derivatives vanish outside config_dep(K).microstate_writes.
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
@@ -312,8 +314,8 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     auto seeds = simplex::simplex_vertex_product(std::vector<int>(N, 2), simplex::kSeedInset);
     seeds.push_back(x_old);
 
-    auto mcfg = relax_config();
-    mcfg.blocks = fon_block_specs(si_cassette, gs, kLowerBound, kUpperBound);
+    auto mcfg = relax_config(margin);
+    mcfg.blocks = fon_block_specs(si_cassette, gs, mcfg.lower_bound, mcfg.upper_bound);
 
     auto fmt_g_list = [&gs, N]() {
         std::string s;
@@ -323,13 +325,13 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
         return s;
     };
-    // Comma-joined FON vector at .8f -- resolves the box edges kLowerBound / kUpperBound.
+    // Comma-joined FON vector at .16f: resolves 2 - n down to ulp(2) at any box margin.
     auto fmt_vec = [](const std::vector<double>& v) {
         std::string s;
         char buf[32];
         for (size_t i = 0; i < v.size(); ++i) {
             if (i) s += ",";
-            std::snprintf(buf, sizeof(buf), "%.8f", v[i]);
+            std::snprintf(buf, sizeof(buf), "%.16f", v[i]);
             s += buf;
         }
         return s;
@@ -470,6 +472,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
                               const std::map<int, std::vector<int>>& groups,
                               const std::vector<double>& dE_L,
                               double                     E_ref,
+                              double                     margin,
                               studio::FONSnapshot&         snap) {
     SideConvergence conv;
     conv.tol = OUTER_TOL;
@@ -486,7 +489,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
         for (const auto& kv : groups) {
             double residual = 0.0;
             max_delta = std::max(max_delta,
-                run_nd_group(si_cassette, kv.first, kv.second, side, dE_L, E_ref, snap, residual));
+                run_nd_group(si_cassette, kv.first, kv.second, side, dE_L, E_ref, margin, snap, residual));
             max_residual = std::max(max_residual, residual);
         }
         if (report::reports(4)) {
@@ -533,7 +536,8 @@ Result optimize(const studio::Cassette&      si_cassette,
                            const studio::Cassette&      sa_cassette,
                            int                        sa_sector,
                            const studio::FONSnapshot&   fons_initial,
-                           const std::vector<double>& E_L) {
+                           const std::vector<double>& E_L,
+                           double                     margin) {
     studio::FONSnapshot snap = fons_initial;
     // sum_L C_L^K(n) = 1 at every FON, so E_K - E_ref = sum_L C_L^K dE_L with dE_L = E_L - E_ref;
     // derivatives sum_L dC_L dE_L carry no common |E| offset (sum_L dC_L = 0).
@@ -546,7 +550,7 @@ Result optimize(const studio::Cassette&      si_cassette,
     Result out;
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
         SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()) };
-        out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], dE_L, E_ref, snap);
+        out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], dE_L, E_ref, margin, snap);
     }
     out.layers = std::move(snap.layers);
     return out;

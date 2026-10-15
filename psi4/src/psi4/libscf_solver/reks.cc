@@ -2217,6 +2217,9 @@ void REKS::reks_common_init() {
     if (!(fon_bound_margin > 0.0 && fon_bound_margin < 1.0))
         reks::report::input_error("REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).", false);
     fon_bound_margin_ = fon_bound_margin;
+    si_fon_bound_margin_ = options_.get_double("SI_REKS_FON_BOUND_MARGIN");
+    if (!(si_fon_bound_margin_ >= 0.0 && si_fon_bound_margin_ < 1.0))
+        reks::report::input_error("SI_REKS_FON_BOUND_MARGIN must lie in [0, 1).", false);
     const double fon_floor_max = 2.0 - fon_bound_margin;
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
         char up = static_cast<char>(reks::studio::generation_letter(gen) - 'a' + 'A');
@@ -4012,7 +4015,7 @@ void REKS::compute_si() {
             // Seed from the sector's SA-converged FON, relax the sector's SI-only
             // geminals, write back into its snapshot; SA geminals keep their value.
             auto post = reks::fon_relax::optimize(
-                pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L);
+                pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L, si_fon_bound_margin_);
             reel_.fon_state[s].layers = std::move(post.layers);
             for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
                 const auto& cv = post.convergence[gen];
@@ -4509,7 +4512,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
         deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
-        fon_bound_margin_);
+        fon_bound_margin_, si_fon_bound_margin_);
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
