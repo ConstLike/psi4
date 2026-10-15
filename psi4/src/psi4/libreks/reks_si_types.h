@@ -181,7 +181,13 @@ struct SIHamiltonian {
         std::vector<size_t>().swap(row_ptr);
         decltype(col)().swap(col);
         decltype(val)().swap(val);
+        span_thr = 0;
     }
+
+    /// multiply: rows [span[2t], span[2t + 1]) of B_t that thread t writes, for span_thr threads; filled
+    /// by the first multiply at that thread count (calls on one H are serial).
+    mutable std::vector<int> span;
+    mutable int              span_thr = 0;
 };
 
 /// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.

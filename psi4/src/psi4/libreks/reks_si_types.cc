@@ -146,8 +146,9 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
     int n_thr = 1;
 
     // Per chunk of w <= kChunk columns: B_t = the pair products of thread t, rows i of its own range
-    // (y_i += H_ij x_j) and any row j (y_j += H_ij x_i); then Y = diag X (full product) + sum_t B_t
-    // summed in thread order.
+    // (y_i += H_ij x_j) and any row j (y_j += H_ij x_i), nonzero only on the rows [lo_t, hi_t)
+    // (span); then Y = diag X (full product) + sum_t B_t over the t with lo_t <= i < hi_t, in thread
+    // order.
 #pragma omp parallel
     {
 #pragma omp single
@@ -157,17 +158,34 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
 #endif
             first = row_partition(n_thr);
             if (work.size() < static_cast<size_t>(n_thr)) work.resize(n_thr);
+            if (span_thr != n_thr) span.assign(static_cast<size_t>(2) * n_thr, 0);
         }
         int t = 0;
 #ifdef _OPENMP
         t = omp_get_thread_num();
 #endif
+        // span[2t], span[2t + 1] = lo_t, hi_t: the own rows and every column of them (one CSR pass
+        // per thread count).
+        if (span_thr != n_thr) {
+            int lo = first[t], hi = first[t + 1];
+            if (pairs && lo < hi)
+                for (size_t e = row_ptr[first[t]]; e < row_ptr[first[t + 1]]; ++e) {
+                    lo = std::min(lo, col[e]);
+                    hi = std::max(hi, col[e] + 1);
+                }
+            span[2 * t] = lo;
+            span[2 * t + 1] = hi;
+#pragma omp barrier
+#pragma omp single
+            span_thr = n_thr;
+        }
+        const int lo_t = span[2 * t], hi_t = span[2 * t + 1];
         // Each thread sizes and first touches its own buffer.
         if (work[t].size() < nn * kChunk) work[t].resize(nn * kChunk);
         for (int c0 = 0; c0 < nv; c0 += kChunk) {
             const int w = std::min(kChunk, nv - c0);
             double* const B = work[t].data();
-            std::fill(B, B + nn * w, 0.0);
+            if (lo_t < hi_t) std::fill(B + static_cast<size_t>(lo_t) * w, B + static_cast<size_t>(hi_t) * w, 0.0);
             if (pairs)
                 kPairSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), block_of,
                                   absolute, X, ld, c0, B);
@@ -179,6 +197,7 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
                 const double d = block_of != nullptr ? 0.0 : (absolute ? std::abs(diag[i]) : diag[i]);
                 for (int v = 0; v < w; ++v) yi[v] = d * xi[v];
                 for (int s = 0; s < n_thr; ++s) {
+                    if (i < span[2 * s] || i >= span[2 * s + 1]) continue;
                     const double* const bi = work[s].data() + static_cast<size_t>(i) * w;
                     for (int v = 0; v < w; ++v) yi[v] += bi[v];
                 }
