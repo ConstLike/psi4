@@ -4174,6 +4174,7 @@ void REKS::compute_si() {
                                                    : reks::si::SolverChoice::Mode::Auto;
                 solver.tol = options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE");
                 solver.degen_tol = options_.get_double("REKS_GRAD_DEGEN_TOL");
+                solver.cassette = static_cast<int>(k);
                 si_results_[k] =
                     reks::si::diagonalize(std::move(H_si), std::move(S_si),
                                           options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states,

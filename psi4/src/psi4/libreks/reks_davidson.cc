@@ -35,6 +35,7 @@
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -390,6 +391,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                         const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
                         const DavidsonSettings& set) {
     timer_on("REKS: si_davidson");
+    const auto start = std::chrono::steady_clock::now();
     DavidsonResult out;
     const LowdinOperator A(H, S, s_evals, s_evecs, set);
     const int na = A.na();
@@ -600,11 +602,27 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         timer_off("REKS: si_davidson_collapse");
     };
 
+    // Convergence table: one row per iteration, rule as wide as its header.
+    const bool table = report::reports(2);
     const bool trace = report::reports(4);
-    if (trace)
-        outfile->Printf("  SI Davidson iterations (%d roots, basis limit %d, na %d):\n"
-                        "     iter       m   conv    max |r|      min |r|    applications\n",
-                        k_t, m_max, na);
+    std::string rule;
+    if (table) {
+        std::string head, conv, roots;
+        report::append_printf(head, "%4s  %12s  %12s  %7s  %13s  %9s", "Iter", "Mean |R|", "Max |R|", "Remain",
+                              "Applications", "Time [s]");
+        rule = report::table_rule(static_cast<int>(head.size()));
+        if (k_t == na)
+            report::append_printf(roots, "%d (whole space, %d requested)", k_t, n_vec);
+        else
+            report::append_printf(roots, "%d (%d requested + %d margin) of %d", k_t, n_vec, k_t - n_vec, na);
+        report::append_printf(conv, "%.3e", set.tol);
+        std::string buf;
+        report::append_printf(buf, "\n  ==> SI Davidson solver (cassette %d) <==\n\n", set.cassette);
+        report::append_key_value(buf, "Roots", roots);
+        report::append_key_value(buf, "Convergence", conv);
+        buf += "\n      " + head + "\n" + rule;
+        outfile->Printf("%s", buf.c_str());
+    }
     for (;;) {
         ++out.iterations;
         timer_on("REKS: si_davidson_ritz");
@@ -614,23 +632,21 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         residuals(AXr);
         timer_off("REKS: si_davidson_ritz");
         const int k = static_cast<int>(Xr.size() / na);
-        if (trace) {
-            int n_conv = 0;
-            double r_max = 0.0, r_min = std::numeric_limits<double>::infinity();
-            for (int j = 0; j < k; ++j) {
-                if (res[j] <= set.tol) {
-                    ++n_conv;
-                } else {
-                    r_max = std::max(r_max, res[j]);
-                    r_min = std::min(r_min, res[j]);
+        if (table) {
+            // Mean / max |r| over the roots above tol; over all k roots once none remains.
+            const bool all = std::none_of(res.begin(), res.begin() + k, [&](double r) { return r > set.tol; });
+            int n_mean = 0;
+            double sum_r = 0.0, max_r = 0.0;
+            for (int j = 0; j < k; ++j)
+                if (all || res[j] > set.tol) {
+                    ++n_mean;
+                    sum_r += res[j];
+                    max_r = std::max(max_r, res[j]);
                 }
-            }
-            if (n_conv < k)
-                outfile->Printf("    %5d  %6d  %5d   %.3e    %.3e   %10lld\n", out.iterations, sp.m(), n_conv, r_max,
-                                r_min, out.matvecs);
-            else
-                outfile->Printf("    %5d  %6d  %5d   %9s    %9s   %10lld\n", out.iterations, sp.m(), n_conv, "-", "-",
-                                out.matvecs);
+            const int remain = all ? 0 : n_mean;
+            outfile->Printf("      %4d  %12.3e  %12.3e  %7d  %13lld  %9.2f\n", out.iterations,
+                            n_mean > 0 ? sum_r / n_mean : 0.0, max_r, remain, out.matvecs,
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         }
 
         // Ritz order change: |theta_j - theta_prev_j| above the gap from theta_prev_j to its
@@ -880,12 +896,18 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         out.max_residual = std::max(out.max_residual, res[j]);
         out.max_floor = std::max(out.max_floor, phi[j]);
     }
+    if (table) {
+        outfile->Printf("%s      %d roots converged in %d iterations, %lld operator applications.\n", rule.c_str(), k_t,
+                        out.iterations, out.matvecs);
+        // Roots accepted above tol: verified at their rounding floor phi_j.
+        const int n_floor =
+            static_cast<int>(std::count_if(res.begin(), res.begin() + k_t, [&](double r) { return r > set.tol; }));
+        if (n_floor > 0)
+            outfile->Printf("      %d root(s) closed at the roundoff floor (max |R| = %.3e, max phi = %.3e).\n", n_floor,
+                            out.max_residual, out.max_floor);
+    }
     if (trace) {
-        outfile->Printf("  m: basis size; conv: roots with |r| <= %.1e; max / min |r|: over the unconverged roots;"
-                        " applications: operator applications so far, counted per vector.\n",
-                        set.tol);
-        outfile->Printf("  SI Davidson: %d roots, %d iterations, %lld operator applications, %d collapses, shift %.10f Eh\n",
-                        k_t, out.iterations, out.matvecs, out.collapses, A.shift());
+        outfile->Printf("  SI Davidson: %d collapses, shift %.10f Eh\n", out.collapses, A.shift());
         for (int j = 0; j < k_t; ++j)
             outfile->Printf("    root %3d  E = %18.12f  |r| = %.3e  phi = %.3e\n", j, out.energies[j], res[j], phi[j]);
         std::string hist;

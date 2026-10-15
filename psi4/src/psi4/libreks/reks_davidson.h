@@ -43,6 +43,7 @@ struct DavidsonSettings {
     double degen_tol = 1e-6;   ///< spacing below which roots at the edge of the computed set form one cluster
     bool   s_identity = false; ///< S taken as I (the direct path's numeric S == I test)
     double sigma = 0.0;        ///< null threshold on the S eigenvalues
+    int    cassette = 0;       ///< SI cassette index
 };
 
 /// Lowest roots of the SI eigenproblem from the block Davidson solver.

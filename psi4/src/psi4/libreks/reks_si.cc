@@ -345,6 +345,7 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
         ds.degen_tol  = solver.degen_tol;
         ds.s_identity = s_identity;
         ds.sigma      = sigma;
+        ds.cassette   = solver.cassette;
         timer_on("REKS: si_diagonalize");
         DavidsonResult dr = davidson(H, S, result.s_evals, result.s_evecs, ds);
         timer_off("REKS: si_diagonalize");

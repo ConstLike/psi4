@@ -79,6 +79,7 @@ struct SolverChoice {
     Mode   mode = Mode::Auto;
     double tol = 1e-12;       ///< SI_REKS_DAVIDSON_R_CONVERGENCE
     double degen_tol = 1e-6;  ///< REKS_GRAD_DEGEN_TOL: cluster spacing at the edge of the computed roots
+    int    cassette = 0;      ///< SI cassette index
 };
 
 /// Solve the n x n SI eigenproblem H c = E S c. S == I (|S_ij|, i != j, and |S_ii - 1| below
