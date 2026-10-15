@@ -193,8 +193,8 @@ class LowdinOperator {
             for (size_t i = 0; i < Xp_.size(); ++i) Xp_abs_[i] = std::abs(Xp_[i]);
         }
         // W and Z: n x nv, every element written by expand / multiply.
-        grow_rows(W_, nv);
-        grow_rows(Z_, nv);
+        grow_rows(W_, nv, true);
+        grow_rows(Z_, nv, false);
         double* const W = W_.data();
         double* const Z = Z_.data();
         expand(nv, Vin, W, absolute);
@@ -262,14 +262,21 @@ class LowdinOperator {
    private:
     using RowBuffer = std::vector<double, studio::DefaultInitAllocator<double>>;
 
-    /// Grow buf to n rows of nv, content dropped; rows [first[t], first[t+1]) of
-    /// H_.row_partition are first touched by thread t, the thread that reads them in multiply.
-    void grow_rows(RowBuffer& buf, int nv) const {
+    /// Grow buf to n rows of nv, content dropped. Rows are first touched by the thread that uses
+    /// them in multiply at this width: by_pairs, the rows [first[t], first[t+1]) of
+    /// H_.row_partition (reads x_i of W); otherwise the static row schedule of the Y loop (writes
+    /// of Z). A narrower later apply uses the leading n nv' elements of the buffer.
+    void grow_rows(RowBuffer& buf, int nv, bool by_pairs) const {
         const size_t len = static_cast<size_t>(H_.n) * nv;
         if (buf.size() >= len) return;
         RowBuffer().swap(buf);
         buf.resize(len);
         double* const p = buf.data();
+        if (!by_pairs) {
+#pragma omp parallel for schedule(static)
+            for (int i = 0; i < H_.n; ++i) std::fill_n(p + static_cast<size_t>(i) * nv, nv, 0.0);
+            return;
+        }
         std::vector<int> first;
 #pragma omp parallel
         {
@@ -350,108 +357,190 @@ class LowdinOperator {
     mutable long long csr_passes_ = 0;
 };
 
-/// Orthonormal basis rows V (m x na), their images AV under the operator, and the Gram matrix
-/// G = V AV^T (m x m, row-major), extended over appended rows and rebuilt after a reset.
+/// Columns per panel of the in-place collapse (m x kColPanel input and m_keep x kColPanel output sized for L2).
+constexpr int kColPanel = 64;
+
+/// Orthonormal basis rows V (m x na) and their images AV under the operator, in buffers of cap rows
+/// (rows m..cap free for appended rows), and the Gram matrix G = V AV^T (m x m, row-major),
+/// extended over appended rows and carried through collapses.
 class Subspace {
    public:
-    explicit Subspace(int na) : na_(na) {}
-    int m() const { return static_cast<int>(V_.size() / static_cast<size_t>(na_)); }
-    const std::vector<double>& V() const { return V_; }
-    const std::vector<double>& AV() const { return AV_; }
+    explicit Subspace(int na) : na_(na), n_panels_((na + kColPanel - 1) / kColPanel) {}
+    int m() const { return m_; }
+    double* V(int i = 0) { return V_.data() + static_cast<size_t>(i) * na_; }
+    double* AV(int i = 0) { return AV_.data() + static_cast<size_t>(i) * na_; }
 
-    /// Basis replaced by V, AV (rows of na).
-    void reset(std::vector<double> V, std::vector<double> AV) {
-        V_ = std::move(V);
-        AV_ = std::move(AV);
+    /// Buffers of at least cap rows, the m live rows kept. Every row is first touched by the static
+    /// column-panel partition of collapse.
+    void reserve(int cap) {
+        if (cap <= cap_) return;
+        Buffer V(static_cast<size_t>(cap) * na_), AV(V.size());
+#pragma omp parallel for schedule(static)
+        for (int p = 0; p < n_panels_; ++p) {
+            const int q0 = p * kColPanel, w = std::min(kColPanel, na_ - q0);
+            for (int i = 0; i < cap; ++i) {
+                const size_t o = static_cast<size_t>(i) * na_ + q0;
+                if (i < m_) {
+                    std::copy_n(V_.data() + o, w, V.data() + o);
+                    std::copy_n(AV_.data() + o, w, AV.data() + o);
+                } else {
+                    std::fill_n(V.data() + o, w, 0.0);
+                    std::fill_n(AV.data() + o, w, 0.0);
+                }
+            }
+        }
+        V_.swap(V);
+        AV_.swap(AV);
+        cap_ = cap;
+    }
+    /// The m rows written into V and AV from row 0 replace the basis.
+    void set_rows(int m) {
+        m_ = m;
         G_.clear();
         g_m_ = 0;
     }
-    /// Rows appended to V and their images to AV.
-    void append(const std::vector<double>& rows, const std::vector<double>& arows) {
-        V_.insert(V_.end(), rows.begin(), rows.end());
-        AV_.insert(AV_.end(), arows.begin(), arows.end());
-    }
-    /// G = V AV^T: the g_m x g_m block kept, new columns of the old rows and new rows computed.
+    /// The k rows written at m..m+k join the basis.
+    void grow(int k) { m_ += k; }
+
+    /// G = V AV^T: the g_m x g_m block kept; G[:, new] = V AV_new^T (one pass over V), G[new, old]
+    /// its transpose (A symmetric).
     const std::vector<double>& gram() {
-        const int m = this->m();
-        if (g_m_ == m) return G_;
-        const int k = m - g_m_;
+        const int m = m_, g = g_m_;
+        if (g == m) return G_;
+        const int k = m - g;
         std::vector<double> G(static_cast<size_t>(m) * m);
-        for (int a = 0; a < g_m_; ++a)
-            std::copy_n(G_.data() + static_cast<size_t>(a) * g_m_, g_m_, G.data() + static_cast<size_t>(a) * m);
-        double* const V = V_.data();
-        double* const AV = AV_.data();
-        if (g_m_ > 0)
-            C_DGEMM('N', 'T', g_m_, k, na_, 1.0, V, na_, AV + static_cast<size_t>(g_m_) * na_, na_, 0.0,
-                    G.data() + g_m_, m);
-        C_DGEMM('N', 'T', k, m, na_, 1.0, V + static_cast<size_t>(g_m_) * na_, na_, AV, na_, 0.0,
-                G.data() + static_cast<size_t>(g_m_) * m, m);
+        for (int a = 0; a < g; ++a)
+            std::copy_n(G_.data() + static_cast<size_t>(a) * g, g, G.data() + static_cast<size_t>(a) * m);
+        C_DGEMM('N', 'T', m, k, na_, 1.0, V_.data(), na_, AV(g), na_, 0.0, G.data() + g, m);
+        for (int b = g; b < m; ++b)
+            for (int a = 0; a < g; ++a) G[static_cast<size_t>(b) * m + a] = G[static_cast<size_t>(a) * m + b];
         G_.swap(G);
         g_m_ = m;
         return G_;
     }
 
+    /// In place, per column panel through an m_keep x w buffer: V <- C V, AV <- C AV (C m_keep x m,
+    /// orthonormal rows), V[m_keep + i] <- V[m + i] for i < n_tail (m_keep < m); G <- C G C^T.
+    /// Returns max_i ||(C AV)_i||.
+    double collapse(const std::vector<double>& C, int m_keep, int n_tail) {
+        gram();
+        const int m = m_;
+        double* const Cp = const_cast<double*>(C.data());
+        // Squared row norms of C AV per thread, summed in thread order.
+        std::vector<double> part;
+        int n_thr = 1;
+#pragma omp parallel
+        {
+#pragma omp single
+            {
+#ifdef _OPENMP
+                n_thr = omp_get_num_threads();
+#endif
+                part.assign(static_cast<size_t>(n_thr) * m_keep, 0.0);
+            }
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            double* const nl = part.data() + static_cast<size_t>(tid) * m_keep;
+            std::vector<double> T(static_cast<size_t>(m_keep) * kColPanel);
+#pragma omp for schedule(static)
+            for (int p = 0; p < n_panels_; ++p) {
+                const int q0 = p * kColPanel, w = std::min(kColPanel, na_ - q0);
+                C_DGEMM('N', 'N', m_keep, w, m, 1.0, Cp, m, V_.data() + q0, na_, 0.0, T.data(), w);
+                for (int i = 0; i < m_keep; ++i)
+                    std::copy_n(T.data() + static_cast<size_t>(i) * w, w, V(i) + q0);
+                for (int i = 0; i < n_tail; ++i) std::copy_n(V(m + i) + q0, w, V(m_keep + i) + q0);
+                C_DGEMM('N', 'N', m_keep, w, m, 1.0, Cp, m, AV_.data() + q0, na_, 0.0, T.data(), w);
+                for (int i = 0; i < m_keep; ++i) {
+                    const double* const t = T.data() + static_cast<size_t>(i) * w;
+                    std::copy_n(t, w, AV(i) + q0);
+                    for (int v = 0; v < w; ++v) nl[i] += t[v] * t[v];
+                }
+            }
+        }
+        std::vector<double> norms(m_keep, 0.0);
+        for (int t = 0; t < n_thr; ++t)
+            for (int i = 0; i < m_keep; ++i) norms[i] += part[static_cast<size_t>(t) * m_keep + i];
+        std::vector<double> CG(static_cast<size_t>(m_keep) * m), G(static_cast<size_t>(m_keep) * m_keep);
+        C_DGEMM('N', 'N', m_keep, m, m, 1.0, Cp, m, G_.data(), m, 0.0, CG.data(), m);
+        C_DGEMM('N', 'T', m_keep, m_keep, m, 1.0, CG.data(), m, Cp, m, 0.0, G.data(), m_keep);
+        G_.swap(G);
+        m_ = g_m_ = m_keep;
+        return std::sqrt(*std::max_element(norms.begin(), norms.end()));
+    }
+
    private:
+    using Buffer = std::vector<double, studio::DefaultInitAllocator<double>>;
     int na_;
-    std::vector<double> V_, AV_, G_;
+    int n_panels_;
+    int m_ = 0, cap_ = 0;
+    Buffer V_, AV_;
+    std::vector<double> G_;
     int g_m_ = 0;  // rows and columns of G_ computed
 };
 
-/// t <- t - V^T (V t), twice, against the m rows of V; returns ||t|| afterwards. t is
-/// normalized on entry. coef (m entries, optional) accumulates the projections onto V:
-/// t_out = t_in - V^T coef.
-double orthogonalize(std::vector<double>& t, const std::vector<double>& V, int m, int na, double* coef = nullptr) {
-    timer_on("REKS: si_davidson_orth");
+/// t <- t - V^T (V t), twice, against the m rows of V; returns ||t|| afterwards. coef (m entries,
+/// optional) accumulates the projections onto V: t_out = t_in - V^T coef.
+double orthogonalize(double* t, const double* V, int m, int na, double* coef = nullptr) {
     std::vector<double> c(static_cast<size_t>(m) + 1);
     for (int pass = 0; pass < 2 && m > 0; ++pass) {
-        C_DGEMV('N', m, na, 1.0, const_cast<double*>(V.data()), na, t.data(), 1, 0.0, c.data(), 1);
-        C_DGEMV('T', m, na, -1.0, const_cast<double*>(V.data()), na, c.data(), 1, 1.0, t.data(), 1);
+        C_DGEMV('N', m, na, 1.0, const_cast<double*>(V), na, t, 1, 0.0, c.data(), 1);
+        C_DGEMV('T', m, na, -1.0, const_cast<double*>(V), na, c.data(), 1, 1.0, t, 1);
         if (coef)
             for (int i = 0; i < m; ++i) coef[i] += c[i];
     }
-    const double r = norm2(t.data(), na);
-    timer_off("REKS: si_davidson_orth");
-    return r;
+    return norm2(t, na);
 }
 
-/// Block CGS2 of the nt rows of T (unit norm each) against the m rows of V and among themselves:
-///   T <- T - (T V^T) V, twice (DGEMM);
-///   t_j <- orthogonalize(t_j, rows kept before j); ||t_j|| < kLinDep: dropped, else t_j / ||t_j|| kept;
-///   T_k <- T_k - (T_k V^T) V (DGEMM) on the kept rows T_k, each row then renormalized.
-/// The kept rows move to the front of T (resized to them). Returns their number.
-int orthogonalize_rows(std::vector<double>& T, int nt, const std::vector<double>& V, int m, int na) {
-    // T_r <- T_r - (T_r V^T) V for the first r rows of T.
-    auto project_out_V = [&](int r) {
-        std::vector<double> C(static_cast<size_t>(r) * m);
-        C_DGEMM('N', 'T', r, m, na, 1.0, T.data(), na, const_cast<double*>(V.data()), na, 0.0, C.data(), m);
-        C_DGEMM('N', 'N', r, na, m, -1.0, C.data(), m, const_cast<double*>(V.data()), na, 1.0, T.data(), na);
+/// Block CGS2 of the nt unit rows T = rows m..m+nt of the buffer V against its first m rows and
+/// among themselves; the kept rows move to rows m..m+kept. Returns kept.
+///   T <- T - (T V^T) V twice (DGEMM);  s_j = ||t_j||.
+///   Panels P of p = round(sqrt(nt)) rows in order (traffic 2 nt na (nt/p + p)):
+///     P <- P - (P K^T) K twice, K the new rows kept from earlier panels (DGEMM);
+///     t_j <- orthogonalize(t_j, rows of P kept before j); ||t_j|| < kLinDep: dropped, else
+///     t_j / ||t_j|| kept;
+///     a kept row with ||t_j|| < s_j / sqrt(2) (Daniel, Gragg, Kaufman, Stewart criterion): the kept
+///     rows of P get P <- P - (P B^T) B, B = [V; K] (rows 0..m+|K|), and are renormalized.
+int orthogonalize_new_rows(double* V, int m, int nt, int na) {
+    if (nt == 0) return 0;
+    timer_on("REKS: si_davidson_orth");
+    double* const T = V + static_cast<size_t>(m) * na;
+    auto row = [&](int j) { return T + static_cast<size_t>(j) * na; };
+    // R <- R - (R B^T) B for the r rows R against the b rows B.
+    auto project = [&](double* R, int r, const double* B, int b) {
+        if (r == 0 || b == 0) return;
+        std::vector<double> C(static_cast<size_t>(r) * b);
+        C_DGEMM('N', 'T', r, b, na, 1.0, R, na, const_cast<double*>(B), na, 0.0, C.data(), b);
+        C_DGEMM('N', 'N', r, na, b, -1.0, C.data(), b, const_cast<double*>(B), na, 1.0, R, na);
     };
-    if (m > 0 && nt > 0) {
-        timer_on("REKS: si_davidson_orth");
-        project_out_V(nt);
-        project_out_V(nt);
-        timer_off("REKS: si_davidson_orth");
-    }
-    std::vector<double> t(na);
+    project(T, nt, V, m);
+    project(T, nt, V, m);
+    std::vector<double> s(nt);
+    for (int j = 0; j < nt; ++j) s[j] = norm2(row(j), na);
+    const int p = std::max(1, static_cast<int>(std::lround(std::sqrt(static_cast<double>(nt)))));
     int kept = 0;
-    for (int j = 0; j < nt; ++j) {
-        std::copy_n(T.data() + static_cast<size_t>(j) * na, na, t.data());
-        const double r = orthogonalize(t, T, kept, na);
-        if (r < kLinDep) continue;
-        for (double& x : t) x /= r;
-        std::copy_n(t.data(), na, T.data() + static_cast<size_t>(kept) * na);
-        ++kept;
-    }
-    T.resize(static_cast<size_t>(kept) * na);
-    if (m > 0 && kept > 0) {
-        timer_on("REKS: si_davidson_orth");
-        project_out_V(kept);
-        for (int j = 0; j < kept; ++j) {
-            double* const row = T.data() + static_cast<size_t>(j) * na;
-            C_DSCAL(na, 1.0 / norm2(row, na), row, 1);
+    for (int j0 = 0; j0 < nt; j0 += p) {
+        const int j1 = std::min(nt, j0 + p);
+        project(row(j0), j1 - j0, T, kept);
+        project(row(j0), j1 - j0, T, kept);
+        const int k0 = kept;
+        bool reorth = false;
+        for (int j = j0; j < j1; ++j) {
+            double* const t = row(j);
+            const double r = orthogonalize(t, row(k0), kept - k0, na);
+            if (r < kLinDep) continue;
+            if (r < s[j] / std::sqrt(2.0)) reorth = true;
+            C_DSCAL(na, 1.0 / r, t, 1);
+            if (kept != j) std::copy_n(t, na, row(kept));
+            ++kept;
         }
-        timer_off("REKS: si_davidson_orth");
+        if (reorth) {
+            project(row(k0), kept - k0, V, m + k0);
+            for (int j = k0; j < kept; ++j) C_DSCAL(na, 1.0 / norm2(row(j), na), row(j), 1);
+        }
     }
+    timer_off("REKS: si_davidson_orth");
     return kept;
 }
 
@@ -471,7 +560,7 @@ int orthonormal_rows(const std::vector<double>& rows, int n, int len, std::vecto
         if (nt == 0.0) continue;
         for (double& x : t) x /= nt;
         if (T) std::fill(coef.begin(), coef.end(), 0.0);
-        const double r = orthogonalize(t, Q, m, len, T ? coef.data() : nullptr);
+        const double r = orthogonalize(t.data(), Q.data(), m, len, T ? coef.data() : nullptr);
         if (r < kLinDep) continue;
         for (double& x : t) x /= r;
         Q.insert(Q.end(), t.begin(), t.end());
@@ -489,10 +578,10 @@ int orthonormal_rows(const std::vector<double>& rows, int n, int len, std::vecto
 
 /// ||B B^T - I||_F for the r x c row-major rows B, from the upper triangle of B B^T:
 /// sum_a (G_aa - 1)^2 + 2 sum_{a<b} G_ab^2.
-double orth_defect(const std::vector<double>& B, int r, int c) {
+double orth_defect(const double* B, int r, int c) {
     if (r == 0) return 0.0;
     std::vector<double> G(static_cast<size_t>(r) * r);
-    C_DSYRK('U', 'N', r, c, 1.0, const_cast<double*>(B.data()), c, 0.0, G.data(), r);
+    C_DSYRK('U', 'N', r, c, 1.0, const_cast<double*>(B), c, 0.0, G.data(), r);
     double s = 0.0;
     for (int a = 0; a < r; ++a) {
         const double d = G[static_cast<size_t>(a) * r + a] - 1.0;
@@ -514,13 +603,16 @@ double orth_defect(const std::vector<double>& B, int r, int c) {
 //   columns, A_PP = Y diag(ev) Y^T, g(d) = d with |d| raised to kDenomFloor:
 //     M = Y diag(1/g(theta_j - ev_l)) Y^T on P,  diag(1/g(theta_j - Lambda_q)) on Q,
 //     t = M r - e M x,  e = (x^T M r)/(x^T M x)
-//   t is orthogonalized twice against V (classical Gram-Schmidt) and appended.
+//   the corrections, written into the free rows of V, are block-orthogonalized against V and among
+//   themselves (orthogonalize_new_rows) and appended with A t in the same rows of AV.
 // Space overflow: GD+k collapse in coefficient space
 // (Stathopoulos, A.; Saad, Y.; Wu, K. SIAM J. Sci. Comput. 1998, 19, 227;
 //  Stathopoulos, A. SIAM J. Sci. Comput. 2007, 29, 481):
-//   keep rows in R^m, in order [y_j (j < k), y_prev of the unconverged roots, V r_rand],
-//   CGS2 -> C (m_keep x m, orthonormal rows);  V <- C V,  AV <- C AV,  y <- C y.
-//   y_prev: Ritz coefficients of the previous iteration, zero-padded on append.
+//   keep rows in R^m, in order [y_j (j < k), y_prev of the unconverged roots, c_rand],
+//   CGS2 -> C (m_keep x m, orthonormal rows);  V <- C V,  AV <- C AV,  G <- C G C^T,  y <- C y,
+//   c_rand <- C c_rand; the pending corrections stay orthogonal to C V.
+//   y_prev: Ritz coefficients of the previous iteration, c_rand: coefficients of the random start
+//   vector u = V^T c_rand; both zero-padded on append.
 //   Drift of AV from A V after n_c collapses without an explicit rebuild:
 //     drift = sqrt(n_c) max(||C C^T - I||_F, ||V V^T - I||_F, gamma_m) max_i ||(AV)_i||;
 //   the loop test is ||r_j|| <= max(tol, drift) for every root.
@@ -567,22 +659,27 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     int m_max = max_space(k_t);
     if (m_max == na) k_t = na;
 
+    // Basis rows: m_max plus room for one block of corrections; the whole space builds none.
+    auto capacity = [&]() { return m_max == na ? na : m_max + k_t; };
     Subspace sp(na);
-    std::vector<double> rand_vec;  // kept through collapses until convergence
+    sp.reserve(capacity());
+    // Coefficients in V of the random start vector (empty: none), kept through collapses until convergence.
+    std::vector<double> c_rand;
     // out_rows = A rows for k vectors (rows of na).
-    auto apply_rows = [&](const double* rows, int k, std::vector<double>& out_rows) {
-        out_rows.resize(static_cast<size_t>(k) * na);
-        A.apply(k, rows, out_rows.data());
+    auto apply_rows = [&](const double* rows, int k, double* out_rows) {
+        A.apply(k, rows, out_rows);
         out.matvecs += k;
     };
     auto guarded = [](double d) { return std::abs(d) < kDenomFloor ? (d < 0.0 ? -kDenomFloor : kDenomFloor) : d; };
 
     // Whole space: V = I (orthonormal as it stands), AV = A.
     auto set_full_space = [&]() {
-        std::vector<double> V(static_cast<size_t>(na) * na, 0.0), AV;
-        for (int q = 0; q < na; ++q) V[static_cast<size_t>(q) * na + q] = 1.0;
-        apply_rows(V.data(), na, AV);
-        sp.reset(std::move(V), std::move(AV));
+        sp.reserve(na);
+        std::fill_n(sp.V(), static_cast<size_t>(na) * na, 0.0);
+        for (int q = 0; q < na; ++q) sp.V(q)[q] = 1.0;
+        apply_rows(sp.V(), na, sp.AV());
+        sp.set_rows(na);
+        c_rand.clear();
     };
     // P space of the preconditioner: the guess columns p_cols, A_PP = p_vecs diag(p_ev) p_vecs^T
     // (p_vecs mp x mp row-major, column l the eigenvector of p_ev[l]); Q = the other columns.
@@ -601,11 +698,15 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                           [&](int a, int b) { return lambda[a] < lambda[b]; });
         sel.resize(m);
         // A E for the m unit vectors e_sel (rows of na).
-        std::vector<double> AE;
+        std::vector<double, studio::DefaultInitAllocator<double>> AE(static_cast<size_t>(m) * na);
         {
-            std::vector<double> E(static_cast<size_t>(m) * na, 0.0);
-            for (int j = 0; j < m; ++j) E[static_cast<size_t>(j) * na + sel[j]] = 1.0;
-            apply_rows(E.data(), m, AE);
+            std::vector<double, studio::DefaultInitAllocator<double>> E(static_cast<size_t>(m) * na);
+#pragma omp parallel for schedule(static)
+            for (int j = 0; j < m; ++j) {
+                std::fill_n(E.data() + static_cast<size_t>(j) * na, na, 0.0);
+                E[static_cast<size_t>(j) * na + sel[j]] = 1.0;
+            }
+            apply_rows(E.data(), m, AE.data());
         }
         std::vector<double> Asub(static_cast<size_t>(m) * m);
         for (int a = 0; a < m; ++a)
@@ -616,31 +717,32 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         lapack_diagonalize_consume(std::move(Asub), m, ev, Y);
         // The embedded eigenvectors are orthonormal; V = Y_0^T E, AV = Y_0^T (A E).
         const int m0 = std::min(m, m_max - k_t - 1);
-        std::vector<double> V0(static_cast<size_t>(m0) * na, 0.0), AV0(static_cast<size_t>(m0) * na);
+        // Rows of V are zero from reserve.
         for (int j = 0; j < m0; ++j)
-            for (int a = 0; a < m; ++a) V0[static_cast<size_t>(j) * na + sel[a]] = Y[static_cast<size_t>(a) * m + j];
-        C_DGEMM('T', 'N', m0, na, m, 1.0, Y.data(), m, AE.data(), na, 0.0, AV0.data(), na);
-        sp.reset(std::move(V0), std::move(AV0));
-        // Random vector on the window columns, one diagonal preconditioner step at the lowest
-        // A_sub root.
+            for (int a = 0; a < m; ++a) sp.V(j)[sel[a]] = Y[static_cast<size_t>(a) * m + j];
+        C_DGEMM('T', 'N', m0, na, m, 1.0, Y.data(), m, AE.data(), na, 0.0, sp.AV(), na);
+        sp.set_rows(m0);
+        // Random vector u on the window columns, one diagonal preconditioner step at the lowest
+        // A_sub root; u / ||u|| = V^T c + r t, c_rand = ||u|| [c; r].
         std::mt19937_64 gen(kRandomSeed);
         std::uniform_real_distribution<double> uni(-1.0, 1.0);
-        rand_vec.assign(na, 0.0);
-        for (int q : window) rand_vec[q] = uni(gen) / guarded(ev[0] - lambda[q]);
-        std::vector<double> t(rand_vec);
-        const double nt = norm2(t.data(), na);
+        double* const t = sp.V(m0);
+        std::fill_n(t, na, 0.0);
+        for (int q : window) t[q] = uni(gen) / guarded(ev[0] - lambda[q]);
+        const double nt = norm2(t, na);
+        std::vector<double> coef(static_cast<size_t>(m0) + 1, 0.0);
         double r = 0.0;
         if (nt > 0.0) {
-            for (double& v : t) v /= nt;
-            r = orthogonalize(t, sp.V(), m0, na);
+            C_DSCAL(na, 1.0 / nt, t, 1);
+            r = orthogonalize(t, sp.V(), m0, na, coef.data());
         }
-        if (r < kLinDep) {
-            rand_vec.clear();  // the window lies in the span of the guess
-        } else {
-            for (double& v : t) v /= r;
-            std::vector<double> At;
-            apply_rows(t.data(), 1, At);
-            sp.append(t, At);
+        if (r >= kLinDep) {  // otherwise the window lies in the span of the guess
+            C_DSCAL(na, 1.0 / r, t, 1);
+            apply_rows(t, 1, sp.AV(m0));
+            sp.grow(1);
+            coef[m0] = r;
+            for (double& c : coef) c *= nt;
+            c_rand.swap(coef);
         }
     }
 
@@ -656,7 +758,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     std::vector<double> res(k_t), phi(k_t, 0.0);
     int n_since_rebuild = 0;  // collapses since V / AV were built from explicit products
     double drift = 0.0;
-    std::vector<double> ver_AB;  // A x_1..x_k of the last verification (+ A r_rand on restart)
+    std::vector<double> ver_AB;  // A x_1..x_k of the last verification (+ A u on restart)
 
     auto ritz = [&](std::vector<double>& G_evals) {
         const int m = sp.m();
@@ -667,8 +769,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         const int k = std::min(k_t, m);
         Xr.resize(static_cast<size_t>(k) * na);
         AXr.resize(static_cast<size_t>(k) * na);
-        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, const_cast<double*>(sp.V().data()), na, 0.0, Xr.data(), na);
-        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, const_cast<double*>(sp.AV().data()), na, 0.0, AXr.data(), na);
+        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, sp.V(), na, 0.0, Xr.data(), na);
+        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, sp.AV(), na, 0.0, AXr.data(), na);
         Yr.resize(static_cast<size_t>(k) * m);
         for (int j = 0; j < k; ++j)
             for (int a = 0; a < m; ++a) Yr[static_cast<size_t>(j) * m + a] = Y[static_cast<size_t>(a) * m + j];
@@ -692,7 +794,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         timer_on("REKS: si_davidson_verify");
         const int k = static_cast<int>(Xr.size() / na);
         // Explicit A X (residuals, restart basis) and |A| |X| (phi).
-        apply_rows(Xr.data(), k, ver_AB);
+        ver_AB.resize(static_cast<size_t>(k) * na);
+        apply_rows(Xr.data(), k, ver_AB.data());
         residuals(ver_AB);
         std::vector<double> B_abs(static_cast<size_t>(k) * na);
         A.apply(k, Xr.data(), B_abs.data(), true);
@@ -707,27 +810,32 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         timer_off("REKS: si_davidson_verify");
         return ok;
     };
-    // Restart from the last verification: B = [x_1..x_k; r_rand / ||r_rand||], A B from the
-    // verification (X unchanged since) plus one apply of r_rand; V = T B by orthonormal_rows,
-    // AV = T (A B), drift = gamma_kb max_i ||T_i||_1 max_l ||(A B)_l||.
+    // Restart from the last verification: B = [x_1..x_k; u / ||u||], u = V^T c_rand the random
+    // vector, A B from the verification (X unchanged since) plus one apply of u; V = T B by
+    // orthonormal_rows, AV = T (A B), c_rand = V u; drift = gamma_kb max_i ||T_i||_1 max_l ||(A B)_l||.
     // Records restart at the verified residuals and sum theta.
     auto restart_from_ritz = [&]() {
         timer_on("REKS: si_davidson_collapse");
-        std::vector<double> B(Xr);
-        if (!rand_vec.empty()) {
-            const double nr = norm2(rand_vec.data(), na);
-            std::vector<double> u(na), Au;
-            for (int q = 0; q < na; ++q) u[q] = rand_vec[q] / nr;
-            apply_rows(u.data(), 1, Au);
+        std::vector<double> B(Xr), u;
+        if (!c_rand.empty()) {
+            u.resize(na);
+            C_DGEMV('T', sp.m(), na, 1.0, sp.V(), na, c_rand.data(), 1, 0.0, u.data(), 1);
+            C_DSCAL(na, 1.0 / norm2(u.data(), na), u.data(), 1);
+            const size_t kx = ver_AB.size();
+            ver_AB.resize(kx + na);
+            apply_rows(u.data(), 1, ver_AB.data() + kx);
             B.insert(B.end(), u.begin(), u.end());
-            ver_AB.insert(ver_AB.end(), Au.begin(), Au.end());
         }
         const int kb = static_cast<int>(B.size() / na);
         std::vector<double> V, T;
         const int m = orthonormal_rows(B, kb, na, V, &T);
-        std::vector<double> AV(static_cast<size_t>(m) * na, 0.0);
-        if (m > 0) C_DGEMM('N', 'N', m, na, kb, 1.0, T.data(), kb, ver_AB.data(), na, 0.0, AV.data(), na);
-        sp.reset(std::move(V), std::move(AV));
+        std::copy(V.begin(), V.end(), sp.V());
+        if (m > 0) C_DGEMM('N', 'N', m, na, kb, 1.0, T.data(), kb, ver_AB.data(), na, 0.0, sp.AV(), na);
+        sp.set_rows(m);
+        if (!c_rand.empty()) {
+            c_rand.resize(m);
+            C_DGEMV('N', m, na, 1.0, sp.V(), na, u.data(), 1, 0.0, c_rand.data(), 1);
+        }
         Yprev.clear();
         prev_unconv.clear();
         const int k = static_cast<int>(Xr.size() / na);
@@ -854,6 +962,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                 k_t = std::min(na, k_t + margin);
                 m_max = max_space(k_t);
                 if (m_max == na) k_t = na;
+                sp.reserve(capacity());
                 theta.assign(k_t, 0.0);
                 res.assign(k_t, 0.0);
                 phi.assign(k_t, 0.0);
@@ -899,18 +1008,18 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             }
         }
 
-        // Olsen corrections for the roots above tol, one normalized row per root (zero rows
-        // dropped), then block CGS2 against V and among themselves.
+        // Olsen corrections for the roots above tol, one normalized row per root in the free rows
+        // m.. of V (zero rows dropped), then block CGS2 against V and among themselves.
         std::vector<int> unconv;
         for (int j = 0; j < k; ++j)
             if (res[j] > set.tol) unconv.push_back(j);
         const int n_unc = static_cast<int>(unconv.size());
-        std::vector<double> news(static_cast<size_t>(n_unc) * na);  // accepted corrections, n_new rows
+        double* const news = sp.V(sp.m());
         std::vector<char> nonzero(n_unc);
         timer_on("REKS: si_davidson_correction");
         const int mp = static_cast<int>(p_cols.size());
         // One region over the roots: the per-root P-space DGEMMs run single-threaded inside it.
-#pragma omp parallel if (n_unc > 0)
+#pragma omp parallel
         {
             std::vector<double> Px, BP(static_cast<size_t>(2) * mp), CP(BP.size());
 #pragma omp for schedule(static)
@@ -919,7 +1028,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                 const int j = unconv[u];
                 const double* x = Xr.data() + static_cast<size_t>(j) * na;
                 const double* ax = AXr.data() + static_cast<size_t>(j) * na;
-                double* const t = news.data() + static_cast<size_t>(u) * na;
+                double* const t = news + static_cast<size_t>(u) * na;
                 // Diagonal on all columns, then the P columns overwritten by M r, M x.
                 for (int q = 0; q < na; ++q) {
                     const double p = 1.0 / guarded(theta[j] - lambda[q]);
@@ -968,10 +1077,10 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         for (int u = 0; u < n_unc; ++u) {
             if (!nonzero[u]) continue;
             if (n_new != u)
-                std::copy_n(news.data() + static_cast<size_t>(u) * na, na, news.data() + static_cast<size_t>(n_new) * na);
+                std::copy_n(news + static_cast<size_t>(u) * na, na, news + static_cast<size_t>(n_new) * na);
             ++n_new;
         }
-        n_new = orthogonalize_rows(news, n_new, sp.V(), sp.m(), na);
+        n_new = orthogonalize_new_rows(sp.V(), sp.m(), n_new, na);
 
         if (n_new == 0) {
             const Check c = try_finish();
@@ -984,45 +1093,36 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         }
 
         if (sp.m() + n_new > m_max && m_max < na) {
-            // GD+k collapse in coefficient space: keep rows [y_j, y_prev, V r_rand] in R^m.
+            // GD+k collapse in coefficient space: keep rows [y_j, y_prev, c_rand] in R^m.
             timer_on("REKS: si_davidson_collapse");
             ++out.collapses;
             ++n_since_rebuild;
             const int m = sp.m();
             std::vector<double> rows(Yr);
-            const int room = m_max - n_new - k - (rand_vec.empty() ? 0 : 1);
+            const int room = m_max - n_new - k - (c_rand.empty() ? 0 : 1);
             for (size_t u = 0; u < prev_unconv.size() && static_cast<int>(u) < room; ++u)
                 rows.insert(rows.end(), Yprev.begin() + static_cast<size_t>(u) * m,
                             Yprev.begin() + static_cast<size_t>(u + 1) * m);
-            if (!rand_vec.empty()) {
-                std::vector<double> c_rand(m);
-                C_DGEMV('N', m, na, 1.0, const_cast<double*>(sp.V().data()), na, rand_vec.data(), 1, 0.0,
-                        c_rand.data(), 1);
-                rows.insert(rows.end(), c_rand.begin(), c_rand.end());
-            }
+            rows.insert(rows.end(), c_rand.begin(), c_rand.end());
             std::vector<double> C;
             const int m_keep = orthonormal_rows(rows, static_cast<int>(rows.size() / m), m, C, nullptr);
-            std::vector<double> Vc(static_cast<size_t>(m_keep) * na), AVc(static_cast<size_t>(m_keep) * na),
-                Yc(static_cast<size_t>(k) * m_keep);
-            C_DGEMM('N', 'N', m_keep, na, m, 1.0, C.data(), m, const_cast<double*>(sp.V().data()), na, 0.0, Vc.data(),
-                    na);
-            C_DGEMM('N', 'N', m_keep, na, m, 1.0, C.data(), m, const_cast<double*>(sp.AV().data()), na, 0.0,
-                    AVc.data(), na);
+            std::vector<double> Yc(static_cast<size_t>(k) * m_keep);
             C_DGEMM('N', 'T', k, m_keep, m, 1.0, Yr.data(), m, C.data(), m, 0.0, Yc.data(), m_keep);
-            sp.reset(std::move(Vc), std::move(AVc));
             Yr.swap(Yc);
-            const double e_c = orth_defect(C, m_keep, m);
+            if (!c_rand.empty()) {
+                std::vector<double> cc(m_keep);
+                C_DGEMV('N', m_keep, m, 1.0, C.data(), m, c_rand.data(), 1, 0.0, cc.data(), 1);
+                c_rand.swap(cc);
+            }
+            // Corrections (orthogonal to V, hence to C V): rows m.. -> rows m_keep.. inside collapse.
+            const double av_max = sp.collapse(C, m_keep, n_new);
+            const double e_c = orth_defect(C.data(), m_keep, m);
             const double e_v = orth_defect(sp.V(), m_keep, na);
-            double av_max = 0.0;
-            for (int i = 0; i < m_keep; ++i)
-                av_max = std::max(av_max, norm2(sp.AV().data() + static_cast<size_t>(i) * na, na));
             drift = std::max(drift, std::sqrt(static_cast<double>(n_since_rebuild)) *
                                         std::max({e_c, e_v, gamma_n(m)}) * av_max);
             if (trace)
                 outfile->Printf("    collapse %d: m %d -> %d, ||C C^T - I|| = %.2e, ||V V^T - I|| = %.2e, drift = %.2e\n",
                                 out.collapses, m, m_keep, e_c, e_v, drift);
-            // Corrections were orthogonal to the old space; reorthogonalize against the new one.
-            n_new = orthogonalize_rows(news, n_new, sp.V(), sp.m(), na);
             timer_off("REKS: si_davidson_collapse");
             if (!record) ++cycles_without_record;
             else cycles_without_record = 0;
@@ -1037,14 +1137,14 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         }
 
         // y_prev: this iteration's Ritz coefficients of the unconverged roots, zero-padded over
-        // the appended rows.
+        // the appended rows; c_rand zero-padded likewise.
         const int m_old = sp.m();
         if (n_new > 0) {
-            std::vector<double> AN;
-            apply_rows(news.data(), n_new, AN);
-            sp.append(news, AN);
+            apply_rows(sp.V(m_old), n_new, sp.AV(m_old));
+            sp.grow(n_new);
         }
         const int m_now = sp.m();
+        if (!c_rand.empty()) c_rand.resize(m_now, 0.0);
         Yprev.assign(unconv.size() * static_cast<size_t>(m_now), 0.0);
         for (size_t u = 0; u < unconv.size(); ++u)
             std::copy_n(Yr.data() + static_cast<size_t>(unconv[u]) * m_old, m_old, Yprev.data() + u * m_now);
