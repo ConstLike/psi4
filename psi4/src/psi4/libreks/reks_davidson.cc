@@ -247,42 +247,60 @@ class LowdinOperator {
     /// Length m of the longest addition chain into one component of the computed A v:
     /// m = (pairs touching one configuration) + (threads) + 2 b_max + 2.
     /// cross_hist (kMagnitudeBins): counts of magnitude_bin(H_ij) over the pairs with k_pair.
+    /// The same pass stores the multiply spans of H for the team of this call (SIHamiltonian::span).
     double chain_length(std::vector<long long>& cross_hist) const {
         const int n = H_.n;
         const int n_thr = max_threads();
         std::vector<int> deg(n, 0);
         cross_hist.assign(kMagnitudeBins, 0);
         if (H_.has_pairs()) {
-            // deg_i = sum_t part[t][i]: per-thread counts over the stored pairs (i, col), heap n_thr x n;
-            // hist_t: per-thread histograms, summed after the loop.
-            std::vector<int> part(static_cast<size_t>(n_thr) * n, 0);
+            // Thread t of the team of n_team sweeps the rows [first[t], first[t+1]) of row_partition:
+            //   part[t][i]: its counts over the stored pairs (i, col), deg_i = sum_t part[t][i] (heap
+            //   n_thr x n, rows t < n_team zeroed by thread t); hist_t: its histogram, summed after the sweep;
+            //   span_t = [min(first[t], col), max(first[t+1], col + 1)) over its slots.
+            std::vector<int, studio::DefaultInitAllocator<int>> part(static_cast<size_t>(n_thr) * n);
             std::vector<long long> hist(static_cast<size_t>(n_thr) * kMagnitudeBins, 0);
+            std::vector<int> first;
+            int n_team = 1;
             const size_t* const row_ptr = H_.row_ptr.data();
             const int* const col = H_.col.data();
             const double* const val = H_.val.data();
 #pragma omp parallel num_threads(n_thr)
             {
-                int tid = 0;
+#pragma omp single
+                {
 #ifdef _OPENMP
-                tid = omp_get_thread_num();
+                    n_team = omp_get_num_threads();
 #endif
+                    first = H_.row_partition(n_team);
+                    H_.span.assign(static_cast<size_t>(2) * n_team, 0);
+                }
+                const int tid = thread_num();
                 int* const d = part.data() + static_cast<size_t>(tid) * n;
                 long long* const ht = hist.data() + static_cast<size_t>(tid) * kMagnitudeBins;
-#pragma omp for schedule(dynamic, 256)
-                for (int i = 0; i < n; ++i) {
+                std::fill(d, d + n, 0);
+                int lo = first[tid], hi = first[tid + 1];
+                for (int i = first[tid]; i < first[tid + 1]; ++i) {
                     d[i] += static_cast<int>(row_ptr[i + 1] - row_ptr[i]);
                     for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
-                        ++d[col[e]];
-                        if (k_pair(i, col[e], val[e])) ++ht[magnitude_bin(val[e])];
+                        const int j = col[e];
+                        ++d[j];
+                        lo = std::min(lo, j);
+                        hi = std::max(hi, j + 1);
+                        if (k_pair(i, j, val[e])) ++ht[magnitude_bin(val[e])];
                     }
                 }
+                H_.span[2 * tid] = lo;
+                H_.span[2 * tid + 1] = hi;
+#pragma omp barrier
 #pragma omp for schedule(static)
                 for (int i = 0; i < n; ++i)
-                    for (int t = 0; t < n_thr; ++t) deg[i] += part[static_cast<size_t>(t) * n + i];
+                    for (int t = 0; t < n_team; ++t) deg[i] += part[static_cast<size_t>(t) * n + i];
 #pragma omp for schedule(static)
                 for (int b = 0; b < kMagnitudeBins; ++b)
-                    for (int t = 0; t < n_thr; ++t) cross_hist[b] += hist[static_cast<size_t>(t) * kMagnitudeBins + b];
+                    for (int t = 0; t < n_team; ++t) cross_hist[b] += hist[static_cast<size_t>(t) * kMagnitudeBins + b];
             }
+            H_.span_thr = n_team;
         }
         int deg_max = 0;
         for (int d : deg) deg_max = std::max(deg_max, d);
@@ -308,11 +326,13 @@ class LowdinOperator {
         const double* const val = H_.val.data();
         auto kept = [&](int i, size_t e) { return k_pair(i, col[e], val[e]) && magnitude_bin(val[e]) > key; };
         // own[i]: kept slots stored under row i; tc[t][j]: kept slots (i, j) with i in part t, turned into the
-        // offset of part t among the transposed slots of row j.
-        std::vector<std::uint32_t> own(n, 0), tc(static_cast<size_t>(n_thr) * n, 0);
+        // offset of part t among the transposed slots of row j; tc[t] zeroed by the thread of part t.
+        std::vector<std::uint32_t> own(n, 0);
+        std::vector<std::uint32_t, studio::DefaultInitAllocator<std::uint32_t>> tc(static_cast<size_t>(n_thr) * n);
 #pragma omp parallel for schedule(static, 1) num_threads(n_thr)
         for (int t = 0; t < n_thr; ++t) {
             std::uint32_t* const o = tc.data() + static_cast<size_t>(t) * n;
+            std::fill(o, o + n, 0u);
             for (int i = first[t]; i < first[t + 1]; ++i)
                 for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e)
                     if (kept(i, e)) {

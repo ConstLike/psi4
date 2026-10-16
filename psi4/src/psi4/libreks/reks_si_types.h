@@ -158,8 +158,12 @@ struct SIHamiltonian {
     /// Row ranges of equal pair count over n_thr threads: thread t owns rows [first[t], first[t+1]).
     std::vector<int> row_partition(int n_thr) const;
 
-    /// Size col / val to the row_ptr[n] slots and zero them; the slots of rows [first[t], first[t+1])
-    /// of row_partition are first touched by thread t, the thread that reads them in multiply.
+    /// Page size assumed by the first touch of allocate_pairs (4 KiB divides the larger pages).
+    static constexpr size_t kPageBytes = 4096;
+
+    /// Size col / val to the row_ptr[n] slots, left unset: the caller writes every slot. The pages
+    /// of the slots of rows [first[t], first[t+1]) of row_partition are first touched by thread t,
+    /// the thread that reads them in multiply.
     void allocate_pairs();
 
     /// Per-thread scatter buffers of multiply (cache-line aligned).
@@ -188,8 +192,9 @@ struct SIHamiltonian {
         span_thr = 0;
     }
 
-    /// multiply: rows [span[2t], span[2t + 1]) of B_t that thread t writes, for span_thr threads; filled
-    /// by the first multiply at that thread count (calls on one H are serial).
+    /// multiply: rows [span[2t], span[2t + 1]) of B_t that thread t writes, for span_thr threads: the rows
+    /// [first[t], first[t+1]) of row_partition and every col of them. Filled by the first multiply at that
+    /// thread count or by the Davidson setup pass over the pairs (calls on one H are serial).
     mutable std::vector<int> span;
     mutable int              span_thr = 0;
 };
