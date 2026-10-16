@@ -75,6 +75,9 @@ constexpr double kSparseFraction = 0.02;
 constexpr int kInnerSteps = 2;
 /// Inner GMRES stops at ||residual|| <= kInnerRelTol ||r_j||.
 constexpr double kInnerRelTol = 1e-2;
+/// Minimum columns per thread in the parallel region of orthogonalize_new_rows (each reduction there
+/// costs one barrier).
+constexpr int kOrthMinCols = 2048;
 /// Bins of the |H_ij| histogram: key = IEEE bits of |h| >> 48 (11 exponent and 4 leading mantissa bits).
 constexpr int kMagnitudeBins = 1 << 15;
 
@@ -114,7 +117,7 @@ int thread_num() {
 
 double norm2(const double* v, int n) { return std::sqrt(C_DDOT(n, const_cast<double*>(v), 1, const_cast<double*>(v), 1)); }
 
-/// M <- (M + M^T) / 2 for a row-major m x m matrix (lapack_diagonalize_consume reads one triangle).
+/// M <- (M + M^T) / 2 for a row-major m x m matrix (the LAPACK eigensolvers read one triangle).
 void symmetrize(std::vector<double>& M, int m) {
     for (int a = 0; a < m; ++a)
         for (int b = a + 1; b < m; ++b) {
@@ -825,59 +828,123 @@ double orthogonalize(double* t, const double* V, int m, int na, double* coef = n
 ///     t_j / ||t_j|| kept;
 ///     a kept row with ||t_j|| < s_j / sqrt(2) (Daniel, Gragg, Kaufman, Stewart criterion): the kept
 ///     rows of P get P <- P - (P B^T) B, B = [V; K] (rows 0..m+|K|), and are renormalized.
+/// Everything after the first two products runs in one parallel region of n_thr = min(threads,
+/// max(1, na / kOrthMinCols)) threads: thread t owns the columns [na t / n_thr, na (t + 1) / n_thr) of
+/// every row and calls BLAS on them; an inner product is the sum of the per-thread partial products in
+/// thread order, one barrier per reduction. Requires na > 0 (every slice holds >= 1 column).
 int orthogonalize_new_rows(double* V, int m, int nt, int na) {
     if (nt == 0) return 0;
     timer_on("REKS: si_davidson_orth");
     double* const T = V + static_cast<size_t>(m) * na;
     auto row = [&](int j) { return T + static_cast<size_t>(j) * na; };
-    // R <- R - (R B^T) B for the r rows R against the b rows B.
-    auto project = [&](double* R, int r, const double* B, int b) {
-        if (r == 0 || b == 0) return;
-        std::vector<double> C(static_cast<size_t>(r) * b);
-        C_DGEMM('N', 'T', r, b, na, 1.0, R, na, const_cast<double*>(B), na, 0.0, C.data(), b);
-        C_DGEMM('N', 'N', r, na, b, -1.0, C.data(), b, const_cast<double*>(B), na, 1.0, R, na);
-    };
-    project(T, nt, V, m);
-    project(T, nt, V, m);
-    std::vector<double> s(nt);
-    for (int j = 0; j < nt; ++j) s[j] = norm2(row(j), na);
-    const int p = std::max(1, static_cast<int>(std::lround(std::sqrt(static_cast<double>(nt)))));
-    int kept = 0;
-    for (int j0 = 0; j0 < nt; j0 += p) {
-        const int j1 = std::min(nt, j0 + p);
-        project(row(j0), j1 - j0, T, kept);
-        project(row(j0), j1 - j0, T, kept);
-        const int k0 = kept;
-        bool reorth = false;
-        for (int j = j0; j < j1; ++j) {
-            double* const t = row(j);
-            const double r = orthogonalize(t, row(k0), kept - k0, na);
-            if (r < kLinDep) continue;
-            if (r < s[j] / std::sqrt(2.0)) reorth = true;
-            C_DSCAL(na, 1.0 / r, t, 1);
-            if (kept != j) std::copy_n(t, na, row(kept));
-            ++kept;
-        }
-        if (reorth) {
-            project(row(k0), kept - k0, V, m + k0);
-            for (int j = k0; j < kept; ++j) C_DSCAL(na, 1.0 / norm2(row(j), na), row(j), 1);
+    if (m > 0) {
+        std::vector<double> C(static_cast<size_t>(nt) * m);
+        for (int pass = 0; pass < 2; ++pass) {
+            C_DGEMM('N', 'T', nt, m, na, 1.0, T, na, V, na, 0.0, C.data(), m);
+            C_DGEMM('N', 'N', nt, na, m, -1.0, C.data(), m, V, na, 1.0, T, na);
         }
     }
+    const int p = std::max(1, static_cast<int>(std::lround(std::sqrt(static_cast<double>(nt)))));
+    // Partial products: two alternating buffers of n_thr rows of len_max (a row per thread).
+    const size_t len_max = (std::max<size_t>(nt, static_cast<size_t>(p) * (m + nt)) + 7) / 8 * 8;
+    std::vector<double, studio::DefaultInitAllocator<double>> part;
+    int n_thr = 1, kept_out = 0;
+#pragma omp parallel num_threads(std::max(1, std::min(max_threads(), na / kOrthMinCols)))
+    {
+#pragma omp single
+        {
+#ifdef _OPENMP
+            n_thr = omp_get_num_threads();
+#endif
+            part.resize(2 * static_cast<size_t>(n_thr) * len_max);
+        }
+        const int t = thread_num();
+        const int q0 = static_cast<int>(static_cast<long long>(na) * t / n_thr);
+        const int w = static_cast<int>(static_cast<long long>(na) * (t + 1) / n_thr) - q0;
+        std::vector<double> c(len_max);
+        int buf = 0;
+        // c[0, len) = sum over threads of the partials fill(P) writes from the own columns to P[0, len).
+        // A buffer is written again two reductions later, after the barrier of the next one.
+        auto reduce = [&](size_t len, auto&& fill) {
+            fill(part.data() + (static_cast<size_t>(buf) * n_thr + t) * len_max);
+#pragma omp barrier
+            const double* const P = part.data() + static_cast<size_t>(buf) * n_thr * len_max;
+            for (size_t i = 0; i < len; ++i) {
+                double s = P[i];
+                for (int u = 1; u < n_thr; ++u) s += P[static_cast<size_t>(u) * len_max + i];
+                c[i] = s;
+            }
+            buf ^= 1;
+        };
+        // R <- R - (R B^T) B for the r rows R against the b rows B.
+        auto project = [&](double* R, int r, const double* B, int b) {
+            if (r == 0 || b == 0) return;
+            double* const Bq = const_cast<double*>(B) + q0;
+            reduce(static_cast<size_t>(r) * b,
+                   [&](double* P) { C_DGEMM('N', 'T', r, b, w, 1.0, R + q0, na, Bq, na, 0.0, P, b); });
+            C_DGEMM('N', 'N', r, w, b, -1.0, c.data(), b, Bq, na, 1.0, R + q0, na);
+        };
+        // c[0, r) = ||rows j0..j0+r||^2.
+        auto squared_norms = [&](int j0, int r) {
+            reduce(static_cast<size_t>(r), [&](double* P) {
+                for (int j = 0; j < r; ++j) P[j] = C_DDOT(w, row(j0 + j) + q0, 1, row(j0 + j) + q0, 1);
+            });
+        };
+        squared_norms(0, nt);
+        std::vector<double> s(nt);
+        for (int j = 0; j < nt; ++j) s[j] = std::sqrt(c[j]);
+        int kept = 0;
+        for (int j0 = 0; j0 < nt; j0 += p) {
+            const int j1 = std::min(nt, j0 + p);
+            project(row(j0), j1 - j0, T, kept);
+            project(row(j0), j1 - j0, T, kept);
+            const int k0 = kept;
+            bool reorth = false;
+            for (int j = j0; j < j1; ++j) {
+                double* const tq = row(j) + q0;
+                // t <- t - K^T (K t) twice against the rows K kept from this panel.
+                const int b = kept - k0;
+                double* const Kq = row(k0) + q0;
+                for (int pass = 0; pass < 2 && b > 0; ++pass) {
+                    reduce(static_cast<size_t>(b),
+                           [&](double* P) { C_DGEMV('N', b, w, 1.0, Kq, na, tq, 1, 0.0, P, 1); });
+                    C_DGEMV('T', b, w, -1.0, Kq, na, c.data(), 1, 1.0, tq, 1);
+                }
+                squared_norms(j, 1);
+                const double r = std::sqrt(c[0]);
+                if (r < kLinDep) continue;
+                if (r < s[j] / std::sqrt(2.0)) reorth = true;
+                C_DSCAL(w, 1.0 / r, tq, 1);
+                if (kept != j) std::copy_n(tq, w, row(kept) + q0);
+                ++kept;
+            }
+            if (reorth) {
+                project(row(k0), kept - k0, V, m + k0);
+                squared_norms(k0, kept - k0);
+                for (int j = k0; j < kept; ++j) C_DSCAL(w, 1.0 / std::sqrt(c[j - k0]), row(j) + q0, 1);
+            }
+        }
+        if (t == 0) kept_out = kept;
+    }
     timer_off("REKS: si_davidson_orth");
-    return kept;
+    return kept_out;
 }
 
-/// Orthonormal rows Q from the n rows of length len in `rows`, in order: b_j / ||b_j||, CGS2
-/// against the rows kept so far, rows with ||t|| < kLinDep after it dropped. T (optional):
-/// coefficient rows with Q = T B, T_j = (e_j / ||b_j|| - T^T c) / ||t||, c the projections of
-/// orthogonalize. Returns the number of rows of Q.
+/// Orthonormal rows Q from the n rows of length len in `rows`, in order: the first n_orth rows,
+/// orthonormal, as they are (T_j = e_j); then b_j / ||b_j||, CGS2 against the rows kept so far, rows
+/// with ||t|| < kLinDep after it dropped. T (optional): coefficient rows with Q = T B,
+/// T_j = (e_j / ||b_j|| - T^T c) / ||t||, c the projections of orthogonalize. Returns the number of
+/// rows of Q.
 int orthonormal_rows(const std::vector<double>& rows, int n, int len, std::vector<double>& Q,
-                     std::vector<double>* T) {
-    Q.clear();
-    if (T) T->clear();
-    int m = 0;
+                     std::vector<double>* T, int n_orth = 0) {
+    Q.assign(rows.begin(), rows.begin() + static_cast<size_t>(n_orth) * len);
+    if (T) {
+        T->assign(static_cast<size_t>(n_orth) * n, 0.0);
+        for (int j = 0; j < n_orth; ++j) (*T)[static_cast<size_t>(j) * n + j] = 1.0;
+    }
+    int m = n_orth;
     std::vector<double> t(len), tc(T ? n : 0), coef(T ? n : 0);
-    for (int j = 0; j < n; ++j) {
+    for (int j = n_orth; j < n; ++j) {
         std::copy_n(rows.data() + static_cast<size_t>(j) * len, len, t.data());
         const double nt = norm2(t.data(), len);
         if (nt == 0.0) continue;
@@ -959,7 +1026,8 @@ double orth_defect(const double* B, int r, int c) {
 //   n_keep = m_min = max(k_t, 2 m_max / 5) (Stathopoulos, A.; McCombs, J. R. ACM Trans. Math. Softw.
 //   2010, 37, 21), raised through a degen_tol cluster of G's eigenvalues while the rows fit with
 //   y_prev, then lowered below it, not below k;
-//   CGS2 -> C (m_keep x m, orthonormal rows);  V <- C V,  AV <- C AV,  G <- C G C^T,  y <- C y,
+//   C (m_keep x m, orthonormal rows) = the Ritz rows y_l as they are, y_prev and c_rand by CGS2 against
+//   the rows before them;  V <- C V,  AV <- C AV,  G <- C G C^T,  y <- C y,
 //   c_rand <- C c_rand; the pending corrections stay orthogonal to C V.
 //   y_prev: Ritz coefficients of the previous iteration, c_rand: coefficients of the random start
 //   vector u = V^T c_rand; both zero-padded on append.
@@ -1088,7 +1156,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
 
     // Yr: Ritz coefficients y_j in the current V (k x m rows); Yprev: y_prev of the roots
     // prev_unconv (rows of length m).
-    // Yall: eigenvectors of G of the last Ritz step (m x m row-major, column l for G_evals[l]).
+    // Yall: eigenvectors of G of the last Ritz step (m x m, row l for G_evals[l]).
     std::vector<double> theta(k_t), Xr, AXr, Yr, Yprev, theta_prev, Yall;
     std::vector<int> prev_unconv;
     std::vector<double> best_res(k_t, std::numeric_limits<double>::infinity());
@@ -1108,7 +1176,8 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     std::vector<double> d_pp;
     // Work rows of the corrections, reused across iterations; fit grows a buffer to len, content dropped.
     using WorkRows = std::vector<double, studio::DefaultInitAllocator<double>>;
-    WorkRows w_r, w_mx, w_q, w_z, w_kz, kp_vp, kp_dp, pc_bp, pc_cp;
+    // ver_abs: |A| |x_1..x_k| of the last verification.
+    WorkRows w_r, w_mx, w_q, w_z, w_kz, kp_vp, kp_dp, pc_bp, pc_cp, ver_abs;
     auto fit = [](WorkRows& b, size_t len) {
         if (b.size() >= len) return;
         WorkRows().swap(b);
@@ -1195,20 +1264,18 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             for (int a = 0; a < mp; ++a) o[u][p_cols[a]] = BP[static_cast<size_t>(a) * nb + u];
     };
 
+    // G = Y theta Y^T, eigenvectors y_l as the rows of Yall.
     auto ritz = [&](std::vector<double>& G_evals) {
         const int m = sp.m();
-        std::vector<double> G(sp.gram());
-        symmetrize(G, m);
-        std::vector<double>& Y = Yall;
-        lapack_diagonalize_consume(std::move(G), m, G_evals, Y);
         const int k = std::min(k_t, m);
+        Yall = sp.gram();
+        symmetrize(Yall, m);
+        lapack_eigenvector_rows(Yall, m, G_evals);
         Xr.resize(static_cast<size_t>(k) * na);
         AXr.resize(static_cast<size_t>(k) * na);
-        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, sp.V(), na, 0.0, Xr.data(), na);
-        C_DGEMM('T', 'N', k, na, m, 1.0, Y.data(), m, sp.AV(), na, 0.0, AXr.data(), na);
-        Yr.resize(static_cast<size_t>(k) * m);
-        for (int j = 0; j < k; ++j)
-            for (int a = 0; a < m; ++a) Yr[static_cast<size_t>(j) * m + a] = Y[static_cast<size_t>(a) * m + j];
+        C_DGEMM('N', 'N', k, na, m, 1.0, Yall.data(), m, sp.V(), na, 0.0, Xr.data(), na);
+        C_DGEMM('N', 'N', k, na, m, 1.0, Yall.data(), m, sp.AV(), na, 0.0, AXr.data(), na);
+        Yr.assign(Yall.begin(), Yall.begin() + static_cast<size_t>(k) * m);
         for (int j = 0; j < k; ++j) theta[j] = G_evals[j];
     };
     auto residuals = [&](const std::vector<double>& AX) {
@@ -1232,13 +1299,14 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         ver_AB.resize(static_cast<size_t>(k) * na);
         apply_rows(Xr.data(), k, ver_AB.data());
         residuals(ver_AB);
-        std::vector<double> B_abs(static_cast<size_t>(k) * na);
-        A.apply(k, Xr.data(), B_abs.data(), true);
+        fit(ver_abs, static_cast<size_t>(k) * na);
+        double* const B_abs = ver_abs.data();
+        A.apply(k, Xr.data(), B_abs, true);
         out.matvecs += k;
         const double gamma_sub = gamma_n(static_cast<double>(sp.m()));
         bool ok = (k == k_t);
         for (int j = 0; j < k; ++j) {
-            phi[j] = gamma_op * (norm2(B_abs.data() + static_cast<size_t>(j) * na, na) + std::abs(theta[j])) +
+            phi[j] = gamma_op * (norm2(B_abs + static_cast<size_t>(j) * na, na) + std::abs(theta[j])) +
                      gamma_sub * g_norm;
             if (res[j] > std::max(set.tol, phi[j])) ok = false;
         }
@@ -1703,6 +1771,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             // n_fit = m_max - n_new - n_r (n_r = 1 with c_rand, else 0), n_ritz = max(k, n_fit - |y_prev|); n_keep from
             // min(m_min, n_ritz): +1 while G_evals[n_keep] - G_evals[n_keep - 1] <= degen_tol and
             // n_keep < n_ritz; then -1 while that gap holds and n_keep > k.
+            // The Ritz rows are orthonormal and taken as they are; y_prev and c_rand are orthogonalized.
             timer_on("REKS: si_davidson_collapse");
             ++out.collapses;
             ++n_since_rebuild;
@@ -1711,16 +1780,14 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             const int n_fit = m_max - n_new - n_r;
             const int n_ritz = std::max(k, n_fit - static_cast<int>(prev_unconv.size()));
             const int n_keep = cluster_cut(G_evals, m, std::min(min_space(), n_ritz), n_ritz, k, set.degen_tol);
-            std::vector<double> rows(static_cast<size_t>(n_keep) * m);
-            for (int l = 0; l < n_keep; ++l)
-                for (int a = 0; a < m; ++a) rows[static_cast<size_t>(l) * m + a] = Yall[static_cast<size_t>(a) * m + l];
+            std::vector<double> rows(Yall.begin(), Yall.begin() + static_cast<size_t>(n_keep) * m);
             const int room = n_fit - n_keep;
             for (size_t u = 0; u < prev_unconv.size() && static_cast<int>(u) < room; ++u)
                 rows.insert(rows.end(), Yprev.begin() + static_cast<size_t>(u) * m,
                             Yprev.begin() + static_cast<size_t>(u + 1) * m);
             rows.insert(rows.end(), c_rand.begin(), c_rand.end());
             std::vector<double> C;
-            const int m_keep = orthonormal_rows(rows, static_cast<int>(rows.size() / m), m, C, nullptr);
+            const int m_keep = orthonormal_rows(rows, static_cast<int>(rows.size() / m), m, C, nullptr, n_keep);
             std::vector<double> Yc(static_cast<size_t>(k) * m_keep);
             C_DGEMM('N', 'T', k, m_keep, m, 1.0, Yr.data(), m, C.data(), m, 0.0, Yc.data(), m_keep);
             Yr.swap(Yc);

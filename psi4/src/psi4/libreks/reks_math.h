@@ -228,15 +228,11 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
     }
 }
 
-/// Diagonalize a real symmetric matrix via LAPACK C_DSYEVD (divide and conquer), working in
-/// the buffer `a` (row-major n x n; symmetric, so no transpose), which it overwrites and frees.
-/// Eigenvalues ascending; eigenvectors[i*n + j] = i-th component of the j-th eigenvector.
-/// Throws on LAPACK failure.
-inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
-                                       std::vector<double>& eigenvalues,
-                                       std::vector<double>& eigenvectors) {
+/// Diagonalize a real symmetric matrix via LAPACK C_DSYEVD (divide and conquer) in place in `a`
+/// (row-major n x n; symmetric, so no transpose). Eigenvalues ascending; on return
+/// a[j*n + i] = i-th component of the j-th eigenvector (row j of a). Throws on LAPACK failure.
+inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<double>& eigenvalues) {
     eigenvalues.assign(n, 0.0);
-    eigenvectors.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
     if (n == 0) return;
 
     // Divide and conquer needs 2n^2 + 6n + 1 doubles of workspace, and LAPACK takes lwork
@@ -270,8 +266,16 @@ inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
             throw PSIEXCEPTION("reks::lapack_diagonalize: C_DSYEV failed, info=" +
                                      std::to_string(info));
     }
+}
 
-    // On exit a holds eigenvectors as column-major columns: a[j*n + i] = i-th comp of eigvec j.
+/// lapack_eigenvector_rows on the buffer `a`, which it overwrites and frees.
+/// Eigenvalues ascending; eigenvectors[i*n + j] = i-th component of the j-th eigenvector.
+inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
+                                       std::vector<double>& eigenvalues,
+                                       std::vector<double>& eigenvectors) {
+    eigenvectors.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
+    lapack_eigenvector_rows(a, n, eigenvalues);
+    if (n == 0) return;
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
         double* const row_i = eigenvectors.data() + static_cast<size_t>(i) * n;
