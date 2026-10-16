@@ -104,6 +104,14 @@ int max_threads() {
 #endif
 }
 
+int thread_num() {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+
 double norm2(const double* v, int n) { return std::sqrt(C_DDOT(n, const_cast<double*>(v), 1, const_cast<double*>(v), 1)); }
 
 /// M <- (M + M^T) / 2 for a row-major m x m matrix (lapack_diagonalize_consume reads one triangle).
@@ -179,7 +187,6 @@ class LowdinOperator {
                 C_DGEMM('N', 'N', b, p, p, 1.0, Xc, p, Q.data(), p, 0.0, Xp_.data() + x_off_[c], p);
             for (int q = 0; q < p; ++q) lambda_[col_off_[c] + q] = lam[q];
         }
-        for (int c = 0; c < nb; ++c) sum_bp_ += static_cast<double>(S.dim(c)) * (col_off_[c + 1] - col_off_[c]);
     }
 
     int na() const { return na_; }
@@ -189,17 +196,18 @@ class LowdinOperator {
     /// W = X' V^T: config-space rows (n x nv, row stride ld) of the nv Lowdin-space vectors V
     /// (rows of na). Per block c: W[idx_c, :] = X'_c V[:, cols_c]^T (b x nv).
     void expand(int nv, int ld, const double* V, double* W, bool absolute = false) const {
-        const int nb = S_.n_blocks();
         const int n_thr = max_threads();
-        std::vector<double> T;
-        for (int c = 0; c < nb; ++c)
-            if (large(c, n_thr)) expand_block(c, nv, ld, V, W, T, absolute, true);
+        const Parts& P = parts(n_thr, false);
+        const int n_parts = static_cast<int>(P.order.size());
+        if (scratch_.size() < static_cast<size_t>(n_thr)) scratch_.resize(n_thr);
 #pragma omp parallel
         {
-            std::vector<double> Tl;
-#pragma omp for schedule(dynamic, 4)
-            for (int c = 0; c < nb; ++c)
-                if (!large(c, n_thr)) expand_block(c, nv, ld, V, W, Tl, absolute, false);
+            RowBuffer& T = scratch_[thread_num()];
+#pragma omp for schedule(dynamic, 1)
+            for (int o = 0; o < n_parts; ++o) {
+                const int k = P.order[o];
+                for (int e = P.off[k]; e < P.off[k + 1]; ++e) expand_piece(P.pieces[e], nv, ld, V, W, T, absolute);
+            }
         }
     }
 
@@ -430,7 +438,6 @@ class LowdinOperator {
     /// Per block c: Y[:, cols_c] = Z[idx_c, :]^T X'_c, then Y += V Lambda.
     template <class Mult>
     void apply_pairs(int nv, const double* V, double* Y, bool absolute, Mult&& mult) const {
-        const int nb = S_.n_blocks();
         std::vector<double> Vabs;
         const double* Vin = V;
         if (absolute) {
@@ -450,25 +457,49 @@ class LowdinOperator {
         grow_rows(Z_, ld, false);
         double* const W = W_.data();
         double* const Z = Z_.data();
+        timer_on("REKS: si_davidson_expand");
         expand(nv, ld, Vin, W, absolute);
+        timer_off("REKS: si_davidson_expand");
+        timer_on("REKS: si_davidson_multiply");
         mult(ld, static_cast<const double*>(W), Z);
+        timer_off("REKS: si_davidson_multiply");
+        timer_on("REKS: si_davidson_project");
         const int n_thr = max_threads();
-        std::vector<double> Zc;
-        for (int c = 0; c < nb; ++c)
-            if (large(c, n_thr)) project_block(c, nv, ld, Z, Y, Zc, absolute, true);
+        const Parts& P = parts(n_thr, true);
+        const int n_parts = static_cast<int>(P.order.size());
+        // Rows Z[idx_c, :] of each cut block c gathered once into Zs_ (b_c x nv at row0 nv).
+        const size_t zs_len = P.cut_rows * nv;
+        if (Zs_.size() < zs_len) {
+            RowBuffer().swap(Zs_);
+            Zs_.resize(zs_len);
+        }
+        double* const Zs = Zs_.data();
+        if (scratch_.size() < static_cast<size_t>(n_thr)) scratch_.resize(n_thr);
 #pragma omp parallel
         {
-            std::vector<double> Zl;
-#pragma omp for schedule(dynamic, 4)
-            for (int c = 0; c < nb; ++c)
-                if (!large(c, n_thr)) project_block(c, nv, ld, Z, Y, Zl, absolute, false);
-        }
-#pragma omp parallel for collapse(2) schedule(static)
-        for (int v = 0; v < nv; ++v)
-            for (int q = 0; q < na_; ++q) {
-                const size_t vq = static_cast<size_t>(v) * na_ + q;
-                Y[vq] += (absolute ? std::abs(lambda_[q]) : lambda_[q]) * Vin[vq];
+            if (!P.cuts.empty()) {
+                for (const Cut& u : P.cuts) {
+                    const std::vector<int>& idx = S_.blocks[u.c];
+                    const int b = static_cast<int>(idx.size());
+                    double* const dst = Zs + u.row0 * nv;
+#pragma omp for schedule(static) nowait
+                    for (int r = 0; r < b; ++r)
+                        std::copy_n(Z + static_cast<size_t>(idx[r]) * ld, nv, dst + static_cast<size_t>(r) * nv);
+                }
+#pragma omp barrier
             }
+            RowBuffer& Zc = scratch_[thread_num()];
+#pragma omp for schedule(dynamic, 1)
+            for (int o = 0; o < n_parts; ++o) {
+                const int k = P.order[o];
+                for (int e = P.off[k]; e < P.off[k + 1]; ++e) {
+                    const Piece& pc = P.pieces[e];
+                    const double* const Zg = pc.cut < 0 ? nullptr : Zs + P.cuts[pc.cut].row0 * nv;
+                    project_piece(pc, nv, ld, Z, Zg, Vin, Y, Zc, absolute);
+                }
+            }
+        }
+        timer_off("REKS: si_davidson_project");
     }
 
     /// Grow buf to n rows of ld, content dropped. Rows are first touched by the thread that uses
@@ -497,10 +528,7 @@ class LowdinOperator {
 #endif
                 first = H_.row_partition(n_thr);
             }
-            int t = 0;
-#ifdef _OPENMP
-            t = omp_get_thread_num();
-#endif
+            const int t = thread_num();
             std::fill(p + static_cast<size_t>(first[t]) * ld, p + static_cast<size_t>(first[t + 1]) * ld, 0.0);
         }
     }
@@ -510,57 +538,143 @@ class LowdinOperator {
         return (absolute ? Xp_abs_.data() : Xp_.data()) + x_off_[c];
     }
 
-    /// Block c (b configurations, p Lowdin columns) runs as one threaded BLAS call outside the
-    /// OpenMP block loop when its product cost 2 b p nv exceeds the per-thread share of all
-    /// blocks: b p n_thr > sum_c b_c p_c.
-    bool large(int c, int n_thr) const {
-        return static_cast<double>(S_.dim(c)) * (col_off_[c + 1] - col_off_[c]) * n_thr > sum_bp_;
+    /// Rows (expand) or Lowdin columns (project) [lo, hi) of block c; cut: index into Parts::cuts of a cut
+    /// block, -1 for a whole block.
+    struct Piece {
+        int c, lo, hi, cut;
+    };
+    /// Cut block c; project gathers its rows Z[idx_c, :] at Zs_[row0 nv ..] (b_c x nv).
+    struct Cut {
+        int c;
+        size_t row0;
+    };
+    /// Part k = pieces[off[k] .. off[k + 1]); order: the parts by descending cost; cut_rows = sum of b_c
+    /// over the cut blocks.
+    struct Parts {
+        std::vector<Piece> pieces;
+        std::vector<int> off, order;
+        std::vector<Cut> cuts;
+        size_t cut_rows = 0;
+    };
+    static constexpr int kPartsPerThread = 4;
+    /// Minimum rows (expand) or columns (project) of a piece of a cut block. Each piece's DGEMM packs a whole
+    /// operand panel (expand: V[:, cols_c], p x nv; project: Z[idx_c, :], b x nv) and reuses it over the
+    /// piece's >= kMinCut output rows / columns: >= 2 kMinCut flops per packed element.
+    static constexpr int kMinCut = 16;
+
+    /// Work parts of expand (by_cols false) and project (by_cols true) for n_thr threads, built once per
+    /// n_thr. Cost of block c: w_c = b_c (p_c + 1); part target t = w / (kPartsPerThread n_thr),
+    /// w = sum_c w_c (project: over blocks with p_c > 0). Consecutive whole blocks fill a part up to t (a
+    /// part covers consecutive Lowdin columns); a block with w_c n_thr > w is cut into
+    /// k = min(ceil(w_c / t), floor(e / kMinCut)) pieces of e = b_c rows (expand) or e = p_c columns
+    /// (project), one part each, when k > 1. n_thr = 1 cuts no block.
+    const Parts& parts(int n_thr, bool by_cols) const {
+        Parts& P = parts_[by_cols];
+        if (parts_thr_[by_cols] == n_thr) return P;
+        const int nb = S_.n_blocks();
+        auto p_of = [&](int c) { return col_off_[c + 1] - col_off_[c]; };
+        auto used = [&](int c) { return !by_cols || p_of(c) > 0; };
+        double w = 0.0;
+        for (int c = 0; c < nb; ++c)
+            if (used(c)) w += static_cast<double>(S_.dim(c)) * (p_of(c) + 1);
+        const double t = w / (static_cast<double>(kPartsPerThread) * n_thr);
+        P = Parts();
+        P.off.push_back(0);
+        std::vector<double> part_cost;
+        double acc = 0.0;
+        auto close = [&]() {
+            if (static_cast<int>(P.pieces.size()) > P.off.back()) {
+                P.off.push_back(static_cast<int>(P.pieces.size()));
+                part_cost.push_back(acc);
+            }
+            acc = 0.0;
+        };
+        for (int c = 0; c < nb; ++c) {
+            if (!used(c)) continue;
+            const int b = S_.dim(c), p = p_of(c), e = by_cols ? p : b;
+            const double wc = static_cast<double>(b) * (p + 1);
+            const int k = wc * n_thr > w ? static_cast<int>(std::min<double>(std::ceil(wc / t), e / kMinCut)) : 1;
+            if (k > 1) {
+                close();
+                const int u = static_cast<int>(P.cuts.size());
+                P.cuts.push_back({c, P.cut_rows});
+                P.cut_rows += b;
+                for (int j = 0; j < k; ++j) {
+                    const int lo = static_cast<int>(static_cast<long long>(j) * e / k);
+                    const int hi = static_cast<int>(static_cast<long long>(j + 1) * e / k);
+                    P.pieces.push_back({c, lo, hi, u});
+                    acc = by_cols ? static_cast<double>(b) * (hi - lo + 1) : static_cast<double>(hi - lo) * (p + 1);
+                    close();
+                }
+            } else {
+                P.pieces.push_back({c, 0, e, -1});
+                acc += wc;
+                if (acc >= t) close();
+            }
+        }
+        close();
+        P.order.resize(part_cost.size());
+        for (size_t k = 0; k < part_cost.size(); ++k) P.order[k] = static_cast<int>(k);
+        std::stable_sort(P.order.begin(), P.order.end(), [&](int a, int b) { return part_cost[a] > part_cost[b]; });
+        parts_thr_[by_cols] = n_thr;
+        return P;
     }
 
-    /// W[idx_c, :] = X'_c V[:, cols_c]^T through the buffer T (b x nv), V rows of na, W rows of ld;
-    /// zero rows for a block inside the S null space (p = 0). threaded: rows copied by a thread team.
-    void expand_block(int c, int nv, int ld, const double* V, double* W, std::vector<double>& T, bool absolute,
-                      bool threaded) const {
-        const int b = S_.dim(c), p = col_off_[c + 1] - col_off_[c];
-        const std::vector<int>& idx = S_.blocks[c];
+    /// Rows r in [lo, hi) of block c: W[idx_c[r], :] = X'_c[r, :] V[:, cols_c]^T through T ((hi - lo) x nv),
+    /// V rows of na, W rows of ld (absolute: |X'|, V given as |V|); zero rows for a block inside the S null
+    /// space (p = 0).
+    void expand_piece(const Piece& pc, int nv, int ld, const double* V, double* W, RowBuffer& T,
+                      bool absolute) const {
+        const int c = pc.c, m = pc.hi - pc.lo, p = col_off_[c + 1] - col_off_[c];
+        const int* const idx = S_.blocks[c].data() + pc.lo;
         if (p == 0) {
-            for (int i : idx) std::fill_n(W + static_cast<size_t>(i) * ld, nv, 0.0);
+            for (int r = 0; r < m; ++r) std::fill_n(W + static_cast<size_t>(idx[r]) * ld, nv, 0.0);
             return;
         }
-        T.resize(static_cast<size_t>(b) * nv);
-        C_DGEMM('N', 'T', b, nv, p, 1.0, const_cast<double*>(block_x(c, absolute)), p,
-                const_cast<double*>(V) + col_off_[c], na_, 0.0, T.data(), nv);
-#pragma omp parallel for schedule(static) if (threaded)
-        for (int r = 0; r < b; ++r)
+        if (T.size() < static_cast<size_t>(m) * nv) T.resize(static_cast<size_t>(m) * nv);
+        C_DGEMM('N', 'T', m, nv, p, 1.0, const_cast<double*>(block_x(c, absolute)) + static_cast<size_t>(pc.lo) * p,
+                p, const_cast<double*>(V) + col_off_[c], na_, 0.0, T.data(), nv);
+        for (int r = 0; r < m; ++r)
             std::copy_n(T.data() + static_cast<size_t>(r) * nv, nv, W + static_cast<size_t>(idx[r]) * ld);
     }
 
-    /// Y[:, cols_c] = Z[idx_c, :]^T X'_c (nv x p) through the gathered rows Zc (b x nv), Z rows of
-    /// ld, Y rows of na. threaded: rows gathered by a thread team.
-    void project_block(int c, int nv, int ld, const double* Z, double* Y, std::vector<double>& Zc, bool absolute,
-                       bool threaded) const {
-        const int b = S_.dim(c), p = col_off_[c + 1] - col_off_[c];
-        if (p == 0) return;
-        const std::vector<int>& idx = S_.blocks[c];
-        Zc.resize(static_cast<size_t>(b) * nv);
-#pragma omp parallel for schedule(static) if (threaded)
-        for (int r = 0; r < b; ++r)
-            std::copy_n(Z + static_cast<size_t>(idx[r]) * ld, nv, Zc.data() + static_cast<size_t>(r) * nv);
-        C_DGEMM('T', 'N', nv, p, b, 1.0, Zc.data(), nv, const_cast<double*>(block_x(c, absolute)), p, 0.0,
-                Y + col_off_[c], na_);
+    /// Columns q = col_off_c + [lo, hi) of block c: Y[:, q] = Z[idx_c, :]^T X'_c[:, q] + V[:, q] Lambda_q
+    /// (absolute: |X'|, |Lambda|, V given as |V|), Z rows of ld, Y and V rows of na. Zg: the rows Z[idx_c, :]
+    /// gathered (b x nv), or nullptr to gather them into Zc.
+    void project_piece(const Piece& pc, int nv, int ld, const double* Z, const double* Zg, const double* V, double* Y,
+                       RowBuffer& Zc, bool absolute) const {
+        const int c = pc.c, b = S_.dim(c), p = col_off_[c + 1] - col_off_[c];
+        if (Zg == nullptr) {
+            const std::vector<int>& idx = S_.blocks[c];
+            if (Zc.size() < static_cast<size_t>(b) * nv) Zc.resize(static_cast<size_t>(b) * nv);
+            for (int r = 0; r < b; ++r)
+                std::copy_n(Z + static_cast<size_t>(idx[r]) * ld, nv, Zc.data() + static_cast<size_t>(r) * nv);
+            Zg = Zc.data();
+        }
+        const int q0 = col_off_[c] + pc.lo, q1 = col_off_[c] + pc.hi;
+        C_DGEMM('T', 'N', nv, q1 - q0, b, 1.0, const_cast<double*>(Zg), nv,
+                const_cast<double*>(block_x(c, absolute)) + pc.lo, p, 0.0, Y + q0, na_);
+        for (int v = 0; v < nv; ++v)
+            for (int q = q0; q < q1; ++q) {
+                const size_t vq = static_cast<size_t>(v) * na_ + q;
+                Y[vq] += (absolute ? std::abs(lambda_[q]) : lambda_[q]) * V[vq];
+            }
     }
 
     const SIHamiltonian& H_;
     const BlockedMatrix& S_;
     double shift_ = 0.0;
     int na_ = 0;
-    double sum_bp_ = 0.0;  // sum_c b_c p_c
     std::vector<int> col_off_;
     std::vector<size_t> x_off_;
     std::vector<double> Xp_;
     std::vector<double> lambda_;
     mutable SIHamiltonian::ScatterBuffers work_;      // multiply scatter buffers
     mutable RowBuffer W_, Z_;                         // config-space n x ld of apply
+    mutable RowBuffer Zs_;                            // gathered rows of the cut blocks of project
+    mutable SIHamiltonian::ScatterBuffers scratch_;   // per-thread T (expand) / Zc (project)
+    mutable Parts parts_[2];                          // work parts of expand [0] / project [1]
+    mutable int parts_thr_[2] = {0, 0};               // thread count of parts_
     mutable std::vector<double> Xp_abs_;              // |X'|, same layout as Xp_
     mutable std::map<int, long long> calls_by_width_;
     mutable long long csr_passes_ = 0;
