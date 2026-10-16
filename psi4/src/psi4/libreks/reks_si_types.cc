@@ -136,6 +136,7 @@ void SIHamiltonian::allocate_pairs() {
         std::fill(col.begin() + lo, col.begin() + hi, 0);
         std::fill(val.begin() + lo, val.begin() + hi, 0.0);
     }
+    span_thr = 0;
 }
 
 void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work,
@@ -145,10 +146,10 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
     std::vector<int> first;
     int n_thr = 1;
 
-    // Per chunk of w <= kChunk columns: B_t = the pair products of thread t, rows i of its own range
-    // (y_i += H_ij x_j) and any row j (y_j += H_ij x_i), nonzero only on the rows [lo_t, hi_t)
-    // (span); then Y = diag X (full product) + sum_t B_t over the t with lo_t <= i < hi_t, in thread
-    // order.
+    // Per chunk of w <= kChunk columns, thread t owns rows i in first[t]..first[t+1]:
+    //   B_t[i] += H_ij x_j (own i), B_t[j] += H_ij x_i (any j), nonzero only on rows [lo_t, hi_t)
+    //   Y[i] = diag_i x_i + sum_{s: lo_s <= i < hi_s} B_s[i], summed in thread order, by thread t
+    //   for the rows [a_t, b_t) = [n t / n_thr, n (t + 1) / n_thr).
 #pragma omp parallel
     {
 #pragma omp single
@@ -180,6 +181,7 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
             span_thr = n_thr;
         }
         const int lo_t = span[2 * t], hi_t = span[2 * t + 1];
+        const int a_t = static_cast<int>(nn * t / n_thr), b_t = static_cast<int>(nn * (t + 1) / n_thr);
         // Each thread sizes and first touches its own buffer.
         if (work[t].size() < nn * kChunk) work[t].resize(nn * kChunk);
         for (int c0 = 0; c0 < nv; c0 += kChunk) {
@@ -190,19 +192,23 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
                 kPairSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), block_of,
                                   absolute, X, ld, c0, B);
 #pragma omp barrier
-#pragma omp for schedule(static)
-            for (int i = 0; i < n; ++i) {
+            for (int i = a_t; i < b_t; ++i) {
                 double* const yi = Y + static_cast<size_t>(i) * ld + c0;
                 const double* const xi = X + static_cast<size_t>(i) * ld + c0;
                 const double d = block_of != nullptr ? 0.0 : (absolute ? std::abs(diag[i]) : diag[i]);
                 for (int v = 0; v < w; ++v) yi[v] = d * xi[v];
-                for (int s = 0; s < n_thr; ++s) {
-                    if (i < span[2 * s] || i >= span[2 * s + 1]) continue;
-                    const double* const bi = work[s].data() + static_cast<size_t>(i) * w;
+            }
+            for (int s = 0; s < n_thr; ++s) {
+                const int i0 = std::max(a_t, span[2 * s]), i1 = std::min(b_t, span[2 * s + 1]);
+                const double* const Bs = work[s].data();
+                for (int i = i0; i < i1; ++i) {
+                    double* const yi = Y + static_cast<size_t>(i) * ld + c0;
+                    const double* const bi = Bs + static_cast<size_t>(i) * w;
                     for (int v = 0; v < w; ++v) yi[v] += bi[v];
                 }
             }
-            // The implicit barrier of the loop above keeps the next chunk from clearing B early.
+            // Keeps the next chunk from clearing B before every thread has read it.
+#pragma omp barrier
         }
     }
 }
