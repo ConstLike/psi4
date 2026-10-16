@@ -79,6 +79,33 @@ constexpr std::array<PairSweep, sizeof...(Ws)> pair_sweeps(std::integer_sequence
 
 constexpr auto kPairSweep = pair_sweeps(std::make_integer_sequence<int, SIHamiltonian::kChunk>{});
 
+/// Rows i in [i0, i1): Y[i, c0 : c0 + W] = sum_e val[e] X[col[e], c0 : c0 + W] over the slots of row i in order.
+/// X and Y have row stride ld.
+template <int W>
+void gather_sweep(int i0, int i1, const size_t* row_ptr, const int* col, const double* val, const double* __restrict X,
+                  int ld, int c0, double* __restrict Y) {
+    for (int i = i0; i < i1; ++i) {
+        double acc[W] = {};
+        for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
+            const double h = val[e];
+            const double* const xj = X + static_cast<size_t>(col[e]) * ld + c0;
+            for (int v = 0; v < W; ++v) acc[v] += h * xj[v];
+        }
+        double* const yi = Y + static_cast<size_t>(i) * ld + c0;
+        for (int v = 0; v < W; ++v) yi[v] = acc[v];
+    }
+}
+
+using GatherSweep = void (*)(int, int, const size_t*, const int*, const double*, const double*, int, int, double*);
+
+/// gather_sweep<w> for w = 1..W.
+template <int... Ws>
+constexpr std::array<GatherSweep, sizeof...(Ws)> gather_sweeps(std::integer_sequence<int, Ws...>) {
+    return {&gather_sweep<Ws + 1>...};
+}
+
+constexpr auto kGatherSweep = gather_sweeps(std::make_integer_sequence<int, SIHamiltonian::kChunk>{});
+
 }  // namespace
 
 std::vector<double> SIHamiltonian::dense() const {
@@ -209,6 +236,35 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
             }
             // Keeps the next chunk from clearing B before every thread has read it.
 #pragma omp barrier
+        }
+    }
+}
+
+void SIHamiltonian::gather(int nv, int ld, const double* X, double* Y) const {
+    if (!has_pairs()) {
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < n; ++i) std::fill_n(Y + static_cast<size_t>(i) * ld, nv, 0.0);
+        return;
+    }
+    std::vector<int> first;
+    // Thread t owns rows first[t]..first[t+1] of row_partition and writes only those rows of Y.
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            int n_thr = 1;
+#ifdef _OPENMP
+            n_thr = omp_get_num_threads();
+#endif
+            first = row_partition(n_thr);
+        }
+        int t = 0;
+#ifdef _OPENMP
+        t = omp_get_thread_num();
+#endif
+        for (int c0 = 0; c0 < nv; c0 += kChunk) {
+            const int w = std::min(kChunk, nv - c0);
+            kGatherSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), X, ld, c0, Y);
         }
     }
 }

@@ -173,6 +173,10 @@ struct SIHamiltonian {
     void multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work, const int* block_of = nullptr,
                   bool absolute = false) const;
 
+    /// Y[i, :] = sum_e val[e] X[col[e], :] over the slots e of row i, in slot order (diag not used).
+    /// Requires both slots (i, j) and (j, i) of every pair stored. X and Y are row-major n x nv, row stride ld >= nv.
+    void gather(int nv, int ld, const double* X, double* Y) const;
+
     /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
     std::vector<double> dense() const;
 

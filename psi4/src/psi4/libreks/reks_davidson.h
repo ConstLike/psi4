@@ -63,10 +63,10 @@ struct DavidsonResult {
 ///   per overlap block c, X_c = U_c s_c^(-1/2) (S == I: X_c = I),
 ///   M_c = X_c^T (H_cc - shift S_cc) X_c = Q_c Lambda_c Q_c^T,  X'_c = X_c Q_c,
 ///   A v = Lambda v + X'^T H_x X' v,  H_x = the pairs of H joining two different blocks,
-/// shift = min_i H_ii / S_ii. Block Davidson-Liu with GD+k restart and Olsen correction,
-/// convergence of every root on its verified residual at max(tol, phi_k), phi_k the
-/// componentwise rounding bound of the computed residual. s_evals / s_evecs: the blocked
-/// eigendecomposition of S (unused when s_identity).
+/// shift = min_i H_ii / S_ii. Block Davidson-Liu with GD+k restart and an inner Jacobi-Davidson
+/// correction on a sparsified operator; a root converges when its verified residual <= max(tol, phi_k),
+/// phi_k = componentwise rounding bound of the computed residual.
+/// s_evals / s_evecs: the blocked eigendecomposition of S (unused when s_identity).
 DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                         const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
                         const DavidsonSettings& settings);
