@@ -43,9 +43,9 @@ namespace analysis {
 const std::array<TaskName, kTaskCount>& task_names() {
     static const std::array<TaskName, kTaskCount> table = {{
         {kDipole, "DIPOLE", "permanent and difference dipoles of the states"},
-        {kQuadrupole, "QUADRUPOLE", "quadrupoles of the states, raw and traceless"},
+        {kQuadrupole, "QUADRUPOLE", "quadrupoles of the states, full Cartesian and traceless"},
         {kTransitionDipole, "TRANSITION_DIPOLE", "transition dipoles, oscillator strengths f_len"},
-        {kTransitionQuadrupole, "TRANSITION_QUADRUPOLE", "transition quadrupoles"},
+        {kTransitionQuadrupole, "TRANSITION_QUADRUPOLE", "transition second moments, trace included"},
         {kETdmVel, "E_TDM_VEL", "velocity transition moments, oscillator strengths f_vel"},
         {kMTdm, "M_TDM", "magnetic transition moments, rotatory strengths"},
         {kMullikenCharges, "MULLIKEN_CHARGES", "Mulliken charges of the states"},
@@ -55,20 +55,24 @@ const std::array<TaskName, kTaskCount>& task_names() {
         {kTransitionCharges, "TRANSITION_CHARGES", "Mulliken and Lowdin transition charges"},
         {kMayerIndices, "MAYER_INDICES", "Mayer bond indices of the states"},
         {kWibergLowdinIndices, "WIBERG_LOWDIN_INDICES", "Wiberg-Lowdin bond indices of the states"},
-        {kNoOccupations, "NO_OCCUPATIONS", "natural occupations and orbitals of the states"},
-        {kDensities, "DENSITIES", "active 1-RDMs of the states and the adiabatic 1-RDM"},
-        {kRadical, "RADICAL", "radical indices, unpaired atomic populations"},
-        {kNto, "NTO", "natural transition orbitals"},
-        {kExciton, "EXCITON", "exciton and CT descriptors, hole/electron populations, NDOs"},
+        {kNoOccupations, "NO_OCCUPATIONS", "natural occupation numbers and natural orbitals of the states"},
+        {kDensities, "DENSITIES", "active 1-RDMs of the states and the adiabatic 1-RDM (stored)"},
+        {kRadical, "RADICAL", "radical indices; unpaired atomic populations (stored)"},
+        {kNto, "NTO", "NTO weights and participation ratios; natural transition orbitals (stored)"},
+        {kExciton, "EXCITON", "exciton and CT descriptors, hole/electron populations; NDOs (stored)"},
         {kFragmentCouplings, "FRAGMENT_COUPLINGS", "FCD and FED (FSD for 2S > 0) fragment couplings"},
     }};
     return table;
 }
 
+std::string multipole_name(int order) {
+    return "MULTIPOLE(" + (order > 0 ? std::to_string(order) : std::string("n")) + ")";
+}
+
 std::vector<std::string> valid_names() {
     std::vector<std::string> out;
     for (const auto& t : task_names()) out.emplace_back(t.name);
-    out.emplace_back("MULTIPOLE(n)");
+    out.emplace_back(multipole_name(0));
     out.emplace_back("ALL");
     return out;
 }

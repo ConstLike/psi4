@@ -236,9 +236,23 @@ int si_cassette_index(const std::vector<studio::Cassette>& si_cassettes,
 }
 
 std::string cassette_title(const std::vector<studio::Cassette>& si_cassettes,
-                           const studio::Cassette& cassette, const std::string& title) {
-    if (si_cassettes.size() < 2) return title;
-    return title + ", cassette " + std::to_string(si_cassette_index(si_cassettes, cassette));
+                           const studio::Cassette& cassette, const std::string& title,
+                           const std::string& tag) {
+    const std::string tagged = tag.empty() ? title : title + " [" + tag + "]";
+    if (si_cassettes.size() < 2) return tagged;
+    return tagged + reks::report::cassette_suffix(si_cassette_index(si_cassettes, cassette),
+                                                  static_cast<int>(si_cassettes.size()));
+}
+
+std::string analysis_tag(const analysis::Request& request,
+                         std::initializer_list<analysis::Task> tasks) {
+    const auto& names = analysis::task_names();
+    std::string asked, all;
+    for (analysis::Task t : tasks) {
+        all += (all.empty() ? "" : ", ") + std::string(names[t].name);
+        if (request.wants(t)) asked += (asked.empty() ? "" : ", ") + std::string(names[t].name);
+    }
+    return asked.empty() ? all : asked;
 }
 
 void print_si_block_header(const PropertyContext& ctx, const studio::Cassette& cassette, int K) {
@@ -615,7 +629,9 @@ void print_state_transitions(const PropertyContext& ctx, const SIProperties& pro
             body += '\n';
         });
         const std::string rule = reks::report::fitted_rule(head + body);
-        reks::report::append_subsection(buf, cassette_title(ctx.si_cassettes, cassette, "Transitions"));
+        reks::report::append_subsection(
+            buf, cassette_title(ctx.si_cassettes, cassette, "Transition dipole moments and oscillator strengths",
+                                analysis_tag(ctx.analysis, {an::kTransitionDipole})));
         buf += head + rule + body + rule;
         std::string kind = "Absorption";
         if (spin2 != 0) {
@@ -651,7 +667,9 @@ void print_state_transitions(const PropertyContext& ctx, const SIProperties& pro
         });
         const std::string rule = reks::report::fitted_rule(head + body);
         reks::report::append_subsection(
-            buf, cassette_title(ctx.si_cassettes, cassette, "Velocity and magnetic transition moments"));
+            buf, cassette_title(ctx.si_cassettes, cassette,
+                                "Velocity-form and magnetic transition moments, rotatory strengths",
+                                analysis_tag(ctx.analysis, {an::kETdmVel, an::kMTdm})));
         buf += head + rule + body + rule;
         reks::report::append_legend(
             buf, std::string("p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> "
@@ -688,7 +706,9 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     const int K = si_cassette_index(ctx.si_cassettes, cassette);
     const int w = pair_label_width(spin2, n_print, K);
     auto lab = [&](int k) { return reks::report::state_label(spin2, k, K); };
-    auto title = [&](const std::string& t) { return cassette_title(ctx.si_cassettes, cassette, t); };
+    auto title = [&](const std::string& t, std::initializer_list<an::Task> tag) {
+        return cassette_title(ctx.si_cassettes, cassette, t, analysis_tag(tasks, tag));
+    };
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
@@ -701,7 +721,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
 
     // Permanent dipoles mu_I and difference dipoles mu_I - mu_0.
     if (dipole) {
-        reks::report::append_subsection(buf, title("Dipole moment (unrelaxed state density matrix)"));
+        reks::report::append_subsection(buf, title("Dipole moment (unrelaxed state density matrix)", {an::kDipole}));
         append_dipole_table(buf, w, "mu", state_head,
                             {props.perm_dipole.begin(), props.perm_dipole.begin() + n_print});
         if (n_print > 1) {
@@ -718,7 +738,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     }
 
     if (quad) {
-        reks::report::append_subsection(buf, title("Quadrupole moment (unrelaxed state density matrix)"));
+        reks::report::append_subsection(buf, title("Quadrupole moment (unrelaxed state density matrix)", {an::kQuadrupole}));
         append_quadrupole_table(buf, w, state_head, {props.quad.begin(), props.quad.begin() + n_print});
         reks::report::append_legend(buf, "Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full\n"
                                          "Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.");
@@ -726,7 +746,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
 
     if (tr_quad && n_print > 1) {
         const std::string rule = reks::report::table_rule(w + 6 * 12);
-        reks::report::append_subsection(buf, title("Transition second moments"));
+        reks::report::append_subsection(buf, title("Transition second moments", {an::kTransitionQuadrupole}));
         put("      %-*s%12s%12s%12s%12s%12s%12s\n", w, "Transition", "xx", "xy", "xz", "yy", "yz", "zz");
         buf.append(rule);
         reks::report::append_pair_rows(buf, n_print, [&](int I, int J) {
@@ -752,8 +772,10 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                 comp.push_back(std::string(a, 'x') + std::string(l - a - c, 'y') + std::string(c, 'z'));
         const int nc = static_cast<int>(comp.size());
         reks::report::append_subsection(
-            buf, title("Multipole moments of order " + std::to_string(l) +
-                       " (unrelaxed state density matrix)"));
+            buf, cassette_title(ctx.si_cassettes, cassette,
+                                "State and transition multipole moments of order " + std::to_string(l) +
+                                    " (unrelaxed state density matrix)",
+                                an::multipole_name(tasks.multipole_order)));
         reks::report::append_value_table(buf, "State", state_head, comp, [&](int k, int c) {
             return props.mpole[o][static_cast<size_t>(k) * nc + c];
         });
@@ -812,14 +834,16 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                          [&](int A, int k) { return q[static_cast<size_t>(k) * n_atom + A]; });
     };
     if (mulliken || lowdin) {
-        reks::report::append_subsection(buf, title("Atomic charges (unrelaxed state density matrix)"));
+        reks::report::append_subsection(buf, title("Atomic charges (unrelaxed state density matrix)",
+                                                   {an::kMullikenCharges, an::kLowdinCharges}));
         if (mulliken) charges("Mulliken", props.charges_M, false);
         if (mulliken && lowdin) buf.push_back('\n');
         if (lowdin) charges("Lowdin", props.charges_L, false);
     }
     if (spins_M || spins_L) {
         reks::report::append_subsection(
-            buf, title("Atomic spin populations (unrelaxed state spin density, M_S = S)"));
+            buf, title("Atomic spin populations (unrelaxed state spin density, M_S = S)",
+                       {an::kMullikenSpins, an::kLowdinSpins}));
         if (spins_M) charges("Mulliken", props.spins_M, false);
         if (spins_M && spins_L) buf.push_back('\n');
         if (spins_L) charges("Lowdin", props.spins_L, false);
@@ -829,7 +853,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                  "sum_A s_A = 2 M_S; another M_S scales s_A by M_S/S.");
     }
     if (tr_charges && n_print > 1) {
-        reks::report::append_subsection(buf, title("Transition charges"));
+        reks::report::append_subsection(buf, title("Transition charges", {an::kTransitionCharges}));
         charges("Mulliken", props.tr_charges_M, true);
         buf.push_back('\n');
         charges("Lowdin", props.tr_charges_L, true);
@@ -854,7 +878,8 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
             bond_ab.push_back(ab);
         }
     if (!bond.empty()) {
-        reks::report::append_subsection(buf, title("Bond indices (unrelaxed state density matrix)"));
+        reks::report::append_subsection(buf, title("Bond indices (unrelaxed state density matrix)",
+                                                   {an::kMayerIndices, an::kWibergLowdinIndices}));
         // Index table of each printed state, then its state-to-state changes.
         auto bonds = [&](const char* method, const std::vector<double>& x) {
             auto index = [&](int r, int k) { return x[k * n_atom2 + bond_ab[r]]; };
@@ -886,7 +911,8 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
                           : "") +
                      "Qualitative for correlated states; compare between states, not with integer bond orders.");
     } else if (mayer || wiberg) {
-        reks::report::append_subsection(buf, title("Bond indices (unrelaxed state density matrix)"));
+        reks::report::append_subsection(buf, title("Bond indices (unrelaxed state density matrix)",
+                                                   {an::kMayerIndices, an::kWibergLowdinIndices}));
         reks::report::append_printf(buf, "      Bond indices: no pair >= %.2f (none printed)\n",
                                     kBondIndexPrintMin);
     }
@@ -1255,7 +1281,9 @@ void print_state_nto(const PropertyContext& ctx, const StateNTO& nto,
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     const std::string rule = reks::report::table_rule(w + 11 * (n_show + 2));
     reks::report::append_subsection(
-        buf, cassette_title(ctx.si_cassettes, cassette, "Natural transition orbitals (NTO)"));
+        buf, cassette_title(ctx.si_cassettes, cassette,
+                            "Natural transition orbitals (NTO): weights and participation ratios",
+                            analysis_tag(ctx.analysis, {analysis::kNto})));
     put("      %-*s", w, "Transition");
     for (int k = 0; k < n_show; ++k) put("%11s", ("w_" + std::to_string(k + 1)).c_str());
     put("%11s%11s\n", "PR", "Omega");
@@ -1344,7 +1372,9 @@ void print_state_natural(const PropertyContext& ctx, const StateNaturalOrbitals&
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     reks::report::append_subsection(
-        buf, cassette_title(ctx.si_cassettes, cassette, "Natural orbitals of the active space"));
+        buf, cassette_title(ctx.si_cassettes, cassette,
+                            "Natural occupation numbers and natural orbitals of the active space",
+                            analysis_tag(ctx.analysis, {analysis::kNoOccupations})));
     const std::string rule = std::string(8, ' ') + std::string(8 + 12 * N, '-') + "\n";
     std::vector<int> cells(static_cast<size_t>(N) * N), order(N);
     std::vector<char> no_taken(N);
@@ -1527,7 +1557,8 @@ void print_state_radical(const PropertyContext& ctx, const naturals::RadicalIndi
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
     const std::string rule = reks::report::table_rule(8 + 12 * reks::naturals::kRadColumns);
-    reks::report::append_subsection(buf, cassette_title(ctx.si_cassettes, cassette, "Radical character"));
+    reks::report::append_subsection(buf, cassette_title(ctx.si_cassettes, cassette, "Radical character",
+                                                        analysis_tag(ctx.analysis, {analysis::kRadical})));
     put("      %-8s%12s%12s%12s%12s%12s\n", "State", "y0", "y1", "N_D", "N_U", "N_U,nl");
     buf.append(rule);
     for (int k = 0; k < n; ++k) {
@@ -1625,7 +1656,8 @@ void print_state_exciton(const PropertyContext& ctx,
     const int spin2 = cassette_spin2(ctx, cassette);
     const int K = si_cassette_index(ctx.si_cassettes, cassette);
     const int w = pair_label_width(spin2, n_print, K);
-    auto title = [&](const std::string& t) { return cassette_title(ctx.si_cassettes, cassette, t); };
+    const std::string tag = analysis_tag(ctx.analysis, {analysis::kExciton});
+    auto title = [&](const std::string& t) { return cassette_title(ctx.si_cassettes, cassette, t, tag); };
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
@@ -1709,7 +1741,7 @@ void print_state_exciton(const PropertyContext& ctx,
         static_assert(reks::pop::kFragCT == 0, "CT is the first fragment column");
         std::string ct_head, ct_body;
         reks::report::append_printf(ct_head, "      %-*s%14s%16s%10s%10s%10s%10s%10s\n", w,
-                                    "Transition", "q_moved [e]", "h/e split", "PR_i", "PR_f", "PR_F",
+                                    "Transition", "q_moved [e]", "CT", "PR_h", "PR_e", "PR",
                                     "DEL", "POS");
         reks::report::append_pair_rows(ct_body, n_print, [&](int I, int J) {
             const auto& e = exc[reks::si_pair_index(I, J, n_rep)];
@@ -1736,9 +1768,9 @@ void print_state_exciton(const PropertyContext& ctx,
         buf += ct_head + rule + ct_body + rule;
         reks::report::append_legend(
             buf, "q_moved = sum_F max(0, dN_F) (e) = charge transferred between fragments from I to J;\n"
-                 "dN_F = Lowdin population of F in (J - I). h/e split = TheoDORE CT number: fraction of\n"
+                 "dN_F = Lowdin population of F in (J - I). CT = TheoDORE CT number: fraction of\n"
                  "the excitation with hole and electron on different fragments (both directions summed).\n"
-                 "PR_i, PR_f, PR_F, DEL = participation ratios for hole, electron, both, and exciton delocalization.\n"
+                 "PR_h, PR_e, PR, DEL = participation ratios for hole, electron, both, and exciton delocalization.\n"
                  "POS = fragment where the excitation is localized (1 = F1, 2 = F2, ...).\n" +
                  where + ".");
 
@@ -1889,8 +1921,9 @@ void print_fragment_couplings(const PropertyContext& ctx,
         };
         reks::report::append_subsection(
             buf, cassette_title(ctx.si_cassettes, cassette,
-                                "Fragment couplings F" + std::to_string(c.F + 1) + " - F" +
-                                    std::to_string(c.G + 1)));
+                                "Fragment diabatic couplings F" + std::to_string(c.F + 1) + " - F" +
+                                    std::to_string(c.G + 1),
+                                analysis_tag(ctx.analysis, {analysis::kFragmentCouplings})));
 
         // FCD: pairs with a V_F in at least one partition.
         std::vector<std::pair<int, int>> fcd_pairs;

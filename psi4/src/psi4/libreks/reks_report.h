@@ -202,6 +202,11 @@ std::string spin_tag(int spin2);
 /// run has one SI cassette (n_cassettes <= 1).
 std::string cassette_suffix(int K, int n_cassettes);
 
+/// Leading configurations of a state of weights w[0..n) (fractions): the indices j by
+/// decreasing |w_j| (ties by index), the first `count` of |w_j| >= floor, then every further
+/// one of |w_j| > cut.
+std::vector<int> leading_configurations(const double* w, int n, int count, double floor, double cut);
+
 /// Rewrite every number token that reads as a negative zero, "-0", "-0.000", "-0.00e+00",
 /// into the same token with a blank in place of the sign (width kept). A token starts at a
 /// '-' not preceded by a letter, digit, '_' or '.'; digits other than 0 keep the sign.

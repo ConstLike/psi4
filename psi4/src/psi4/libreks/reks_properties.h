@@ -41,6 +41,7 @@
 
 #include <array>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -217,10 +218,16 @@ int pair_label_width(int spin2, int n_print, int K);
 int si_cassette_index(const std::vector<studio::Cassette>& si_cassettes,
                       const studio::Cassette& cassette);
 
-/// Subsection title inside the block of `cassette`: `title`, plus ", cassette K" when
-/// the run has more than one SI cassette.
+/// Subsection title inside the block of `cassette`: `title`, then " [tag]" for a nonempty
+/// `tag`, then ", cassette K" when the run has more than one SI cassette.
 std::string cassette_title(const std::vector<studio::Cassette>& si_cassettes,
-                           const studio::Cassette& cassette, const std::string& title);
+                           const studio::Cassette& cassette, const std::string& title,
+                           const std::string& tag = "");
+
+/// Tag of a property block: the SI_REKS_ANALYSIS names of `tasks` that `request` asks for,
+/// comma-separated; every name of `tasks` when it asks for none of them.
+std::string analysis_tag(const analysis::Request& request,
+                         std::initializer_list<analysis::Task> tasks);
 
 /// `==> State interaction: cassette K, METHOD <==` banner of an SI block; the label
 /// reflects the cassette's own pool dimension. A later cassette of a spin adds one line

@@ -275,6 +275,17 @@ std::string cassette_suffix(int K, int n_cassettes) {
     return n_cassettes > 1 ? ", cassette " + std::to_string(K) : std::string();
 }
 
+std::vector<int> leading_configurations(const double* w, int n, int count, double floor, double cut) {
+    std::vector<int> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int a, int b) { return std::abs(w[a]) > std::abs(w[b]); });
+    int m = 0;
+    while (m < n && std::abs(w[order[m]]) >= floor && (m < count || std::abs(w[order[m]]) > cut)) ++m;
+    order.resize(m);
+    return order;
+}
+
 void strip_negative_zeros(std::string& text) {
     const size_t n = text.size();
     auto digit = [&](size_t i) { return i < n && text[i] >= '0' && text[i] <= '9'; };
@@ -1122,12 +1133,13 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
 
-    // Grid of every cassette: key column 22 at the body indent, value column 7, annotation
-    // column after a gutter of 2 (a longer value keeps the gutter).
+    // Key column 22 at the body indent, value column 7, annotation after a gutter of 2
+    // (a longer value keeps the gutter).
     auto grid = [&](const char* key, const std::string& value, const std::string& note) {
         put("      %-22s%-7s  %s\n", key, value.c_str(), note.c_str());
     };
-    append_subsection(buf, "Hamiltonian" + cassette_suffix(K, n_cassettes));
+    append_subsection(buf, "SI Hamiltonian: dimension, matrix elements and eigenproblem" +
+                               cassette_suffix(K, n_cassettes));
     put("      %-22s%d\n", "Configurations", n);
     grid("Microstates", std::to_string(cassette.microstates_active.size()),
          "entering the matrix elements of this cassette");
@@ -1245,27 +1257,20 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
     if (!is_ref)
         rows.push_back({"ref", cell("%.12f", ref.E), cell("%.3f", 0.0),
                         ref_label + " of cassette " + std::to_string(ref.K)});
-    std::vector<int> order(n);
     // Pairs (i, j), i < j, of configurations listed in one row with |S_ij| / sqrt(S_ii S_jj)
-    // > kOverlapNote.
+    // > kOverlapNote; collected only at REKS_REPORT_LEVEL >= 3.
     constexpr double kOverlapNote = 0.5;
     std::vector<std::pair<int, int>> overlapping;
     for (int k = 0; k < n_rep; ++k) {
         const double* wk = w.data() + static_cast<size_t>(k) * n;
-        std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(),
-                         [&](int a, int b) { return std::abs(wk[a]) > std::abs(wk[b]); });
         // The three largest |w_j| of at least 0.1 %, then every further one above 5 %.
+        const std::vector<int> order = leading_configurations(wk, n, 3, 0.001, 0.05);
+        const int n_listed = static_cast<int>(order.size());
         std::string comp;
-        int n_listed = 0;
-        for (int r = 0; r < n; ++r) {
-            const int j = order[r];
-            if (std::abs(wk[j]) < 0.001 || (r >= 3 && std::abs(wk[j]) <= 0.05)) break;
+        for (int r = 0; r < n_listed; ++r)
             append_printf(comp, "%s%s(%.1f)", r ? " " : "",
-                          si_config_name(cassette, cassette.K_indices[j]).c_str(), 100.0 * wk[j]);
-            ++n_listed;
-        }
-        for (int a = 0; a < n_listed; ++a)
+                          si_config_name(cassette, cassette.K_indices[order[r]]).c_str(), 100.0 * wk[order[r]]);
+        for (int a = 0; reports(3) && a < n_listed; ++a)
             for (int b = a + 1; b < n_listed; ++b) {
                 const std::pair<int, int> p = std::minmax(order[a], order[b]);
                 if (std::abs(reks::normalized_overlap(sir, p.first, p.second)) > kOverlapNote &&
@@ -1298,8 +1303,7 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
     buf += head + rule + body + rule;
     append_legend(buf, "w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;\n"
                        "listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.");
-    // Pairs of overlapping listed configurations, four per row ("PPS1 / PPS3   1.00"), under
-    // the legend.
+    // Overlapping pairs, four per row ("PPS1 / PPS3   1.00").
     if (!overlapping.empty()) {
         buf.push_back('\n');
         append_printf(buf, "      Overlap S_ij / sqrt(S_ii S_jj) of configuration pairs listed in the same row "

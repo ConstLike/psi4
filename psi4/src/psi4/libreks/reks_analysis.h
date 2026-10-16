@@ -73,6 +73,9 @@ struct TaskName {
 /// The name table in Task order: the single source of the accepted names.
 const std::array<TaskName, kTaskCount>& task_names();
 
+/// "MULTIPOLE(<order>)", or "MULTIPOLE(n)" for order <= 0.
+std::string multipole_name(int order);
+
 /// Every name SI_REKS_ANALYSIS accepts: the task names, "MULTIPOLE(n)" and "ALL".
 std::vector<std::string> valid_names();
 

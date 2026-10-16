@@ -118,10 +118,11 @@ void print_orbital_list(const std::string& header,
     outfile->Printf(buf);
 }
 
-// Main configurations of a State summary row: the one of largest |w_j| when |w_j| >= 0.1 %,
-// then every further one of |w_j| >= 25 %.
-constexpr double kSummaryLeadFloor = 0.1;
-constexpr double kSummaryLeadMin = 25.0;
+// Main configurations of a State summary row: the kSummaryLeadCount of largest |w_j| with
+// |w_j| >= kSummaryLeadFloor %, then every further one of |w_j| > kSummaryLeadMin %.
+constexpr int kSummaryLeadCount = 3;
+constexpr double kSummaryLeadFloor = 1.0;
+constexpr double kSummaryLeadMin = 20.0;
 
 // `exc` with the active letter after each active MO label: "8A->9A" -> "8A(b)->9A(c)" for
 // active_mo_indices = {6, 7, 8, 9} (MO p + 1 labelled "<p + 1>A", letter orbital_label).
@@ -409,14 +410,14 @@ void print_state_summary(std::vector<StateSummaryRow> rows, double E_ref,
         cells.push_back({s.label, eh(s.E), ev(s.E - E_ref), kcal(s.E - E_ref),
                          s.lambda.empty() ? "-" : s.lambda, s.f_len.empty() ? "-" + f_pad : s.f_len,
                          s.lead});
-    std::string buf = "\n  ==> State summary <==\n\n" +
+    std::string buf = "\n  ==> State summary [SUMMARY] <==\n\n" +
                       summary_table({"State", "E [Eh]", de_head, dk_head, "lambda [nm]",
                                      "f_len" + f_pad, lead_head},
                                     {true, false, false, false, false, false, true}, cells);
     reks::report::append_legend(
         buf, "Printed states of the first cassette of each spin multiplicity, ordered by energy.\n"
              "lambda, f_len: - for a spin multiplicity other than " + ref_label + "'s (no spin-orbit coupling).\n"
-             "Main configurations: the largest |w_j| (>= 0.1 %), then every further |w_j| >= 25 %." +
+             "Main configurations: the three largest |w_j| >= 1 %, then every further |w_j| > 20 %." +
                  (gauge_flag ? "\n" + std::string(kGaugeFlagLegend) : std::string()));
 
     if (!alt_rows.empty()) {
@@ -1327,10 +1328,10 @@ void REKS::finalize() {
                 reks::report::print_adiabatic_states(sir, wts, cassette, si_cassette_pos,
                                                      cassette_spin2(cassette), e_ref);
                 if (sir.n_vec > 0) mark_printed(rp::kPrintedChirgwinCoulson);
-                rp::print_state_transitions(pctx, props, cassette, sir, n_print);
                 if (tasks.wants(an::kNoOccupations))
                     rp::print_state_natural(pctx, nos, si_cassette_pos, cassette, sir, rho_diab,
                                             n_print);
+                rp::print_state_transitions(pctx, props, cassette, sir, n_print);
                 if (tasks.wants(an::kRadical)) rp::print_state_radical(pctx, rad, cassette, n_print);
                 rp::print_state_populations(pctx, props, cassette, sir.n_prop, n_print);
                 if (tasks.wants(an::kNto)) rp::print_state_nto(pctx, nto, exc, cassette, n_print);
@@ -1355,7 +1356,6 @@ void REKS::finalize() {
                     const bool alt = reks::report::state_label(spin2, 0, si_cassette_pos) !=
                                      reks::report::state_label(spin2, 0);
                     const bool from_ref = si_cassette_pos == e_ref.K;
-                    std::vector<int> order(n_cfg);
                     for (int k = 0; k < std::min(sir.n_vec, n_print); ++k) {
                         StateSummaryRow row;
                         row.E = sir.energies[k];
@@ -1382,20 +1382,13 @@ void REKS::finalize() {
                                 }
                             }
                         }
-                        // Configurations by |w_j|, largest first: the first of |w_j| >=
-                        // kSummaryLeadFloor %, the others of |w_j| >= kSummaryLeadMin %.
                         const double* wk = wts.data() + static_cast<size_t>(k) * n_cfg;
-                        std::iota(order.begin(), order.end(), 0);
-                        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-                            return std::abs(wk[a]) > std::abs(wk[b]);
-                        });
                         row.weights.reserve(n_cfg);
                         for (int j = 0; j < n_cfg; ++j)
                             row.weights.emplace_back(cassette.K_indices[j], std::max(wk[j], 0.0));
-                        for (int r = 0; r < n_cfg; ++r) {
-                            const int j = order[r];
-                            const double w = 100.0 * std::abs(wk[j]);
-                            if (r == 0 ? w < kSummaryLeadFloor : w < kSummaryLeadMin) continue;
+                        for (int j : reks::report::leading_configurations(
+                                 wk, n_cfg, kSummaryLeadCount, kSummaryLeadFloor / 100.0,
+                                 kSummaryLeadMin / 100.0)) {
                             const int K_cfg = cassette.K_indices[j];
                             std::string exc =
                                 reks::report::config_excitation(cassette, K_cfg, active_mo_indices_);
@@ -3787,35 +3780,47 @@ void REKS::print_requests(const ResponseRequest& req) const {
         buf += h + rule + body + rule;
     };
 
-    // State analysis: one line per option name as typed in the input, struck through (each
-    // character followed by U+0336, as psi4 prints its addons) when not run; then the states
-    // of SI_REKS_PROPERTY_FOR.
+    // State analysis: one line per option name as typed in the input, in alphabetical order,
+    // struck through (each character followed by U+0336, as psi4 prints its addons) when not
+    // run; then the states of SI_REKS_PROPERTY_FOR.
     const bool analysis = !si_cassettes_.empty() && reks::studio::has_diabatic_rdm(catalog_);
     if (analysis || req.any_properties()) {
-        reks::report::append_subsection(buf, "State analysis");
-        auto option = [&](const std::string& name, const std::string& what, bool on) {
-            std::string shown = name;
-            if (!on) {
-                shown.clear();
-                for (char ch : name) (shown += ch) += "\xcc\xb6";
-            }
-            buf += "      " + shown + std::string(name.size() < 24 ? 24 - name.size() : 1, ' ') +
-                   what + "\n";
+        reks::report::append_subsection(buf, "State analysis [PROPERTIES]");
+        struct OptionLine {
+            std::string name, what;
+            bool on;
         };
+        std::vector<OptionLine> lines;
         if (analysis) {
             namespace an = reks::analysis;
-            for (const auto& t : an::task_names()) option(t.name, t.covers, si_analysis_.wants(t.task));
+            for (const auto& t : an::task_names()) lines.push_back({t.name, t.covers, si_analysis_.wants(t.task)});
             const int n = si_analysis_.multipole_order;
-            option(n > 0 ? "MULTIPOLE(" + std::to_string(n) + ")" : std::string("MULTIPOLE(n)"),
-                   "multipoles of order 3..n of the states and transitions", n > 0);
+            lines.push_back({an::multipole_name(n), "multipoles of order 3..n of the states and transitions", n > 0});
         }
         const bool props = req.any_properties();
-        option("SI_REKS_PROPERTY_FOR",
-               "relaxed dipole, quadrupole and atomic charges (density P^r) of the states below", props);
-        option("REKS_EKT",
-               props ? "ionization energies and Dyson orbitals (EKT) of the states below"
-                     : "ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble",
-               options_.get_bool("REKS_EKT"));
+        lines.push_back({"SI_REKS_PROPERTY_FOR",
+                         "relaxed dipole, quadrupole and atomic charges (density P^r) of the states below",
+                         props});
+        lines.push_back({"REKS_EKT",
+                         props ? "ionization energies and Dyson orbitals (EKT) of the states below"
+                               : "ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble",
+                         options_.get_bool("REKS_EKT")});
+        // Alphabetical with '_' as a word separator: E_TDM_VEL < EXCITON.
+        auto key = [](std::string s) {
+            std::replace(s.begin(), s.end(), '_', ' ');
+            return s;
+        };
+        std::sort(lines.begin(), lines.end(),
+                  [&](const OptionLine& a, const OptionLine& b) { return key(a.name) < key(b.name); });
+        for (const OptionLine& l : lines) {
+            std::string shown = l.name;
+            if (!l.on) {
+                shown.clear();
+                for (char ch : l.name) (shown += ch) += "\xcc\xb6";
+            }
+            buf += "      " + shown + std::string(l.name.size() < 24 ? 24 - l.name.size() : 1, ' ') +
+                   l.what + "\n";
+        }
         if (props) {
             buf.push_back('\n');
             std::vector<std::vector<std::string>> rows;
@@ -4938,7 +4943,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         std::string buf;
         auto put = [&](const char* fmt, auto... args) { reks::report::append_printf(buf, fmt, args...); };
 
-        put("\n  ==> Relaxed properties, cassette %d <==\n", ce);
+        put("\n  ==> Relaxed properties [SI_REKS_PROPERTY_FOR], cassette %d <==\n", ce);
 
         std::vector<std::string> head;
         std::vector<std::array<double, 3>> mu;
@@ -4989,7 +4994,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             if (i > 0 && props[i - 1].cassette != ps.cassette) rho_diab = {};
             if ((i == 0 || props[i - 1].cassette != ps.cassette) && reports(2))
                 outfile->Printf(
-                    "\n  ==> Ionization energies (EKT) and Dyson orbitals, cassette %d <==\n\n",
+                    "\n  ==> Ionization energies (EKT) and Dyson orbitals [REKS_EKT], cassette %d <==\n\n",
                     ps.cassette);
             const std::string tail =
                 " ROOT " + std::to_string(ps.root) + " CASSETTE " + std::to_string(ps.cassette);
@@ -6617,7 +6622,7 @@ void REKS::publish_ensemble_ekt() {
     for (int p = 0; p < nmo; ++p) D->set(0, p, p, 2.0 * f_sa[p]);
 
     if (reports(2))
-        outfile->Printf("\n  ==> Ionization energies (EKT) and Dyson orbitals, SA-REKS ensemble <==\n\n");
+        outfile->Printf("\n  ==> Ionization energies (EKT) and Dyson orbitals [REKS_EKT], SA-REKS ensemble <==\n\n");
     reks::ekt::EktState st = publish_ekt(W, D, sa_sector(), "SA-REKS", [&](const std::string& what) {
         return sector_psivar_name(sa_sector(), "REKS " + what);
     });
