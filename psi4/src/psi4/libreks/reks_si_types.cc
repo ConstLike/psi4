@@ -168,7 +168,7 @@ void SIHamiltonian::allocate_pairs() {
 #ifdef _OPENMP
         t = omp_get_thread_num();
 #endif
-        // One write per 4 KiB of the slots [lo, hi) and one to slot hi - 1: every page of the range.
+        // First touch: one write per page of slots [lo, hi) plus slot hi - 1, so each thread places its own rows.
         const size_t lo = row_ptr[first[t]], hi = row_ptr[first[t + 1]];
         if (lo < hi) {
             for (size_t e = lo; e < hi; e += kPageBytes / sizeof(int)) col[e] = 0;

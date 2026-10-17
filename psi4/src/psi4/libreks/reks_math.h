@@ -235,9 +235,7 @@ inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<d
     eigenvalues.assign(n, 0.0);
     if (n == 0) return;
 
-    // Divide and conquer needs 2n^2 + 6n + 1 doubles of workspace, and LAPACK takes lwork
-    // as a 32-bit int: past n = 32768 the request cannot be expressed at all. QR iteration
-    // asks for 3n - 1, so it is the driver that remains reachable there.
+    // DSYEVD workspace 2n^2 + 6n + 1 must fit the 32-bit int lwork; otherwise DSYEV (3n - 1).
     const long long lwork_dc = 1 + 6LL * n + 2LL * n * n;
     const bool use_divide_conquer = lwork_dc <= static_cast<long long>(INT_MAX);
 
@@ -254,7 +252,7 @@ inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<d
         info = C_DSYEVD('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork,
                         iwork.data(), liwork);
         if (info != 0)
-            throw PSIEXCEPTION("reks::lapack_diagonalize: C_DSYEVD failed, info=" +
+            throw PSIEXCEPTION("reks::lapack_eigenvector_rows: C_DSYEVD failed, info=" +
                                      std::to_string(info));
     } else {
         double wkopt = 0.0;
@@ -263,7 +261,7 @@ inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<d
         std::vector<double> work(lwork);
         info = C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork);
         if (info != 0)
-            throw PSIEXCEPTION("reks::lapack_diagonalize: C_DSYEV failed, info=" +
+            throw PSIEXCEPTION("reks::lapack_eigenvector_rows: C_DSYEV failed, info=" +
                                      std::to_string(info));
     }
 }

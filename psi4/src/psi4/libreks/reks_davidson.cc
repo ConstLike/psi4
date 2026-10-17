@@ -252,11 +252,11 @@ class LowdinOperator {
     double chain_length(std::vector<long long>& cross_hist) const {
         const int n = H_.n;
         const int n_thr = max_threads();
-        std::vector<int> deg(n, 0);
+        int deg_max = 0;
         cross_hist.assign(kMagnitudeBins, 0);
         if (H_.has_pairs()) {
             // Thread t of the team of n_team sweeps the rows [first[t], first[t+1]) of row_partition:
-            //   part[t][i]: its counts over the stored pairs (i, col), deg_i = sum_t part[t][i] (heap
+            //   part[t][i]: its counts over the stored pairs (i, col), deg_max = max_i sum_t part[t][i] (heap
             //   n_thr x n, rows t < n_team zeroed by thread t); hist_t: its histogram, summed after the sweep;
             //   span_t = [min(first[t], col), max(first[t+1], col + 1)) over its slots;
             //   panel_off: allocated once, row i filled by the thread owning i (build_panel_rows).
@@ -297,17 +297,18 @@ class LowdinOperator {
                 H_.span[2 * tid] = lo;
                 H_.span[2 * tid + 1] = hi;
 #pragma omp barrier
-#pragma omp for schedule(static)
-                for (int i = 0; i < n; ++i)
-                    for (int t = 0; t < n_team; ++t) deg[i] += part[static_cast<size_t>(t) * n + i];
+#pragma omp for schedule(static) reduction(max : deg_max)
+                for (int i = 0; i < n; ++i) {
+                    int deg_i = 0;
+                    for (int t = 0; t < n_team; ++t) deg_i += part[static_cast<size_t>(t) * n + i];
+                    deg_max = std::max(deg_max, deg_i);
+                }
 #pragma omp for schedule(static)
                 for (int b = 0; b < kMagnitudeBins; ++b)
                     for (int t = 0; t < n_team; ++t) cross_hist[b] += hist[static_cast<size_t>(t) * kMagnitudeBins + b];
             }
             H_.span_thr = n_team;
         }
-        int deg_max = 0;
-        for (int d : deg) deg_max = std::max(deg_max, d);
         int b_max = 0;
         for (int c = 0; c < S_.n_blocks(); ++c) b_max = std::max(b_max, S_.dim(c));
         return static_cast<double>(deg_max) + n_thr + 2.0 * b_max + 2.0;
@@ -850,8 +851,9 @@ double orthogonalize(double* t, const double* V, int m, int na, double* coef = n
 ///     P <- P - (P K^T) K twice, K the new rows kept from earlier panels (DGEMM);
 ///     t_j <- orthogonalize(t_j, rows of P kept before j); ||t_j|| < kLinDep: dropped, else
 ///     t_j / ||t_j|| kept;
-///     a kept row with ||t_j|| < s_j / sqrt(2) (Daniel, Gragg, Kaufman, Stewart criterion): the kept
-///     rows of P get P <- P - (P B^T) B, B = [V; K] (rows 0..m+|K|), and are renormalized.
+///     a kept row with ||t_j|| < s_j / sqrt(2) (Daniel, J. W.; Gragg, W. B.; Kaufman, L.; Stewart, G. W.
+///     Math. Comp. 1976, 30, 772): the kept rows of P get P <- P - (P B^T) B, B = [V; K]
+///     (rows 0..m+|K|), and are renormalized.
 /// Everything after the first two products runs in one parallel region of n_thr = min(threads,
 /// max(1, na / kOrthMinCols)) threads: thread t owns the columns [na t / n_thr, na (t + 1) / n_thr) of
 /// every row and calls BLAS on them; an inner product is the sum of the per-thread partial products in
@@ -1319,7 +1321,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     auto verify = [&]() {
         timer_on("REKS: si_davidson_verify");
         const int k = static_cast<int>(Xr.size() / na);
-        // Explicit A X (residuals, restart basis) and |A| |X| (phi).
+        // Explicit A X and |A| |X| (phi).
         ver_AB.resize(static_cast<size_t>(k) * na);
         apply_rows(Xr.data(), k, ver_AB.data());
         residuals(ver_AB);
