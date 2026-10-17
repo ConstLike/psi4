@@ -42,34 +42,43 @@ namespace reks {
 
 namespace {
 
-/// For rows i in [i0, i1), each stored pair (i, j = col[e]) with h = val[e] (|val[e]| if absolute),
-/// skipped when block_of != nullptr and block_of[i] == block_of[j]:
-///   B[i, :] += h X[j, c0 : c0 + W],  B[j, :] += h X[i, c0 : c0 + W].
-/// X has row stride ld, B has row stride W.
+/// For each column panel p = 0..P-1, for rows i in [i0, i1), each stored pair (i, j = col[e]) of the
+/// slots of panel p (SIHamiltonian::panel_off) with h = val[e] (|val[e]| if absolute), skipped when
+/// block_of != nullptr and block_of[i] == block_of[j]:
+///   B[i, :] += h X[j, :],  B[j, :] += h X[i, :].
+/// X and B have row stride W.
 template <int W>
-void pair_sweep(int i0, int i1, const size_t* row_ptr, const int* col, const double* val, const int* block_of,
-                bool absolute, const double* __restrict X, int ld, int c0, double* __restrict B) {
-    for (int i = i0; i < i1; ++i) {
-        const double* const xi = X + static_cast<size_t>(i) * ld + c0;
-        double acc[W] = {};
-        for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
-            const int j = col[e];
-            if (block_of != nullptr && block_of[i] == block_of[j]) continue;
-            const double h = absolute ? std::abs(val[e]) : val[e];
-            const double* const xj = X + static_cast<size_t>(j) * ld + c0;
-            double* const bj = B + static_cast<size_t>(j) * W;
-            for (int v = 0; v < W; ++v) {
-                acc[v] += h * xj[v];
-                bj[v] += h * xi[v];
+void pair_sweep(int i0, int i1, int n, int P, const uint32_t* off, const size_t* row_ptr, const int* col,
+                const double* val, const int* block_of, bool absolute, const double* __restrict X,
+                double* __restrict B) {
+    for (int p = 0; p < P; ++p) {
+        const uint32_t* const lo = p > 0 ? off + static_cast<size_t>(p - 1) * n : nullptr;
+        const uint32_t* const hi = p < P - 1 ? off + static_cast<size_t>(p) * n : nullptr;
+        for (int i = i0; i < i1; ++i) {
+            const size_t e0 = lo ? row_ptr[i] + lo[i] : row_ptr[i];
+            const size_t e1 = hi ? row_ptr[i] + hi[i] : row_ptr[i + 1];
+            if (e0 == e1) continue;
+            const double* const xi = X + static_cast<size_t>(i) * W;
+            double acc[W] = {};
+            for (size_t e = e0; e < e1; ++e) {
+                const int j = col[e];
+                if (block_of != nullptr && block_of[i] == block_of[j]) continue;
+                const double h = absolute ? std::abs(val[e]) : val[e];
+                const double* const xj = X + static_cast<size_t>(j) * W;
+                double* const bj = B + static_cast<size_t>(j) * W;
+                for (int v = 0; v < W; ++v) {
+                    acc[v] += h * xj[v];
+                    bj[v] += h * xi[v];
+                }
             }
+            double* const bi = B + static_cast<size_t>(i) * W;
+            for (int v = 0; v < W; ++v) bi[v] += acc[v];
         }
-        double* const bi = B + static_cast<size_t>(i) * W;
-        for (int v = 0; v < W; ++v) bi[v] += acc[v];
     }
 }
 
-using PairSweep = void (*)(int, int, const size_t*, const int*, const double*, const int*, bool, const double*, int,
-                           int, double*);
+using PairSweep = void (*)(int, int, int, int, const uint32_t*, const size_t*, const int*, const double*, const int*,
+                           bool, const double*, double*);
 
 /// pair_sweep<w> for w = 1..W.
 template <int... Ws>
@@ -169,17 +178,48 @@ void SIHamiltonian::allocate_pairs() {
         }
     }
     span_thr = 0;
+    decltype(panel_off)().swap(panel_off);
+}
+
+void SIHamiltonian::allocate_panels() const {
+    panel_off.resize(static_cast<size_t>(n) * std::max(0, n_panels() - 1));
+}
+
+void SIHamiltonian::build_panel_rows(int i0, int i1) const {
+    const int P = n_panels();
+    if (P <= 1) return;
+    for (int i = i0; i < i1; ++i) {
+        const int* const c = col.data() + row_ptr[i];
+        const uint32_t len = static_cast<uint32_t>(row_ptr[i + 1] - row_ptr[i]);
+        const bool sorted = std::is_sorted(c, c + len);
+        uint32_t e = 0;
+        for (int p = 1; p < P; ++p) {
+            if (sorted) {
+                const long long bound = static_cast<long long>(p) * kPanelRows;
+                while (e < len && c[e] < bound) ++e;
+            } else {
+                e = len;
+            }
+            panel_off[static_cast<size_t>(p - 1) * n + i] = e;
+        }
+    }
 }
 
 void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work,
                              const int* block_of, bool absolute) const {
     const size_t nn = static_cast<size_t>(n);
     const bool pairs = has_pairs();
+    const int P = n_panels();
+    const bool build_panels = pairs && P > 1 && panel_off.size() != nn * (P - 1);
+    // Chunks with ld != w read X from the staged copy x_panel.
+    const bool stage = pairs && (nv > kChunk || ld != nv);
     std::vector<int> first;
     int n_thr = 1;
 
     // Per chunk of w <= kChunk columns, thread t owns rows i in first[t]..first[t+1]:
-    //   B_t[i] += H_ij x_j (own i), B_t[j] += H_ij x_i (any j), nonzero only on rows [lo_t, hi_t)
+    //   x_panel = X[:, chunk] (n x w) when ld != w
+    //   for p = 0..P-1: B_t[i] += H_ij x_j (own i), B_t[j] += H_ij x_i over the slots of panel p,
+    //   nonzero only on rows [lo_t, hi_t)
     //   Y[i] = diag_i x_i + sum_{s: lo_s <= i < hi_s} B_s[i], summed in thread order, by thread t
     //   for the rows [a_t, b_t) = [n t / n_thr, n (t + 1) / n_thr).
 #pragma omp parallel
@@ -192,6 +232,8 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
             first = row_partition(n_thr);
             if (work.size() < static_cast<size_t>(n_thr)) work.resize(n_thr);
             if (span_thr != n_thr) span.assign(static_cast<size_t>(2) * n_thr, 0);
+            if (build_panels) allocate_panels();
+            if (stage && x_panel.size() < nn * kChunk) x_panel.resize(nn * kChunk);
         }
         int t = 0;
 #ifdef _OPENMP
@@ -212,22 +254,41 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
 #pragma omp single
             span_thr = n_thr;
         }
+        // Thread t builds and reads the panel offsets of its own rows only.
+        if (build_panels) build_panel_rows(first[t], first[t + 1]);
         const int lo_t = span[2 * t], hi_t = span[2 * t + 1];
         const int a_t = static_cast<int>(nn * t / n_thr), b_t = static_cast<int>(nn * (t + 1) / n_thr);
         // Each thread sizes and first touches its own buffer.
         if (work[t].size() < nn * kChunk) work[t].resize(nn * kChunk);
         for (int c0 = 0; c0 < nv; c0 += kChunk) {
             const int w = std::min(kChunk, nv - c0);
+            const bool staged = pairs && ld != w;
+            const double* Xw = X;
+            if (staged) {
+                double* const xp = x_panel.data();
+                for (int i = a_t; i < b_t; ++i)
+                    std::copy_n(X + static_cast<size_t>(i) * ld + c0, w, xp + static_cast<size_t>(i) * w);
+                Xw = xp;
+            }
             double* const B = work[t].data();
             if (lo_t < hi_t) std::fill(B + static_cast<size_t>(lo_t) * w, B + static_cast<size_t>(hi_t) * w, 0.0);
-            if (pairs)
-                kPairSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), block_of,
-                                  absolute, X, ld, c0, B);
+            if (pairs) {
+                // Every row of x_panel is written before any thread reads it.
+                if (staged) {
+#pragma omp barrier
+                }
+                kPairSweep[w - 1](first[t], first[t + 1], n, P, panel_off.data(), row_ptr.data(), col.data(),
+                                  val.data(), block_of, absolute, Xw, B);
+            }
 #pragma omp barrier
             for (int i = a_t; i < b_t; ++i) {
                 double* const yi = Y + static_cast<size_t>(i) * ld + c0;
+                if (block_of != nullptr) {
+                    std::fill_n(yi, w, 0.0);
+                    continue;
+                }
                 const double* const xi = X + static_cast<size_t>(i) * ld + c0;
-                const double d = block_of != nullptr ? 0.0 : (absolute ? std::abs(diag[i]) : diag[i]);
+                const double d = absolute ? std::abs(diag[i]) : diag[i];
                 for (int v = 0; v < w; ++v) yi[v] = d * xi[v];
             }
             for (int s = 0; s < n_thr; ++s) {

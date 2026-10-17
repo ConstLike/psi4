@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -172,8 +173,9 @@ struct SIHamiltonian {
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
     /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv with row stride
     /// ld >= nv. The transposed half of each pair scatters into per-thread buffers of n x kChunk
-    /// columns (`work`, one per thread), reduced in thread order.
-    /// absolute: H enters by |H_ij| and |H_ii|.
+    /// columns (`work`, one per thread), reduced in thread order. For ld != w (chunk width),
+    /// X[:, chunk] is first copied into x_panel (n x w); a thread sweeps its rows once per
+    /// column panel (panel_off). absolute: H enters by |H_ij| and |H_ii|.
     void multiply(int nv, int ld, const double* X, double* Y, ScatterBuffers& work, const int* block_of = nullptr,
                   bool absolute = false) const;
 
@@ -190,13 +192,32 @@ struct SIHamiltonian {
         decltype(col)().swap(col);
         decltype(val)().swap(val);
         span_thr = 0;
+        decltype(panel_off)().swap(panel_off);
+        decltype(x_panel)().swap(x_panel);
     }
+
+    /// Columns per column panel; a panel of B_t plus the staged X, 2 x kPanelRows x kChunk x 8 B,
+    /// fits a 1 MiB L2.
+    static constexpr int kPanelRows = 8192;
+    int n_panels() const { return (n + kPanelRows - 1) / kPanelRows; }
+
+    /// Size panel_off to (n_panels() - 1) x n, left unset; build_panel_rows fills the rows.
+    void allocate_panels() const;
+    /// panel_off of rows [i0, i1): o_p(i) = first slot of row i with col >= p kPanelRows, relative to
+    /// row_ptr[i], for a row sorted by col; the row length otherwise (p = 1..P-1).
+    void build_panel_rows(int i0, int i1) const;
 
     /// multiply: rows [span[2t], span[2t + 1]) of B_t that thread t writes, for span_thr threads: the rows
     /// [first[t], first[t+1]) of row_partition and every col of them. Filled by the first multiply at that
     /// thread count or by the Davidson setup pass over the pairs (calls on one H are serial).
     mutable std::vector<int> span;
     mutable int              span_thr = 0;
+    /// Slots [row_ptr[i] + o_p(i), row_ptr[i] + o_{p+1}(i)) of row i belong to column panel p,
+    /// o_p(i) = panel_off[(p - 1) n + i], o_0 = 0, o_P = row length, P = n_panels(); filled by the
+    /// first multiply after allocate_pairs or by the Davidson setup pass over the pairs.
+    mutable std::vector<uint32_t, studio::DefaultInitAllocator<uint32_t>> panel_off;
+    /// Staged columns of X for one chunk (n x w).
+    mutable std::vector<double, studio::DefaultInitAllocator<double>> x_panel;
 };
 
 /// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.

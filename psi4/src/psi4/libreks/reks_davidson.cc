@@ -247,7 +247,8 @@ class LowdinOperator {
     /// Length m of the longest addition chain into one component of the computed A v:
     /// m = (pairs touching one configuration) + (threads) + 2 b_max + 2.
     /// cross_hist (kMagnitudeBins): counts of magnitude_bin(H_ij) over the pairs with k_pair.
-    /// The same pass stores the multiply spans of H for the team of this call (SIHamiltonian::span).
+    /// The same pass stores the multiply spans of H for the team of this call (SIHamiltonian::span) and
+    /// the column-panel offsets (SIHamiltonian::panel_off).
     double chain_length(std::vector<long long>& cross_hist) const {
         const int n = H_.n;
         const int n_thr = max_threads();
@@ -257,7 +258,8 @@ class LowdinOperator {
             // Thread t of the team of n_team sweeps the rows [first[t], first[t+1]) of row_partition:
             //   part[t][i]: its counts over the stored pairs (i, col), deg_i = sum_t part[t][i] (heap
             //   n_thr x n, rows t < n_team zeroed by thread t); hist_t: its histogram, summed after the sweep;
-            //   span_t = [min(first[t], col), max(first[t+1], col + 1)) over its slots.
+            //   span_t = [min(first[t], col), max(first[t+1], col + 1)) over its slots;
+            //   panel_off: allocated once, row i filled by the thread owning i (build_panel_rows).
             std::vector<int, studio::DefaultInitAllocator<int>> part(static_cast<size_t>(n_thr) * n);
             std::vector<long long> hist(static_cast<size_t>(n_thr) * kMagnitudeBins, 0);
             std::vector<int> first;
@@ -274,6 +276,7 @@ class LowdinOperator {
 #endif
                     first = H_.row_partition(n_team);
                     H_.span.assign(static_cast<size_t>(2) * n_team, 0);
+                    H_.allocate_panels();
                 }
                 const int tid = thread_num();
                 int* const d = part.data() + static_cast<size_t>(tid) * n;
@@ -289,6 +292,7 @@ class LowdinOperator {
                         hi = std::max(hi, j + 1);
                         if (k_pair(i, j, val[e])) ++ht[magnitude_bin(val[e])];
                     }
+                    H_.build_panel_rows(i, i + 1);
                 }
                 H_.span[2 * tid] = lo;
                 H_.span[2 * tid + 1] = hi;
