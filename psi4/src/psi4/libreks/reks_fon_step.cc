@@ -36,12 +36,10 @@
 #include "psi4/libpsi4util/PsiOutStream.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,8 +53,8 @@ namespace {
 
 // Apply perm to the occupations of every run sector's and generation's geminal sharing g0's
 // orbital span, leaving the Ca columns alone. perm indexes geminal_orbital_span(g0) positions:
-// new slot k takes old slot perm[k]. pair_idx names the geminal in the trace.
-void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& perm, int pair_idx) {
+// new slot k takes old slot perm[k].
+void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
     // The catalog weights are a symmetric function of the occupations (per-pair
     // f(n_i*n_j)), and orbital labels are shared across generations: co-permuting every
     // generation on this span leaves E_SA and its gradient invariant. The shared span
@@ -65,22 +63,17 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
     const auto& cass = ctx.sa_cassette;
     const auto& span = cass.geminal_orbital_span(g0);
     const int w = span.size();
-    std::vector<int> ref(span.begin(), span.end());
-    std::sort(ref.begin(), ref.end());
     const int n_gen = cass.n_generations();
     for (int sec = 0; sec < cass.n_sectors(); ++sec)
         for (int gen = 0; gen < n_gen; ++gen)
             for (int gg : cass.geminals_active(sec, gen)) {
                 const auto gs = cass.geminal_orbital_span(gg);
-                if (gs.size() != w) continue;
-                std::vector<int> cur(gs.begin(), gs.end());
-                std::sort(cur.begin(), cur.end());
-                if (cur != ref) continue;
+                if (gs.size() != w || !std::is_permutation(gs.begin(), gs.end(), span.begin())) continue;
                 apply_perm(ctx.reel.fon_state[sec].layers[gen][gg].n.data(), perm, w);
                 if (gen >= 1 && reports(4))
                     outfile->Printf(
-                        "  [GVB-FON] iter=%d %s-geminal %d occupations synced with geminal %d swap\n",
-                        ctx.iteration, studio::fon_channel_name(gen, sec).c_str(), gg, pair_idx);
+                        "  [GVB-FON] iter=%d %s-geminal %d occupations synced with geminal %d relabel\n",
+                        ctx.iteration, studio::fon_channel_name(gen, sec).c_str(), gg, g0);
             }
 }
 
@@ -91,14 +84,33 @@ void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) 
     const auto& span = ctx.sa_cassette.geminal_orbital_span(g0);
     const int w = span.size();
     const int nso = ctx.Ca->rowdim();
+    double** C = ctx.Ca->pointer();
     std::vector<int> mo(w);
     for (int k = 0; k < w; ++k) mo[k] = ctx.active[span[k]];
+    std::vector<double> tmp(w);
     for (int row = 0; row < nso; ++row) {
-        std::vector<double> tmp(w);
-        for (int k = 0; k < w; ++k) tmp[k] = ctx.Ca->get(row, mo[perm[k]]);
-        for (int k = 0; k < w; ++k) ctx.Ca->set(row, mo[k], tmp[k]);
+        for (int k = 0; k < w; ++k) tmp[k] = C[row][mo[perm[k]]];
+        for (int k = 0; k < w; ++k) C[row][mo[k]] = tmp[k];
     }
-    permute_geminal_fons(ctx, g0, perm, g0);
+    permute_geminal_fons(ctx, g0, perm);
+}
+
+// Relabel each active gen-0 geminal wider than 2 to descending SA occupation (relabel_geminal),
+// only where the order changes. A width-2 geminal keeps its slots: the SI configurations are
+// defined on the slots.
+void relabel_descending(FonStepContext& ctx, const char* what) {
+    const auto& cass = ctx.sa_cassette;
+    const auto& fons = ctx.reel.fon_state[cass.sector()];
+    for (int g : cass.geminals_active_gen(0)) {
+        const int w = cass.geminal_width(g);
+        if (w == 2) continue;
+        const auto perm = descending_perm(fons.layers[0][g].n.data(), w);
+        if (std::is_sorted(perm.begin(), perm.end())) continue;
+        if (reports(4))
+            outfile->Printf("  [GVB-FON] iter=%d %s geminal %d (descending occupation)\n", ctx.iteration, what, g);
+        relabel_geminal(ctx, g, perm);
+        ctx.swapped = true;
+    }
 }
 
 }  // namespace
@@ -112,7 +124,6 @@ bool FonStep::relax(FonStepContext& ctx) {
     const auto& cass = ctx.sa_cassette;
     auto& reel = ctx.reel;
     const int iteration = ctx.iteration;
-    const int nso = ctx.Ca->rowdim();
 
     // A computed microstate energy carries E_nuc: a near-zero first-active-microstate
     // energy means the microstate energies have not been computed yet.
@@ -122,23 +133,6 @@ bool FonStep::relax(FonStepContext& ctx) {
     const int n_sec = cass.n_sectors();
     const int n_gen = cass.n_generations();
     const int P = static_cast<int>(cass.geminals_active_gen(0).size());
-    const auto& gen0_pool = cass.geminals_active_gen(0);
-
-    // The swap dedup is per orbital pair, so each width-2 gen-0 geminal must own a
-    // distinct pair (union of every sector's gen-0 geminals; templates are M-scoped
-    // shared). Wider geminals are relabelled by permutation, not by pair swap.
-#ifndef NDEBUG
-    {
-        std::set<std::pair<int, int>> seen_pairs;
-        for (int p = 0; p < P; ++p) {
-            if (cass.geminal_width(gen0_pool[p]) != 2) continue;
-            const auto o = cass.geminal_orbital_span(gen0_pool[p]);
-            auto key = std::minmax(o[0], o[1]);
-            assert(seen_pairs.emplace(key.first, key.second).second &&
-                   "width-2 gen-0 geminal <-> orbital-pair is not 1:1");
-        }
-    }
-#endif
 
     if (!initialized_) {
         // SA pool with no active n-geminals (OSS-only, extra-determinant-only,
@@ -260,22 +254,7 @@ bool FonStep::relax(FonStepContext& ctx) {
             }
         }
 
-        // Relabel each active gen-0 geminal to descending seed occupation n (a READ guess can arrive
-        // with the occupied orbital second). Columns and the occupations naming them permute
-        // together in all sectors and generations, so the energy is unchanged.
-        const auto& seed_fons = reel.fon_state[cass.sector()];
-        for (int p = 0; p < P; ++p) {
-            const int g = gen0_pool[p];
-            const auto perm = descending_perm(seed_fons.layers[0][g].n.data(), cass.geminal_width(g));
-            bool ordered = true;
-            for (int k = 0; k < static_cast<int>(perm.size()); ++k)
-                if (perm[k] != k) { ordered = false; break; }
-            if (ordered) continue;
-            if (reports(4))
-                outfile->Printf("  [GVB-FON] iter=%d seed relabel geminal %d (descending occupation)\n", iteration, g);
-            relabel_geminal(ctx, g, perm);
-            ctx.swapped = true;
-        }
+        relabel_descending(ctx, "seed relabel");
 
         initialized_ = true;
         return true;
@@ -283,13 +262,6 @@ bool FonStep::relax(FonStepContext& ctx) {
 
     // Box [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
     const double fon_upper = cfg_.upper_bound;
-
-    // gen-0 crossing record, keyed by the aggregate pair position (union of all
-    // sectors' gen-0 pairs); ORs across sectors that share the pair.
-    std::vector<int> g0_to_pos(cass.n_geminals(), -1);
-    for (int p = 0; p < P; ++p) g0_to_pos[gen0_pool[p]] = p;
-    std::vector<char> crossed(P, 0);
-    std::vector<double> swap_before(P, 0.0), swap_after(P, 0.0);
 
     // Per-(sector, generation) joint Newton-Raphson over the block's FONs, including the
     // within-block off-diagonal FON-FON Hessian (compute_mixed_weight_derivs). The FON-FON
@@ -329,25 +301,6 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             set_fon_vector(reel, cass, sec, gen, res.fon);
 
-            // A width-2 gen-0 FON crossing 1.0 flags the shared pair for an orbital
-            // swap; wider geminals are reordered by the descending-occupation
-            // permutation below instead.
-            if (gen == 0) {
-                for (int k = 0, off = 0; k < Pg; ++k) {
-                    const int w = cass.geminal_width(gem[k]);
-                    const bool cr =
-                        w == 2 && ((x0[off] > 1.0 && res.fon[off] < 1.0) ||
-                                   (x0[off] < 1.0 && res.fon[off] > 1.0));
-                    if (cr) {
-                        const int p = g0_to_pos[gem[k]];
-                        crossed[p] = 1;
-                        swap_before[p] = x0[off];
-                        swap_after[p] = res.fon[off];
-                    }
-                    off += w - 1;
-                }
-            }
-
             if (reports(4)) {
                 const std::string chan = studio::fon_channel_name(gen, sec);
                 outfile->Printf("  [GVB-FON] iter=%d %s-NR_iters=%d %s-FON=(",
@@ -362,51 +315,8 @@ bool FonStep::relax(FonStepContext& ctx) {
         }
     }
 
-    // Post-solve relabel to descending occupation, per gen-0 geminal (energy-neutral):
-    //   width > 2 : permute the orbitals by the descending-occupation perm, carrying
-    //               every sector's and generation's occupations of that span with them.
-    //   width = 2 : the same reordering reduces to a swap, triggered when the gen-0 FON
-    //               crosses 1.0 -- exchange the shared pair's Ca columns once and
-    //               reflect f -> 2 - f for every (sector, generation) FON on that pair.
-    const auto& sa_fons = reel.fon_state[cass.sector()];
-    for (int p = 0; p < P; ++p) {
-        const int g0 = gen0_pool[p];
-        const int w  = cass.geminal_width(g0);
-
-        if (w > 2) {
-            // Relabel only on a genuine rank change (perm != identity), so orbital
-            // identities stay stable for DIIS across iterations. The SA sector's
-            // occupations set the order; the Ca columns are shared by all sectors.
-            auto perm = descending_perm(sa_fons.layers[0][g0].n.data(), w);
-            bool ordered = true;
-            for (int k = 0; k < w; ++k) if (perm[k] != k) { ordered = false; break; }
-            if (!ordered) {
-                if (reports(4))
-                    outfile->Printf("  [GVB-FON] iter=%d relabel geminal %d (descending occupation)\n",
-                                    iteration, g0);
-                relabel_geminal(ctx, g0, perm);
-                ctx.swapped = true;
-            }
-            continue;
-        }
-
-        if (!crossed[p]) continue;
-
-        if (reports(4)) {
-            outfile->Printf("  [GVB-FON] iter=%d swap pair %d (FON %.6f -> %.6f)\n",
-                            iteration, p, swap_before[p], swap_after[p]);
-        }
-        const auto orbs = cass.geminal_orbital_span(g0);
-        const int i_idx = ctx.active[orbs[0]];
-        const int j_idx = ctx.active[orbs[1]];
-        for (int row = 0; row < nso; ++row) {
-            double tmp = ctx.Ca->get(row, i_idx);
-            ctx.Ca->set(row, i_idx, ctx.Ca->get(row, j_idx));
-            ctx.Ca->set(row, j_idx, tmp);
-        }
-        ctx.swapped = true;
-        permute_geminal_fons(ctx, g0, {1, 0}, p);
-    }
+    // Relabel only on a rank change, so orbital identities stay stable for DIIS.
+    relabel_descending(ctx, "relabel");
 
     return true;
 }

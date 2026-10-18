@@ -69,16 +69,16 @@ struct FonStepContext {
     studio::Reel& reel;                                    ///< E_L read; fon_state written
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
     SharedMatrix Ca;                                       ///< MO coefficients; geminal columns permuted in place
-    bool swapped = false;                                  ///< OUT: an orbital-column swap occurred
+    bool swapped = false;                                  ///< OUT: any geminal column permutation
 };
 
 /// FON relaxation over each (sector, generation) block's free FON DOFs (sum_g (width_g - 1); the
 /// dependent n[width-1] = 2 - sum is not a DOF). First call: per-sector multi-start NR over
 /// {(1,...,1), CI-init, per-geminal simplex vertices when any width > 2}, keeping the lowest-E_SA
-/// interior candidate (lowest overall when none is interior); then relabel of each active gen-0
-/// geminal to descending SA occupation, Ca columns together with their occupations (all sectors and
-/// generations). Later calls: per-(sector, generation) joint NR from the current FON snapshot, then
-/// relabel of the gen-0 geminals to descending occupation.
+/// interior candidate (lowest overall when none is interior). Later calls: per-(sector, generation)
+/// joint NR from the current FON snapshot. Each call ends with a relabel of every active gen-0
+/// geminal wider than 2 to descending SA occupation, Ca columns together with their occupations (all
+/// sectors and generations). A width-2 geminal keeps its orbital slots, also at n = 1.
 class FonStep {
    public:
     /// Micro-solver settings and the boundary skin of the gen-0 multi-start scan.
