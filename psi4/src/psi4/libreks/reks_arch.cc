@@ -773,17 +773,21 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     // Each region holds the index column, then the value column at the offset found at
     // load. Four tasks: the index and the value column of each region.
     struct Region {
-        long long rows, lo, hi;
-        uint64_t  off, voff, stop;
+        long long rows, lo, hi;       // column length; decoded rows [lo, hi)
+        uint64_t  off, voff, stop;    // index / value column offsets; region end per header
         SelectorColumns* out;
-        uint64_t  end;
+        uint64_t  end;                // value column end as decoded
         int       n_index;
     };
-    // Value ids lie in [0, n_value): a column is held in int64 only when n_value exceeds
-    // the int32 range.
+    // Index ids lie in [0, n_index), value ids in [0, n_value): an index column is held in
+    // uint16 when n_index fits it, a value column in int64 only when n_value exceeds uint32.
     SelectorPacks p;
-    p.threeorb.wide = h->n_threeorb_value > std::numeric_limits<int32_t>::max();
-    p.fourorb.wide  = h->n_fourorb_value > std::numeric_limits<int32_t>::max();
+    constexpr int64_t kNarrowMax = int64_t{std::numeric_limits<uint16_t>::max()} + 1;
+    constexpr int64_t kWideMin   = int64_t{std::numeric_limits<uint32_t>::max()} + 1;
+    p.threeorb.narrow = h->n_threeorb_index <= kNarrowMax;
+    p.fourorb.narrow  = h->n_fourorb_index <= kNarrowMax;
+    p.threeorb.wide   = h->n_threeorb_value >= kWideMin;
+    p.fourorb.wide    = h->n_fourorb_value >= kWideMin;
     Region reg[2] = {
         {h->n_threeorb_selector, threeorb_lo, threeorb_hi, h->off_threeorb_selector,
          f.threeorb_value_off, h->off_threeorb_selector + h->threeorb_selector_bytes,
@@ -799,16 +803,19 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
         Region& g = reg[t / 2];
         if (!active(g)) continue;
         if (t % 2 == 0) {
-            decode_selector_column(base, g.off, g.rows, false, g.lo, g.hi, g.out->index);
             // Local accumulator: the int member g.n_index may alias the int column and
             // would force a store per row.
-            int n_index = 0;
-            for (int id : g.out->index) n_index = std::max(n_index, id + 1);
-            g.n_index = n_index;
-        } else if (g.out->wide) {
-            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value64);
+            auto index_max = [&](auto& col) {
+                decode_selector_column(base, g.off, g.rows, false, g.lo, g.hi, col);
+                int m = 0;
+                for (int id : col) m = std::max(m, id + 1);
+                return m;
+            };
+            g.n_index = g.out->narrow ? index_max(g.out->index16) : index_max(g.out->index32);
         } else {
-            g.end = decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
+            g.end = g.out->wide
+                        ? decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value64)
+                        : decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
         }
     }
     // A value column decoded to its last row ends where the header says the region does.
@@ -970,7 +977,7 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     if (h.n_generations > kMaxGen) throw PSIEXCEPTION(what + "n_generations exceeds kMaxGen");
     if (h.n_active_orbitals > kMaxActiveOrb)
         throw PSIEXCEPTION(what + "n_active_orbitals exceeds kMaxActiveOrb");
-    // Selector index ids are decoded as int (SelectorColumns::index).
+    // Selector index ids are held as uint16 or int and read as int (SelectorColumns::index_at).
     if (std::max(h.n_threeorb_index, h.n_fourorb_index) > std::numeric_limits<int>::max())
         throw PSIEXCEPTION(what + "an index pool exceeds the int range of selector index ids");
     validate_for_pools(&h, f.path);

@@ -4126,6 +4126,9 @@ void REKS::compute_si() {
             &post_scf_times_);
         setup_line("Active-MO ERIs (pq|rs)", std::to_string(pair_set.size()) + " active MO pairs pq");
     }
+    // Releases the SCF JK engine (and its DF integrals) unless SAVE_JK is set, an SI response is
+    // requested or a first derivative is ordered.
+    if (!options_.get_bool("SAVE_JK") && !si_response_requested() && !response_ordered()) jk_.reset();
     if (reports(2)) {
         reks::report::append_legend(
             setup_buf, "Spin-string densities = densities of the microstate occupation bitmasks.");
