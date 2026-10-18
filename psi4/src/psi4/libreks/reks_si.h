@@ -99,14 +99,10 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
 
 /// Counters of the SI Hamiltonian of si_cassette: diagonal and off-diagonal
 /// terms per coupling channel, the distinct values each channel reads, FON factors,
-/// overlap pairs (packs = the selector band of the cassette's sector, as for
-/// build_hamiltonian_overlap). n_damped is left 0: damped_pairs fills it.
+/// overlap pairs, coupled pairs whose catalog shape is damped (packs = the selector band
+/// of the cassette's sector, as for build_hamiltonian_overlap).
 HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                                    const studio::SelectorPacks& packs);
-
-/// Number of coupled pairs of si_cassette whose catalog shape is damped (B50 applies to
-/// them when hf_exchange_fraction < 1); one pass over the pair rows, no value decode.
-long long damped_pairs(const studio::Cassette& si_cassette);
 
 /// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
 /// (n = sir.n_states, i < sir.n_vec); each row sums to c_i^T S c_i = 1.

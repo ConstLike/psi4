@@ -4165,10 +4165,7 @@ void REKS::compute_si() {
                     reel_, cassette, selector_packs, reel_.E_L,
                     functional_->x_alpha(), H_si, S_si, &active_eri_pool_);
                 timer_off("REKS: si_build_hamiltonian_overlap");
-                if (reports(3)) {
-                    h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
-                    h_stats.n_damped = reks::si::damped_pairs(cassette);
-                }
+                if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
             }
             {
                 ScopedStage _ss_dg(reports(4) ? &post_scf_times_ : nullptr,

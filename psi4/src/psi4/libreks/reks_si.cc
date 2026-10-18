@@ -72,20 +72,33 @@ std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette
         return x;
     };
 
+    // Rows are walked in parallel into per-row pair counts and overlap partners; the
+    // unions then run serially in row order.
     row_ptr.assign(static_cast<size_t>(n) + 1, 0);
-    studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
+    std::vector<std::vector<int>> partners(n);
+    const studio::PairRowCursor cur0 = si_cassette.pair_cursor(0u);
+#pragma omp parallel
+    {
+        studio::PairRowCursor cur = cur0;
+#pragma omp for schedule(dynamic, 64)
+        for (int i = 0; i < n; ++i) {
+            cur.seek_row(si_cassette.K_indices[i]);
+            size_t count = 0;
+            while (cur.next()) {
+                const int j = si_cassette.local_index(cur.key_j());
+                if (j < 0) continue;
+                ++count;
+                if (cur.shape().n_overlap_ref != 0) partners[i].push_back(j);
+            }
+            row_ptr[i + 1] = count;
+        }
+    }
     for (int i = 0; i < n; ++i) {
-        cur.seek_row(si_cassette.K_indices[i]);
-        size_t count = 0;
-        while (cur.next()) {
-            const int j = si_cassette.local_index(cur.key_j());
-            if (j < 0) continue;
-            ++count;
-            if (cur.shape().n_overlap_ref == 0) continue;
+        row_ptr[i + 1] += row_ptr[i];
+        for (int j : partners[i]) {
             const int ri = find(i), rj = find(j);
             if (ri != rj) parent[ri] = rj;
         }
-        row_ptr[i + 1] = row_ptr[i] + count;
     }
 
     std::vector<std::vector<int>> comps;
@@ -475,6 +488,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                 if (si_cassette.local_index(cur.key_j()) < 0) continue;
                 const cp::PairShape& sh = cur.shape();
                 ++s.n_coupled;
+                if (sh.damped) ++s.n_damped;
                 if (sh.n_overlap_ref > 0) {
                     ++s.overlap_pairs;
                     s.overlap_terms += sh.n_overlap_ref;
@@ -511,6 +525,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     for (size_t t = 0; t < part.size(); ++t) {
         const HamiltonianStats& s = part[t];
         st.n_coupled += s.n_coupled;
+        st.n_damped += s.n_damped;
         st.fon_factors += s.fon_factors;
         st.overlap_pairs += s.overlap_pairs;
         st.overlap_terms += s.overlap_terms;
@@ -525,19 +540,6 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     for (int c = 0; c < kC; ++c)
         st.distinct[c] = static_cast<int>(std::count(all[c].begin(), all[c].end(), uint8_t{1}));
     return st;
-}
-
-/// Coupled pairs of the cassette states whose catalog shape carries the damped flag.
-long long damped_pairs(const studio::Cassette& si_cassette) {
-    const int n = static_cast<int>(si_cassette.K_indices.size());
-    studio::PairRowCursor cur = si_cassette.pair_cursor(0u);
-    long long n_damped = 0;
-    for (int i = 0; i < n; ++i) {
-        cur.seek_row(si_cassette.K_indices[i]);
-        while (cur.next())
-            if (si_cassette.local_index(cur.key_j()) >= 0 && cur.shape().damped) ++n_damped;
-    }
-    return n_damped;
 }
 
 /// w[i*n + j] = c_ij (S c_i)_j for the first n_vec states, n = n_states.
