@@ -78,14 +78,36 @@ namespace reks {
 /// occupation n_{width(g)-1} = 2 - sum of the free ones is fixed by sum_c n_c = 2 and
 /// is not a DOF, so the count is sum_g (width(g) - 1) -- the geminal count only where
 /// every width is 2. Geminal-major with comp ascending.
-inline std::vector<studio::FonDof> sector_fon_dofs(int s, int gen,
-                                                   const studio::Cassette& sa_cassette) {
+inline std::vector<studio::FonDof> fon_dofs(const studio::Cassette& cassette,
+                                            const std::vector<int>& gems) {
     std::vector<studio::FonDof> dofs;
-    for (int g : sa_cassette.geminals_active(s, gen)) {
-        const int w = sa_cassette.geminal_width(g);
+    for (int g : gems) {
+        const int w = cassette.geminal_width(g);
         for (int comp = 0; comp < w - 1; ++comp) dofs.push_back(studio::FonDof{g, comp});
     }
     return dofs;
+}
+
+/// fon_dofs over the active geminal slots of run sector s, generation gen.
+inline std::vector<studio::FonDof> sector_fon_dofs(int s, int gen,
+                                                   const studio::Cassette& sa_cassette) {
+    return fon_dofs(sa_cassette, sa_cassette.geminals_active(s, gen));
+}
+
+/// Writes x (fon_dofs(cassette, gems) order) into the free occupations of layer and sets
+/// each geminal's dependent occupation n[width-1] = 2 - sum of its free ones.
+inline void write_free_fons(std::vector<studio::GeminalFON>& layer, const studio::Cassette& cassette,
+                            const std::vector<int>& gems, const std::vector<double>& x) {
+    size_t i = 0;
+    for (int g : gems) {
+        const int w = cassette.geminal_width(g);
+        double sum = 0.0;
+        for (int c = 0; c < w - 1; ++c, ++i) {
+            layer[g].n[c] = x[i];
+            sum += layer[g].n[c];
+        }
+        layer[g].n[w - 1] = 2.0 - sum;
+    }
 }
 
 /// Number of free FON DOFs of block (sector s, generation gen) = sector_fon_dofs(s, gen).size().
@@ -111,17 +133,10 @@ inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Ca
 /// n[width-1] = 2 - sum of its free ones.
 inline void set_fon_vector(studio::Reel& reel, const studio::Cassette& sa_cassette, int s, int gen,
                            const std::vector<double>& fons) {
-    const auto dofs = sector_fon_dofs(s, gen, sa_cassette);
-    if (fons.size() != dofs.size())
+    if (static_cast<int>(fons.size()) != n_free_fon_dofs(s, gen, sa_cassette))
         throw PSIEXCEPTION("set_fon_vector: size does not match FON DOF count");
-    auto& layer = reel.fon_state[s].layers[gen];
-    for (size_t i = 0; i < dofs.size(); ++i) layer[dofs[i].g].n[dofs[i].comp] = fons[i];
-    for (int g : sa_cassette.geminals_active(s, gen)) {
-        const int w = sa_cassette.geminal_width(g);
-        double sum = 0.0;
-        for (int c = 0; c < w - 1; ++c) sum += layer[g].n[c];
-        layer[g].n[w - 1] = 2.0 - sum;
-    }
+    write_free_fons(reel.fon_state[s].layers[gen], sa_cassette, sa_cassette.geminals_active(s, gen),
+                    fons);
 }
 
 /// FON snapshot indexed by FON block: entry b = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen).

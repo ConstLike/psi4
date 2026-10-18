@@ -3992,7 +3992,7 @@ void REKS::compute_si() {
         std::map<int, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
         // Sector SI pool: a single cassette is its own union; several are merged, since
         // cross-cassette pairs reach geminals no member does. K order is unobservable
-        // (find_primary_K takes the minimum).
+        // (the primary K of a geminal is the minimum reader).
         si_pools_.assign(n_run_sectors, reks::studio::Cassette{});
         for (int s = 0; s < n_run_sectors; ++s) {
             std::vector<const reks::studio::Cassette*> in_sector;

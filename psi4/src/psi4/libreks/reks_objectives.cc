@@ -104,18 +104,7 @@ build_geminal_objective(int s,
     // x holds only the free occupations of run sector s; the last occupation of
     // each active geminal is dependent: n_{w-1} = 2 - sum_{c < w-1} n_c.
     auto write = [snap, &sa_cassette, s, gen](const std::vector<double>& x) {
-        auto& layer = snap->layers[gen];
-        size_t i = 0;
-        for (int g : sa_cassette.geminals_active(s, gen)) {
-            const int w = sa_cassette.geminal_width(g);
-            double occ_sum = 0.0;
-            for (int c = 0; c < w - 1; ++c) {
-                layer[g].n[c] = x[i];
-                occ_sum += x[i];
-                ++i;
-            }
-            layer[g].n[w - 1] = 2.0 - occ_sum;
-        }
+        write_free_fons(snap->layers[gen], sa_cassette, sa_cassette.geminals_active(s, gen), x);
     };
 
     auto memo  = std::make_shared<WeightDerivsMemo>();
