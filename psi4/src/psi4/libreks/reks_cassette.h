@@ -164,6 +164,10 @@ struct Cassette {
     /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
 
+    /// CatalogFile::prefetch of `need` for the cassette's configs, once per shelf sector
+    /// they lie in. Called where no reader of the catalog is active.
+    void prefetch(CatalogFile::Need need) const;
+
     // The accessors below read the pools of the cassette's one sector and throw when its
     // configs span several sectors.
 

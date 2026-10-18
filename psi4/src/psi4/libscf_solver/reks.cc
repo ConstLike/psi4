@@ -2159,6 +2159,7 @@ void REKS::build_fon_blocks() {
 // One-shot setup: reads REKS options, builds the (N,M) catalog/cassette pool and
 // run-sector partition, allocates REKS matrices, and configures the FON/DIIS/TRAH solvers.
 void REKS::reks_common_init() {
+    catalog_io_init_ = reks::studio::catalog_io_totals();
     Fa_ = SharedMatrix(factory_->create_matrix("F"));
     Ca_ = SharedMatrix(factory_->create_matrix("MO coefficients (C)"));
     Da_ = SharedMatrix(factory_->create_matrix("SCF density"));
@@ -3169,9 +3170,11 @@ void REKS::reks_common_init() {
     for (size_t i = 0; i < si_lists.size(); ++i) {
         const int s = si_sectors[i];
         std::vector<int> sl_copy(si_lists[i]);
+        timer_on("REKS: make_cassette");
         reks::studio::Cassette c = reks::studio::make_cassette(
             catalog_sector_view(s), std::move(sl_copy), {},
             reks::studio::CassetteRole::SI);
+        timer_off("REKS: make_cassette");
         c.run_sector = s;
         if (!si_store.empty()) {
             c.store_states = si_store[i];
@@ -4007,9 +4010,11 @@ void REKS::compute_si() {
                                    c->K_indices.begin(), c->K_indices.end());
                 std::sort(union_K.begin(), union_K.end());
                 union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
+                timer_on("REKS: make_cassette");
                 si_pools_[s] = reks::studio::make_cassette(
                     catalog_sector_view(s), std::move(union_K), {},
                     reks::studio::CassetteRole::SI);
+                timer_off("REKS: make_cassette");
                 si_pools_[s].run_sector = s;
             }
         }
@@ -7041,6 +7046,15 @@ void REKS::log_post_scf_summary(const char* phase_label) const {
     log_jk_xc_summary_(phase_label, post_scf_times_, total);
     outfile->Printf("[MEM] POST-SCF (%s done)  rss=%.1fMiB  peak=%.1fMiB  use=%.1fMiB\n", phase_label,
                     mib(reks::rss_now()), mib(reks::rss_peak()), mib(reks::heap_in_use()));
+    // new/again/maps/read: deltas since reks_common_init (again = requested bytes already
+    // overlaid); resident: total overlay bytes held.
+    const reks::studio::CatalogIoTotals io = reks::studio::catalog_io_totals();
+    outfile->Printf("[MEM] catalog overlay new=%.1fMiB again=%.1fMiB resident=%.1fMiB maps=%lld read=%.2fs\n",
+                    mib(static_cast<std::uint64_t>(io.bytes_new - catalog_io_init_.bytes_new)),
+                    mib(static_cast<std::uint64_t>(io.bytes_again - catalog_io_init_.bytes_again)),
+                    mib(static_cast<std::uint64_t>(io.bytes_new)),
+                    static_cast<long long>(io.mappings - catalog_io_init_.mappings),
+                    io.seconds - catalog_io_init_.seconds);
     print_memory_breakdown(post_scf_times_, kPostScfStageOrder, n_keys);
 }
 

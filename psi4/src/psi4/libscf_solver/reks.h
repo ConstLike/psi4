@@ -407,6 +407,8 @@ class REKS : public HF {
     mutable int last_logged_iter_ = -1;
     mutable int n_iters_logged_ = 0;
     mutable bool scf_summary_printed_ = false;
+    /// Catalog read totals at the start of reks_common_init; reports print the change since.
+    reks::studio::CatalogIoTotals catalog_io_init_;
 
     void log_iter_timings_(int iter, double iter_total_seconds) const;
     void log_scf_summary_() const;

@@ -124,6 +124,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             SIHamiltonian&                    H,
                             BlockedMatrix&                    S,
                             const ActiveEriTiles*             active_eri) {
+    si_cassette.prefetch(studio::CatalogFile::Need::couplings);
     const int n = static_cast<int>(si_cassette.K_indices.size());
     H.n = n;
     H.diag.assign(n, 0.0);

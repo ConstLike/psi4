@@ -44,12 +44,18 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <limits>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #ifdef _MSC_VER
 #ifndef WIN32_LEAN_AND_MEAN
@@ -424,40 +430,50 @@ const T* ring_window(const uint8_t* data, uint64_t& off_io, int n, int mode, Win
     return v;
 }
 
+// Totals of every overlay of the process (catalog_io_totals); written only by
+// MappedBlob::overlay, which runs serially.
+CatalogIoTotals g_catalog_io;
+
 }  // namespace
 
 // Read-only catalog blob, mmap'd from a file or held as heap bytes; every
-// accessor resolves offsets off the base pointer.
+// accessor resolves offsets off the base pointer. A mapped blob keeps its file open;
+// overlay() replaces pages of the mapping in place by anonymous memory read from the file.
 class MappedBlob {
+    using Range = std::pair<uint64_t, uint64_t>;  ///< byte range [lo, hi) of the blob
+
     const uint8_t*       p_ = nullptr;
     size_t               n_ = 0;
     std::vector<uint8_t> own_;  ///< heap bytes of an in-memory blob; empty for a mapping
+    std::string          path_;
+    int                  fd_ = -1;  ///< the mapped file; -1 for a heap blob
+    /// Page ranges held in anonymous memory, ascending and disjoint.
+    mutable std::vector<Range> overlaid_;
+
+    /// Overlay intervals join across gaps under kChunk; reads are cut at its multiples.
+    static constexpr uint64_t kChunk = uint64_t{8} << 20;
 
   public:
     MappedBlob() = default;
     MappedBlob(const MappedBlob&) = delete;
     MappedBlob& operator=(const MappedBlob&) = delete;
-    MappedBlob(MappedBlob&& o) noexcept : p_(o.p_), n_(o.n_), own_(std::move(o.own_)) {
-        o.p_ = nullptr; o.n_ = 0;
-    }
-    MappedBlob& operator=(MappedBlob&& o) noexcept {
-        if (this != &o) {
-            reset();
-            p_ = o.p_; n_ = o.n_; own_ = std::move(o.own_);
-            o.p_ = nullptr; o.n_ = 0;
-        }
-        return *this;
-    }
+    MappedBlob(MappedBlob&&) = delete;
+    MappedBlob& operator=(MappedBlob&&) = delete;
     ~MappedBlob() { reset(); }
 
     void reset() {
         // own_ empty means p_ is an external mapping; an owned buffer needs no unmap.
+        // Unmapping the mapping removes the overlays inside it.
 #ifdef _MSC_VER
         if (p_ != nullptr && own_.empty()) ::UnmapViewOfFile(p_);
 #else
         if (p_ != nullptr && own_.empty()) ::munmap(const_cast<uint8_t*>(p_), n_);
+        if (fd_ >= 0) ::close(fd_);
 #endif
+        fd_ = -1;
         own_.clear();
+        overlaid_.clear();
+        path_.clear();
         p_ = nullptr;
         n_ = 0;
     }
@@ -493,7 +509,7 @@ class MappedBlob {
         p_ = static_cast<const uint8_t*>(addr);
         n_ = static_cast<size_t>(size.QuadPart);
 #else
-        const int fd = ::open(path.c_str(), O_RDONLY);
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0)
             throw PSIEXCEPTION("REKS catalog blob not found: " + path +
                                " (PSI4_REKS_CATALOG overrides the catalog directory)");
@@ -503,17 +519,376 @@ class MappedBlob {
             throw PSIEXCEPTION("REKS catalog blob: cannot size " + path);
         }
         void* addr = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);  // the mapping keeps its own reference
-        if (addr == MAP_FAILED)
+        if (addr == MAP_FAILED) {
+            ::close(fd);
             throw PSIEXCEPTION("REKS catalog blob: mmap failed: " + path);
+        }
         p_ = static_cast<const uint8_t*>(addr);
         n_ = static_cast<size_t>(st.st_size);
+        fd_ = fd;
+        path_ = path;
+#endif
+    }
+
+    // Puts the bytes of `ranges` in anonymous memory at their own addresses:
+    //   ranges -> clipped to [0, n_), widened to whole pages, joined across gaps < kChunk,
+    //   minus overlaid_ -> per interval mmap(MAP_ANONYMOUS | MAP_FIXED), parallel pread of
+    //   chunks cut at multiples of kChunk, mprotect(PROT_READ).
+    // The pages of an interval read as zero until its chunks land, so no reader of the
+    // blob may be active. On any failure every interval of the request is mapped back
+    // from the file before the throw. No-op for a heap blob.
+    void overlay(const std::vector<Range>& ranges) const {
+#ifndef _MSC_VER
+        if (fd_ < 0) return;
+#ifdef _OPENMP
+        if (omp_in_parallel())
+            throw PSIEXCEPTION("REKS catalog blob " + path_ + ": overlay requested inside a parallel region");
+#endif
+        const uint64_t pg = static_cast<uint64_t>(::sysconf(_SC_PAGESIZE));
+        std::vector<Range> want;
+        want.reserve(ranges.size());
+        for (const auto& [lo, end] : ranges) {
+            const uint64_t hi = std::min<uint64_t>(end, n_);
+            if (lo < hi) want.emplace_back(lo / pg * pg, (hi + pg - 1) / pg * pg);
+        }
+        std::sort(want.begin(), want.end());
+        std::vector<Range> joined;
+        for (const Range& w : want) {
+            if (!joined.empty() && w.first < joined.back().second + kChunk)
+                joined.back().second = std::max(joined.back().second, w.second);
+            else
+                joined.push_back(w);
+        }
+        std::vector<Range> fresh;
+        uint64_t n_asked = 0;
+        auto ov = overlaid_.begin();
+        for (const auto& [lo, hi] : joined) {
+            n_asked += hi - lo;
+            while (ov != overlaid_.end() && ov->second <= lo) ++ov;
+            uint64_t at = lo;
+            for (auto q = ov; q != overlaid_.end() && q->first < hi; ++q) {
+                if (q->first > at) fresh.emplace_back(at, q->first);
+                at = std::max(at, q->second);
+            }
+            if (at < hi) fresh.emplace_back(at, hi);
+        }
+        uint64_t n_fresh = 0;
+        for (const auto& [lo, hi] : fresh) n_fresh += hi - lo;
+        g_catalog_io.bytes_again += static_cast<int64_t>(n_asked - n_fresh);
+        if (fresh.empty()) return;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        uint8_t* const p = const_cast<uint8_t*>(p_);
+        for (const auto& [lo, hi] : fresh)
+            if (::mmap(p + lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                       -1, 0) == MAP_FAILED) {
+                const int e = errno;
+                restore_and_throw(fresh, "anonymous mmap of " + std::to_string(hi - lo) +
+                                             " bytes at offset " + std::to_string(lo) + " failed (" +
+                                             std::strerror(e) + ")");
+            }
+        std::vector<Range> chunks;
+        for (const auto& [lo, hi] : fresh)
+            for (uint64_t a = lo; a < hi;) {
+                const uint64_t b = std::min(hi, (a / kChunk + 1) * kChunk);
+                chunks.emplace_back(a, b);
+                a = b;
+            }
+        // err[c]: errno of chunk c's failed read, -1 when the file ends inside the chunk;
+        // reached[c]: the file offset its reads got to.
+        const long long n_chunks = static_cast<long long>(chunks.size());
+        std::vector<int>      err(chunks.size(), 0);
+        std::vector<uint64_t> reached(chunks.size(), 0);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long c = 0; c < n_chunks; ++c) {
+            uint64_t o = chunks[c].first;
+            const uint64_t end = std::min<uint64_t>(chunks[c].second, n_);
+            while (o < end) {
+                const ssize_t r = ::pread(fd_, p + o, end - o, static_cast<off_t>(o));
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) {
+                    err[c] = r < 0 ? errno : -1;
+                    break;
+                }
+                o += static_cast<uint64_t>(r);
+            }
+            reached[c] = o;
+        }
+        for (size_t c = 0; c < chunks.size(); ++c)
+            if (err[c] != 0)
+                restore_and_throw(fresh, err[c] < 0
+                                             ? "the file is shorter than its mapping at offset " +
+                                                   std::to_string(reached[c])
+                                             : "pread at offset " + std::to_string(reached[c]) +
+                                                   " failed (" + std::strerror(err[c]) + ")");
+        for (const auto& [lo, hi] : fresh)
+            if (::mprotect(p + lo, hi - lo, PROT_READ) != 0) {
+                const int e = errno;
+                restore_and_throw(fresh, "mprotect at offset " + std::to_string(lo) + " failed (" +
+                                             std::strerror(e) + ")");
+            }
+
+        overlaid_.insert(overlaid_.end(), fresh.begin(), fresh.end());
+        std::sort(overlaid_.begin(), overlaid_.end());
+        size_t w = 0;
+        for (size_t i = 1; i < overlaid_.size(); ++i) {
+            if (overlaid_[i].first <= overlaid_[w].second)
+                overlaid_[w].second = std::max(overlaid_[w].second, overlaid_[i].second);
+            else
+                overlaid_[++w] = overlaid_[i];
+        }
+        overlaid_.resize(w + 1);
+        g_catalog_io.bytes_new += static_cast<int64_t>(n_fresh);
+        g_catalog_io.mappings  += static_cast<int64_t>(fresh.size());
+        g_catalog_io.seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 #endif
     }
 
     const uint8_t* data() const { return p_; }
     size_t         size() const { return n_; }
+
+  private:
+#ifndef _MSC_VER
+    // Maps every range of iv back from the file, then throws `why`. A range left unmapped
+    // would leave pointers into the blob dangling, so a failed restore aborts.
+    [[noreturn]] void restore_and_throw(const std::vector<Range>& iv, const std::string& why) const {
+        uint8_t* const p = const_cast<uint8_t*>(p_);
+        for (const auto& [lo, hi] : iv)
+            if (::mmap(p + lo, hi - lo, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd_, static_cast<off_t>(lo)) ==
+                MAP_FAILED) {
+                const int e = errno;
+                std::fprintf(stderr,
+                             "REKS catalog blob %s: %s; mapping offset %llu back from the file failed (%s)\n",
+                             path_.c_str(), why.c_str(), static_cast<unsigned long long>(lo),
+                             std::strerror(e));
+                std::abort();
+            }
+        throw PSIEXCEPTION("REKS catalog blob " + path_ + ": " + why);
+    }
+#endif
 };
+
+CatalogIoTotals catalog_io_totals() { return g_catalog_io; }
+
+namespace {
+
+// Every header field holding a section's absolute byte offset.
+constexpr uint64_t CatalogData::*kSectionOffsets[] = {
+    &CatalogData::label_table_off,        &CatalogData::off_microstates,
+    &CatalogData::off_geminal_templates,  &CatalogData::off_geminal_orbitals,
+    &CatalogData::off_config_dep,         &CatalogData::off_config_label,
+    &CatalogData::off_config_definition,  &CatalogData::off_config_meta,
+    &CatalogData::off_config_types,       &CatalogData::off_tile_palette,
+    &CatalogData::off_pair_row_ptr,       &CatalogData::off_pair_key_j,
+    &CatalogData::off_pair_key_j_row_off, &CatalogData::off_pair_shape_ref,
+    &CatalogData::offb_pair_shape_ref,    &CatalogData::off_pair_stream_off,
+    &CatalogData::offb_pair_stream_off,   &CatalogData::off_pair_shape,
+    &CatalogData::off_pair_stream,        &CatalogData::off_factor,
+    &CatalogData::off_factor_ref,         &CatalogData::offb_factor_ref,
+    &CatalogData::off_factor_window,      &CatalogData::offb_factor_window,
+    &CatalogData::off_threeorb_index,     &CatalogData::off_threeorb_value,
+    &CatalogData::offb_threeorb_value,    &CatalogData::off_threeorb_selector,
+    &CatalogData::off_fourorb_index,      &CatalogData::off_fourorb_value,
+    &CatalogData::offb_fourorb_value,     &CatalogData::off_fourorb_selector,
+    &CatalogData::off_msenergy_value,     &CatalogData::offb_msenergy_value,
+    &CatalogData::off_overlap_value,      &CatalogData::offb_overlap_value,
+    &CatalogData::off_diag_overlap_row_ptr, &CatalogData::off_diag_overlap_ref,
+    &CatalogData::offb_diag_overlap_ref,  &CatalogData::off_weight_cell,
+    &CatalogData::off_gamma_row_ptr,      &CatalogData::off_gamma_block,
+    &CatalogData::offb_gamma_block,       &CatalogData::off_spin_gamma_row_ptr,
+    &CatalogData::off_spin_gamma_block,   &CatalogData::offb_spin_gamma_block,
+    &CatalogData::off_shared_det_row_ptr, &CatalogData::off_shared_det_holder,
+    &CatalogData::off_shared_det_term,    &CatalogData::off_fon_value,
+    &CatalogData::off_fon_value_ref,      &CatalogData::off_diag_factor_ref,
+    &CatalogData::offb_diag_factor_ref,   &CatalogData::off_cell_index,
+    &CatalogData::off_cell_window,        &CatalogData::offb_cell_window,
+    &CatalogData::off_cell_ref,           &CatalogData::offb_cell_ref,
+    &CatalogData::off_coeff_palette,      &CatalogData::off_term_window,
+    &CatalogData::offb_term_window,       &CatalogData::off_term_ref,
+    &CatalogData::offb_term_ref,          &CatalogData::off_sectors,
+};
+
+// End of the section at `off`: the next nonzero section offset of the header past it,
+// else the file end n.
+uint64_t section_end(const CatalogData& h, uint64_t off, uint64_t n) {
+    uint64_t end = n;
+    for (uint64_t CatalogData::*m : kSectionOffsets)
+        if (h.*m > off) end = std::min(end, h.*m);
+    return end;
+}
+
+}  // namespace
+
+void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file_K) const {
+    const CatalogData& h = hdr;
+    std::vector<std::pair<uint64_t, uint64_t>> r;
+    // Bytes [lo, hi) of the section at off; nothing for an empty pool.
+    auto bytes = [&](uint64_t off, uint64_t lo, uint64_t hi) {
+        if (off != 0 && hi > lo) r.emplace_back(off + lo, off + hi);
+    };
+    // The whole section at off.
+    auto whole = [&](uint64_t off) {
+        if (off != 0) r.emplace_back(off, section_end(h, off, blob->size()));
+    };
+    // Entries [lo, hi) of a plain array of T.
+    auto items = [&](uint64_t off, size_t size_T, int64_t lo, int64_t hi) {
+        bytes(off, static_cast<uint64_t>(lo) * size_T, static_cast<uint64_t>(hi) * size_T);
+    };
+    // FOR rows [lo, hi): records off + r * stride, and the kb int64 bases of every
+    // REKS_FOR_BLOCK rows they fall in.
+    auto for_rows = [&](const ForPool& p, int64_t lo, int64_t hi) {
+        if (p.empty() || hi <= lo) return;
+        const uint64_t off = static_cast<uint64_t>(p.rec - base);
+        const uint64_t stride = static_cast<uint64_t>(p.stride);
+        r.emplace_back(off + static_cast<uint64_t>(lo) * stride, off + static_cast<uint64_t>(hi) * stride);
+        // The first based field holds slot 0: base[j] is the start of the bases, bstride[j] = kb.
+        for (int j = 0; j < p.k; ++j) {
+            if (p.bstride[j] == 0) continue;
+            const uint64_t offb = static_cast<uint64_t>(reinterpret_cast<const uint8_t*>(p.base[j]) - base);
+            const uint64_t kb = static_cast<uint64_t>(p.bstride[j]);
+            r.emplace_back(offb + static_cast<uint64_t>(lo >> kForShift) * kb * 8,
+                           offb + static_cast<uint64_t>(((hi - 1) >> kForShift) + 1) * kb * 8);
+            return;
+        }
+    };
+    // CSR row pointer entries [k0, k1] of runs [k0, k1).
+    auto row_ptr = [&](uint64_t off, int64_t k0, int64_t k1) { items(off, sizeof(int64_t), k0, k1 + 1); };
+
+    // Maximal runs [k0, k1) of consecutive configs, and whether one fills the sector block.
+    std::vector<std::pair<int64_t, int64_t>> runs;
+    for (int K : file_K) {
+        if (!runs.empty() && K <= runs.back().second)
+            runs.back().second = std::max<int64_t>(runs.back().second, K + 1);
+        else
+            runs.emplace_back(K, K + 1);
+    }
+    const SectorEntry* se = sectors();
+    auto fills = [&]() {
+        const int64_t cs = se[file_sector].config_start;
+        const int64_t ce = cs + se[file_sector].config_count;
+        return std::any_of(runs.begin(), runs.end(),
+                           [&](const auto& k) { return k.first <= cs && k.second >= ce; });
+    };
+
+    switch (need) {
+        case Need::load:
+            bytes(h.off_threeorb_selector, 0,
+                  static_cast<uint64_t>(std::max<int64_t>(h.threeorb_selector_bytes, 0)));
+            bytes(h.off_fourorb_selector, 0,
+                  static_cast<uint64_t>(std::max<int64_t>(h.fourorb_selector_bytes, 0)));
+            items(h.off_threeorb_index, sizeof(coupling::ThreeOrbIndex), 0, h.n_threeorb_index);
+            items(h.off_cell_index, sizeof(CellIndex), 0, h.n_cell_index);
+            items(h.off_tile_palette, sizeof(Tile), 0, h.n_tile_palette);
+            row_ptr(h.off_diag_overlap_row_ptr, 0, h.n_configs);
+            row_ptr(h.off_spin_gamma_row_ptr, 0, h.n_configs);
+            break;
+        case Need::weights: {
+            const int64_t* rp = diag_overlap_row_ptr();
+            for (const auto& [k0, k1] : runs) {
+                items(h.off_weight_cell, sizeof(WeightCell), k0, k1);
+                items(h.off_config_meta, sizeof(ConfigMeta), k0, k1);
+                row_ptr(h.off_diag_overlap_row_ptr, k0, k1);
+                if (rp != nullptr)
+                    for_rows(diag_overlap_ref(), rp[k0], rp[k1]);
+            }
+            if (fills())
+                for (uint64_t off : {h.off_cell_window, h.offb_cell_window, h.off_cell_ref, h.offb_cell_ref,
+                                     h.off_term_window, h.offb_term_window, h.off_term_ref, h.offb_term_ref,
+                                     h.off_diag_factor_ref, h.offb_diag_factor_ref, h.off_factor,
+                                     h.off_coeff_palette, h.off_fon_value, h.off_fon_value_ref})
+                    whole(off);
+            break;
+        }
+        case Need::pairs: {
+            const int64_t* rp = pair_row_ptr();
+            const int64_t* ko = pair_key_j_row_off();
+            if (rp == nullptr) break;
+            const ForPool so = pair_stream_off();
+            const uint64_t s_lo = h.off_pair_stream, s_hi = h.off_pair_stream + h.pair_stream_bytes;
+            for (const auto& [k0, k1] : runs) {
+                row_ptr(h.off_pair_row_ptr, k0, k1);
+                row_ptr(h.off_pair_key_j_row_off, k0, k1);
+                if (ko != nullptr)
+                    bytes(h.off_pair_key_j, static_cast<uint64_t>(ko[k0]), static_cast<uint64_t>(ko[k1]));
+                const int64_t p0 = rp[k0], p1 = rp[k1];
+                if (p1 <= p0) continue;
+                for_rows(pair_shape_ref(), p0, p1);
+                for_rows(so, p0, p1);
+                if (so.empty() || h.off_pair_stream == 0) continue;
+                // The rows' varint blocks, and the 8 bytes past the last that fresh-lag reads touch.
+                uint64_t lo = static_cast<uint64_t>(so[p0]);
+                uint64_t hi = p1 == h.n_pairs ? s_hi : static_cast<uint64_t>(so[p1]);
+                if (hi < lo || lo < s_lo || hi > s_hi) lo = s_lo, hi = s_hi;
+                r.emplace_back(lo, hi + 8);
+            }
+            break;
+        }
+        case Need::couplings: {
+            if (!fills()) break;
+            const bool last = file_sector + 1 >= h.n_sectors;
+            const SectorEntry& b = se[file_sector];
+            const SectorEntry* nx = last ? nullptr : &se[file_sector + 1];
+            auto band = [&](uint64_t SectorEntry::*base_P, int64_t n_P) {
+                return std::pair<int64_t, int64_t>{static_cast<int64_t>(b.*base_P),
+                                                   last ? n_P : static_cast<int64_t>(nx->*base_P)};
+            };
+            auto value_rows = [&](uint64_t off, uint64_t offb, int64_t based, int64_t w0, int64_t w1,
+                                  uint64_t SectorEntry::*base_P, int64_t n_P) {
+                const auto [lo, hi] = band(base_P, n_P);
+                for_rows(for_pool(off, offb, based, {w0, w1}), lo, hi);
+            };
+            value_rows(h.off_msenergy_value, h.offb_msenergy_value, h.based_msenergy_value,
+                       h.w_msenergy_value_window, h.w_msenergy_value_coeff, &SectorEntry::base_msenergy_value,
+                       h.n_msenergy_value);
+            value_rows(h.off_threeorb_value, h.offb_threeorb_value, h.based_threeorb_value,
+                       h.w_threeorb_value_window, h.w_threeorb_value_coeff, &SectorEntry::base_threeorb_value,
+                       h.n_threeorb_value);
+            value_rows(h.off_fourorb_value, h.offb_fourorb_value, h.based_fourorb_value,
+                       h.w_fourorb_value_window, h.w_fourorb_value_coeff, &SectorEntry::base_fourorb_value,
+                       h.n_fourorb_value);
+            value_rows(h.off_overlap_value, h.offb_overlap_value, h.based_overlap_value,
+                       h.w_overlap_value_window, h.w_overlap_value_coeff, &SectorEntry::base_overlap_value,
+                       h.n_overlap_value);
+            {
+                const auto [lo, hi] = band(&SectorEntry::base_threeorb_index, h.n_threeorb_index);
+                items(h.off_threeorb_index, sizeof(coupling::ThreeOrbIndex), lo, hi);
+            }
+            {
+                const auto [lo, hi] = band(&SectorEntry::base_fourorb_index, h.n_fourorb_index);
+                items(h.off_fourorb_index, sizeof(coupling::FourOrbIndex), lo, hi);
+            }
+            // factor_window boundaries [base, end] of the sector's windows; factor_ref rows from
+            // the sector's base to the next one's, the last sector's to the last boundary.
+            const ForPool fw = factor_window();
+            const auto [w_lo, w_hi] = band(&SectorEntry::base_factor_window, h.n_factor_window);
+            for_rows(fw, w_lo, w_hi + 1);
+            const int64_t f_hi = !last ? static_cast<int64_t>(nx->base_factor_ref)
+                                       : fw.empty() ? 0 : fw[h.n_factor_window];
+            for_rows(factor_ref(), static_cast<int64_t>(b.base_factor_ref), f_hi);
+            break;
+        }
+        case Need::gamma:
+        case Need::spin_gamma: {
+            const bool spin = need == Need::spin_gamma;
+            const GammaBlocks g = spin ? spin_gamma_blocks() : gamma_blocks();
+            if (g.empty()) break;
+            const uint64_t off_rp = spin ? h.off_spin_gamma_row_ptr : h.off_gamma_row_ptr;
+            for (const auto& [k0, k1] : runs) {
+                row_ptr(off_rp, k0, k1);
+                for_rows(g.pool, g.row_ptr[k0], g.row_ptr[k1]);
+            }
+            break;
+        }
+        case Need::shared_dets:
+            for (uint64_t off : {h.off_shared_det_row_ptr, h.off_shared_det_holder, h.off_shared_det_term,
+                                 h.off_factor_window, h.offb_factor_window, h.off_factor_ref,
+                                 h.offb_factor_ref})
+                whole(off);
+            break;
+    }
+    blob->overlay(r);
+}
 
 namespace {
 
@@ -1001,6 +1376,7 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     }
     f.base = blob->data();
     f.blob = std::move(blob);
+    f.prefetch(CatalogFile::Need::load, 0);
     // Each selector value column starts past its region's index column.
     uint64_t off = h.off_threeorb_selector;
     if (h.n_threeorb_selector > 0) {
@@ -1289,7 +1665,8 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
 // request per catalog directory and stem touches the filesystem.
 const CatalogShelf& load_shelf(int N, int M, const std::vector<int>& units) {
     // Shelves are heap objects owned by the map, immutable after build; reads are
-    // lock-free.
+    // lock-free. The blob bytes are immutable; their backing pages change only by
+    // CatalogFile::prefetch overlays, which run where no reader is active.
     static std::mutex mtx;
     static std::map<std::string, std::unique_ptr<CatalogShelf>> registry;
 

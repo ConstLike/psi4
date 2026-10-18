@@ -683,6 +683,8 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     }
     std::vector<std::vector<double>> Ys(nT);
     if (nT == 0) return Ys;
+    si_cassette.prefetch(studio::CatalogFile::Need::pairs);
+    si_cassette.prefetch(studio::CatalogFile::Need::couplings);
     // The cassette's SI Hamiltonian (damped, pair slots) and overlap (blocked), built
     // at the same FON snapshot the targets were solved in; c and E_m are its
     // eigenpairs.
@@ -1100,6 +1102,8 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
     const int n_var = static_cast<int>(vars.size());
     table.n_var = n_var;
     if (n_var == 0) return table;
+    si_cassette.prefetch(studio::CatalogFile::Need::weights);
+    si_cassette.prefetch(studio::CatalogFile::Need::shared_dets);
 
     // dS_KK/dn_k of every config over vars; a variable of another run sector is
     // indexed unslotted, so its column stays zero.
@@ -1286,6 +1290,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     }
     std::vector<XResult> results(nT);
     if (nT == 0) return results;
+    si_cassette.prefetch(studio::CatalogFile::Need::pairs);
+    si_cassette.prefetch(studio::CatalogFile::Need::couplings);
     const int n_active = si_cassette.n_active_orbitals();
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;

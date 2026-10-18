@@ -51,6 +51,8 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     out.n_si     = static_cast<int>(si_cassette.K_indices.size());
     out.n_active = si_cassette.n_active_orbitals();
     if (out.n_si < 1) return out;
+    si_cassette.prefetch(channel == Channel::Spin ? studio::CatalogFile::Need::spin_gamma
+                                                  : studio::CatalogFile::Need::gamma);
 
     const int n_si  = out.n_si;
     const int N_act = out.n_active;

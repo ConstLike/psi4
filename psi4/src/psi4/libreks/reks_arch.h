@@ -37,6 +37,7 @@
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -810,6 +811,26 @@ struct CatalogFile {
     /// empty when l_run is.
     std::vector<CellIndex> cell_index_run;
 
+    /// Catalog sections prefetch reads, by need:
+    ///   load         selector regions, threeorb_index, cell_index, tile_palette, diagonal
+    ///                overlap and spin-density row pointers, whole;
+    ///   weights      weight cells, config meta and diagonal overlap rows of the configs; when
+    ///                they fill their sector, also the block pools, factor, coefficient palette
+    ///                and FON value pools, whole;
+    ///   pairs        pair rows of the configs: row pointer, key stream and row offsets, shape
+    ///                ref, stream offsets, stream;
+    ///   couplings    when the configs fill their sector: its band of the value and index
+    ///                pools, factor_window and factor_ref;
+    ///   gamma        transition-RDM blocks of the configs; spin_gamma the spin-density blocks;
+    ///   shared_dets  shared-determinant tables, factor_window and factor_ref, whole.
+    enum class Need { load, weights, pairs, couplings, gamma, spin_gamma, shared_dets };
+    /// Reads the sections `need` names into process memory with parallel pread; base and
+    /// every offset stay as they are, and a byte no request covers reads from the file
+    /// mapping. file_K: ascending configs of file sector file_sector, in file numbering;
+    /// load and shared_dets read neither. Called where no reader of the blob is active;
+    /// throws inside a parallel region.
+    void prefetch(Need need, int file_sector, std::span<const int> file_K = {}) const;
+
     /// An empty pool is stored at offset 0 and reads as null.
     template <class T>
     const T* pool(uint64_t off) const {
@@ -1251,6 +1272,16 @@ Catalog make_catalog(int N, int M);
 /// 2S = 0 sector with zero generations, for a run whose SA ensemble is only
 /// SA_REKS_EXTRA determinants. Needs no installed blob.
 Catalog make_empty_catalog(int N, int M);
+
+/// Process-wide totals of CatalogFile::prefetch: bytes newly read, requested bytes already
+/// in memory, anonymous mappings made, wall seconds of the reads.
+struct CatalogIoTotals {
+    int64_t bytes_new   = 0;
+    int64_t bytes_again = 0;
+    int64_t mappings    = 0;
+    double  seconds     = 0.0;
+};
+CatalogIoTotals catalog_io_totals();
 
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
 /// 4->'w', 5->'x', 6->'y', 7->'z'. Throws if gen is outside [0, kMaxGen).

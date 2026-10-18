@@ -170,6 +170,11 @@ Cassette make_cassette(Catalog                 catalog,
             }
         if (c.sector_span_ >= 0) c.catalog_.bind(c.sector_span_);
     }
+    // SI role: weight and pair sections of the configs are loaded into memory up front.
+    if (role == CassetteRole::SI) {
+        c.prefetch(CatalogFile::Need::weights);
+        c.prefetch(CatalogFile::Need::pairs);
+    }
     const std::vector<CatalogFile>& files = catalog.shelf().files;
     for (const CatalogFile& f : files) c.file_pools_.push_back(f.block_pools());
     c.miss_ = std::make_shared<Cassette::MissCache>();
@@ -538,6 +543,23 @@ int Cassette::n_orbitals_per_geminal() const {
     int widest = 0;
     for (int w : geminal_widths) widest = std::max(widest, w);
     return widest;
+}
+
+void Cassette::prefetch(CatalogFile::Need need) const {
+    if (K_indices.empty()) return;
+    const CatalogShelf& shelf = catalog_.shelf();
+    // File configs of each shelf sector, ascending.
+    std::vector<std::vector<int>> file_K(shelf.sectors.size());
+    for (int K : K_indices) {
+        const int b = shelf.sector_of_config(K);
+        file_K[b].push_back(K - shelf.files[shelf.sectors[b].file].k_shift);
+    }
+    for (size_t b = 0; b < file_K.size(); ++b) {
+        if (file_K[b].empty()) continue;
+        std::sort(file_K[b].begin(), file_K[b].end());
+        const ShelfSector& s = shelf.sectors[b];
+        shelf.files[s.file].prefetch(need, s.file_sector, file_K[b]);
+    }
 }
 
 const Tile& Cassette::tile(int i) const {
