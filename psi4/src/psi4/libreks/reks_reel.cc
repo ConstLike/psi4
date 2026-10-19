@@ -28,6 +28,8 @@
 
 #include "reks_reel.h"
 
+#include <algorithm>
+
 namespace psi {
 namespace reks {
 namespace studio {
@@ -117,13 +119,22 @@ void release_fock_workspace(Reel& reel) {
     reel.trah_Ca_act_rot.reset();
 }
 
-void release_workspace(Reel& reel) {
-    release_fock_workspace(reel);
+void release_fock_act(Reel& reel) {
+    std::vector<double>().swap(reel.fock_act);
+    std::fill(reel.fock_act_row.begin(), reel.fock_act_row.end(), -1);
+}
 
+void release_vxc_rows(Reel& reel) {
     reel.Vxc_arows_a_L.clear();
     reel.Vxc_arows_b_L.clear();
     reel.Vxc_crows_a_L.clear();
     reel.Vxc_crows_b_L.clear();
+}
+
+void release_workspace(Reel& reel) {
+    release_fock_workspace(reel);
+    release_fock_act(reel);
+    release_vxc_rows(reel);
 
     reel.F_MO_diag_a_L.clear();
     reel.F_MO_diag_b_L.clear();

@@ -189,17 +189,20 @@ void allocate_reel(Reel& reel,
                    int n_extra = 0);
 
 /// Drops the AO-sized Fock-build workspace: JK cache, XC accumulators, Fock
-/// accumulators and buffers, coupling Fock, core density, TRAH buffers. Nothing
-/// past the last Fock build reads them: the CP-REKS response works off its own
-/// MO Fock cache (cpreks::build_fock_cache_mo) and calls this right after
-/// forming it, so the SCF's AO state does not sit under the solve.
+/// accumulators and buffers, coupling Fock, core density, TRAH buffers.
+/// Precondition: no further Fock build reads them.
 void release_fock_workspace(Reel& reel);
 
-/// Drops the whole SCF workspace once the energy phase (SI, properties,
-/// response) is over: the Fock-build workspace above, the per-L Vxc stores and
-/// the MO diagonals. The record stays: Ca snapshot, FONs, E_L, C_L,
-/// lagrangians, fock_act, F_MO active rows and F_acc_MO (the SA gradient reads
-/// the last three through build_generalized_fock).
+/// Drops the active Fock blocks (fock_act) and resets fock_act_row to -1.
+/// Precondition: the SI Hamiltonian build and cpreks::assemble_fon_rhs are done.
+void release_fock_act(Reel& reel);
+
+/// Drops the per-L MO XC rows (Vxc_arows, Vxc_crows) of every L.
+void release_vxc_rows(Reel& reel);
+
+/// Drops the whole SCF workspace: release_fock_workspace, release_fock_act,
+/// release_vxc_rows and the MO diagonals. Kept: Ca snapshot, FONs, E_L, C_L,
+/// lagrangians, F_MO active rows and F_acc_MO (read by build_generalized_fock).
 void release_workspace(Reel& reel);
 
 }  // namespace studio

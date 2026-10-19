@@ -1511,11 +1511,12 @@ void REKS::finalize() {
     if (si_gradient_follows || properties_ordered) {
         sweep_targets_ = build_response_data(si_gradient_follows);
         if (reports(4)) log_post_scf_summary("response");
+    } else {
+        // Above kSIMatrixMaxActive active orbitals the SI pair slots are released.
+        for (size_t k = 0; k < si_results_.size(); ++k)
+            if (si_cassettes_[k].n_active_orbitals() > reks::kSIMatrixMaxActive)
+                si_results_[k].hamiltonian.release_pairs();
     }
-    // Above kSIMatrixMaxActive active orbitals the SI pair slots are released.
-    for (size_t k = 0; k < si_results_.size(); ++k)
-        if (si_cassettes_[k].n_active_orbitals() > reks::kSIMatrixMaxActive)
-            si_results_[k].hamiltonian.release_pairs();
     post_si_reuse_ = PostSiReuse{};
     if (si_gradient_follows) {
         // The gradient's DF engine fits with (A|B)^-1/2 applied twice, at the SCF's fitting
@@ -4584,6 +4585,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
         solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, si_pools_, reel_,
         eri_pool, functional_->x_alpha(), std::move(pair_w));
+    reks::studio::release_fock_act(reel_);
     _ss_gay.release();
 
     // Every weighted Fock of the response is a class-row pattern over the global
@@ -4609,6 +4611,15 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             xrs[solve_deck.targets.size() + p] = reks::cpreks::residual_source(
                 rot, nmo, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
     }
+    // Frees the SI pair slots and the F_MO rows of microstates outside the SA set.
+    for (size_t k = 0; k < si_results_.size(); ++k)
+        if (si_cassettes_[k].n_active_orbitals() > reks::kSIMatrixMaxActive)
+            si_results_[k].hamiltonian.release_pairs();
+    for (int L = 0; L < sa_cassette_.n_total_microstates(); ++L)
+        if (!sa_cassette_.active(L)) {
+            reel_.F_MO_arows_a_L[L].reset();
+            reel_.F_MO_arows_b_L[L].reset();
+        }
     _ss_gxd.release();
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
@@ -4696,11 +4707,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                                   std::move(set));
     if (ms_xc_) aeff.set_memo(ms_xc_->kernel_memo());
     aeff.set_stage_bucket(stage_bucket());
-    // The engine holds the SA pattern's XC matrices in MO form and the book its
-    // class rows; the AO matrices and the key core rows they came from are done.
+    // Frees the AO XC matrices and per-L XC rows (the engine holds the MO form,
+    // the book the class rows).
     book.ao_xc.clear();
-    reel_.Vxc_crows_a_L.clear();
-    reel_.Vxc_crows_b_L.clear();
+    reks::studio::release_vxc_rows(reel_);
     _ss_gen.release();
     _ss_gfs.release();
 
