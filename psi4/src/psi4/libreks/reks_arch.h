@@ -812,8 +812,8 @@ struct CatalogFile {
     std::vector<CellIndex> cell_index_run;
 
     /// Catalog sections prefetch reads, by need:
-    ///   load         selector regions, threeorb_index, cell_index, tile_palette, diagonal
-    ///                overlap and spin-density row pointers, whole;
+    ///   load         threeorb_index, cell_index, tile_palette, diagonal overlap and
+    ///                spin-density row pointers, whole;
     ///   weights      weight cells, config meta and diagonal overlap rows of the configs; when
     ///                they fill their sector, also the block pools, factor, coefficient palette
     ///                and FON value pools, whole;
@@ -830,6 +830,9 @@ struct CatalogFile {
     /// load and shared_dets read neither. Called where no reader of the blob is active;
     /// throws inside a parallel region.
     void prefetch(Need need, int file_sector, std::span<const int> file_K = {}) const;
+    /// Bytes [lo, hi) of the blob in a heap buffer followed by 8 zero bytes, read with
+    /// parallel pread. Called outside a parallel region.
+    std::vector<uint8_t, DefaultInitAllocator<uint8_t>> read_bytes(uint64_t lo, uint64_t hi) const;
 
     /// An empty pool is stored at offset 0 and reads as null.
     template <class T>

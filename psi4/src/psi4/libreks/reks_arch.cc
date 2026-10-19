@@ -587,40 +587,7 @@ class MappedBlob {
                                              " bytes at offset " + std::to_string(lo) + " failed (" +
                                              std::strerror(e) + ")");
             }
-        std::vector<Range> chunks;
-        for (const auto& [lo, hi] : fresh)
-            for (uint64_t a = lo; a < hi;) {
-                const uint64_t b = std::min(hi, (a / kChunk + 1) * kChunk);
-                chunks.emplace_back(a, b);
-                a = b;
-            }
-        // err[c]: errno of chunk c's failed read, -1 when the file ends inside the chunk;
-        // reached[c]: the file offset its reads got to.
-        const long long n_chunks = static_cast<long long>(chunks.size());
-        std::vector<int>      err(chunks.size(), 0);
-        std::vector<uint64_t> reached(chunks.size(), 0);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (long long c = 0; c < n_chunks; ++c) {
-            uint64_t o = chunks[c].first;
-            const uint64_t end = std::min<uint64_t>(chunks[c].second, n_);
-            while (o < end) {
-                const ssize_t r = ::pread(fd_, p + o, end - o, static_cast<off_t>(o));
-                if (r < 0 && errno == EINTR) continue;
-                if (r <= 0) {
-                    err[c] = r < 0 ? errno : -1;
-                    break;
-                }
-                o += static_cast<uint64_t>(r);
-            }
-            reached[c] = o;
-        }
-        for (size_t c = 0; c < chunks.size(); ++c)
-            if (err[c] != 0)
-                restore_and_throw(fresh, err[c] < 0
-                                             ? "the file is shorter than its mapping at offset " +
-                                                   std::to_string(reached[c])
-                                             : "pread at offset " + std::to_string(reached[c]) +
-                                                   " failed (" + std::strerror(err[c]) + ")");
+        if (const std::string why = pread_into(fresh, p, 0); !why.empty()) restore_and_throw(fresh, why);
         for (const auto& [lo, hi] : fresh)
             if (::mprotect(p + lo, hi - lo, PROT_READ) != 0) {
                 const int e = errno;
@@ -645,11 +612,70 @@ class MappedBlob {
 #endif
     }
 
+    // Bytes [lo, min(hi, n_)) of the blob in a heap buffer followed by 8 zero bytes (the
+    // varint decoders read 8 bytes past a region): parallel pread from the file, or a copy
+    // of a heap blob. Called outside a parallel region.
+    std::vector<uint8_t, DefaultInitAllocator<uint8_t>> read(uint64_t lo, uint64_t hi) const {
+        hi = std::min<uint64_t>(hi, n_);
+        if (hi <= lo) hi = lo;
+        std::vector<uint8_t, DefaultInitAllocator<uint8_t>> buf(hi - lo + 8);
+        std::fill_n(buf.data() + (hi - lo), 8, uint8_t{0});
+        if (hi == lo) return buf;
+#ifndef _MSC_VER
+        if (fd_ >= 0) {
+            if (const std::string why = pread_into({{lo, hi}}, buf.data(), lo); !why.empty())
+                throw PSIEXCEPTION("REKS catalog blob " + path_ + ": " + why);
+            return buf;
+        }
+#endif
+        std::memcpy(buf.data(), p_ + lo, hi - lo);
+        return buf;
+    }
+
     const uint8_t* data() const { return p_; }
     size_t         size() const { return n_; }
 
   private:
 #ifndef _MSC_VER
+    // File bytes [a, b) of every range of rs into dst + (a - origin): chunks cut at
+    // multiples of kChunk, one parallel pread loop over all of them, each chunk retried on
+    // EINTR and continued on short reads. Returns why the first failing chunk failed, or "".
+    std::string pread_into(const std::vector<Range>& rs, uint8_t* dst, uint64_t origin) const {
+        std::vector<Range> chunks;
+        for (const auto& [lo, hi] : rs)
+            for (uint64_t a = lo; a < hi;) {
+                const uint64_t b = std::min(hi, (a / kChunk + 1) * kChunk);
+                chunks.emplace_back(a, b);
+                a = b;
+            }
+        // err[c]: errno of chunk c's failed read, -1 when the file ends inside the chunk;
+        // reached[c]: the file offset its reads got to.
+        const long long n_chunks = static_cast<long long>(chunks.size());
+        std::vector<int>      err(chunks.size(), 0);
+        std::vector<uint64_t> reached(chunks.size(), 0);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long c = 0; c < n_chunks; ++c) {
+            uint64_t o = chunks[c].first;
+            const uint64_t end = std::min<uint64_t>(chunks[c].second, n_);
+            while (o < end) {
+                const ssize_t r = ::pread(fd_, dst + (o - origin), end - o, static_cast<off_t>(o));
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) {
+                    err[c] = r < 0 ? errno : -1;
+                    break;
+                }
+                o += static_cast<uint64_t>(r);
+            }
+            reached[c] = o;
+        }
+        for (size_t c = 0; c < chunks.size(); ++c)
+            if (err[c] != 0)
+                return err[c] < 0 ? "the file is shorter than its mapping at offset " + std::to_string(reached[c])
+                                  : "pread at offset " + std::to_string(reached[c]) + " failed (" +
+                                        std::strerror(err[c]) + ")";
+        return {};
+    }
+
     // Maps every range of iv back from the file, then throws `why`. A range left unmapped
     // would leave pointers into the blob dangling, so a failed restore aborts.
     [[noreturn]] void restore_and_throw(const std::vector<Range>& iv, const std::string& why) const {
@@ -773,10 +799,6 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
 
     switch (need) {
         case Need::load:
-            bytes(h.off_threeorb_selector, 0,
-                  static_cast<uint64_t>(std::max<int64_t>(h.threeorb_selector_bytes, 0)));
-            bytes(h.off_fourorb_selector, 0,
-                  static_cast<uint64_t>(std::max<int64_t>(h.fourorb_selector_bytes, 0)));
             items(h.off_threeorb_index, sizeof(coupling::ThreeOrbIndex), 0, h.n_threeorb_index);
             items(h.off_cell_index, sizeof(CellIndex), 0, h.n_cell_index);
             items(h.off_tile_palette, sizeof(Tile), 0, h.n_tile_palette);
@@ -888,6 +910,10 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
             break;
     }
     blob->overlay(r);
+}
+
+std::vector<uint8_t, DefaultInitAllocator<uint8_t>> CatalogFile::read_bytes(uint64_t lo, uint64_t hi) const {
+    return blob->read(lo, hi);
 }
 
 namespace {
@@ -1130,7 +1156,6 @@ uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long row
 
 SelectorPacks decode_selector_packs(const Catalog& cat) {
     const CatalogFile& f    = cat.file();
-    const uint8_t*     base = f.base;
     const CatalogData* h    = &f.hdr;
     const SectorEntry* se   = f.sectors();
     const int b = cat.file_sector();
@@ -1146,13 +1171,14 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
                                        : static_cast<long long>(se[b + 1].base_fourorb_selector);
 
     // Each region holds the index column, then the value column at the offset found at
-    // load. Four tasks: the index and the value column of each region.
+    // load; it is decoded from a heap copy (src), offsets relative to the region start.
     struct Region {
         long long rows, lo, hi;       // column length; decoded rows [lo, hi)
         uint64_t  off, voff, stop;    // index / value column offsets; region end per header
         SelectorColumns* out;
         uint64_t  end;                // value column end as decoded
         int       n_index;
+        std::vector<uint8_t, DefaultInitAllocator<uint8_t>> src;
     };
     // Index ids lie in [0, n_index), value ids in [0, n_value): an index column is held in
     // uint16 when n_index fits it, a value column in int64 only when n_value exceeds uint32.
@@ -1163,14 +1189,16 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     p.fourorb.narrow  = h->n_fourorb_index <= kNarrowMax;
     p.threeorb.wide   = h->n_threeorb_value >= kWideMin;
     p.fourorb.wide    = h->n_fourorb_value >= kWideMin;
+    const uint64_t b3 = static_cast<uint64_t>(std::max<int64_t>(h->threeorb_selector_bytes, 0));
+    const uint64_t b4 = static_cast<uint64_t>(std::max<int64_t>(h->fourorb_selector_bytes, 0));
     Region reg[2] = {
-        {h->n_threeorb_selector, threeorb_lo, threeorb_hi, h->off_threeorb_selector,
-         f.threeorb_value_off, h->off_threeorb_selector + h->threeorb_selector_bytes,
-         &p.threeorb, 0, 0},
-        {h->n_fourorb_selector, fourorb_lo, fourorb_hi, h->off_fourorb_selector,
-         f.fourorb_value_off, h->off_fourorb_selector + h->fourorb_selector_bytes,
-         &p.fourorb, 0, 0}};
+        {h->n_threeorb_selector, threeorb_lo, threeorb_hi, 0, f.threeorb_value_off - h->off_threeorb_selector,
+         b3, &p.threeorb, 0, 0, {}},
+        {h->n_fourorb_selector, fourorb_lo, fourorb_hi, 0, f.fourorb_value_off - h->off_fourorb_selector,
+         b4, &p.fourorb, 0, 0, {}}};
     auto active = [](const Region& g) { return g.rows > 0 && g.hi > g.lo; };
+    if (active(reg[0])) reg[0].src = f.read_bytes(h->off_threeorb_selector, h->off_threeorb_selector + b3);
+    if (active(reg[1])) reg[1].src = f.read_bytes(h->off_fourorb_selector, h->off_fourorb_selector + b4);
     // Task t: region t/2; even t decodes the index column and sets n_index = 1 + max id,
     // odd t decodes the value column.
 #pragma omp parallel for schedule(static, 1)
@@ -1181,7 +1209,7 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
             // Local accumulator: the int member g.n_index may alias the int column and
             // would force a store per row.
             auto index_max = [&](auto& col) {
-                decode_selector_column(base, g.off, g.rows, false, g.lo, g.hi, col);
+                decode_selector_column(g.src.data(), g.off, g.rows, false, g.lo, g.hi, col);
                 int m = 0;
                 for (int id : col) m = std::max(m, id + 1);
                 return m;
@@ -1189,8 +1217,8 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
             g.n_index = g.out->narrow ? index_max(g.out->index16) : index_max(g.out->index32);
         } else {
             g.end = g.out->wide
-                        ? decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value64)
-                        : decode_selector_column(base, g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
+                        ? decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value64)
+                        : decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
         }
     }
     // A value column decoded to its last row ends where the header says the region does.
@@ -1356,19 +1384,20 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     if (std::max(h.n_threeorb_index, h.n_fourorb_index) > std::numeric_limits<int>::max())
         throw PSIEXCEPTION(what + "an index pool exceeds the int range of selector index ids");
     validate_for_pools(&h, f.path);
-    // Fresh-lag tokens are read as 8-byte words and selector steps two bytes at a time:
-    // 8 readable bytes must follow the pair stream and the selector regions. A small file
-    // whose region ends closer to its end is held as a heap copy padded with 8 zero bytes.
+    // Fresh-lag tokens are read as 8-byte words: 8 readable bytes must follow the pair
+    // stream. A small file whose stream ends closer to its end is held as a heap copy padded
+    // with 8 zero bytes. The selector regions are decoded from padded heap copies (read_bytes).
+    const uint64_t stream_end = h.pair_stream_bytes > 0 ? h.off_pair_stream + h.pair_stream_bytes : 0;
     const uint64_t end = std::max({
-        h.pair_stream_bytes > 0 ? h.off_pair_stream + h.pair_stream_bytes : 0,
+        stream_end,
         h.threeorb_selector_bytes > 0
             ? h.off_threeorb_selector + static_cast<uint64_t>(h.threeorb_selector_bytes) : 0,
         h.fourorb_selector_bytes > 0
             ? h.off_fourorb_selector + static_cast<uint64_t>(h.fourorb_selector_bytes) : 0});
     if (end > blob->size()) throw PSIEXCEPTION(what + "a varint region runs past the blob end");
-    if (end + 8 > blob->size()) {
+    if (stream_end + 8 > blob->size()) {
         if (blob->size() > kPadMaxBytes)
-            throw PSIEXCEPTION(what + "a varint region ends within 8 bytes of the file end; a file "
+            throw PSIEXCEPTION(what + "the pair stream ends within 8 bytes of the file end; a file "
                                "of " + std::to_string(blob->size()) + " bytes is not copied to pad it");
         std::vector<uint8_t> padded(blob->size() + 8, 0);
         std::memcpy(padded.data(), blob->data(), blob->size());
@@ -1377,17 +1406,20 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     f.base = blob->data();
     f.blob = std::move(blob);
     f.prefetch(CatalogFile::Need::load, 0);
-    // Each selector value column starts past its region's index column.
-    uint64_t off = h.off_threeorb_selector;
-    if (h.n_threeorb_selector > 0) {
-        decode_lz_column<int>(f.base, off, h.n_threeorb_selector, false, 0, true, nullptr);
-        f.threeorb_value_off = off;
-    }
-    off = h.off_fourorb_selector;
-    if (h.n_fourorb_selector > 0) {
-        decode_lz_column<int>(f.base, off, h.n_fourorb_selector, false, 0, true, nullptr);
-        f.fourorb_value_off = off;
-    }
+    // Each selector value column starts past its region's index column; the index column
+    // is parsed from a heap copy of the region, offsets relative to its start.
+    auto value_column_off = [&](uint64_t region, int64_t bytes, long long rows) {
+        const auto buf = f.read_bytes(region, region + static_cast<uint64_t>(std::max<int64_t>(bytes, 0)));
+        uint64_t off = 0;
+        decode_lz_column<int>(buf.data(), off, rows, false, 0, true, nullptr);
+        return region + off;
+    };
+    if (h.n_threeorb_selector > 0)
+        f.threeorb_value_off =
+            value_column_off(h.off_threeorb_selector, h.threeorb_selector_bytes, h.n_threeorb_selector);
+    if (h.n_fourorb_selector > 0)
+        f.fourorb_value_off =
+            value_column_off(h.off_fourorb_selector, h.fourorb_selector_bytes, h.n_fourorb_selector);
     decode_records(f);
 
     // Every three-orbital index row: halves on catalog microstates with spin codes in
