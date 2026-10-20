@@ -126,13 +126,9 @@ struct Reel {
 
     /// Per-microstate XC (grid-direct): MO quantities of C^T V_xc^L C, active rows
     /// only; the full AO V_xc^L is never formed. Vxc_arows shares F_MO_arows' MO
-    /// column window, sized lazily per-L at first Fock build. Vxc_crows are the core
-    /// rows over the same window, filled only when requested (want_core_rows);
-    /// null otherwise.
-    std::vector<SharedMatrix>        Vxc_arows_a_L;  ///< [L] n_active x mo_width
-    std::vector<SharedMatrix>        Vxc_arows_b_L;
-    std::vector<SharedMatrix>        Vxc_crows_a_L;  ///< [L] Ncore x mo_width, or null
-    std::vector<SharedMatrix>        Vxc_crows_b_L;
+    /// column window, sized lazily per-L at first Fock build.
+    std::vector<SharedMatrix> Vxc_arows_a_L;  ///< [L] n_active x mo_width
+    std::vector<SharedMatrix> Vxc_arows_b_L;
     std::vector<double>       E_xc_L;
 
     /// C_L-weighted, spin-summed AO back-projection Sum_L C_L (V_xc^L_a + V_xc^L_b).
@@ -153,7 +149,7 @@ struct Reel {
     /// size = 2^M (M = active orbital count); only the referenced patterns are filled.
     std::vector<double> base_density_e1;
 
-    /// JK cache (lazy: null until first build)
+    /// JK cache; null until first build.
     SharedMatrix              J_core;
     SharedMatrix              K_core;
     SharedMatrix              wK_core;
@@ -179,7 +175,7 @@ struct Reel {
 
 /// n_extra extends every per-L array to n_microstates + n_extra; L >= n_microstates
 /// are the runtime SA extra determinants. Catalog-derived sizes (base_density_e1,
-/// lagrangians) are unchanged. MO-sized objects (F_MO_diag/arows, Vxc_arows/crows,
+/// lagrangians) are unchanged. MO-sized objects (F_MO_diag/arows, Vxc_arows,
 /// F_acc_MO, F_reks_MO) are sized lazily at first Fock build, since nmo is set
 /// only after form_Shalf.
 void allocate_reel(Reel& reel,
@@ -197,11 +193,12 @@ void release_fock_workspace(Reel& reel);
 /// Precondition: the SI Hamiltonian build and cpreks::assemble_fon_rhs are done.
 void release_fock_act(Reel& reel);
 
-/// Drops the per-L MO XC rows (Vxc_arows, Vxc_crows) of every L.
+/// Drops the per-L MO XC rows (Vxc_arows) of every L.
 void release_vxc_rows(Reel& reel);
 
 /// Drops the whole SCF workspace: release_fock_workspace, release_fock_act,
-/// release_vxc_rows and the MO diagonals. Kept: Ca snapshot, FONs, E_L, C_L,
+/// release_vxc_rows and the MO diagonals (F_MO_diag, slot_diag, pair_k, curv_diag).
+/// Kept: Ca snapshot, FONs, E_L, C_L,
 /// lagrangians, F_MO active rows and F_acc_MO (read by build_generalized_fock).
 void release_workspace(Reel& reel);
 

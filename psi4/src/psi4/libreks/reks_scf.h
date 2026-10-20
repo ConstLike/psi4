@@ -179,7 +179,6 @@ void build_jk_cache(
 
 /// Per-L grid-direct microstate XC, without forming a per-L AO V_xc:
 ///   reel.Vxc_arows_a/b_L = active rows of C^T V_xc^L C
-///   reel.Vxc_crows_a/b_L = core rows of C^T V_xc^L C (want_core_rows only)
 ///   reel.tr_D_Vxc_a/b_L  = tr(rho^L_s V_xc^L_s)
 ///   reel.E_xc_L          = grid quadrature XC energy
 /// Accumulates the C_L-weighted AO back-projection Sum_L C_L (V_xc^L_a + V_xc^L_b) into
@@ -201,8 +200,6 @@ void build_jk_cache(
 /// takes the full row (0, nmo), every other pool the active block (Ncore, n_active).
 /// `want_v_acc` writes reel.V_acc_xc, `want_R_acc` reel.Vxc_R; without both the
 /// grid sweep drops the whole AO back-projection.
-/// `want_core_rows` also fills reel.Vxc_crows_{a,b}_L (the core rows over the same
-/// window) for the listed microstates; it needs a window beyond the active block.
 void build_microstate_xc(
     studio::Reel&                   reel,
     const studio::Cassette&         sa_cassette,
@@ -216,8 +213,7 @@ void build_microstate_xc(
     int                           mo_lo,
     int                           mo_width,
     bool                          want_v_acc,
-    bool                          want_R_acc,
-    bool                          want_core_rows = false);
+    bool                          want_R_acc);
 
 /// Which exchange terms enter the Fock, and at what scale.
 struct FockExchangePolicy {
@@ -261,9 +257,9 @@ void add_exchange_pattern(SharedMatrix out, const studio::Reel& reel,
 /// `want_R_acc`.
 ///
 /// Pre:
-///   reel.Ca_fock_transform = clone of the Fock-basis Ca (set by caller).
-///   reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act populated by
-///     scf::build_jk_cache.
+///   reel.Ca_fock_transform = clone of the Fock-basis Ca.
+///   reel.J_core/.K_core/.wK_core/.J_act/.K_act/.wK_act populated
+///     (scf::build_jk_cache).
 ///   reel.Vxc_arows_a/b_L populated for those L's by build_microstate_xc when
 ///     functional.needs_xc(); with want_curvature also reel.V_acc_xc and reel.Vxc_R.
 ///   D_core = C_core C_core^T over the FIRST Ncore columns of
@@ -293,26 +289,22 @@ void build_sa_focks_MO(
     int                                mo_lo,
     int                                mo_width);
 
-/// Post-SCF: fills the per-L Fock cache for si_cassettes' microstates not in
-/// the SA cassette's active set, occupation read via sa_cassette. Reuses the
-/// JK cache from the last SCF iteration (Ca/Da unchanged); no build_jk_cache
-/// call. Built over the active MO window with no MO diagonal; the active
-/// blocks are stored in reel.fock_act and the per-L rows released before return.
+/// Fills the per-L Fock cache for si_cassettes' microstates not in the SA
+/// cassette's active set, occupation read via sa_cassette. Uses the existing JK
+/// cache (Ca/Da unchanged); no build_jk_cache call. The MO Fock rows are built
+/// over the active block only, MO window [Ncore, Ncore + n_active), with no MO
+/// diagonal.
 ///
 /// Pre:
-///   reel.Ca_fock_transform: SCF-snapshot Ca (set per SCF iter by caller);
-///     shared MO basis for SA and SI L's.
-///   reel JK cache (J_core/J_act/...) valid from the last SCF iteration.
+///   reel.Ca_fock_transform: the Ca of the JK cache; shared MO basis for SA and
+///     SI L's.
+///   reel JK cache (J_core/J_act/...) valid for that Ca.
 /// Post:
 ///   reel.fock_act_row[L] / reel.fock_act carry the active Fock blocks of both spins
 ///   for each si_cassette microstate not in the SA cassette's active set;
 ///   reel.E_Fa/Fb_L, reel.E_xc_L, reel.tr_D_Vxc_*_L filled for them.
 ///   reel.F_MO_*/Vxc_* rows of those L's released again.
 ///   reel.temp_buffer clobbered.
-/// keep_full_mo_rows: build these microstates' MO Fock rows over the whole MO range
-/// and leave them in the Reel. The energy tract needs only the active blocks, which
-/// reel.fock_act keeps, so it releases the rows; the analytic SI gradient's rotation
-/// channel reads F_MO_arows_*[L](p, v) for every MO v and needs them retained.
 void fill_missing_si_focks(
     studio::Reel&                          reel,
     const studio::Cassette&                sa_cassette,
@@ -323,8 +315,7 @@ void fill_missing_si_focks(
     const SharedMatrix&                Ca_full,
     const std::vector<int>&            active_mo,
     psi::JK&                           jk,
-    const SharedMatrix&                H,
-    bool                               keep_full_mo_rows);
+    const SharedMatrix&                H);
 
 /// Populate E_L[Ls] for catalog L's listed in cassette.microstates_active
 /// but NOT in the SA cassette's active set, from cached per-L Fock and XC
@@ -332,7 +323,7 @@ void fill_missing_si_focks(
 ///
 /// Pre:
 ///   reel.E_Fa_L / .E_Fb_L / .tr_D_Vxc_a/b_L sized n_total_microstates and
-///   populated for SI L's by scf::build_sa_focks_MO + build_microstate_xc.
+///   populated for SI L's (build_sa_focks_MO + build_microstate_xc).
 ///   reel.E_xc_L sized n_total_microstates when needs_xc.
 ///   reel.base_density_e1 indexed by occupation bitmask (size 2^n_active_orbitals),
 ///   populated by scf::build_base_densities.

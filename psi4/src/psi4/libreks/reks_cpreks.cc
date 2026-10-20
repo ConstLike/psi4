@@ -1236,6 +1236,61 @@ inline void add_rot(std::vector<double>& X, const RotationSpace& rot, int nmo,
     }
 }
 
+// Scalar weights of the (L, spin)-weighted Fock sum over the JK cache elements:
+//   F = sumV (H + 2 J_core) + sum_i wJ[i] J_act[i]
+//     - exchange(core: sumV; active i: wK[i]), per the policy,
+// sumV = sum_L (V_a + V_b), wJ[i] = sum_L (V_a + V_b)(n^a_i + n^b_i), wK[i] =
+// sum_L (V_a n^a_i + V_b n^b_i). V_a / V_b run over the global L space (catalog +
+// extras), read through the SA cassette.
+struct PatternWeights {
+    double sumV = 0.0;
+    std::vector<double> wJ, wK;
+};
+
+PatternWeights pattern_weights(const studio::Cassette& sa_cassette, int n_active,
+                               const std::vector<double>& V_a, const std::vector<double>& V_b) {
+    PatternWeights w;
+    w.wJ.assign(static_cast<size_t>(n_active), 0.0);
+    w.wK.assign(static_cast<size_t>(n_active), 0.0);
+    for (size_t L = 0; L < V_a.size(); ++L) {
+        const double va = V_a[L];
+        const double vb = V_b[L];
+        if (va == 0.0 && vb == 0.0) continue;
+        const auto& m = sa_cassette.microstate(static_cast<int>(L));
+        w.sumV += va + vb;
+        for (int i = 0; i < n_active; ++i) {
+            w.wJ[i] += (va + vb) * (m.alpha[i] + m.beta[i]);
+            w.wK[i] += va * m.alpha[i] + vb * m.beta[i];
+        }
+    }
+    return w;
+}
+
+// Rows [row_lo, row_hi) of the weighted Fock combination of the MO cache elements,
+// written to out (row-major, nmo columns, row_lo at out[0]).
+void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int Ncore,
+             const PatternWeights& w, int row_lo, int row_hi, double* out) {
+    const int nmo = cache.H->colspi()[0];
+    const size_t n = static_cast<size_t>(row_hi - row_lo) * nmo;
+    const int n_active = static_cast<int>(cache.J_act.size());
+    auto row0 = [&](const SharedMatrix& M) { return M->pointer(0)[row_lo]; };
+    std::fill(out, out + n, 0.0);
+    C_DAXPY(n, w.sumV, row0(cache.H), 1, out, 1);
+    if (Ncore > 0 && cache.J_core) C_DAXPY(n, 2.0 * w.sumV, row0(cache.J_core), 1, out, 1);
+    for (int i = 0; i < n_active; ++i)
+        if (w.wJ[i] != 0.0) C_DAXPY(n, w.wJ[i], row0(cache.J_act[i]), 1, out, 1);
+    if (pol.apply_K) {
+        if (Ncore > 0 && cache.K_core) C_DAXPY(n, -pol.k_scale * w.sumV, row0(cache.K_core), 1, out, 1);
+        for (int i = 0; i < n_active; ++i)
+            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.k_scale * w.wK[i], row0(cache.K_act[i]), 1, out, 1);
+    }
+    if (pol.apply_wK) {
+        if (Ncore > 0 && cache.wK_core) C_DAXPY(n, -pol.wk_scale * w.sumV, row0(cache.wK_core), 1, out, 1);
+        for (int i = 0; i < n_active; ++i)
+            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.wk_scale * w.wK[i], row0(cache.wK_act[i]), 1, out, 1);
+    }
+}
+
 }  // namespace
 
 XResult residual_source(const RotationSpace& rot, int nmo,
@@ -1267,6 +1322,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const studio::Cassette& sa_cassette,
                                 const reks::SIResult& sir,
                                 const studio::Reel& reel,
+                                const FockCacheMO& cache,
+                                const scf::FockExchangePolicy& pol,
+                                int Ncore,
                                 const std::vector<int>& active_mo_indices,
                                 double hf_exchange_fraction) {
     const int nT = static_cast<int>(target_idx.size());
@@ -1436,6 +1494,27 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         throw PSIEXCEPTION("REKS cpreks::assemble_X: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
     const int n_total = sa_cassette.n_total_microstates();
+
+    // Carrier-term workspace: the occupation-independent Fock part
+    //   F0[act] = (H + 2 J_core - x K_core - b wK_core)[a(:)][:]
+    // and the aggregates Agg[k] (n_act x n_act), k = 0: Abar, 1 + i: AJ_i,
+    // 1 + n_act + i: AK_i, formed from chunks of stacked carrier blocks.
+    const int a0 = active_mo_indices[0];
+    const size_t na2 = static_cast<size_t>(n_active) * n_active;
+    const int n_k = 1 + 2 * n_active;
+    std::vector<double> F0_act(static_cast<size_t>(n_active) * nmo);
+    {
+        PatternWeights w0;
+        w0.sumV = 1.0;
+        w0.wJ.assign(static_cast<size_t>(n_active), 0.0);
+        w0.wK.assign(static_cast<size_t>(n_active), 0.0);
+        combine(cache, pol, Ncore, w0, a0, a0 + n_active, F0_act.data());
+    }
+    constexpr size_t kStackBytes = 8u << 20;
+    const int stack_cap = static_cast<int>(std::max<size_t>(1, kStackBytes / (na2 * sizeof(double))));
+    std::vector<double> agg(static_cast<size_t>(n_k) * na2);
+    std::vector<double> occ, astack;
+
     for (int t = 0; t < nT; ++t) {
         XResult& res = results[t];
         double** Mp = res.M_value->pointer(0);
@@ -1488,11 +1567,52 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         // M[a(q)][:] += 0.5 w F^s_L[p][:] (M = (1/2) M_Delta^T); the aggregate holds
         // A[p][q] = A[q][p] = w (2w on the diagonal, where the two writes coincide),
         // so M[a(:)][:] += 0.5 A F^s_L[:][:nmo] over the blocks reproduces every
-        // term (active rows contiguous from a(0)).
-        for (xc::ResponseColumn::Carrier& car : res.carriers.fock) {
-            const SharedMatrix& F = (car.spin == 0) ? reel.F_MO_arows_a_L[car.L] : reel.F_MO_arows_b_L[car.L];
-            C_DGEMM('N', 'N', n_active, nmo, n_active, 0.5, car.A.data(), n_active,
-                    F->pointer(0)[0], F->coldim(0), 1.0, Mp[active_mo_indices[0]], nmo);
+        // term (active rows contiguous from a(0)). With
+        //   F^s_L[act] = F0[act] + sum_i [(n^a_{L,i} + n^b_{L,i}) J_i - x n^s_{L,i} K_i
+        //                - b n^s_{L,i} wK_i][act] + V^s_{xc,L}[act]
+        // (x = pol.k_scale under pol.apply_K, b = pol.wk_scale under pol.apply_wK) the
+        // sum over the blocks of the JK part is
+        //   0.5 [Abar F0 + sum_i AJ_i J_i - x sum_i AK_i K_i - b sum_i AK_i wK_i][act],
+        //   Abar = sum A^{L,s}, AJ_i = sum A^{L,s} (n^a_{L,i} + n^b_{L,i}),
+        //   AK_i = sum A^{L,s} n^s_{L,i},
+        // Agg (n_k x n_act^2) = occ^T (n_k x n_c) Astack (n_c x n_act^2). The XC part
+        // 0.5 sum_{L,s} A^{L,s} V^s_{xc,L}[act] is a carrier row of the target's pattern
+        // (FockPattern) and enters with its class rows in solve_targets.
+        const int n_c = static_cast<int>(res.carriers.fock.size());
+        if (n_c > 0) {
+            const int chunk = std::min(stack_cap, n_c);
+            occ.resize(static_cast<size_t>(chunk) * n_k);
+            astack.resize(static_cast<size_t>(chunk) * na2);
+            std::fill(agg.begin(), agg.end(), 0.0);
+            for (int c0 = 0; c0 < n_c; c0 += chunk) {
+                const int nc = std::min(chunk, n_c - c0);
+                for (int j = 0; j < nc; ++j) {
+                    const xc::ResponseColumn::Carrier& car = res.carriers.fock[c0 + j];
+                    const auto& m = sa_cassette.microstate(car.L);
+                    double* o = occ.data() + static_cast<size_t>(j) * n_k;
+                    o[0] = 1.0;
+                    for (int i = 0; i < n_active; ++i) {
+                        o[1 + i] = static_cast<double>(m.alpha[i] + m.beta[i]);
+                        o[1 + n_active + i] = static_cast<double>(car.spin == 0 ? m.alpha[i] : m.beta[i]);
+                    }
+                    std::copy(car.A.begin(), car.A.end(), astack.begin() + static_cast<size_t>(j) * na2);
+                }
+                C_DGEMM('T', 'N', n_k, static_cast<int>(na2), nc, 1.0, occ.data(), n_k, astack.data(),
+                        static_cast<int>(na2), 1.0, agg.data(), static_cast<int>(na2));
+            }
+            double* Ma = Mp[a0];
+            auto add_rows = [&](int k, double scale, double* rows) {
+                C_DGEMM('N', 'N', n_active, nmo, n_active, 0.5 * scale, agg.data() + static_cast<size_t>(k) * na2,
+                        n_active, rows, nmo, 1.0, Ma, nmo);
+            };
+            add_rows(0, 1.0, F0_act.data());
+            for (int i = 0; i < n_active; ++i) add_rows(1 + i, 1.0, cache.J_act[i]->pointer(0)[a0]);
+            if (pol.apply_K)
+                for (int i = 0; i < n_active; ++i)
+                    add_rows(1 + n_active + i, -pol.k_scale, cache.K_act[i]->pointer(0)[a0]);
+            if (pol.apply_wK)
+                for (int i = 0; i < n_active; ++i)
+                    add_rows(1 + n_active + i, -pol.wk_scale, cache.wK_act[i]->pointer(0)[a0]);
         }
 
         // X_m[pq] = d(c^T H c)/dtheta_pq, absolute. M is stored in crew
@@ -1516,61 +1636,6 @@ SharedMatrix mo_full(const SharedMatrix& A, const SharedMatrix& C) {
     auto M = std::make_shared<Matrix>("M", nmo, nmo);
     M->transform(A, C);
     return M;
-}
-
-// Scalar weights of the (L, spin)-weighted Fock sum over the JK cache elements:
-//   F = sumV (H + 2 J_core) + sum_i wJ[i] J_act[i]
-//     - exchange(core: sumV; active i: wK[i]), per the policy,
-// sumV = sum_L (V_a + V_b), wJ[i] = sum_L (V_a + V_b)(n^a_i + n^b_i), wK[i] =
-// sum_L (V_a n^a_i + V_b n^b_i). V_a / V_b run over the global L space (catalog +
-// extras), read through the SA cassette.
-struct PatternWeights {
-    double sumV = 0.0;
-    std::vector<double> wJ, wK;
-};
-
-PatternWeights pattern_weights(const studio::Cassette& sa_cassette, int n_active,
-                               const std::vector<double>& V_a, const std::vector<double>& V_b) {
-    PatternWeights w;
-    w.wJ.assign(static_cast<size_t>(n_active), 0.0);
-    w.wK.assign(static_cast<size_t>(n_active), 0.0);
-    for (size_t L = 0; L < V_a.size(); ++L) {
-        const double va = V_a[L];
-        const double vb = V_b[L];
-        if (va == 0.0 && vb == 0.0) continue;
-        const auto& m = sa_cassette.microstate(static_cast<int>(L));
-        w.sumV += va + vb;
-        for (int i = 0; i < n_active; ++i) {
-            w.wJ[i] += (va + vb) * (m.alpha[i] + m.beta[i]);
-            w.wK[i] += va * m.alpha[i] + vb * m.beta[i];
-        }
-    }
-    return w;
-}
-
-// Rows [row_lo, row_hi) of the weighted Fock combination of the MO cache elements,
-// written to out (row-major, nmo columns, row_lo at out[0]).
-void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int Ncore,
-             const PatternWeights& w, int row_lo, int row_hi, double* out) {
-    const int nmo = cache.H->colspi()[0];
-    const size_t n = static_cast<size_t>(row_hi - row_lo) * nmo;
-    const int n_active = static_cast<int>(cache.J_act.size());
-    auto row0 = [&](const SharedMatrix& M) { return M->pointer(0)[row_lo]; };
-    std::fill(out, out + n, 0.0);
-    C_DAXPY(n, w.sumV, row0(cache.H), 1, out, 1);
-    if (Ncore > 0 && cache.J_core) C_DAXPY(n, 2.0 * w.sumV, row0(cache.J_core), 1, out, 1);
-    for (int i = 0; i < n_active; ++i)
-        if (w.wJ[i] != 0.0) C_DAXPY(n, w.wJ[i], row0(cache.J_act[i]), 1, out, 1);
-    if (pol.apply_K) {
-        if (Ncore > 0 && cache.K_core) C_DAXPY(n, -pol.k_scale * w.sumV, row0(cache.K_core), 1, out, 1);
-        for (int i = 0; i < n_active; ++i)
-            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.k_scale * w.wK[i], row0(cache.K_act[i]), 1, out, 1);
-    }
-    if (pol.apply_wK) {
-        if (Ncore > 0 && cache.wK_core) C_DAXPY(n, -pol.wk_scale * w.sumV, row0(cache.wK_core), 1, out, 1);
-        for (int i = 0; i < n_active; ++i)
-            if (w.wK[i] != 0.0) C_DAXPY(n, -pol.wk_scale * w.wK[i], row0(cache.wK_act[i]), 1, out, 1);
-    }
 }
 
 }  // namespace
@@ -1626,53 +1691,6 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
         book.targets.push_back(add(std::move(W)));
     }
     return book;
-}
-
-std::vector<SharedMatrix> assemble_pattern_rows(const std::vector<std::vector<double>>& W,
-                                                const studio::Cassette& sa_cassette,
-                                                const studio::Reel& reel,
-                                                int Ncore,
-                                                int nmo) {
-    const int npat = static_cast<int>(W.size());
-    const int n_active = sa_cassette.n_active_orbitals();
-    const int n_total = sa_cassette.n_total_microstates();
-    const int n_p = Ncore + n_active;
-    std::vector<SharedMatrix> rows(npat);
-    for (int p = 0; p < npat; ++p) {
-        if ((int)W[p].size() != n_total)
-            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: pattern weights must be one per microstate.");
-        rows[p] = std::make_shared<Matrix>("pattern rows", n_p, nmo);
-    }
-    for (int L = 0; L < n_total; ++L) {
-        bool weighted = false;
-        for (int p = 0; p < npat && !weighted; ++p) weighted = (W[p][L] != 0.0);
-        if (!weighted) continue;
-        const SharedMatrix& ar_a = reel.Vxc_arows_a_L[L];
-        const SharedMatrix& ar_b = reel.Vxc_arows_b_L[L];
-        const SharedMatrix& cr_a = reel.Vxc_crows_a_L[L];
-        const SharedMatrix& cr_b = reel.Vxc_crows_b_L[L];
-        if (!ar_a || !ar_b || ar_a->colspi()[0] != nmo || ar_b->colspi()[0] != nmo)
-            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: microstate " + std::to_string(L) +
-                               " holds no full-width XC active rows.");
-        if (Ncore > 0 && (!cr_a || !cr_b || cr_a->colspi()[0] != nmo || cr_b->colspi()[0] != nmo))
-            throw PSIEXCEPTION("cpreks::assemble_pattern_rows: microstate " + std::to_string(L) +
-                               " holds no full-width XC core rows.");
-        const auto& m = sa_cassette.microstate(L);
-        for (int p = 0; p < npat; ++p) {
-            const double wL = W[p][L];
-            if (wL == 0.0) continue;
-            double** R = rows[p]->pointer();
-            for (int c = 0; c < Ncore; ++c) {
-                C_DAXPY(nmo, wL, cr_a->pointer()[c], 1, R[c], 1);
-                C_DAXPY(nmo, wL, cr_b->pointer()[c], 1, R[c], 1);
-            }
-            for (int i = 0; i < n_active; ++i) {
-                if (m.alpha[i]) C_DAXPY(nmo, wL * m.alpha[i], ar_a->pointer()[i], 1, R[Ncore + i], 1);
-                if (m.beta[i]) C_DAXPY(nmo, wL * m.beta[i], ar_b->pointer()[i], 1, R[Ncore + i], 1);
-            }
-        }
-    }
-    return rows;
 }
 
 FockCacheMO build_fock_cache_mo(const studio::Reel& reel,

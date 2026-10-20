@@ -70,8 +70,6 @@ void allocate_reel(Reel& reel,
     // Per-microstate XC: outer global-L vectors only; per-L MO arows stay null here.
     reel.Vxc_arows_a_L.assign(n_micro_total, SharedMatrix{});
     reel.Vxc_arows_b_L.assign(n_micro_total, SharedMatrix{});
-    reel.Vxc_crows_a_L.assign(n_micro_total, SharedMatrix{});
-    reel.Vxc_crows_b_L.assign(n_micro_total, SharedMatrix{});
     reel.E_xc_L       .assign(n_micro_total, 0.0);
     // Weighted-AO accumulators: single matrices, not per-L; the curvature ones are
     // sized at the first Fock build that asks for them.
@@ -127,8 +125,6 @@ void release_fock_act(Reel& reel) {
 void release_vxc_rows(Reel& reel) {
     reel.Vxc_arows_a_L.clear();
     reel.Vxc_arows_b_L.clear();
-    reel.Vxc_crows_a_L.clear();
-    reel.Vxc_crows_b_L.clear();
 }
 
 void release_workspace(Reel& reel) {

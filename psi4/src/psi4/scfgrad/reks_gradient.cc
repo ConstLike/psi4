@@ -281,21 +281,8 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
 
     // Microstate set over the SA cassette's global L space, on the
     // Fock-snapshot orbitals.
-    reks::xc::MicrostateSet set;
-    set.Ca = wfn->sa_orbitals();
-    set.Ncore = Ncore;
-    set.nact = n_active;
+    reks::xc::MicrostateSet set = reks::xc::cassette_microstate_set(cassette, wfn->sa_orbitals(), Ncore, n_active);
     const int n_total = cassette.n_total_microstates();
-    for (int L = 0; L < n_total; ++L) {
-        const auto& ms = cassette.microstate(L);
-        std::vector<double> oa(n_active), ob(n_active);
-        for (int i = 0; i < n_active; ++i) {
-            oa[i] = static_cast<double>(ms.alpha[i]);
-            ob[i] = static_cast<double>(ms.beta[i]);
-        }
-        set.occ_a.push_back(std::move(oa));
-        set.occ_b.push_back(std::move(ob));
-    }
     const int nso = set.Ca->rowspi()[0];
     const int n_p = Ncore + n_active;
     auto c_weight = [&](const SweepTarget& t, int L) {

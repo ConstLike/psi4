@@ -3530,12 +3530,8 @@ void REKS::build_sa_focks() {
         reel_.Ca_fock_transform->copy(Ca_);
     }
 
-    // The sweep reads the active rows of every microstate and back-projects the
-    // C_L-weighted potential; GVB-DIIS also asks for the curvature back-projections
-    // Vxc_R of its Newton denominators. The Newton-Krylov gradient probe reads neither
-    // (F_gen comes from the active rows and F_acc_MO). The SI gradient also reads the
-    // core rows of these microstates; its pattern sweep takes them off the same
-    // potentials after the SCF, so no iteration carries them.
+    // Active rows of every microstate and the C_L-weighted potential back-projection;
+    // the curvature back-projections Vxc_R (GVB-DIIS Newton denominators) only on request.
     {
         ScopedStage _ss_uv(reports(4) ? &scf_iter_times_ : nullptr, "xc_compute_sa_uv");
         reks::scf::build_microstate_xc(
@@ -3958,18 +3954,15 @@ void REKS::compute_si() {
                                         H_);
     }
 
-    // SCF cached per-L Focks only for the SA cassette's L set; SI Hamiltonians
-    // also need L's outside it. Reuses the SCF JK cache and the Ca snapshot
-    // in Ca_fock_transform.
+    // Per-L Focks for the L outside the SA cassette's set, from the SCF JK cache
+    // and the Ca snapshot in Ca_fock_transform.
     {
         ScopedStage _ss_xsi(reports(4) ? &post_scf_times_ : nullptr, "xc_compute_si");
         reks::scf::fill_missing_si_focks(
             reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
-            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_,
-            /*keep_full_mo_rows=*/si_response_requested());
+            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_);
     }
     if (reports(4)) log_mo_sweep_split(ms_xc_.get(), "compute_si");
-
 
     // E_L[L] is FON-independent and L-keyed, so filling it per real cassette
     // is dedup-safe. Driven by the real cassettes only -- the union cassette's
@@ -4577,6 +4570,13 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         }
     }
 
+    // MO-basis Fock cache; the AO Fock-build workspace is released once it is built.
+    ScopedStage _ss_gfc(stage_bucket(), "grad_fock_book");
+    reks::cpreks::FockCacheMO cache =
+        reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
+    reks::studio::release_fock_workspace(reel_);
+    _ss_gfc.release();
+
     // The FON side of every solve column's RHS: Y, the relax multipliers y1 and the
     // relax forcing of Y's SA block. A residual column's Y is -w.
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
@@ -4603,7 +4603,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             if (targets_of[ce].empty()) continue;
             std::vector<reks::cpreks::XResult> xs = reks::cpreks::assemble_X(
                 solve_deck, targets_of[ce], rot, si_cassettes_[ce], sa_cassette_,
-                si_results_[ce], reel_, active_mo_indices_, functional_->x_alpha());
+                si_results_[ce], reel_, cache, pol, Ncore_, active_mo_indices_, functional_->x_alpha());
             for (size_t k = 0; k < targets_of[ce].size(); ++k)
                 xrs[targets_of[ce][k]] = std::move(xs[k]);
         }
@@ -4611,35 +4611,22 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             xrs[solve_deck.targets.size() + p] = reks::cpreks::residual_source(
                 rot, nmo, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
     }
-    // Frees the SI pair slots and the F_MO rows of microstates outside the SA set.
+    // Frees the SI pair slots.
     for (size_t k = 0; k < si_results_.size(); ++k)
         if (si_cassettes_[k].n_active_orbitals() > reks::kSIMatrixMaxActive)
             si_results_[k].hamiltonian.release_pairs();
-    for (int L = 0; L < sa_cassette_.n_total_microstates(); ++L)
-        if (!sa_cassette_.active(L)) {
-            reel_.F_MO_arows_a_L[L].reset();
-            reel_.F_MO_arows_b_L[L].reset();
-        }
     _ss_gxd.release();
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
         fsys, sa_cassette_, si_pools_, reel_, xrs, fon_rhs);
-    reks::cpreks::FockCacheMO cache =
-        reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
-    // The MO Fock cache is the response's only view of the SCF's JK and XC
-    // matrices; the AO Fock-build workspace behind it is dead from here on.
-    reks::studio::release_fock_workspace(reel_);
     _ss_gfb.release();
 
-    // XC part: every pattern's XC class rows are the W-weighted sums of the stored
-    // MO potential rows of its microstates (SCF and compute_si sweeps, one Fock
-    // snapshot); ONE grid sweep over the SA microstates gives the (1 + n_active)
-    // full AO XC matrices of the SA pattern, the f_xc kernel memo of the weighted
-    // SA base densities (as many keys as fit half of the free memory; the rest
-    // stays with the solve workspaces) and, off the same potentials, the core rows
-    // of the SA microstates, which the SCF does not hold (its iterations keep only
-    // the active rows). The sweep reads the SCF collocation cache (built by the
-    // driver on the RV point workers the microstate XC sweeps with), still alive here.
+    // XC part: one pattern sweep over every microstate a pattern weights or a target's
+    // carriers name gives the (1 + n_active) full AO XC matrices of the SA pattern, the
+    // MO class rows of every other pattern (a target's with the XC carrier rows of its
+    // X assembly) and the f_xc kernel memo of the weighted SA base densities. Memo keys
+    // fill up to half of the free memory, key batches up to a sixteenth. Reads the SCF
+    // collocation cache.
     reks::xc::MicrostateSet set;
     const reks::xc::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
     if (functional_->needs_xc()) {
@@ -4648,12 +4635,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 "REKS::build_response_data: XC content needs the microstate XC "
                 "of the energy phase for the pattern sweep (none alive).");
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
-        // The window MO values on the grid, shared by this sweep (which fills it), every
-        // response sweep of the solve and the gradient's XC sweep (all on this Ca and
-        // window): as many blocks as fit half of the free memory, the rest formed per
-        // sweep. It comes before the kernel memo: a stored MO value saves a DGEMM row of
-        // 2 nlocal flops per sweep, a stored kernel value a share of one functional
-        // evaluation, so its worth per byte is the higher one on any real basis.
+        // Window MO values on the grid for this Ca and window: as many blocks as fit
+        // half of the free memory, the rest formed per sweep. Reserved before the kernel
+        // memo: a stored MO value saves 2 nlocal flops per sweep, a stored kernel value
+        // only a share of one functional evaluation.
         {
             const uint64_t mem_limit = Process::environment.get_memory();
             const uint64_t used = reks::rss_now();
@@ -4661,44 +4646,31 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             ms_xc_->reserve_chi_cache(chi_key, chi_budget);
         }
         const int n_total = sa_cassette_.n_total_microstates();
-        set.Ca = Ca;
-        set.Ncore = Ncore_;
-        set.nact = n_active;
-        for (int L = 0; L < n_total; ++L) {
-            const auto& m = sa_cassette_.microstate(L);
-            std::vector<double> oa(n_active), ob(n_active);
-            for (int i = 0; i < n_active; ++i) {
-                oa[i] = m.alpha[i];
-                ob[i] = m.beta[i];
-            }
-            set.occ_a.push_back(std::move(oa));
-            set.occ_b.push_back(std::move(ob));
-        }
-        std::vector<reks::xc::FockPattern> patterns(1);
-        patterns[0].W = book.W[book.sa_full];
-        std::vector<char> memo_key(n_total, 0), core_rows(n_total, 0);
-        for (int L : sa_cassette_.microstates()) {
+        set = reks::xc::cassette_microstate_set(sa_cassette_, Ca, Ncore_, n_active);
+        std::vector<reks::xc::FockPattern> patterns(book.W.size());
+        for (size_t p = 0; p < book.W.size(); ++p) patterns[p].W = book.W[p];
+        patterns[book.sa_full].ao = true;
+        for (size_t t = 0; t < book.targets.size(); ++t)
+            patterns[book.targets[t]].carriers = &xrs[t].carriers.fock;
+        std::vector<char> memo_key(n_total, 0);
+        for (int L : sa_cassette_.microstates())
             if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 1;
-            core_rows[L] = 1;
-        }
         const uint64_t mem_limit = Process::environment.get_memory();
         const uint64_t used = reks::rss_now();
-        const size_t budget = (mem_limit > used ? mem_limit - used : 0) / 16;
-        reks::xc::PatternResult pr = ms_xc_->compute_patterns(set, patterns, memo_key, budget, core_rows);
+        const uint64_t free_bytes = mem_limit > used ? mem_limit - used : 0;
+        reks::xc::PatternResult pr =
+            ms_xc_->compute_patterns(set, patterns, memo_key, free_bytes / 16, free_bytes / 128);
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
-                "  [TIME] pattern sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d2=%.2f xc_d1=%.2f "
-                "copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f xc_x=%.2f\n",
-                s.prologue, s.strings, s.xc_d2, s.xc_d1, s.copy, s.coef, s.cw, s.ao, s.rows, s.xc_x);
+                "  [TIME] pattern sweep (%d key batches, %d keys, thread-summed s): prologue=%.2f strings=%.2f "
+                "xc_d2=%.2f xc_d1=%.2f xc_x=%.2f copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f proj=%.2f\n",
+                pr.batches, pr.keys, s.prologue, s.strings, s.xc_d2, s.xc_d1, s.xc_x, s.copy, s.coef, s.cw, s.ao,
+                s.rows, s.proj);
         }
-        book.ao_xc = std::move(pr.ao[0]);
+        book.ao_xc = std::move(pr.ao[book.sa_full]);
+        book.rows = std::move(pr.rows);
         ms_xc_->set_kernel_memo(pr.memo);
-        for (int L : sa_cassette_.microstates()) {
-            reel_.Vxc_crows_a_L[L] = pr.crows_a[L];
-            reel_.Vxc_crows_b_L[L] = pr.crows_b[L];
-        }
-        book.rows = reks::cpreks::assemble_pattern_rows(book.W, sa_cassette_, reel_, Ncore_, Ca->colspi()[0]);
     }
 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
@@ -4707,8 +4679,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                                   std::move(set));
     if (ms_xc_) aeff.set_memo(ms_xc_->kernel_memo());
     aeff.set_stage_bucket(stage_bucket());
-    // Frees the AO XC matrices and per-L XC rows (the engine holds the MO form,
-    // the book the class rows).
+    // The engine holds the MO form and the book the class rows of the XC data.
     book.ao_xc.clear();
     reks::studio::release_vxc_rows(reel_);
     _ss_gen.release();
@@ -5278,17 +5249,7 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     // The SA microstates as the kernel's base densities; every other global L has
     // weight zero and is never visited.
     const int n_total = sa_cassette_.n_total_microstates();
-    reks::xc::MicrostateSet set;
-    set.Ca = Ca;
-    set.Ncore = Ncore_;
-    set.nact = n_act;
-    set.occ_a.reserve(n_total);
-    set.occ_b.reserve(n_total);
-    for (int L = 0; L < n_total; ++L) {
-        const auto& m = sa_cassette_.microstate(L);
-        set.occ_a.emplace_back(m.alpha.begin(), m.alpha.begin() + n_act);
-        set.occ_b.emplace_back(m.beta.begin(), m.beta.begin() + n_act);
-    }
+    const reks::xc::MicrostateSet set = reks::xc::cassette_microstate_set(sa_cassette_, Ca, Ncore_, n_act);
     std::vector<double> w(n_total, 0.0);
     for (int L : sa_cassette_.microstates()) w[L] = reel_.C_L[L];
 

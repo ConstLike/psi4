@@ -926,6 +926,28 @@ inline void stack_basis_values(int npoints, int nlocal, int ansatz, double** phi
         for (int P = 0; P < npoints; ++P) std::copy(src[d][P], src[d][P] + nlocal, phi4[(size_t)d * npoints + P]);
 }
 
+/// Rows over the block's local AO index from point tables Q (q0, q_x, q_y, q_z of every
+/// row, columns [0, rows) at stride ldq of Q4 row d*npoints + P):
+///   out[r][nu] = sum_d sum_P Q4[d*npoints + P][r] phid[P][nu],   phid = phi, phi_x, phi_y, phi_z,
+/// over nb = basis_channel_count(ansatz) components; out rows have stride max_functions.
+/// With phi4 (stack_basis_values) the components go as one product over nb npoints,
+/// otherwise one per component reading phi, phi_x, phi_y, phi_z (row stride coll_funcs).
+inline void project_q_rows(int npoints, int nlocal, int ansatz, int rows, const double* Q, int ldq, int coll_funcs,
+                           int max_functions, double** phi, double** phix, double** phiy, double** phiz,
+                           double** phi4, double* out) {
+    const int nb = basis_channel_count(ansatz);
+    double* Qm = const_cast<double*>(Q);
+    if (phi4) {
+        C_DGEMM('T', 'N', rows, nlocal, nb * npoints, 1.0, Qm, ldq, phi4[0], max_functions, 0.0, out,
+                max_functions);
+        return;
+    }
+    double** phi_d[4] = {phi, phix, phiy, phiz};
+    for (int d = 0; d < nb; ++d)
+        C_DGEMM('T', 'N', rows, nlocal, npoints, 1.0, Qm + (size_t)d * npoints * ldq, ldq, phi_d[d][0], coll_funcs,
+                d ? 1.0 : 0.0, out, max_functions);
+}
+
 /// MO rows of class potentials on a block over npat coefficient sets. With
 /// V_cls = phi^T T + T^T phi and T_P = a0 phi_P + a . grad phi_P, row o of C^T V_cls
 /// (built from o's own class coefficients a0_cls, a_cls) is
@@ -934,10 +956,9 @@ inline void stack_basis_values(int npoints, int nlocal, int ansatz, double** phi
 /// and the meta-GGA tau term V_cls += sum_P a_t grad phi . grad phi^T adds a_t grad chi_o
 /// to q_o. Products over the points: Q4 row d*npoints + P holds component d of (q0, q_x,
 /// q_y, q_z) for every row (ldq >= npat n_p), and wa receives the rows over the block's
-/// local AO index, row (p, o) at p*set_rows + row0 + o; scatter_local_rows moves them
-/// onto the global AO columns. With phi4 (the basis values stacked along the points,
-/// stack_basis_values) the nb basis components go as one product over nb npoints, which
-/// pays for many rows; without it one product per component reads phi, phi_x, phi_y,
+/// local AO index, row (p, o) at p*set_rows + row0 + o. With phi4 (the basis values
+/// stacked along the points, stack_basis_values) the nb basis components go as one
+/// product over nb npoints; without it one product per component reads phi, phi_x, phi_y,
 /// phi_z (row stride coll_funcs) directly. The n_p rows of a set are the chi columns
 /// [chi0, chi0 + n_p), row o reading class 0 (core) for o < Ncore and class 1 + (o -
 /// Ncore) beyond. acc holds the coefficients in the given layout.
@@ -946,7 +967,6 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
                                double** phix, double** phiy, double** phiz, double** phi4, double** chi,
                                double** chix, double** chiy, double** chiz, double** Q4, int ldq, int set_rows,
                                int row0, double** wa) {
-    const int nb = basis_channel_count(ansatz);
     double** Qx = Q4 + npoints;
     double** Qy = Q4 + 2 * npoints;
     double** Qz = Q4 + 3 * npoints;
@@ -982,19 +1002,71 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
     }
     // Contiguous output rows (a set's rows are all of its wa rows) take one product over
     // every set; otherwise one per set.
-    double** phi_d[4] = {phi, phix, phiy, phiz};
     const int nsets = (set_rows == n_p) ? 1 : npat;
     const int rows = (set_rows == n_p) ? npat * n_p : n_p;
-    for (int p = 0; p < nsets; ++p) {
-        double* out = wa[(size_t)p * set_rows + row0];
-        if (phi4) {
-            C_DGEMM('T', 'N', rows, nlocal, nb * npoints, 1.0, Q4[0] + (size_t)p * n_p, ldq, phi4[0], max_functions,
-                    0.0, out, max_functions);
-            continue;
+    for (int p = 0; p < nsets; ++p)
+        project_q_rows(npoints, nlocal, ansatz, rows, Q4[0] + (size_t)p * n_p, ldq, coll_funcs, max_functions, phi,
+                       phix, phiy, phiz, phi4, wa[(size_t)p * set_rows + row0]);
+}
+
+/// Index of the symmetric pair (p, q), p <= q, of nact orbitals in the row-major upper
+/// triangle: p nact - p (p - 1) / 2 + (q - p).
+inline int pair_index(int p, int q, int nact) { return p * nact - p * (p - 1) / 2 + (q - p); }
+
+/// Point tables of the MO rows of one pattern with carriers on a block: the pattern's
+/// coefficient sets sit in acc at set stride lay.set_stride, set 0 the core class and set
+/// 1 + pair_index(p, q) the symmetric set B_pq (B_qp = B_pq). Active row Ncore + p sums
+/// over every active q:
+///   q0_p = sum_q (2 B0_pq chi_q + B_pq . grad chi_q),  q_p = sum_q (B_pq chi_q + Bt_pq grad chi_q),
+/// the row of sum_q B_pq (C^T V[B_pq])[Ncore+q] by linearity; core row o < Ncore reads set
+/// 0 (q0_o = 2 a0 chi_o + a . grad chi_o, q_o = a chi_o + a_t grad chi_o) and is
+/// tabulated only from o_lo = 0 (o_lo = Ncore leaves them out). Q4 column o holds row o
+/// (ldq >= n_p); planar acc (pt_stride 1).
+inline void pattern_pair_tables(int npoints, int Ncore, int nact, int ansatz, int o_lo, const double* acc,
+                                const CoefLayout& lay, double** chi, double** chix, double** chiy, double** chiz,
+                                double** Q4) {
+    double** Qx = Q4 + npoints;
+    double** Qy = Q4 + 2 * npoints;
+    double** Qz = Q4 + 3 * npoints;
+    const int cs = lay.comp_stride;
+    for (int P = 0; P < npoints; ++P) {
+        const double* ch = chi[P];
+        const double* cx = (ansatz >= 1) ? chix[P] : nullptr;
+        const double* cy = (ansatz >= 1) ? chiy[P] : nullptr;
+        const double* cz = (ansatz >= 1) ? chiz[P] : nullptr;
+        double* q0 = Q4[P];
+        // Accumulates the terms of coefficient set a against chi column o into row r.
+        auto add = [&](int r, const double* a, int o) {
+            if (ansatz >= 1) {
+                const double ax = a[cs], ay = a[2 * cs], az = a[3 * cs];
+                q0[r] += 2.0 * a[0] * ch[o] + ax * cx[o] + ay * cy[o] + az * cz[o];
+                double qx = ax * ch[o], qy = ay * ch[o], qz = az * ch[o];
+                if (ansatz >= 2) {
+                    const double at = a[4 * cs];
+                    qx += at * cx[o];
+                    qy += at * cy[o];
+                    qz += at * cz[o];
+                }
+                Qx[P][r] += qx;
+                Qy[P][r] += qy;
+                Qz[P][r] += qz;
+            } else {
+                q0[r] += 2.0 * a[0] * ch[o];
+            }
+        };
+        const int n_p = Ncore + nact;
+        for (int r = o_lo; r < n_p; ++r) {
+            q0[r] = 0.0;
+            if (ansatz >= 1) Qx[P][r] = Qy[P][r] = Qz[P][r] = 0.0;
         }
-        for (int d = 0; d < nb; ++d)
-            C_DGEMM('T', 'N', rows, nlocal, npoints, 1.0, Q4[(size_t)d * npoints] + (size_t)p * n_p, ldq, phi_d[d][0],
-                    coll_funcs, d ? 1.0 : 0.0, out, max_functions);
+        const double* a_core = acc + (size_t)P * lay.pt_stride;
+        for (int o = o_lo; o < Ncore; ++o) add(o, a_core, o);
+        for (int p = 0; p < nact; ++p) {
+            for (int q = 0; q < nact; ++q) {
+                const int k = (p <= q) ? pair_index(p, q, nact) : pair_index(q, p, nact);
+                add(Ncore + p, a_core + (size_t)(1 + k) * lay.set_stride, Ncore + q);
+            }
+        }
     }
 }
 

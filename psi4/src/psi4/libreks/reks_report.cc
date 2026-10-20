@@ -2076,8 +2076,6 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
     const std::size_t e_Vxc_b  = vec_elems(reel.Vxc_arows_b_L);
     const std::size_t e_Vacc   = mat_elems(reel.V_acc_xc);
     const std::size_t e_Vxc_R  = vec_elems(reel.Vxc_R);
-    const std::size_t e_Vxc_ca = vec_elems(reel.Vxc_crows_a_L);
-    const std::size_t e_Vxc_cb = vec_elems(reel.Vxc_crows_b_L);
     const std::size_t e_Dcore  = mat_elems(reel.D_core);
     const std::size_t e_J_act  = vec_elems(reel.J_act);
     const std::size_t e_K_act  = vec_elems(reel.K_act);
@@ -2098,7 +2096,7 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
 
     const std::size_t e_total =
         e_F_AO_a + e_F_MO_a + e_F_MO_b + e_F_acc +
-        e_Vxc_a  + e_Vxc_b  + e_Vxc_ca + e_Vxc_cb + e_Vacc + e_Vxc_R +
+        e_Vxc_a  + e_Vxc_b  + e_Vacc + e_Vxc_R +
         e_Dcore  +
         e_J_act  + e_K_act  + e_wK_act +
         e_J_core + e_K_core + e_wK_core +
@@ -2133,8 +2131,6 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
     row_mat("reel_.F_acc_MO",        reel.F_acc_MO,       e_F_acc);
     row_vec("Vxc_arows_a (MO)",   reel.Vxc_arows_a_L, e_Vxc_a);
     row_vec("Vxc_arows_b (MO)",   reel.Vxc_arows_b_L, e_Vxc_b);
-    row_vec("Vxc_crows_a (MO)",   reel.Vxc_crows_a_L, e_Vxc_ca);
-    row_vec("Vxc_crows_b (MO)",   reel.Vxc_crows_b_L, e_Vxc_cb);
     row_mat("reel_.V_acc_xc",          reel.V_acc_xc, e_Vacc);
     row_vec("reel_.Vxc_R",             reel.Vxc_R,    e_Vxc_R);
     row_mat("reel_.D_core",            reel.D_core, e_Dcore);

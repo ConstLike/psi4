@@ -50,6 +50,9 @@ struct CoreRowWork;
 }  // namespace vmicro
 
 namespace reks {
+namespace studio {
+struct Cassette;
+}  // namespace studio
 namespace xc {
 
 /// Microstates over one MO basis: Ca (nbf x nmo), core columns [0, Ncore) occupied in
@@ -61,6 +64,11 @@ struct MicrostateSet {
     int nact = 0;
     std::vector<std::vector<double>> occ_a, occ_b;
 };
+
+/// The set over a cassette's global L space [0, n_total_microstates): microstate L of
+/// the set has the alpha / beta occupations of cassette.microstate(L) on its nact active
+/// orbitals.
+MicrostateSet cassette_microstate_set(const studio::Cassette& cassette, SharedMatrix Ca, int Ncore, int nact);
 
 /// One output column of MicrostateXC::compute_response. Its trial density for set
 /// microstate L and spin s is
@@ -110,31 +118,46 @@ struct MicrostateAccumulator {
     SharedMatrix V;
 };
 
-/// One weight vector over the set microstates (set order, length n_micro).
+/// One weighted potential pattern over the set microstates: W in set order (length
+/// n_micro). With ao the pattern's output is its full AO class matrices, otherwise its
+/// MO class rows. carriers (row patterns only; null or empty: none) are aggregates
+/// A^{L,s} (nact x nact, symmetric, ResponseColumn::Carrier) whose rows join the
+/// pattern's active rows:
+///   rows[Ncore+p][:] += 0.5 sum_{(L,s)} sum_q A^{L,s}[p][q] (Ca^T V^s_L Ca)[Ncore+q][:].
 struct FockPattern {
     std::vector<double> W;
+    bool ao = false;
+    const std::vector<ResponseColumn::Carrier>* carriers = nullptr;
 };
 
-/// Output of MicrostateXC::compute_patterns. ao[p] are the (1 + nact) nbf x nbf AO XC
-/// class matrices of pattern p: [0] = sum_L W_L (V^a_L + V^b_L), [1+i] = sum_L W_L
-/// (n^a_{L,i} V^a_L + n^b_{L,i} V^b_L); memo holds the f_xc slabs of the memo keys that
-/// fit the budget (null when none fit); crows_{a,b}[L] [Ncore x nmo] are the core MO
-/// rows of C^T V^s_L C of every set microstate flagged for them (null elsewhere), a
-/// microstate and its mirror sharing the two matrices with the spins exchanged.
+/// Output of MicrostateXC::compute_patterns. For an ao pattern p, ao[p] are the (1 + nact)
+/// nbf x nbf AO XC class matrices: [0] = sum_L W_L (V^a_L + V^b_L), [1+i] = sum_L W_L
+/// (n^a_{L,i} V^a_L + n^b_{L,i} V^b_L); for every other pattern rows[p] (n_p x nmo) are
+/// the MO class rows
+///   rows[p][c][:]       = (Ca^T [0] Ca)[c][:]                 c < Ncore
+///   rows[p][Ncore+i][:] = (Ca^T [1+i] Ca)[Ncore+i][:] + the carrier rows (FockPattern).
+/// memo holds the f_xc slabs of the memo keys that fit the budget (null when none fit).
 struct PatternResult {
     std::vector<std::vector<SharedMatrix>> ao;
+    std::vector<SharedMatrix> rows;
     std::shared_ptr<MicrostateKernelMemo> memo;
-    std::vector<SharedMatrix> crows_a, crows_b;
+    /// Key batches of the sweep, canonical keys, carriers over all patterns and their
+    /// nonzero entries p <= q.
+    int batches = 0;
+    int keys = 0;
+    size_t carriers = 0;
+    size_t carrier_nnz = 0;
     /// Wall time of the sweep's block phases summed over threads (seconds): the
     /// prologue (collocation, chi, string densities), the functional at second
     /// (memo keys) and first (on-the-fly keys) derivative level, the exchange part
     /// per string when it is split off, the copies of the outputs into the memo
     /// slabs and the eval slab (with the exchange add-ins), the coefficient table S,
-    /// the class-coefficient DGEMM acc = CW S, the full AO class matrices, the core
-    /// rows of the keys.
+    /// the class-coefficient DGEMM acc = CW S, the full AO class matrices, the point
+    /// tables of the MO rows, and their AO products with the scatter and the MO
+    /// projection after the sweep.
     struct Split {
         double prologue = 0.0, strings = 0.0, xc_d2 = 0.0, xc_d1 = 0.0, xc_x = 0.0, copy = 0.0, coef = 0.0,
-               cw = 0.0, ao = 0.0, rows = 0.0;
+               cw = 0.0, ao = 0.0, rows = 0.0, proj = 0.0;
     } split;
 };
 
@@ -184,9 +207,6 @@ class MicrostateXC {
     ///   - E_xc[L], tr_a[L]=tr(rho^L_a V_xc^L_a), tr_b[L]   (self-trace, grid form);
     ///   - arows_{a,b}[L] [n_active x mo_width]: active MO rows of C^T V_xc^L C over the
     ///     MO column window [mo_lo, mo_lo + mo_width), mo_width taken from the arows;
-    ///   - crows_{a,b}[L] [Ncore x mo_width]: the core MO rows over the same window, only
-    ///     when the crows vectors are given (one matrix per microstate); requires the
-    ///     window to reach beyond the active block;
     ///   - acc[p].V [nbf x nbf]: the AO back-projection sum_L (W_a[L] V_xc^L_alpha +
     ///     W_b[L] V_xc^L_beta) of every accumulator, zeroed here; an empty list drops the
     ///     chain;
@@ -197,7 +217,6 @@ class MicrostateXC {
                     const std::vector<std::vector<double>>& occ_alpha,
                     const std::vector<std::vector<double>>& occ_beta, const std::vector<double>& C_L,
                     std::vector<SharedMatrix>& arows_a, std::vector<SharedMatrix>& arows_b,
-                    std::vector<SharedMatrix>& crows_a, std::vector<SharedMatrix>& crows_b,
                     std::vector<double>& tr_a, std::vector<double>& tr_b, std::vector<double>& E_xc,
                     std::vector<MicrostateAccumulator>& acc, int mo_lo = 0);
 
@@ -222,20 +241,21 @@ class MicrostateXC {
     const MoSweepSplit& mo_sweep_split() const { return mo_split_; }
     void reset_mo_sweep_split() { mo_split_ = MoSweepSplit(); }
 
-    /// Full AO class matrices of weighted potential patterns over the set microstates,
-    /// grid-direct, with V^s_L = V_xc^s[rho_L], in ONE block-outer sweep. The same sweep
-    /// memoizes the f_xc kernel slices (KernelSlice order) of the canonical keys of the set
-    /// microstates flagged in memo_key_of_L, in set order, as many as fit
-    /// memo_budget_doubles; every other key a pattern weights is evaluated at
-    /// first-derivative level only. The microstates flagged in core_rows_of_L (empty:
-    /// none) join the sweep and get the core MO rows of their potentials off the same
-    /// point coefficients. LDA/GGA/MGGA; throws for VV10. Prints one summary line for
-    /// the memo.
+    /// AO class matrices or MO class rows (PatternResult) of weighted potential patterns
+    /// over the set microstates, grid-direct, with V^s_L = V_xc^s[rho_L]. The functional
+    /// is evaluated once per canonical key; the keys run in batches (the memo keys, the
+    /// other keys of patterns without carriers, then the rest), each batch one
+    /// block-outer sweep whose per-thread functional and coefficient tables hold as many
+    /// keys as key_budget_doubles allows (one at least). The sweep memoizes the f_xc
+    /// kernel slices (KernelSlice order) of the canonical keys of the set microstates
+    /// flagged in memo_key_of_L, in set order, as many as fit memo_budget_doubles; every
+    /// other key is evaluated at first-derivative level only. LDA/GGA/MGGA; throws for
+    /// VV10. Prints one summary line for the memo and the batches.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                    const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
-                                   const std::vector<char>& core_rows_of_L = {});
+                                   size_t key_budget_doubles);
 
-    /// The f_xc kernel memo (a PatternResult memo).
+    /// f_xc kernel memo slabs (PatternResult::memo).
     void set_kernel_memo(std::shared_ptr<MicrostateKernelMemo> memo) { kernel_memo_ = std::move(memo); }
     const std::shared_ptr<MicrostateKernelMemo>& kernel_memo() const { return kernel_memo_; }
 
@@ -316,7 +336,7 @@ class MicrostateXC {
             int chunk = -1;
             int ansatz = -1;
             int num_threads = -1;
-            int nrow = -1;              ///< MO rows formed per microstate and spin: nact, or n_p with core rows
+            int nrow = -1;              ///< MO rows formed per microstate and spin (nact)
             int acc_w = -1;             ///< second axis of the weighted row accumulator
             int project_in_block = -1;  ///< 1 when MO window == active block
             int tap_rows = -1;          ///< 1 when the rows go through the per-slice weighted AO potential
@@ -330,7 +350,6 @@ class MicrostateXC {
                        n_acc == o.n_acc;
             }
         };
-        /// One thread's buffers.
         struct Thread {
             SharedMatrix Cloc, chi, chix, chiy, chiz;
             SharedMatrix Sd, TapAcc, Vloc;
@@ -376,14 +395,16 @@ class MicrostateXC {
             int nact = -1;
             int n_micro = -1;
             int n_strings = -1;
-            int ncols = -1;      ///< response columns, or patterns
-            int n_eval = -1;     ///< keys evaluated on the fly per block (response: f_xc; patterns: potential)
+            int ncols = -1;      ///< response columns, or the class-weight rows of a key batch (pattern sweep)
+            int n_eval = -1;     ///< keys evaluated on the fly per block (response: f_xc; patterns: potential,
+                                 ///< per key batch)
             int chunk = -1;      ///< keys per batched call of the on-the-fly worker; 0 when n_eval == 0
-            int n_memo = -1;     ///< pattern sweep: memo keys evaluated at deriv 2 per block
+            int n_memo = -1;     ///< pattern sweep: memo keys evaluated at deriv 2 per block and key batch
             int chunk_memo = -1; ///< keys per batched call of the memo worker; 0 when n_memo == 0
+            int n_keys = -1;     ///< pattern sweep: keys of one key batch (sizes the eval slab and S)
             int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices (sizes the projection work)
             int n_slots = -1;    ///< response sweep: carrier factor slots of one microstate range
-            int n_rows = -1;     ///< pattern sweep: key core rows per projection call; 0 when none are asked
+            int n_rows = -1;     ///< pattern sweep: MO rows of one row pattern (n_p); 0 when none asks for rows
             int win_lo = -1;     ///< response sweep: first occupied MO of the window (OccupiedWindow)
             int win_n = -1;      ///< response sweep: occupied MOs in the window
             int max_points = -1;
@@ -394,7 +415,7 @@ class MicrostateXC {
                 return sweep == o.sweep && nbf == o.nbf && nmo == o.nmo && n_p == o.n_p && nact == o.nact &&
                        n_micro == o.n_micro && n_strings == o.n_strings && ncols == o.ncols &&
                        n_eval == o.n_eval && chunk == o.chunk && n_memo == o.n_memo &&
-                       chunk_memo == o.chunk_memo && n_ao == o.n_ao && n_slots == o.n_slots &&
+                       chunk_memo == o.chunk_memo && n_keys == o.n_keys && n_ao == o.n_ao && n_slots == o.n_slots &&
                        n_rows == o.n_rows && win_lo == o.win_lo && win_n == o.win_n &&
                        max_points == o.max_points && max_functions == o.max_functions &&
                        ansatz == o.ansatz && num_threads == o.num_threads;
@@ -418,15 +439,18 @@ class MicrostateXC {
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row projections. A wide LDA/GGA core (vmicro::shared_core_rows over the core
             /// rows of the window) goes through project_core_rows (core_work: the sets of
-            /// a call in one batch) and only the active rows of the response sweep through
-            /// project_class_rows (Q4 (nb max_points) x (ncols x active rows)); a narrow
-            /// core sends every row through project_class_rows (Q4 x (ncols win_n), or
-            /// x n_rows in the pattern sweep). wa collects the rows over the local AO
-            /// index, ncols win_n (response sweep) or n_rows (pattern sweep) of them.
+            /// a call in one batch) and only the active rows through the point tables Q4
+            /// (nb max_points) x (ncols x active rows) of the response sweep, x n_rows of
+            /// one pattern in the pattern sweep; a narrow core sends every row through
+            /// Q4. wa collects the rows over the local AO index, ncols win_n (response
+            /// sweep) or n_rows (pattern sweep) of them. Pattern sweep: phi4 (nb
+            /// max_points) x max_functions, the block's basis values stacked along the
+            /// points (vmicro::stack_basis_values) for one product per row projection.
             std::shared_ptr<vmicro::CoreRowWork> core_work;
-            SharedMatrix Q4, wa;
-            /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points];
-            /// both sweeps: class potentials per column [ncols][1+nact][ng][max_points], ng the
+            SharedMatrix Q4, wa, phi4;
+            /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points]
+            /// and class potentials of the same shape; pattern sweep: the class-weighted
+            /// coefficient sets of one key batch [ncols][ng][max_points]; ng the
             /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
             std::vector<double> pieces, acc;
             /// Response sweep: string trial densities per column [ncols][n_strings][ng]
@@ -437,15 +461,15 @@ class MicrostateXC {
             std::vector<double> dstr, accs, trial, w_eff, ucar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
-            /// [n_memo + n_eval][ne][npoints] (first derivatives).
+            /// [n_keys][ne][npoints] (first derivatives of the key batch).
             std::vector<double> eval_slab;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
             /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
-            /// table S [(key, spin)][ng][max_points] and the AO projection work (T npoints x
-            /// nlocal: the tap rows of the DSYR2K, then the add_tau_ao rows of the meta-GGA
-            /// tau term; Vloc nlocal x nlocal); the full AO class matrices are the result's,
-            /// shared by the threads under one lock per matrix.
+            /// table S [(key, spin)][ng][max_points] of the key batch and the AO projection
+            /// work (T npoints x nlocal: the tap rows of the DSYR2K, then the add_tau_ao
+            /// rows of the meta-GGA tau term; Vloc nlocal x nlocal). The full AO class
+            /// matrices belong to the result, shared by the threads under one lock per matrix.
             std::map<std::string, SharedVector> bin_memo;
             std::shared_ptr<SuperFunctional> bworker_memo;
             /// Pattern sweep with the exchange split off (split_exchange): the exchange

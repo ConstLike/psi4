@@ -89,7 +89,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                               const std::vector<std::vector<double>>& occ_alpha,
                               const std::vector<std::vector<double>>& occ_beta, const std::vector<double>& C_L,
                               std::vector<SharedMatrix>& arows_a, std::vector<SharedMatrix>& arows_b,
-                              std::vector<SharedMatrix>& crows_a, std::vector<SharedMatrix>& crows_b,
                               std::vector<double>& tr_a, std::vector<double>& tr_b, std::vector<double>& E_xc,
                               std::vector<MicrostateAccumulator>& acc, int mo_lo) {
     timer_on("REKS: xc mo sweep");
@@ -127,41 +126,27 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     // accumulate directly in the nact-wide active basis instead of the nbf_-wide AO buffer.
     const bool project_in_block = (mo_lo == Ncore && mo_width == nact);
     const int  acc_w = project_in_block ? nact : nbf_;
-    // Rows outside the active block are formed either through the weighted AO potential
-    // of every slice (tap_rows: Tap = a0 phi + a . grad phi per slice, two GEMMs) or
-    // through the point coefficients alone (project_class_rows: one GEMM over the four
-    // basis components with twice the flops, no Tap). The Tap pass is bound by the
-    // bandwidth to its staged rows, which stay in the first-level cache only for a tiny
-    // local basis; there its two lean GEMMs win, everywhere else the coefficient path.
+    // Rows outside the active block: tap_rows forms Tap = a0 phi + a . grad phi per slice
+    // (two GEMMs), used only for a tiny local basis; otherwise the point coefficients are
+    // projected directly (project_class_rows: one GEMM over the four basis components).
     const bool tap_rows = !project_in_block && max_functions <= kTapRowsMaxFunctions;
-    // Rows of C^T V C formed per microstate and spin: the active rows [Ncore, n_p), or with
-    // the core rows asked for the whole occupied window [0, n_p), split at Ncore into
-    // crows and arows after the MO projection.
-    const bool want_crows = !crows_a.empty();
-    const int r0 = want_crows ? 0 : Ncore;
-    const int nrow = n_p - r0;
+    // Rows of C^T V C per microstate and spin: the active rows [r0, r0 + nrow) = [Ncore, n_p).
+    const int r0 = Ncore;
+    const int nrow = nact;
     // The slice coefficients carry no tau channel (the meta-GGA tau term goes through
     // meta_dir on every path), so the row projections read them at the GGA level.
     const int slice_ansatz = std::min(ansatz, 1);
-    // On the coefficient path every row of a slice reads the slice's one (a0, a): a wide
-    // row window takes the two-product form of project_core_rows.
+    // Coefficient path with a wide row window: two-product form of project_core_rows.
     const bool shared_rows = !project_in_block && !tap_rows && vmicro::shared_core_rows(nrow, slice_ansatz);
-    if (want_crows && (crows_a.size() != (size_t)n_micro || crows_b.size() != (size_t)n_micro))
-        throw PSIEXCEPTION("MicrostateXC::compute_mo: crows must hold one matrix per microstate.");
-    if (want_crows && project_in_block)
-        throw PSIEXCEPTION("MicrostateXC::compute_mo: core rows need an MO window beyond the active block.");
     for (int L = 0; L < n_micro; ++L) {
         if ((int)occ_alpha[L].size() != n_p || (int)occ_beta[L].size() != n_p)
             throw PSIEXCEPTION("MicrostateXC::compute_mo: occupation length must equal Ncore+n_active.");
-        // arows / crows are overwritten wholesale by the MO projection; they must match this
-        // shape exactly.
+        // arows are overwritten wholesale by the MO projection; they must match this shape
+        // exactly.
         if (arows_a[L]->rowspi()[0] != nact || arows_a[L]->colspi()[0] != mo_width ||
             arows_b[L]->rowspi()[0] != nact || arows_b[L]->colspi()[0] != mo_width)
             throw PSIEXCEPTION("MicrostateXC::compute_mo: every arows must be "
                                "n_active x mo_width.");
-        if (want_crows && (crows_a[L]->rowspi()[0] != Ncore || crows_a[L]->colspi()[0] != mo_width ||
-                           crows_b[L]->rowspi()[0] != Ncore || crows_b[L]->colspi()[0] != mo_width))
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: every crows must be Ncore x mo_width.");
     }
     // The active-row contraction reads chi columns [Ncore, Ncore+n_active); that requires
     // the active MOs to be exactly the contiguous block after the core.
@@ -199,7 +184,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
 
     // Microstate passes: the sweep runs over order[p0, p0 + pass_n), each pass holding the
     // weighted-AO rows of its own microstates only and projecting them before the next.
-    // On the shared-row path (rows over the whole occupied window) a pass is sized to
+    // On the shared-row path (a wide active window) a pass is sized to
     // kMicrostatePassBytes and the microstates are ordered by (str_a, str_b), so a pass
     // carries few alpha strings; every other path is one pass over all microstates.
     std::vector<int> order(n_micro);
@@ -215,13 +200,10 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     }
     std::vector<int> slot(n_micro, -1);  // microstate L -> its row block in the current pass
     std::vector<int> pass_strings;       // strings carried by the current pass, ascending
-    // Slices held before their row GEMMs run. The chunk above is sized for one batched
-    // functional call, whose buffers scale with the point count alone; the staging
-    // buffers carry nrow entries per point per slice (four of them for GGA on the
-    // coefficient path), a local AO row per staged MO row and, on the Tap path, a local
-    // AO row per point per slice, so their width takes its own budget. A wide row window
-    // holds as many slices as the work of project_core_rows batches (the longer the
-    // batch, the longer its products' long side), up to the chunk's slices.
+    // Slices staged before their row GEMMs run, from their own buffer budget: nrow entries
+    // per point per slice (four for GGA on the coefficient path), a local AO row per
+    // staged MO row and, on the Tap path, a local AO row per point per slice. A wide row
+    // window stages as many slices as one project_core_rows batch, capped by max_slices.
     const size_t slice_doubles = (size_t)nrow * ((size_t)(ansatz >= 1 && !tap_rows ? 4 : 1) * max_points + max_functions)
                                + (tap_rows ? (size_t)max_points * max_functions : 0);
     int stage = shared_rows ? vmicro::CoreRowWork::sets_within(max_points, max_functions, nrow)
@@ -237,7 +219,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     for (MicrostateAccumulator& a : acc) a.V->zero();
 
     // Weighted-AO rows of one pass (already the active MO block when project_in_block),
-    // reduced over threads and moved into arows / crows at the end of the pass.
+    // reduced over threads and moved into arows at the end of the pass.
     ms_scratch_.wa_a_all.assign((size_t)pass_n * nrow * acc_w, 0.0);
     ms_scratch_.wa_b_all.assign((size_t)pass_n * nrow * acc_w, 0.0);
     std::vector<double>& wa_a_all = ms_scratch_.wa_a_all;
@@ -365,11 +347,9 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     std::vector<double**> acc_p(n_acc);
     for (int p = 0; p < n_acc; ++p) acc_p[p] = acc[p].V->pointer();
 
-    // One lock per microstate: threads scatter their block contributions straight into the
-    // shared weighted-AO rows, and only same-microstate writes collide; likewise one lock
-    // per accumulator for the E1 back-projection. std::mutex rather than omp_lock_t:
-    // omp_lock_t is an opaque struct whose size must match the OpenMP runtime that is
-    // linked, and an include path may hand this file a foreign omp.h.
+    // One lock per microstate (threads scatter into the shared weighted-AO rows) and one
+    // per accumulator (E1 back-projection). std::mutex, not omp_lock_t: the latter's size
+    // must match the linked OpenMP runtime, and a foreign omp.h may be on the include path.
     std::vector<std::mutex> wa_lock(n_micro);
     auto wa_set = [&wa_lock](int L) { wa_lock[L].lock(); };
     auto wa_unset = [&wa_lock](int L) { wa_lock[L].unlock(); };
@@ -378,12 +358,11 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     // MO projection of the weighted-AO rows of one pass: rows = wa Ca. The pass's wa_*_all is
     // (pass rows * nrow) x acc_w; project_in_block copies it straight into arows (already the
     // active block), otherwise a contiguous run of pass rows [k0, k0 + nk) is one GEMM against
-    // Ca columns [mo_lo, mo_lo+mo_width), its flat result split across the crows (the first
-    // Ncore rows of a microstate, when asked for) and arows of microstates order[p0 + k].
+    // Ca columns [mo_lo, mo_lo+mo_width), its flat result split across the arows of
+    // microstates order[p0 + k].
     sc.proj.resize(project_in_block ? 0 : (size_t)pass_n * nrow * mo_width);
     std::vector<double>& proj = sc.proj;
-    auto project_run = [&](double* wa, std::vector<SharedMatrix>& arows, std::vector<SharedMatrix>& crows, int p0,
-                           int k0, int nk) {
+    auto project_run = [&](double* wa, std::vector<SharedMatrix>& arows, int p0, int k0, int nk) {
         if (nk <= 0 || mo_width <= 0) return;
         if (project_in_block) {
             for (int k = k0; k < k0 + nk; ++k)
@@ -394,9 +373,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                 &Ca_p[0][mo_lo], nmo, 0.0, proj.data(), mo_width);
         for (int k = 0; k < nk; ++k) {
             const int L = order[p0 + k0 + k];
-            double* rows = proj.data() + (size_t)k*nrow*mo_width;
-            if (want_crows) C_DCOPY((size_t)Ncore*mo_width, rows, 1, crows[L]->pointer()[0], 1);
-            C_DCOPY((size_t)nact*mo_width, rows + (size_t)(Ncore - r0)*mo_width, 1, arows[L]->pointer()[0], 1);
+            C_DCOPY((size_t)nact*mo_width, proj.data() + (size_t)k*nrow*mo_width, 1, arows[L]->pointer()[0], 1);
         }
     };
 
@@ -938,14 +915,14 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
         timer_on("REKS: xc_proj");
         const auto proj_mark = std::chrono::steady_clock::now();
         const int np = p1 - p0;
-        project_run(wa_a_all.data(), arows_a, crows_a, p0, 0, np);
+        project_run(wa_a_all.data(), arows_a, p0, 0, np);
         // Closed-shell beta is mirrored from alpha below (its weighted-AO block stays zero);
         // project_run here runs only over the stretches of consecutive open microstates.
         for (int k0 = 0; k0 < np;) {
             if (closed_ms[order[p0 + k0]]) { ++k0; continue; }
             int k1 = k0;
             while (k1 < np && !closed_ms[order[p0 + k1]]) ++k1;
-            project_run(wa_b_all.data(), arows_b, crows_b, p0, k0, k1 - k0);
+            project_run(wa_b_all.data(), arows_b, p0, k0, k1 - k0);
             k0 = k1;
         }
         mo_split_.proj += seconds_since(proj_mark);
@@ -970,7 +947,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     for (int L = 0; L < n_micro; ++L) {
         if (!closed_ms[L]) continue;
         arows_b[L]->copy(arows_a[L]);
-        if (want_crows) crows_b[L]->copy(crows_a[L]);
     }
 
     for (int L = 0; L < n_micro; ++L)

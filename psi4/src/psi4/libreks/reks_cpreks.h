@@ -308,11 +308,10 @@ struct CarrierAggregates {
     }
 };
 
-/// X_m of one target over the rotation space, WITHOUT the potential-response
-/// (kernel) channel -- that channel contracts the carrier aggregates through
-/// the batched JK/f_xc kernel apply. X holds the occupation-difference channel
-/// (diagonal + off-diagonal E + damping chain) and the stored-arows rotation
-/// entries of the Fock channel.
+/// X_m of one target over the rotation space, without the potential-response
+/// (kernel) channel. X holds the occupation-difference channel (diagonal +
+/// off-diagonal E + damping chain) and the carrier rotation entries of the
+/// Fock channel.
 struct XResult {
     std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq
                                           ///< (transition column:
@@ -330,8 +329,7 @@ struct XResult {
 ///   X = -vec(M) over the active p < q rotations,
 ///   M_value = M / 4 at the active MO block (crew rows, X = -2 antisym(M_value)),
 ///   W_L = 0 over the n_total global microstates, no carriers.
-/// With the FON RHS Y = -w the column solves A z = vec(M) - Omega H_nn^{-1} w[sa]
-/// (relax part through assemble_fon_rhs) like any target.
+/// With the FON RHS Y = -w the column solves A z = vec(M) - Omega H_nn^{-1} w[sa].
 XResult residual_source(const RotationSpace& rot, int nmo,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<double>& M_active, int n_total);
@@ -342,9 +340,9 @@ XResult residual_source(const RotationSpace& rot, int nmo,
 /// matrices), [omega[v]] = dC^SA_L/dn_v, [targets[t]] = XResult::W_L of solve-deck
 /// target t plus its relax fold sum_r y1_t[r] dC^{K_prim(r)}_L/dn_r (the class rows
 /// are linear in the weights, so the y1-weighted relax patterns join the target's).
-/// rows[p] are the XC class rows (n_p x nmo) of pattern p (assemble_pattern_rows) and
-/// ao_xc the (1 + Na) full AO XC class matrices of sa_full that the pattern sweep
-/// returns; empty for HF content.
+/// rows[p] are the XC class rows (n_p x nmo) of pattern p (MicrostateXC::compute_patterns;
+/// null at sa_full; a target's rows carry its XC carrier rows, XResult::carriers) and
+/// ao_xc the (1 + Na) full AO XC class matrices of sa_full; both empty for HF content.
 struct FockPatternBook {
     std::vector<std::vector<double>> W;
     int sa_full = -1;
@@ -362,20 +360,6 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
                                     const std::vector<FonRhs>& rhs);
-
-/// The XC class rows of every pattern from the stored MO potential rows of its
-/// microstates. With V^s_L the XC potential of microstate L, spin s, the class potential
-/// of pattern p is V_cls^p = sum_{L,s} W_p[L] n^s_{L,cls} V^s_L (n = 1 for the core class,
-/// the active occupation otherwise), and its rows are linear in the microstates':
-///   rows[p][c][:]       = sum_{L,s} W_p[L] (C^T V^s_L C)[c][:]                    c < Ncore
-///   rows[p][Ncore+i][:] = sum_{L,s} W_p[L] n^s_{L,i} (C^T V^s_L C)[Ncore+i][:]
-/// read from reel.Vxc_crows_*_L / Vxc_arows_*_L over the full MO range (nmo columns).
-/// Throws when a weighted microstate holds no such rows.
-std::vector<SharedMatrix> assemble_pattern_rows(const std::vector<std::vector<double>>& W,
-                                                const studio::Cassette& sa_cassette,
-                                                const studio::Reel& reel,
-                                                int Ncore,
-                                                int nmo);
 
 /// The Reel JK cache elements the exchange policy uses, each transformed to the full
 /// MO basis once (nmo x nmo): every weighted Fock of the response is a scalar
@@ -416,9 +400,9 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 /// over the rotation space `rot`, one per target in list order. A pair's term
 /// values are the cassette's and are formed once; each target contributes its
 /// pair weight cb_i c_j + cb_j c_i. The damping chain reads the damped SI
-/// element from sir (the cassette's SI result). The occupation-difference
-/// channel's class rows (the pattern W_L) are folded in by solve_targets once
-/// the pattern rows exist.
+/// element from sir (the cassette's SI result). The Fock channel reads the JK part
+/// of the microstate Focks through the MO cache under the exchange policy pol; its
+/// XC part is a carrier row of the target's pattern (FockPatternBook::rows).
 std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const std::vector<int>& target_idx,
                                 const RotationSpace& rot,
@@ -426,6 +410,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const studio::Cassette& sa_cassette,
                                 const reks::SIResult& sir,
                                 const studio::Reel& reel,
+                                const FockCacheMO& cache,
+                                const scf::FockExchangePolicy& pol,
+                                int Ncore,
                                 const std::vector<int>& active_mo_indices,
                                 double hf_exchange_fraction);
 
