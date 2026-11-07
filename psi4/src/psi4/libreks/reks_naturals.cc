@@ -109,7 +109,7 @@ RadicalIndices radical_indices(const reks::StateNaturalOrbitals& nos, int n_el,
 
     out.n_states = n_st;
     out.n_atom = n_atom;
-    const int lumo = n_el / 2;  // h + 1, the first index past the HONO
+    const int lumo = (n_el + 1) / 2;  // first index past the HONO or SOMO
     out.n_y = std::max(0, std::min(2, N - lumo));
     out.indices.assign(static_cast<size_t>(n_st) * kRadColumns, 0.0);
 

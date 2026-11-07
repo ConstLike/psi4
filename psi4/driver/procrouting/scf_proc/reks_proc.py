@@ -143,7 +143,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     Ncore     = (nelectron - N_act_e) // 2
     nmo       = old_wfn.nmopi()[0]
     n_virt    = nmo - Ncore - n_act
-    n_pairs   = n_act // G
+    n_pairs   = (n_act + 1) // G
 
     old_basis = old_wfn.basisset()
     new_basis = scf_wfn.basisset()

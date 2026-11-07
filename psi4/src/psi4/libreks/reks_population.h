@@ -200,7 +200,7 @@ ExcitonDescriptors exciton_descriptors(const double* T, const double* delta, int
 /// FSD over states m, n = 0..n_rep-1 of a 2S > 0 sector (You, Z.-Q.; Hsu, C.-P. J. Chem.
 /// Phys. 2010, 133, 074105), the Lowdin spin populations in place of the charges of FCD:
 ///   s^F_mn = sum_{A in F} s_A(m) (m = n) or <m|s_A|n> (m != n),  Ds_mn = s^F_mn - s^G_mn.
-/// FED is not computed in a 2S > 0 sector (its reference state 0 is not the ground state S0).
+/// FED is computed in the lowest manifold only, 2S < 2 (its reference state 0 is the ground state).
 /// Coupling of m < n with D = Dq, Dx or Ds, stored symmetric (V_nm = V_mn), diagonal 0:
 ///   V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2),
 /// invariant to the scale of D, so the M_S of s cancels in FSD.
@@ -232,7 +232,7 @@ std::vector<FragmentCouplings> fragment_couplings(
     const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
     const std::vector<double>& rho_adiab, const std::vector<double>& gL,
     const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
-    int n_frag, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L);
+    int n_frag, int spin2, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L);
 
 }  // namespace pop
 }  // namespace reks

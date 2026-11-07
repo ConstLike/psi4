@@ -160,11 +160,14 @@ std::string method_label(const studio::Cassette& sa_cassette, int n_si);
 /// "triplet", ...; "2S+1=<mult>" beyond the named range.
 std::string spin_name(int spin2);
 
-/// State-label letter of an even 2S: S, T, Q, Sp, N, U, Tr for 2S = 0, 2, ..., 12.
+/// State-label letter of 2S: S, D, T, Qa, Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 0..12.
 std::string state_letter(int spin2);
 
-/// Label of root k of a cassette of spin 2S: S{k} for singlets, X{k+1} otherwise
-/// (T1 = lowest triplet).
+/// Label number of root 0 of a cassette of spin 2S: 0 in the lowest manifold (S0, D0),
+/// 1 above it (T1 = lowest triplet).
+inline int state_first_index(int spin2) { return spin2 < 2 ? 0 : 1; }
+
+/// Label of root k of a cassette of spin 2S: letter + (k + state_first_index).
 std::string state_label(int spin2, int k);
 
 /// Label "<state_label(I)>-><state_label(J)>" of the directed state pair (I, J), e.g. "S0->S1".

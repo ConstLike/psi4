@@ -171,17 +171,13 @@ std::vector<double> fon_init_from_ci(int s,
         const auto& ms = sa_cassette.microstate(L);
         return static_cast<int>(ms.alpha[o]) + static_cast<int>(ms.beta[o]);
     };
-    auto is_cs = [&](int L) {
-        const auto& ms = sa_cassette.microstate(L);
-        for (int i = 0; i < M; ++i)
-            if (ms.alpha[i] != ms.beta[i]) return false;
-        return true;
-    };
+    // Sz over the geminal orbitals, the SOMO excluded.
     auto sz = [&](int L) {
         const auto& ms = sa_cassette.microstate(L);
-        int na = 0, nb = 0;
-        for (int i = 0; i < M; ++i) { na += ms.alpha[i]; nb += ms.beta[i]; }
-        return 0.5 * (na - nb);
+        int d = 0;
+        for (int i = 0; i < M; ++i) d += ms.alpha[i] - ms.beta[i];
+        for (int o : sa_cassette.uncovered_orbitals) d -= ms.alpha[o] - ms.beta[o];
+        return 0.5 * d;
     };
     // Absolute orbital index j (in [0, width)) of active n-geminal gi (pool position).
     auto gem_orb = [&](int gi, int j) {
@@ -268,7 +264,6 @@ std::vector<double> fon_init_from_ci(int s,
                 for (int L : sa_cassette.microstates_active) {
                     if (L >= n_catalog) continue;
                     if (!in_sector[L]) continue;
-                    if (is_cs(L)) continue;
                     if (!matches_coupling_pattern(L, gi, j1, j2)) continue;
                     double s = sz(L);
                     if (std::fabs(s) < 0.01) Sz0_L = L;

@@ -171,8 +171,7 @@ class REKS : public HF {
     /// every SA-referenced occupation pattern into reel_.base_density_e1.
     void build_base_densities();
 
-    /// Da_ = reel_.D_core + sum_{i in [Ncore_, nalphapi_[0])} c_i c_i^T, the
-    /// aufbau-proxy closed-shell density over the occupied columns of Ca_.
+    /// Da_ = (D^a + D^b) / 2 of the aufbau determinant over the columns of Ca_.
     /// Requires reel_.D_core current for the same Ca_.
     void form_Da_from_core();
 
@@ -446,7 +445,7 @@ class REKS : public HF {
 
     /// Per-geminal orbital widths from the REKS_GEMINAL_WIDTHS array option. Empty =
     /// all geminals 2-orbital (standard REKS). When set, for REKS(N,M): one width per
-    /// 2-electron geminal (length N/2), widths summing to M.
+    /// 2-electron geminal (length floor(N/2)), widths summing to M less the SOMO.
     std::vector<int> reks_geminal_widths_;
 
     /// Per-generation FON lower bound, indexed by generation (0=n, 1=m, 2=u, ...).
@@ -664,9 +663,6 @@ class REKS : public HF {
     /// REKS-specific guess: READ propagates full Ca (incl. active virtuals)
     /// without touching nalphapi_/nalpha_; all other types delegate to HF::guess().
     void guess() override;
-    /// S>0: symmetric occupation proxy nalphapi_ = nbetapi_ = Ncore_ + n_active_orbitals()
-    /// (Ms=0 densities are spin-symmetric); S=0 delegates to the HF aufbau.
-    void find_occupation() override;
     /// Makes C a full S-orthonormal basis on irrep h: S-metric MGS over the loaded cols
     /// 0..n_loaded-1 (dropping linearly dependent ones, survivors compacted to the front
     /// in order), then seeds the remaining cols from X. Returns the surviving loaded count.

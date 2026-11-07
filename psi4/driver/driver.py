@@ -675,19 +675,19 @@ def gradient(name, **kwargs):
                            if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS')
                            else [])
             # 'reks' is [N, M]; the spin manifold is SA_REKS_2SPIN (or its alias),
-            # default the lowest, 2S = 0.
+            # default the lowest, 2S = N mod 2.
             _reks_2spin = []
             for _reks_spin_opt in ('SA_REKS_2SPIN', 'REKS_SA_2SPIN'):
                 if core.has_option_changed('SCF', _reks_spin_opt):
                     _reks_2spin = core.get_option('SCF', _reks_spin_opt)
                     break
-            _reks_spin = int(round(_reks_2spin[0])) if len(_reks_2spin) else 0
             # A 'reks' value other than [N, M] names no catalog; the SCF input check
             # reports it, so it is not counted as a missing gradient catalog here.
-            _reks_catalog = (len(_reks_spec) != 2
-                             or core.reks_si_grad_catalog_available(
-                                 int(round(_reks_spec[0])), int(round(_reks_spec[1])),
-                                 _reks_spin, _reks_units))
+            _reks_catalog = len(_reks_spec) != 2
+            if not _reks_catalog:
+                _reks_n, _reks_m = (int(round(_v)) for _v in _reks_spec)
+                _reks_spin = int(round(_reks_2spin[0])) if len(_reks_2spin) else _reks_n % 2
+                _reks_catalog = core.reks_si_grad_catalog_available(_reks_n, _reks_m, _reks_spin, _reks_units)
             # SI pool: unset option (and its alias) means the DEFAULT pool
             # (one cassette of all configs); explicitly-set empty means SA-only.
             _reks_si_pool = True

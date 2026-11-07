@@ -150,6 +150,15 @@ Cassette make_cassette(Catalog                 catalog,
     c.extra_microstates = std::move(extra_microstates);
     c.extra_weights     = std::move(extra_weights);
 
+    if (c.n_geminals() > 0) {
+        std::vector<char> covered(static_cast<size_t>(c.n_active_orbitals()), 0);
+        for (int g = 0; g < c.n_geminals(); ++g)
+            if (c.geminal_templates()[g].scheme == 0)
+                for (int o : c.geminal_orbital_span(g)) covered[o] = 1;
+        for (int o = 0; o < c.n_active_orbitals(); ++o)
+            if (!covered[o]) c.uncovered_orbitals.push_back(o);
+    }
+
     if (!c.K_indices.empty()) {
         const auto mm = std::minmax_element(c.K_indices.begin(), c.K_indices.end());
         c.K_lo_ = *mm.first;
@@ -506,12 +515,14 @@ const Microstate& Cassette::microstate(int L) const {
 }
 
 std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
-    // o_i = orbitals of the i-th scheme-0 geminal template. Pairs, each as (min, max):
+    // o_i = orbitals of the i-th unit: the scheme-0 geminal templates, then each uncovered
+    // orbital. Pairs, each as (min, max):
     //   intra: (o_i[a], o_i[b]), a < b, for every i
     //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
     std::vector<IntSpan> units;
     for (int g = 0; g < n_geminals(); ++g)
         if (geminal_templates()[g].scheme == 0) units.push_back(geminal_orbital_span(g));
+    for (const int& o : uncovered_orbitals) units.push_back({&o, 1});
     std::vector<LagrangianPair> pairs;
     auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
     for (const IntSpan& u : units)

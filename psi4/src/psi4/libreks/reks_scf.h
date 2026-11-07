@@ -51,6 +51,11 @@ class MicrostateXC;
 }
 namespace scf {
 
+/// Ensemble occupation of every active orbital per spin:
+///   f_i = 1/2 sum_L C_L (alpha_i[L] + beta_i[L]), L over the SA pool, extras included.
+std::vector<double> active_occupations(const studio::Cassette& sa_cassette,
+                                       const std::vector<double>& C_L);
+
 /// Aggregate per-K weights into the per-microstate C_L vector (sized
 /// n_total_microstates: catalog L's from compute_C_L, extra determinants at
 /// their fixed ensemble weight). Pre: reel.fon_state is current.

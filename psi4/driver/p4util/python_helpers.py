@@ -1748,8 +1748,8 @@ def _reks_ssr_array(wfn: core.Wavefunction, e: int, s: int, base: str, task: str
 
 def _reks_state_label(wfn: core.Wavefunction, e: int, k: int) -> str:
     """Label of root k (0-based) of SI cassette e, core.REKS.state_label of its 2S
-    ("SSR CASSETTE 2S K=e"): S{k} for a singlet cassette, X{k+1} otherwise, X = T, Q,
-    Sp, N, U, Tr for 2S = 2 .. 12."""
+    ("SSR CASSETTE 2S K=e"): S{k}, D{k} in the lowest manifold, X{k+1} otherwise, X = T, Qa,
+    Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 2 .. 12."""
     spin2 = int(round(wfn.scalar_variable(f"SSR CASSETTE 2S K={e}")))
     return core.REKS.state_label(spin2, k)
 

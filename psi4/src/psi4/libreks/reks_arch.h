@@ -1260,6 +1260,9 @@ class PairRowCursor {
     PairDepsView         deps_;
 };
 
+/// 2S of the lowest spin manifold of an active space with N electrons: 0 or 1 (one SOMO).
+inline int lowest_spin2(int N) { return N % 2; }
+
 /// Loads (or returns the cached) catalog shelf of the variant and binds it to the spin
 /// manifold 2S = spin. units = per-geminal orbital widths; empty (default) or all-2
 /// selects the stem reks{N}{M}, else the width variant reks{N}{M}_u{w0}{w1}...; the stem
@@ -1267,12 +1270,8 @@ class PairRowCursor {
 /// file is installed, a file fails validation, or no manifold has 2S = spin.
 Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {});
 
-/// Loads (or returns the cached) reks{N}{M} catalog shelf bound to shelf sector 0, the
-/// lowest available 2S. Throws if no file is installed or a file fails validation.
-Catalog make_catalog(int N, int M);
-
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one
-/// 2S = 0 sector with zero generations, for a run whose SA ensemble is only
+/// lowest-manifold sector with zero generations, for a run whose SA ensemble is only
 /// SA_REKS_EXTRA determinants. Needs no installed blob.
 Catalog make_empty_catalog(int N, int M);
 

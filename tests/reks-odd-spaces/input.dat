@@ -1,0 +1,100 @@
+#! REKS odd active spaces, one SOMO: (3,3), (5,5), (3,4) with a wide geminal. Separability of PPS1 against the even space plus a free H atom, top manifold against ROHF, SI roots, solvers from a displaced seed, standard ensemble PPS + OSS + HS, SA and SI gradients.
+
+import numpy as np
+
+ref = {                                                                #TEST
+    "h3 D": [-1.570329005686, -1.303067042779, -1.100619849463, -0.782922760043],  #TEST
+    "pps oss hs": -1.3407733687,                                       #TEST
+    "beh2 g SA": 0.03845057,                                           #TEST
+    "beh2 g D1": 0.04353264,                                           #TEST
+}                                                                      #TEST
+
+COMMON = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 10, "d_convergence": 7, "maxiter": 200, "dft_grid_name": "sg1"}
+ORB = {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "orbital"}
+CFM = {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "cfm"}
+TRAH = {"reks_use_trah": True, "reks_gvb_diis": False}
+PPS = {"sa_reks_configs": ["PPS1"]}
+H3 = [(0, 0, 0), (0, 0, 1.1), (0.3, 0, 2.9)]
+H5 = [(0, 0, 0), (0, 0.1, 1.3), (0.1, 0, 2.9), (0, 0, 4.2), (0, 0.2, 5.9)]
+H3P = [(-0.6, 0, 0), (0.6, 0, 0), (0, 1.03923, 0)]
+H4P = H3P + [(0.1, 0.2, 1.9)]
+BEH2 = [(0, 0, 0), (0, 0, 1.5), (1.2, 0, -1.1)]
+WIDE = {"reks_geminal_widths": [3]}
+
+
+def mol(charge_mult, rows, atoms=None, scale=1.0):
+    atoms = atoms or ["H"] * len(rows)
+    body = "\n".join(f"{a} {x * scale:.8f} {y * scale:.8f} {z * scale:.8f}" for a, (x, y, z) in zip(atoms, rows))
+    return geometry(f"{charge_mult}\n{body}\nsymmetry c1\nno_com\nno_reorient")
+
+
+def run(name, molecule, nm, what=energy, restart=None, **options):
+    clean()
+    core.clean_options()
+    set_num_threads(1)
+    set_options({**COMMON, "reference": "reks", "reks": list(nm), **options})
+    kwargs = {"restart_file": restart} if restart else {}
+    return what(name, molecule=molecule, return_wfn=True, **kwargs)
+
+
+def free(name, molecule, reference):
+    clean()
+    core.clean_options()
+    set_options({**COMMON, "reference": reference})
+    return energy(name, molecule=molecule)
+
+
+# Separability: PPS1 with the SOMO on a far H = even space + free H.
+for name in ("hf", "bhhlyp", "pbe"):
+    e_h = free(name, mol("0 2", [(0, 0, 0)]), "uhf" if name == "hf" else "uks")
+    e_even, _ = run(name, mol("0 1", [(0, 0, 0), (0, 0, 1.4)]), (2, 2), **PPS)
+    e_odd, _ = run(name, mol("0 2", [(0, 0, 0), (0, 0, 1.4), (0, 0, 51.4)]), (3, 3), **PPS)
+    compare_values(e_even + e_h, e_odd, 6, f"{name} (3,3) H2 ... H")  #TEST
+
+e_h = free("hf", mol("0 2", [(0, 0, 0)]), "uhf")
+H22 = [(0, 0, 0), (0, 0, 1.2), (0, 0, 51.2), (0, 0, 52.6)]
+e_even, _ = run("hf", mol("0 1", H22), (4, 4), **PPS)
+e_odd, _ = run("hf", mol("0 2", H22 + [(0, 0, 102.6)]), (5, 5), **PPS)
+compare_values(e_even + e_h, e_odd, 7, "hf (5,5) H2 + H2 ... H")  #TEST
+e_even, _ = run("hf", mol("1 1", H3P), (2, 3), **WIDE, **PPS)
+e_odd, _ = run("hf", mol("1 2", H3P + [(0, 0, 50.0)]), (3, 4), **WIDE, **PPS)
+compare_values(e_even + e_h, e_odd, 6, "hf (3,4) H3+ ... H")  #TEST
+
+# Top manifold: one high-spin determinant = ROHF.
+e_rohf = free("hf", mol("0 4", H3), "rohf")
+e_top, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[3], sa_reks_configs=[["T1"]])
+compare_values(e_rohf, e_top, 8, "(3,3) top manifold = ROHF quartet")  #TEST
+e_rohf = free("hf", mol("0 6", H5), "rohf")
+e_top, _ = run("hf", mol("0 2", H5), (5, 5), sa_reks_2spin=[5], sa_reks_configs=[["TT_SPS_0"]])
+compare_values(e_rohf, e_top, 8, "(5,5) top manifold = ROHF sextet")  #TEST
+
+# SI roots; the SOMO row of the SA occupations; state labels.
+e_sa, wfn = run("hf", mol("0 2", H3), (3, 3), si_reks_property_for=[["D1"]])
+compare_values(ref["h3 D"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 7, "(3,3) D roots")  #TEST
+compare_values(0.5, wfn.occupation_a().np[1], 10, "SOMO occupation per spin")  #TEST
+
+# Standard ensemble.
+e_sa, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[1, 3], sa_reks_configs=[["PPS1", "OSS1"], ["T1"]])
+compare_values(ref["pps oss hs"], e_sa, 7, "(3,3) PPS + OSS + HS")  #TEST
+
+# Solvers from the orbitals of the geometry scaled 1.05.
+CASES = {"(3,3) BeH2+ bhhlyp": ("bhhlyp", "1 2", BEH2, ["Be", "H", "H"], (3, 3), {}, [ORB, CFM, TRAH]),
+         "(3,4) H4+ hf": ("hf", "1 2", H4P, None, (3, 4), WIDE, [ORB, CFM, TRAH]),
+         "(5,5) H5 hf": ("hf", "0 2", H5, None, (5, 5), {}, [ORB, CFM])}
+for label, (name, cm, rows, atoms, nm, extra, solvers) in CASES.items():
+    _, seed = run(name, mol(cm, rows, atoms, 1.05), nm, **extra, **ORB)
+    seed.to_file("odd_seed")
+    energies = [run(name, mol(cm, rows, atoms), nm, restart="odd_seed.npy", guess="read", **extra, **s)[0] for s in solvers]
+    for e, tag in zip(energies[1:], ("CFM", "TRAH")):
+        compare_values(energies[0], e, 7, f"{label}: {tag} = ORB")  #TEST
+
+# Gradients, proved once against FD, h = 0.01 a0, one hot seed:
+#   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff <= 6e-8.
+#   def e_root(x): run at x with guess read and the converged seed; return SSR ENERGIES K=0[1]
+beh2 = mol("1 2", BEH2, ["Be", "H", "H"])
+_, seed = run("hf", beh2, (3, 3))
+seed.to_file("odd_seed")
+g, _ = run("hf", beh2, (3, 3), gradient, restart="odd_seed.npy", guess="read")
+compare_values(ref["beh2 g SA"], np.linalg.norm(g.np), 6, "(3,3) SA gradient")  #TEST
+g, _ = run("hf", beh2, (3, 3), gradient, restart="odd_seed.npy", guess="read", si_reks_grad=[[1]])
+compare_values(ref["beh2 g D1"], np.linalg.norm(g.np), 6, "(3,3) D1 gradient")  #TEST

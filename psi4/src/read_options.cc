@@ -1742,8 +1742,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             SA_REKS_2SPIN, block i belongs to the i-th listed manifold.
             Absent: one default block (the catalog's sa_default pool, e.g. 2S=0
             REKS(2,2)=[PPS1,OSS1], REKS(4,4)=[PPS1,OSS1,OSS2],
-            REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]) on the 2S=0 manifold, whatever
-            manifolds the SI blocks declare; a 2S > 0 SA block is typed.
+            REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]) on the lowest manifold, 2S = N mod 2,
+            whatever manifolds the SI blocks declare; a higher SA block is typed.
             Alias: REKS_SA_CONFIGS (specify only one of the two; throws if both set). -*/
         options.add("SA_REKS_CONFIGS", new ArrayType());
         /*- Alias for SA_REKS_CONFIGS. Specify only one of the two. -*/
@@ -1756,8 +1756,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             manifold: that sector participates in the run even with no SA
             configs. This differs from ladder mode (option absent), where an
             empty block only skips its rung and declares nothing.
-            With SA_REKS_CONFIGS absent the only label is [0] (the default SA
-            pool is the 2S=0 one); any other label is an input error.
+            With SA_REKS_CONFIGS absent the only label is N mod 2 (the default SA
+            pool is the lowest manifold's); any other label is an input error.
             Alias: REKS_SA_2SPIN (specify only one of the two; throws if both set). -*/
         options.add("SA_REKS_2SPIN", new ArrayType());
         /*- Alias for SA_REKS_2SPIN. Specify only one of the two. -*/
@@ -1960,9 +1960,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             of the t-th typed SI cassette (as in SI_REKS_GRAD), [] = none.
             Entries are root indices (0-based, as in SI_REKS_GRAD) or strings
             of labels, ranges a..b and lists a,b mixed: "S0..5", "S0,S4", "0..3", "T1..3". A label is the spin letter
-            of the cassette (S, T, Q, Sp, N, U, Tr for 2S = 0, 2, ..., 12)
-            with the singlet roots counted from S0 and every other multiplicity
-            from 1 (root k = T{k+1}); a letter of another spin is an input
+            of the cassette (S, D, T, Qa, Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 0 .. 12)
+            with the roots of the lowest manifold counted from S0, D0 and every other
+            multiplicity from 1 (root k = T{k+1}); a letter of another spin is an input
             error. Each state publishes (e = the printed cassette index K)
             "SSR ROOT k RELAXED DENSITY CASSETTE e"
             (AO), "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +

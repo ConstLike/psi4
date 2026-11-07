@@ -50,7 +50,7 @@ compute(const std::vector<double>& rho_adiab,
 enum RadicalColumn { kRadY0 = 0, kRadY1, kRadND, kRadNU, kRadNUnl, kRadColumns };
 
 /// Radical character of each state from its natural occupations n_k (descending,
-/// spin-summed), with h = n_el/2 - 1 the HONO (0-based):
+/// spin-summed), with h = (n_el + 1)/2 - 1 the HONO or SOMO (0-based):
 ///   y_i    = n_{h+1+i}, i = 0, 1            (0 when h+1+i >= N)
 ///   N_D    = sum_k n_k (2 - n_k)
 ///   N_U    = sum_k min(n_k, 2 - n_k)

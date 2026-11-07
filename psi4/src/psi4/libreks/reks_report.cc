@@ -211,14 +211,14 @@ std::string spin_name(int spin2) {
 }
 
 std::string state_letter(int spin2) {
-    static const char* const letters[] = {"S", "T", "Q", "Sp", "N", "U", "Tr"};
-    if (spin2 < 0 || spin2 > 12 || spin2 % 2 != 0)
+    static const char* const letters[] = {"S", "D", "T", "Qa", "Q", "Sx", "Sp", "Oc", "N", "De", "U", "Du", "Tr"};
+    if (spin2 < 0 || spin2 > 12)
         throw PSIEXCEPTION("REKS state_letter: no state label for 2S = " + std::to_string(spin2));
-    return letters[spin2 / 2];
+    return letters[spin2];
 }
 
 std::string state_label(int spin2, int k) {
-    return state_letter(spin2) + std::to_string(spin2 == 0 ? k : k + 1);
+    return state_letter(spin2) + std::to_string(k + state_first_index(spin2));
 }
 
 std::string pair_label(int spin2, int I, int J) {
@@ -401,6 +401,7 @@ ConfigType config_type(const std::string& name) {
         while (!s.empty() && std::isdigit(static_cast<unsigned char>(s.back()))) s.pop_back();
     }
     if (s.empty()) return ConfigType{};
+    if (s.back() == 'd') s.pop_back();  // suffix d: units coupled with the SOMO spin
     auto ends_with = [](const std::string& w, const std::string& suffix) {
         return w.size() >= suffix.size() &&
                w.compare(w.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -515,13 +516,48 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
     const ConfigType t = config_type(si_config_name(c, K));
     const studio::GeminalTemplate* tpl = c.geminal_templates();
 
-    auto rebuild = [&]() -> std::vector<std::string> {
-        if (!t.ok || t.n_open > 0 || 2 * t.n_triplet != spin2 || tpl == nullptr) return {};
+    auto read_geminals = [&]() {
         const studio::ConfigDepView dep = c.config_dep(K);
         std::vector<int> closed;
         for (int gen = 0; gen < studio::kMaxGen; ++gen)
             for (int g : dep.geminal_reads[gen])
                 if (std::find(closed.begin(), closed.end(), g) == closed.end()) closed.push_back(g);
+        return closed;
+    };
+
+    // One triplet pair coupled with the SOMO to 2S = 1 or 3: the two components are the
+    // M_S = 1/2 Clebsch-Gordan terms sqrt(2/3), sqrt(1/3) of that product, printed on one line.
+    auto rebuild_somo = [&]() -> std::vector<std::string> {
+        if (!t.ok || t.n_open > 0 || t.n_triplet != 1 || (spin2 != 1 && spin2 != 3) || tpl == nullptr ||
+            terms.size() != 2 || c.uncovered_orbitals.size() != 1)
+            return {};
+        for (const CombinationTerm& term : terms)
+            if (std::abs(std::abs(term.c) - std::sqrt(2.0 / 3.0)) > 1e-4 &&
+                std::abs(std::abs(term.c) - std::sqrt(1.0 / 3.0)) > 1e-4)
+                return {};
+        const std::vector<int> closed = read_geminals();
+        const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
+        std::string closed_part, triplet_part;
+        for (int g = 0; g < c.n_geminals(); ++g) {
+            if (tpl[g].scheme != scheme) continue;
+            if (tpl[g].orb_n != 2) return {};
+            const std::string pair = "(" + orbital_label(c.geminal_orbital(g, 0)) + "," +
+                                     orbital_label(c.geminal_orbital(g, 1)) + ")";
+            if (std::find(closed.begin(), closed.end(), g) != closed.end()) {
+                closed_part += (t.n_excited > 0 ? "Phi_2" : "Phi_0") + pair + " * ";
+            } else {
+                if (!triplet_part.empty()) return {};
+                triplet_part = pair;
+            }
+        }
+        if (triplet_part.empty()) return {};
+        return {display_definition("A[(core) " + closed_part + "[Phi_T" + triplet_part + " x Phi_D(" +
+                                   orbital_label(c.uncovered_orbitals[0]) + ")]_" + state_letter(spin2) + "]")};
+    };
+
+    auto rebuild = [&]() -> std::vector<std::string> {
+        if (!t.ok || t.n_open > 0 || 2 * t.n_triplet != spin2 || tpl == nullptr) return {};
+        const std::vector<int> closed = read_geminals();
         if (closed.empty() && !t.sps) return {};
         const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
         for (int g : closed)
@@ -565,7 +601,8 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
         return lines;
     };
 
-    std::vector<std::string> lines = rebuild();
+    std::vector<std::string> lines = rebuild_somo();
+    if (lines.empty()) lines = rebuild();
     if (!lines.empty()) return lines;
     std::string text = "combination of " + std::to_string(terms.size()) + " pair products";
     if (t.ok) text += " of " + unit_counts_text(t);
@@ -603,6 +640,7 @@ std::string config_excitation(const studio::Cassette& c, int K,
     const std::string key = "Phi_";
     for (size_t pos = def.find(key); pos != std::string::npos; pos = def.find(key, pos)) {
         pos += key.size();
+        if (def.compare(pos, 2, "D(") == 0) continue;  // the SOMO doublet excites nothing
         const size_t open = def.find('(', pos);
         if (open == std::string::npos || open + 5 > def.size() || def[open + 2] != ',' ||
             def[open + 4] != ')')
@@ -709,11 +747,19 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
             gems += ")";
             first = false;
         }
+        for (int o : sa.uncovered_orbitals) gems += " & (" + orbital_label(o) + ")";
         outfile->Printf("      Scheme %d: %s\n", s, gems.c_str());
     }
 
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
+    if (!sa.uncovered_orbitals.empty())
+        buf += "\n      Singly occupied orbital (SOMO) s\n"
+               "          Phi_D(s)    = |s| [M_S=+1/2], |s_| [M_S=-1/2]\n"
+               "          [Phi_T(p,q) x Phi_D(s)]_D = +sqrt(2/3) * Phi_Tp(p,q) * |s_|\n"
+               "                                      -sqrt(1/3) * Phi_To(p,q) * |s|   [M_S=+1/2]\n"
+               "          [Phi_T(p,q) x Phi_D(s)]_Qa = +sqrt(1/3) * Phi_Tp(p,q) * |s_|\n"
+               "                                       +sqrt(2/3) * Phi_To(p,q) * |s|  [M_S=+1/2]\n";
     for (int K : widths) {
         if (K == 2) {
             buf += "\n      Geminals of the pair (p,q)\n"
@@ -1397,12 +1443,11 @@ void print_spin_state_energetics(const std::vector<SpinManifoldLow>& lows,
         buf.push_back('\n');
     }
     std::string legend =
-        "Spins = the two spin multiplicities compared (S/T = singlet/triplet). Low-/high-spin state = lowest "
+        "Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest "
         "state of each multiplicity over all cassettes.\n"
         "Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.\n"
         "J = -Gap/(2 S_high), for H = -2J S_A.S_B. J is a spin-coupling constant only if\n"
         "the two states have the same open-shell orbitals and similar SI lowering.";
-    if (quintet_up) legend += "\nQ = quintet (not quartet), Sp = septet.";
     append_legend(buf, legend);
     strip_negative_zeros(buf);
     outfile->Printf(buf);
@@ -1857,6 +1902,7 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
                 out += "(" + orbital_label(pr.first) + "," + orbital_label(pr.second) + ")";
             }
         }
+        for (int o : cassette.uncovered_orbitals) out += " & (" + orbital_label(o) + ")";
         return out;
     };
 
@@ -1864,6 +1910,10 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
     auto build_fon = [&](int gen, int tag) {
         std::vector<double> fon(n_active, 0.0);
         std::vector<int> filled(n_active, 0);
+        for (int o : cassette.uncovered_orbitals) {
+            fon[o] = 1.0;
+            filled[o] = 1;
+        }
         const auto& cass_fons = frame.reel.fon_state[cassette.sector()];
         for (int g : cassette.geminals_active_gen(gen)) {
             const auto& tmpl = tpl_tab[g];

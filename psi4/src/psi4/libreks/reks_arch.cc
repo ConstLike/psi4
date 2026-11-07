@@ -1433,7 +1433,7 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
             const bool ok = r.microstate1 >= 0 && r.microstate1 < n_ms && r.microstate2 >= 0 &&
                             r.microstate2 < n_ms && r.spin1 >= 1 && r.spin1 <= 4 && r.spin2 >= 1 &&
                             r.spin2 <= 4 && r.p >= 0 && r.p <= r.q && r.q < n_orb &&
-                            std::make_pair(r.microstate1, r.spin1) < std::make_pair(r.microstate2, r.spin2);
+                            std::make_pair(r.microstate1, r.spin1) <= std::make_pair(r.microstate2, r.spin2);
             if (!ok)
                 throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
                                    " is not two ordered halves (catalog microstate, spin code 1-4) "
@@ -1742,7 +1742,7 @@ Catalog make_empty_catalog(int N, int M) {
         constexpr uint64_t kSectorOff = 8;
         std::vector<uint8_t> bytes(kSectorOff + sizeof(SectorEntry), 0);
         SectorEntry se{};
-        se.spin2 = 0;
+        se.spin2 = lowest_spin2(N);
         std::memcpy(bytes.data() + kSectorOff, &se, sizeof(SectorEntry));
 
         CatalogFile f;
@@ -1760,15 +1760,12 @@ Catalog make_empty_catalog(int N, int M) {
         auto shelf = std::make_unique<CatalogShelf>();
         shelf->files.push_back(std::move(f));
         shelf->sectors.push_back(ShelfSector{});
+        shelf->sectors.back().spin2 = lowest_spin2(N);
         shelf->n_active_orbitals = M;
         shelf->n_electrons = N;
         it = registry.emplace(std::make_pair(N, M), std::move(shelf)).first;
     }
     return Catalog(it->second.get(), 0);
-}
-
-Catalog make_catalog(int N, int M) {
-    return Catalog(&load_shelf(N, M, {}), 0);
 }
 
 std::vector<std::vector<int>> default_si_indices(const Catalog& s) {

@@ -119,6 +119,7 @@ foreach(test_name aediis-1
                   reks-config-pools
                   reks-spin-sectors
                   reks-wide-geminals
+                  reks-odd-spaces
                   reks-shared-core-xc
                   reks-misc
                   reks-geminal-deloc

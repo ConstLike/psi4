@@ -85,47 +85,17 @@ double compute_E_SA(const studio::Cassette&      sa_cassette,
     return E_SA;
 }
 
-/// Effective FON for every active orbital, exact from the SA ensemble:
-///   f_i = (1/2) * [ sum_K w_K * sum_L C_L^(K)(fons) * (alpha[i] + beta[i])
-///                 + sum_e w_e^extra * (alpha[i] + beta[i]) ]
-static void compute_all_f_eff(const studio::Cassette&                 sa_cassette,
-                              const std::vector<studio::FONSnapshot>& fon_state,
-                              std::vector<double>&                    f_eff) {
-    const int n_micro  = sa_cassette.n_catalog_microstates();
+// f_i = sum_L C_L (alpha_i + beta_i)/2 over the SA microstates L.
+std::vector<double> active_occupations(const studio::Cassette& sa_cassette,
+                                       const std::vector<double>& C_L) {
     const int n_active = sa_cassette.n_active_orbitals();
-
-    thread_local std::vector<double> C_K;
-    if (static_cast<int>(C_K.size()) < n_micro) C_K.resize(n_micro);
-
-    f_eff.assign(n_active, 0.0);
-    for (int s = 0; s < sa_cassette.n_sectors(); ++s) {
-        for (int i : sa_cassette.sector_config_positions(s)) {
-            const int    K   = sa_cassette.K_indices[i];
-            const double w_K = sa_cassette.K_weights[i];
-            sa_cassette.compute_C_L(K, fon_state[s], C_K);
-            for (int orbital_idx = 0; orbital_idx < n_active; ++orbital_idx) {
-                double occ = 0.0;
-                for (int L : sa_cassette.config_microstate_writes(K)) {
-                    const auto& m = sa_cassette.microstate(L);
-                    occ += C_K[L] * static_cast<double>(
-                               m.alpha[orbital_idx] + m.beta[orbital_idx]);
-                }
-                f_eff[orbital_idx] += w_K * occ;
-            }
-        }
+    std::vector<double> f(static_cast<size_t>(n_active), 0.0);
+    for (int L : sa_cassette.microstates()) {
+        if (C_L[L] == 0.0) continue;
+        const auto& m = sa_cassette.microstate(L);
+        for (int i = 0; i < n_active; ++i) f[i] += 0.5 * C_L[L] * (m.alpha[i] + m.beta[i]);
     }
-
-    // Extra determinants enter the ensemble occupation at their fixed weight.
-    const int n_extra = sa_cassette.n_extra_microstates();
-    for (int e = 0; e < n_extra; ++e) {
-        const auto& m = sa_cassette.microstate(n_micro + e);
-        for (int orbital_idx = 0; orbital_idx < n_active; ++orbital_idx)
-            f_eff[orbital_idx] += sa_cassette.extra_weights[e] * static_cast<double>(
-                                      m.alpha[orbital_idx] + m.beta[orbital_idx]);
-    }
-
-    for (int orbital_idx = 0; orbital_idx < n_active; ++orbital_idx)
-        f_eff[orbital_idx] *= 0.5;
+    return f;
 }
 
 MicrostateEnergy microstate_energy(const studio::Reel& reel, int L,
@@ -983,9 +953,7 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
     const int n_active       = sa_cassette.n_active_orbitals();
     double**  F              = F_reks_MO->pointer(0);
 
-    // f_eff is independent of L (depends only on reel.fon_state).
-    std::vector<double> f_eff;
-    compute_all_f_eff(sa_cassette, reel.fon_state, f_eff);
+    const std::vector<double> f_eff = active_occupations(sa_cassette, C_L);
     std::vector<int>    act(n_active);
     int last_active = 0;
     for (int i = 0; i < n_active; ++i) {

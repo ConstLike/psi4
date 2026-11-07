@@ -593,10 +593,11 @@ std::vector<int> parse_state_list(Data& list, int spin2, int cassette) {
             reks::report::input_error(where + ": label '" + tok + "' does not name a state of a " +
                                       reks::report::spin_name(spin2) + " cassette (letter " +
                                       letter + ").");
-        if (spin2 > 0 && k < 1)
+        const int first = reks::report::state_first_index(spin2);
+        if (k < first)
             reks::report::input_error(where + ": " + reks::report::spin_name(spin2) +
-                                      " states count from " + letter + "1.");
-        return spin2 == 0 ? k : k - 1;
+                                      " states count from " + letter + std::to_string(first) + ".");
+        return k - first;
     };
     std::vector<int> roots;
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
@@ -847,19 +848,6 @@ int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
     for (int mu = 0; mu < nso; ++mu)
         for (int j = 0; j < nmo; ++j) Cp[mu][j] = Ck[(size_t)j * nso + mu];
     return kept;
-}
-
-// The whole proxy occupation lands in irrep 0: REKS forces C1.
-void REKS::find_occupation() {
-    if (multiplicity_ > 1) {
-        const int n_occ_proxy = Ncore_ + catalog_.n_active_orbitals();
-        for (int h = 0; h < nirrep_; ++h) {
-            nalphapi_[h] = (h == 0) ? n_occ_proxy : 0;
-            nbetapi_[h] = nalphapi_[h];
-        }
-    } else {
-        HF::find_occupation();
-    }
 }
 
 void REKS::guess() {
@@ -1134,7 +1122,7 @@ void REKS::finalize() {
                             static_cast<double>(sa_cassette_.n_active_orbitals()));
         set_scalar_variable("REKS G",
                             static_cast<double>(sa_cassette_.n_orbitals_per_geminal()));
-        // W_PPS only exists for catalogs that carry a PPS1 config (S=0 sectors).
+        // W_PPS only exists for catalogs that carry a PPS1 config (lowest sectors).
         const int k_pps = reks::studio::find_config_index(catalog_, "PPS1");
         if (k_pps >= 0)
             set_scalar_variable("REKS W_PPS", sa_cassette_.w_configs[k_pps]);
@@ -1296,8 +1284,8 @@ void REKS::finalize() {
                     props.charges_L, props.charges_M, props.tr_charges_L, props.tr_charges_M,
                     rho_adiab, prop_ints.gL, sir.energies, sir.n_prop,
                     sa_cassette_.n_active_orbitals(), atom_fragment,
-                    atom_fragment.empty() ? 1 : molecule_->nfragments(), props.spins_L,
-                    props.tr_spins_L);
+                    atom_fragment.empty() ? 1 : molecule_->nfragments(), cassette_spin2(cassette),
+                    props.spins_L, props.tr_spins_L);
             reks::StateNaturalOrbitals nos;
             if (tasks.needs(an::kNoOccupations))
                 nos = rp::compute_state_natural(pctx, cassette, sir, rho_adiab);
@@ -1692,14 +1680,9 @@ void REKS::build_F_acc_MO() {
 
     // sumC = Sum_L C_L; wJ[i] = Sum_L C_L*(na_i+nb_i).
     double sumC = 0.0;
-    std::vector<double> wJ(n_active, 0.0);
-    for (int L : sa_cassette_.microstates()) {
-        const double C_L = reel_.C_L[L];
-        sumC += C_L;
-        const auto& m = sa_cassette_.microstate(L);
-        for (int i = 0; i < n_active; ++i)
-            wJ[i] += C_L * (m.alpha[i] + m.beta[i]);
-    }
+    for (int L : sa_cassette_.microstates()) sumC += reel_.C_L[L];
+    std::vector<double> wJ = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
+    for (double& w : wJ) w *= 2.0;
     std::vector<double> wJ2(n_active);
     for (int i = 0; i < n_active; ++i) wJ2[i] = 2.0 * wJ[i];
 
@@ -1986,6 +1969,7 @@ void REKS::print_orbitals() {
                         for (int j = 0; j < orbs.size(); ++j)
                             col.fon[orbs[j]] = reel_.fon_state[sec].layers[gen][g].n[j];
                     }
+                    for (int o : sa_cassette_.uncovered_orbitals) col.fon[o] = 1.0;
                     cols.push_back(std::move(col));
                 }
             }
@@ -2027,6 +2011,10 @@ void REKS::print_orbitals() {
                 }
                 slots += ")";
                 ranks += ")";
+            }
+            for (int o : sa_cassette_.uncovered_orbitals) {
+                slots += " & (" + reks::report::orbital_label(o) + ")";
+                ranks += " & (" + std::to_string(rank[active_mo_indices_[o]] + 1) + labels_irrep[h] + ")";
             }
             return gems.size();
         };
@@ -2099,6 +2087,7 @@ void REKS::print_orbitals() {
                 for (int j = 0; j < orbs.size(); ++j)
                     fon_of_active_pos[orbs[j]] = sa_fons().layers[0][g].n[j];
             }
+            for (int o : sa_cassette_.uncovered_orbitals) fon_of_active_pos[o] = 1.0;
             if (!all_schemes.empty()) {
                 std::string slots, ranks;
                 if (partition_strings(all_schemes[0], slots, ranks) > 0)
@@ -2292,7 +2281,8 @@ void REKS::reks_common_init() {
     }
     const int reks_N = static_cast<int>(options_["REKS"][0].to_double());
     const int reks_M = static_cast<int>(options_["REKS"][1].to_double());
-    const int expected_mult = (reks_N % 2 == 0) ? 1 : 2;
+    const int lowest_2s = reks::studio::lowest_spin2(reks_N);
+    const int expected_mult = lowest_2s + 1;
     if (multiplicity_ != expected_mult) {
         reks::report::input_error(
             "REKS requires the canonical symmetric-Ms reference: N=" + std::to_string(reks_N) +
@@ -2301,9 +2291,6 @@ void REKS::reks_common_init() {
             std::to_string(multiplicity_) + ". Do not set the multiplicity to 2S+1; keep "
             "the canonical value and pick spin manifolds via SA_REKS_2SPIN / SI_REKS_2SPIN.");
     }
-    // Build the SCF reference at symmetric Ms for odd-electron active spaces.
-    const bool use_symmetric_proxy = (reks_N % 2 != 0);
-
     // Optional per-geminal widths, one per 2-electron geminal. Empty = all geminals
     // 2-orbital (standard REKS); the widths also name the blob file.
     reks_geminal_widths_.clear();
@@ -2324,10 +2311,11 @@ void REKS::reks_common_init() {
                     std::to_string(reks::studio::kMaxGemOrb) + "]; got " + std::to_string(w) + ".");
             sum_w += w;
         }
-        if (sum_w != reks_M)
+        const int n_somo = reks_N % 2;
+        if (sum_w != reks_M - n_somo)
             reks::report::input_error(
-                "REKS_GEMINAL_WIDTHS: widths must sum to M=" + std::to_string(reks_M) + "; got sum " +
-                std::to_string(sum_w) + ".");
+                "REKS_GEMINAL_WIDTHS: widths must sum to M=" + std::to_string(reks_M) +
+                (n_somo ? " less the SOMO" : "") + "; got sum " + std::to_string(sum_w) + ".");
     }
 
     // Form probe: the first non-empty element fixes the nesting depth; every other
@@ -2380,13 +2368,10 @@ void REKS::reks_common_init() {
                 "] is not installed. Installed [N,M] active spaces: " +
                 reks::studio::supported_variants_str() + ".");
         }
-        // Load the merged (N,M[,widths]) blob bound to the singlet manifold, 2S = 0: the
-        // active space holds an even electron count, so that is the lowest sector and the
-        // table ascends from it in steps of 2. Binding it by its 2S label rather than by
-        // sector ordinal makes a catalog that lacks the manifold fail closed, listing the
-        // ones it has. The manifolds the run actually uses are declared later through
-        // SA_REKS_2SPIN / SI_REKS_2SPIN and resolved against that same table.
-        catalog_ = reks::studio::make_catalog(reks_N, reks_M, 0, reks_geminal_widths_);
+        // Merged (N,M[,widths]) blob bound to the lowest manifold, 2S = N % 2; the table
+        // ascends from it in steps of 2. Binding by 2S label (not sector ordinal) makes a
+        // catalog lacking the manifold fail closed, listing the ones it has.
+        catalog_ = reks::studio::make_catalog(reks_N, reks_M, lowest_2s, reks_geminal_widths_);
     }
 
     // Core = Ncore doubly occupied orbitals holding nelectron - N electrons:
@@ -2559,8 +2544,9 @@ void REKS::reks_common_init() {
                     std::to_string(n_blocks) + " typed SA block(s) in SA_REKS_CONFIGS; "
                     "lengths must match.";
                 if (n_blocks == 0)
-                    msg += " To take the default SA pool (2S=0 PPS + OSS), OMIT sa_reks_configs "
-                           "and set sa_reks_2spin [0] or leave it unset.";
+                    msg += " To take the default SA pool (2S=" + std::to_string(lowest_2s) +
+                           " PPS + OSS), OMIT sa_reks_configs and set sa_reks_2spin [" +
+                           std::to_string(lowest_2s) + "] or leave it unset.";
                 reks::report::input_error(msg);
             }
             for (int i = 0; i < n_blocks; ++i) {
@@ -2597,12 +2583,13 @@ void REKS::reks_common_init() {
                 "SA_REKS_CONFIGS is absent (one synthesized default block); only "
                 "sa_reks_2spin [0] takes the default SA pool.");
         }
-        // The default SA ensemble is the singlet PPS + OSS pool; a 2S > 0 SA block is
-        // typed explicitly.
-        if (sa_labels[0] != 0)
+        // The default SA ensemble is the PPS + OSS pool of the lowest manifold; a higher SA
+        // block is typed explicitly.
+        if (sa_labels[0] != lowest_2s)
             reks::report::input_error(
                 "SA_REKS_2SPIN [" + std::to_string(sa_labels[0]) + "] without SA_REKS_CONFIGS: "
-                "the default SA ensemble is the 2S=0 PPS + OSS pool. For the states of 2S=" +
+                "the default SA ensemble is the 2S=" + std::to_string(lowest_2s) +
+                " PPS + OSS pool. For the states of 2S=" +
                 std::to_string(sa_labels[0]) + " on that ensemble, drop SA_REKS_2SPIN and set\n"
                 "    set si_reks_2spin [" + std::to_string(sa_labels[0]) + "]\n"
                 "or type the SA blocks with their manifolds in SA_REKS_CONFIGS.");
@@ -2610,8 +2597,8 @@ void REKS::reks_common_init() {
         trace_label("SA block", 0, sa_labels[0], false);
         sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
     } else {
-        // Default SA ensemble: the 2S=0 PPS + OSS pool, whatever manifolds the SI declares.
-        const int b = blob_of_2s("SA_REKS_CONFIGS", 0);
+        // Default SA ensemble: the lowest-manifold PPS + OSS pool, whatever the SI declares.
+        const int b = blob_of_2s("SA_REKS_CONFIGS", lowest_2s);
         sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
     }
 
@@ -3037,14 +3024,6 @@ void REKS::reks_common_init() {
         si_store = std::move(canonical);
     }
 
-    // Symmetric-Ms proxy: the reference occupation would silently ignore user DOCC/SOCC.
-    if ((input_docc_ || input_socc_) && use_symmetric_proxy) {
-        reks::report::input_error(
-            "DOCC/SOCC cannot be combined with a symmetric-Ms REKS reference: "
-            "occupations are fixed by the symmetric proxy. Remove DOCC/SOCC.");
-    }
-    if (use_symmetric_proxy) find_occupation();
-
     if (!(options_.get_double("SI_REKS_OVERLAP_CUTOFF") > 0.0)) {
         reks::report::input_error(
             "SI_REKS_OVERLAP_CUTOFF is " + std::to_string(options_.get_double("SI_REKS_OVERLAP_CUTOFF")) +
@@ -3318,50 +3297,38 @@ void REKS::print_memory_footprint(const std::string& tag) const {
     reks::report::print_memory_footprint(tag, report_frame(), nsopi_[0], wfn_rows, jk_.get());
 }
 
-// The occupied MO block is [0, nalphapi_[0]); its first Ncore_ columns already sit
-// in D_core. nalphapi_[0] - Ncore_ is the active electron pair count; zero pairs
-// skips the update below.
+// Da_ = D_core + C_occ C_occ^T over columns [Ncore_, nalpha) of C_occ_cache_:
+// (D^a + D^b) / 2 of the aufbau determinant.
 void REKS::form_Da_from_core() {
-    const int nso  = Ca_->rowspi()[0];
-    const int nmo  = Ca_->colspi()[0];
-    const int nocc = nalphapi_[0];
-    double**  Cp   = Ca_->pointer(0);
+    const int nso = C_occ_cache_->rowspi()[0];
+    const int ldo = C_occ_cache_->colspi()[0];
+    const int na  = nalphapi_[0];
+    double**  Op  = C_occ_cache_->pointer(0);
 
     Da_->copy(reel_.D_core);
-    double** Dp = Da_->pointer(0);
-    // D_core + C_occ C_occ^T over the active-occupied columns, one rank-k update.
-    if (nocc > Ncore_)
-        C_DGEMM('N', 'T', nso, nso, nocc - Ncore_, 1.0, &Cp[0][Ncore_], nmo, &Cp[0][Ncore_], nmo,
-                1.0, Dp[0], nso);
+    if (na > Ncore_)
+        C_DGEMM('N', 'T', nso, nso, na - Ncore_, 1.0, &Op[0][Ncore_], ldo, &Op[0][Ncore_], ldo, 1.0,
+                Da_->pointer(0)[0], nso);
 }
 
 // Da_ (= Db_) <- half the SA-ensemble density on Ca_: the core columns at
 // occupation 1 plus every active orbital at half its ensemble occupation
 // (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i}) over the SA pool, the FON of
-// compute_all_f_eff. The pool folds each spin-mirror pair into one stored
+// active_occupations. The pool folds each spin-mirror pair into one stored
 // microstate at twice the weight, so only the spin-summed occupation is
 // physical; the restricted aliasing Db_ = Da_ stays.
 void REKS::form_sa_densities() {
     const int nso = Ca_->rowspi()[0];
     const int n_active = sa_cassette_.n_active_orbitals();
     const int n_p = Ncore_ + n_active;
-    std::vector<double> occ(static_cast<size_t>(n_active), 0.0);
-    for (int L : sa_cassette_.microstates()) {
-        const double c = reel_.C_L[L];
-        if (c == 0.0) continue;
-        const auto& m = sa_cassette_.microstate(L);
-        for (int i = 0; i < n_active; ++i) occ[i] += 0.5 * c * (m.alpha[i] + m.beta[i]);
-    }
-    // The window C_win = [core | active] of Ca_ and its occupation-weighted copy.
-    auto C_win = std::make_shared<Matrix>("C_win", nso, n_p);
+    const std::vector<double> occ = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
+    // Da = W C^T over the leading n_p columns [core | active] of Ca_, W = C with active columns scaled by occ.
+    auto W = std::make_shared<Matrix>("W", nso, n_p);
     double** Cp = Ca_->pointer(0);
-    for (int mu = 0; mu < nso; ++mu) {
-        for (int u = 0; u < Ncore_; ++u) C_win->pointer(0)[mu][u] = Cp[mu][u];
-        for (int i = 0; i < n_active; ++i) C_win->pointer(0)[mu][Ncore_ + i] = Cp[mu][active_mo_indices_[i]];
-    }
-    auto W_win = C_win->clone();
-    for (int i = 0; i < n_active; ++i) W_win->scale_column(0, Ncore_ + i, occ[i]);
-    C_DGEMM('N', 'T', nso, nso, n_p, 1.0, W_win->pointer(0)[0], n_p, C_win->pointer(0)[0], n_p, 0.0,
+    for (int mu = 0; mu < nso; ++mu)
+        std::memcpy(W->pointer(0)[mu], Cp[mu], static_cast<size_t>(n_p) * sizeof(double));
+    for (int i = 0; i < n_active; ++i) W->scale_column(0, Ncore_ + i, occ[i]);
+    C_DGEMM('N', 'T', nso, nso, n_p, 1.0, W->pointer(0)[0], n_p, Cp[0], Ca_->colspi()[0], 0.0,
             Da_->pointer(0)[0], nso);
 }
 
@@ -5428,7 +5395,9 @@ void REKS::form_D() {
 
 void REKS::form_frame_densities() {
     ScopedStage _ss_form_D(reports(4) ? &scf_iter_times_ : nullptr, "form_D");
+    // C_occ C_occ^T = (D^a + D^b) / 2 of the aufbau determinant.
     C_occ_cache_ = Ca_subset("SO", "OCC");
+    for (int i = nbetapi_[0]; i < nalphapi_[0]; ++i) C_occ_cache_->scale_column(0, i, std::sqrt(0.5));
     build_base_densities();
     form_Da_from_core();
 
@@ -6456,6 +6425,10 @@ SharedVector REKS::occupation_a() const {
         for (int k = 0; k < w; ++k)
             occ->set(0, active_mo_indices_[sa_cassette_.geminal_orbital(g, k)],
                      0.5 * get_fon(g, k, 0, 0));
+    }
+    if (!sa_cassette_.uncovered_orbitals.empty()) {
+        const std::vector<double> f = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
+        for (int o : sa_cassette_.uncovered_orbitals) occ->set(0, active_mo_indices_[o], f[o]);
     }
     return occ;
 }

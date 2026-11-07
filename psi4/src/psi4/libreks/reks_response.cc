@@ -49,13 +49,8 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
     for (int u = 0; u < Ncore; ++u) f_sa[u] = 1.0;
     std::vector<double> C_sa;
     scf::compute_weights(reel, sa_cassette, C_sa);
-    for (int L : sa_cassette.microstates()) {
-        if (C_sa[L] == 0.0) continue;
-        const auto& m = sa_cassette.microstate(L);
-        for (int i = 0; i < n_active; ++i)
-            f_sa[active_mo_indices[i]] +=
-                0.5 * C_sa[L] * (m.alpha[i] + m.beta[i]);
-    }
+    const std::vector<double> f = scf::active_occupations(sa_cassette, C_sa);
+    for (int i = 0; i < n_active; ++i) f_sa[active_mo_indices[i]] = f[i];
     return f_sa;
 }
 

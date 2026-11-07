@@ -52,6 +52,10 @@ struct Cassette {
     std::vector<int>           K_indices;     ///< Global catalog config indices (K) this pool covers
     std::vector<double>        K_weights;     ///< SCF ensemble weights, parallel to K_indices; empty for an SI pool
 
+    /// Active orbitals in no scheme-0 geminal template, ascending: the SOMO of an odd
+    /// active space. Empty for an even space and for an empty catalog.
+    std::vector<int>           uncovered_orbitals;
+
     /// Dependency union of microstates over K_indices (global L); extra
     /// determinants, if any, are appended at the tail.
     std::vector<int>           microstates_active;
@@ -158,7 +162,7 @@ struct Cassette {
     int n_catalog_microstates() const;
     int n_active_orbitals()     const;
     int n_geminals()            const;   ///< total geminal slots in the catalog, generation-independent
-    int n_generations()         const;   ///< FON generations = active pairs = M/2
+    int n_generations()         const;   ///< FON generations of the catalog sector
     int n_configs()             const;
     int n_electrons()           const;
     /// Widest geminal of the catalog, from the templates.

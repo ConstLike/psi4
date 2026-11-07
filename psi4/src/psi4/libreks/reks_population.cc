@@ -376,7 +376,7 @@ std::vector<FragmentCouplings> fragment_couplings(
     const std::vector<double>& tr_charges_L, const std::vector<double>& tr_charges_M,
     const std::vector<double>& rho_adiab, const std::vector<double>& gL,
     const std::vector<double>& energies, int n_rep, int N, const std::vector<int>& atom_fragment,
-    int n_frag, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L) {
+    int n_frag, int spin2, const std::vector<double>& spins_L, const std::vector<double>& tr_spins_L) {
     std::vector<FragmentCouplings> out;
     if (n_frag < 2 || atom_fragment.empty() || n_rep < 2 || N < 1 || rho_adiab.empty() ||
         charges_L.empty() || charges_M.empty())
@@ -428,7 +428,7 @@ std::vector<FragmentCouplings> fragment_couplings(
     // W_F rows G^F T_n + T_n G^F.
     const int n_exc = n_rep - 1;
     std::vector<double> xf;
-    if (n_rep >= 3 && !spin) {
+    if (n_rep >= 3 && spin2 < 2) {
         std::vector<double> Tst(static_cast<size_t>(n_exc) * N2);
         for (int m = 1; m < n_rep; ++m)
             std::copy_n(&rho_adiab[static_cast<size_t>(m) * N2], N2, &Tst[static_cast<size_t>(m - 1) * N2]);
