@@ -4736,15 +4736,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             rd.W_ao->scale(-1.0);
             rd.W_ao->set_name("SI NAC residual W AO");
 
-            // Upper triangle of M only (p < q): the half-derivative overlap channel
-            // sum_{mu,nu} (C M C^T) <mu|nabla_ket nu> contracts against the raw
-            // (asymmetric) ket derivative, so p<q gives sum_{p<q} M_pq AO_pq with
-            // each active pair counted once, as in the z_M channel.
+            // <p|d q> = theta_pq - S^x_pq / 2 + T_pq, T_pq = C_p^T <mu|nabla_ket nu> C_q;
+            // the z_M channel carries theta, this channel the antisymmetric rest:
+            //   sum_{p<q} M_pq (T_pq - T_qp) / 2 = sum_{pq} (M/2)_pq T_pq,  M antisymmetric.
             auto M_anti = std::make_shared<Matrix>("M_anti", N_act, N_act);
-            for (int p = 0; p < N_act; ++p)
-                for (int q = p + 1; q < N_act; ++q)
-                    M_anti->set(p, q,
-                        pair_M_active[pidx][static_cast<size_t>(p) * N_act + q]);
+            std::copy(pair_M_active[pidx].begin(), pair_M_active[pidx].end(), M_anti->pointer()[0]);
+            M_anti->scale(0.5);
             rd.W_anti_ao =
                 linalg::triplet(C_active, M_anti, C_active, false, false, true);
             rd.W_anti_ao->set_name("SI NAC residual W_anti AO");
