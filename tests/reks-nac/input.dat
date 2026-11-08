@@ -229,3 +229,49 @@ compare_arrays(-s * pair[0][0], pair[1][0], 9, "reversed pair: d_10 = -s d_01") 
 compare_arrays(pair[0][1], pair[1][1], 9, "reversed pair: same CI topography")  #TEST
 compare_arrays(pair[0][2], pair[1][2], 9, "reversed pair: same g~ vector")  #TEST
 compare_arrays(s * pair[0][3], pair[1][3], 9, "reversed pair: h~_10 = s h~_01")  #TEST
+
+# Planar Cs ethylene (C-C 1.8 A, one H per carbon displaced in plane), PK BHHLYP/6-31G, SI-REKS(2,2)
+# PPS1/OSS1/DES1 from an ROHF seed with the pi window: pi and pi* share a'', so the PPS-OSS and
+# OSS-DES couplings and their XC derivatives are nonzero. Model and residual of d01, d12 at C2 z,
+# H3 x, H3 z; references FD-verified (wavefunction overlap) to 1e-6. Each pair is aligned to its
+# reference by one overall sign (the S_I phases are free per run).
+psi4.core.clean()
+psi4.core.clean_options()
+
+c2h4cs = psi4.geometry("""
+0 1
+C   0.00000   0.0   0.90000
+C   0.00000   0.0  -0.90000
+H   0.92892   0.0   1.66258
+H  -0.92892   0.0   1.46258
+H   1.03747   0.0  -1.46776
+H  -0.93747   0.0  -1.46776
+symmetry c1
+no_reorient
+no_com
+""", name="c2h4_cs")
+
+c2h4cs_base = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 5e-10,
+               "maxiter": 300, "dft_radial_points": 99, "dft_spherical_points": 590}
+psi4.set_options({**c2h4cs_base, "reference": "rohf"})
+_, w = psi4.energy("hf", return_wfn=True)
+w.to_file("reks_nac_c2h4cs_rohf")
+psi4.core.clean()
+psi4.core.clean_options()
+psi4.set_options({**c2h4cs_base, "reference": "reks", "reks": [2, 2], "guess": "read",
+                  "guess_active_window": [7, 8], "reks_use_trah": False, "reks_gvb_diis": True,
+                  "reks_cpreks_conv": 1e-10, "si_reks_grad": [[0]], "si_reks_nac": [[[0, 1], [1, 2]]]})
+_, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, restart_file="reks_nac_c2h4cs_rohf.npy")
+
+# (C2 z, H3 x, H3 z)  #TEST
+REF_CS = {  #TEST
+    "0 1": {"NAC MODEL": [+0.0989887060, +0.0105841396, -0.0418393664],  #TEST
+            "NAC RESIDUAL": [-0.2365842813, -0.0132555126, +0.0485074283]},  #TEST
+    "1 2": {"NAC MODEL": [+0.8314986163, +0.0707762404, -0.2659635177],  #TEST
+            "NAC RESIDUAL": [+0.1020805364, +0.0053547453, -0.0195951047]},  #TEST
+}  #TEST
+for p, refs in REF_CS.items():  #TEST
+    pick = {k: np.asarray(wfn.array_variable(f"SSR {k} {p} CASSETTE 0"))[[1, 2, 2], [2, 0, 2]] for k in refs}  #TEST
+    sgn = np.sign(pick["NAC MODEL"] @ np.asarray(refs["NAC MODEL"]))  #TEST
+    for k, ref in refs.items():  #TEST
+        compare_arrays(np.asarray(ref), sgn * pick[k], 1.0e-5, f"C2H4 Cs BHHLYP {k} {p}")  #TEST
