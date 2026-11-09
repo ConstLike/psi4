@@ -1,4 +1,4 @@
-#! REKS unit kinds of format-29 catalogs, HF, irregular H chains/6-31G from hot RHF/ROHF seeds: hole geminal + electron pair reks [6,5] widths ["h3", "2"] (reks65_uh32) and hole geminal + SOMO reks [5,4] widths ["h3"] (reks54_uh3): SA energy, active occupations per geminal kind, SI roots of every spin sector at the default delta and in the sqrt limit (REKS_FON_INTERP_DELTA 1e12), 2S=4 roots of reks65_uh32 = exact quintet roots of the active Hamiltonian, HF SI gradients S0/S1 and NAC S0/S1 of reks65_uh32 in the sqrt limit against FD-confirmed references (the FD checks are kept commented), NAC identities.
+#! REKS unit kinds of format-29 catalogs, HF, irregular H chains/6-31G from hot RHF/ROHF seeds: hole geminal + electron pair reks [6,5] widths ["h3", "2"] (reks65_uh32) and hole geminal + SOMO reks [5,4] widths ["h3"] (reks54_uh3): SA energy, active occupations per geminal kind, SI roots of every spin sector at the default delta and in the sqrt limit (REKS_FON_INTERP_DELTA 1e12), 2S=4 roots of reks65_uh32 = exact quintet roots of the active Hamiltonian, HF SI gradients S0/S1 and NAC S0/S1 of reks65_uh32 in the sqrt limit against FD-confirmed references (the FD checks are kept commented), NAC identities; two hole geminals reks [8,6] widths ["h3", "h3"] (reks86_uh3h3): SA energy, electrons per hole geminal, SI root counts and lowest roots of every spin sector at the default delta and in the sqrt limit; wide doublets reks [3,4] widths ["2", "d2"] (reks34_u2d2) and reks [5,4] widths ["2", "hd2"] (reks54_u2hd2): SA energy and geminal FON, plus the 2S=3 roots of reks54_u2hd2 only. The default SA pool (PPS1 + OSS1) does not fix every wide-doublet orbital: in reks34_u2d2 the second doublet orbital is empty in every SA determinant, so its rotation with the virtuals leaves E_SA and the FON unchanged but moves every SI root (2S=3 by 7.7e-3 Eh at 0.05 rad); in reks54_u2hd2 without core orbitals that rotation re-converges to the same orbitals. Hence only E_SA and FON of reks34_u2d2, and no 2S=1 roots of either wide doublet, are fixed here.
 
 import numpy as np
 
@@ -36,6 +36,22 @@ ref = {                                                                         
     "h5 sqrt D": [-2.664886879817, -2.376896050741, -2.276091888699, -2.252948627925, -2.186578148588,       #TEST
                   -1.987695158916, -1.961606162021, -1.669765946068, -1.610054619473],                       #TEST
     "h5 sqrt Qa": [-2.395810643095, -2.289191687945, -2.007397313318],                                       #TEST
+    # reks86_uh3h3, H8, delta 0.4                                                                            #TEST
+    "h8 E_SA": -3.788356660270,                                                                              #TEST
+    "h8 S": [-4.333342561443, -4.043897483438, -3.984169544055, -3.930951993780],                             #TEST
+    "h8 T": [-4.149635034412, -4.088321493075, -4.026233292709, -3.956056409661],                             #TEST
+    "h8 Q": [-3.851977903090, -3.769575291805, -3.724974240986, -3.692041079086],                             #TEST
+    # reks86_uh3h3, H8, delta 1e12                                                                           #TEST
+    "h8 sqrt E_SA": -3.795547725029,                                                                         #TEST
+    "h8 sqrt S": [-4.339587469808, -4.045520156165, -3.971575016197, -3.930691661790],                        #TEST
+    "h8 sqrt T": [-4.152925734045, -4.088034849480, -4.030150316154, -3.958614252165],                        #TEST
+    "h8 sqrt Q": [-3.856725791831, -3.775838558559, -3.728183758607, -3.702211680115],                        #TEST
+    # reks34_u2d2, H3, and reks54_u2hd2, H5, delta 0.4                                                       #TEST
+    "h3w E_SA": -1.013415943631,                                                                             #TEST
+    "h3w n": 1.999999514056,                                                                                 #TEST
+    "h5w E_SA": -2.458209352306,                                                                             #TEST
+    "h5w n": 1.999984240087,                                                                                 #TEST
+    "h5w Qa": [-2.381169573544, -2.283658134236, -1.991654424414],                                           #TEST
 }                                                                                                            #TEST
 
 H5 = """H 0 0 0
@@ -46,6 +62,9 @@ H 0 0.1 4.85
 """
 h6 = geometry("0 1\n" + H5 + "H -0.04 0 5.95\nsymmetry c1\nno_com\nno_reorient\n", name="h6")
 h5 = geometry("0 2\n" + H5 + "symmetry c1\nno_com\nno_reorient\n", name="h5")
+h8 = geometry("0 1\n" + H5 + "H -0.04 0 5.95\nH 0 0.07 7.40\nH 0.05 -0.03 8.50\nsymmetry c1\nno_com\nno_reorient\n",
+              name="h8")
+h3 = geometry("0 2\nH 0 0 0\nH 0 0.08 0.95\nH 0 -0.05 2.35\nsymmetry c1\nno_com\nno_reorient\n", name="h3")
 
 # ints_tolerance 0: no integral screening (the references hold to 1e-12 against unscreened integrals).
 base = {"basis": "6-31g", "scf_type": "pk", "ints_tolerance": 0.0, "e_convergence": 1e-11, "d_convergence": 1e-10,
@@ -55,6 +74,12 @@ reks65 = {"reference": "reks", "reks": [6, 5], "reks_geminal_widths": ["h3", "2"
           "si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["full"]], [["full"]]]}
 reks54 = {"reference": "reks", "reks": [5, 4], "reks_geminal_widths": ["h3"], "reks_gvb_diis": True, "guess": "read",
           "si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]]}
+reks86 = {"reference": "reks", "reks": [8, 6], "reks_geminal_widths": ["h3", "h3"], "reks_gvb_diis": True,
+          "guess": "read", "si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["full"]], [["full"]]]}
+wide = {"reference": "reks", "reks_gvb_diis": True, "guess": "read",
+        "si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]]}
+reks34w = {**wide, "reks": [3, 4], "reks_geminal_widths": ["2", "d2"]}
+reks54w = {**wide, "reks": [5, 4], "reks_geminal_widths": ["2", "hd2"]}
 sqrt_limit = {"reks_fon_interp_delta": 1e12}
 grad = {"si_reks_grad": [[0, 1], [], []], "si_reks_nac": [[[0, 1]], [], []]}
 
@@ -168,3 +193,39 @@ e_sa, wfn = run(h5, {**reks54, **sqrt_limit}, "h5_rohf.npy")
 compare_values(ref["h5 sqrt D"], arr(wfn, "SSR ENERGIES K=0"), 8, "reks54_uh3 sqrt limit: SI 2S=1 roots")  #TEST
 compare_values(ref["h5 sqrt Qa"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), 8,  #TEST
                "reks54_uh3 sqrt limit: SI 2S=3 roots")  #TEST
+
+# reks86_uh3h3: scheme 0 = hole geminals (b,d,f) & (a,c,e).
+# References: microstate energies = Slater-Condon (5.0e-13); 2S=4 roots at delta 0.4 and the roots of every sector at
+# delta 1e12 = exact Hamiltonian projected on the sector's catalog functions (<= 2.1e-14).
+core.clean_options()
+set_options({**base, "reference": "rhf"})
+energy("hf", molecule=h8, return_wfn=True)[1].to_file("h8_rhf")
+
+for tag, opts in (("", {}), ("sqrt ", sqrt_limit)):
+    e_sa, wfn = run(h8, {**reks86, **opts}, "h8_rhf.npy")
+    lab = "reks86_uh3h3" + (" sqrt limit" if opts else "")
+    n = active_occupations(wfn, 8, 6)
+    roots = [arr(wfn, "SSR ENERGIES K=0"), arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"),
+             arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=2")]
+    compare_values(ref[f"h8 {tag}E_SA"], e_sa, 9, f"{lab}: E_SA")  #TEST
+    compare_values(4.0, n[[1, 3, 5]].sum(), 10, f"{lab}: hole geminal (b,d,f) holds 4 electrons")  #TEST
+    compare_values(4.0, n[[0, 2, 4]].sum(), 10, f"{lab}: hole geminal (a,c,e) holds 4 electrons")  #TEST
+    compare_integers([93, 93, 15], [r.size for r in roots], f"{lab}: SI roots per sector 2S=0/2/4")  #TEST
+    for key, r, s in (("S", roots[0], "2S=0"), ("T", roots[1], "2S=2"), ("Q", roots[2], "2S=4")):
+        compare_values(ref[f"h8 {tag}{key}"], r[:4], 8, f"{lab}: SI {s} roots 0-3")  #TEST
+
+# Wide doublets from the ROHF seeds (h5_rohf above). reks34_u2d2: scheme 0 = geminal (a,d) & doublet (b,c);
+# reks54_u2hd2: geminal (b,d) & hole doublet (a,c). References: E_SA and FON = REKS(3,3) geminal + SOMO on the same
+# orbital assignment (1.6e-15, 3.1e-15; FON 5e-13, 9e-13); 2S=3 roots = exact projected Hamiltonian (1.8e-15).
+core.clean_options()
+set_options({**base, "reference": "rohf"})
+energy("hf", molecule=h3, return_wfn=True)[1].to_file("h3_rohf")
+
+e_sa, wfn = run(h3, reks34w, "h3_rohf.npy")
+compare_values(ref["h3w E_SA"], e_sa, 9, "reks34_u2d2: E_SA")  #TEST
+compare_values(ref["h3w n"], arr(wfn, "REKS FON")[0], 9, "reks34_u2d2: geminal FON")  #TEST
+
+e_sa, wfn = run(h5, reks54w, "h5_rohf.npy")
+compare_values(ref["h5w E_SA"], e_sa, 9, "reks54_u2hd2: E_SA")  #TEST
+compare_values(ref["h5w n"], arr(wfn, "REKS FON")[0], 9, "reks54_u2hd2: geminal FON")  #TEST
+compare_values(ref["h5w Qa"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), 8, "reks54_u2hd2: SI 2S=3 roots")  #TEST
