@@ -753,6 +753,7 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
 
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
+    const bool hole = sa.hole_geminal();
     if (!sa.uncovered_orbitals.empty())
         buf += "\n      Singly occupied orbital (SOMO) s\n"
                "          Phi_D(s)    = |s| [M_S=+1/2], |s_| [M_S=-1/2]\n"
@@ -786,52 +787,80 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
         //   Phi_Sk      = sqrt(n_j / 2) |i,i_| - s_i s_j sqrt(n_i / 2) |j,j_|,  norm (n_i + n_j) / 2
         //   Phi_S(C+k)  = (|i,j_| + |j,i_|) / sqrt(2)
         //   Phi_Tko     = (|i,j_| - |j,i_|) / sqrt(2)   [M_S = 0]
+        // Hole geminal (2K-2 electrons): variable h_p, signs s = (-1, ..., -1, +1), and every
+        // determinant |A;B| of the two-electron form becomes |A u C ; B u C|, C = U \ (A u B),
+        // so |p,p_| -> |(U\p) ; (U\p)|.
+        const char v = hole ? 'h' : 'n';
+        auto sign = [&](int p) { return (hole ? p == K : p == 1) ? '+' : '-'; };
+        // Determinant string: alpha orbitals ascending, then beta orbitals ascending (suffix _).
+        auto det = [&](int a, int b) {
+            std::vector<int> alpha, beta;
+            if (hole) {
+                for (int o = 1; o <= K; ++o) {
+                    const bool core = a == b ? o != a : o != a && o != b;
+                    if (core || (a != b && o == a)) alpha.push_back(o);
+                    if (core || (a != b && o == b)) beta.push_back(o);
+                }
+            } else {
+                alpha = {a};
+                beta = {b};
+            }
+            std::string s = "|";
+            for (size_t x = 0; x < alpha.size(); ++x) s += (x ? ",p" : "p") + std::to_string(alpha[x]);
+            for (int o : beta) s += ",p" + std::to_string(o) + "_";
+            return s + "|";
+        };
         std::string args;
         for (int p = 1; p <= K; ++p) args += (p > 1 ? ",p" : "p") + std::to_string(p);
         std::vector<std::pair<int, int>> pairs;
         for (int i = 1; i <= K; ++i)
             for (int j = i + 1; j <= K; ++j) pairs.emplace_back(i, j);
         const int C = static_cast<int>(pairs.size());
-        put("\n      Geminals of width %d over (%s); Phi_X(o1,...,o%d) takes p1 = o1, ..., p%d = o%d\n", K,
+        const std::string kind =
+            hole ? "Hole geminal (2 holes, " + std::to_string(2 * K - 2) + " electrons)" : "Geminals";
+        put("\n      %s of width %d over (%s); Phi_X(o1,...,o%d) takes p1 = o1, ..., p%d = o%d\n", kind.c_str(), K,
             args.c_str(), K, K, K);
         std::string plist;
         for (int k = 0; k < C; ++k)
             append_printf(plist, "%s%c = (p%d,p%d)", k ? ", " : "", 'a' + k, pairs[k].first, pairs[k].second);
         put("        Orbital pair x of the configs OSSx, DESx, Tx: %s\n", plist.c_str());
         buf += "        Singlet, closed shell\n";
-        put("          %-12s= +1/sqrt(2.0) * sqrt(n_p1) * |p1,p1_|\n", "Phi_S0");
-        for (int p = 2; p <= K; ++p)
-            put("          %-12s  -1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|\n", "", p, p, p);
+        for (int p = 1; p <= K; ++p)
+            put("          %-12s%c %c1/sqrt(2.0) * sqrt(%c_p%d) * %s\n", p == 1 ? "Phi_S0" : "", p == 1 ? '=' : ' ',
+                sign(p), v, p, det(p, p).c_str());
         for (int k = 0; k < C; ++k) {
             const auto [i, j] = pairs[k];
-            const char sj = i == 1 ? '+' : '-';
+            const char sj = sign(i) == sign(j) ? '-' : '+';
             const std::string name = "Phi_S" + std::to_string(k + 1);
-            put("          %-12s= +1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|\n", name.c_str(), j, i, i);
-            put("          %-12s  %c1/sqrt(2.0) * sqrt(n_p%d) * |p%d,p%d_|    norm (n_p%d + n_p%d)/2\n", "", sj, i,
-                j, j, i, j);
+            put("          %-12s= +1/sqrt(2.0) * sqrt(%c_p%d) * %s\n", name.c_str(), v, j, det(i, i).c_str());
+            put("          %-12s  %c1/sqrt(2.0) * sqrt(%c_p%d) * %s    norm (%c_p%d + %c_p%d)/2\n", "", sj, v, i,
+                det(j, j).c_str(), v, i, v, j);
         }
         buf += "        Singlet open-shell\n";
         for (int k = 0; k < C; ++k) {
             const auto [i, j] = pairs[k];
             const std::string name = "Phi_S" + std::to_string(C + k + 1);
-            put("          %-12s= +1/sqrt(2.0) * |p%d,p%d_| +1/sqrt(2.0) * |p%d,p%d_|\n", name.c_str(), i, j, j, i);
+            put("          %-12s= +1/sqrt(2.0) * %s +1/sqrt(2.0) * %s\n", name.c_str(), det(i, j).c_str(),
+                det(j, i).c_str());
         }
         if (show_triplet) {
             buf += "        Triplet open-shell [M_S=0]\n";
             for (int k = 0; k < C; ++k) {
                 const auto [i, j] = pairs[k];
                 const std::string name = "Phi_T" + std::to_string(k + 1) + "o";
-                put("          %-12s= +1/sqrt(2.0) * |p%d,p%d_| -1/sqrt(2.0) * |p%d,p%d_|\n", name.c_str(), i, j,
-                    j, i);
+                put("          %-12s= +1/sqrt(2.0) * %s -1/sqrt(2.0) * %s\n", name.c_str(), det(i, j).c_str(),
+                    det(j, i).c_str());
             }
         }
         std::string sum;
-        for (int p = 1; p <= K; ++p) sum += (p > 1 ? " + n_p" : "n_p") + std::to_string(p);
+        for (int p = 1; p <= K; ++p) append_printf(sum, "%s%c_p%d", p > 1 ? " + " : "", v, p);
         put("        FON constraint: %s = 2.0\n", sum.c_str());
     }
     buf += "\n";
-    append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a "
-                       "geminal sum to 2.");
+    append_legend(buf, hole ? "FON = fractional occupation number of an active orbital; h_p = hole occupation "
+                              "2 - n_p (0..2), the variable of the hole geminal; the h_p of the geminal sum to 2."
+                            : "FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a "
+                              "geminal sum to 2.");
     outfile->Printf(buf);
 }
 
@@ -1658,7 +1687,7 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
     const std::string rule = fitted_rule(head + body);
     std::string buf;
     append_printf(buf, "\n    %s Lagrangian eps_pq and ERI (pq|st) for building SSR(%d,%d) Hamiltonian matrix\n",
-                  next_table_tag().c_str(), N, N);
+                  next_table_tag().c_str(), cassette.n_electrons(), N);
     buf += rule + head + rule + body + rule;
     if (!have_eris) buf += "      (ERI (pq|st) not available; eps_pq column only)\n";
     outfile->Printf(buf);
@@ -1828,6 +1857,7 @@ void print_iteration_diagnostics(const ReportFrame& frame, int iteration, Conver
     const int n_sec = sa.n_sectors();
     std::vector<double> cur_fon;
     int flat = 0;
+    const char var = sa.hole_geminal() ? 'h' : 'f';
     for (int sec = 0; sec < n_sec; ++sec) {
         const auto fv = fon_vector(frame.reel, sa, sec, 0);
         if (fv.empty()) continue;
@@ -1836,22 +1866,24 @@ void print_iteration_diagnostics(const ReportFrame& frame, int iteration, Conver
             const double fp = fv[p];
             const double prev_fp =
                 (flat < static_cast<int>(trace.prev_fon.size())) ? trace.prev_fon[flat] : fp;
-            outfile->Printf(" f%zu=%.8f df%zu=%+.4e", p, fp, p, fp - prev_fp);
+            outfile->Printf(" %c%zu=%.8f d%c%zu=%+.4e", var, p, fp, var, p, fp - prev_fp);
             cur_fon.push_back(fp);
             ++flat;
         }
     }
 
     // Fock eigenvalue gap eps[q] - eps[p] over the shared active spectrum; the gen-0
-    // pair union is sector-agnostic (one orbital set).
+    // pair union is sector-agnostic (one orbital set). (p, q) = slots 0/1, the strongest
+    // pair; slots w-2/w-1 for a hole geminal.
     {
         double* eps = frame.epsilon->pointer(0);
         const auto& gen0_pool = sa.geminals_active_gen(0);
         const int npair = static_cast<int>(gen0_pool.size());
         for (int p = 0; p < npair; ++p) {
             const auto orbs = sa.geminal_orbital_span(gen0_pool[p]);
-            const int mo_p = frame.active[orbs[0]];
-            const int mo_q = frame.active[orbs[1]];
+            const int k0 = sa.strongest_pair_slot(gen0_pool[p]);
+            const int mo_p = frame.active[orbs[k0]];
+            const int mo_q = frame.active[orbs[k0 + 1]];
             outfile->Printf(" fgap%d=%+.6f", p, eps[mo_q] - eps[mo_p]);
         }
     }
@@ -1925,7 +1957,7 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
             if (!in_range) continue;
             const auto& fon_g = cass_fons.layers[gen][g];
             for (int k = 0; k < orbs.size(); ++k) {
-                fon[orbs[k]] = fon_g.n[k];
+                fon[orbs[k]] = cassette.occupation(fon_g.n[k]);
                 filled[orbs[k]] = 1;
             }
         }

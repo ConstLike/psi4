@@ -107,12 +107,12 @@ inline double df_interp(double x) { return f_interp_jet(x).d1; }
 
 /// Stable permutation ordering occ[0..width-1] non-increasing:
 /// occ[perm[0]] >= occ[perm[1]] >= ... >= occ[perm[width-1]], ties keeping their
-/// original index order.
-inline std::vector<int> descending_perm(const double* occ, int width) {
+/// original index order; non-decreasing instead when ascending is true.
+inline std::vector<int> descending_perm(const double* occ, int width, bool ascending = false) {
     std::vector<int> perm(width);
     for (int i = 0; i < width; ++i) perm[i] = i;
     std::stable_sort(perm.begin(), perm.end(),
-                     [occ](int a, int b) { return occ[a] > occ[b]; });
+                     [occ, ascending](int a, int b) { return ascending ? occ[a] < occ[b] : occ[a] > occ[b]; });
     return perm;
 }
 

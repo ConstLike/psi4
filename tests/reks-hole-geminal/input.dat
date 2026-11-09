@@ -1,0 +1,166 @@
+#! REKS two-hole geminal reks [4,3] widths [3] (catalog reks43_u3), asymmetric BeH2/6-31G, HF and BHHLYP: SA energy, hole FONs h and occupations n = 2 - h, SI roots in 2S=0 (PPS1 + OSS and full pool) and 2S=2, sum of 2S=2 roots = trace over the M_S=1 determinants, PPS-only SA in the sqrt limit = lowest root of the closed-shell hole block, HF SI gradients S0/S1 and NAC S0/S1 against FD-confirmed references (the FD checks are kept commented), NAC identities.
+
+import itertools
+
+import numpy as np
+
+ref = {                                                                                          #TEST
+    "hf E_SA": -15.401308392844,                                                                 #TEST
+    "hf h": [2.009498681e-05, 4.913760482e-05, 1.999930767408],                                  #TEST
+    "hf S PPS1+OSS": [-15.570289134010, -15.422490766216, -15.391349128255, -15.221104542894],  #TEST
+    "hf S full": [-15.570401190019, -15.423343620915, -15.391394932372, -15.221204687877,        #TEST
+                  -15.114159141387, -14.982541090144],                                           #TEST
+    "hf T": [-15.522076053823, -15.434929996737, -15.336778908106],                              #TEST
+    "hf g.v": [-0.018183475118, 0.005287389215, -0.018125936137, 0.005357412460],                #TEST
+    "hf d01.v": -0.039458162208,                                                                 #TEST
+    "bhhlyp E_SA": -15.540258572196,                                                             #TEST
+    "bhhlyp h": [1.592005835e-05, 9.030758520e-04, 1.999081004090],                              #TEST
+    "bhhlyp S PPS1+OSS": [-15.678806638397, -15.555386522554, -15.523274858967,                  #TEST
+                          -15.403566268864],                                                     #TEST
+    "bhhlyp S full": [-15.679931533840, -15.571600647898, -15.544922297974, -15.409620993059,    #TEST
+                      -15.268999138147, -15.153698596188],                                       #TEST
+    "bhhlyp T": [-15.628624624106, -15.549711149582, -15.470418397709],                          #TEST
+}                                                                                                #TEST
+
+beh2 = geometry("""
+0 1
+Be  0.0  0.0  0.0
+H   0.0  0.2  2.2
+H   0.0 -0.1 -2.6
+symmetry c1
+no_com
+no_reorient
+""", name="beh2s")
+
+base = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10, "maxiter": 300,
+        "dft_radial_points": 99, "dft_spherical_points": 590}
+hole = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": [3], "reks_gvb_diis": True,
+        "reks_cpreks_conv": 1e-10, "guess": "read"}
+# Cassettes: K=0 2S=0 [PPS1, OSS*], K=1 2S=0 full (7 configs, Lowdin rank 6), K=2 2S=2 full.
+si = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["PPS1", "OSS*"], ["full"]], [["full"]]]}
+grad = {"si_reks_grad": [[0, 1], [0, 1], []], "si_reks_nac": [[[0, 1]], [], []]}
+
+
+def run(func, opts, seed, kind=energy):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **opts})
+    return kind(func, molecule=beh2, return_wfn=True, restart_file=seed)
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np)
+
+
+def active_hamiltonian(wfn, n_act_el, n_act_orb):
+    # Second-quantized H over the active spin orbitals 2p + s (s = 0 alpha, 1 beta), core doubly occupied:
+    #   H = E_core + sum_pq F^c_pq E_pq + 1/2 sum_pqrs (pq|rs) a+_p a+_r a_s a_q,
+    #   F^c = h + 2J[D_c] - K[D_c],  E_core = E_nuc + tr D_c (2h + 2J[D_c] - K[D_c]),  D_c = C_core C_core^T
+    ncore = (wfn.nalpha() + wfn.nbeta() - n_act_el) // 2
+    C = wfn.Ca().np
+    mints = core.MintsHelper(wfn.basisset())
+    h = mints.ao_kinetic().np + mints.ao_potential().np
+    eri = mints.ao_eri().np
+    Dc = C[:, :ncore] @ C[:, :ncore].T
+    J = np.einsum("pqrs,rs->pq", eri, Dc)
+    K = np.einsum("prqs,rs->pq", eri, Dc)
+    e0 = wfn.molecule().nuclear_repulsion_energy() + np.einsum("pq,pq", Dc, 2 * h + 2 * J - K)
+    Ca = C[:, ncore:ncore + n_act_orb]
+    f = Ca.T @ (h + 2 * J - K) @ Ca
+    g = np.einsum("pqrs,pi,qj,rk,sl->ijkl", eri, Ca, Ca, Ca, Ca, optimize=True)
+    ns = 2 * n_act_orb
+    dim = 2 ** ns
+    an = []
+    for k in range(ns):
+        m = np.zeros((dim, dim))
+        for st in range(dim):
+            if st >> k & 1:
+                m[st ^ (1 << k), st] = (-1) ** bin(st & ((1 << k) - 1)).count("1")
+        an.append(m)
+    ad = [m.T for m in an]
+    H = e0 * np.eye(dim)
+    for p, q in itertools.product(range(n_act_orb), repeat=2):
+        for s in range(2):
+            H += f[p, q] * ad[2 * p + s] @ an[2 * q + s]
+    for p, q, r, t in itertools.product(range(n_act_orb), repeat=4):
+        for s1, s2 in itertools.product(range(2), repeat=2):
+            H += 0.5 * g[p, q, r, t] * ad[2 * p + s1] @ ad[2 * r + s2] @ an[2 * t + s2] @ an[2 * q + s1]
+    return H
+
+
+def bits(alpha, beta):
+    return sum(1 << (2 * p) for p in alpha) + sum(1 << (2 * p + 1) for p in beta)
+
+
+# def directional_fd(energy_at, h=1.0e-3):
+#     # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr; every displaced point restarts
+#     # from the orbitals of the reference point.
+#     e = {}
+#     for k in (-2, -1, 1, 2):
+#         beh2.set_geometry(core.Matrix.from_array(X0 + k * h * v))
+#         beh2.update_geometry()
+#         e[k] = energy_at()
+#     beh2.set_geometry(core.Matrix.from_array(X0))
+#     beh2.update_geometry()
+#     return (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
+
+# v: fixed random unit direction in the nuclear coordinates (bohr).
+X0 = beh2.geometry().np.copy()
+v = np.random.default_rng(7).standard_normal(X0.shape)
+v /= np.linalg.norm(v)
+
+core.clean_options()
+set_options({**base, "reference": "rhf"})
+energy("hf", molecule=beh2, return_wfn=True)[1].to_file("beh2s_rhf")
+
+for func in ("hf", "bhhlyp"):
+    _, wfn = run(func, {**hole, **si, **grad}, "beh2s_rhf.npy", gradient)
+    wfn.to_file(f"beh2s_{func}")
+    tag = f"{func}:"
+    h = arr(wfn, "REKS FON").ravel()
+    h = np.append(h, 2.0 - h.sum())
+    nc = (wfn.nalpha() + wfn.nbeta() - 4) // 2
+    n = 2.0 * wfn.occupation_a().np[nc:nc + 3]
+    s_ps, s_full = arr(wfn, "SSR ENERGIES K=0").ravel(), arr(wfn, "SSR ENERGIES K=1").ravel()
+    t_full = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()
+    compare_values(ref[f"{func} E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, f"{tag} E_SA")  #TEST
+    compare_values(ref[f"{func} h"], h, 7, f"{tag} hole FONs h_a, h_b, h_c")  #TEST
+    compare_values(2.0 - h, n, 10, f"{tag} occupations n = 2 - h (2 * occupation_a)")  #TEST
+    compare_values(1, int(h[0] < h[1] < h[2]), f"{tag} slot order: h ascending, n descending")  #TEST
+    compare_values(ref[f"{func} S PPS1+OSS"], s_ps, 6, f"{tag} SI 2S=0 roots, PPS1 + OSS")  #TEST
+    compare_values(ref[f"{func} S full"], s_full, 6, f"{tag} SI 2S=0 roots, full pool")  #TEST
+    compare_values(ref[f"{func} T"], t_full, 6, f"{tag} SI 2S=2 roots")  #TEST
+    d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
+    model, resid = arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 0"), arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 0")
+    p01 = arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0")[0]
+    compare_values(model + resid, d, 10, f"{tag} NAC d_01 = model + residual")  #TEST
+    compare_values(-p01, d.sum(axis=0), 8, f"{tag} NAC sum rule sum_A d_A = -p_01")  #TEST
+    compare_values(0.0, max(np.abs(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE {c}").sum(axis=0)).max()  #TEST
+                            for c in (0, 1) for k in (0, 1)), 9, f"{tag} SI gradients: translational sum")  #TEST
+    if func != "hf":
+        continue
+    # HF only: the trace identity holds for the Slater-Condon diagonal, and the gradient/NAC references are
+    # FD-confirmed (5-point FD along v, h = 1e-3 bohr: S0, S1 <= 9e-9; NAC by the wavefunction-overlap FD
+    #   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 4.2e-8).
+    Hm = active_hamiltonian(wfn, 4, 3)
+    ms1 = [bits([0, 1, 2], [p]) for p in range(3)]
+    compare_values(sum(Hm[s, s] for s in ms1), t_full.sum(), 9,  #TEST
+                   f"{tag} sum of 2S=2 roots = trace over the M_S=1 determinants")  #TEST
+    gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE {c}") * v)) for c in (0, 1) for k in (0, 1)]
+    compare_values(ref["hf g.v"], gv, 7, f"{tag} S0, S1 gradient . v, cassettes PPS1 + OSS and full")  #TEST
+    compare_values(ref["hf d01.v"], float(np.sum(d * v)), 7, f"{tag} NAC d_01 . v")  #TEST
+
+    # for c in (0, 1):
+    #     for k in (0, 1):
+    #         g_fd = directional_fd(lambda: arr(run(func, {**hole, **si}, f"beh2s_{func}.npy")[1],
+    #                                           f"SSR ENERGIES K={c}").ravel()[k])
+    #         compare_values(g_fd, gv[2 * c + k], 6, f"{tag} S{k} gradient . v, cassette {c} = finite difference")
+
+# HF, SA = PPS1 only, sqrt limit (REKS_FON_INTERP_DELTA 1e9): E_SA = lowest root of the closed-shell hole block
+# {|(U\p)(U\p)_|, p = a, b, c} of the active Hamiltonian on the converged orbitals.
+e_pps, wfn = run("hf", {**hole, "sa_reks_configs": ["PPS1"], "reks_fon_interp_delta": 1e9, "si_reks_configs": [[]]},
+                 "beh2s_hf.npy")
+Hm = active_hamiltonian(wfn, 4, 3)
+closed = [bits(sorted({0, 1, 2} - {p}), sorted({0, 1, 2} - {p})) for p in range(3)]
+compare_values(np.linalg.eigvalsh(Hm[np.ix_(closed, closed)])[0], e_pps, 9,  #TEST
+               "hf: PPS-only E_SA (sqrt limit) = lowest root of the closed-shell hole block")  #TEST

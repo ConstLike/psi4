@@ -167,6 +167,18 @@ struct Cassette {
     int n_electrons()           const;
     /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
+    /// True when the catalog has more active electrons than 2 per geminal plus 1 per SOMO,
+    /// i.e. its single geminal is a hole geminal (2K-2 electrons over K orbitals, the only
+    /// such form reks_common_init admits); its FON variable is h = 2 - n.
+    bool   hole_geminal() const;
+    /// Orbital occupation n of a FON variable: fon for an electron geminal, 2 - fon for a
+    /// hole geminal.
+    double occupation(double fon) const;
+    /// First slot k0 of the strongest pair (k0, k0+1) of geminal g: w-2 for a hole
+    /// geminal, 0 otherwise.
+    int strongest_pair_slot(int g) const;
+    /// fon_channel_name of the cassette's FON variable (f for electron, h for hole geminal).
+    std::string fon_channel(int gen, int run_sector, int scheme = -1) const;
 
     /// CatalogFile::prefetch of `need` for the cassette's configs, once per shelf sector
     /// they lie in. Called where no reader of the catalog is active.

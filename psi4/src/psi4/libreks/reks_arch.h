@@ -1292,8 +1292,9 @@ char generation_letter(int gen);
 /// Display name of a FON channel: generation_letter(gen), then the scheme
 /// digit if scheme >= 0, then "t<run_sector>" if run_sector > 0.
 /// E.g. gen=1 -> "m"; gen=1,run_sector=1 -> "mt1";
-/// gen=2,run_sector=2,scheme=1 -> "u1t2".
-std::string fon_channel_name(int gen, int run_sector, int scheme = -1);
+/// gen=2,run_sector=2,scheme=1 -> "u1t2". With hole, the generation-0 letter is 'h'
+/// (the hole occupation variable of a hole geminal).
+std::string fon_channel_name(int gen, int run_sector, int scheme = -1, bool hole = false);
 
 /// Wavefunction array-variable base name for a FON generation: gen 0 -> "REKS FON",
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).

@@ -96,15 +96,17 @@ void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) 
 }
 
 // Relabel each active gen-0 geminal wider than 2 to descending SA occupation (relabel_geminal),
-// only where the order changes. A width-2 geminal keeps its slots: the SI configurations are
-// defined on the slots.
+// only where the order changes; the FON variable of a hole geminal is h = 2 - n, so its slots
+// sort by ascending h. A width-2 geminal keeps its slots: the SI configurations are defined on
+// the slots.
 void relabel_descending(FonStepContext& ctx, const char* what) {
     const auto& cass = ctx.sa_cassette;
     const auto& fons = ctx.reel.fon_state[cass.sector()];
+    const bool hole = cass.hole_geminal();
     for (int g : cass.geminals_active_gen(0)) {
         const int w = cass.geminal_width(g);
         if (w == 2) continue;
-        const auto perm = descending_perm(fons.layers[0][g].n.data(), w);
+        const auto perm = descending_perm(fons.layers[0][g].n.data(), w, hole);
         if (std::is_sorted(perm.begin(), perm.end())) continue;
         if (reports(4))
             outfile->Printf("  [GVB-FON] iter=%d %s geminal %d (descending occupation)\n", ctx.iteration, what, g);
@@ -185,8 +187,7 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             std::vector<std::vector<double>> starts;
             starts.push_back(std::vector<double>(n_dof_s, 1.0));
-            // CI gives one value per geminal: usable only when all geminals have width 2
-            // (size == n_dof_s).
+            // CI seed holds width-1 values per geminal; used only when its size equals n_dof_s.
             auto fon_ci = fon_init_from_ci(sec, cass, reel.E_L, iteration, /*narrate=*/false);
             if (static_cast<int>(fon_ci.size()) == n_dof_s) {
                 bool different = false;
@@ -302,7 +303,7 @@ bool FonStep::relax(FonStepContext& ctx) {
             set_fon_vector(reel, cass, sec, gen, res.fon);
 
             if (reports(4)) {
-                const std::string chan = studio::fon_channel_name(gen, sec);
+                const std::string chan = cass.fon_channel(gen, sec);
                 outfile->Printf("  [GVB-FON] iter=%d %s-NR_iters=%d %s-FON=(",
                                 iteration, chan.c_str(), res.nr_iterations, chan.c_str());
                 for (int k = 0; k < n_dof_gen; ++k)

@@ -1341,8 +1341,8 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
-std::string fon_channel_name(int gen, int run_sector, int scheme) {
-    std::string s(1, generation_letter(gen));
+std::string fon_channel_name(int gen, int run_sector, int scheme, bool hole) {
+    std::string s(1, hole && gen == 0 ? 'h' : generation_letter(gen));
     if (scheme >= 0) s += std::to_string(scheme);
     // run_sector 0 adds no suffix: single-sector display stays byte-stable.
     if (run_sector > 0) s += "t" + std::to_string(run_sector);

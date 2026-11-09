@@ -20,6 +20,7 @@ def chain(symbol, n, c1=True):
 
 H2 = chain("H", 2)
 H4 = chain("H", 4)
+H5 = chain("H", 5)
 H6 = chain("H", 6)
 HE2 = chain("He", 2)
 H2_D2H = chain("H", 2, c1=False)
@@ -53,6 +54,10 @@ CASES = [
      ["REKS_GEMINAL_WIDTHS", "got 2 for N=2"], H2, 1),
     ("widths_range", {'reks': [2, 9], 'reks_geminal_widths': [9]}, ["REKS_GEMINAL_WIDTHS", "got 9"], H2, 1),
     ("widths_sum", {'reks': [2, 4], 'reks_geminal_widths': [3]}, ["REKS_GEMINAL_WIDTHS", "M=4", "sum 3"], H2, 1),
+    ("widths_hole_plus_geminal", {'reks': [6, 5], 'reks_geminal_widths': [3, 2]},
+     ["REKS_GEMINAL_WIDTHS", "N = 2w - 2", "got 2 for N=6"], H6, 1),
+    ("widths_hole_plus_somo", {'reks': [5, 4], 'reks_geminal_widths': [3]},
+     ["REKS_GEMINAL_WIDTHS", "N = 2w - 2", "got 1 for N=5"], H5, 2),
     # SA_REKS_2SPIN / SI_REKS_2SPIN labels
     ("sa_2spin_empty", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2], 'sa_reks_2spin': []},
      ["SA_REKS_2SPIN", "empty"], H4, 1),

@@ -445,7 +445,8 @@ class REKS : public HF {
 
     /// Per-geminal orbital widths from the REKS_GEMINAL_WIDTHS array option. Empty =
     /// all geminals 2-orbital (standard REKS). When set, for REKS(N,M): one width per
-    /// 2-electron geminal (length floor(N/2)), widths summing to M less the SOMO.
+    /// 2-electron geminal (length floor(N/2)), widths summing to M less the SOMO; or one
+    /// hole geminal, a single width w = M >= 3 with N = 2w - 2.
     std::vector<int> reks_geminal_widths_;
 
     /// Per-generation FON lower bound, indexed by generation (0=n, 1=m, 2=u, ...).
@@ -774,8 +775,8 @@ class REKS : public HF {
     [[nodiscard]] SharedMatrix SI_coefficients() const;
     [[nodiscard]] SharedMatrix SI_overlap() const;
 
-    /// FON of orbital k of geminal g in generation gen (0=n, 1=m, 2=u, ...) of run
-    /// sector s; 0 if out of range.
+    /// FON variable of orbital k of geminal g in generation gen (0=n, 1=m, 2=u, ...) of
+    /// run sector s (the hole occupation h for a hole geminal); 0 if out of range.
     [[nodiscard]] double get_fon(int g, int k, int gen = 0, int s = 0) const {
         if (gen < 0 || gen >= reks::studio::kMaxGen) return 0.0;
         if (k < 0 || k >= reks::studio::kMaxGemOrb) return 0.0;

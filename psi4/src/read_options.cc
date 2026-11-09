@@ -2079,16 +2079,20 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1], bridging the closed-shell
             and open-shell limits of each geminal; must be >= 0. Default 0.4. -*/
         options.add_double("REKS_FON_INTERP_DELTA", 0.4);
-        /*- Per-geminal orbital counts (widths) for generalized 2-electron
-            geminals. Each geminal holds 2 electrons over its width orbitals;
-            width 2 is standard REKS. Empty (default) means all geminals are
-            2-orbital. When set, length must equal N/2 (one width per geminal)
-            and the widths must sum to M (active orbitals). Selects the catalog
-            reks{N}{M}_u{w0}{w1}....bin. -*/
+        /*- Per-geminal orbital counts (widths) for generalized geminals.
+            Empty (default) means all geminals are 2-orbital (standard REKS).
+            Two forms (N = active electrons, M = active orbitals).
+            (a) Electron geminals: length nu = N/2, each holds 2 electrons over
+            its width orbitals; the widths sum to M - N%2 (the odd orbital is
+            the SOMO). (b) One hole geminal: nu = 1, width w >= 3, N = 2w - 2,
+            M = w, i.e. 2 holes over w orbitals; its FON variable is the hole
+            occupation h = 2 - n. It is not combined with other geminals or a SOMO.
+            Selects the catalog reks{N}{M}_u{w0}{w1}....bin. -*/
         options.add("REKS_GEMINAL_WIDTHS", new ArrayType());
         /*- Lower bound pinning every active generation-0 (n-geminal) FON in SA-REKS SCF to
             [REKS_N_FON, 2 - REKS_FON_MICRO_BOUND_MARGIN], the bound itself clamped to
-            2 - REKS_FON_MICRO_BOUND_MARGIN with a warning; negative disables. Default -1.0. -*/
+            2 - REKS_FON_MICRO_BOUND_MARGIN with a warning; negative disables. For a hole
+            geminal the bounds apply to the hole occupation h = 2 - n. Default -1.0. -*/
         options.add_double("REKS_N_FON", -1.0);
         /*- Generation-1 (m-geminal) FON lower bound; semantics as REKS_N_FON.
             Default -1.0 (disabled). -*/

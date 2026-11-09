@@ -147,8 +147,8 @@ std::vector<double> fon_init_from_ci(int s,
     // differ in one geminal. FON is read from the ground-state eigenvector.
     // U = active n-geminals of run sector s, N = prod_gi width_gi CS configurations
     // (one orbital of each geminal doubly occupied). Returns the free occupations
-    // n_0..n_{w-2} of every geminal, sum_gi (width_gi - 1) entries; the dependent
-    // n_{w-1} = 2 - sum is not stored.
+    // n_0..n_{w-2} of every geminal (hole occupations h for a hole geminal),
+    // sum_gi (width_gi - 1) entries; the dependent n_{w-1} = 2 - sum is not stored.
     const int U = static_cast<int>(sa_cassette.geminals_active(s, 0).size());  // active geminal count
     const int M = sa_cassette.n_active_orbitals();                             // active orbital count
 
@@ -166,17 +166,24 @@ std::vector<double> fon_init_from_ci(int s,
         for (int L : sa_cassette.config_dep(K).microstate_writes) in_sector[L] = 1;
     }
 
-    // POD-microstate helpers over active orbitals [0, M).
-    auto occ = [&](int L, int o) {
+    // POD-microstate helpers over active orbitals [0, M). A hole geminal is read through
+    // the conjugate spin-swapped view alpha' = 1 - beta, beta' = 1 - alpha (Sz kept), so
+    // its occupations below are hole occupations and the result is the variable h.
+    const bool hole = sa_cassette.hole_geminal();
+    auto alpha_at = [&](int L, int o) {
         const auto& ms = sa_cassette.microstate(L);
-        return static_cast<int>(ms.alpha[o]) + static_cast<int>(ms.beta[o]);
+        return hole ? 1 - static_cast<int>(ms.beta[o]) : static_cast<int>(ms.alpha[o]);
     };
+    auto beta_at = [&](int L, int o) {
+        const auto& ms = sa_cassette.microstate(L);
+        return hole ? 1 - static_cast<int>(ms.alpha[o]) : static_cast<int>(ms.beta[o]);
+    };
+    auto occ = [&](int L, int o) { return alpha_at(L, o) + beta_at(L, o); };
     // Sz over the geminal orbitals, the SOMO excluded.
     auto sz = [&](int L) {
-        const auto& ms = sa_cassette.microstate(L);
         int d = 0;
-        for (int i = 0; i < M; ++i) d += ms.alpha[i] - ms.beta[i];
-        for (int o : sa_cassette.uncovered_orbitals) d -= ms.alpha[o] - ms.beta[o];
+        for (int i = 0; i < M; ++i) d += alpha_at(L, i) - beta_at(L, i);
+        for (int o : sa_cassette.uncovered_orbitals) d -= alpha_at(L, o) - beta_at(L, o);
         return 0.5 * d;
     };
     // Absolute orbital index j (in [0, width)) of active n-geminal gi (pool position).
@@ -236,10 +243,9 @@ std::vector<double> fon_init_from_ci(int s,
     // orbitals (j1, j2) of geminal gi while spectator geminals stay bonding
     // (orbital 0 doubly occupied).
     auto matches_coupling_pattern = [&](int L, int gi, int j1, int j2) -> bool {
-        const auto& ms = sa_cassette.microstate(L);
         int o_j1 = gem_orb(gi, j1), o_j2 = gem_orb(gi, j2);
-        if (ms.alpha[o_j1] != 1) return false;
-        if (ms.alpha[o_j2] + ms.beta[o_j2] != 1) return false;
+        if (alpha_at(L, o_j1) != 1) return false;
+        if (occ(L, o_j2) != 1) return false;
         for (int m = 0; m < geminal_width(gi); ++m) {
             if (m == j1 || m == j2) continue;
             if (occ(L, gem_orb(gi, m)) != 0) return false;
@@ -342,10 +348,12 @@ std::vector<double> fon_init_from_ci(int s,
                 if (cs_cfg[i][gi] == k) sum_sq += H[i] * H[i];
             occ_g[k] = 2.0 * sum_sq;
         }
-        // Weak-coupling override: localize the pair on orbital 0.
+        // Weak-coupling override: pair localized on orbital 0; for a hole geminal on
+        // orbital w-1, the slot with h = 2 in the doubly-occupied reference.
         if (fix_unit[gi]) {
-            occ_g[0] = 2.0 - (wg - 1) * constants::FON_BOUNDARY_EPS;
-            for (int k = 1; k < wg; ++k) occ_g[k] = constants::FON_BOUNDARY_EPS;
+            const int k_pair = hole ? wg - 1 : 0;
+            for (int k = 0; k < wg; ++k) occ_g[k] = constants::FON_BOUNDARY_EPS;
+            occ_g[k_pair] = 2.0 - (wg - 1) * constants::FON_BOUNDARY_EPS;
         }
         // eps = FON_BOUNDARY_EPS: the budget 2 - eps keeps the dependent occupation
         // n_{w-1} = 2 - sum >= eps.

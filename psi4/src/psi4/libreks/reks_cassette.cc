@@ -555,6 +555,15 @@ int Cassette::n_orbitals_per_geminal() const {
     for (int w : geminal_widths) widest = std::max(widest, w);
     return widest;
 }
+bool Cassette::hole_geminal() const {
+    return n_geminals() > 0 &&
+           n_electrons() > 2 * n_geminals() + static_cast<int>(uncovered_orbitals.size());
+}
+double Cassette::occupation(double fon) const { return hole_geminal() ? 2.0 - fon : fon; }
+int Cassette::strongest_pair_slot(int g) const { return hole_geminal() ? geminal_width(g) - 2 : 0; }
+std::string Cassette::fon_channel(int gen, int run_sector, int scheme) const {
+    return fon_channel_name(gen, run_sector, scheme, hole_geminal());
+}
 
 void Cassette::prefetch(CatalogFile::Need need) const {
     if (K_indices.empty()) return;
