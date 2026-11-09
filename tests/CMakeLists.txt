@@ -121,6 +121,7 @@ foreach(test_name aediis-1
                   reks-wide-geminals
                   reks-hole-geminal
                   reks-unit-kinds
+                  reks-unit-kinds-molecules
                   reks-odd-spaces
                   reks-shared-core-xc
                   reks-misc

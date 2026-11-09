@@ -1,0 +1,151 @@
+#! REKS unit kinds (format-29 catalog) at r_e, 6-31G(d), HF and BHHLYP, hot ROHF seeds: hole geminal reks43_uh3 on NH X3Sigma-, geminal + hole doublet reks54_u2hd2 on OH X2Pi, geminal + electron doublet reks34_u2d2 on NO X2Pi (SA over both doublet placements). Checks SA energy, FON, SI roots of every spin sector in the sqrt limit (delta 1e12), at default delta and with BHHLYP; degenerate pi components of NH, pi orbital energies and doublet occupations 1.5 / 0.5 of OH and NO.
+
+import numpy as np
+
+ref = {                                                                                                      #TEST
+    # NH, reks43_uh3, HF, delta 1e12                                                                         #TEST
+    "nh sqrt E_SA": -54.830447595107,                                                                        #TEST
+    "nh sqrt h": [0.000000010000, 0.999890077836],                                                           #TEST
+    "nh sqrt S": [-54.882794148089, -54.882794146424, -54.824102983537, -54.718243621513, -54.718243517092,  #TEST
+                  -54.498868388980],                                                                         #TEST
+    "nh sqrt T": [-54.950162542416, -54.792362974418, -54.792362915490],                                     #TEST
+    # NH, reks43_uh3, HF, delta 0.4                                                                          #TEST
+    "nh E_SA": -54.830447595065,                                                                             #TEST
+    "nh h": [0.000000010000, 0.999999732956],                                                                #TEST
+    "nh S": [-54.882794148078, -54.882794146202, -54.824102983207, -54.718243569389, -54.718243569270,       #TEST
+             -54.498868389560],                                                                              #TEST
+    "nh T": [-54.950162542387, -54.792362944990, -54.792362944892],                                          #TEST
+    # NH, reks43_uh3, BHHLYP, delta 0.4                                                                      #TEST
+    "nh bhhlyp E_SA": -55.090103003117,                                                                      #TEST
+    "nh bhhlyp h": [0.000000010000, 0.999999723884],                                                         #TEST
+    "nh bhhlyp S": [-55.146240897722, -55.130740285530, -55.089660805210, -54.990924345660,                  #TEST
+                    -54.990924343521, -54.780846030402],                                                     #TEST
+    "nh bhhlyp T": [-55.191685143151, -55.042477275381, -55.042477273247],                                   #TEST
+    # OH, reks54_u2hd2, HF, delta 1e12                                                                       #TEST
+    "oh sqrt E_SA": -75.059843593784,                                                                        #TEST
+    "oh sqrt n": [1.998214234594],                                                                           #TEST
+    "oh sqrt D": [-75.370352117050, -75.370231120947, -75.168751079793, -75.054927099248, -74.999075534025,  #TEST
+                  -74.899167942721, -74.899167388191, -74.825117472242, -74.825116710255, -74.285148838375,  #TEST
+                  -74.176124868494, -74.058892161174, -74.050187630223],                                     #TEST
+    "oh sqrt Q": [-75.092898767518, -74.973845708690, -74.973845708686],                                     #TEST
+    # OH, reks54_u2hd2, BHHLYP, delta 0.4                                                                    #TEST
+    "oh bhhlyp E_SA": -75.362367163576,                                                                      #TEST
+    "oh bhhlyp n": [1.999999965643],                                                                         #TEST
+    "oh bhhlyp D": [-75.677435575204, -75.676481111432, -75.496167058232, -75.339137025250,                  #TEST
+                    -75.300881520463, -75.203337594514, -75.203240707469, -75.157878351238,                  #TEST
+                    -75.157516678033, -74.585576192878, -74.501634914927, -74.398082579174,                  #TEST
+                    -74.394123678627],                                                                       #TEST
+    "oh bhhlyp Q": [-75.367963180683, -75.254087640802, -75.254087640591],                                   #TEST
+    # NO, reks34_u2d2, HF, delta 1e12                                                                        #TEST
+    "no sqrt E_SA": -128.724794958068,                                                                       #TEST
+    "no sqrt n": [1.998251953723],                                                                           #TEST
+    "no sqrt D": [-129.233980386476, -129.230021617530, -128.931861179580, -128.873885588647,                #TEST
+                  -128.737802418340, -128.521592846280, -128.438911921513, -128.437493844670,                #TEST
+                  -128.386265459484, -128.384642653326, -128.032187393646, -127.518027279009,                #TEST
+                  -127.517222707510],                                                                        #TEST
+    "no sqrt Q": [-129.032385226475, -128.544042583236, -128.544042577226],                                  #TEST
+    # NO, reks34_u2d2, BHHLYP, delta 0.4                                                                     #TEST
+    "no bhhlyp E_SA": -129.326330126776,                                                                     #TEST
+    "no bhhlyp n": [1.999999990000],                                                                         #TEST
+    "no bhhlyp D": [-129.812307020409, -129.812171889207, -129.524285764369, -129.494672491356,              #TEST
+                    -129.350218425679, -129.155567758998, -129.061330971563, -129.061105616749,              #TEST
+                    -129.032861966680, -129.032312265107, -128.694093774338, -128.218338756703,              #TEST
+                    -128.218194516847],                                                                      #TEST
+    "no bhhlyp Q": [-129.588299375602, -129.129320769042, -129.129320769006],                                #TEST
+}                                                                                                            #TEST
+
+nh = geometry("0 3\nN 0 0 0\nH 0 0 1.0362\nsymmetry c1\nno_com\nno_reorient\n", name="nh")
+oh = geometry("0 2\nO 0 0 0\nH 0 0 0.9697\nsymmetry c1\nno_com\nno_reorient\n", name="oh")
+no = geometry("0 2\nN 0 0 0\nO 0 0 1.1508\nsymmetry c1\nno_com\nno_reorient\n", name="no")
+
+# ints_tolerance 0: no integral screening.
+base = {"basis": "6-31G(d)", "scf_type": "pk", "ints_tolerance": 0.0, "e_convergence": 1e-10, "d_convergence": 1e-8,
+        "maxiter": 100}
+reks = {"reference": "reks", "reks_gvb_diis": True, "guess": "read"}
+# NH: slots a, b, c = 3sigma, pi_x, pi_y (ROHF MOs 3, 4, 5); HS member = 3Sigma- determinant.
+reks43 = {**reks, "reks": [4, 3], "reks_geminal_widths": ["h3"], "guess_active_window": [2, 3, 4],
+          "sa_reks_extra": [[1, 1, 1, 1, 0, 0]], "si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], [["full"]]]}
+# OH: slots a, b, c, d = pi_x, 3sigma, pi_y, 4sigma*: scheme 0 = geminal (b,d) & hole doublet (a,c);
+# SA = PPS + OSS of scheme 0, PPS with the doublet hole on c, scheme-1 OSS, HS determinants with the beta hole on a, c.
+reks54 = {**reks, "reks": [5, 4], "reks_geminal_widths": ["2", "hd2"], "guess_active_window": [3, 2, 4, 5],
+          "sa_reks_configs": ["PPS1", "PPS_Da1", "OSS1", "OSS_SPS_0"],
+          "sa_reks_extra": [[1, 1, 1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 0, 0, 1, 0]],
+          "si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]]}
+# NO: slots a, b, c, d = 5sigma, 2pi*_x, 2pi*_y, 6sigma*: scheme 0 = geminal (a,d) & electron doublet (b,c);
+# SA as for OH with the doublet electron on b or c.
+reks34 = {**reks, "reks": [3, 4], "reks_geminal_widths": ["2", "d2"], "guess_active_window": [5, 7, 8, 9],
+          "sa_reks_configs": ["PPS1", "PPS_Db1", "OSS1", "OSS_SPS_0"],
+          "sa_reks_extra": [[1, 1, 0, 1, 0, 0, 0, 0], [1, 0, 1, 1, 0, 0, 0, 0]],
+          "si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]]}
+sqrt_limit = {"reks_fon_interp_delta": 1e12}
+grid = {"dft_spherical_points": 590, "dft_radial_points": 99}
+
+
+def run(mol, opts, seed, method="hf"):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **opts})
+    return energy(method, molecule=mol, return_wfn=True, restart_file=seed)
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np).ravel()
+
+
+def active(wfn, values):
+    return values[[int(p) for p in wfn.get_active_mo_indices()]]
+
+
+def seed(mol, tag):
+    core.clean_options()
+    set_options({**base, "reference": "rohf"})
+    energy("hf", molecule=mol, return_wfn=True)[1].to_file(tag)
+    return tag + ".npy"
+
+
+# Digits: HF E_SA 9, SI roots 8. BHHLYP E_SA 8, SI roots 7: the grid fixes the pi_x/pi_y rotation only weakly, the
+# converged point (d_convergence 1e-8) moves with the thread count by up to 7.5e-9 in E_SA and 3.3e-8 in the roots.
+def digits(method):
+    return (9, 8) if method == "hf" else (8, 7)
+
+
+def check(lab, key, wfn, e_sa, fon, sectors, method):
+    de, dr = digits(method)
+    compare_values(ref[f"{key} E_SA"], e_sa, de, f"{lab}: E_SA")  #TEST
+    compare_values(ref[f"{key} {fon}"], arr(wfn, "REKS FON"), 7, f"{lab}: FON")  #TEST
+    for k, (s, name) in enumerate(sectors):
+        roots = arr(wfn, "SSR ENERGIES K=0" if k == 0 else f"REKS SECTOR {k} SSR ENERGIES K={k}")
+        compare_values(ref[f"{key} {s}"], roots, dr, f"{lab}: SI {name} roots")  #TEST
+
+
+# NH. References: SI roots in the sqrt limit = CASCI(4,3) on the same orbitals (<= 1.7e-9; FON h_b at its bound).
+nh_seed = seed(nh, "nh_rohf")
+nh.set_multiplicity(1)
+for key, opts, method, lab in (("nh sqrt", sqrt_limit, "hf", "NH reks43_uh3 sqrt limit"),
+                               ("nh", {}, "hf", "NH reks43_uh3"),
+                               ("nh bhhlyp", grid, "bhhlyp", "NH reks43_uh3 BHHLYP")):
+    e_sa, wfn = run(nh, {**reks43, **opts}, nh_seed, method)
+    check(lab, key, wfn, e_sa, "h", (("S", "2S=0"), ("T", "2S=2")), method)
+    if key == "nh sqrt":
+        continue
+    # delta 0.4: second FON 1 - 2.7e-7, pi components degenerate (sqrt limit: FON 0.99989, split 1e-7).
+    s, t, eps = arr(wfn, "SSR ENERGIES K=0"), arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), active(wfn, wfn.epsilon_a().np)
+    compare_values(0.0, t[2] - t[1], digits(method)[1], f"{lab}: 3Pi components degenerate")  #TEST
+    compare_values(0.0, s[4] - s[3], digits(method)[1], f"{lab}: 1Pi components degenerate")  #TEST
+    compare_values(0.0, eps[2] - eps[1], 8, f"{lab}: pi orbital energies degenerate")  #TEST
+    if method == "hf":
+        compare_values(0.0, s[1] - s[0], 8, f"{lab}: 1Delta components degenerate")  #TEST
+
+# OH and NO. References: SI roots in the sqrt limit = exact Hamiltonian projected on the sector's catalog functions
+# (OH 9.9e-14, NO 5.0e-12); printed microstate energies = Slater-Condon (<= 4.7e-13).
+for mol, opts0, tag, lab, pi, doublet_occ in ((oh, reks54, "oh", "OH reks54_u2hd2", [0, 2], 1.5),
+                                              (no, reks34, "no", "NO reks34_u2d2", [1, 2], 0.5)):
+    mseed = seed(mol, tag + "_rohf")
+    for key, opts, method, suffix in ((f"{tag} sqrt", sqrt_limit, "hf", " sqrt limit"),
+                                      (f"{tag} bhhlyp", grid, "bhhlyp", " BHHLYP")):
+        e_sa, wfn = run(mol, {**opts0, **opts}, mseed, method)
+        check(lab + suffix, key, wfn, e_sa, "n", (("D", "2S=1"), ("Q", "2S=3")), method)
+        eps = active(wfn, wfn.epsilon_a().np)
+        occ = 2.0 * active(wfn, wfn.occupation_a().np)
+        compare_values(0.0, eps[pi[1]] - eps[pi[0]], 7, f"{lab}{suffix}: pi orbital energies degenerate")  #TEST
+        compare_values([doublet_occ] * 2, occ[pi], 10, f"{lab}{suffix}: doublet occupations")  #TEST
