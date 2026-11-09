@@ -50,10 +50,10 @@ struct Cassette;
 namespace grad {
 
 /// True iff a gradient catalog is available for variant (N, M, spin[, units]) --
-/// the same tuple make_catalog takes. units carries the per-geminal widths, which
-/// name the blob file, so a width variant is probed as itself and not as the
+/// the same tuple make_catalog takes. units carries the unit kinds and widths, which
+/// name the blob file, so a unit variant is probed as itself and not as the
 /// all-2-orbital catalog.
-bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units = {});
+bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units = {});
 
 // d(one factor) / d x_{comp} of the FON DOF (gen, g, comp), width = geminal_width[g];
 // zero when no value of the factor reads (gen, g).

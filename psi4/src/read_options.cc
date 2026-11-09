@@ -1717,11 +1717,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             The spin-projected configs are one object over all pairings and belong
             to no single scheme: they are the manifold's base, which every scheme
             token carries whole and none repeats. A one-scheme selection therefore
-            has the same size whichever scheme it names. This differs from the
-            catalog generator, whose ByScheme files every spin-projected config
-            under scheme 0 -- an artifact of how it enumerates them -- so
-            `single-scheme:1` here carries the base and `--project single-scheme:1`
-            there does not. `mixed-scheme` matches the generator.
+            has the same size whichever scheme it names.
             A scheme token takes one index or several, whose selections
             it unions (`mixed-scheme-1-2-3`), each behind `:`, `-`, `_` or `,`,
             and defaults to scheme 0; a PSithon input cannot use `:`, since the
@@ -1740,10 +1736,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             (SA_REKS_2SPIN absent) block i maps to the i-th available manifold
             in ascending 2S, and an empty block [] skips its rung; with
             SA_REKS_2SPIN, block i belongs to the i-th listed manifold.
-            Absent: one default block (the catalog's sa_default pool, e.g. 2S=0
-            REKS(2,2)=[PPS1,OSS1], REKS(4,4)=[PPS1,OSS1,OSS2],
-            REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]) on the lowest manifold, 2S = N mod 2,
-            whatever manifolds the SI blocks declare; a higher SA block is typed.
+            Absent: one default block on the lowest manifold, 2S = N mod 2,
+            whatever manifolds the SI blocks declare: the PPS + OSS pool of pairing
+            scheme 0 (its configs with no doubly excited unit, at most one
+            open-shell singlet unit, no triplet word, the doublet unit at its aufbau
+            placement), in config order, e.g. REKS(2,2)=[PPS1,OSS1],
+            REKS(4,4)=[PPS1,OSS1,OSS2], REKS(6,6)=[PPS1,OSS1,OSS2,OSS3]; a higher SA
+            block is typed.
             Alias: REKS_SA_CONFIGS (specify only one of the two; throws if both set). -*/
         options.add("SA_REKS_CONFIGS", new ArrayType());
         /*- Alias for SA_REKS_CONFIGS. Specify only one of the two. -*/
@@ -2079,15 +2078,18 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1], bridging the closed-shell
             and open-shell limits of each geminal; must be >= 0. Default 0.4. -*/
         options.add_double("REKS_FON_INTERP_DELTA", 0.4);
-        /*- Per-geminal orbital counts (widths) for generalized geminals.
-            Empty (default) means all geminals are 2-orbital (standard REKS).
-            Two forms (N = active electrons, M = active orbitals).
-            (a) Electron geminals: length nu = N/2, each holds 2 electrons over
-            its width orbitals; the widths sum to M - N%2 (the odd orbital is
-            the SOMO). (b) One hole geminal: nu = 1, width w >= 3, N = 2w - 2,
-            M = w, i.e. 2 holes over w orbitals; its FON variable is the hole
-            occupation h = 2 - n. It is not combined with other geminals or a SOMO.
-            Selects the catalog reks{N}{M}_u{w0}{w1}....bin. -*/
+        /*- Units of the active space in unit order, one token per unit (K its
+            width, the number of its orbitals, K <= 8): K or "K" electron geminal, 2
+            electrons (K >= 2); "hK" hole geminal, 2K-2 electrons (K >= 3), its
+            FON variable the hole occupation h = 2 - n; "dK" electron doublet, 1
+            electron (K >= 1); "hdK" hole doublet, 2K-1 electrons (K >= 2). At least
+            one geminal and at most one doublet. The SOMO ("d1") is implicit when N
+            is odd and no doublet is listed. Unit electrons (plus the implicit SOMO)
+            sum to N, widths to M. Empty (default) means every unit is a 2-orbital
+            electron geminal (standard REKS). Selects the catalog
+            reks{N}{M}_u{tokens}.bin, the tokens concatenated in unit order (the SOMO
+            has none), e.g. [3] for REKS(3,4) -> reks34_u3, ["h3"] for REKS(4,3) ->
+            reks43_uh3; the plain reks{N}{M}.bin when every token is 2. -*/
         options.add("REKS_GEMINAL_WIDTHS", new ArrayType());
         /*- Lower bound pinning every active generation-0 (n-geminal) FON in SA-REKS SCF to
             [REKS_N_FON, 2 - REKS_FON_MICRO_BOUND_MARGIN], the bound itself clamped to

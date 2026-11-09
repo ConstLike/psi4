@@ -52,10 +52,10 @@ namespace reks {
 namespace studio {
 namespace grad {
 
-bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units) {
+bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units) {
     // True when the variant's catalog is installed and binds the spin manifold.
     // A missing variant gives false; a corrupt blob or an absent manifold throws
-    // from make_catalog (the widths pick the blob file, the manifold a sector in it).
+    // from make_catalog (the units pick the blob file, the manifold a sector in it).
     if (!variant_supported(N, M, units)) return false;
     make_catalog(N, M, spin, units);
     return true;

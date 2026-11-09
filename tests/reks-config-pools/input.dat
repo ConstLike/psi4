@@ -17,10 +17,10 @@ groups = {
                             ["single-scheme-0-T"], ["single-scheme-0-1"], ["single-scheme-0-C2"]],
     "without the spin-projected base": [["full", "exclude:sps"], list(range(16))],
     "pairing scheme 0": [["single-scheme"], ["single-scheme-0"], ["single_scheme_0"], ["single-scheme:0"],
-                         [0, 1, 2, 6, 7, 10, 11, 14, 16, 17]],
+                         [0, 2, 3, 6, 7, 10, 11, 14, 16, 17]],
     "pairing scheme 1": [["single-scheme-1"], ["single-scheme-T"], ["single-scheme-C2"]],
-    "mixed scheme 0": [["mixed-scheme"], [0, 1, 2, 4, 5, 6, 7, 16, 17]],
-    "name patterns": [["PPS?", "OSS*"], [0, 1, 2, 3, 4, 5, 10, 11, 12, 13]],
+    "mixed scheme 0": [["mixed-scheme"], [0, 2, 3, 4, 5, 6, 7, 16, 17]],
+    "name patterns": [["PPS?", "OSS*"], [0, 2, 3, 1, 4, 5, 10, 11, 12, 13]],
 }
 sa_pools = {
     "weights": {"sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_weights": [0.5, 0.25, 0.25]},
@@ -88,7 +88,7 @@ compare_values(scheme1["SSR ENERGIES"], both["SSR ENERGIES K=1"], 8, "two blocks
 _, _, ssr = reks("h4_converged.npy", {"si_reks_store_states": [3]})
 compare_values(ssr_default[:3], ssr["SSR ENERGIES"][:3], 8, "store states")  #TEST
 
-for spelling in (["PPS1", "OSS1", "OSS2"], [0, 1, 2]):
+for spelling in (["PPS1", "OSS1", "OSS2"], [0, 2, 3]):
     e_sa, _, _ = reks("h4_converged.npy", {"sa_reks_configs": spelling})
     compare_values(e_sa_ref, e_sa, 10, f"SA {spelling}")  #TEST
 for label, options in sa_pools.items():

@@ -919,7 +919,7 @@ void REKS::guess() {
             const auto& act = sa_cassette_.geminals_active(s, gen);
             const int n    = static_cast<int>(act.size());
             const int rows = src->nrow();
-            const std::string chan = sa_cassette_.fon_channel(gen, s);
+            const std::string chan = reks::studio::fon_channel_name(gen, s);
             if (src->ncol() != n) {
                 if (reports(2))
                     outfile->Printf(
@@ -948,7 +948,8 @@ void REKS::guess() {
                     sum += f;
                     if (narrate) {
                         reks::report::append_printf(
-                            restored.back(), "%s %c_%s = %.6f", fv ? "," : "", chan[0],
+                            restored.back(), "%s %c_%s = %.6f", fv ? "," : "",
+                            sa_cassette_.fon_channel(gen, g, s)[0],
                             reks::report::orbital_label(sa_cassette_.geminal_orbital(g, r)).c_str(),
                             f);
                         if (clamped)
@@ -1938,7 +1939,9 @@ void REKS::print_orbitals() {
         // One column per (sector, generation, scheme) with an active geminal; a
         // (sector, generation) with none is skipped. A single global scheme labels
         // columns n, m, u, ...; extra schemes or sectors add tags (nt1, mt1, ...).
-        // Entries outside a column's partition read NaN.
+        // Entries outside a column's partition read NaN; a doublet orbital o reads its SA
+        // occupation 2 f_o (active_occupations; 1 for the SOMO).
+        const std::vector<double> f_sa = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
         struct FonColumn {
             int sector;
             int gen;
@@ -1967,9 +1970,9 @@ void REKS::print_orbitals() {
                         if (sa_cassette_.geminal_templates()[g].scheme != s) continue;
                         const auto orbs = sa_cassette_.geminal_orbital_span(g);
                         for (int j = 0; j < orbs.size(); ++j)
-                            col.fon[orbs[j]] = sa_cassette_.occupation(reel_.fon_state[sec].layers[gen][g].n[j]);
+                            col.fon[orbs[j]] = sa_cassette_.occupation(g, reel_.fon_state[sec].layers[gen][g].n[j]);
                     }
-                    for (int o : sa_cassette_.uncovered_orbitals) col.fon[o] = 1.0;
+                    for (int o : sa_cassette_.doublet_orbitals(s)) col.fon[o] = 2.0 * f_sa[o];
                     cols.push_back(std::move(col));
                 }
             }
@@ -2012,9 +2015,17 @@ void REKS::print_orbitals() {
                 slots += ")";
                 ranks += ")";
             }
-            for (int o : sa_cassette_.uncovered_orbitals) {
-                slots += " & (" + reks::report::orbital_label(o) + ")";
-                ranks += " & (" + std::to_string(rank[active_mo_indices_[o]] + 1) + labels_irrep[h] + ")";
+            const reks::studio::IntSpan dbl = sa_cassette_.doublet_orbitals(s);
+            if (!dbl.empty()) {
+                slots += " & (";
+                ranks += " & (";
+                for (int j = 0; j < dbl.size(); ++j) {
+                    if (j) { slots += ","; ranks += ","; }
+                    slots += reks::report::orbital_label(dbl[j]);
+                    ranks += std::to_string(rank[active_mo_indices_[dbl[j]]] + 1) + labels_irrep[h];
+                }
+                slots += ")";
+                ranks += ")";
             }
             return gems.size();
         };
@@ -2085,9 +2096,10 @@ void REKS::print_orbitals() {
             for (int g : sa_cassette_.geminals_active_gen(0)) {
                 const auto orbs = sa_cassette_.geminal_orbital_span(g);
                 for (int j = 0; j < orbs.size(); ++j)
-                    fon_of_active_pos[orbs[j]] = sa_cassette_.occupation(sa_fons().layers[0][g].n[j]);
+                    fon_of_active_pos[orbs[j]] = sa_cassette_.occupation(g, sa_fons().layers[0][g].n[j]);
             }
-            for (int o : sa_cassette_.uncovered_orbitals) fon_of_active_pos[o] = 1.0;
+            for (int o : sa_cassette_.doublet_orbitals(all_schemes.empty() ? 0 : all_schemes[0]))
+                fon_of_active_pos[o] = 2.0 * f_sa[o];
             if (!all_schemes.empty()) {
                 std::string slots, ranks;
                 if (partition_strings(all_schemes[0], slots, ranks) > 0)
@@ -2291,35 +2303,18 @@ void REKS::reks_common_init() {
             std::to_string(multiplicity_) + ". Do not set the multiplicity to 2S+1; keep "
             "the canonical value and pick spin manifolds via SA_REKS_2SPIN / SI_REKS_2SPIN.");
     }
-    // Optional per-geminal widths; the widths also name the blob file. Empty = all
-    // geminals 2-orbital (standard REKS). Two forms: one width per 2-electron geminal
-    // (length N/2), or one hole geminal of width w >= 3 holding N = 2w - 2 electrons.
-    reks_geminal_widths_.clear();
+    // Optional unit list (unit tokens K, hK, dK, hdK); the units also name the blob file.
+    // Empty = all units 2-orbital electron geminals (standard REKS).
+    reks_units_.clear();
     if (options_["REKS_GEMINAL_WIDTHS"].has_changed()) {
-        const int nu = options_["REKS_GEMINAL_WIDTHS"].size();
-        reks_geminal_widths_.resize(nu);
-        for (int i = 0; i < nu; ++i)
-            reks_geminal_widths_[i] = static_cast<int>(options_["REKS_GEMINAL_WIDTHS"][i].to_double());
-        const bool hole_form = nu == 1 && reks_N % 2 == 0 && reks_geminal_widths_[0] >= 3 &&
-                               reks_N == 2 * reks_geminal_widths_[0] - 2;
-        if (nu != reks_N / 2 && !hole_form)
-            reks::report::input_error(
-                "REKS_GEMINAL_WIDTHS: length must equal N/2 (one width per 2-electron geminal), or be one "
-                "width w >= 3 with N = 2w - 2 (one hole geminal, no other geminal and no SOMO); got " +
-                std::to_string(nu) + " for N=" + std::to_string(reks_N) + ".");
-        int sum_w = 0;
-        for (int w : reks_geminal_widths_) {
-            if (w < 2 || w > reks::studio::kMaxGemOrb)
-                reks::report::input_error(
-                    "REKS_GEMINAL_WIDTHS: each geminal width must be in [2, " +
-                    std::to_string(reks::studio::kMaxGemOrb) + "]; got " + std::to_string(w) + ".");
-            sum_w += w;
+        Data& src = options_["REKS_GEMINAL_WIDTHS"];
+        std::vector<std::string> tokens;
+        for (int i = 0; i < static_cast<int>(src.size()); ++i) {
+            const std::string t = src[i].type();
+            tokens.push_back(t == "string" || t == "istring" ? src[i].to_string()
+                                                            : reks::studio::unit_token_of_number(src[i].to_double()));
         }
-        const int n_somo = reks_N % 2;
-        if (sum_w != reks_M - n_somo)
-            reks::report::input_error(
-                "REKS_GEMINAL_WIDTHS: widths must sum to M=" + std::to_string(reks_M) +
-                (n_somo ? " less the SOMO" : "") + "; got sum " + std::to_string(sum_w) + ".");
+        reks_units_ = reks::studio::parse_units(tokens, reks_N, reks_M);
     }
 
     // Form probe: the first non-empty element fixes the nesting depth; every other
@@ -2366,16 +2361,16 @@ void REKS::reks_common_init() {
         catalog_ = reks::studio::make_empty_catalog(reks_N, reks_M);
     } else {
         ScopedTimer timer("REKS: make_catalog");
-        if (!reks::studio::variant_supported(reks_N, reks_M, reks_geminal_widths_)) {
+        if (!reks::studio::variant_supported(reks_N, reks_M, reks_units_)) {
             reks::report::input_error(
                 "REKS active space [N=" + std::to_string(reks_N) + ", M=" + std::to_string(reks_M) +
-                "] is not installed. Installed [N,M] active spaces: " +
+                "] is not installed. Installed catalogs: " +
                 reks::studio::supported_variants_str() + ".");
         }
-        // Merged (N,M[,widths]) blob bound to the lowest manifold, 2S = N % 2; the table
+        // Merged (N,M[,units]) blob bound to the lowest manifold, 2S = N % 2; the table
         // ascends from it in steps of 2. Binding by 2S label (not sector ordinal) makes a
         // catalog lacking the manifold fail closed, listing the ones it has.
-        catalog_ = reks::studio::make_catalog(reks_N, reks_M, lowest_2s, reks_geminal_widths_);
+        catalog_ = reks::studio::make_catalog(reks_N, reks_M, lowest_2s, reks_units_);
     }
 
     // Core = Ncore doubly occupied orbitals holding nelectron - N electrons:
@@ -2599,11 +2594,11 @@ void REKS::reks_common_init() {
                 "or type the SA blocks with their manifolds in SA_REKS_CONFIGS.");
         const int b = blob_of_2s("SA_REKS_2SPIN", sa_labels[0]);
         trace_label("SA block", 0, sa_labels[0], false);
-        sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
+        sa_blocks.push_back({b, reks::studio::default_sa_pool(catalog_, b)});
     } else {
         // Default SA ensemble: the lowest-manifold PPS + OSS pool, whatever the SI declares.
         const int b = blob_of_2s("SA_REKS_CONFIGS", lowest_2s);
-        sa_blocks.push_back({b, catalog_.sector_sa_default(b)});
+        sa_blocks.push_back({b, reks::studio::default_sa_pool(catalog_, b)});
     }
 
     // SI groups bound to blob sectors. 2-level = one implicit group of cassettes;
@@ -3121,8 +3116,10 @@ void REKS::reks_common_init() {
             outfile->Printf("{");
             for (size_t i = 0; i < gset.size(); ++i) {
                 const int g = gset[i];
-                outfile->Printf("g%d(%c,%c)%s", g, 'a' + sa_cassette_.geminal_orbital(g, 0),
-                                'a' + sa_cassette_.geminal_orbital(g, 1), i + 1 < gset.size() ? ", " : "");
+                const auto orbs = sa_cassette_.geminal_orbital_span(g);
+                std::string letters;
+                for (int j = 0; j < orbs.size(); ++j) letters += (j ? "," : "") + reks::report::orbital_label(orbs[j]);
+                outfile->Printf("g%d(%s)%s", g, letters.c_str(), i + 1 < gset.size() ? ", " : "");
             }
             outfile->Printf("}");
         };
@@ -3259,7 +3256,7 @@ void REKS::reks_common_init() {
             const int w = sa_cassette_.geminal_width(g);
             outfile->Printf("  unit %d: n = (", u);
             for (int j = 0; j < w; ++j)
-                outfile->Printf("%.6f%s", sa_cassette_.occupation(sa_fons().layers[0][g].n[j]),
+                outfile->Printf("%.6f%s", sa_cassette_.occupation(g, sa_fons().layers[0][g].n[j]),
                                 j + 1 < w ? ", " : "");
             outfile->Printf(")");
         }
@@ -3433,7 +3430,7 @@ void REKS::compute_weighting_factors() {
             int g = sa_cassette_.geminals_active_gen(0)[u];
             const int w = sa_cassette_.geminal_width(g);
             double prod = 1.0;
-            outfile->Printf("  unit %d: %s = (", u, sa_cassette_.fon_channel(0, 0).c_str());
+            outfile->Printf("  unit %d: %s = (", u, sa_cassette_.fon_channel(0, g, 0).c_str());
             for (int j = 0; j < w; ++j) {
                 const double nj = sa_fons().layers[0][g].n[j];
                 outfile->Printf("%.6f%s", nj, j + 1 < w ? ", " : "");
@@ -4007,7 +4004,7 @@ void REKS::compute_si() {
                     for (int j = 0; j < sa_cassette_.geminal_orbital_span(g).size(); ++j)
                         reks::report::append_printf(
                             occ, "%s%.6f", j ? "/" : "",
-                            sa_cassette_.occupation(reel_.fon_state[s].layers[gen][g].n[j]));
+                            sa_cassette_.occupation(g, reel_.fon_state[s].layers[gen][g].n[j]));
                     relaxed_occ[g].emplace_back(relax_rows.size(), occ + mark);
                 };
                 for (int g : cv.geminals) occupations(g, "");
@@ -4184,7 +4181,7 @@ void REKS::compute_si() {
         if (any && !reks::studio::grad::grad_catalog_available(
                        catalog_.n_electrons(), catalog_.n_active_orbitals(),
                        catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
-                       reks_geminal_widths_)) {
+                       reks_units_)) {
             // Couplings and relaxed properties have no dertype=0 fallback:
             // refuse rather than silently drop the request.
             if (any_nac || any_prop)
@@ -4298,7 +4295,8 @@ std::string REKS::references_block(bool nac) const {
     for (const auto& sir : si_results_) damped = damped || sir.stats.n_damped > 0;
     std::vector<std::pair<std::string, std::string>> refs;
     refs.emplace_back("REKS", "Filatov, M.; Shaik, S. Chem. Phys. Lett. 1999, 304, 429.");
-    if (sa_cassette_.hole_geminal())
+    if (std::any_of(sa_cassette_.geminal_hole.begin(), sa_cassette_.geminal_hole.end(),
+                    [](std::int8_t h) { return h != 0; }))
         refs.emplace_back("Hole geminal (2K-2, K)", "Filatov, M. WIREs Comput. Mol. Sci. 2015, 5, 146.");
     if (sa_cassette_.K_indices.size() >= 2)
         refs.emplace_back("SA-REKS", "Kazaryan, A.; Heuver, J.; Filatov, M. J. Phys. Chem. A 2008, 112, 12980.");
@@ -5368,12 +5366,11 @@ void REKS::compute_sa_energies() {
         // FON tuple of each active geminal, labelled by generation channel (n, m, u, ...)
         outfile->Printf("  [FON] iter=%d", iteration_);
         for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-            const std::string chan = sa_cassette_.fon_channel(gen, sa_sector());
             const auto& gem = sa_cassette_.geminals_active_gen(gen);
             for (size_t p = 0; p < gem.size(); ++p) {
                 const auto& fon = sa_fons().layers[gen][gem[p]];
                 const int w = sa_cassette_.geminal_width(gem[p]);
-                outfile->Printf(" %s-FON%zu=(", chan.c_str(), p);
+                outfile->Printf(" %s-FON%zu=(", sa_cassette_.fon_channel(gen, gem[p], sa_sector()).c_str(), p);
                 for (int j = 0; j < w; ++j)
                     outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
                 outfile->Printf(")");
@@ -5538,8 +5535,7 @@ void REKS::form_G() {
             auto fon_hess = reks::REKSGradientEngine::compute_fon_hessian(
                 sec, 0, sa_cassette_, reel_.fon_state[sec], reel_.E_L);
             const std::string sec_tok = (n_sec > 1) ? ("sector " + std::to_string(sec) + " ") : "";
-            outfile->Printf("  [GVB-FON] iter=%d %s%s=(", iteration_, sec_tok.c_str(),
-                            sa_cassette_.hole_geminal() ? "h" : "FON");
+            outfile->Printf("  [GVB-FON] iter=%d %sFON=(", iteration_, sec_tok.c_str());
             for (int p = 0; p < np; ++p)
                 outfile->Printf("%.8f%s", fon_vec[p], p + 1 < np ? ", " : "");
             outfile->Printf(") grad=(");
@@ -5642,12 +5638,11 @@ void REKS::form_F() {
         outfile->Printf("\n");
         outfile->Printf("  [FON] iter=%d", iteration_);
         for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-            const std::string chan = sa_cassette_.fon_channel(gen, sa_sector());
             const auto& gem = sa_cassette_.geminals_active_gen(gen);
             for (size_t k = 0; k < gem.size(); ++k) {
                 const auto& fon = sa_fons().layers[gen][gem[k]];
                 const int w = sa_cassette_.geminal_width(gem[k]);
-                outfile->Printf(" %s-FON%zu=(", chan.c_str(), k);
+                outfile->Printf(" %s-FON%zu=(", sa_cassette_.fon_channel(gen, gem[k], sa_sector()).c_str(), k);
                 for (int j = 0; j < w; ++j)
                     outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
                 outfile->Printf(")");
@@ -6432,11 +6427,12 @@ SharedVector REKS::occupation_a() const {
         const int w = sa_cassette_.geminal_width(g);
         for (int k = 0; k < w; ++k)
             occ->set(0, active_mo_indices_[sa_cassette_.geminal_orbital(g, k)],
-                     0.5 * sa_cassette_.occupation(get_fon(g, k, 0, 0)));
+                     0.5 * sa_cassette_.occupation(g, get_fon(g, k, 0, 0)));
     }
-    if (!sa_cassette_.uncovered_orbitals.empty()) {
+    const reks::studio::IntSpan dbl = sa_cassette_.doublet_orbitals(0);
+    if (!dbl.empty()) {
         const std::vector<double> f = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
-        for (int o : sa_cassette_.uncovered_orbitals) occ->set(0, active_mo_indices_[o], f[o]);
+        for (int o : dbl) occ->set(0, active_mo_indices_[o], f[o]);
     }
     return occ;
 }

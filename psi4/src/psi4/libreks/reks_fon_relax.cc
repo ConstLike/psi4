@@ -141,15 +141,24 @@ const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>&
     return win;
 }
 
-// Primary-K of every geminal slot g: minimum global config index in si_cassette.K_indices
-// that reads g on the selected side. The catalog orders a geminal's reference config
-// ahead of its excited mirrors; the minimum is invariant under pool reordering.
+// Primary-K of every geminal slot g: the config in si_cassette.K_indices that reads g on the
+// selected side, minimal in (doublet off its aufbau placement, global config index). The catalog
+// orders a geminal's reference config ahead of its excited mirrors within one doublet placement;
+// the minimum is invariant under pool reordering.
 // primary[g] = -1 if no config reads g (geminal inactive in this cassette).
 std::vector<int> primary_K(const studio::Cassette& si_cassette, const SideOps& side) {
-    std::vector<int> primary(static_cast<size_t>(si_cassette.n_geminals()), -1);
-    for (int K : si_cassette.K_indices)
+    const size_t n_gem = static_cast<size_t>(si_cassette.n_geminals());
+    std::vector<int> primary(n_gem, -1);
+    std::vector<std::pair<bool, int>> best(n_gem);
+    for (int K : si_cassette.K_indices) {
+        const std::pair<bool, int> key{
+            studio::doublet_placement_pos(si_cassette.config_label(K)) != std::string::npos, K};
         for (int g : side.reads(si_cassette.config_dep(K)))
-            if (primary[g] < 0 || K < primary[g]) primary[g] = K;
+            if (primary[g] < 0 || key < best[g]) {
+                primary[g] = K;
+                best[g]    = key;
+            }
+    }
     return primary;
 }
 

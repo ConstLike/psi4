@@ -30,6 +30,7 @@
 #include "reks_layout_hash.h"  // generated: constexpr uint64_t REKS_LAYOUT_FINGERPRINT
 
 #include "reks_cassette.h"
+#include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_studio_eval.h"
 #include "reks_si_types.h"
@@ -46,6 +47,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -75,6 +77,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -93,17 +96,19 @@ std::filesystem::path catalog_dir() {
     if (env != nullptr && *env != '\0') return std::filesystem::path(env);
     return std::filesystem::path(Process::environment.get_datadir()) / "reks_catalog";
 }
-// One catalog per (N, M[, widths]), named by this stem. Widths are single decimal
-// digits (kMaxGemOrb <= 8), so the _u segment concatenates them without a delimiter.
-std::string catalog_stem(int N, int M, const std::vector<int>& units) {
+// One catalog per (N, M[, units]), named by this stem: reks{N}{M}, then "_u" and the unit
+// tokens in unit order when some token is not "2". Widths are single decimal digits
+// (kMaxGemOrb <= 8), so the tokens concatenate without a delimiter.
+std::string catalog_stem(int N, int M, const UnitSpec& units) {
     std::string stem = "reks" + std::to_string(N) + std::to_string(M);
-    bool has_wide = false;
-    for (int w : units)
-        if (w != 2) { has_wide = true; break; }
-    if (has_wide) {
-        stem += "_u";
-        for (int w : units) stem += std::to_string(w);
+    std::string tokens;
+    bool plain = true;
+    for (const UnitToken& u : units) {
+        const std::string t = unit_token(u);
+        plain = plain && t == "2";
+        tokens += t;
     }
+    if (!plain) stem += "_u" + tokens;
     return stem;
 }
 
@@ -154,13 +159,12 @@ std::vector<CatalogFileName> catalog_files(const std::string& stem) {
 
 // Existence check only; must not map or validate a file, so a present file may still
 // fail to load.
-bool variant_supported(int N, int M, const std::vector<int>& units) {
+bool variant_supported(int N, int M, const UnitSpec& units) {
     return !catalog_files(catalog_stem(N, M, units)).empty();
 }
 
-// List installed variants by scanning reks_catalog/ for reks{N}{M}[_u{widths}].bin and
-// reks{N}{M}[_u{widths}]_2spin{2S}.bin, each variant once. N == M, so the {N}{M} head
-// splits in half.
+// List installed stems by scanning reks_catalog/ for reks*.bin, a per-manifold file
+// stem_2spin{2S}.bin counted under its stem, each stem once.
 std::string supported_variants_str() {
     std::error_code ec;
     std::set<std::string> found;
@@ -170,25 +174,13 @@ std::string supported_variants_str() {
         const auto bin_pos = name.rfind(".bin");
         if (bin_pos == std::string::npos || bin_pos <= 4) continue;
         if (bin_pos + 4 != name.size()) continue;  // a sidecar beside the blob is not a blob
-        std::string head = name.substr(4, bin_pos - 4);   // {N}{M}[_u{widths}][_2spin{2S}]
-        const auto spin_pos = head.rfind(kSpinTag);
+        std::string stem = name.substr(0, bin_pos);
+        const auto spin_pos = stem.rfind(kSpinTag);
         if (spin_pos != std::string::npos) {
-            if (spin_tag_value(head.substr(spin_pos + std::strlen(kSpinTag))) < 0) continue;
-            head = head.substr(0, spin_pos);
+            if (spin_tag_value(stem.substr(spin_pos + std::strlen(kSpinTag))) < 0) continue;
+            stem = stem.substr(0, spin_pos);
         }
-        std::string units;
-        const auto u_pos = head.find("_u");
-        if (u_pos != std::string::npos) {
-            units = head.substr(u_pos + 2);
-            head  = head.substr(0, u_pos);
-        }
-        if (head.size() < 2 || head.size() % 2 != 0) continue;
-        if (head.find_first_not_of("0123456789") != std::string::npos) continue;
-        if (!units.empty() && units.find_first_not_of("0123456789") != std::string::npos) continue;
-        std::string label = "[" + head.substr(0, head.size() / 2) + "," +
-                            head.substr(head.size() / 2) + "]";
-        if (!units.empty()) label += "(u=" + units + ")";
-        found.insert(label);
+        found.insert(stem);
     }
     std::string out;
     for (const std::string& label : found) {
@@ -201,15 +193,126 @@ std::string supported_variants_str() {
 
 namespace {
 
+bool is_doublet_kind(UnitKind k) { return k == UnitKind::ElectronDoublet || k == UnitKind::HoleDoublet; }
+
+// Token prefix and smallest width K of each UnitKind, indexed by the enum value.
+struct UnitKindSpec {
+    const char* prefix;
+    int         k_min;
+};
+constexpr UnitKindSpec kUnitKinds[] = {{"", 2}, {"h", 3}, {"d", 1}, {"hd", 2}};
+
+// Electrons of a unit of width K: 2, 2K-2, 1, 2K-1 by kind.
+int unit_electrons(const UnitToken& u) {
+    switch (u.kind) {
+        case UnitKind::ElectronGeminal: return 2;
+        case UnitKind::HoleGeminal:     return 2 * u.width - 2;
+        case UnitKind::ElectronDoublet: return 1;
+        case UnitKind::HoleDoublet:     return 2 * u.width - 1;
+    }
+    return 0;
+}
+
+std::string unit_list_str(const UnitSpec& units) {
+    std::string out;
+    for (const UnitToken& u : units) out += (out.empty() ? "" : ", ") + unit_token(u);
+    return "[" + out + "]";
+}
+
+}  // namespace
+
+std::string unit_token(const UnitToken& u) {
+    return kUnitKinds[static_cast<int>(u.kind)].prefix + std::to_string(u.width);
+}
+
+// Token of a numeric option element: the integer width; non-integers are an input error.
+std::string unit_token_of_number(double w) {
+    if (!std::isfinite(w) || w != std::floor(w) || std::fabs(w) > 1.0e6) {
+        std::ostringstream os;
+        os << w;
+        report::input_error("REKS_GEMINAL_WIDTHS: element " + os.str() +
+                                " is not an integer width; a unit is a token K, hK, dK or hdK.",
+                            false);
+    }
+    return std::to_string(static_cast<long long>(w));
+}
+
+// Parses unit tokens (K, hK, dK, hdK) and checks that electron count and widths match N and M.
+// The SOMO (d1, or implicit for odd N) is not stored; empty tokens give an empty spec.
+UnitSpec parse_units(const std::vector<std::string>& tokens, int N, int M) {
+    const std::string what = "REKS_GEMINAL_WIDTHS: ";
+    UnitSpec units;
+    if (tokens.empty()) return units;
+    int n_doublets = 0, n_geminals = 0, electrons = 0, widths = 0;
+    bool somo_listed = false;
+    for (const std::string& raw : tokens) {
+        size_t i = 0;
+        std::string prefix;
+        while (i < raw.size() && std::isalpha(static_cast<unsigned char>(raw[i])))
+            prefix += static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i++])));
+        const std::string digits = raw.substr(i);
+        int kind = -1;
+        for (int k = 0; k < static_cast<int>(std::size(kUnitKinds)); ++k)
+            if (prefix == kUnitKinds[k].prefix) kind = k;
+        if (kind < 0 || digits.empty() || digits.size() > 2 ||
+            digits.find_first_not_of("0123456789") != std::string::npos)
+            report::input_error(what + "unit token '" + raw +
+                                    "' is not K, hK, dK or hdK (K an orbital count).",
+                                false);
+        const int K = std::stoi(digits);
+        const UnitKindSpec& gr = kUnitKinds[kind];
+        if (K < gr.k_min || K > kMaxGemOrb)
+            report::input_error(what + "unit token '" + raw + "': " + gr.prefix + "K needs " +
+                                    std::to_string(gr.k_min) + " <= K <= " + std::to_string(kMaxGemOrb) + ".",
+                                false);
+        const UnitToken u{static_cast<UnitKind>(kind), K};
+        electrons += unit_electrons(u);
+        widths += K;
+        if (is_doublet_kind(u.kind)) {
+            ++n_doublets;
+        } else {
+            ++n_geminals;
+        }
+        if (u.kind == UnitKind::ElectronDoublet && K == 1) {
+            somo_listed = true;
+            continue;
+        }
+        units.push_back(u);
+    }
+    if (n_doublets > 1)
+        report::input_error(what + "at most one doublet unit (dK or hdK, d1 = the SOMO); got " +
+                                std::to_string(n_doublets) + ".",
+                            false);
+    if (n_geminals == 0)
+        report::input_error(what + "at least one geminal unit (K or hK) is required; got none.", false);
+    if (somo_listed && N % 2 == 0)
+        report::input_error(what + "'d1' is the SOMO, which needs odd N; got N=" + std::to_string(N) + ".",
+                            false);
+    const int n_somo = (n_doublets == 0 && N % 2 == 1) ? 1 : 0;
+    const std::string with_somo = n_somo ? " with the implicit SOMO" : "";
+    if (electrons + n_somo != N)
+        report::input_error(what + "the units hold " + std::to_string(electrons + n_somo) + " electrons" +
+                                with_somo + ", N=" + std::to_string(N) +
+                                " (K and hK hold 2 and 2K-2, dK and hdK 1 and 2K-1).",
+                            false);
+    if (widths + n_somo != M)
+        report::input_error(what + "the unit widths sum to " + std::to_string(widths + n_somo) + with_somo +
+                                ", M=" + std::to_string(M) + ".",
+                            false);
+    return units;
+}
+
+namespace {
+
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 28u;
+constexpr uint32_t kBlobVersion   = 29u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x2c1f4ee9e5b470b1ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x30c584ec77e6920cULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -703,7 +806,8 @@ namespace {
 constexpr uint64_t CatalogData::*kSectionOffsets[] = {
     &CatalogData::label_table_off,        &CatalogData::off_microstates,
     &CatalogData::off_geminal_templates,  &CatalogData::off_geminal_orbitals,
-    &CatalogData::off_config_dep,         &CatalogData::off_config_label,
+    &CatalogData::off_doublet_templates,
+    &CatalogData::off_config_dep,        &CatalogData::off_config_label,
     &CatalogData::off_config_definition,  &CatalogData::off_config_meta,
     &CatalogData::off_config_types,       &CatalogData::off_tile_palette,
     &CatalogData::off_pair_row_ptr,       &CatalogData::off_pair_key_j,
@@ -1497,6 +1601,22 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
                                " names microstate " + std::to_string(ci.p) + " outside the file's " +
                                std::to_string(h.n_microstates));
     }
+    // Every unit row is an allowed (n_electrons, width): geminal n in {2, 2K-2}, K >= 2;
+    // doublet n in {1, 2K-1}, K >= 1.
+    for (int64_t g = 0; g < h.n_geminals; ++g) {
+        const GeminalTemplate& t = f.geminal_templates()[g];
+        if (!allowed_unit(t))
+            throw PSIEXCEPTION(what + "geminal template " + std::to_string(g) + " holds " +
+                               std::to_string(t.n_electrons) + " electrons on " + std::to_string(t.orb_n) +
+                               " orbitals; a geminal holds 2 or 2K-2 electrons on K >= 2 orbitals");
+    }
+    for (int64_t d = 0; d < h.n_doublet_templates; ++d) {
+        const DoubletTemplate& t = f.doublet_templates()[d];
+        if (!allowed_unit(t))
+            throw PSIEXCEPTION(what + "doublet template " + std::to_string(d) + " holds " +
+                               std::to_string(t.n_electrons) + " electrons on " + std::to_string(t.orb_n) +
+                               " orbitals; a doublet holds 1 or 2K-1 electrons on K >= 1 orbitals");
+    }
     return f;
 }
 
@@ -1550,28 +1670,32 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
     }
     std::vector<CatalogFile>& files = shelf->files;
 
-    // Files of one catalog share the geminal layout, and no config label appears in two of them.
+    // Files of one catalog share the unit layout, and no config label appears in two of them.
     if (files.size() > 1) {
         const CatalogFile& f0 = files[0];
-        // Length of a file's geminal_orbitals: the sum of its template widths.
-        auto n_gem_orbitals = [](const CatalogFile& f) {
+        // Length of a file's geminal_orbitals: the sum of its geminal and doublet widths.
+        auto n_unit_orbitals = [](const CatalogFile& f) {
             int64_t n = 0;
             for (int64_t g = 0; g < f.hdr.n_geminals; ++g) n += f.geminal_templates()[g].orb_n;
+            for (int64_t d = 0; d < f.hdr.n_doublet_templates; ++d) n += f.doublet_templates()[d].orb_n;
             return n;
         };
-        const int64_t n_orb0 = n_gem_orbitals(f0);
+        const int64_t n_orb0 = n_unit_orbitals(f0);
         std::set<std::string> labels;
         for (const CatalogFile& f : files) {
             const CatalogData& h = f.hdr;
             const CatalogData& h0 = f0.hdr;
-            const int64_t n_orb = n_gem_orbitals(f);
-            if (h.n_geminals != h0.n_geminals || n_orb != n_orb0 ||
+            const int64_t n_orb = n_unit_orbitals(f);
+            if (h.n_geminals != h0.n_geminals || h.n_doublet_templates != h0.n_doublet_templates ||
+                n_orb != n_orb0 ||
                 !same_bytes(f.geminal_templates(), f0.geminal_templates(),
                             sizeof(GeminalTemplate) * static_cast<size_t>(h.n_geminals)) ||
+                !same_bytes(f.doublet_templates(), f0.doublet_templates(),
+                            sizeof(DoubletTemplate) * static_cast<size_t>(h.n_doublet_templates)) ||
                 !same_bytes(f.geminal_orbitals(), f0.geminal_orbitals(),
                             sizeof(int) * static_cast<size_t>(n_orb)))
                 throw PSIEXCEPTION("REKS catalog " + stem + ": " + f0.path + " and " + f.path +
-                                   " disagree on the geminal layout; they are not one catalog.");
+                                   " disagree on the unit layout; they are not one catalog.");
             for (int64_t k = 0; k < h.n_configs; ++k)
                 if (!labels.insert(f.config_label(static_cast<int>(k))).second)
                     throw PSIEXCEPTION("REKS catalog " + stem + ": config label '" +
@@ -1596,10 +1720,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
             ss.n_generations = se.n_generations;
             ss.file          = i;
             ss.file_sector   = s;
-            const int* sa = se.n_sa_default > 0
-                                ? reinterpret_cast<const int*>(f.base + se.off_sa_default) : nullptr;
-            for (int j = 0; j < se.n_sa_default; ++j) ss.sa_default.push_back(sa[j] + k);
-            shelf->sectors.push_back(std::move(ss));
+            shelf->sectors.push_back(ss);
         }
         f.sector_end = static_cast<int>(shelf->sectors.size());
         k += static_cast<int>(f.hdr.n_configs);
@@ -1679,11 +1800,13 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
         shelf->tiles = shelf->run_tiles.data();
     }
     shelf->geminal_templates = f0.geminal_templates();
+    shelf->doublet_templates = f0.doublet_templates();
     shelf->geminal_orbitals  = f0.geminal_orbitals();
     shelf->n_microstates      = n_run_ms;
     shelf->n_tile_palette     = n_run_tiles;
     shelf->n_configs          = k;
     shelf->n_geminals         = f0.hdr.n_geminals;
+    shelf->n_doublet_templates = f0.hdr.n_doublet_templates;
     shelf->n_active_orbitals  = f0.hdr.n_active_orbitals;
     shelf->n_electrons        = f0.hdr.n_electrons;
     for (const CatalogFile& f : files) {
@@ -1693,9 +1816,63 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
     return shelf;
 }
 
+// Every pairing scheme of the shelf carries the scheme-0 unit sequence: the geminals as
+// (kind, width) in order and at most one doublet of the same (kind, width). The scheme-0
+// units are the units the stem names. No units = N/2 electron geminals of width 2; no
+// listed doublet = the SOMO when N is odd, else none.
+void check_unit_layout(const CatalogShelf& shelf, const UnitSpec& units, int N, const std::string& stem) {
+    UnitSpec want_gem, want_dbl;
+    if (units.empty()) want_gem.assign(static_cast<size_t>(N / 2), UnitToken{});
+    for (const UnitToken& u : units) (is_doublet_kind(u.kind) ? want_dbl : want_gem).push_back(u);
+    if (want_dbl.empty() && N % 2 == 1) want_dbl.push_back({UnitKind::ElectronDoublet, 1});
+    std::set<int> schemes;
+    auto units_of = [&](int scheme, UnitSpec& gem, UnitSpec& dbl) {
+        for (int64_t g = 0; g < shelf.n_geminals; ++g) {
+            const GeminalTemplate& t = shelf.geminal_templates[g];
+            schemes.insert(t.scheme);
+            if (t.scheme == scheme)
+                gem.push_back({unit_kind(t), t.orb_n});
+        }
+        for (int64_t d = 0; d < shelf.n_doublet_templates; ++d) {
+            const DoubletTemplate& t = shelf.doublet_templates[d];
+            schemes.insert(t.scheme);
+            if (t.scheme == scheme)
+                dbl.push_back({unit_kind(t), t.orb_n});
+        }
+    };
+    auto same = [](const UnitSpec& a, const UnitSpec& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const UnitToken& x, const UnitToken& y) {
+            return x.kind == y.kind && x.width == y.width;
+        });
+    };
+    UnitSpec have_gem, have_dbl;
+    units_of(0, have_gem, have_dbl);
+    for (int s : schemes) {
+        UnitSpec gem, dbl;
+        units_of(s, gem, dbl);
+        if (!same(gem, have_gem) || !same(dbl, have_dbl) || dbl.size() > 1) {
+            gem.insert(gem.end(), dbl.begin(), dbl.end());
+            UnitSpec have = have_gem;
+            have.insert(have.end(), have_dbl.begin(), have_dbl.end());
+            throw PSIEXCEPTION("REKS catalog " + stem + " in " + catalog_dir().string() + ": pairing scheme " +
+                               std::to_string(s) + " has the units " + unit_list_str(gem) + ", scheme 0 " +
+                               unit_list_str(have) +
+                               "; every scheme holds the same units in the same order and at most one doublet.");
+        }
+    }
+    if (!same(want_gem, have_gem) || !same(want_dbl, have_dbl)) {
+        UnitSpec want = want_gem, have = have_gem;
+        want.insert(want.end(), want_dbl.begin(), want_dbl.end());
+        have.insert(have.end(), have_dbl.begin(), have_dbl.end());
+        throw PSIEXCEPTION("REKS catalog " + stem + " in " + catalog_dir().string() + ": its scheme-0 units are " +
+                           unit_list_str(have) + ", the stem names " + unit_list_str(want) +
+                           " (geminals, then the doublet); the installed file is not this stem's catalog.");
+    }
+}
+
 // Loads (or returns the cached) shelf of the (N, M[, units]) variant. Only the first
 // request per catalog directory and stem touches the filesystem.
-const CatalogShelf& load_shelf(int N, int M, const std::vector<int>& units) {
+const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units) {
     // Shelves are heap objects owned by the map, immutable after build; reads are
     // lock-free. The blob bytes are immutable; their backing pages change only by
     // CatalogFile::prefetch overlays, which run where no reader is active.
@@ -1706,14 +1883,18 @@ const CatalogShelf& load_shelf(int N, int M, const std::vector<int>& units) {
     const std::string stem = catalog_stem(N, M, units);
     const std::string key = (catalog_dir() / stem).string();
     auto it = registry.find(key);
-    // A throw in build_shelf caches nothing.
-    if (it == registry.end()) it = registry.emplace(key, build_shelf(stem, N, M)).first;
+    // A throw in build_shelf or check_unit_layout caches nothing.
+    if (it == registry.end()) {
+        std::unique_ptr<CatalogShelf> shelf = build_shelf(stem, N, M);
+        check_unit_layout(*shelf, units, N, stem);
+        it = registry.emplace(key, std::move(shelf)).first;
+    }
     return *it->second;
 }
 
 }  // namespace
 
-Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units) {
+Catalog make_catalog(int N, int M, int spin, const UnitSpec& units) {
     const CatalogShelf& shelf = load_shelf(N, M, units);
     std::string avail;
     for (int b = 0; b < static_cast<int>(shelf.sectors.size()); ++b) {
@@ -1866,8 +2047,9 @@ static std::string scan_range_label(const Catalog& s) {
 // it whole and neither repeats it, which also keeps a one-scheme selection the
 // same size whichever scheme it names.
 enum class SchemeMode {
-    Whole,  ///< single-scheme: the configs of the schemes, plus the base
-    Mixed   ///< mixed-scheme: their single excitations, plus every open-shell singlet of the manifold
+    Whole,     ///< single-scheme: the configs of the schemes, plus the base
+    Mixed,     ///< mixed-scheme: their single excitations, plus every open-shell singlet of the manifold
+    SaDefault  ///< default SA pool: the PPS and the single open-shell singlets of the schemes
 };
 
 // The scheme tokens, spelled with '-' between the words.
@@ -1884,6 +2066,9 @@ static constexpr SchemeToken kSchemeTokens[] = {{"MIXED-SCHEME", SchemeMode::Mix
 //   mixed-scheme:N  = the single-excitation configs of scheme N (one Psi_1 or
 //                     Psi_2 unit at most), every open-shell-singlet config
 //                     (Psi_1 units only) and the base
+//   SA default      = the configs of scheme N with no Psi_2 unit and one Psi_1
+//                     unit at most, of a type without a triplet word ('T'), the
+//                     doublet unit at its aufbau placement (no "_D<x>" token)
 static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
                                             const std::vector<int>& schemes,
                                             const std::string& token) {
@@ -1901,9 +2086,22 @@ static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
         const bool in_scheme = std::find(schemes.begin(), schemes.end(), m.scheme) != schemes.end();
         const bool single_ex = m.n_psi1 + m.n_psi2 <= 1;
         const bool open_sing = m.n_psi1 >= 1 && m.n_psi2 == 0;
-        const bool keep = (mode == SchemeMode::Mixed)
-                              ? ((in_scheme && single_ex) || open_sing || sps)
-                              : (in_scheme || sps);
+        bool keep = false;
+        switch (mode) {
+            case SchemeMode::Whole:
+                keep = in_scheme || sps;
+                break;
+            case SchemeMode::Mixed:
+                keep = (in_scheme && single_ex) || open_sing || sps;
+                break;
+            case SchemeMode::SaDefault: {
+                const char* type = s.config_type_name(K);
+                keep = in_scheme && m.n_psi2 == 0 && m.n_psi1 <= 1 && type != nullptr &&
+                       std::strchr(type, 'T') == nullptr &&
+                       doublet_placement_pos(s.config_label(K)) == std::string::npos;
+                break;
+            }
+        }
         if (keep) out.push_back(K);
     }
     if (out.empty())
@@ -1911,6 +2109,19 @@ static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
                            scan_range_label(s) +
                            ". An empty list declares a manifold without configs.");
     return out;
+}
+
+size_t doublet_placement_pos(const char* label) {
+    if (label == nullptr) return std::string::npos;
+    for (size_t i = 0; label[i] != '\0' && label[i + 1] != '\0'; ++i)
+        if (label[i] == '_' && label[i + 1] == 'D' && std::islower(static_cast<unsigned char>(label[i + 2])))
+            return i;
+    return std::string::npos;
+}
+
+std::vector<int> default_sa_pool(const Catalog& s, int b) {
+    const Catalog sector(&s.shelf(), b);
+    return expand_scheme_token(sector, SchemeMode::SaDefault, {0}, "default SA pool");
 }
 
 // Case-insensitive match of a whole name against a pattern whose '*' stands for

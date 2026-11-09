@@ -1,5 +1,6 @@
 #! REKS input errors: malformed REKS/SA/SI decks and refused driver requests raise naming the offending option; REKS wavefunction accessors and catalog probes.
 
+import os
 import shutil
 
 import numpy as np
@@ -35,7 +36,7 @@ CASES = [
     ("reks_absent", {}, ["'reks'", "[N, M]"], H2, 1),
     ("reks_arity1", {'reks': [4]}, ["[N, M]", "got 1"], H4, 1),
     ("reks_spin_element", {'reks': [4, 4, 2]}, ["spin element", "sa_reks_2spin"], H4, 1),
-    ("reks_not_installed", {'reks': [14, 14]}, ["[N=14, M=14]", "[2,2]", "PSI4_REKS_CATALOG"], H2, 1),
+    ("reks_not_installed", {'reks': [14, 14]}, ["[N=14, M=14]", "reks22", "PSI4_REKS_CATALOG"], H2, 1),
     ("mult_canonical", {'reks': [2, 2]}, ["N=2", "multiplicity 1"], H2, 3),
     ("symmetry_c1", {'reks': [2, 2]}, ["C1", "symmetry c1"], H2_D2H, 1),
     ("core_negative", {'reks': [4, 4]}, ["N=4", "2 total electrons"], H2, 1),
@@ -51,24 +52,37 @@ CASES = [
      ["REKS_GVB_GATE_STREAK"], H2, 1),
     # REKS_GEMINAL_WIDTHS
     ("widths_length", {'reks': [2, 3], 'reks_geminal_widths': [3, 3]},
-     ["REKS_GEMINAL_WIDTHS", "got 2 for N=2"], H2, 1),
-    ("widths_range", {'reks': [2, 9], 'reks_geminal_widths': [9]}, ["REKS_GEMINAL_WIDTHS", "got 9"], H2, 1),
-    ("widths_sum", {'reks': [2, 4], 'reks_geminal_widths': [3]}, ["REKS_GEMINAL_WIDTHS", "M=4", "sum 3"], H2, 1),
+     ["REKS_GEMINAL_WIDTHS", "hold 4 electrons", "N=2"], H2, 1),
+    ("widths_range", {'reks': [2, 9], 'reks_geminal_widths': [9]},
+     ["REKS_GEMINAL_WIDTHS", "'9'", "2 <= K <= 8"], H2, 1),
+    ("widths_sum", {'reks': [2, 4], 'reks_geminal_widths': [3]}, ["REKS_GEMINAL_WIDTHS", "sum to 3", "M=4"], H2, 1),
     ("widths_hole_plus_geminal", {'reks': [6, 5], 'reks_geminal_widths': [3, 2]},
-     ["REKS_GEMINAL_WIDTHS", "N = 2w - 2", "got 2 for N=6"], H6, 1),
+     ["REKS_GEMINAL_WIDTHS", "hold 4 electrons", "N=6"], H6, 1),
     ("widths_hole_plus_somo", {'reks': [5, 4], 'reks_geminal_widths': [3]},
-     ["REKS_GEMINAL_WIDTHS", "N = 2w - 2", "got 1 for N=5"], H5, 2),
+     ["REKS_GEMINAL_WIDTHS", "hold 3 electrons with the implicit SOMO", "N=5"], H5, 2),
+    ("widths_two_doublets", {'reks': [2, 4], 'reks_geminal_widths': ['d1', 'd3']},
+     ["REKS_GEMINAL_WIDTHS", "at most one doublet", "got 2"], H2, 1),
+    ("widths_bad_prefix", {'reks': [2, 3], 'reks_geminal_widths': ['x3']},
+     ["REKS_GEMINAL_WIDTHS", "'x3'", "K, hK, dK or hdK"], H2, 1),
+    ("widths_h2", {'reks': [2, 2], 'reks_geminal_widths': ['h2']},
+     ["REKS_GEMINAL_WIDTHS", "'h2'", "hK needs 3 <= K"], H2, 1),
+    ("widths_d1_even", {'reks': [2, 3], 'reks_geminal_widths': [2, 'd1']},
+     ["REKS_GEMINAL_WIDTHS", "'d1' is the SOMO", "N=2"], H2, 1),
+    ("widths_no_geminal", {'reks': [1, 3], 'reks_geminal_widths': ['d3']},
+     ["REKS_GEMINAL_WIDTHS", "at least one geminal"], H5, 2),
+    ("widths_non_integer", {'reks': [2, 3], 'reks_geminal_widths': [3.5]},
+     ["REKS_GEMINAL_WIDTHS", "3.5", "not an integer width"], H2, 1),
     # SA_REKS_2SPIN / SI_REKS_2SPIN labels
-    ("sa_2spin_empty", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2], 'sa_reks_2spin': []},
+    ("sa_2spin_empty", {'reks': [4, 4], 'sa_reks_configs': [0, 2, 3], 'sa_reks_2spin': []},
      ["SA_REKS_2SPIN", "empty"], H4, 1),
     ("sa_2spin_negative", {'reks': [4, 4], 'sa_reks_2spin': [-2]}, ["SA_REKS_2SPIN", "got -2"], H4, 1),
     ("sa_2spin_repeat", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]],
                          'sa_reks_2spin': [2, 2], 'sa_reks_weights': [0.2] * 5},
      ["SA_REKS_2SPIN", "2S=2"], H4, 1),
-    ("sa_2spin_manifold", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], []],
+    ("sa_2spin_manifold", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3], []],
                            'sa_reks_2spin': [0, 10], 'sa_reks_weights': [0.2] * 3},
      ["2S=10", "available 2S: 0, 2, 4", "SA block 0 -> 2S=0"], H4, 1),
-    ("sa_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2],
+    ("sa_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [0, 2, 3],
                         'sa_reks_2spin': [0, 2], 'sa_reks_weights': [0.2] * 3},
      ["SA_REKS_2SPIN", "2 label(s) for 1"], H4, 1),
     ("sa_2spin_no_blocks", {'reks': [4, 4], 'sa_reks_configs': [], 'sa_reks_2spin': [2]},
@@ -83,37 +97,37 @@ CASES = [
      ["REKS_FON_MICRO_BOUND_MARGIN", "(0, 1)"], H4, 1),
     ("si_2spin_manifold", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_2spin': [6]},
      ["2S=6", "available 2S: 0, 2, 4"], H4, 1),
-    ("si_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]], 'sa_reks_weights': [0.2] * 5,
-                        'si_reks_configs': [[[0, 1, 2]], [[0, 1]], [[0]]], 'si_reks_2spin': [0, 2]},
+    ("si_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3], [0, 1]], 'sa_reks_weights': [0.2] * 5,
+                        'si_reks_configs': [[[0, 2, 3]], [[0, 1]], [[0]]], 'si_reks_2spin': [0, 2]},
      ["SI_REKS_2SPIN", "2 label(s) for 3"], H4, 1),
     ("si_2spin_no_groups", {'reks': [4, 4], 'si_reks_configs': [], 'si_reks_2spin': [2]},
      ["SI_REKS_2SPIN", "OMIT si_reks_configs"], H4, 1),
     ("si_2spin_no_configs", {'reks': [4, 4], 'si_reks_2spin': [0, 2]},
      ["SI_REKS_2SPIN", "SI_REKS_CONFIGS is absent"], H4, 1),
-    ("si_2spin_2level", {'reks': [4, 4], 'si_reks_configs': [[0, 1], [0]], 'si_reks_2spin': [0, 2]},
+    ("si_2spin_2level", {'reks': [4, 4], 'si_reks_configs': [[0, 2], [0]], 'si_reks_2spin': [0, 2]},
      ["SI_REKS_2SPIN", "3-level"], H4, 1),
-    ("alias_both", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2]], 'sa_reks_2spin': [0], 'reks_sa_2spin': [0]},
+    ("alias_both", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3]], 'sa_reks_2spin': [0], 'reks_sa_2spin': [0]},
      ["SA_REKS_2SPIN", "REKS_SA_2SPIN"], H4, 1),
     # SA_REKS_CONFIGS / SI_REKS_CONFIGS shapes and indices
-    ("sa_mixed_depth", {'reks': [4, 4], 'sa_reks_configs': [[0, 1], [[2]]]},
+    ("sa_mixed_depth", {'reks': [4, 4], 'sa_reks_configs': [[0, 2], [[2]]]},
      ["SA_REKS_CONFIGS", "mixed nesting depth"], H4, 1),
     ("sa_too_deep", {'reks': [4, 4], 'sa_reks_configs': [[[0]]]}, ["SA_REKS_CONFIGS", "depth 2"], H4, 1),
     ("sa_ladder_overrun", {'reks': [4, 4], 'sa_reks_configs': [[0], [0], [0], [0]]},
      ["SA_REKS_CONFIGS", "4 SA blocks", "block 2 -> 2S=4"], H4, 1),
     ("sa_index_range", {'reks': [4, 4], 'sa_reks_configs': [0, 100]}, ["SA_REKS_CONFIGS", "100", "[0, 18)"], H4, 1),
-    ("sa_duplicate", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 0]}, ["SA_REKS_CONFIGS", "duplicate config PPS1"], H4, 1),
+    ("sa_duplicate", {'reks': [4, 4], 'sa_reks_configs': [0, 2, 0]}, ["SA_REKS_CONFIGS", "duplicate config PPS1"], H4, 1),
     ("sa_unknown_token", {'reks': [4, 4], 'sa_reks_configs': ['nosuchconfig']}, ["'nosuchconfig'", "PPS1"], H4, 1),
     ("sa_exclude", {'reks': [4, 4], 'sa_reks_configs': ['full', 'exclude:sps']}, ["SA_REKS_CONFIGS", "'exclude:sps'"],
      H4, 1),
-    ("si_scalar", {'reks': [4, 4], 'si_reks_configs': [0, 1]}, ["SI_REKS_CONFIGS", "scalar"], H4, 1),
-    ("si_mixed_depth", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]], [0]]},
+    ("si_scalar", {'reks': [4, 4], 'si_reks_configs': [0, 2]}, ["SI_REKS_CONFIGS", "scalar"], H4, 1),
+    ("si_mixed_depth", {'reks': [4, 4], 'si_reks_configs': [[[0, 2]], [0]]},
      ["SI_REKS_CONFIGS", "mixed nesting depth"], H4, 1),
-    ("si_scalar_in_group", {'reks': [4, 4], 'si_reks_configs': [[[0, 1], 2], [[0]]]},
+    ("si_scalar_in_group", {'reks': [4, 4], 'si_reks_configs': [[[0, 2], 3], [[0]]]},
      ["SI_REKS_CONFIGS", "group 0"], H4, 1),
     ("si_ladder_overrun", {'reks': [4, 4], 'si_reks_configs': [[[0]], [[0]], [[0]], [[0]]]},
      ["SI_REKS_CONFIGS", "4 SI groups"], H4, 1),
-    ("si_index_range", {'reks': [4, 4], 'sa_reks_configs': [[0, 1, 2], [0, 1]], 'sa_reks_weights': [0.2] * 5,
-                        'si_reks_configs': [[[0, 1, 2]], [[0, 100]]]},
+    ("si_index_range", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3], [0, 1]], 'sa_reks_weights': [0.2] * 5,
+                        'si_reks_configs': [[[0, 2, 3]], [[0, 100]]]},
      ["SI_REKS_CONFIGS", "100", "[0, 11)", "2S=2"], H4, 1),
     # config tokens
     ("token_scheme_range", {'reks': [4, 4], 'si_reks_configs': [['single-scheme-9']]},
@@ -136,22 +150,22 @@ CASES = [
     ("extra_only_wide", {'reks': [2, 14], 'sa_reks_configs': [], 'si_reks_configs': [],
                          'sa_reks_extra': [[1] + [0] * 13 + [1] + [0] * 13]}, ["M=14"], H2, 1),
     ("sa_empty", {'reks': [4, 4], 'sa_reks_configs': []}, ["SA ensemble is empty"], H4, 1),
-    ("weights_count", {'reks': [4, 4], 'sa_reks_configs': [0, 1, 2], 'sa_reks_weights': [0.5, 0.5]},
+    ("weights_count", {'reks': [4, 4], 'sa_reks_configs': [0, 2, 3], 'sa_reks_weights': [0.5, 0.5]},
      ["SA_REKS_WEIGHTS", "expected 3", "got 2"], H4, 1),
     ("weights_default_pool", {'reks': [4, 4], 'sa_reks_2spin': [0], 'sa_reks_weights': [1.0]},
      ["SA_REKS_WEIGHTS", "got 1"], H4, 1),
-    ("weights_negative", {'reks': [4, 4], 'sa_reks_configs': [[0, 1], [0]], 'sa_reks_weights': [0.5, 0.6, -0.1]},
+    ("weights_negative", {'reks': [4, 4], 'sa_reks_configs': [[0, 2], [0]], 'sa_reks_weights': [0.5, 0.6, -0.1]},
      ["SA_REKS_WEIGHTS[2]", "non-negative"], H4, 1),
     ("weights_sum", {'reks': [2, 2], 'sa_reks_configs': [0, 1], 'sa_reks_weights': [0.5, 0.4]},
      ["SA_REKS_WEIGHTS", "0.9"], H2, 1),
     # SI_REKS_STORE_STATES
-    ("store_empty", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': []},
+    ("store_empty", {'reks': [4, 4], 'si_reks_configs': [[[0, 2]]], 'si_reks_store_states': []},
      ["SI_REKS_STORE_STATES", "empty"], H4, 1),
     ("store_no_cassettes", {'reks': [4, 4], 'si_reks_configs': [], 'si_reks_store_states': [1]},
      ["SI_REKS_STORE_STATES", "no SI cassettes"], H4, 1),
-    ("store_count", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': [1, 1]},
+    ("store_count", {'reks': [4, 4], 'si_reks_configs': [[[0, 2]]], 'si_reks_store_states': [1, 1]},
      ["SI_REKS_STORE_STATES", "2 value(s) for 1"], H4, 1),
-    ("store_negative", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_store_states': [-2]},
+    ("store_negative", {'reks': [4, 4], 'si_reks_configs': [[[0, 2]]], 'si_reks_store_states': [-2]},
      ["SI_REKS_STORE_STATES", "-2"], H4, 1),
     ("store_over_dim", {'reks': [4, 4], 'si_reks_configs': [[0, 1]], 'si_reks_2spin': [2],
                         'si_reks_store_states': [5]},
@@ -347,6 +361,25 @@ psi4.core.clean_options()
 names = [row[1] for row in psi4.core.reks_config_catalog(2, 2)]
 compare_strings("PPS1 OSS1 DES1 T1", " ".join(names), "reks_config_catalog(2,2) names")  #TEST
 compare_integers(30, len(psi4.core.reks_config_catalog(4, 4, 4)), "reks_config_catalog(4,4,4) size")  #TEST
+compare_integers(10, len(psi4.core.reks_config_catalog(4, 3, 0, ['h3'])), "reks_config_catalog(4,3,h3) size")  #TEST
+compare_strings(" ".join(row[1] for row in psi4.core.reks_config_catalog(2, 3, 0, ['3'])),  #TEST
+                " ".join(row[1] for row in psi4.core.reks_config_catalog(2, 3, 0, [3.0])),  #TEST
+                "reks_config_catalog(2,3) unit 3.0 = '3'")  #TEST
+# A stem whose file holds other units: reks45_u23 installed under the stem reks45_u32.
+MISMATCH_DIR = os.path.abspath("catalog_unit_mismatch")  #TEST
+os.makedirs(MISMATCH_DIR, exist_ok=True)  #TEST
+shutil.copyfile(os.path.join(psi4.core.get_datadir(), "reks_catalog", "reks45_u23.bin"),  #TEST
+                os.path.join(MISMATCH_DIR, "reks45_u32.bin"))  #TEST
+os.environ["PSI4_REKS_CATALOG"] = MISMATCH_DIR  #TEST
+try:  #TEST
+    psi4.core.reks_config_catalog(4, 5, 0, [3, 2])  #TEST
+except RuntimeError as e:  #TEST
+    for want in ["reks45_u32", "scheme-0 units are [2, 3]", "the stem names [3, 2]"]:  #TEST
+        compare_integers(1, int(want in str(e)), f"catalog_unit_mismatch: {want!r}")  #TEST
+else:  #TEST
+    compare_integers(1, 0, "catalog_unit_mismatch: raises")  #TEST
+finally:  #TEST
+    del os.environ["PSI4_REKS_CATALOG"]  #TEST
 for label, args, wants in [("catalog_not_installed", (14, 14), ["reks1414.bin", "PSI4_REKS_CATALOG"]),  #TEST
                            ("catalog_no_manifold", (4, 4, 6), ["2S=6", "available 2S: 0, 2, 4"])]:  #TEST
     try:  #TEST

@@ -1,0 +1,170 @@
+#! REKS unit kinds of format-29 catalogs, HF, irregular H chains/6-31G from hot RHF/ROHF seeds: hole geminal + electron pair reks [6,5] widths ["h3", "2"] (reks65_uh32) and hole geminal + SOMO reks [5,4] widths ["h3"] (reks54_uh3): SA energy, active occupations per geminal kind, SI roots of every spin sector at the default delta and in the sqrt limit (REKS_FON_INTERP_DELTA 1e12), 2S=4 roots of reks65_uh32 = exact quintet roots of the active Hamiltonian, HF SI gradients S0/S1 and NAC S0/S1 of reks65_uh32 in the sqrt limit against FD-confirmed references (the FD checks are kept commented), NAC identities.
+
+import numpy as np
+
+ref = {                                                                                                      #TEST
+    # reks65_uh32, H6, delta 0.4                                                                             #TEST
+    "h6 E_SA": -2.735655729359,                                                                              #TEST
+    "h6 n": [1.999998074849, 1.999999990000, 1.999998758705, 0.000001925151, 0.000001251295],                #TEST
+    "h6 S": [-3.267382395220, -2.944494670905, -2.841769605604, -2.827729027366],                             #TEST
+    "h6 T": [-3.066614972131, -3.000861044277, -2.933975995766, -2.826214352450],                             #TEST
+    "h6 Q": [-2.741049407023, -2.646151150397, -2.579674714638, -2.384085325015, -2.240140401839],            #TEST
+    # reks65_uh32, H6, delta 1e12                                                                            #TEST
+    "h6 sqrt E_SA": -2.775602109809,                                                                         #TEST
+    "h6 sqrt S": [-3.268683570411, -2.933445371087, -2.871789594845, -2.810241688342],                        #TEST
+    "h6 sqrt T": [-3.066505891118, -2.989977430765, -2.921974583911, -2.829935933235],                        #TEST
+    "h6 sqrt Q": [-2.721694815081, -2.649601904844, -2.572310412251, -2.374113076636, -2.252026241619],       #TEST
+    "h6 sqrt g0": [0.000091131689, -0.007394229528, -0.081688776609, -0.000048908453, 0.006559599358,        #TEST
+                   0.095495705920, -0.004990693050, -0.002881477683, -0.090591834536, 0.005037972828,        #TEST
+                   0.003392890353, 0.081981710134, 0.003337306999, 0.009717698874, -0.099395987977,          #TEST
+                   -0.003426810013, -0.009394481374, 0.094199183068],                                        #TEST
+    "h6 sqrt g1": [-0.000220942935, -0.005225564125, -0.037934401535, 0.000601275678, 0.009670719878,        #TEST
+                   0.015982670384, -0.003400821246, -0.006287090098, -0.010800112601, 0.005149414047,        #TEST
+                   -0.001497787325, 0.006387399698, -0.002676161628, 0.004349576502, 0.025882357737,         #TEST
+                   0.000547236084, -0.001009854832, 0.000482086317],                                         #TEST
+    "h6 sqrt d01": [0.000025333086, 0.000688449227, 0.061519036576, -0.001668743437, -0.001718158332,        #TEST
+                    0.109338551430, 0.007058785141, 0.010073924246, 0.137434309911, 0.014119199773,          #TEST
+                    0.009066335185, 0.197260052611, -0.010992969939, -0.009342115847, 0.190309121204,        #TEST
+                    -0.002427730120, -0.000177917288, 0.058827468250],                                       #TEST
+    # reks54_uh3, H5, delta 0.4                                                                              #TEST
+    "h5 E_SA": -2.175709625948,                                                                              #TEST
+    "h5 n": [1.999958183641, 1.999413803671, 1.000000000000, 0.000628012688],                                #TEST
+    "h5 D": [-2.655596708508, -2.375921163337, -2.275476742763, -2.253389615511, -2.181470474456,            #TEST
+             -1.987277320062, -1.965055044477, -1.673914021378, -1.613195334495],                            #TEST
+    "h5 Qa": [-2.394862866918, -2.288941251022, -2.006412306716],                                            #TEST
+    # reks54_uh3, H5, delta 1e12                                                                             #TEST
+    "h5 sqrt D": [-2.664886879817, -2.376896050741, -2.276091888699, -2.252948627925, -2.186578148588,       #TEST
+                  -1.987695158916, -1.961606162021, -1.669765946068, -1.610054619473],                       #TEST
+    "h5 sqrt Qa": [-2.395810643095, -2.289191687945, -2.007397313318],                                       #TEST
+}                                                                                                            #TEST
+
+H5 = """H 0 0 0
+H 0 0.08 0.95
+H 0 -0.05 2.35
+H 0.06 0 3.40
+H 0 0.1 4.85
+"""
+h6 = geometry("0 1\n" + H5 + "H -0.04 0 5.95\nsymmetry c1\nno_com\nno_reorient\n", name="h6")
+h5 = geometry("0 2\n" + H5 + "symmetry c1\nno_com\nno_reorient\n", name="h5")
+
+# ints_tolerance 0: no integral screening (the references hold to 1e-12 against unscreened integrals).
+base = {"basis": "6-31g", "scf_type": "pk", "ints_tolerance": 0.0, "e_convergence": 1e-11, "d_convergence": 1e-10,
+        "maxiter": 300}
+reks65 = {"reference": "reks", "reks": [6, 5], "reks_geminal_widths": ["h3", "2"], "reks_gvb_diis": True,
+          "reks_cpreks_conv": 1e-10, "guess": "read",
+          "si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["full"]], [["full"]]]}
+reks54 = {"reference": "reks", "reks": [5, 4], "reks_geminal_widths": ["h3"], "reks_gvb_diis": True, "guess": "read",
+          "si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]]}
+sqrt_limit = {"reks_fon_interp_delta": 1e12}
+grad = {"si_reks_grad": [[0, 1], [], []], "si_reks_nac": [[[0, 1]], [], []]}
+
+
+def run(mol, opts, seed=None, kind=energy):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **opts})
+    if seed is None:
+        return kind("hf", molecule=mol, return_wfn=True)
+    return kind("hf", molecule=mol, return_wfn=True, restart_file=seed)
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np).ravel()
+
+
+def active_occupations(wfn, n_act_el, n_act_orb):
+    nc = (wfn.nalpha() + wfn.nbeta() - n_act_el) // 2
+    return 2.0 * wfn.occupation_a().np[nc:nc + n_act_orb]
+
+
+def high_spin_roots(wfn, n_act_orb):
+    # N = M + 1 active electrons, no core, 2S = 2M - 2: the M_S = S determinants D_p = |all alpha; p beta|
+    # span the whole spin-S space, H_pq = <D_p|H|D_q> = delta_pq E_alpha + f_pq + sum_a (pq|aa),
+    #   E_alpha = E_nuc + sum_a f_aa + 1/2 sum_ab [(aa|bb) - (ab|ba)],  f = h in the active MOs.
+    C = wfn.Ca().np[:, :n_act_orb]
+    mints = core.MintsHelper(wfn.basisset())
+    f = C.T @ (mints.ao_kinetic().np + mints.ao_potential().np) @ C
+    g = np.einsum("pqrs,pi,qj,rk,sl->ijkl", mints.ao_eri().np, C, C, C, C, optimize=True)
+    e_alpha = (wfn.molecule().nuclear_repulsion_energy() + np.trace(f) +
+               0.5 * (np.einsum("aabb->", g) - np.einsum("abba->", g)))
+    H = e_alpha * np.eye(n_act_orb) + f + np.einsum("pqaa->pq", g)
+    return np.linalg.eigvalsh(H)
+
+
+# def directional_fd(energy_at, mol, v, h=5.0e-3):
+#     # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr; every displaced point restarts
+#     # from the orbitals of the reference point.
+#     X0 = mol.geometry().np.copy()
+#     e = {}
+#     for k in (-2, -1, 1, 2):
+#         mol.set_geometry(core.Matrix.from_array(X0 + k * h * v))
+#         mol.update_geometry()
+#         e[k] = energy_at()
+#     mol.set_geometry(core.Matrix.from_array(X0))
+#     mol.update_geometry()
+#     return (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
+
+# reks65_uh32: scheme 0 = hole geminal (b,c,e) & electron pair (a,d).
+core.clean_options()
+set_options({**base, "reference": "rhf"})
+energy("hf", molecule=h6, return_wfn=True)[1].to_file("h6_rhf")
+
+e_sa, wfn = run(h6, reks65, "h6_rhf.npy")
+n =active_occupations(wfn, 6, 5)
+compare_values(ref["h6 E_SA"], e_sa, 9, "reks65_uh32: E_SA")  #TEST
+compare_values(ref["h6 n"], n, 9, "reks65_uh32: active occupations (2 * occupation_a)")  #TEST
+compare_values(4.0, n[[1, 2, 4]].sum(), 10, "reks65_uh32: hole geminal (b,c,e) holds 4 electrons")  #TEST
+compare_values(2.0, n[[0, 3]].sum(), 10, "reks65_uh32: electron pair (a,d) holds 2 electrons")  #TEST
+compare_values(ref["h6 S"], arr(wfn, "SSR ENERGIES K=0")[:4], 8, "reks65_uh32: SI 2S=0 roots 0-3")  #TEST
+compare_values(ref["h6 T"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")[:4], 8, "reks65_uh32: SI 2S=2 roots 0-3")  #TEST
+q = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=2")
+compare_values(ref["h6 Q"], q, 8, "reks65_uh32: SI 2S=4 roots")  #TEST
+compare_values(high_spin_roots(wfn, 5), q, 10, "reks65_uh32: SI 2S=4 roots = exact quintet roots")  #TEST
+
+e_sa, wfn = run(h6, {**reks65, **sqrt_limit, **grad}, "h6_rhf.npy", gradient)
+wfn.to_file("h6_sqrt")
+q = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=2")
+compare_values(ref["h6 sqrt E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "reks65_uh32 sqrt limit: E_SA")  #TEST
+compare_values(ref["h6 sqrt S"], arr(wfn, "SSR ENERGIES K=0")[:4], 8, "reks65_uh32 sqrt limit: SI 2S=0 roots 0-3")  #TEST
+compare_values(ref["h6 sqrt T"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")[:4], 8,  #TEST
+               "reks65_uh32 sqrt limit: SI 2S=2 roots 0-3")  #TEST
+compare_values(ref["h6 sqrt Q"], q, 8, "reks65_uh32 sqrt limit: SI 2S=4 roots")  #TEST
+compare_values(high_spin_roots(wfn, 5), q, 10, "reks65_uh32 sqrt limit: SI 2S=4 roots = exact quintet roots")  #TEST
+# HF SI gradients and NAC: references confirmed by central FD over every Cartesian component (5-point stencil,
+# h = 5e-3 bohr: S0 2.0e-9, S1 1.4e-8; NAC by the wavefunction-overlap FD
+#   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 1.4e-8).
+g0, g1 = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 0"), arr(wfn, "SSR ROOT 1 GRADIENT CASSETTE 0")
+d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
+compare_values(ref["h6 sqrt g0"], g0, 7, "reks65_uh32 sqrt limit: S0 gradient")  #TEST
+compare_values(ref["h6 sqrt g1"], g1, 7, "reks65_uh32 sqrt limit: S1 gradient")  #TEST
+compare_values(ref["h6 sqrt d01"], d, 7, "reks65_uh32 sqrt limit: NAC d_01")  #TEST
+compare_values(d, arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 0") + arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 0"), 10,  #TEST
+               "reks65_uh32 sqrt limit: NAC d_01 = model + residual")  #TEST
+compare_values(0.0, max(np.abs(g.reshape(-1, 3).sum(axis=0)).max() for g in (g0, g1)), 9,  #TEST
+               "reks65_uh32 sqrt limit: SI gradients, translational sum")  #TEST
+
+# for k, g in ((0, g0), (1, g1)):
+#     v = np.random.default_rng(7).standard_normal(g.size).reshape(-1, 3)
+#     v /= np.linalg.norm(v)
+#     g_fd = directional_fd(lambda: arr(run(h6, {**reks65, **sqrt_limit}, "h6_sqrt.npy")[1],
+#                                       "SSR ENERGIES K=0")[k], h6, v)
+#     compare_values(g_fd, float(np.sum(g.reshape(-1, 3) * v)), 7, f"S{k} gradient . v = finite difference")
+
+# reks54_uh3: scheme 0 = hole geminal (a,b,d) & SOMO (c).
+core.clean_options()
+set_options({**base, "reference": "rohf"})
+energy("hf", molecule=h5, return_wfn=True)[1].to_file("h5_rohf")
+
+e_sa, wfn = run(h5, reks54, "h5_rohf.npy")
+n = active_occupations(wfn, 5, 4)
+compare_values(ref["h5 E_SA"], e_sa, 9, "reks54_uh3: E_SA")  #TEST
+compare_values(ref["h5 n"], n, 9, "reks54_uh3: active occupations (2 * occupation_a)")  #TEST
+compare_values(1.0, n[2], 12, "reks54_uh3: SOMO (c) occupation 1")  #TEST
+compare_values(4.0, n[[0, 1, 3]].sum(), 10, "reks54_uh3: hole geminal (a,b,d) holds 4 electrons")  #TEST
+compare_values(ref["h5 D"], arr(wfn, "SSR ENERGIES K=0"), 8, "reks54_uh3: SI 2S=1 roots")  #TEST
+compare_values(ref["h5 Qa"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), 8, "reks54_uh3: SI 2S=3 roots")  #TEST
+
+e_sa, wfn = run(h5, {**reks54, **sqrt_limit}, "h5_rohf.npy")
+compare_values(ref["h5 sqrt D"], arr(wfn, "SSR ENERGIES K=0"), 8, "reks54_uh3 sqrt limit: SI 2S=1 roots")  #TEST
+compare_values(ref["h5 sqrt Qa"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), 8,  #TEST
+               "reks54_uh3 sqrt limit: SI 2S=3 roots")  #TEST

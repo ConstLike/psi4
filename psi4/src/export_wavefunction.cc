@@ -83,6 +83,10 @@ using namespace pybind11::literals;
 
 #include <pybind11/functional.h>
 
+namespace psi {
+std::vector<std::string> reks_unit_tokens(const py::list& units);
+}  // namespace psi
+
 void export_wavefunction(py::module& m) {
     typedef void (Wavefunction::*take_sharedwfn)(SharedWavefunction);
     py::class_<Wavefunction, std::shared_ptr<Wavefunction>>(m, "Wavefunction", "docstring", py::dynamic_attr())
@@ -550,8 +554,9 @@ void export_wavefunction(py::module& m) {
 
     m.def(
         "reks_config_catalog",
-        [](int N, int M, int spin) {
-            const auto cat = reks::studio::make_catalog(N, M, spin);
+        [](int N, int M, int spin, const py::list& units) {
+            const auto cat = reks::studio::make_catalog(
+                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M));
             py::list out;
             for (int i = 0; i < cat.n_configs(); ++i) {
                 const char* nm = cat.config_label(i);
@@ -561,8 +566,9 @@ void export_wavefunction(py::module& m) {
             return out;
         },
         "REKS catalog as a list of (config_index, name, definition) for variant "
-        "(N, M, spin). Names match the SI report config labels.",
-        "N"_a, "M"_a, "spin"_a = 0);
+        "(N, M, spin, units), units the REKS_GEMINAL_WIDTHS unit list (empty: every unit a "
+        "two-orbital electron geminal). Names match the SI report config labels.",
+        "N"_a, "M"_a, "spin"_a = 0, "units"_a = py::list());
 
     /// EP2 functions
     py::class_<dfep2::DFEP2Wavefunction, std::shared_ptr<dfep2::DFEP2Wavefunction>, Wavefunction>(

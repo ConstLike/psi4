@@ -102,11 +102,10 @@ void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) 
 void relabel_descending(FonStepContext& ctx, const char* what) {
     const auto& cass = ctx.sa_cassette;
     const auto& fons = ctx.reel.fon_state[cass.sector()];
-    const bool hole = cass.hole_geminal();
     for (int g : cass.geminals_active_gen(0)) {
         const int w = cass.geminal_width(g);
         if (w == 2) continue;
-        const auto perm = descending_perm(fons.layers[0][g].n.data(), w, hole);
+        const auto perm = descending_perm(fons.layers[0][g].n.data(), w, cass.is_hole(g));
         if (std::is_sorted(perm.begin(), perm.end())) continue;
         if (reports(4))
             outfile->Printf("  [GVB-FON] iter=%d %s geminal %d (descending occupation)\n", ctx.iteration, what, g);
@@ -303,7 +302,7 @@ bool FonStep::relax(FonStepContext& ctx) {
             set_fon_vector(reel, cass, sec, gen, res.fon);
 
             if (reports(4)) {
-                const std::string chan = cass.fon_channel(gen, sec);
+                const std::string chan = studio::fon_channel_name(gen, sec);
                 outfile->Printf("  [GVB-FON] iter=%d %s-NR_iters=%d %s-FON=(",
                                 iteration, chan.c_str(), res.nr_iterations, chan.c_str());
                 for (int k = 0; k < n_dof_gen; ++k)

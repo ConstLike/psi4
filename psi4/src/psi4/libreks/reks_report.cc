@@ -154,6 +154,22 @@ std::string orbital_label(int p) {
     return std::string(1, static_cast<char>('a' + p));
 }
 
+namespace {
+
+// "o1,o2,..." with the labels of the orbitals in s.
+std::string orbital_list(studio::IntSpan s) {
+    std::string out;
+    for (int j = 0; j < s.size(); ++j) out += (j ? "," : "") + orbital_label(s[j]);
+    return out;
+}
+
+// Appends " & (o1,o2,...)" with the labels of the doublet orbitals; nothing when there are none.
+void append_doublet_label(std::string& out, studio::IntSpan dbl) {
+    if (!dbl.empty()) out += " & (" + orbital_list(dbl) + ")";
+}
+
+}  // namespace
+
 std::string microstate_label(const studio::Cassette& sa_cassette, int L) {
     if (L < 0 || L >= sa_cassette.n_total_microstates()) return "";
     const auto& ms = sa_cassette.microstate(L);
@@ -373,7 +389,8 @@ std::string sps_tail(const std::string& name) {
 // geminals): '_'-separated words, PPS = the remaining pairs perfectly paired (Phi_0);
 // <m>OSS = m open-shell singlet pairs (Phi_1) and <m>DES = m doubly excited pairs (Phi_2),
 // multiplier m = "", D, T, Q, Qu, S, Sp, O, N for 1..9; a word of k letters T = k triplet
-// pairs. The closing index, or "_SPS_<k>" of an orthogonalized set, is not part of the type.
+// pairs. The closing index, "_SPS_<k>" of an orthogonalized set and the doublet placement
+// "_D<x>" are not part of the type.
 struct ConfigType {
     bool ok = false;
     bool sps = false;
@@ -393,6 +410,8 @@ int family_multiplier(const std::string& prefix) {
 ConfigType config_type(const std::string& name) {
     ConfigType t;
     std::string s = name;
+    const size_t placement = studio::doublet_placement_pos(s.c_str());
+    if (placement != std::string::npos) s.erase(placement, 3);
     const size_t sps = s.find("_SPS_");
     if (sps != std::string::npos) {
         t.sps = true;
@@ -513,7 +532,8 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
 
     std::vector<CombinationTerm> terms;
     if (!parse_combination(def, terms)) return {def};
-    const ConfigType t = config_type(si_config_name(c, K));
+    const std::string name = si_config_name(c, K);
+    const ConfigType t = config_type(name);
     const studio::GeminalTemplate* tpl = c.geminal_templates();
 
     auto read_geminals = [&]() {
@@ -525,11 +545,15 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
         return closed;
     };
 
-    // One triplet pair coupled with the SOMO to 2S = 1 or 3: the two components are the
+    // One triplet pair coupled with the doublet to 2S = 1 or 3: the two components are the
     // M_S = 1/2 Clebsch-Gordan terms sqrt(2/3), sqrt(1/3) of that product, printed on one line.
+    // The SOMO prints Phi_D(s); a doublet of width K > 1 prints Phi_Dx(window), x its placement
+    // ("_D<x>" of the name, else aufbau), and needs the scheme fixed by the geminals the config
+    // reads or by a single pairing scheme.
     auto rebuild_somo = [&]() -> std::vector<std::string> {
+        const int K_dbl = c.doublet_orbitals(0).size();
         if (!t.ok || t.n_open > 0 || t.n_triplet != 1 || (spin2 != 1 && spin2 != 3) || tpl == nullptr ||
-            terms.size() != 2 || c.uncovered_orbitals.size() != 1)
+            terms.size() != 2 || K_dbl == 0)
             return {};
         for (const CombinationTerm& term : terms)
             if (std::abs(std::abs(term.c) - std::sqrt(2.0 / 3.0)) > 1e-4 &&
@@ -537,6 +561,9 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
                 return {};
         const std::vector<int> closed = read_geminals();
         const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
+        if (K_dbl > 1 && closed.empty())
+            for (int g = 0; g < c.n_geminals(); ++g)
+                if (tpl[g].scheme != scheme) return {};
         std::string closed_part, triplet_part;
         for (int g = 0; g < c.n_geminals(); ++g) {
             if (tpl[g].scheme != scheme) continue;
@@ -551,8 +578,16 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
             }
         }
         if (triplet_part.empty()) return {};
-        return {display_definition("A[(core) " + closed_part + "[Phi_T" + triplet_part + " x Phi_D(" +
-                                   orbital_label(c.uncovered_orbitals[0]) + ")]_" + state_letter(spin2) + "]")};
+        const studio::IntSpan dbl = c.doublet_orbitals(scheme);
+        std::string doublet = "Phi_D(";
+        if (K_dbl > 1) {
+            const size_t pos = studio::doublet_placement_pos(name.c_str());
+            const char x = pos != std::string::npos ? name[pos + 2] : 'a' + c.doublet_aufbau_slot(scheme);
+            doublet = std::string("Phi_D") + x + "(";
+        }
+        doublet += orbital_list(dbl);
+        return {display_definition("A[(core) " + closed_part + "[Phi_T" + triplet_part + " x " + doublet + ")]_" +
+                                   state_letter(spin2) + "]")};
     };
 
     auto rebuild = [&]() -> std::vector<std::string> {
@@ -641,6 +676,25 @@ std::string config_excitation(const studio::Cassette& c, int K,
     for (size_t pos = def.find(key); pos != std::string::npos; pos = def.find(key, pos)) {
         pos += key.size();
         if (def.compare(pos, 2, "D(") == 0) continue;  // the SOMO doublet excites nothing
+        if (def[pos] == 'D' && std::islower(static_cast<unsigned char>(def[pos + 1])) && def[pos + 2] == '(') {
+            // Doublet Phi_Dx(window): off its aufbau orbital u (electron: first, hole: last) the
+            // electron moves u -> x, the hole x -> u, i.e. the electron x -> u.
+            const size_t close = def.find(')', pos);
+            if (close == std::string::npos) return "";
+            std::vector<char> window;
+            for (size_t i = pos + 3; i < close; i += 2) window.push_back(def[i]);
+            const int x = def[pos + 1] - 'a';
+            if (window.empty() || x >= static_cast<int>(window.size()) || c.doublet(0) == nullptr) return "";
+            const bool hole = studio::is_hole_unit(*c.doublet(0));
+            const int u = c.doublet_aufbau_slot(0);
+            pos = close + 1;
+            if (x == u) continue;
+            const std::string from = mo(window[hole ? x : u]);
+            const std::string to = mo(window[hole ? u : x]);
+            if (from.empty() || to.empty()) return "";
+            out += (out.empty() ? "" : ", ") + from + "->" + to;
+            continue;
+        }
         const size_t open = def.find('(', pos);
         if (open == std::string::npos || open + 5 > def.size() || def[open + 2] != ',' ||
             def[open + 4] != ')')
@@ -726,42 +780,65 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
     const studio::GeminalTemplate* tpl = sa.geminal_templates();
     const int ng = sa.n_geminals();
     std::vector<int> scheme_order;
-    std::vector<int> widths;
+    // Geminal legend blocks keyed by (width, hole).
+    std::vector<std::pair<int, bool>> blocks;
     for (int g = 0; g < ng; ++g) {
         const int s = tpl[g].scheme;
         if (std::find(scheme_order.begin(), scheme_order.end(), s) == scheme_order.end())
             scheme_order.push_back(s);
-        const int w = sa.geminal_width(g);
-        if (std::find(widths.begin(), widths.end(), w) == widths.end()) widths.push_back(w);
+        const std::pair<int, bool> key{sa.geminal_width(g), sa.is_hole(g)};
+        if (std::find(blocks.begin(), blocks.end(), key) == blocks.end()) blocks.push_back(key);
     }
-    std::sort(widths.begin(), widths.end());
+    std::sort(blocks.begin(), blocks.end());
+    const bool any_hole = std::any_of(blocks.begin(), blocks.end(), [](const auto& b) { return b.second; });
+    const bool any_electron = std::any_of(blocks.begin(), blocks.end(), [](const auto& b) { return !b.second; });
     for (int s : scheme_order) {
         std::string gems;
         bool first = true;
         for (int g = 0; g < ng; ++g) {
             if (tpl[g].scheme != s) continue;
             if (!first) gems += " & ";
-            gems += "(";
-            for (int j = 0; j < sa.geminal_width(g); ++j)
-                gems += (j ? "," : "") + orbital_label(sa.geminal_orbital(g, j));
-            gems += ")";
+            gems += "(" + orbital_list(sa.geminal_orbital_span(g)) + ")";
             first = false;
         }
-        for (int o : sa.uncovered_orbitals) gems += " & (" + orbital_label(o) + ")";
+        append_doublet_label(gems, sa.doublet_orbitals(s));
         outfile->Printf("      Scheme %d: %s\n", s, gems.c_str());
     }
 
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
-    const bool hole = sa.hole_geminal();
-    if (!sa.uncovered_orbitals.empty())
+    const int K_dbl = sa.doublet_orbitals(0).size();
+    if (K_dbl == 1)
         buf += "\n      Singly occupied orbital (SOMO) s\n"
                "          Phi_D(s)    = |s| [M_S=+1/2], |s_| [M_S=-1/2]\n"
                "          [Phi_T(p,q) x Phi_D(s)]_D = +sqrt(2/3) * Phi_Tp(p,q) * |s_|\n"
                "                                      -sqrt(1/3) * Phi_To(p,q) * |s|   [M_S=+1/2]\n"
                "          [Phi_T(p,q) x Phi_D(s)]_Qa = +sqrt(1/3) * Phi_Tp(p,q) * |s_|\n"
                "                                       +sqrt(2/3) * Phi_To(p,q) * |s|  [M_S=+1/2]\n";
-    for (int K : widths) {
+    if (K_dbl > 1) {
+        // Doublet of width K over (p1..pK), placement x = a, b, ... on p1, p2, ...:
+        //   electron doublet (1 electron): Phi_Dx = |px|; aufbau x = a;
+        //   hole doublet (2K-1 electrons): Phi_Dx = |p1..pK ; (p1..pK \ px)_|; aufbau x = K-th letter.
+        const bool hole = studio::is_hole_unit(*sa.doublet(0));
+        std::string args;
+        for (int p = 1; p <= K_dbl; ++p) args += (p > 1 ? ",p" : "p") + std::to_string(p);
+        if (hole) {
+            put("\n      Hole doublet (1 hole, %d electrons) of width %d over (%s); x = a, b, ... places the hole "
+                "on p1, p2, ...; aufbau x = %c\n", 2 * K_dbl - 1, K_dbl, args.c_str(), 'a' + sa.doublet_aufbau_slot(0));
+            put("          Phi_Dx      = |%s,(%s \\ px)_| [M_S=+1/2]\n", args.c_str(), args.c_str());
+        } else {
+            put("\n      Doublet (1 electron) of width %d over (%s); x = a, b, ... places the electron on p1, p2, "
+                "...; aufbau x = a\n", K_dbl, args.c_str());
+            buf += "          Phi_Dx      = |px| [M_S=+1/2], |px_| [M_S=-1/2]\n";
+        }
+        buf += "          [Phi_T(p,q) x Phi_Dx]_D = +sqrt(2/3) * Phi_Tp(p,q) * Phi_Dx[M_S=-1/2]\n"
+               "                                    -sqrt(1/3) * Phi_To(p,q) * Phi_Dx[M_S=+1/2]\n"
+               "          [Phi_T(p,q) x Phi_Dx]_Qa = +sqrt(1/3) * Phi_Tp(p,q) * Phi_Dx[M_S=-1/2]\n"
+               "                                     +sqrt(2/3) * Phi_To(p,q) * Phi_Dx[M_S=+1/2]\n";
+    }
+    for (const auto& blk : blocks) {
+        const int K = blk.first;
+        const bool hole = blk.second;
         if (K == 2) {
             buf += "\n      Geminals of the pair (p,q)\n"
                    "        Singlet, paired (two closed-shell microstates)\n"
@@ -857,10 +934,16 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
         put("        FON constraint: %s = 2.0\n", sum.c_str());
     }
     buf += "\n";
-    append_legend(buf, hole ? "FON = fractional occupation number of an active orbital; h_p = hole occupation "
-                              "2 - n_p (0..2), the variable of the hole geminal; the h_p of the geminal sum to 2."
-                            : "FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a "
-                              "geminal sum to 2.");
+    if (!any_hole)
+        append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a "
+                           "geminal sum to 2.");
+    else if (!any_electron)
+        append_legend(buf, "FON = fractional occupation number of an active orbital; h_p = hole occupation "
+                           "2 - n_p (0..2), the variable of the hole geminal; the h_p of the geminal sum to 2.");
+    else
+        append_legend(buf, "FON = fractional occupation number n_p of an active orbital (0..2), the variable of an "
+                           "electron geminal; h_p = hole occupation 2 - n_p, the variable of a hole geminal; the "
+                           "variables of a geminal sum to 2.");
     outfile->Printf(buf);
 }
 
@@ -1857,12 +1940,13 @@ void print_iteration_diagnostics(const ReportFrame& frame, int iteration, Conver
     const int n_sec = sa.n_sectors();
     std::vector<double> cur_fon;
     int flat = 0;
-    const char var = sa.hole_geminal() ? 'h' : 'f';
     for (int sec = 0; sec < n_sec; ++sec) {
         const auto fv = fon_vector(frame.reel, sa, sec, 0);
         if (fv.empty()) continue;
+        const auto dofs = sector_fon_dofs(sec, 0, sa);
         if (n_sec > 1) outfile->Printf(" sector%d", sec);
         for (size_t p = 0; p < fv.size(); ++p) {
+            const char var = sa.is_hole(dofs[p].g) ? 'h' : 'f';
             const double fp = fv[p];
             const double prev_fp =
                 (flat < static_cast<int>(trace.prev_fon.size())) ? trace.prev_fon[flat] : fp;
@@ -1919,31 +2003,31 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
         return false;
     };
 
-    // Pair partition is generation-independent; collect the scheme's distinct orbital pairs.
+    // Geminal partition is generation-independent; collect the scheme's distinct geminals, each
+    // with all of its orbitals in window order.
     auto pair_partition_label = [&](int tag) {
         std::string out;
-        std::vector<std::pair<int, int>> seen;
+        std::vector<int> seen;
         for (int gen = 0; gen < n_gen; ++gen) {
             for (int g : cassette.geminals_active_gen(gen)) {
-                const auto& gem = tpl_tab[g];
-                if (gem.scheme != tag) continue;
-                std::pair<int, int> pr{cassette.geminal_orbital(g, 0), cassette.geminal_orbital(g, 1)};
-                if (std::find(seen.begin(), seen.end(), pr) != seen.end()) continue;
-                seen.push_back(pr);
-                if (!out.empty()) out += " & ";
-                out += "(" + orbital_label(pr.first) + "," + orbital_label(pr.second) + ")";
+                if (tpl_tab[g].scheme != tag) continue;
+                if (std::find(seen.begin(), seen.end(), g) != seen.end()) continue;
+                seen.push_back(g);
+                out += (out.empty() ? "(" : " & (") + orbital_list(cassette.geminal_orbital_span(g)) + ")";
             }
         }
-        for (int o : cassette.uncovered_orbitals) out += " & (" + orbital_label(o) + ")";
+        append_doublet_label(out, cassette.doublet_orbitals(tag));
         return out;
     };
 
     // Per-orbital FON for one (generation, scheme tag); filled[k] flags orbitals used by the scheme.
+    // A doublet orbital o holds its SA occupation 2 f_o (active_occupations; 1 for the SOMO).
+    const std::vector<double> f_sa = scf::active_occupations(frame.sa_cassette, frame.reel.C_L);
     auto build_fon = [&](int gen, int tag) {
         std::vector<double> fon(n_active, 0.0);
         std::vector<int> filled(n_active, 0);
-        for (int o : cassette.uncovered_orbitals) {
-            fon[o] = 1.0;
+        for (int o : cassette.doublet_orbitals(tag)) {
+            fon[o] = 2.0 * f_sa[o];
             filled[o] = 1;
         }
         const auto& cass_fons = frame.reel.fon_state[cassette.sector()];
@@ -1957,7 +2041,7 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
             if (!in_range) continue;
             const auto& fon_g = cass_fons.layers[gen][g];
             for (int k = 0; k < orbs.size(); ++k) {
-                fon[orbs[k]] = cassette.occupation(fon_g.n[k]);
+                fon[orbs[k]] = cassette.occupation(g, fon_g.n[k]);
                 filled[orbs[k]] = 1;
             }
         }

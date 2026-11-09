@@ -166,24 +166,48 @@ std::vector<double> fon_init_from_ci(int s,
         for (int L : sa_cassette.config_dep(K).microstate_writes) in_sector[L] = 1;
     }
 
-    // POD-microstate helpers over active orbitals [0, M). A hole geminal is read through
-    // the conjugate spin-swapped view alpha' = 1 - beta, beta' = 1 - alpha (Sz kept), so
-    // its occupations below are hole occupations and the result is the variable h.
-    const bool hole = sa_cassette.hole_geminal();
+    // POD-microstate helpers over active orbitals [0, M). An orbital of a hole unit (hole
+    // geminal, hole doublet) is read through the conjugate spin-swapped view
+    // alpha' = 1 - beta, beta' = 1 - alpha (Sz kept), so the occupations of a hole geminal
+    // below are hole occupations and its result is the variable h. dbl_orb marks the
+    // doublet orbitals of the schemes of the active geminals; dbl_aufbau the orbital that holds
+    // the doublet's odd particle at its aufbau placement (electron doublet: the electron on the
+    // first window orbital; hole doublet: the hole on the last), occupation 1 in the view.
+    std::vector<char> conj(M, 0), dbl_orb(M, 0), dbl_aufbau(M, 0);
+    for (int g : sa_cassette.geminals_active(s, 0)) {
+        if (sa_cassette.is_hole(g))
+            for (int o : sa_cassette.geminal_orbital_span(g)) conj[o] = 1;
+        const int scheme = sa_cassette.geminal_templates()[g].scheme;
+        const studio::DoubletTemplate* d = sa_cassette.doublet(scheme);
+        if (d == nullptr) continue;
+        const studio::IntSpan dbl = sa_cassette.doublet_orbitals(scheme);
+        const bool hole = studio::is_hole_unit(*d);
+        for (int o : dbl) {
+            dbl_orb[o] = 1;
+            if (hole) conj[o] = 1;
+        }
+        dbl_aufbau[dbl[sa_cassette.doublet_aufbau_slot(scheme)]] = 1;
+    }
     auto alpha_at = [&](int L, int o) {
         const auto& ms = sa_cassette.microstate(L);
-        return hole ? 1 - static_cast<int>(ms.beta[o]) : static_cast<int>(ms.alpha[o]);
+        return conj[o] ? 1 - static_cast<int>(ms.beta[o]) : static_cast<int>(ms.alpha[o]);
     };
     auto beta_at = [&](int L, int o) {
         const auto& ms = sa_cassette.microstate(L);
-        return hole ? 1 - static_cast<int>(ms.alpha[o]) : static_cast<int>(ms.beta[o]);
+        return conj[o] ? 1 - static_cast<int>(ms.alpha[o]) : static_cast<int>(ms.beta[o]);
     };
     auto occ = [&](int L, int o) { return alpha_at(L, o) + beta_at(L, o); };
-    // Sz over the geminal orbitals, the SOMO excluded.
+    // Doublet of microstate L at its aufbau placement (always true for the SOMO).
+    auto doublet_aufbau = [&](int L) {
+        for (int o = 0; o < M; ++o)
+            if (dbl_orb[o] && occ(L, o) != dbl_aufbau[o]) return false;
+        return true;
+    };
+    // Sz over the geminal orbitals, the doublet orbitals excluded.
     auto sz = [&](int L) {
         int d = 0;
-        for (int i = 0; i < M; ++i) d += alpha_at(L, i) - beta_at(L, i);
-        for (int o : sa_cassette.uncovered_orbitals) d -= alpha_at(L, o) - beta_at(L, o);
+        for (int i = 0; i < M; ++i)
+            if (!dbl_orb[i]) d += alpha_at(L, i) - beta_at(L, i);
         return 0.5 * d;
     };
     // Absolute orbital index j (in [0, width)) of active n-geminal gi (pool position).
@@ -192,6 +216,11 @@ std::vector<double> fon_init_from_ci(int s,
     };
     auto geminal_width = [&](int gi) {
         return sa_cassette.geminal_width(sa_cassette.geminals_active(s, 0)[gi]);
+    };
+    // Slot of geminal gi holding the pair in its reference: 0 for an electron geminal,
+    // w-1 (h = 2) for a hole geminal.
+    auto ref_slot = [&](int gi) {
+        return sa_cassette.is_hole(sa_cassette.geminals_active(s, 0)[gi]) ? geminal_width(gi) - 1 : 0;
     };
     auto equal_occupancy = [&]() {
         std::vector<double> f;
@@ -214,6 +243,7 @@ std::vector<double> fon_init_from_ci(int s,
     for (int L : sa_cassette.microstates_active) {
         if (L >= n_catalog) continue;  // skip runtime extra determinants
         if (!in_sector[L]) continue;   // sector s's determinants only
+        if (!doublet_aufbau(L)) continue;
         bool gvb_cs = true;
         std::vector<int> cfg(U);
         for (int gi = 0; gi < U; ++gi) {
@@ -240,9 +270,10 @@ std::vector<double> fon_init_from_ci(int s,
     }
 
     // Per-pair coupling = E[Sz=0] - E[Sz=1] over OS microstates that single-occupy
-    // orbitals (j1, j2) of geminal gi while spectator geminals stay bonding
-    // (orbital 0 doubly occupied).
+    // orbitals (j1, j2) of geminal gi while spectator geminals stay in their reference
+    // (occupation 2 at ref_slot, 0 elsewhere, in the conjugate view) and the doublet at aufbau.
     auto matches_coupling_pattern = [&](int L, int gi, int j1, int j2) -> bool {
+        if (!doublet_aufbau(L)) return false;
         int o_j1 = gem_orb(gi, j1), o_j2 = gem_orb(gi, j2);
         if (alpha_at(L, o_j1) != 1) return false;
         if (occ(L, o_j2) != 1) return false;
@@ -252,9 +283,9 @@ std::vector<double> fon_init_from_ci(int s,
         }
         for (int gj = 0; gj < U; ++gj) {
             if (gj == gi) continue;
-            if (occ(L, gem_orb(gj, 0)) != 2) return false;
-            for (int m = 1; m < geminal_width(gj); ++m)
-                if (occ(L, gem_orb(gj, m)) != 0) return false;
+            const int r = ref_slot(gj);
+            for (int m = 0; m < geminal_width(gj); ++m)
+                if (occ(L, gem_orb(gj, m)) != (m == r ? 2 : 0)) return false;
         }
         return true;
     };
@@ -348,10 +379,9 @@ std::vector<double> fon_init_from_ci(int s,
                 if (cs_cfg[i][gi] == k) sum_sq += H[i] * H[i];
             occ_g[k] = 2.0 * sum_sq;
         }
-        // Weak-coupling override: pair localized on orbital 0; for a hole geminal on
-        // orbital w-1, the slot with h = 2 in the doubly-occupied reference.
+        // Weak-coupling override: pair localized on ref_slot.
         if (fix_unit[gi]) {
-            const int k_pair = hole ? wg - 1 : 0;
+            const int k_pair = ref_slot(gi);
             for (int k = 0; k < wg; ++k) occ_g[k] = constants::FON_BOUNDARY_EPS;
             occ_g[k_pair] = 2.0 - (wg - 1) * constants::FON_BOUNDARY_EPS;
         }

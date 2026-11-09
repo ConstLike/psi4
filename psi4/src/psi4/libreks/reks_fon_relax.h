@@ -73,8 +73,9 @@ using FrozenGeminals = std::array<std::vector<int>, studio::kMaxGen>;
 FrozenGeminals sector_frozen(const studio::Cassette& sa_cassette, int s);
 
 /// Relax variable attribution of one SI cassette against a frozen set:
-/// groups[gen] maps a primary config K (min-index reader of the geminal,
-/// invariant under pool reordering) to the generation-gen geminal slots relaxed
+/// groups[gen] maps a primary config K (min-index reader of the geminal, readers with the
+/// doublet at its aufbau placement first; invariant under pool reordering) to the
+/// generation-gen geminal slots relaxed
 /// against its diagonal (SI.active \ frozen[gen]). Single source of the
 /// relax-variable set.
 std::array<std::map<int, std::vector<int>>, studio::kMaxGen>

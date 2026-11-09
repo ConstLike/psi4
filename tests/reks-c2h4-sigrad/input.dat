@@ -146,7 +146,7 @@ OPTS44 = {
     "reks": [4, 4],
     "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
     "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
-    "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+    "si_reks_configs": [[0, 2, 3, 16, 17], list(range(18))],
     # cassette K=1, roots 0 (S0, returned by gradient()) and 4 (S4)
     "si_reks_grad": [[], [0, 4]],
     "reks_use_trah": False,

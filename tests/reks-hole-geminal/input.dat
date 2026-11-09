@@ -1,4 +1,4 @@
-#! REKS two-hole geminal reks [4,3] widths [3] (catalog reks43_u3), asymmetric BeH2/6-31G, HF and BHHLYP: SA energy, hole FONs h and occupations n = 2 - h, SI roots in 2S=0 (PPS1 + OSS and full pool) and 2S=2, sum of 2S=2 roots = trace over the M_S=1 determinants, PPS-only SA in the sqrt limit = lowest root of the closed-shell hole block, HF SI gradients S0/S1 and NAC S0/S1 against FD-confirmed references (the FD checks are kept commented), NAC identities.
+#! REKS two-hole geminal reks [4,3] widths ["h3"] (catalog reks43_uh3), asymmetric BeH2/6-31G, HF and BHHLYP: SA energy, hole FONs h and occupations n = 2 - h, SI roots in 2S=0 (PPS1 + OSS and full pool) and 2S=2, sum of 2S=2 roots = trace over the M_S=1 determinants, PPS-only SA in the sqrt limit = lowest root of the closed-shell hole block, HF SI gradients S0/S1 and NAC S0/S1 against FD-confirmed references (the FD checks are kept commented), NAC identities.
 
 import itertools
 
@@ -34,7 +34,7 @@ no_reorient
 
 base = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10, "maxiter": 300,
         "dft_radial_points": 99, "dft_spherical_points": 590}
-hole = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": [3], "reks_gvb_diis": True,
+hole = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": ["h3"], "reks_gvb_diis": True,
         "reks_cpreks_conv": 1e-10, "guess": "read"}
 # Cassettes: K=0 2S=0 [PPS1, OSS*], K=1 2S=0 full (7 configs, Lowdin rank 6), K=2 2S=2 full.
 si = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["PPS1", "OSS*"], ["full"]], [["full"]]]}

@@ -57,6 +57,7 @@
 #include "psi4/libpsio/psio.hpp"
 #include "psi4/libscf_solver/hf.h"
 #include "psi4/libqt/qt.h"
+#include "psi4/libreks/reks_grad_arch.h"
 
 #include "python_data_type.h"
 
@@ -217,15 +218,15 @@ SharedMatrix scfgrad(std::shared_ptr<scf::HF>, Options&);
 namespace scfgrad {
 SharedMatrix reksgrad(std::shared_ptr<scf::HF>, Options&);
 }
-namespace reks {
-namespace studio {
-namespace grad {
-// units carries the per-geminal orbital widths, which name the blob file: a width
-// variant is probed as itself and not as the all-2-orbital catalog.
-bool grad_catalog_available(int N, int M, int spin, const std::vector<int>& units);
+// Unit tokens of a Python list of REKS_GEMINAL_WIDTHS elements: a string as is, a number
+// through reks::studio::unit_token_of_number.
+std::vector<std::string> reks_unit_tokens(const py::list& units) {
+    std::vector<std::string> tokens;
+    for (const auto& e : units)
+        tokens.push_back(py::isinstance<py::str>(e) ? e.cast<std::string>()
+                                                    : reks::studio::unit_token_of_number(e.cast<double>()));
+    return tokens;
 }
-}  // namespace studio
-}  // namespace reks
 namespace scfgrad {
 SharedMatrix scfhess(std::shared_ptr<scf::HF>, Options&);
 }
@@ -1404,11 +1405,17 @@ PYBIND11_MODULE(core, core) {
     // modules
     core.def("scfgrad", py_psi_scfgrad, "ref_wfn"_a, "Run scfgrad, which is a specialized DF-SCF gradient program.");
     core.def("reksgrad", py_psi_reksgrad, "ref_wfn"_a, "Run the analytic SA-REKS nuclear gradient.");
-    core.def("reks_si_grad_catalog_available", &reks::studio::grad::grad_catalog_available,
-             "N"_a, "M"_a, "spin"_a, "units"_a = std::vector<int>{},
-             "True when the REKS variant [N, M, spin] with per-geminal widths units "
-             "has an emitted gradient catalog, i.e. the analytic SI-SA-REKS gradient "
-             "is available for it. Empty units means every geminal is two-orbital.");
+    core.def(
+        "reks_si_grad_catalog_available",
+        [](int N, int M, int spin, const py::list& units) {
+            return reks::studio::grad::grad_catalog_available(
+                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M));
+        },
+        "N"_a, "M"_a, "spin"_a, "units"_a = py::list(),
+        "True when the REKS variant [N, M, spin] with the REKS_GEMINAL_WIDTHS unit list units "
+        "(tokens K, hK, dK, hdK or integer widths) has an emitted gradient catalog, i.e. the "
+        "analytic SI-SA-REKS gradient is available for it. Empty units means every unit is a "
+        "two-orbital electron geminal.");
     core.def("scfhess", py_psi_scfhess, "ref_wfn"_a, "Run scfhess, which is a specialized DF-SCF hessian program.");
     core.def("dct", py_psi_dct, "ref_wfn"_a, "Runs the density cumulant (functional) theory code.");
     core.def("dfmp2", py_psi_dfmp2, "ref_wfn"_a, "Runs the DF-MP2 code.");

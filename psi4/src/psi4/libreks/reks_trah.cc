@@ -119,7 +119,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
         int n_sa = ctx.n_sa_microstates;
         std::string fon_counts;
         for (const auto& blk : blocks)
-            fon_counts += " " + cass.fon_channel(blk.gen, blk.s) +
+            fon_counts += " " + studio::fon_channel_name(blk.gen, blk.s) +
                           "fon=" + std::to_string(blk.count);
         outfile->Printf("  [COMBINED_STEP] entry iter=%d  n_act=%d n_rot=%d%s n_sa=%d N=%d\n",
                         iter, n_act, n_rot, fon_counts.c_str(), n_sa, N);
@@ -143,12 +143,11 @@ void TrahDriver::step(TrahStepContext& ctx) {
         outfile->Printf("\n");
         outfile->Printf("  [FON] iter=%d", iter);
         for (const auto& blk : blocks) {
-            const std::string chan = cass.fon_channel(blk.gen, blk.s);
             const auto& gem = cass.geminals_active(blk.s, blk.gen);
             for (size_t k = 0; k < gem.size(); ++k) {
                 const auto& fon = reel.fon_state[blk.s].layers[blk.gen][gem[k]];
                 const int w = cass.geminal_width(gem[k]);
-                outfile->Printf(" %s-FON%zu=(", chan.c_str(), k);
+                outfile->Printf(" %s-FON%zu=(", cass.fon_channel(blk.gen, gem[k], blk.s).c_str(), k);
                 for (int j = 0; j < w; ++j)
                     outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
                 outfile->Printf(")");
@@ -188,7 +187,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
             seed_gen0_equal_occupancy();
             if (reports(4)) {
                 auto ci_fon = fon_init_from_ci(sa_s, cass, reel.E_L, iter);
-                outfile->Printf("  [TRAH] iter=%d CI-init %s (raw):", iter, cass.hole_geminal() ? "h" : "FON");
+                outfile->Printf("  [TRAH] iter=%d CI-init FON (raw):", iter);
                 for (size_t k = 0; k < ci_fon.size(); ++k) outfile->Printf(" %.6f", ci_fon[k]);
                 outfile->Printf(" -> reset to equal occupancy (cold path)\n");
             }
@@ -248,7 +247,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
     // Hessian row/column and unit diagonal, so it does not couple into other variables.
     std::vector<char> fon_locked(N, 0);
     for (const auto& blk : blocks) {
-        const std::string chan = cass.fon_channel(blk.gen, blk.s);
+        const std::string chan = studio::fon_channel_name(blk.gen, blk.s);
         for (int k = 0; k < blk.count; ++k) {
             int idx = blk.offset + k;
             double fon_k = x_current[idx];
@@ -288,7 +287,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
             restrict_to_sum_facet(gh.g, gh.H, N, F);
             if (reports(4))
                 outfile->Printf("  [TRAH] iter=%d KKT-eliminate %s sum facet at offset %d (sum=%.6f, mean g=%+.6f)\n",
-                                iter, cass.fon_channel(blk.gen, blk.s).c_str(), spec.offset, sum, g_mean);
+                                iter, studio::fon_channel_name(blk.gen, blk.s).c_str(), spec.offset, sum, g_mean);
         }
     }
 
@@ -422,7 +421,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
     if (reports(4) && step_result.n_active_bounds > 0) {
         outfile->Printf("  [AUTOPILOT] iter=%d BOUNDS: %d vars clamped.", iter, step_result.n_active_bounds);
         for (const auto& blk : blocks) {
-            const std::string chan = cass.fon_channel(blk.gen, blk.s);
+            const std::string chan = studio::fon_channel_name(blk.gen, blk.s);
             for (int k = 0; k < blk.count; ++k) {
                 int idx = blk.offset + k;
                 double fon = x_current[idx];
@@ -596,7 +595,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
                     gn  += gh.g[i] * gh.g[i];
                 }
                 double denom = std::sqrt(sn) * std::sqrt(gn);
-                outfile->Printf(" %sfon=%+.4f", cass.fon_channel(blk.gen, blk.s).c_str(),
+                outfile->Printf(" %sfon=%+.4f", studio::fon_channel_name(blk.gen, blk.s).c_str(),
                                 denom > 1e-15 ? dot / denom : 0.0);
             }
             outfile->Printf("\n");
@@ -615,9 +614,9 @@ void TrahDriver::step(TrahStepContext& ctx) {
             // tuple, and -- for a geminal wider than 2, whose free occupations
             // share that tuple -- the component index.
             for (const auto& blk : blocks) {
-                const std::string chan = cass.fon_channel(blk.gen, blk.s);
                 int k = 0;
                 for (int g : cass.geminals_active(blk.s, blk.gen)) {
+                    const std::string chan = cass.fon_channel(blk.gen, g, blk.s);
                     const auto orbs = cass.geminal_orbital_span(g);
                     std::string tuple = "(";
                     for (int j = 0; j < orbs.size(); ++j)
@@ -674,7 +673,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
 
         outfile->Printf("  [TRAH] iter=%d h_of_cross:", it);
         for (const auto& blk : blocks) {
-            const std::string chan = cass.fon_channel(blk.gen, blk.s);
+            const std::string chan = studio::fon_channel_name(blk.gen, blk.s);
             for (int k = 0; k < blk.count; ++k) {
                 int fon_idx = blk.offset + k;
                 double max_cross = 0.0;
@@ -698,7 +697,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
         // Per (sector, generation) block: FON-Hessian eigenvalue spectrum, then the block matrix.
         for (size_t bi = 0; bi < gh.fon_blocks.size(); ++bi) {
             const auto& fblk = gh.fon_blocks[bi];
-            const std::string chan = cass.fon_channel(fblk.gen, fblk.s);
+            const std::string chan = studio::fon_channel_name(fblk.gen, fblk.s);
             if (!gh.fon_hess_evals[bi].empty()) {
                 outfile->Printf("  [TRAH] iter=%d H_%sf evals:", it, chan.c_str());
                 for (double ev : gh.fon_hess_evals[bi]) outfile->Printf(" %.6f", ev);
@@ -744,7 +743,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
         for (size_t bi = 0; bi < blocks.size(); ++bi) {
             const auto& blk = blocks[bi];
             if (blk.count == 0) continue;
-            outfile->Printf("  [TRAH] iter=%d %s-FON:", it, cass.fon_channel(blk.gen, blk.s).c_str());
+            outfile->Printf("  [TRAH] iter=%d %s-FON:", it, studio::fon_channel_name(blk.gen, blk.s).c_str());
             for (int k = 0; k < blk.count; ++k) {
                 int idx = blk.offset + k;
                 outfile->Printf(" %s=%.6f%+.6f->%.6f(delta=%+.6f)",

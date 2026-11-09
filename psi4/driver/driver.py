@@ -668,10 +668,9 @@ def gradient(name, **kwargs):
             _reks_orders = _reks_grad_orders()
             _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_spec = core.get_option('SCF', 'REKS')
-            # Per-geminal widths name the blob file, so a width variant has to be
-            # probed as itself; unset means every geminal is two-orbital.
-            _reks_units = ([int(round(_w)) for _w
-                            in core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')]
+            # The unit list names the blob file, so a unit variant has to be probed
+            # as itself; unset means every unit is a two-orbital electron geminal.
+            _reks_units = (core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')
                            if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS')
                            else [])
             # 'reks' is [N, M]; the spin manifold is SA_REKS_2SPIN (or its alias),

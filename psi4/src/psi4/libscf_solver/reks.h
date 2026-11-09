@@ -443,11 +443,10 @@ class REKS : public HF {
     /// populations of compute_loewdin_populations. -1.0 when no active space is set.
     double active_pr_min() const;
 
-    /// Per-geminal orbital widths from the REKS_GEMINAL_WIDTHS array option. Empty =
-    /// all geminals 2-orbital (standard REKS). When set, for REKS(N,M): one width per
-    /// 2-electron geminal (length floor(N/2)), widths summing to M less the SOMO; or one
-    /// hole geminal, a single width w = M >= 3 with N = 2w - 2.
-    std::vector<int> reks_geminal_widths_;
+    /// Units of the active space from the REKS_GEMINAL_WIDTHS array option (parse_units),
+    /// in unit order, the SOMO implicit. Empty = all units 2-orbital electron geminals
+    /// (standard REKS).
+    reks::studio::UnitSpec reks_units_;
 
     /// Per-generation FON lower bound, indexed by generation (0=n, 1=m, 2=u, ...).
     /// reks_fon_lower_[g] >= 0 pins active generation-g geminal FONs to

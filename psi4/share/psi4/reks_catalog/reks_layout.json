@@ -1,6 +1,6 @@
 {
-  "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles.",
-  "format_version": 28,
+  "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles. Configs of a sector in SI enumeration order; the catalog carries no SA set.",
+  "format_version": 29,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -31,7 +31,6 @@
     "diag_overlap_row_ptr": {"pack": "<q"},
     "diag_overlap_ref": {"pack": "for"},
     "fon_value_ref": {"pack": "<i"},
-    "sa_default": {"pack": "<i"},
     "config_label": {"pack": "<I"},
     "config_definition": {"pack": "<I"},
     "config_types": {"pack": "<I"},
@@ -91,7 +90,7 @@
   },
   "_value_rows_doc": "(window, coeff): sector-local FON window, coeff_palette row. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1128,
+    "size": 1144,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -104,6 +103,8 @@
       "off_microstates",
       "off_geminal_templates",
       "off_geminal_orbitals",
+      "n_doublet_templates",
+      "off_doublet_templates",
       "off_config_dep",
       "off_config_label",
       "off_config_definition",
@@ -309,13 +310,27 @@
       ]
     },
     "GeminalTemplate": {
-      "pack": "<3i",
-      "size": 12,
+      "_doc": "Geminal unit of a scheme: orbitals geminal_orbitals[orb_off : orb_off + orb_n] in unit order, n_electrons electrons on them (2 or 2*orb_n - 2; a hole geminal when n_electrons > orb_n >= 2).",
+      "pack": "<4i",
+      "size": 16,
       "align": 4,
       "fields": [
         "scheme",
         "orb_off",
-        "orb_n"
+        "orb_n",
+        "n_electrons"
+      ]
+    },
+    "DoubletTemplate": {
+      "_doc": "Doublet unit of a scheme, at most one row per scheme, n_doublet_templates = 0 or the number of schemes: orbitals geminal_orbitals[orb_off : orb_off + orb_n] in unit order, n_electrons = 1 (electron doublet; the SOMO at orb_n = 1) or 2*orb_n - 1 (hole doublet). No FON variable.",
+      "pack": "<4i",
+      "size": 16,
+      "align": 4,
+      "fields": [
+        "scheme",
+        "orb_off",
+        "orb_n",
+        "n_electrons"
       ]
     },
     "ThreeOrbIndex": {
@@ -436,17 +451,15 @@
       ]
     },
     "SectorEntry": {
-      "_doc": "spin2 = 2S; configs [config_start, +config_count); SA default int32[n_sa_default] at off_sa_default; base_*: pool origins, ascending.",
-      "pack": "<5i4x11Q",
-      "size": 112,
+      "_doc": "spin2 = 2S; configs [config_start, +config_count); base_*: pool origins, ascending.",
+      "pack": "<4i10Q",
+      "size": 96,
       "align": 8,
       "fields": [
         "spin2",
         "config_start",
         "config_count",
         "n_generations",
-        "n_sa_default",
-        "off_sa_default",
         "base_msenergy_value",
         "base_threeorb_index",
         "base_threeorb_value",

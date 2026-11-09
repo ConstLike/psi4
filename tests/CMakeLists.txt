@@ -120,6 +120,7 @@ foreach(test_name aediis-1
                   reks-spin-sectors
                   reks-wide-geminals
                   reks-hole-geminal
+                  reks-unit-kinds
                   reks-odd-spaces
                   reks-shared-core-xc
                   reks-misc

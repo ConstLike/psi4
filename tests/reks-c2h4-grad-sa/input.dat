@@ -59,7 +59,7 @@ space = {
         "reks": [4, 4],
         "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
         "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],  # [alpha(M) | beta(M)]
-        "si_reks_configs": [[0, 1, 2, 16, 17], list(range(18))],
+        "si_reks_configs": [[0, 2, 3, 16, 17], list(range(18))],
     },
 }
 

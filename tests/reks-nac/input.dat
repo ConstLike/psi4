@@ -2,7 +2,7 @@
 
 import numpy as np
 
-# H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,3]], pair (0,1): residual, model,
+# H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,1]], pair (0,1): residual, model,
 # d_full = model + residual. References FD-verified (wavefunction overlap, z of every atom):
 # d_full to 2.5e-5, model to 1.3e-5.
 psi4.core.clean_options()
@@ -39,7 +39,7 @@ set {
   reks [4, 4]
   reks_sa_weights [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
   reks_m_fon 1.99999999
-  si_reks_configs [[0, 3]]
+  si_reks_configs [[0, 1]]
   si_reks_grad [[0]]
   si_reks_nac [[[0, 1]]]
 }

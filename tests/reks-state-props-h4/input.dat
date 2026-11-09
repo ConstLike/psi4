@@ -47,7 +47,7 @@ def case_hf_h4_44_ff_dipole():
         "reks": [4, 4],
         "reks_sa_weights": [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
         "reks_m_fon": 1.99999999,
-        "si_reks_configs": [[0, 3]],
+        "si_reks_configs": [[0, 1]],
         "fail_on_maxiter": True,
     }
 
@@ -172,9 +172,9 @@ def case_h4_44_heisenberg():
         "e_convergence": 1e-10,
         "d_convergence": 1e-8,
         "sa_reks_2spin": [0, 2, 4],
-        "sa_reks_configs": [[0, 1, 2], [0, 1], [0]],
+        "sa_reks_configs": [[0, 2, 3], [0, 1], [0]],
         "sa_reks_weights": [1.0 / 6.0] * 6,
-        "si_reks_configs": [[[0, 1, 2]], [[0, 1]], [[0]]],
+        "si_reks_configs": [[[0, 2, 3]], [[0, 1]], [[0]]],
         "si_reks_2spin": [0, 2, 4],
     })
 

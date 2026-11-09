@@ -263,13 +263,41 @@ inline uint64_t microstate_key(const Microstate& m, int n_active) {
 
 /// Geminal g spans orb_n (its width, >= 2) active orbitals listed at
 /// geminal_orbitals[orb_off .. orb_off+orb_n), orb_off an element index and not a byte
-/// offset; scheme groups geminals sharing a coupling pattern (scheme 0 = canonical SCF
+/// offset, and holds n_electrons of them (2: electron geminal; 2*orb_n - 2: hole
+/// geminal); scheme groups geminals sharing a coupling pattern (scheme 0 = canonical SCF
 /// pairs).
 struct GeminalTemplate {
-    int scheme  = 0;
-    int orb_off = 0;
-    int orb_n   = 0;
+    int scheme      = 0;
+    int orb_off     = 0;
+    int orb_n       = 0;
+    int n_electrons = 0;
 };
+
+/// Doublet unit of a scheme (at most one row per scheme): orb_n orbitals at
+/// geminal_orbitals[orb_off .. orb_off+orb_n) holding n_electrons (1: electron doublet,
+/// the SOMO at orb_n = 1; 2*orb_n - 1: hole doublet). It carries no FON variable.
+struct DoubletTemplate {
+    int scheme      = 0;
+    int orb_off     = 0;
+    int orb_n       = 0;
+    int n_electrons = 0;
+};
+
+/// True for a hole unit: one holding more electrons than orbitals.
+template <class Row>
+inline bool is_hole_unit(const Row& t) {
+    return t.orb_n >= 2 && t.n_electrons > t.orb_n;
+}
+
+/// Allowed (n_electrons, orb_n) of a geminal row: n in {2, 2K-2}, K >= 2.
+inline bool allowed_unit(const GeminalTemplate& t) {
+    return t.orb_n >= 2 && (t.n_electrons == 2 || t.n_electrons == 2 * t.orb_n - 2);
+}
+
+/// Allowed (n_electrons, orb_n) of a doublet row: n in {1, 2K-1}, K >= 1.
+inline bool allowed_unit(const DoubletTemplate& t) {
+    return t.orb_n >= 1 && (t.n_electrons == 1 || t.n_electrons == 2 * t.orb_n - 1);
+}
 
 struct LagrangianPair {
     int orb_from = 0;
@@ -296,8 +324,8 @@ struct ConfigMeta {
 };
 
 /// One spin manifold of the merged (N,M) catalog. Configs of sector b occupy the
-/// global block [config_start, config_start + config_count). sa_default holds GLOBAL
-/// config indices. Sectors are ordered ascending spin2; sector 0 is the lowest 2S.
+/// global block [config_start, config_start + config_count), in SI enumeration order.
+/// Sectors are ordered ascending spin2; sector 0 is the lowest 2S.
 ///
 /// Pools that grow with the config pairs are numbered per sector, from zero at
 /// each sector's own first row; add the matching base_* for an absolute index.
@@ -307,9 +335,7 @@ struct SectorEntry {
     int      config_start;   ///< global config index of the first config in this sector
     int      config_count;   ///< number of configs in this sector
     int      n_generations;  ///< FON generations of this sector's configs
-    int      n_sa_default;
-    uint64_t off_sa_default;           ///< default SA pool (GLOBAL config indices)
-    uint64_t base_msenergy_value;      ///< row origin in msenergy_value
+    uint64_t base_msenergy_value;     ///< row origin in msenergy_value
     uint64_t base_threeorb_index;
     uint64_t base_threeorb_value;
     uint64_t base_threeorb_selector;   ///< ROW origin in threeorb_selector (index id, value id per row)
@@ -670,10 +696,12 @@ struct CatalogData {
 
     uint64_t off_microstates;        // count n_microstates
     uint64_t off_geminal_templates;  // count n_geminals
-    // geminal_orbitals backs the per-geminal orbital window (GeminalTemplate.orb_off/orb_n):
-    // active-orbital indices in [0, n_active_orbitals), one contiguous run per geminal;
-    // its length is the sum of the template widths.
+    // geminal_orbitals backs the per-unit orbital windows (GeminalTemplate and
+    // DoubletTemplate orb_off/orb_n): active-orbital indices in [0, n_active_orbitals),
+    // one contiguous run per template row; its length is the sum of all row widths.
     uint64_t off_geminal_orbitals;
+    int64_t  n_doublet_templates;    ///< 0 or the number of schemes
+    uint64_t off_doublet_templates;
     uint64_t off_config_dep;        // count n_configs (ConfigDep records)
     uint64_t off_config_label;       // count n_configs (u32[] of relative label offsets)
     uint64_t off_config_definition;  // count n_configs (u32[])
@@ -867,6 +895,7 @@ struct CatalogFile {
     const SectorEntry*      sectors()           const { return pool<SectorEntry>(hdr.off_sectors); }
     const GeminalTemplate*  geminal_templates() const { return pool<GeminalTemplate>(hdr.off_geminal_templates); }
     const int*              geminal_orbitals()  const { return pool<int>(hdr.off_geminal_orbitals); }
+    const DoubletTemplate*  doublet_templates() const { return pool<DoubletTemplate>(hdr.off_doublet_templates); }
     const Tile*             tile_palette()      const { return pool<Tile>(hdr.off_tile_palette); }
     const ConfigMeta*       config_meta()       const { return pool<ConfigMeta>(hdr.off_config_meta); }
     /// Relative label offsets of the distinct config types, in first-appearance order.
@@ -1032,7 +1061,6 @@ struct ShelfSector {
     int              n_generations = 0;
     int              file          = 0;   ///< index into CatalogShelf::files
     int              file_sector   = 0;   ///< index into that file's SectorEntry table
-    std::vector<int> sa_default;          ///< default SA pool, run K
 };
 
 /// The installed catalog of one (N, M[, widths]) variant: one whole file, or one file per
@@ -1044,18 +1072,21 @@ struct CatalogShelf {
 
     // Run tables. Microstates and tiles are first seen over the files in ascending 2S;
     // they point into the first file when no later file adds one, else into the owned
-    // copies below. Geminal templates and geminal orbitals are identical in every file.
+    // copies below. Geminal and doublet templates and their orbitals are identical in
+    // every file.
     std::vector<Microstate> run_microstates;
     std::vector<Tile>       run_tiles;
     const Microstate*      microstates       = nullptr;
     const Tile*            tiles             = nullptr;
     const GeminalTemplate* geminal_templates = nullptr;
+    const DoubletTemplate* doublet_templates = nullptr;
     const int*             geminal_orbitals  = nullptr;
 
     // Counts that size run arrays.
     int64_t n_microstates      = 0;
     int64_t n_configs          = 0;
     int64_t n_geminals         = 0;
+    int64_t n_doublet_templates = 0;
     int64_t n_generations      = 0;   ///< max over files
     int64_t n_active_orbitals  = 0;
     int64_t n_electrons        = 0;
@@ -1099,6 +1130,7 @@ struct Catalog {
     int  n_microstates()      const { return static_cast<int>(shelf_->n_microstates); }
     int  n_configs()          const { return static_cast<int>(shelf_->n_configs); }
     int  n_geminals()         const { return static_cast<int>(shelf_->n_geminals); }
+    int  n_doublet_templates() const { return static_cast<int>(shelf_->n_doublet_templates); }
     int  n_generations()      const { return static_cast<int>(shelf_->n_generations); }
     int  n_active_orbitals()  const { return static_cast<int>(shelf_->n_active_orbitals); }
     int  n_electrons()        const { return static_cast<int>(shelf_->n_electrons); }
@@ -1107,6 +1139,7 @@ struct Catalog {
     const Microstate*      microstates()       const { return shelf_->microstates; }
     const Tile&            tile(int t)         const { return shelf_->tiles[t]; }
     const GeminalTemplate* geminal_templates() const { return shelf_->geminal_templates; }
+    const DoubletTemplate* doublet_templates() const { return shelf_->doublet_templates; }
     const int*             geminal_orbitals()  const { return shelf_->geminal_orbitals; }
 
     // Shelf sector table; b is a shelf sector in [0, n_sectors_available()).
@@ -1114,8 +1147,6 @@ struct Catalog {
     const ShelfSector& sector_entry(int b) const { return shelf_->sectors[b]; }
     /// Run config K -> its shelf sector; -1 if K is out of range.
     int sector_of_config(int K) const { return shelf_->sector_of_config(K); }
-    /// Default SA pool of shelf sector b, run K.
-    const std::vector<int>& sector_sa_default(int b) const { return shelf_->sectors[b].sa_default; }
     int sector_config_start()  const { return sector_entry(active_sector_).config_start; }
     int sector_config_count()  const { return sector_entry(active_sector_).config_count; }
     int sector_n_generations() const { return sector_entry(active_sector_).n_generations; }
@@ -1263,12 +1294,53 @@ class PairRowCursor {
 /// 2S of the lowest spin manifold of an active space with N electrons: 0 or 1 (one SOMO).
 inline int lowest_spin2(int N) { return N % 2; }
 
+/// Kind of an active-space unit; its electrons on K orbitals: electron geminal 2, hole
+/// geminal 2K-2, electron doublet 1, hole doublet 2K-1.
+enum class UnitKind : int { ElectronGeminal, HoleGeminal, ElectronDoublet, HoleDoublet };
+
+/// Kind of a catalog geminal row: hole geminal when is_hole_unit, electron geminal otherwise.
+inline UnitKind unit_kind(const GeminalTemplate& t) {
+    return is_hole_unit(t) ? UnitKind::HoleGeminal : UnitKind::ElectronGeminal;
+}
+
+/// Kind of a catalog doublet row: hole doublet when is_hole_unit, electron doublet otherwise.
+inline UnitKind unit_kind(const DoubletTemplate& t) {
+    return is_hole_unit(t) ? UnitKind::HoleDoublet : UnitKind::ElectronDoublet;
+}
+
+/// One unit of the active space: kind and width (orbital count).
+struct UnitToken {
+    UnitKind kind  = UnitKind::ElectronGeminal;
+    int      width = 2;
+};
+
+/// Units of an active space in unit order, as REKS_GEMINAL_WIDTHS lists them; the SOMO
+/// (electron doublet of width 1) is implicit and never listed. Empty = every unit an
+/// electron geminal of width 2.
+using UnitSpec = std::vector<UnitToken>;
+
+/// Stem token of a unit: "K", "hK", "dK" or "hdK".
+std::string unit_token(const UnitToken& u);
+
+/// A REKS_GEMINAL_WIDTHS element given as a number -> its token, "3" for 3 or 3.0;
+/// an input error unless the number is integral.
+std::string unit_token_of_number(double w);
+
+/// Units of REKS_GEMINAL_WIDTHS for the (N, M) active space, one token per unit: "K"
+/// electron geminal (2 <= K <= kMaxGemOrb), "hK" hole geminal (K >= 3), "dK" electron
+/// doublet (K >= 1; "d1" is the implicit SOMO and is dropped), "hdK" hole doublet
+/// (K >= 2); prefixes are case-insensitive. Input errors: a malformed token, a width out
+/// of range, two doublets, no geminal, "d1" with even N, unit electrons (plus the
+/// implicit SOMO, present when N is odd and no doublet is listed) != N, unit widths
+/// (plus the implicit SOMO) != M. Empty tokens give the empty spec.
+UnitSpec parse_units(const std::vector<std::string>& tokens, int N, int M);
+
 /// Loads (or returns the cached) catalog shelf of the variant and binds it to the spin
-/// manifold 2S = spin. units = per-geminal orbital widths; empty (default) or all-2
-/// selects the stem reks{N}{M}, else the width variant reks{N}{M}_u{w0}{w1}...; the stem
-/// is installed as stem.bin or as per-manifold files stem_2spin{2S}.bin. Throws if no
-/// file is installed, a file fails validation, or no manifold has 2S = spin.
-Catalog make_catalog(int N, int M, int spin, const std::vector<int>& units = {});
+/// manifold 2S = spin. The stem is reks{N}{M}, followed by "_u" and the unit tokens in
+/// unit order when some token is not "2"; it is installed as stem.bin or as per-manifold
+/// files stem_2spin{2S}.bin. Throws if no file is installed, a file fails validation, its
+/// scheme-0 units differ from the ones units names, or no manifold has 2S = spin.
+Catalog make_catalog(int N, int M, int spin, const UnitSpec& units = {});
 
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one
 /// lowest-manifold sector with zero generations, for a run whose SA ensemble is only
@@ -1302,9 +1374,9 @@ std::string fon_array_name(int gen);
 
 /// True iff a catalog file for (N, M[, units]) is installed, whole or per manifold
 /// (filename probe; the spin manifolds are resolved in make_catalog).
-bool variant_supported(int N, int M, const std::vector<int>& units = {});
+bool variant_supported(int N, int M, const UnitSpec& units = {});
 
-/// Installed active spaces formatted as "[N,M], ...", each variant once.
+/// Installed catalog stems, "reks22, reks43_uh3, ...", each stem once.
 std::string supported_variants_str();
 
 /// Default SI si_cassettes: single si_cassette holding the bound sector's config block,
@@ -1314,6 +1386,15 @@ std::vector<std::vector<int>> default_si_indices(const Catalog& s);
 /// config_label display name -> run config index K of the bound sector
 /// (case-insensitive), or -1 if the name is not in it.
 int find_config_index(const Catalog& s, const std::string& name);
+
+/// Position of the doublet placement token "_D<x>" (x one lowercase letter: a non-aufbau
+/// placement of the doublet unit) in a config label; npos when the label carries none.
+size_t doublet_placement_pos(const char* label);
+
+/// Default SA pool of shelf sector b, run K in config order: the scheme-0 configs with no
+/// doubly excited unit and at most one open-shell singlet unit, of a type without a
+/// triplet word, the doublet unit at its aufbau placement (PPS + OSS of scheme 0).
+std::vector<int> default_sa_pool(const Catalog& s, int b);
 
 /// config_label of the bound sector joined as "NAME1, NAME2, ..." in catalog order.
 std::string config_names_csv(const Catalog& s);
@@ -1359,7 +1440,8 @@ static_assert(sizeof(OccupationFactor) == 16 && alignof(OccupationFactor) == 4, 
 static_assert(sizeof(FonValue) == 12 && alignof(FonValue) == 4, "FonValue");
 static_assert(sizeof(Coeff) == 8 && alignof(Coeff) == 8, "Coeff");
 static_assert(sizeof(CellIndex) == 8 && alignof(CellIndex) == 4, "CellIndex");
-static_assert(sizeof(GeminalTemplate) == 12 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
+static_assert(sizeof(GeminalTemplate) == 16 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
+static_assert(sizeof(DoubletTemplate) == 16 && alignof(DoubletTemplate) == 4, "DoubletTemplate");
 static_assert(sizeof(coupling::ThreeOrbIndex) == 24 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
 static_assert(sizeof(coupling::FourOrbIndex) == 16 && alignof(coupling::FourOrbIndex) == 4, "FourOrbIndex");
 static_assert(sizeof(WeightCell) == 12 && alignof(WeightCell) == 4, "WeightCell");
@@ -1372,16 +1454,19 @@ static_assert(sizeof(Tile) == 8 && alignof(Tile) == 4, "Tile");
 static_assert(sizeof(ConfigMeta) == 8 && alignof(ConfigMeta) == 4, "ConfigMeta");
 static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) == 6 &&
               offsetof(ConfigMeta, n_psi2) == 7, "ConfigMeta field offsets");
-static_assert(sizeof(SectorEntry) == 112 && alignof(SectorEntry) == 8, "SectorEntry");
-static_assert(offsetof(SectorEntry, off_sa_default) == 24, "SectorEntry.off_sa_default");
+static_assert(sizeof(SectorEntry) == 96 && alignof(SectorEntry) == 8, "SectorEntry");
+static_assert(offsetof(SectorEntry, base_msenergy_value) == 16, "SectorEntry.base_msenergy_value");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1128 && alignof(CatalogData) == 8, "CatalogData");
-static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 640 &&
-                  offsetof(CatalogData, off_weight_cell) == 680,
-              "CatalogData diagonal overlap fields at reks_layout.json header fields 80-85");
-static_assert(offsetof(CatalogData, n_spin_gamma_block) == 752 &&
-                  offsetof(CatalogData, n_shared_det_rows) == 816,
-              "CatalogData spin-density fields at reks_layout.json header fields 94-102");
+static_assert(sizeof(CatalogData) == 1144 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, n_doublet_templates) == 80 &&
+                  offsetof(CatalogData, off_doublet_templates) == 88,
+              "CatalogData doublet fields at reks_layout.json header fields 10-11");
+static_assert(offsetof(CatalogData, off_diag_overlap_row_ptr) == 656 &&
+                  offsetof(CatalogData, off_weight_cell) == 696,
+              "CatalogData diagonal overlap fields at reks_layout.json header fields 82-87");
+static_assert(offsetof(CatalogData, n_spin_gamma_block) == 768 &&
+                  offsetof(CatalogData, n_shared_det_rows) == 832,
+              "CatalogData spin-density fields at reks_layout.json header fields 96-104");
 static_assert(std::is_trivially_copyable<CatalogData>::value, "CatalogData trivially copyable");
 static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "FactorKind values");
 

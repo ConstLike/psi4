@@ -150,15 +150,6 @@ Cassette make_cassette(Catalog                 catalog,
     c.extra_microstates = std::move(extra_microstates);
     c.extra_weights     = std::move(extra_weights);
 
-    if (c.n_geminals() > 0) {
-        std::vector<char> covered(static_cast<size_t>(c.n_active_orbitals()), 0);
-        for (int g = 0; g < c.n_geminals(); ++g)
-            if (c.geminal_templates()[g].scheme == 0)
-                for (int o : c.geminal_orbital_span(g)) covered[o] = 1;
-        for (int o = 0; o < c.n_active_orbitals(); ++o)
-            if (!covered[o]) c.uncovered_orbitals.push_back(o);
-    }
-
     if (!c.K_indices.empty()) {
         const auto mm = std::minmax_element(c.K_indices.begin(), c.K_indices.end());
         c.K_lo_ = *mm.first;
@@ -322,8 +313,11 @@ Cassette make_cassette(Catalog                 catalog,
     const GeminalTemplate* templates = catalog.geminal_templates();
     const int n_gem = catalog.n_geminals();
     c.geminal_widths.assign(n_gem, 0);
-    for (int g = 0; g < n_gem; ++g)
+    c.geminal_hole.assign(n_gem, 0);
+    for (int g = 0; g < n_gem; ++g) {
         c.geminal_widths[g] = templates[g].orb_n;
+        c.geminal_hole[g]   = is_hole_unit(templates[g]) ? 1 : 0;
+    }
     // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
     // microstates_active sorted-unique without re-sorting.
     const int n_catalog = catalog.n_microstates();
@@ -515,14 +509,14 @@ const Microstate& Cassette::microstate(int L) const {
 }
 
 std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
-    // o_i = orbitals of the i-th unit: the scheme-0 geminal templates, then each uncovered
-    // orbital. Pairs, each as (min, max):
+    // o_i = orbitals of the i-th unit: the scheme-0 geminal templates, then the scheme-0
+    // doublet. Pairs, each as (min, max):
     //   intra: (o_i[a], o_i[b]), a < b, for every i
     //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
     std::vector<IntSpan> units;
     for (int g = 0; g < n_geminals(); ++g)
         if (geminal_templates()[g].scheme == 0) units.push_back(geminal_orbital_span(g));
-    for (const int& o : uncovered_orbitals) units.push_back({&o, 1});
+    if (!doublet_orbitals(0).empty()) units.push_back(doublet_orbitals(0));
     std::vector<LagrangianPair> pairs;
     auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
     for (const IntSpan& u : units)
@@ -555,14 +549,23 @@ int Cassette::n_orbitals_per_geminal() const {
     for (int w : geminal_widths) widest = std::max(widest, w);
     return widest;
 }
-bool Cassette::hole_geminal() const {
-    return n_geminals() > 0 &&
-           n_electrons() > 2 * n_geminals() + static_cast<int>(uncovered_orbitals.size());
+std::string Cassette::fon_channel(int gen, int g, int run_sector, int scheme) const {
+    return fon_channel_name(gen, run_sector, scheme, is_hole(g));
 }
-double Cassette::occupation(double fon) const { return hole_geminal() ? 2.0 - fon : fon; }
-int Cassette::strongest_pair_slot(int g) const { return hole_geminal() ? geminal_width(g) - 2 : 0; }
-std::string Cassette::fon_channel(int gen, int run_sector, int scheme) const {
-    return fon_channel_name(gen, run_sector, scheme, hole_geminal());
+const DoubletTemplate* Cassette::doublet(int scheme) const {
+    const DoubletTemplate* rows = catalog_.doublet_templates();
+    for (int d = 0; d < catalog_.n_doublet_templates(); ++d)
+        if (rows[d].scheme == scheme) return &rows[d];
+    return nullptr;
+}
+int Cassette::doublet_aufbau_slot(int scheme) const {
+    const DoubletTemplate* d = doublet(scheme);
+    return d != nullptr && is_hole_unit(*d) ? d->orb_n - 1 : 0;
+}
+IntSpan Cassette::doublet_orbitals(int scheme) const {
+    const DoubletTemplate* d = doublet(scheme);
+    if (d == nullptr) return IntSpan{};
+    return IntSpan{catalog_.geminal_orbitals() + d->orb_off, d->orb_n};
 }
 
 void Cassette::prefetch(CatalogFile::Need need) const {

@@ -52,10 +52,6 @@ struct Cassette {
     std::vector<int>           K_indices;     ///< Global catalog config indices (K) this pool covers
     std::vector<double>        K_weights;     ///< SCF ensemble weights, parallel to K_indices; empty for an SI pool
 
-    /// Active orbitals in no scheme-0 geminal template, ascending: the SOMO of an odd
-    /// active space. Empty for an even space and for an empty catalog.
-    std::vector<int>           uncovered_orbitals;
-
     /// Dependency union of microstates over K_indices (global L); extra
     /// determinants, if any, are appended at the tail.
     std::vector<int>           microstates_active;
@@ -67,6 +63,9 @@ struct Cassette {
     /// Orbital count (width) of each global geminal slot; generation-independent,
     /// length n_geminals().
     std::vector<int>           geminal_widths;
+    /// Unit kind of each global geminal slot: 1 = hole geminal (2K-2 electrons on K
+    /// orbitals, FON variable h = 2 - n), 0 = electron geminal; length n_geminals().
+    std::vector<std::int8_t>   geminal_hole;
     /// Tile-palette rows (into tile()) this pool's off-diagonal pairs read;
     /// empty for the SA ensemble.
     std::vector<int>           tiles_active;
@@ -151,7 +150,8 @@ struct Cassette {
     I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
-    /// Lagrangian pairs (orb_from, orb_to) of the scheme-0 geminal templates.
+    /// Lagrangian pairs (orb_from, orb_to) of the scheme-0 units: the geminal templates,
+    /// then the doublet as one unit.
     std::vector<LagrangianPair> lagrangian_pairs() const;
     /// Geminal templates: one table shared across all FON generations (geometry
     /// is generation-independent). Length n_geminals().
@@ -167,18 +167,23 @@ struct Cassette {
     int n_electrons()           const;
     /// Widest geminal of the catalog, from the templates.
     int n_orbitals_per_geminal() const;
-    /// True when the catalog has more active electrons than 2 per geminal plus 1 per SOMO,
-    /// i.e. its single geminal is a hole geminal (2K-2 electrons over K orbitals, the only
-    /// such form reks_common_init admits); its FON variable is h = 2 - n.
-    bool   hole_geminal() const;
-    /// Orbital occupation n of a FON variable: fon for an electron geminal, 2 - fon for a
-    /// hole geminal.
-    double occupation(double fon) const;
+    /// True when geminal slot g is a hole geminal; its FON variable is h = 2 - n.
+    bool   is_hole(int g) const { return geminal_hole[g] != 0; }
+    /// Orbital occupation n of FON variable fon of geminal g: fon for an electron
+    /// geminal, 2 - fon for a hole geminal.
+    double occupation(int g, double fon) const { return is_hole(g) ? 2.0 - fon : fon; }
     /// First slot k0 of the strongest pair (k0, k0+1) of geminal g: w-2 for a hole
     /// geminal, 0 otherwise.
-    int strongest_pair_slot(int g) const;
-    /// fon_channel_name of the cassette's FON variable (f for electron, h for hole geminal).
-    std::string fon_channel(int gen, int run_sector, int scheme = -1) const;
+    int strongest_pair_slot(int g) const { return is_hole(g) ? geminal_width(g) - 2 : 0; }
+    /// fon_channel_name of the FON variable of geminal g (h for a gen-0 hole geminal).
+    std::string fon_channel(int gen, int g, int run_sector, int scheme = -1) const;
+    /// Doublet unit of pairing scheme s (the SOMO: width 1), nullptr when the scheme has none.
+    const DoubletTemplate* doublet(int scheme) const;
+    /// Window slot of the aufbau placement of the doublet of pairing scheme s: orb_n - 1
+    /// for a hole doublet (the hole on the last orbital), 0 otherwise.
+    int doublet_aufbau_slot(int scheme) const;
+    /// Active-orbital indices of the doublet unit of pairing scheme s; empty when none.
+    IntSpan doublet_orbitals(int scheme) const;
 
     /// CatalogFile::prefetch of `need` for the cassette's configs, once per shelf sector
     /// they lie in. Called where no reader of the catalog is active.
