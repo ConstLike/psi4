@@ -50,18 +50,22 @@ inline double fon_value_at(const FonValue& s, const FonsT& fons) {
     return cell.n[s.orbital];
 }
 
-// Value of one FON factor at this snapshot: a linear factor reads its one value; the
-// radical takes the product over its window under one sqrt (window_n==1 gives
-// sqrt(n[orbital]) exactly); f_interp takes the product over its two-orbital window.
+// Value of one FON factor at this snapshot: a linear factor reads its one value n; the
+// radical is prod(s) sqrt(prod n) over its window (window_n==1 gives s sqrt(n[orbital]));
+// the interp is prod(s) f_interp(prod n) over its two-orbital window.
 template <typename FonsT>
 inline double fon_factor_value(const OccupationFactor& f, const FonValue* fv,
                                const int* value_ref, const FonsT& fons,
                                double (*f_interp)(double)) {
     if (f.kind == kFactorLinear) return fon_value_at(fv[value_ref[f.value_ref]], fons);
-    double r = 1.0;
-    for (int j = 0; j < f.window_n; ++j)
-        r *= fon_value_at(fv[value_ref[f.window_off + j]], fons);
-    return f.kind == kFactorRadical ? std::sqrt(r) : f_interp(r);
+    double r = 1.0, sg = 1.0;
+    for (int j = 0; j < f.window_n; ++j) {
+        const FonValue& s = fv[value_ref[f.window_off + j]];
+        const auto& cell = fons.layers[s.generation][s.geminal];
+        r *= cell.n[s.orbital];
+        sg *= cell.s[s.orbital];
+    }
+    return sg * (f.kind == kFactorRadical ? std::sqrt(r) : f_interp(r));
 }
 
 /// True when a FON value addresses a geminal this snapshot carries.
@@ -205,6 +209,8 @@ inline double fon_value_dof_deriv(const FonValue& s, int gt, int ggt, int comp, 
 }
 
 // Value and 1st/2nd derivative of one factor w.r.t. the FON DOF (gt, ggt, comp).
+// Radical/interp factor = sg g(P), g = sqrt or f_interp, P = prod n over the window,
+// sg = prod of the root signs s over the window (constant in x): every derivative carries sg.
 template <typename FonsT>
 inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, const int* value_ref,
                              const FonsT& fons, int gt, int ggt, int comp, const DerivCtx& ctx) {
@@ -218,10 +224,13 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
         }
         case kFactorRadical: {                      // one sqrt of the window's product; chain rule on R
             double R = 1.0, dR = 0.0, d2R = 0.0;    // R, dR/dx, d2R/dx2 by Horner fold (sub-factors linear)
+            double sg = 1.0;
             for (int j = 0; j < f.window_n; ++j) {
                 const FonValue& s = fv[value_ref[f.window_off + j]];
-                double vs = fon_value_at(s, fons);
+                const auto& cell = fons.layers[s.generation][s.geminal];
+                double vs = cell.n[s.orbital];
                 double ds = fon_value_dof_deriv(s, gt, ggt, comp, width);
+                sg *= cell.s[s.orbital];
                 d2R = d2R * vs + 2.0 * dR * ds;     // (old dR, old R) before they are updated
                 dR  = dR  * vs + R * ds;
                 R   = R   * vs;
@@ -230,21 +239,24 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
             double sq = std::sqrt(R);
             double d1 = 0.5 * dR / sq;
             double d2 = 0.5 * d2R / sq - 0.25 * dR * dR / (R * sq);
-            return { sq, d1, d2 };
+            return { sg * sq, sg * d1, sg * d2 };
         }
         default: {                                   // kFactorInterp: f_interp(P), P over the window
             double P = 1.0, dP = 0.0, d2P = 0.0;     // P, dP/dx, d2P/dx2 by Horner fold (sub-factors linear)
+            double sg = 1.0;
             for (int j = 0; j < f.window_n; ++j) {
                 const FonValue& s = fv[value_ref[f.window_off + j]];
-                double vs = fon_value_at(s, fons);
+                const auto& cell = fons.layers[s.generation][s.geminal];
+                double vs = cell.n[s.orbital];
                 double ds = fon_value_dof_deriv(s, gt, ggt, comp, width);
+                sg *= cell.s[s.orbital];
                 d2P = d2P * vs + 2.0 * dP * ds;      // (old dP, old P) before they are updated
                 dP  = dP  * vs + P * ds;
                 P   = P   * vs;
             }
-            if (dP == 0.0 && d2P == 0.0) return { ctx.f_interp(P), 0.0, 0.0 };
+            if (dP == 0.0 && d2P == 0.0) return { sg * ctx.f_interp(P), 0.0, 0.0 };
             const FJet j = ctx.f_jet(P);
-            return { j.f, j.d1 * dP, j.d2 * dP * dP + j.d1 * d2P };
+            return { sg * j.f, sg * j.d1 * dP, sg * (j.d2 * dP * dP + j.d1 * d2P) };
         }
     }
 }
@@ -255,7 +267,8 @@ struct MixedFacJet { double v, di, dj, dij; };
 // DOFs (gen_i, gi, ci) and (gen_j, gj, cj), of the same or of different generations.
 // One Horner fold over the factor's window carries its product R and its three
 // derivatives at once; dij is identically zero for a linear factor, and for the other
-// kinds it is nonzero only where the window reaches both DOFs.
+// kinds it is nonzero only where the window reaches both DOFs. Radical/interp values and
+// derivatives carry the constant sign sg = prod of the root signs s over the window.
 template <typename FonsT>
 inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValue* fv,
                                         const int* value_ref,
@@ -270,12 +283,14 @@ inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValu
                  fon_value_dof_deriv(s, gen_j, gj, cj, wj), 0.0 };
     }
     // R, dR/dx_i, dR/dx_j, d2R/(dx_i dx_j) by Horner fold (sub-factors linear)
-    double R = 1.0, dRi = 0.0, dRj = 0.0, d2Rij = 0.0;
+    double R = 1.0, dRi = 0.0, dRj = 0.0, d2Rij = 0.0, sg = 1.0;
     for (int k = 0; k < f.window_n; ++k) {
         const FonValue& s = fv[value_ref[f.window_off + k]];
-        double vs = fon_value_at(s, fons);
+        const auto& cell = fons.layers[s.generation][s.geminal];
+        double vs = cell.n[s.orbital];
         double di = fon_value_dof_deriv(s, gen_i, gi, ci, wi);
         double dj = fon_value_dof_deriv(s, gen_j, gj, cj, wj);
+        sg *= cell.s[s.orbital];
         d2Rij = d2Rij * vs + dRi * dj + dRj * di;    // old dRi,dRj,R before update
         dRi   = dRi   * vs + R * di;
         dRj   = dRj   * vs + R * dj;
@@ -284,13 +299,13 @@ inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValu
     if (f.kind == kFactorRadical) {
         if (R <= 0.0) return { 0.0, 0.0, 0.0, 0.0 };
         const double sq = std::sqrt(R);
-        return { sq, 0.5 * dRi / sq, 0.5 * dRj / sq,
-                 0.5 * d2Rij / sq - 0.25 * dRi * dRj / (R * sq) };
+        return { sg * sq, sg * 0.5 * dRi / sq, sg * 0.5 * dRj / sq,
+                 sg * (0.5 * d2Rij / sq - 0.25 * dRi * dRj / (R * sq)) };
     }
-    // kFactorInterp: f_interp(R) over the same window
-    if (dRi == 0.0 && dRj == 0.0 && d2Rij == 0.0) return { ctx.f_interp(R), 0.0, 0.0, 0.0 };
+    // kFactorInterp: prod(s) f_interp(R) over the same window
+    if (dRi == 0.0 && dRj == 0.0 && d2Rij == 0.0) return { sg * ctx.f_interp(R), 0.0, 0.0, 0.0 };
     const FJet j = ctx.f_jet(R);
-    return { j.f, j.d1 * dRi, j.d1 * dRj, j.d2 * dRi * dRj + j.d1 * d2Rij };
+    return { sg * j.f, sg * j.d1 * dRi, sg * j.d1 * dRj, sg * (j.d2 * dRi * dRj + j.d1 * d2Rij) };
 }
 
 // dC_L/dx and d2C_L/dx2 over a weight row's cells; x = FON DOF (gen, g, comp).

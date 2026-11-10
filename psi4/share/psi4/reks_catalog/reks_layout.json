@@ -1,6 +1,6 @@
 {
   "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles. Configs of a sector in SI enumeration order; the catalog carries no SA set.",
-  "format_version": 29,
+  "format_version": 30,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -270,7 +270,7 @@
   },
   "structs": {
     "OccupationFactor": {
-      "_doc": "Linear: fon_value_ref[value_ref]. Radical, Interp: fon_value_ref[window_off : window_off + window_n]; Interp: window_n = 2 (its sub-pair).",
+      "_doc": "Linear: fon_value_ref[value_ref]. Radical, Interp: fon_value_ref[window_off : window_off + window_n]; Interp: window_n = 2 (its sub-pair). FON atom of a value = signed amplitude a = s sqrt(n), s = +-1 the root sign of (geminal, orbital), n the FON (hole geminal: h). Value: Linear n; Radical prod(s) sqrt(prod n) over the window (one-atom windows included); Interp s_a s_b f(n_a n_b). Derivatives: sign x unsigned derivative. Default pattern per GeminalTemplate.",
       "pack": "<4i",
       "size": 16,
       "align": 4,
@@ -310,7 +310,7 @@
       ]
     },
     "GeminalTemplate": {
-      "_doc": "Geminal unit of a scheme: orbitals geminal_orbitals[orb_off : orb_off + orb_n] in unit order, n_electrons electrons on them (2 or 2*orb_n - 2; a hole geminal when n_electrons > orb_n >= 2).",
+      "_doc": "Geminal unit of a scheme: orbitals geminal_orbitals[orb_off : orb_off + orb_n] in unit order, n_electrons electrons on them (2 or 2*orb_n - 2; a hole geminal when n_electrons > orb_n >= 2). Default root signs in unit order: electron (+1, -1, ..., -1), hole (-1, ..., -1, +1); any of the 2^(orb_n - 1) patterns is valid for the same catalog.",
       "pack": "<4i",
       "size": 16,
       "align": 4,

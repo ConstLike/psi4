@@ -102,9 +102,6 @@ inline FJet f_interp_jet(double x) {
     return {f, f * term1, f * (term1 * term1 + term2)};
 }
 
-/// f'(x) of f_interp_jet.
-inline double df_interp(double x) { return f_interp_jet(x).d1; }
-
 /// Stable permutation ordering occ[0..width-1] non-increasing:
 /// occ[perm[0]] >= occ[perm[1]] >= ... >= occ[perm[width-1]], ties keeping their
 /// original index order; non-decreasing instead when ascending is true.

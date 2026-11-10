@@ -3049,6 +3049,7 @@ void REKS::reks_common_init() {
     // sector's generations (shared n_geminals). Reset here, including SA-empty
     // sectors, to the equal-occupancy point of each geminal: its two electrons
     // spread over its width orbitals, n[j] = 2/w. Width 2 gives closed-shell (1,1).
+    // Root signs s = the catalog's default pattern of each geminal.
     const int n_gem = catalog_.n_geminals();
     reel_.fon_state.assign(n_run_sectors, reks::studio::FONSnapshot{});
     for (int s = 0; s < n_run_sectors; ++s) {
@@ -3059,6 +3060,7 @@ void REKS::reks_common_init() {
             for (int g = 0; g < n_gem; ++g) {
                 const int w = sa_cassette_.geminal_width(g);
                 for (int j = 0; j < w; ++j) layer[g].n[j] = 2.0 / w;
+                layer[g].s = reks::studio::default_root_signs(sa_cassette_.geminal_templates()[g]);
             }
         }
     }

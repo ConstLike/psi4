@@ -732,7 +732,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // pair terms are windows over this pool.
     studio::grad::FonDerivCache fon_deriv;
     studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
-                                        cp.fon_value_ref, index, fons, &f_interp, &df_interp,
+                                        cp.fon_value_ref, index, fons, &f_interp, &f_interp_jet,
                                         fon_deriv);
     // The pair windows name microstates in the file's ids.
     const studio::FileLView<double> E_file(si_cassette, E_L);
@@ -1122,7 +1122,7 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
                                 fons, &f_interp, fon_cache);
         studio::grad::FonDerivCache fon_deriv;
         studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
-                                            cp.fon_value_ref, index, fons, &f_interp, &df_interp,
+                                            cp.fon_value_ref, index, fons, &f_interp, &f_interp_jet,
                                             fon_deriv);
         table.dS_diag = diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
     }

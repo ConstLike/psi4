@@ -1,4 +1,4 @@
-#! REKS unit kinds of format-29 catalogs, HF, irregular H chains/6-31G from hot RHF/ROHF seeds: hole geminal + electron pair reks [6,5] widths ["h3", "2"] (reks65_uh32) and hole geminal + SOMO reks [5,4] widths ["h3"] (reks54_uh3): SA energy, active occupations per geminal kind, SI roots of every spin sector at the default delta and in the sqrt limit (REKS_FON_INTERP_DELTA 1e12), 2S=4 roots of reks65_uh32 = exact quintet roots of the active Hamiltonian, HF SI gradients S0/S1 and NAC S0/S1 of reks65_uh32 in the sqrt limit against FD-confirmed references (the FD checks are kept commented), NAC identities; two hole geminals reks [8,6] widths ["h3", "h3"] (reks86_uh3h3): SA energy, electrons per hole geminal, SI root counts and lowest roots of every spin sector at the default delta and in the sqrt limit; wide doublets reks [3,4] widths ["2", "d2"] (reks34_u2d2) and reks [5,4] widths ["2", "hd2"] (reks54_u2hd2): SA energy and geminal FON, plus the 2S=3 roots of reks54_u2hd2 only. The default SA pool (PPS1 + OSS1) does not fix every wide-doublet orbital: in reks34_u2d2 the second doublet orbital is empty in every SA determinant, so its rotation with the virtuals leaves E_SA and the FON unchanged but moves every SI root (2S=3 by 7.7e-3 Eh at 0.05 rad); in reks54_u2hd2 without core orbitals that rotation re-converges to the same orbitals. Hence only E_SA and FON of reks34_u2d2, and no 2S=1 roots of either wide doublet, are fixed here.
+#! REKS unit kinds of format-30 catalogs, HF, irregular H chains/6-31G from hot RHF/ROHF seeds: hole geminal + electron pair reks [6,5] widths ["h3", "2"] (reks65_uh32) and hole geminal + SOMO reks [5,4] widths ["h3"] (reks54_uh3): SA energy, active occupations per geminal kind, SI roots of every spin sector at the default delta and in the sqrt limit (REKS_FON_INTERP_DELTA 1e12), 2S=4 roots of reks65_uh32 = exact quintet roots of the active Hamiltonian, HF SI gradients S0/S1 and NAC S0/S1 of reks65_uh32 in the sqrt limit against FD-confirmed references (the FD checks are kept commented), NAC identities; two hole geminals reks [8,6] widths ["h3", "h3"] (reks86_uh3h3): SA energy, electrons per hole geminal, SI root counts and lowest roots of every spin sector at the default delta and in the sqrt limit; wide doublets reks [3,4] widths ["2", "d2"] (reks34_u2d2) and reks [5,4] widths ["2", "hd2"] (reks54_u2hd2): SA energy and geminal FON, plus the 2S=3 roots of reks54_u2hd2 only. The default SA pool (PPS1 + OSS1) does not fix every wide-doublet orbital: in reks34_u2d2 the second doublet orbital is empty in every SA determinant, so its rotation with the virtuals leaves E_SA and the FON unchanged but moves every SI root (2S=3 by 7.7e-3 Eh at 0.05 rad); in reks54_u2hd2 without core orbitals that rotation re-converges to the same orbitals. Hence only E_SA and FON of reks34_u2d2, and no 2S=1 roots of either wide doublet, are fixed here.
 
 import numpy as np
 
@@ -29,13 +29,17 @@ ref = {                                                                         
     # reks54_uh3, H5, delta 0.4                                                                              #TEST
     "h5 E_SA": -2.175709625948,                                                                              #TEST
     "h5 n": [1.999958183641, 1.999413803671, 1.000000000000, 0.000628012688],                                #TEST
-    "h5 D": [-2.655596708508, -2.375921163337, -2.275476742763, -2.253389615511, -2.181470474456,            #TEST
-             -1.987277320062, -1.965055044477, -1.673914021378, -1.613195334495],                            #TEST
-    "h5 Qa": [-2.394862866918, -2.288941251022, -2.006412306716],                                            #TEST
+    "h5 D": [-2.670284576917, -2.476874695134, -2.328914934710, -2.285268110154, -2.204087269277,            #TEST
+             -2.185043300431, -2.115356975662, -2.035762462746, -2.014098083070, -1.894649902062,            #TEST
+             -1.818035655731, -1.730650689433, -1.711508860702, -1.676615326651, -1.555054034545,            #TEST
+             -1.432436358417, -1.207615078474],                                                              #TEST
+    "h5 Qa": [-2.395207889047, -2.291010035387, -2.063340596481, -1.910791694799],                           #TEST
     # reks54_uh3, H5, delta 1e12                                                                             #TEST
-    "h5 sqrt D": [-2.664886879817, -2.376896050741, -2.276091888699, -2.252948627925, -2.186578148588,       #TEST
-                  -1.987695158916, -1.961606162021, -1.669765946068, -1.610054619473],                       #TEST
-    "h5 sqrt Qa": [-2.395810643095, -2.289191687945, -2.007397313318],                                       #TEST
+    "h5 sqrt D": [-2.679802245598, -2.477965839620, -2.328273143572, -2.285099996095, -2.206108932134,       #TEST
+                  -2.186688151493, -2.118744520322, -2.033822143104, -2.012418491497, -1.893545913751,       #TEST
+                  -1.818713402300, -1.730556173086, -1.706404244279, -1.668883411903, -1.555125008977,       #TEST
+                  -1.431934899984, -1.204878477734],                                                         #TEST
+    "h5 sqrt Qa": [-2.396182693894, -2.291280278316, -2.063801983188, -1.910462753635],                      #TEST
     # reks86_uh3h3, H8, delta 0.4                                                                            #TEST
     "h8 E_SA": -3.788356660270,                                                                              #TEST
     "h8 S": [-4.333342561443, -4.043897483438, -3.984169544055, -3.930951993780],                             #TEST

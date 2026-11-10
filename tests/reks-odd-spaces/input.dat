@@ -3,10 +3,10 @@
 import numpy as np
 
 ref = {                                                                #TEST
-    "h3 D": [-1.570329005686, -1.303067042779, -1.100619849463, -0.782922760043],  #TEST
+    "h3 D": [-1.572538903152, -1.387435538117, -1.178873857946, -1.083946103718],  #TEST
     "pps oss hs": -1.3407733687,                                       #TEST
     "beh2 g SA": 0.03845057,                                           #TEST
-    "beh2 g D1": 0.04353264,                                           #TEST
+    "beh2 g D1": 0.05364665,                                           #TEST
 }                                                                      #TEST
 
 COMMON = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 10, "d_convergence": 7, "maxiter": 200, "dft_grid_name": "sg1"}
@@ -62,7 +62,7 @@ compare_values(e_even + e_h, e_odd, 6, "hf (3,4) H3+ ... H")  #TEST
 
 # Top manifold: one high-spin determinant = ROHF.
 e_rohf = free("hf", mol("0 4", H3), "rohf")
-e_top, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[3], sa_reks_configs=[["T1"]])
+e_top, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[3], sa_reks_configs=[["T_SPS_0"]])
 compare_values(e_rohf, e_top, 8, "(3,3) top manifold = ROHF quartet")  #TEST
 e_rohf = free("hf", mol("0 6", H5), "rohf")
 e_top, _ = run("hf", mol("0 2", H5), (5, 5), sa_reks_2spin=[5], sa_reks_configs=[["TT_SPS_0"]])
@@ -74,7 +74,7 @@ compare_values(ref["h3 D"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4
 compare_values(0.5, wfn.occupation_a().np[1], 10, "SOMO occupation per spin")  #TEST
 
 # Standard ensemble.
-e_sa, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[1, 3], sa_reks_configs=[["PPS1", "OSS1"], ["T1"]])
+e_sa, _ = run("hf", mol("0 2", H3), (3, 3), sa_reks_2spin=[1, 3], sa_reks_configs=[["PPS1", "OSS_SPS_0"], ["T_SPS_0"]])
 compare_values(ref["pps oss hs"], e_sa, 7, "(3,3) PPS + OSS + HS")  #TEST
 
 # Solvers from the orbitals of the geometry scaled 1.05.
@@ -89,7 +89,8 @@ for label, (name, cm, rows, atoms, nm, extra, solvers) in CASES.items():
         compare_values(energies[0], e, 7, f"{label}: {tag} = ORB")  #TEST
 
 # Gradients, proved once against FD, h = 0.01 a0, one hot seed:
-#   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff <= 6e-8.
+#   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff: SA <= 6e-8,
+#   D1 8e-7 (the relaxed SI FONs of schemes 1 and 2 sit 3e-8 below the bound 2).
 #   def e_root(x): run at x with guess read and the converged seed; return SSR ENERGIES K=0[1]
 beh2 = mol("1 2", BEH2, ["Be", "H", "H"])
 _, seed = run("hf", beh2, (3, 3))

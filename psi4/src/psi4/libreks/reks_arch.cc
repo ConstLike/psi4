@@ -306,13 +306,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 29u;
+constexpr uint32_t kBlobVersion   = 30u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x30c584ec77e6920cULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0xfe741b40a6b58852ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -2060,15 +2060,74 @@ struct SchemeToken {
 static constexpr SchemeToken kSchemeTokens[] = {{"MIXED-SCHEME", SchemeMode::Mixed},
                                                 {"SINGLE-SCHEME", SchemeMode::Whole}};
 
+// Unit windows of a scheme as sorted orbital-letter strings ("ac", "b"): its geminal
+// templates and its doublet row, sorted.
+static std::vector<std::string> scheme_windows(const Catalog& s, int scheme) {
+    std::vector<std::string> out;
+    auto add = [&](int off, int n) {
+        std::string w;
+        for (int i = 0; i < n; ++i) w += static_cast<char>('a' + s.geminal_orbitals()[off + i]);
+        std::sort(w.begin(), w.end());
+        out.push_back(w);
+    };
+    for (int g = 0; g < s.n_geminals(); ++g) {
+        const GeminalTemplate& t = s.geminal_templates()[g];
+        if (t.scheme == scheme) add(t.orb_off, t.orb_n);
+    }
+    for (int d = 0; d < s.n_doublet_templates(); ++d) {
+        const DoubletTemplate& t = s.doublet_templates()[d];
+        if (t.scheme == scheme) add(t.orb_off, t.orb_n);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Unit windows of a single-product definition "A[(core) U1(a,c) * U2(b) ...]" as sorted
+// orbital-letter strings, sorted; empty for a linear combination (no leading "A[").
+static std::vector<std::string> definition_windows(const char* def) {
+    std::vector<std::string> out;
+    if (def == nullptr || std::strncmp(def, "A[", 2) != 0) return out;
+    for (const char* p = def + 2; *p != '\0' && *p != ']'; ++p) {
+        if (*p != '(') continue;
+        std::string w;
+        for (++p; *p != '\0' && *p != ')'; ++p)
+            if (std::islower(static_cast<unsigned char>(*p))) w += *p;
+        if (*p == '\0') break;
+        if (w == "core") continue;
+        std::sort(w.begin(), w.end());
+        out.push_back(w);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// True when a definition holds the doublet of `scheme` at its aufbau placement: the
+// placement letter x of "Phi_D<x>(" is the electron doublet's first window slot or the
+// hole doublet's last one; a definition without a placement letter (the SOMO) qualifies.
+static bool definition_doublet_aufbau(const Catalog& s, int scheme, const char* def) {
+    if (def == nullptr) return false;
+    const char* p = std::strstr(def, "Phi_D");
+    if (p == nullptr || !definition_placement_at(p + 4)) return true;
+    for (int d = 0; d < s.n_doublet_templates(); ++d) {
+        const DoubletTemplate& t = s.doublet_templates()[d];
+        if (t.scheme == scheme) return p[5] == static_cast<char>('a' + doublet_aufbau_slot(t));
+    }
+    return false;
+}
+
 // Scheme-token selection over the scanned block, taking the union over the
 // listed schemes, read off each config's ConfigMeta:
 //   single-scheme:N = the configs of scheme N, plus the spin-projected base
 //   mixed-scheme:N  = the single-excitation configs of scheme N (one Psi_1 or
 //                     Psi_2 unit at most), every open-shell-singlet config
 //                     (Psi_1 units only) and the base
-//   SA default      = the configs of scheme N with no Psi_2 unit and one Psi_1
-//                     unit at most, of a type without a triplet word ('T'), the
-//                     doublet unit at its aufbau placement (no "_D<x>" token)
+//   SA default      = the PPS and open-shell singlets (no Psi_2 unit, at most one Psi_1
+//                     unit, type without a triplet word 'T', no "_D<x>" label token) of
+//                     either kind:
+//                       - configs of scheme N;
+//                       - spin-projected configs whose definition is one product of the
+//                         unit windows of scheme N, with the doublet at its aufbau
+//                         placement.
 static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
                                             const std::vector<int>& schemes,
                                             const std::string& token) {
@@ -2079,6 +2138,9 @@ static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
                                std::to_string(scheme) + " is outside [0, " +
                                std::to_string(n_schemes) + ") of this catalog.");
     const auto [begin, end] = name_scan_range(s);
+    std::vector<std::vector<std::string>> windows;
+    if (mode == SchemeMode::SaDefault)
+        for (int scheme : schemes) windows.push_back(scheme_windows(s, scheme));
     std::vector<int> out;
     for (int K = begin; K < end; ++K) {
         const ConfigMeta& m = s.config_meta(K);
@@ -2096,7 +2158,14 @@ static std::vector<int> expand_scheme_token(const Catalog& s, SchemeMode mode,
                 break;
             case SchemeMode::SaDefault: {
                 const char* type = s.config_type_name(K);
-                keep = in_scheme && m.n_psi2 == 0 && m.n_psi1 <= 1 && type != nullptr &&
+                bool scheme_product = in_scheme;
+                if (sps) {
+                    const char* def = s.config_definition(K);
+                    const auto w = definition_windows(def);
+                    for (size_t i = 0; i < schemes.size() && !scheme_product; ++i)
+                        scheme_product = w == windows[i] && definition_doublet_aufbau(s, schemes[i], def);
+                }
+                keep = scheme_product && m.n_psi2 == 0 && m.n_psi1 <= 1 && type != nullptr &&
                        std::strchr(type, 'T') == nullptr &&
                        doublet_placement_pos(s.config_label(K)) == std::string::npos;
                 break;

@@ -560,7 +560,7 @@ const DoubletTemplate* Cassette::doublet(int scheme) const {
 }
 int Cassette::doublet_aufbau_slot(int scheme) const {
     const DoubletTemplate* d = doublet(scheme);
-    return d != nullptr && is_hole_unit(*d) ? d->orb_n - 1 : 0;
+    return d != nullptr ? studio::doublet_aufbau_slot(*d) : 0;
 }
 IntSpan Cassette::doublet_orbitals(int scheme) const {
     const DoubletTemplate* d = doublet(scheme);

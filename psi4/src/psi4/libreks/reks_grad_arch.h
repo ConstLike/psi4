@@ -55,53 +55,6 @@ namespace grad {
 /// all-2-orbital catalog.
 bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units = {});
 
-// d(one factor) / d x_{comp} of the FON DOF (gen, g, comp), width = geminal_width[g];
-// zero when no value of the factor reads (gen, g).
-// Radical: d/dx sqrt(prod_j v_j) = 0.5/sqrt(prod) * sum_j (dv_j/dx) prod_{k!=j} v_k.
-// Interp: d/dx f(P) = f'(P) dP/dx, P = prod over the two-orbital window.
-template <typename FonsT>
-inline double grad_fon_factor_deriv(const OccupationFactor& f, const FonValue* fv,
-                                    const int* value_ref, int gen, int g, int comp, int width,
-                                    const FonsT& fons,
-                                    double (*f_interp)(double),
-                                    double (*df_interp)(double)) {
-    switch (f.kind) {
-        case kFactorLinear: {
-            const FonValue& s = fv[value_ref[f.value_ref]];
-            return fon_value_dof_deriv(s, gen, g, comp, width);
-        }
-        case kFactorRadical: {
-            const int n = f.window_n;
-            double r = 1.0;
-            for (int j = 0; j < n; ++j)
-                r *= fon_value_at(fv[value_ref[f.window_off + j]], fons);
-            double dr = 0.0;
-            for (int j = 0; j < n; ++j) {
-                const FonValue& sj = fv[value_ref[f.window_off + j]];
-                const double dvj = fon_value_dof_deriv(sj, gen, g, comp, width);
-                if (dvj == 0.0) continue;
-                double rest = 1.0;
-                for (int k = 0; k < n; ++k)
-                    if (k != j) rest *= fon_value_at(fv[value_ref[f.window_off + k]], fons);
-                dr += dvj * rest;
-            }
-            // The radical's derivative at r = 0 is taken as 0, as in the factor jet.
-            if (dr == 0.0 || r <= 0.0) return 0.0;
-            return 0.5 / std::sqrt(r) * dr;
-        }
-        default: {                                   // kFactorInterp
-            double P = 1.0, dP = 0.0;                // Horner fold, sub-factors linear
-            for (int j = 0; j < f.window_n; ++j) {
-                const FonValue& s = fv[value_ref[f.window_off + j]];
-                double vs = fon_value_at(s, fons);
-                double ds = fon_value_dof_deriv(s, gen, g, comp, width);
-                dP = dP * vs + P * ds;               // uses old P
-                P  = P  * vs;
-            }
-            return df_interp(P) * dP;
-        }
-    }
-}
 
 /// FON DOF (gen, g, comp) -> flat response-variable index v, -1 for a DOF that is
 /// no variable (a frozen pinned DOF, a geminal without variables); the
@@ -204,9 +157,10 @@ inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, cons
                                   const int* value_ref, const FonVarIndex& index,
                                   const FonsT& fons,
                                   double (*f_interp)(double),
-                                  double (*df_interp)(double),
+                                  FJet (*f_jet)(double),
                                   FonDerivCache& out) {
     const int nf = n_factor < 0 ? 0 : n_factor;
+    const DerivCtx ctx{f_interp, f_jet, index.width.data()};
     out.row_ptr.assign(static_cast<size_t>(nf) + 1, 0);
     out.var.clear();
     out.d.clear();
@@ -231,8 +185,7 @@ inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, cons
             }
             for (int v : vars) {
                 const FonVarIndex::Dof& x = index.var[v];
-                const double dv = grad_fon_factor_deriv(f, fv, value_ref, x.gen, x.g, x.comp,
-                                                        x.width, fons, f_interp, df_interp);
+                const double dv = fon_factor_jet(f, fv, value_ref, fons, x.gen, x.g, x.comp, ctx).d1;
                 if (dv == 0.0) continue;
                 out.var.push_back(v);
                 out.d.push_back(dv);

@@ -31,6 +31,7 @@
 #include "reks_layout_hash.h"  // generated: REKS_FOR_BLOCK
 
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -61,7 +62,9 @@ struct GeminalFON {
     /// n[i] = occupation of the geminal's i-th orbital in GeminalTemplate window order
     /// (not the global active index); sum_i n[i] = 2, tail beyond width is 0.
     std::array<double, kMaxGemOrb> n{};
-    /// Width-2 geminals only: the tail is left untouched, so sum_i n[i] = 2 breaks for width > 2.
+    /// s[i] = +-1 root sign of the i-th orbital, same order as n: FON atom a_i = s[i] sqrt(n[i]).
+    std::array<double, kMaxGemOrb> s{};
+    /// Width-2 geminals only: leaves s and the tail of n untouched, so sum_i n[i] = 2 breaks for width > 2.
     void set_pair(double x) { n[0] = x; n[1] = 2.0 - x; }
 };
 
@@ -287,6 +290,20 @@ struct DoubletTemplate {
 template <class Row>
 inline bool is_hole_unit(const Row& t) {
     return t.orb_n >= 2 && t.n_electrons > t.orb_n;
+}
+
+/// Window slot of a doublet's aufbau placement: electron doublet 0 (first orbital), hole
+/// doublet orb_n - 1 (last orbital).
+inline int doublet_aufbau_slot(const DoubletTemplate& d) { return is_hole_unit(d) ? d.orb_n - 1 : 0; }
+
+/// Default root signs of a geminal in unit order (catalog layout): electron
+/// (+1, -1, ..., -1), hole (-1, ..., -1, +1); the tail beyond the width is +1.
+inline std::array<double, kMaxGemOrb> default_root_signs(const GeminalTemplate& t) {
+    std::array<double, kMaxGemOrb> s;
+    s.fill(1.0);
+    const bool hole = is_hole_unit(t);
+    for (int i = 0; i < t.orb_n; ++i) s[i] = (hole ? i == t.orb_n - 1 : i == 0) ? 1.0 : -1.0;
+    return s;
 }
 
 /// Allowed (n_electrons, orb_n) of a geminal row: n in {2, 2K-2}, K >= 2.
@@ -1391,9 +1408,16 @@ int find_config_index(const Catalog& s, const std::string& name);
 /// placement of the doublet unit) in a config label; npos when the label carries none.
 size_t doublet_placement_pos(const char* label);
 
-/// Default SA pool of shelf sector b, run K in config order: the scheme-0 configs with no
-/// doubly excited unit and at most one open-shell singlet unit, of a type without a
-/// triplet word, the doublet unit at its aufbau placement (PPS + OSS of scheme 0).
+/// True when p points at the doublet placement "D<x>(" of a definition's "Phi_D<x>(..."
+/// (x one lowercase letter: the placement slot); false for the SOMO "D(".
+inline bool definition_placement_at(const char* p) {
+    return p[0] == 'D' && std::islower(static_cast<unsigned char>(p[1])) && p[2] == '(';
+}
+
+/// Default SA pool of shelf sector b, run K in config order: PPS + OSS of scheme 0, i.e.
+/// configs with no doubly excited unit and at most one open-shell singlet unit, of a type
+/// without a triplet word, the doublet unit at its aufbau placement, that are scheme-0
+/// configs or spin-projected configs defined as one product of the scheme-0 units.
 std::vector<int> default_sa_pool(const Catalog& s, int b);
 
 /// config_label of the bound sector joined as "NAME1, NAME2, ..." in catalog order.

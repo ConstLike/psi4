@@ -668,7 +668,7 @@ std::string config_excitation(const studio::Cassette& c, int K,
     for (size_t pos = def.find(key); pos != std::string::npos; pos = def.find(key, pos)) {
         pos += key.size();
         if (def.compare(pos, 2, "D(") == 0) continue;  // the SOMO doublet excites nothing
-        if (def[pos] == 'D' && std::islower(static_cast<unsigned char>(def[pos + 1])) && def[pos + 2] == '(') {
+        if (studio::definition_placement_at(def.c_str() + pos)) {
             // Doublet Phi_Dx(window): off its aufbau orbital u (electron: first, hole: last) the
             // electron moves u -> x, the hole x -> u, i.e. the electron x -> u.
             const size_t close = def.find(')', pos);
@@ -860,7 +860,8 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
         // determinant |A;B| of the two-electron form becomes |A u C ; B u C|, C = U \ (A u B),
         // so |p,p_| -> |(U\p) ; (U\p)|.
         const char v = hole ? 'h' : 'n';
-        auto sign = [&](int p) { return (hole ? p == K : p == 1) ? '+' : '-'; };
+        const auto rs = studio::default_root_signs(studio::GeminalTemplate{0, 0, K, hole ? 2 * K - 2 : 2});
+        auto sign = [&](int p) { return rs[p - 1] > 0 ? '+' : '-'; };
         // Determinant string: alpha orbitals ascending, then beta orbitals ascending (suffix _).
         auto det = [&](int a, int b) {
             std::vector<int> alpha, beta;
