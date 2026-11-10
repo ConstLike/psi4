@@ -1445,6 +1445,12 @@ std::string fon_array_name(int gen) {
     return std::string("REKS ") + up + "_FON";
 }
 
+// fon_array_name with the trailing "FON" replaced by "ROOT SIGNS".
+std::string root_sign_array_name(int gen) {
+    std::string name = fon_array_name(gen);
+    return name.replace(name.size() - 3, 3, "ROOT SIGNS");
+}
+
 std::string fon_channel_name(int gen, int run_sector, int scheme, bool hole) {
     std::string s(1, hole && gen == 0 ? 'h' : generation_letter(gen));
     if (scheme >= 0) s += std::to_string(scheme);

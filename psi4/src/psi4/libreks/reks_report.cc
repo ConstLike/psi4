@@ -851,17 +851,16 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
             continue;
         }
         // Width K over orbitals (p1..pK), pairs k = 1..C, C = K(K-1)/2, lexicographic (i,j), i < j;
-        // signs s = (+1, -1, ..., -1) of the closed-shell root.
-        //   Phi_S0      = sum_p s_p sqrt(n_p / 2) |p,p_|
-        //   Phi_Sk      = sqrt(n_j / 2) |i,i_| - s_i s_j sqrt(n_i / 2) |j,j_|,  norm (n_i + n_j) / 2
+        // signed FON amplitudes a_p = s_p sqrt(n_p), s_p the root signs of the geminal.
+        //   Phi_S0      = sum_p a_p / sqrt(2) |p,p_|
+        //   Phi_Sk      = sqrt(n_j / 2) |i,i_| - s_i s_j sqrt(n_i / 2) |j,j_|
+        //               = s_j (a_j |i,i_| - a_i |j,j_|) / sqrt(2),  norm (n_i + n_j) / 2
         //   Phi_S(C+k)  = (|i,j_| + |j,i_|) / sqrt(2)
         //   Phi_Tko     = (|i,j_| - |j,i_|) / sqrt(2)   [M_S = 0]
-        // Hole geminal (2K-2 electrons): variable h_p, signs s = (-1, ..., -1, +1), and every
-        // determinant |A;B| of the two-electron form becomes |A u C ; B u C|, C = U \ (A u B),
-        // so |p,p_| -> |(U\p) ; (U\p)|.
+        // Hole geminal (2K-2 electrons): variable h_p, a_p = s_p sqrt(h_p), and every determinant
+        // |A;B| of the two-electron form becomes |A u C ; B u C|, C = U \ (A u B), U = {p1..pK}, so
+        // |p,p_| -> |(U\p) ; (U\p)|.
         const char v = hole ? 'h' : 'n';
-        const auto rs = studio::default_root_signs(studio::GeminalTemplate{0, 0, K, hole ? 2 * K - 2 : 2});
-        auto sign = [&](int p) { return rs[p - 1] > 0 ? '+' : '-'; };
         // Determinant string: alpha orbitals ascending, then beta orbitals ascending (suffix _).
         auto det = [&](int a, int b) {
             std::vector<int> alpha, beta;
@@ -894,16 +893,16 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
         for (int k = 0; k < C; ++k)
             append_printf(plist, "%s%c = (p%d,p%d)", k ? ", " : "", 'a' + k, pairs[k].first, pairs[k].second);
         put("        Orbital pair x of the configs OSSx, DESx, Tx: %s\n", plist.c_str());
+        put("        Signed FON amplitude a_p = s_p * sqrt(%c_p), s_p = +1 or -1 the root sign of orbital p\n", v);
         buf += "        Singlet, closed shell\n";
         for (int p = 1; p <= K; ++p)
-            put("          %-12s%c %c1/sqrt(2.0) * sqrt(%c_p%d) * %s\n", p == 1 ? "Phi_S0" : "", p == 1 ? '=' : ' ',
-                sign(p), v, p, det(p, p).c_str());
+            put("          %-12s%c +1/sqrt(2.0) * a_p%d * %s\n", p == 1 ? "Phi_S0" : "", p == 1 ? '=' : ' ', p,
+                det(p, p).c_str());
         for (int k = 0; k < C; ++k) {
             const auto [i, j] = pairs[k];
-            const char sj = sign(i) == sign(j) ? '-' : '+';
             const std::string name = "Phi_S" + std::to_string(k + 1);
-            put("          %-12s= +1/sqrt(2.0) * sqrt(%c_p%d) * %s\n", name.c_str(), v, j, det(i, i).c_str());
-            put("          %-12s  %c1/sqrt(2.0) * sqrt(%c_p%d) * %s    norm (%c_p%d + %c_p%d)/2\n", "", sj, v, i,
+            put("          %-12s= s_p%d * ( +1/sqrt(2.0) * a_p%d * %s\n", name.c_str(), j, j, det(i, i).c_str());
+            put("          %-12s           -1/sqrt(2.0) * a_p%d * %s )    norm (%c_p%d + %c_p%d)/2\n", "", i,
                 det(j, j).c_str(), v, i, v, j);
         }
         buf += "        Singlet open-shell\n";

@@ -1121,8 +1121,9 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         record("REKS NCORE", ncore_mat);
     }
 
-    // Per generation: a K-suffixed FON array (rows = free occupations n[0..w-2]) and
-    // a META array (rows = scheme, then the geminal's orbitals), taken from this run
+    // Per generation: a K-suffixed FON array (rows = free occupations n[0..w-2]), a
+    // META array (rows = scheme, then the geminal's orbitals) and a ROOT SIGNS array
+    // (rows = signs s[0..w-1]), taken from this run
     // sector's SI-relaxed FON snapshot; geminal templates are variant-global.
     {
         const int ng = sa_cassette.n_geminals();
@@ -1139,8 +1140,11 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
             // Sector s populates only its own generations; skip layers it leaves empty.
             if (static_cast<int>(si_fons.layers[gen].size()) < ng) continue;
             const std::string base = reks::studio::fon_array_name(gen);
+            const std::string sign_base = reks::studio::root_sign_array_name(gen);
             auto fon_si = std::make_shared<Matrix>(base + suf, max_free, ng);
             auto fon_si_meta = std::make_shared<Matrix>(base + " META" + suf, 1 + max_orb, ng);
+            // Root signs s[0..w-1] per geminal; unused cells pad 0.
+            auto sign_si = std::make_shared<Matrix>(sign_base + suf, max_orb, ng);
             for (int g = 0; g < ng; ++g) {
                 const auto& tpl = sa_cassette.geminal_templates()[g];
                 const auto& fon = si_fons.layers[gen][g];
@@ -1150,9 +1154,11 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
                 fon_si_meta->set(0, 0, g, static_cast<double>(tpl.scheme));
                 for (int r = 0; r < max_orb; ++r)
                     fon_si_meta->set(0, 1 + r, g, r < w ? static_cast<double>(sa_cassette.geminal_orbital(g, r)) : -1.0);
+                for (int r = 0; r < max_orb; ++r) sign_si->set(0, r, g, r < w ? fon.s[r] : 0.0);
             }
             wfn.set_array_variable(report::sector_psivar_name(s, base + suf), fon_si);
             wfn.set_array_variable(report::sector_psivar_name(s, base + " META" + suf), fon_si_meta);
+            wfn.set_array_variable(report::sector_psivar_name(s, sign_base + suf), sign_si);
         }
     }
 }

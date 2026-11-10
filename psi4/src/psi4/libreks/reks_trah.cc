@@ -88,6 +88,18 @@ void TrahDriver::configure() {
     nc_step_ = false;
 }
 
+void TrahDriver::reset_history() {
+    // Clears the previous-step record; no predicted reduction is carried over.
+    state_.prev_energy = 0.0;
+    state_.prev_gnorm_sq = 0.0;
+    state_.prev_pred_gnorm_sq = 0.0;
+    state_.prev_pred_orb = 0.0;
+    state_.prev_pred_fon.clear();
+    state_.prev_pred_cross.clear();
+    state_.prev_pred_energy_decrease = 0.0;
+    state_.prev_nc_step = false;
+}
+
 void TrahDriver::step(TrahStepContext& ctx) {
     timer_on("REKS: combined_step");
     ScopedStage _ss_cs(ctx.stage, "combined_step");

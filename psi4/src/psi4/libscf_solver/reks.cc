@@ -1089,9 +1089,12 @@ void REKS::finalize() {
                 if (n == 0) continue;
                 const std::string base =
                     sector_psivar_name(s, reks::studio::fon_array_name(gen));
+                const std::string sign_name =
+                    sector_psivar_name(s, reks::studio::root_sign_array_name(gen));
                 // Rows sized to the widest geminal: the width-1 free occupations
                 // n[0..w-2] per geminal (dependent n[w-1] = 2 - sum), meta
-                // [scheme, orb_0..orb_{w-1}]; unused cells pad -1.
+                // [scheme, orb_0..orb_{w-1}]; unused cells pad -1. Root signs
+                // s[0..w-1] per geminal; unused cells pad 0.
                 int max_free = 1, max_orb = 2;
                 for (int k = 0; k < n; ++k) {
                     const int w = sa_cassette_.geminal_width(act[k]);
@@ -1100,6 +1103,7 @@ void REKS::finalize() {
                 }
                 auto fon_mat  = std::make_shared<Matrix>(base, max_free, n);
                 auto fon_meta = std::make_shared<Matrix>(base + " META", 1 + max_orb, n);
+                auto sign_mat = std::make_shared<Matrix>(sign_name, max_orb, n);
                 for (int k = 0; k < n; ++k) {
                     const int g = act[k];
                     const auto& tmpl = sa_cassette_.geminal_templates()[g];
@@ -1112,9 +1116,12 @@ void REKS::finalize() {
                         fon_meta->set(0, 1 + r, k,
                                       r < w ? static_cast<double>(sa_cassette_.geminal_orbital(g, r))
                                             : -1.0);
+                    for (int r = 0; r < max_orb; ++r)
+                        sign_mat->set(r, k, r < w ? reel_.fon_state[s].layers[gen][g].s[r] : 0.0);
                 }
                 set_array_variable(base, fon_mat);
                 set_array_variable(base + " META", fon_meta);
+                set_array_variable(sign_name, sign_mat);
             }
         }
         set_scalar_variable("REKS N ACTIVE ELECTRONS",
@@ -1731,17 +1738,28 @@ std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
     if (!catalog_.loaded()) return key;
     const auto& gems = sa_cassette_.geminals_active_gen(0);
     const auto& layer = sa_fons().layers[0];
-    constexpr int kWidthStride = 64;
+    // key = (w * kPatternStride + pattern) * kRankStride + rank; pattern < 2^(kMaxGemOrb - 1).
+    constexpr int kRankStride = 64;
+    constexpr int kPatternStride = 1 << (reks::studio::kMaxGemOrb - 1);
     for (int u = 0; u < static_cast<int>(gems.size()); ++u) {
         const auto span = sa_cassette_.geminal_orbital_span(gems[u]);
         const int w = static_cast<int>(span.size());
         const auto& n = layer[gems[u]].n;
+        const auto& s = layer[gems[u]].s;
         // rank[i] = number of orbitals of the geminal with a larger occupation (ties: lower i).
+        std::vector<int> rank(w, 0), by_rank(w);
         for (int i = 0; i < w; ++i) {
-            int rank = 0;
             for (int j = 0; j < w; ++j)
-                if (n[j] > n[i] || (n[j] == n[i] && j < i)) ++rank;
-            key[span[i]] = w * kWidthStride + rank;
+                if (n[j] > n[i] || (n[j] == n[i] && j < i)) ++rank[i];
+            by_rank[rank[i]] = i;
+        }
+        // Canonical pattern id: the signs in rank order times the sign of the rank-0 slot, bit r - 1
+        // set for a - at rank r >= 1.
+        int pattern = 0;
+        for (int r = 1; r < w; ++r)
+            if (s[by_rank[r]] * s[by_rank[0]] < 0.0) pattern |= 1 << (r - 1);
+        for (int i = 0; i < w; ++i) {
+            key[span[i]] = (w * kPatternStride + pattern) * kRankStride + rank[i];
             if (unit) (*unit)[span[i]] = u;
         }
     }
@@ -5457,21 +5475,32 @@ void REKS::form_G() {
         reks::report::print_sa_diagnostics(report_frame(), iteration_, trace_);
     }
 
-    // TRAH moves the FONs in its own step (weights refreshed only); otherwise one FON Newton step.
+    // TRAH moves the FONs in its own step (root sign choice and weights only); otherwise one FON
+    // Newton step with the root sign choice inside. A changed pattern redefines the objective.
     const bool trah_owns_fon = trah_live();
+    bool pattern_changed = false;
     if (trah_owns_fon) {
         fon_step_->mark_seeded();
+        reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
+        fon_step_->choose_root_signs(ctx);
+        pattern_changed = ctx.pattern_changed;
+        if (pattern_changed) trah_->reset_history();
         compute_weighting_factors();
     } else {
         timer_on("REKS: gvb_fon_step");
         ScopedStage _ss_gfs(reports(4) ? &scf_iter_times_ : nullptr, "gvb_fon_step");
         reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
         const bool relaxed = fon_step_->relax(ctx);
+        pattern_changed = ctx.pattern_changed;
         // Microstate densities, Focks and energies in the relabelled columns.
         if (ctx.swapped) evaluate_frame();
         if (relaxed) compute_weighting_factors();
         if (ctx.swapped && gvb_) gvb_->note_swaps();
         timer_off("REKS: gvb_fon_step");
+    }
+    if (pattern_changed) {
+        root_sign_change_iter_ = iteration_;
+        fock_definition_changed();
     }
 
     if (use_gvb_diis_ && reports(4)) {
@@ -6703,6 +6732,7 @@ double REKS::active_pr_min() const {
 bool REKS::geminal_deloc_start() {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     geminal_deloc_C0_ = Ca_->clone();
+    geminal_deloc_signs0_ = reks::capture_root_signs(reel_, sa_cassette_, fon_blocks_);
     geminal_deloc_E0_ = energies_["REKS SA"];
 
     auto pidx = [n_act](int i, int j) {
@@ -6808,6 +6838,7 @@ bool REKS::geminal_deloc_finish(bool converged) {
     }
     if (keep) return false;
     restart_orbital_solvers(geminal_deloc_C0_);
+    reks::restore_root_signs(reel_, sa_cassette_, fon_blocks_, geminal_deloc_signs0_);
     return true;
 }
 
@@ -7071,10 +7102,13 @@ void REKS::restart_orbital_solvers(const SharedMatrix& C) {
     format_guess();
     form_D();
     iteration_ = -1;
+    root_sign_change_iter_ = -1;
 }
 
-// True while TRAH is on a negative-curvature step or GVB-DIIS is confirming or has just landed.
+// True on an iteration that changed a root sign pattern, while TRAH is on a negative-curvature step,
+// or while GVB-DIIS is confirming or has just landed.
 bool REKS::convergence_held() const {
+    if (root_sign_change_iter_ == iteration_) return true;
     if (trah_live() && trah_->negative_curvature_step()) return true;
     return gvb_ && gvb_->active() && (gvb_->gate_confirm_pending() || gvb_->landed_iter() == iteration_);
 }

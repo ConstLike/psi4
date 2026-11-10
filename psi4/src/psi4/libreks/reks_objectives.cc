@@ -264,7 +264,7 @@ std::vector<double> fon_init_from_ci(int s,
 
     if (static_cast<int>(cs_indices.size()) != N) {
         if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d Expected %d CS microstates (U=%d), found %zu; returning FON=1.0\n",
+            outfile->Printf("  [CI-INIT] iter=%d Expected %d CS microstates (U=%d), found %zu; returning FON=2/w\n",
                             iteration, N, U, cs_indices.size());
         return equal_occupancy();
     }
@@ -333,7 +333,7 @@ std::vector<double> fon_init_from_ci(int s,
     }
     if (all_weak) {
         if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d All couplings below threshold; defaulting to FON=1.0 (diradical)\n",
+            outfile->Printf("  [CI-INIT] iter=%d All couplings below threshold; defaulting to FON=2/w (diradical)\n",
                             iteration);
         return equal_occupancy();
     }
@@ -362,7 +362,7 @@ std::vector<double> fon_init_from_ci(int s,
     int info = C_DSYEV('V', 'L', N, H.data(), N, w.data(), work.data(), lwork);
     if (info != 0) {
         if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d dsyev failed (info=%d), returning FON=1.0\n", iteration, info);
+            outfile->Printf("  [CI-INIT] iter=%d dsyev failed (info=%d), returning FON=2/w\n", iteration, info);
         return equal_occupancy();
     }
 

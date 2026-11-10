@@ -39,12 +39,13 @@
 namespace psi {
 namespace reks {
 
-/// CI-based FON initialization over run sector s's microstates. Every active
-/// n-geminal is a 2-electron GVB pair (no SOMO). Returns a vector sized
-/// sa_cassette.geminals_active(s, 0).size() (entry i = FON of active geminal
-/// sa_cassette.geminals_active(s, 0)[i]) in [eps, 2-eps]; diradical (all
-/// couplings weak), unresolved closed-shell GVB structure and a failed
-/// eigensolve return all-1.0.
+/// CI-based FON initialization of generation 0 over run sector s's microstates.
+/// Returns the free occupations n_0..n_{w-2} of every active geminal of
+/// sa_cassette.geminals_active(s, 0) in that order (hole occupations h for a hole
+/// geminal), sum_g (w_g - 1) entries, each in [eps, 2-eps]; a geminal with weak
+/// couplings is localized on its reference slot (pair occupation 2 - (w_g-1) eps).
+/// Diradical (all geminals weak), unresolved closed-shell GVB structure and a failed
+/// eigensolve return the equal occupancy 2 / w_g.
 /// narrate = false suppresses report output.
 std::vector<double> fon_init_from_ci(int s,
                                      const studio::Cassette&      sa_cassette,

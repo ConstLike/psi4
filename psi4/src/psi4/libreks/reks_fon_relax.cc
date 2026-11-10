@@ -37,9 +37,11 @@
 #include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -162,6 +164,133 @@ std::vector<int> primary_K(const studio::Cassette& si_cassette, const SideOps& s
     return primary;
 }
 
+// Evaluation state of one group objective on one thread's scratch: derivatives cached at
+// x_swept; S_E = sum_L |C_L dE_L| of the last energy evaluation, at x_E.
+struct GroupEval {
+    std::vector<double> x_swept;
+    std::vector<double> x_E;
+    double S_E = 0.0;
+};
+
+// E_K(x) - E_ref = sum_L C_L^{K}(x) dE_L[L] of group (K, gs) on side.gen over sc.snap (its root
+// signs included), L over Ls = K's microstate writes. sc, ev and the arguments outlive the result.
+FONObjective group_objective(const studio::Cassette& si_cassette, int K, const std::vector<int>& gs,
+                             const SideOps& side, const std::vector<double>& dE_L, const studio::IntSpan& Ls,
+                             const std::vector<studio::FonDof>& dofs, SeedScratch& sc, GroupEval& ev) {
+    const int M = static_cast<int>(dofs.size());
+    const int gen = side.gen;
+    // dC[d]/d2C[d]: first/second derivative of C_K[L] wrt DOF d.
+    if (static_cast<int>(sc.dC.size()) < M) sc.dC.resize(M);
+    if (static_cast<int>(sc.d2C.size()) < M) sc.d2C.resize(M);
+
+    auto write_t = [&si_cassette, &gs, &side, &sc](const std::vector<double>& x) {
+        write_free_fons(side.fons(sc.snap), si_cassette, gs, x);
+    };
+    // Recomputes dC/d2C only if x != x_swept; assumes write_t(x) already ran.
+    auto sweep = [&si_cassette, &dofs, &sc, &ev, K, gen, M](const std::vector<double>& x) {
+        if (ev.x_swept == x) return;
+        for (int d = 0; d < M; ++d)
+            si_cassette.compute_weight_derivs(gen, K, dofs[d].g, dofs[d].comp, sc.snap, sc.dC[d], sc.d2C[d]);
+        ev.x_swept = x;
+    };
+
+    FONObjective obj;
+    obj.ndim = M;
+    obj.energy = [&si_cassette, &dE_L, &Ls, &sc, &ev, write_t, K](const std::vector<double>& x) {
+        write_t(x);
+        si_cassette.compute_C_L(K, sc.snap, sc.C_K);
+        double E = 0.0, S = 0.0;
+        for (int L : Ls) {
+            const double t = sc.C_K[L] * dE_L[L];
+            E += t;
+            S += std::abs(t);
+        }
+        ev.x_E = x;
+        ev.S_E = S;
+        return E;
+    };
+    obj.energy_scale = [energy = obj.energy, &ev](const std::vector<double>& x) {
+        if (ev.x_E != x) energy(x);
+        return ev.S_E;
+    };
+    obj.gradient = [&dE_L, &Ls, &sc, write_t, sweep, M](const std::vector<double>& x) {
+        write_t(x);
+        sweep(x);
+        std::vector<double> grad(M, 0.0);
+        for (int d = 0; d < M; ++d) {
+            double dE = 0.0;
+            for (int L : Ls) dE += sc.dC[d][L] * dE_L[L];
+            grad[d] = dE;
+        }
+        return grad;
+    };
+    obj.hessian = [&si_cassette, &dE_L, &Ls, &dofs, &sc, write_t, sweep, K, gen, M](const std::vector<double>& x) {
+        write_t(x);
+        sweep(x);
+        std::vector<double> H(static_cast<size_t>(M) * M, 0.0);
+        for (int d = 0; d < M; ++d) {
+            double d2E = 0.0;
+            for (int L : Ls) d2E += sc.d2C[d][L] * dE_L[L];
+            H[static_cast<size_t>(d) * M + d] = d2E;
+        }
+        for (int d = 0; d < M; ++d) {
+            for (int e = d + 1; e < M; ++e) {
+                si_cassette.compute_mixed_weight_derivs(K, gen, dofs[d].g, dofs[d].comp, gen, dofs[e].g,
+                                                        dofs[e].comp, sc.snap, sc.d2C_mixed);
+                double d2E_de = 0.0;
+                for (int L : Ls) d2E_de += sc.d2C_mixed[L] * dE_L[L];
+                H[static_cast<size_t>(d) * M + e] = d2E_de;
+                H[static_cast<size_t>(e) * M + d] = d2E_de;
+            }
+        }
+        return H;
+    };
+    return obj;
+}
+
+// Projected Newton solve of group (K, gs) from every seed, the seeds shared out over the threads,
+// each on its own scratch snapshot (root signs as the scratch holds them).
+std::vector<MicroSolverResult> solve_seeds(const studio::Cassette& si_cassette, int K, const std::vector<int>& gs,
+                                           const SideOps& side, const std::vector<double>& dE_L,
+                                           const std::vector<std::vector<double>>& seeds,
+                                           const MicroSolverConfig& mcfg, std::vector<SeedScratch>& scratch) {
+    // C_L and its derivatives vanish outside config_dep(K).microstate_writes.
+    const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
+    const std::vector<studio::FonDof> dofs = fon_dofs(si_cassette, gs);
+    const int M = static_cast<int>(dofs.size());
+
+    // Every objective call opens with write_t, so seeds are independent.
+    const int n_seeds = static_cast<int>(seeds.size());
+    std::vector<MicroSolverResult> results(static_cast<size_t>(n_seeds));
+    std::vector<std::exception_ptr> errors(static_cast<size_t>(n_seeds));
+#pragma omp parallel num_threads(std::min(static_cast<int>(scratch.size()), n_seeds))
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        GroupEval ev;
+        const FONObjective obj = group_objective(si_cassette, K, gs, side, dE_L, Ls, dofs, scratch[tid], ev);
+
+        // Seed cost varies by an order of magnitude with how far the corner sits from
+        // the minimum, so the seeds are handed out one at a time.
+#pragma omp for schedule(dynamic, 1)
+        for (int s = 0; s < n_seeds; ++s) {
+            try {
+                FONMicroSolver solver(M);
+                results[s] = solver.solve(obj, seeds[s], mcfg);
+            } catch (...) {
+                errors[s] = std::current_exception();
+            }
+        }
+    }
+    // A solver failure leaves the region as data; the lowest-index seed's is raised,
+    // as a serial seed loop would.
+    for (const std::exception_ptr& e : errors)
+        if (e) std::rethrow_exception(e);
+    return results;
+}
+
 // M-dimensional NR (M = free FON DOFs of gs) for one primary-K group (K, gs) on generation side.gen.
 // Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over the per-geminal 2-electron simplex;
 // L runs over K's microstate writes (C_L^{K} = 0 elsewhere). Coordinates are the free
@@ -169,8 +298,14 @@ std::vector<int> primary_K(const studio::Cassette& si_cassette, const SideOps& s
 // dependent n[w-1] = 2 - sum_{c<w-1} n[c] recomputed on every write (pair geminal:
 // x = n[0], n[1] = 2 - x). Simplex-vertex multistart (each geminal's w corners inset
 // kSeedInset, cartesian product, + the current point) with the projected Newton solver
-// enforcing the simplex; keeps the lowest-energy result. Returns max_d |x_new - x_old|;
-// residual receives the KKT residual of the winning seed.
+// enforcing the simplex; keeps the lowest-energy result.
+//
+// Root sign pattern of every geminal of gs wider than 2: each other pattern (anchor fixed) is
+// solved from the same seeds, its lowest converged result a candidate; a candidate replaces the
+// kept pattern when its E is lower by more than the energy resolution at the kept minimum.
+// Coordinate sweeps over the wide geminals repeat until one changes no pattern. The winner's
+// (n, s) is written into snap. Returns max_d |x_new - x_old|; residual receives the KKT residual
+// of the winning seed.
 double run_nd_group(const studio::Cassette&      si_cassette,
                     int                        K,
                     const std::vector<int>&    gs,
@@ -183,8 +318,6 @@ double run_nd_group(const studio::Cassette&      si_cassette,
                     double&                    residual) {
     const int N   = static_cast<int>(gs.size());
     const int gen = side.gen;
-    // C_L and its derivatives vanish outside config_dep(K).microstate_writes.
-    const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
 
     const std::vector<studio::FonDof> dofs = fon_dofs(si_cassette, gs);
     const int M = static_cast<int>(dofs.size());
@@ -215,112 +348,8 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         return s;
     };
 
-    // Every objective call opens with write_t, so seeds are independent; each thread
-    // carries its own snapshot and derivative scratch.
     const int n_seeds = static_cast<int>(seeds.size());
-    std::vector<MicroSolverResult> results(static_cast<size_t>(n_seeds));
-    std::vector<std::exception_ptr> errors(static_cast<size_t>(n_seeds));
-#pragma omp parallel num_threads(std::min(static_cast<int>(scratch.size()), n_seeds))
-    {
-        int tid = 0;
-#ifdef _OPENMP
-        tid = omp_get_thread_num();
-#endif
-        SeedScratch& sc = scratch[tid];
-        studio::FONSnapshot& snap_t = sc.snap;
-        std::vector<double>& C_K = sc.C_K;
-        std::vector<double>& d2C_mixed = sc.d2C_mixed;
-        // dC[d]/d2C[d]: first/second derivative of C_K[L] wrt DOF d.
-        if (static_cast<int>(sc.dC.size()) < M) sc.dC.resize(M);
-        if (static_cast<int>(sc.d2C.size()) < M) sc.d2C.resize(M);
-        std::vector<std::vector<double>>& dC = sc.dC;
-        std::vector<std::vector<double>>& d2C = sc.d2C;
-        std::vector<double> x_swept;
-        // S_E = sum_L |C_L dE_L| of the last energy evaluation, at x_E.
-        std::vector<double> x_E;
-        double S_E = 0.0;
-
-        auto write_t = [&](const std::vector<double>& x) {
-            write_free_fons(side.fons(snap_t), si_cassette, gs, x);
-        };
-        // Recomputes dC/d2C only if x != x_swept; assumes write_t(x) already ran.
-        auto sweep = [&](const std::vector<double>& x) {
-            if (x_swept == x) return;
-            for (int d = 0; d < M; ++d)
-                si_cassette.compute_weight_derivs(gen, K, dofs[d].g, dofs[d].comp, snap_t, dC[d],
-                                                  d2C[d]);
-            x_swept = x;
-        };
-
-        FONObjective obj;
-        obj.ndim = M;
-        obj.energy = [&](const std::vector<double>& x) {
-            write_t(x);
-            si_cassette.compute_C_L(K, snap_t, C_K);
-            double E = 0.0, S = 0.0;
-            for (int L : Ls) {
-                const double t = C_K[L] * dE_L[L];
-                E += t;
-                S += std::abs(t);
-            }
-            x_E = x;
-            S_E = S;
-            return E;
-        };
-        obj.energy_scale = [&obj, &x_E, &S_E](const std::vector<double>& x) {
-            if (x_E != x) obj.energy(x);
-            return S_E;
-        };
-        obj.gradient = [&](const std::vector<double>& x) {
-            write_t(x);
-            sweep(x);
-            std::vector<double> grad(M, 0.0);
-            for (int d = 0; d < M; ++d) {
-                double dE = 0.0;
-                for (int L : Ls) dE += dC[d][L] * dE_L[L];
-                grad[d] = dE;
-            }
-            return grad;
-        };
-        obj.hessian = [&](const std::vector<double>& x) {
-            write_t(x);
-            sweep(x);
-            std::vector<double> H(static_cast<size_t>(M) * M, 0.0);
-            for (int d = 0; d < M; ++d) {
-                double d2E = 0.0;
-                for (int L : Ls) d2E += d2C[d][L] * dE_L[L];
-                H[static_cast<size_t>(d) * M + d] = d2E;
-            }
-            for (int d = 0; d < M; ++d) {
-                for (int e = d + 1; e < M; ++e) {
-                    si_cassette.compute_mixed_weight_derivs(K, gen, dofs[d].g, dofs[d].comp, gen,
-                                                            dofs[e].g, dofs[e].comp, snap_t,
-                                                            d2C_mixed);
-                    double d2E_de = 0.0;
-                    for (int L : Ls) d2E_de += d2C_mixed[L] * dE_L[L];
-                    H[static_cast<size_t>(d) * M + e] = d2E_de;
-                    H[static_cast<size_t>(e) * M + d] = d2E_de;
-                }
-            }
-            return H;
-        };
-
-        // Seed cost varies by an order of magnitude with how far the corner sits from
-        // the minimum, so the seeds are handed out one at a time.
-#pragma omp for schedule(dynamic, 1)
-        for (int s = 0; s < n_seeds; ++s) {
-            try {
-                FONMicroSolver solver(M);
-                results[s] = solver.solve(obj, seeds[s], mcfg);
-            } catch (...) {
-                errors[s] = std::current_exception();
-            }
-        }
-    }
-    // A solver failure leaves the region as data; the lowest-index seed's is raised,
-    // as a serial seed loop would.
-    for (const std::exception_ptr& e : errors)
-        if (e) std::rethrow_exception(e);
+    const auto results = solve_seeds(si_cassette, K, gs, side, dE_L, seeds, mcfg, scratch);
 
     if (report::reports(4)) {
         const std::string g_str = join_ints(gs);
@@ -342,9 +371,84 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
     }
 
-    const MicroSolverResult& win = multistart_winner(results, side, K, gs, E_ref);
-    const std::vector<double>& best_x = win.fon;
-    residual = win.residual;
+    const MicroSolverResult& win0 = multistart_winner(results, side, K, gs, E_ref);
+    std::vector<double> best_x = win0.fon;
+    double best_E = win0.energy;
+    residual = win0.residual;
+
+    // Root sign choice over the wide geminals of the group; the scratch snapshots carry the kept
+    // signs between candidates.
+    std::vector<int> wide;
+    for (int g : gs)
+        if (si_cassette.geminal_width(g) > 2) wide.push_back(g);
+    if (!wide.empty()) {
+        const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
+        // Energy resolution of the group objective at the kept minimum, scratch[0] holding its signs.
+        auto resolution_at = [&](const std::vector<double>& x, double E) {
+            GroupEval ev;
+            const FONObjective obj = group_objective(si_cassette, K, gs, side, dE_L, Ls, dofs, scratch[0], ev);
+            return FONMicroSolver::energy_resolution(obj, x, E);
+        };
+        auto set_signs = [&](int g, const RootSigns& s) {
+            for (SeedScratch& sc : scratch) side.fons(sc.snap)[g].s = s;
+        };
+        std::vector<RootSigns> s_kept(wide.size()), s_entry(wide.size()), s_other(wide.size());
+        std::vector<double> E_other(wide.size());
+        for (size_t i = 0; i < wide.size(); ++i) s_kept[i] = s_entry[i] = side.fons(snap)[wide[i]].s;
+        double dE_res = resolution_at(best_x, best_E);
+
+        // Sweep geminals until stable: a sign code replaces the kept one when its best converged
+        // energy is lower by more than dE_res; E_other[i] is the lowest rejected energy.
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t i = 0; i < wide.size(); ++i) {
+                const int g = wide[i];
+                const int w = si_cassette.geminal_width(g);
+                const bool hole = si_cassette.is_hole(g);
+                E_other[i] = std::numeric_limits<double>::infinity();
+                unsigned kept_code = root_sign_code(s_kept[i], w, hole);
+                RootSigns probe{};
+                for (unsigned code = 0; code < (1u << (w - 1)); ++code) {
+                    if (code == kept_code) continue;
+                    set_root_sign_code(probe, w, hole, code);
+                    set_signs(g, probe);
+                    const auto res = solve_seeds(si_cassette, K, gs, side, dE_L, seeds, mcfg, scratch);
+                    const MicroSolverResult* best = nullptr;
+                    for (const auto& r : res)
+                        if (r.converged && (!best || r.energy < best->energy)) best = &r;
+                    if (!best) continue;
+                    if (best->energy < best_E - dE_res) {
+                        best_x = best->fon;
+                        best_E = best->energy;
+                        residual = best->residual;
+                        s_kept[i] = probe;
+                        kept_code = code;
+                        dE_res = resolution_at(best_x, best_E);
+                        changed = true;
+                    } else if (best->energy < E_other[i]) {
+                        E_other[i] = best->energy;
+                        s_other[i] = probe;
+                    }
+                }
+                set_signs(g, s_kept[i]);
+            }
+        }
+
+        for (size_t i = 0; i < wide.size(); ++i) {
+            const int g = wide[i];
+            side.fons(snap)[g].s = s_kept[i];
+            if (report::reports(4)) {
+                const int w = si_cassette.geminal_width(g);
+                const bool has_other = std::isfinite(E_other[i]);
+                outfile->Printf("  [ROOT-SIGN] fon_relax %s config=%d geminal=%d K=%d s=(%s) E=% .10f | best other "
+                                "s=(%s) dE=% .3e change=%s\n",
+                                side.name.c_str(), K, g, w, root_sign_string(s_kept[i], w).c_str(), best_E + E_ref,
+                                has_other ? root_sign_string(s_other[i], w).c_str() : "none",
+                                has_other ? E_other[i] - best_E : 0.0, s_kept[i] != s_entry[i] ? "yes" : "no");
+            }
+        }
+    }
+
     write_free_fons(side.fons(snap), si_cassette, gs, best_x);
     double max_delta = 0.0;
     for (int d = 0; d < M; ++d) max_delta = std::max(max_delta, std::abs(best_x[d] - x_old[d]));

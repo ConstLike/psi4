@@ -123,6 +123,8 @@ foreach(test_name aediis-1
                   reks-unit-kinds
                   reks-unit-kinds-molecules
                   reks-odd-spaces
+                  reks-root-signs
+                  reks-root-signs-two-geminals
                   reks-shared-core-xc
                   reks-misc
                   reks-geminal-deloc

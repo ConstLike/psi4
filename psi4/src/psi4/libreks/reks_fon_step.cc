@@ -31,6 +31,7 @@
 #include "reks_gradient_engine.h"
 #include "reks_math.h"
 #include "reks_objectives.h"
+#include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_simplex.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -51,15 +52,15 @@ using report::reports;
 
 namespace {
 
-// Apply perm to the occupations of every run sector's and generation's geminal sharing g0's
-// orbital span, leaving the Ca columns alone. perm indexes geminal_orbital_span(g0) positions:
-// new slot k takes old slot perm[k].
+// Apply perm to the occupations and root signs of every run sector's and generation's geminal
+// sharing g0's orbital span, leaving the Ca columns alone, then anchor the signs. perm indexes
+// geminal_orbital_span(g0) positions: new slot k takes old slot perm[k].
 void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
-    // The catalog weights are a symmetric function of the occupations (per-pair
-    // f(n_i*n_j)), and orbital labels are shared across generations: co-permuting every
-    // generation on this span leaves E_SA and its gradient invariant. The shared span
-    // identifies the co-permuted geminals, and the columns they name belong to every run
-    // sector alike, so all sectors follow.
+    // The catalog weights are a symmetric function of the signed amplitudes a_p = s_p sqrt(n_p)
+    // (per-pair s_p s_q f(n_p n_q)), and orbital labels are shared across generations:
+    // co-permuting (n, s) of every generation on this span leaves E_SA and its gradient
+    // invariant, and so does the anchor product. The shared span identifies the co-permuted
+    // geminals, and the columns they name belong to every run sector alike, so all sectors follow.
     const auto& cass = ctx.sa_cassette;
     const auto& span = cass.geminal_orbital_span(g0);
     const int w = span.size();
@@ -69,7 +70,10 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
             for (int gg : cass.geminals_active(sec, gen)) {
                 const auto gs = cass.geminal_orbital_span(gg);
                 if (gs.size() != w || !std::is_permutation(gs.begin(), gs.end(), span.begin())) continue;
-                apply_perm(ctx.reel.fon_state[sec].layers[gen][gg].n.data(), perm, w);
+                auto& cell = ctx.reel.fon_state[sec].layers[gen][gg];
+                apply_perm(cell.n.data(), perm, w);
+                apply_perm(cell.s.data(), perm, w);
+                anchor_root_signs(cell.s, w, cass.is_hole(gg));
                 if (gen >= 1 && reports(4))
                     outfile->Printf(
                         "  [GVB-FON] iter=%d %s-geminal %d occupations synced with geminal %d relabel\n",
@@ -78,7 +82,7 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
 }
 
 // Relabel the orbitals of geminal g0 (any width w) by perm: new orbital k = old orbital perm[k]
-// of its span, for the Ca columns and the n[] of every generation's geminal on that span.
+// of its span, for the Ca columns and the (n, s) of every generation's geminal on that span.
 // The energy is invariant.
 void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
     const auto& span = ctx.sa_cassette.geminal_orbital_span(g0);
@@ -114,6 +118,13 @@ void relabel_descending(FonStepContext& ctx, const char* what) {
     }
 }
 
+// True when a geminal of gems is wider than 2.
+bool any_wide(const studio::Cassette& cass, const std::vector<int>& gems) {
+    for (int g : gems)
+        if (cass.geminal_width(g) > 2) return true;
+    return false;
+}
+
 }  // namespace
 
 void FonStep::configure(const MicroSolverConfig& cfg, double boundary_skin) {
@@ -144,112 +155,43 @@ bool FonStep::relax(FonStepContext& ctx) {
             return true;
         }
 
-        // Boundary basins are typically wrong-character traps before the
-        // orbitals adapt, so the candidate scan below keeps the interior minimum.
-        const MicroSolverConfig init_cfg = cfg_;
-
-        const double bnd_skin = boundary_skin_;
-
-        // Per-sector gen-0 seed: multi-start (all-1.0, GVB-PP CI, and the per-geminal
-        // simplex vertices when any geminal is wider than 2), preferring the interior
-        // minimum over a boundary basin.
+        // Per-sector gen-0 seed: multi-start over seed_starts, preferring the interior
+        // minimum over a boundary basin (boundary basins are typically wrong-character traps
+        // before the orbitals adapt), then the root sign choice.
         for (int sec = 0; sec < n_sec; ++sec) {
             const auto& gen0 = cass.geminals_active(sec, 0);
-            const int P_s = static_cast<int>(gen0.size());
-            if (P_s == 0) continue;
+            if (gen0.empty()) continue;
             const int n_dof_s = n_free_fon_dofs(sec, 0, cass);
 
             if (reports(4) && n_sec > 1)
                 outfile->Printf("  [GVB-FON] iter=%d sector %d init\n", iteration, sec);
 
+            const std::vector<double> x0 = fon_vector(reel, cass, sec, 0);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
             auto obj  = build_geminal_objective(sec, 0, cass, snap, reel.E_L);
-            FONMicroSolver init_solver(n_dof_s);
+            const MicroSolverConfig init_blk_cfg = block_config(ctx, sec, 0, /*seed=*/true);
 
-            MicroSolverConfig init_blk_cfg = init_cfg;
-            init_blk_cfg.blocks =
-                fon_block_specs(cass, sec, 0, init_blk_cfg.lower_bound, init_blk_cfg.upper_bound);
+            auto starts = seed_starts(ctx, sec, 0);
 
-            // Boundary: a free occupation within bnd_skin of 0 or 2, or the dependent occupation
-            // 2 - sum of a wide geminal's free occupations within bnd_skin of 0.
-            auto is_boundary = [&](const std::vector<double>& f) {
-                for (int p = 0; p < n_dof_s; ++p)
-                    if (std::min(f[p], 2.0 - f[p]) <= bnd_skin) return true;
-                for (const FonBlockSpec& b : init_blk_cfg.blocks) {
-                    if (b.width < 2) continue;
-                    double sum = 0.0;
-                    for (int c = 0; c < b.width; ++c) sum += f[b.offset + c];
-                    if (2.0 - sum <= bnd_skin) return true;
-                }
-                return false;
-            };
-
-            std::vector<std::vector<double>> starts;
-            starts.push_back(std::vector<double>(n_dof_s, 1.0));
-            // CI seed holds width-1 values per geminal; used only when its size equals n_dof_s.
-            auto fon_ci = fon_init_from_ci(sec, cass, reel.E_L, iteration, /*narrate=*/false);
-            if (static_cast<int>(fon_ci.size()) == n_dof_s) {
-                bool different = false;
-                for (int p = 0; p < n_dof_s; ++p)
-                    if (std::abs(fon_ci[p] - 1.0) > 1e-6) { different = true; break; }
-                if (different) starts.push_back(fon_ci);
-            }
-            // Simplex-vertex seeds: product over geminals g of the width_g vertices of the
-            // 2-electron simplex (free vars n[0..w-2]) -> prod_g width_g starts of length
-            // n_dof_s. Skipped when all widths are 2 (vertices = interval endpoints).
-            bool any_wide_geminal = false;
-            for (int g : gen0)
-                if (cass.geminal_width(g) > 2) { any_wide_geminal = true; break; }
-            if (any_wide_geminal) {
-                std::vector<int> widths;
-                for (int g : gen0) widths.push_back(cass.geminal_width(g));
-                for (auto& s : simplex::simplex_vertex_product(widths, simplex::kSeedInset))
-                    starts.push_back(std::move(s));
-            }
-
-            std::vector<double> best_interior_fon;
-            double best_interior_E = std::numeric_limits<double>::infinity();
-            std::vector<double> best_any_fon = starts[0];
-            double best_any_E = std::numeric_limits<double>::infinity();
-            int best_idx_any = -1, best_idx_int = -1;
-            for (size_t st = 0; st < starts.size(); ++st) {
-                auto res = init_solver.solve(obj, starts[st], init_blk_cfg);
-                double E_try = obj.energy(res.fon);
-                bool boundary = is_boundary(res.fon);
-                if (reports(4)) {
-                    outfile->Printf("  [GVB-FON] iter=%d multi-start %zu: start=(", iteration, st);
-                    for (int p = 0; p < n_dof_s; ++p)
-                        outfile->Printf("%.4f%s", starts[st][p], p + 1 < n_dof_s ? "," : "");
-                    outfile->Printf(") -> FON=(");
-                    for (int p = 0; p < n_dof_s; ++p)
-                        outfile->Printf("%.6f%s", res.fon[p], p + 1 < n_dof_s ? "," : "");
-                    outfile->Printf(") E=%.10f%s\n", E_try, boundary ? " [boundary]" : "");
-                }
-                if (E_try < best_any_E) {
-                    best_any_E = E_try;
-                    best_any_fon = res.fon;
-                    best_idx_any = static_cast<int>(st);
-                }
-                if (!boundary && E_try < best_interior_E) {
-                    best_interior_E = E_try;
-                    best_interior_fon = res.fon;
-                    best_idx_int = static_cast<int>(st);
-                }
-            }
-            std::vector<double> best_fon = best_interior_fon.empty() ? best_any_fon : best_interior_fon;
-            double best_E = best_interior_fon.empty() ? best_any_E : best_interior_E;
-            int best_idx = best_interior_fon.empty() ? best_idx_any : best_idx_int;
+            BlockMinimum win = minimize_block(ctx, obj, starts, init_blk_cfg, /*seed=*/true, x0,
+                                              /*require_converged=*/false, reports(4));
             if (reports(4) && starts.size() > 1) {
                 outfile->Printf("  [GVB-FON] iter=%d multi-start picked branch %d (E=%.10f, %s)\n",
-                                iteration, best_idx, best_E,
-                                best_interior_fon.empty() ? "no interior found, using best E" : "interior preferred");
+                                iteration, win.start, win.E,
+                                win.b ? "no interior found, using best E" : "interior preferred");
             }
 
-            set_fon_vector(reel, cass, sec, 0, best_fon);
+            if (any_wide(cass, gen0)) {
+                starts.insert(starts.begin(), x0);
+                if (choose_block_pattern(ctx, sec, 0, /*seed=*/true, x0, init_blk_cfg, starts, win))
+                    ctx.pattern_changed = true;
+            }
+
+            set_fon_vector(reel, cass, sec, 0, win.fon);
             if (reports(4)) {
                 outfile->Printf("  [GVB-FON] iter=%d init: FON=(", iteration);
                 for (int p = 0; p < n_dof_s; ++p)
-                    outfile->Printf("%.6f%s", best_fon[p], p + 1 < n_dof_s ? "," : "");
+                    outfile->Printf("%.6f%s", win.fon[p], p + 1 < n_dof_s ? "," : "");
                 outfile->Printf(")\n");
             }
         }
@@ -259,9 +201,6 @@ bool FonStep::relax(FonStepContext& ctx) {
         initialized_ = true;
         return true;
     }
-
-    // Box [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
-    const double fon_upper = cfg_.upper_bound;
 
     // Per-(sector, generation) joint Newton-Raphson over the block's FONs, including the
     // within-block off-diagonal FON-FON Hessian (compute_mixed_weight_derivs). The FON-FON
@@ -273,40 +212,32 @@ bool FonStep::relax(FonStepContext& ctx) {
             outfile->Printf("  [GVB-FON] iter=%d sector %d\n", iteration, sec);
         for (int gen = 0; gen < n_gen; ++gen) {
             const auto& gem = cass.geminals_active(sec, gen);
-            const int Pg = static_cast<int>(gem.size());
-            if (Pg == 0) continue;  // no active geminals: skip the zero-dim DSYEV.
+            if (gem.empty()) continue;  // no active geminals: skip the zero-dim DSYEV.
             const int n_dof_gen = n_free_fon_dofs(sec, gen, cass);
 
-            const double lo = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
-            std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
-
+            const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
             auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L);
+            const MicroSolverConfig cfg = block_config(ctx, sec, gen, /*seed=*/false);
 
-            FONMicroSolver solver(n_dof_gen);
-            MicroSolverConfig cfg = cfg_;
-            cfg.lower_bound = lo;
-            cfg.collect_history = reports(5);
-            cfg.blocks = fon_block_specs(cass, sec, gen, lo, cfg.upper_bound);
+            BlockMinimum win = minimize_block(ctx, obj, {x0}, cfg, /*seed=*/false, x0,
+                                              /*require_converged=*/false, false);
 
-            auto res = solver.solve(obj, x0, cfg);
-
-            // Snap to the boundary only on a fresh crossing (per free DOF).
-            for (int k = 0; k < n_dof_gen; ++k) {
-                if (res.fon[k] >= fon_upper && x0[k] < fon_upper)
-                    res.fon[k] = fon_upper;
-                if (res.fon[k] <= lo && x0[k] > lo)
-                    res.fon[k] = lo;
+            if (any_wide(cass, gem)) {
+                auto starts = seed_starts(ctx, sec, gen);
+                starts.insert(starts.begin(), x0);
+                if (choose_block_pattern(ctx, sec, gen, /*seed=*/false, x0, cfg, starts, win))
+                    ctx.pattern_changed = true;
             }
 
-            set_fon_vector(reel, cass, sec, gen, res.fon);
+            set_fon_vector(reel, cass, sec, gen, win.fon);
 
             if (reports(4)) {
                 const std::string chan = studio::fon_channel_name(gen, sec);
                 outfile->Printf("  [GVB-FON] iter=%d %s-NR_iters=%d %s-FON=(",
-                                iteration, chan.c_str(), res.nr_iterations, chan.c_str());
+                                iteration, chan.c_str(), win.nr_iterations, chan.c_str());
                 for (int k = 0; k < n_dof_gen; ++k)
-                    outfile->Printf("%.8f%s", res.fon[k], k + 1 < n_dof_gen ? ", " : "");
+                    outfile->Printf("%.8f%s", win.fon[k], k + 1 < n_dof_gen ? ", " : "");
                 outfile->Printf(") %s-prev=(", chan.c_str());
                 for (int k = 0; k < n_dof_gen; ++k)
                     outfile->Printf("%.8f%s", x0[k], k + 1 < n_dof_gen ? ", " : "");
@@ -319,6 +250,235 @@ bool FonStep::relax(FonStepContext& ctx) {
     relabel_descending(ctx, "relabel");
 
     return true;
+}
+
+bool FonStep::choose_root_signs(FonStepContext& ctx) {
+    const auto& cass = ctx.sa_cassette;
+    auto& reel = ctx.reel;
+
+    const auto& sa_micro = cass.microstates();
+    if (sa_micro.empty() || std::abs(reel.E_L[sa_micro.front()]) < constants::ENERGY_THRESHOLD) return false;
+
+    const bool seed = !choice_seeded_;
+    choice_seeded_ = true;
+    const int n_gen = seed ? 1 : cass.n_generations();
+    for (int sec = 0; sec < cass.n_sectors(); ++sec)
+        for (int gen = 0; gen < n_gen; ++gen) {
+            const auto& gem = cass.geminals_active(sec, gen);
+            if (!any_wide(cass, gem)) continue;
+
+            const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
+            auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
+            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L);
+            const MicroSolverConfig cfg = block_config(ctx, sec, gen, seed);
+            auto starts = seed_starts(ctx, sec, gen);
+
+            BlockMinimum win = seed ? minimize_block(ctx, obj, starts, cfg, true, x0, false, false)
+                                    : minimize_block(ctx, obj, {x0}, cfg, false, x0, false, false);
+            starts.insert(starts.begin(), x0);
+            if (choose_block_pattern(ctx, sec, gen, seed, x0, cfg, starts, win)) {
+                set_fon_vector(reel, cass, sec, gen, win.fon);
+                ctx.pattern_changed = true;
+            }
+        }
+    return true;
+}
+
+MicroSolverConfig FonStep::block_config(const FonStepContext& ctx, int sec, int gen, bool seed) const {
+    MicroSolverConfig cfg = cfg_;
+    // seed: box [margin, 2 - margin]; otherwise [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
+    if (!seed) {
+        cfg.lower_bound = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
+        cfg.collect_history = reports(5);
+    }
+    cfg.blocks = fon_block_specs(ctx.sa_cassette, sec, gen, cfg.lower_bound, cfg.upper_bound);
+    return cfg;
+}
+
+std::vector<std::vector<double>> FonStep::seed_starts(const FonStepContext& ctx, int sec, int gen) const {
+    const auto& cass = ctx.sa_cassette;
+    const auto& gems = cass.geminals_active(sec, gen);
+    const int n_dof = n_free_fon_dofs(sec, gen, cass);
+    // Starts: all-ones, the CI-derived FON (gen 0 only, when it differs), then simplex vertices.
+    const std::vector<double> fon_ci =
+        gen == 0 ? fon_init_from_ci(sec, cass, ctx.reel.E_L, ctx.iteration, /*narrate=*/false) : std::vector<double>{};
+    std::vector<std::vector<double>> starts;
+    starts.push_back(std::vector<double>(n_dof, 1.0));
+    if (static_cast<int>(fon_ci.size()) == n_dof) {
+        bool different = false;
+        for (int p = 0; p < n_dof; ++p)
+            if (std::abs(fon_ci[p] - 1.0) > 1e-6) { different = true; break; }
+        if (different) starts.push_back(fon_ci);
+    }
+    // Simplex-vertex seeds: product over geminals g of the width_g vertices of the 2-electron
+    // simplex (free vars n[0..w-2]) -> prod_g width_g starts of length n_dof. Skipped when all
+    // widths are 2 (vertices = interval endpoints).
+    if (any_wide(cass, gems)) {
+        std::vector<int> widths;
+        for (int g : gems) widths.push_back(cass.geminal_width(g));
+        for (auto& s : simplex::simplex_vertex_product(widths, simplex::kSeedInset)) starts.push_back(std::move(s));
+    }
+    return starts;
+}
+
+FonStep::BlockMinimum FonStep::minimize_block(const FonStepContext& ctx, const FONObjective& obj,
+                                              const std::vector<std::vector<double>>& starts,
+                                              const MicroSolverConfig& cfg, bool seed,
+                                              const std::vector<double>& x0, bool require_converged,
+                                              bool narrate) const {
+    const int n = obj.ndim;
+    const double bnd_skin = boundary_skin_;
+    // Boundary: a free occupation within bnd_skin of 0 or 2, or the dependent occupation
+    // 2 - sum of a wide geminal's free occupations within bnd_skin of 0.
+    auto is_boundary = [&](const std::vector<double>& f) {
+        for (int p = 0; p < n; ++p)
+            if (std::min(f[p], 2.0 - f[p]) <= bnd_skin) return true;
+        for (const FonBlockSpec& b : cfg.blocks) {
+            if (b.width < 2) continue;
+            double sum = 0.0;
+            for (int c = 0; c < b.width; ++c) sum += f[b.offset + c];
+            if (2.0 - sum <= bnd_skin) return true;
+        }
+        return false;
+    };
+
+    FONMicroSolver solver(n);
+    BlockMinimum best_any, best_interior;
+    if (!require_converged) best_any.fon = starts[0];
+    best_any.b = seed ? 1 : 0;
+    for (size_t st = 0; st < starts.size(); ++st) {
+        auto res = solver.solve(obj, starts[st], cfg);
+        // Non-seed: snap to the boundary only on a fresh crossing from x0 (per free DOF).
+        if (!seed)
+            for (int k = 0; k < n; ++k) {
+                if (res.fon[k] >= cfg.upper_bound && x0[k] < cfg.upper_bound) res.fon[k] = cfg.upper_bound;
+                if (res.fon[k] <= cfg.lower_bound && x0[k] > cfg.lower_bound) res.fon[k] = cfg.lower_bound;
+            }
+        const double E = obj.energy(res.fon);
+        const bool boundary = seed && is_boundary(res.fon);
+        if (narrate) {
+            outfile->Printf("  [GVB-FON] iter=%d multi-start %zu: start=(", ctx.iteration, st);
+            for (int p = 0; p < n; ++p) outfile->Printf("%.4f%s", starts[st][p], p + 1 < n ? "," : "");
+            outfile->Printf(") -> FON=(");
+            for (int p = 0; p < n; ++p) outfile->Printf("%.6f%s", res.fon[p], p + 1 < n ? "," : "");
+            outfile->Printf(") E=%.10f%s\n", E, boundary ? " [boundary]" : "");
+        }
+        if (require_converged && !res.converged) continue;
+        auto take = [&](BlockMinimum& m) {
+            m.fon = res.fon;
+            m.E = E;
+            m.start = static_cast<int>(st);
+            m.nr_iterations = res.nr_iterations;
+        };
+        if (E < best_any.E) take(best_any);
+        if (!boundary && E < best_interior.E) take(best_interior);
+    }
+    BlockMinimum& best = best_interior.found() ? best_interior : best_any;
+    if (best.found()) best.dE_res = FONMicroSolver::energy_resolution(obj, best.fon, best.E);
+    return best;
+}
+
+bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool seed, const std::vector<double>& x0,
+                                   const MicroSolverConfig& cfg, const std::vector<std::vector<double>>& starts,
+                                   BlockMinimum& win) {
+    const auto& cass = ctx.sa_cassette;
+    auto& layer = ctx.reel.fon_state[sec].layers[gen];
+    const auto& gem = cass.geminals_active(sec, gen);
+
+    // Wide geminals of the block with their offsets in the block FON vector (cfg.blocks follows
+    // geminals_active order), their kept signs, and per geminal the lowest other pattern of the
+    // last sweep.
+    std::vector<int> wide, wide_off;
+    for (size_t k = 0; k < gem.size(); ++k)
+        if (cass.geminal_width(gem[k]) > 2) {
+            wide.push_back(gem[k]);
+            wide_off.push_back(cfg.blocks[k].offset);
+        }
+    const int n_wide = static_cast<int>(wide.size());
+    std::vector<RootSigns> s_kept(n_wide), s_entry(n_wide), s_other(n_wide);
+    std::vector<double> E_other(n_wide);
+    for (int i = 0; i < n_wide; ++i) s_kept[i] = s_entry[i] = layer[wide[i]].s;
+    const BlockMinimum entry = win;
+
+    // (b, E) of cand below that of win: b lower, or b equal and E lower by more than win's resolution.
+    auto lower_key = [](const BlockMinimum& cand, const BlockMinimum& w) {
+        return cand.b < w.b || (cand.b == w.b && cand.E < w.E - w.dE_res);
+    };
+
+    // won[i]: a candidate pattern of geminal i replaced the kept minimum in this step.
+    std::vector<char> won(n_wide, 0);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int i = 0; i < n_wide; ++i) {
+            const int g = wide[i];
+            const int w = cass.geminal_width(g);
+            const bool hole = cass.is_hole(g);
+            E_other[i] = std::numeric_limits<double>::infinity();
+            unsigned kept_code = root_sign_code(s_kept[i], w, hole);
+            for (unsigned code = 0; code < (1u << (w - 1)); ++code) {
+                if (code == kept_code) continue;
+                auto snap = std::make_shared<studio::FONSnapshot>(ctx.reel.fon_state[sec]);
+                for (int j = 0; j < n_wide; ++j) snap->layers[gen][wide[j]].s = s_kept[j];
+                set_root_sign_code(snap->layers[gen][g].s, w, hole, code);
+                const auto s_cand = snap->layers[gen][g].s;
+                // One objective per pattern: its derivative memo is keyed on x, not on s.
+                auto obj = build_geminal_objective(sec, gen, cass, snap, ctx.reel.E_L);
+                BlockMinimum cand = minimize_block(ctx, obj, starts, cfg, seed, x0, /*require_converged=*/true, false);
+                if (!cand.found()) continue;
+                if (lower_key(cand, win)) {
+                    win = std::move(cand);
+                    s_kept[i] = s_cand;
+                    kept_code = code;
+                    won[i] = 1;
+                    changed = true;
+                } else if (cand.E < E_other[i]) {
+                    // The last sweep changes nothing, so its record is over the final pattern's others.
+                    E_other[i] = cand.E;
+                    s_other[i] = s_cand;
+                }
+            }
+        }
+    }
+
+    // Sweep ended on the entry pattern: restore the entry minimum.
+    const bool changed_any = s_kept != s_entry;
+    if (changed_any)
+        for (int i = 0; i < n_wide; ++i) layer[wide[i]].s = s_kept[i];
+    else
+        win = entry;
+
+    if (reports(4)) {
+        // Occupations of geminal g at win.fon: its free entries, then 2 - their sum.
+        for (int i = 0; i < n_wide; ++i) {
+            const int g = wide[i];
+            const int w = cass.geminal_width(g);
+            const int off = wide_off[i];
+            std::string n_str;
+            double sum = 0.0;
+            for (int c = 0; c < w - 1; ++c) {
+                sum += win.fon[off + c];
+                report::append_printf(n_str, "%s%.8f", c ? "," : "", win.fon[off + c]);
+            }
+            report::append_printf(n_str, ",%.8f", 2.0 - sum);
+            const bool has_other = std::isfinite(E_other[i]);
+            const char* change = s_kept[i] != s_entry[i] ? "yes" : won[i] ? "back" : "no";
+            outfile->Printf("  [ROOT-SIGN] iter=%d sector=%d gen=%d geminal=%d K=%d s=(%s) E=% .10f n=(%s) | best other "
+                            "s=(%s) dE=% .3e change=%s\n",
+                            ctx.iteration, sec, gen, g, w, root_sign_string(s_kept[i], w).c_str(), win.E,
+                            n_str.c_str(), has_other ? root_sign_string(s_other[i], w).c_str() : "none",
+                            has_other ? E_other[i] - win.E : 0.0, change);
+        }
+        if (!legend_printed_) {
+            legend_printed_ = true;
+            outfile->Printf(
+                "  [ROOT-SIGN] legend: s = root signs of the geminal's slots, FON atom a_p = s_p sqrt(n_p) (hole: "
+                "h_p); E, n = block minimum of the FON objective at the kept pattern; best other = lowest other "
+                "pattern, dE = its E - E; change = yes: pattern changed in this step, back: another pattern beat the "
+                "step's minimum and lost to the entry pattern from another start, the step's own minimum kept, "
+                "no: no other pattern beat the step's minimum.\n");
+        }
+    }
+    return changed_any;
 }
 
 }  // namespace reks

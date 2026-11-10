@@ -93,6 +93,7 @@ void GvbDiisDriver::execute_landed_rewind(GvbFockContext& ctx, GvbReportWitness 
     ctx.Cb->copy(gvb_best_Ca_);
     ctx.eps->copy(*gvb_best_eps_);
     restore_fons(ctx.reel, ctx.sa_cassette, ctx.fon_blocks, gvb_best_fons_);
+    restore_root_signs(ctx.reel, ctx.sa_cassette, ctx.fon_blocks, gvb_best_signs_);
     StepContext step_ctx;
     step_ctx.Ca = &ctx.Ca;
     step_ctx.Ca_ref = &Ca_ref_;
@@ -123,6 +124,7 @@ void GvbDiisDriver::clear_best() {
     gvb_best_Ca_.reset();
     gvb_best_eps_.reset();
     gvb_best_fons_.clear();
+    gvb_best_signs_.clear();
     gvb_best_engine_memento_ = EngineMemento{};
     diis_controller_.arm();
 }
@@ -425,6 +427,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
         else
             gvb_best_eps_->copy(*ctx.eps);
         gvb_best_fons_ = capture_fons(ctx.reel, ctx.sa_cassette, ctx.fon_blocks);
+        gvb_best_signs_ = capture_root_signs(ctx.reel, ctx.sa_cassette, ctx.fon_blocks);
         StepContext snap_ctx;
         snap_ctx.Ca_ref = &Ca_ref_;
         snap_ctx.cum_kappa = &orbital_diis_cum_kappa_;

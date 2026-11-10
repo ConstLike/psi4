@@ -502,9 +502,14 @@ class REKS : public HF {
     /// iteration, no READ FON guess, Ca_ = C, iteration_ = -1. The FON is relaxed from these orbitals.
     void restart_orbital_solvers(const SharedMatrix& C);
 
-    /// Geminal delocalization: converged orbitals and SA energy before the rotation.
+    /// Geminal delocalization: converged orbitals, root signs (as reks::capture_root_signs) and SA
+    /// energy before the rotation.
     SharedMatrix geminal_deloc_C0_;
+    std::vector<std::vector<std::array<double, reks::studio::kMaxGemOrb>>> geminal_deloc_signs0_;
     double geminal_deloc_E0_ = 0.0;
+
+    /// Iteration whose FON step changed a root sign pattern (-1: none).
+    int root_sign_change_iter_ = -1;
 
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
     double gorb_rms(double gorb_fro) const { return gorb_fro / nmopi_[0]; }

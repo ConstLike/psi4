@@ -228,6 +228,17 @@ struct MicroSolverResult {
 /// return converged = false.
 class FONMicroSolver {
 public:
+    /// Predicted |dE| below kEnergyResolution * eps * S(x) is not resolvable by an
+    /// energy comparison.
+    static constexpr double kEnergyResolution = 10.0;
+
+    /// kEnergyResolution * eps * S(x), E = obj.energy(x);
+    /// S = obj.energy_scale(x) if set, else max(1, |E|).
+    static double energy_resolution(const FONObjective& obj, const std::vector<double>& x, double E) {
+        const double scale = obj.energy_scale ? obj.energy_scale(x) : std::max(1.0, std::abs(E));
+        return kEnergyResolution * std::numeric_limits<double>::epsilon() * scale;
+    }
+
     explicit FONMicroSolver(int ndim) : ndim_(ndim) {}
 
     MicroSolverResult solve(const FONObjective& obj,
@@ -298,8 +309,7 @@ public:
                 result.nr_iterations = iter;
                 return result;
             }
-            const double scale = obj.energy_scale ? obj.energy_scale(x) : std::max(1.0, std::abs(E));
-            const double dE_res = kEnergyResolution * std::numeric_limits<double>::epsilon() * scale;
+            const double dE_res = energy_resolution(obj, x, E);
 
             double step_norm = step_full;
             if (std::abs(dE_full) < dE_res) {
@@ -363,9 +373,6 @@ private:
     int ndim_;
 
     static constexpr double kArmijo = 1e-4;
-    /// Predicted |dE| below kEnergyResolution * eps * S(x) is not resolvable by an
-    /// energy comparison.
-    static constexpr double kEnergyResolution = 10.0;
 
     /// W = facets active at x that the projection y = P(x - g) keeps.
     static void working_set(const std::vector<double>& x, const std::vector<double>& y,

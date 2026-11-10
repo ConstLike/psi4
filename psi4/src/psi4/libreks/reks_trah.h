@@ -53,7 +53,7 @@ struct TrahStepContext {
     const std::vector<studio::FonBlock>& fon_blocks;       ///< (sector, gen) blocks; offsets reassigned on a local copy
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
     double fon_margin;                                     ///< FON box [fon_lower or margin, 2 - margin]
-    SharedMatrix Ca;                                     ///< MO coefficients; active columns rotated in place
+    SharedMatrix Ca;                                       ///< MO coefficients; active columns rotated in place
     int Ncore;
     double x_alpha;                                        ///< hybrid exact-exchange coefficient
     bool read_guess;                                       ///< READ MO guess and a READ FON guess present on entry
@@ -92,6 +92,11 @@ class TrahDriver {
 
     /// One step: writes ctx.reel.fon_state and rotates the active columns of ctx.Ca.
     void step(TrahStepContext& ctx);
+
+    /// Objective redefined (root sign pattern changed): drops the previous step's energy, gradient
+    /// and predictions, so the next step does not update the trust radius from them; the trust
+    /// radius and the first-call seed flag stay.
+    void reset_history();
 
     /// The last step carried a component along a negative-curvature mode of the minimization block.
     [[nodiscard]] bool negative_curvature_step() const { return nc_step_; }

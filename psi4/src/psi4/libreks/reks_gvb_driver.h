@@ -40,6 +40,7 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/vector.h"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -202,10 +203,11 @@ class GvbDiisDriver {
     bool activation_gradient_ = false;          ///< ORBITAL activation also gated on ||g_orb||_F
 
     /// Best-iterate memento: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies,
-    /// FONs and engine frame form one snapshot, captured and restored together.
+    /// FONs, root signs and engine frame form one snapshot, captured and restored together.
     SharedMatrix gvb_best_Ca_;
     SharedVector gvb_best_eps_;
     std::vector<std::vector<double>> gvb_best_fons_;  ///< [block][i] as reks::capture_fons()
+    std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>> gvb_best_signs_;  ///< as reks::capture_root_signs()
     EngineMemento gvb_best_engine_memento_;
     double gvb_best_gorb_ = -1.0;               ///< -1 = no best captured yet
     bool gvb_prev_did_extrap_ = false;

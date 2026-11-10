@@ -58,6 +58,7 @@
 /// - H_of(b):    orbital x block-b-FON cross-coupling
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -152,6 +153,29 @@ inline void restore_fons(studio::Reel& reel, const studio::Cassette& sa_cassette
                          const std::vector<studio::FonBlock>& blocks, const std::vector<std::vector<double>>& fons) {
     for (size_t b = 0; b < fons.size() && b < blocks.size(); ++b)
         set_fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen, fons[b]);
+}
+
+/// Root signs indexed by FON block: entry b = the s arrays of the active geminals of
+/// (blocks[b].s, blocks[b].gen), in geminals_active order.
+inline std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>> capture_root_signs(
+    const studio::Reel& reel, const studio::Cassette& sa_cassette, const std::vector<studio::FonBlock>& blocks) {
+    std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>> out(blocks.size());
+    for (size_t b = 0; b < blocks.size(); ++b) {
+        const auto& layer = reel.fon_state[blocks[b].s].layers[blocks[b].gen];
+        for (int g : sa_cassette.geminals_active(blocks[b].s, blocks[b].gen)) out[b].push_back(layer[g].s);
+    }
+    return out;
+}
+
+/// Inverse of capture_root_signs over the blocks both carry.
+inline void restore_root_signs(studio::Reel& reel, const studio::Cassette& sa_cassette,
+                               const std::vector<studio::FonBlock>& blocks,
+                               const std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>>& signs) {
+    for (size_t b = 0; b < signs.size() && b < blocks.size(); ++b) {
+        auto& layer = reel.fon_state[blocks[b].s].layers[blocks[b].gen];
+        const auto& gems = sa_cassette.geminals_active(blocks[b].s, blocks[b].gen);
+        for (size_t k = 0; k < gems.size() && k < signs[b].size(); ++k) layer[gems[k]].s = signs[b][k];
+    }
 }
 
 /// Result of combined gradient+Hessian computation.

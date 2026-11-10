@@ -1389,6 +1389,9 @@ std::string fon_channel_name(int gen, int run_sector, int scheme = -1, bool hole
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
 
+/// fon_array_name(gen) with "FON" -> "ROOT SIGNS": "REKS ROOT SIGNS", "REKS M_ROOT SIGNS", ...
+std::string root_sign_array_name(int gen);
+
 /// True iff a catalog file for (N, M[, units]) is installed, whole or per manifold
 /// (filename probe; the spin manifolds are resolved in make_catalog).
 bool variant_supported(int N, int M, const UnitSpec& units = {});

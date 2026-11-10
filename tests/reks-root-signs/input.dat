@@ -1,0 +1,163 @@
+#! REKS root sign pattern of a wide geminal chosen variationally inside the FON step: H4 rhombus a = 2.0 A, 90 deg, cc-pVDZ, HF, from RHF orbitals. Hole geminal h3 (reks43_uh3) and electron geminal u4 (reks24_u4), GVB-DIIS and TRAH: E_SA, FONs, the chosen pattern ("REKS ROOT SIGNS", default (--+) / (+---) loses), anchor slot +1, the pattern re-chosen from converged orbitals on restart, SI-relaxed patterns, SI roots, h3 SI gradients S0/S1 (delta 0.4) and NAC S0/S1 (delta 1e12) against FD-confirmed references (the FD checks are kept commented), PPS-only sqrt limit: pattern = signs of the lowest eigenvector of the closed-shell hole block.
+
+import numpy as np
+
+ref = {                                                                                    #TEST
+    "uh3 E_SA": -1.699212472715,                                                           #TEST
+    "uh3 h": [0.028526551111, 0.401290299476],                                             #TEST
+    "uh3 S PPS1+OSS": [-1.868746780387, -1.793693169805, -1.584191224426, -1.550218716242],  #TEST
+    "uh3 S full": [-1.868746780387, -1.793693169805, -1.755767763090, -1.584191224426,      #TEST
+                   -1.550218716242, -1.455621027337],                                      #TEST
+    "uh3 g.v": [0.027432040728, 0.021292299672],                                           #TEST
+    "uh3 sqrt E_SA": -1.705457098740,                                                      #TEST
+    "uh3 sqrt d01.v": 0.583872940598,                                                      #TEST
+    "u4 E_SA": -1.396711390085,                                                            #TEST
+    "u4 n": [1.599011808417, 0.388517395769, 0.012470749095],                              #TEST
+    "uh3 TRAH E_SA": -1.737157433234,                                                      #TEST
+    "u4 TRAH E_SA": -1.457659748203,                                                       #TEST
+}                                                                                          #TEST
+
+d = 2.0 * np.cos(np.radians(45.0))
+h4 = geometry(f"""
+0 1
+H  {d} 0 0
+H {-d} 0 0
+H 0  {d} 0
+H 0 {-d} 0
+symmetry c1
+no_com
+no_reorient
+""", name="h4")
+
+base = {"basis": "cc-pvdz", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10, "maxiter": 300}
+uh3 = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": ["h3"], "guess": "read", "reks_cpreks_conv": 1e-10}
+u4 = {"reference": "reks", "reks": [2, 4], "reks_geminal_widths": [4], "guess": "read"}
+gvb = {"reks_gvb_diis": True}
+trah = {"reks_use_trah": True, "reks_gvb_diis": False}
+# Cassettes: K=0 2S=0 [PPS1, OSS*], K=1 2S=0 full.
+si = {"si_reks_configs": [[["PPS1", "OSS*"], ["full"]]]}
+grad = {"si_reks_grad": [[0, 1], [0, 1]], "si_reks_nac": [[[0, 1]], []]}
+
+
+def run(opts, seed, kind=energy):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **opts})
+    return kind("hf", molecule=h4, return_wfn=True, restart_file=seed)
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np)
+
+
+def signs(wfn, name="REKS ROOT SIGNS"):
+    return arr(wfn, name).ravel()
+
+
+# def directional_fd(energy_at, h=2.5e-4):
+#     # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr; every displaced point restarts
+#     # from the orbitals of the reference point.
+#     e = {}
+#     for k in (-2, -1, 1, 2):
+#         h4.set_geometry(core.Matrix.from_array(X0 + k * h * v))
+#         h4.update_geometry()
+#         e[k] = energy_at()
+#     h4.set_geometry(core.Matrix.from_array(X0))
+#     h4.update_geometry()
+#     return (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
+
+# v: fixed random unit direction in the nuclear coordinates (bohr).
+X0 = h4.geometry().np.copy()
+v = np.random.default_rng(7).standard_normal(X0.shape)
+v /= np.linalg.norm(v)
+
+core.clean_options()
+set_options({**base, "reference": "rhf"})
+energy("hf", molecule=h4, return_wfn=True)[1].to_file("h4_rhf")
+
+# h3, GVB-DIIS: the chosen pattern (+-+) replaces the default (--+); slot order h ascending, anchor = slot 2.
+_, wfn = run({**uh3, **gvb, **si, **grad}, "h4_rhf.npy", gradient)
+wfn.to_file("h4_uh3")
+s = signs(wfn)
+compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 GVB-DIIS: E_SA")  #TEST
+compare_values(ref["uh3 h"], arr(wfn, "REKS FON").ravel(), 7, "h3 GVB-DIIS: hole FONs h_a, h_b")  #TEST
+compare_values([1.0, -1.0, 1.0], s, 12, "h3 GVB-DIIS: root signs (+-+)")  #TEST
+for k in (0, 1):
+    compare_values(s, signs(wfn, f"REKS ROOT SIGNS K={k}"), 12, f"h3 GVB-DIIS: SI-relaxed root signs K={k} = SCF")  #TEST
+compare_values(ref["uh3 S PPS1+OSS"], arr(wfn, "SSR ENERGIES K=0").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, PPS1 + OSS")  #TEST
+compare_values(ref["uh3 S full"], arr(wfn, "SSR ENERGIES K=1").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, full pool")  #TEST
+# FD-confirmed (5-point FD along v, h = 2.5e-4 bohr, hot guess from h4_uh3 at every displaced point, pattern (+-+)
+# at every displaced point: S0, S1 <= 4e-9).
+gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE 0") * v)) for k in (0, 1)]
+d01 = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
+compare_values(ref["uh3 g.v"], gv, 7, "h3 GVB-DIIS: S0, S1 gradient . v")  #TEST
+compare_values(arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 0") + arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 0"), d01, 10,  #TEST
+               "h3 GVB-DIIS: NAC d_01 = model + residual")  #TEST
+# for k in (0, 1):
+#     g_fd = directional_fd(lambda: arr(run({**uh3, **gvb, **si}, "h4_uh3.npy")[1], "SSR ENERGIES K=0").ravel()[k])
+#     compare_values(g_fd, gv[k], 6, f"h3 GVB-DIIS: S{k} gradient . v = finite difference")
+
+# The pattern is not stored in the restart file: from the converged orbitals it is chosen again.
+_, wfn = run({**uh3, **gvb}, "h4_uh3.npy")
+compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 10, "h3 GVB-DIIS restart: E_SA")  #TEST
+compare_values([1.0, -1.0, 1.0], signs(wfn), 12, "h3 GVB-DIIS restart: root signs (+-+)")  #TEST
+
+# h3, REKS_FON_INTERP_DELTA 1e12 (FONs interior), full SI pool: the pattern is (-++); NAC d_01 FD-confirmed
+# (wavefunction-overlap FD, Richardson over h = 0.005 and 0.01 bohr, all 12 coordinates: <= 7.4e-8).
+_, wfn = run({**uh3, **gvb, "reks_fon_interp_delta": 1e12, "si_reks_configs": [[["full"]]],
+              "si_reks_nac": [[[0, 1]]]}, "h4_rhf.npy", gradient)
+compare_values(ref["uh3 sqrt E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 delta 1e12: E_SA")  #TEST
+compare_values([-1.0, 1.0, 1.0], signs(wfn), 12, "h3 delta 1e12: root signs (-++)")  #TEST
+compare_values(ref["uh3 sqrt d01.v"], float(np.sum(arr(wfn, "SSR NAC 0 1 CASSETTE 0") * v)), 6,  #TEST
+               "h3 delta 1e12: NAC d_01 . v")  #TEST
+
+# h3, SA = PPS1 only, sqrt limit (delta 1e9): E_SA(n, s) = sum_pq a_p a_q H_pq over the closed-shell hole block
+#   H_pp = E_core + sum_{i in occ_p} 2 F^c_ii + sum_{i,j in occ_p} [2 (ii|jj) - (ij|ji)],  H_pq = (pq|pq),
+# occ_p = active orbitals without slot p, a_p = s_p sqrt(h_p / 2): the minimum over (h, s) is the lowest eigenpair,
+# so h = 2 c^2, s = sign(c) anchored on slot 2, E_SA = lowest eigenvalue; the default pattern (--+) is 1e-2 above.
+e_pps, wfn = run({**uh3, **gvb, "sa_reks_configs": ["PPS1"], "reks_fon_interp_delta": 1e9, "si_reks_configs": [[]]},
+                 "h4_rhf.npy")
+ncore = (wfn.nalpha() + wfn.nbeta() - 4) // 2
+C = wfn.Ca().np
+mints = core.MintsHelper(wfn.basisset())
+hcore = mints.ao_kinetic().np + mints.ao_potential().np
+eri = mints.ao_eri().np
+Dc = C[:, :ncore] @ C[:, :ncore].T
+J = np.einsum("pqrs,rs->pq", eri, Dc)
+K = np.einsum("prqs,rs->pq", eri, Dc)
+e_core = h4.nuclear_repulsion_energy() + np.einsum("pq,pq", Dc, 2 * hcore + 2 * J - K)
+Ca = C[:, ncore:ncore + 3]
+fc = Ca.T @ (hcore + 2 * J - K) @ Ca
+g = np.einsum("pqrs,pi,qj,rk,sl->ijkl", eri, Ca, Ca, Ca, Ca, optimize=True)
+H = np.empty((3, 3))
+for p in range(3):
+    occ = [i for i in range(3) if i != p]
+    H[p, p] = e_core + sum(2 * fc[i, i] + sum(2 * g[i, i, j, j] - g[i, j, j, i] for j in occ) for i in occ)
+    for q in range(3):
+        if q != p:
+            H[p, q] = g[p, q, p, q]
+w, V = np.linalg.eigh(H)
+c = V[:, 0] * np.sign(V[2, 0])
+compare_values(w[0], e_pps, 9, "h3 PPS1, sqrt limit: E_SA = lowest root of the closed-shell hole block")  #TEST
+compare_values(np.sign(c), signs(wfn), 12, "h3 PPS1, sqrt limit: root signs = signs of the lowest eigenvector")  #TEST
+compare_values(2 * c[:2] ** 2, arr(wfn, "REKS FON").ravel(), 7, "h3 PPS1, sqrt limit: h_a, h_b = 2 c^2")  #TEST
+
+# u4, GVB-DIIS: (+-+-) replaces the default (+---); slot 3 sits on its bound (n_d = 2 - sum = 5e-8), where both
+# signs give E_SA within 1e-8, so its sign and E_SA beyond 7 digits are not asserted.
+_, wfn = run({**u4, **gvb, **si}, "h4_rhf.npy")
+n = arr(wfn, "REKS FON").ravel()
+s = signs(wfn)
+compare_values(ref["u4 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 7, "u4 GVB-DIIS: E_SA")  #TEST
+compare_values(ref["u4 n"], n, 6, "u4 GVB-DIIS: FONs n_a, n_b, n_c")  #TEST
+compare_values([1.0, -1.0, 1.0], s[:3], 12, "u4 GVB-DIIS: root signs of the interior slots (+-+)")  #TEST
+compare_values(1, int(abs(s[3]) == 1.0), "u4 GVB-DIIS: bound slot sign is +-1")  #TEST
+
+# TRAH from the RHF orbitals reaches a lower-E_SA orbital solution; its pattern is the anchored optimum there
+# (h3: (--+), anchor slot 2; u4: (+-?-) with slots 1 and 3 on their bounds).
+_, wfn = run({**uh3, **trah}, "h4_rhf.npy")
+compare_values(ref["uh3 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 TRAH: E_SA")  #TEST
+compare_values([-1.0, -1.0, 1.0], signs(wfn), 12, "h3 TRAH: root signs (--+)")  #TEST
+_, wfn = run({**u4, **trah}, "h4_rhf.npy")
+s = signs(wfn)
+compare_values(ref["u4 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "u4 TRAH: E_SA")  #TEST
+compare_values([1.0, -1.0], s[[0, 2]], 12, "u4 TRAH: root signs of the interior slots a, c")  #TEST
