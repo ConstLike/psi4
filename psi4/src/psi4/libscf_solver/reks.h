@@ -673,7 +673,8 @@ class REKS : public HF {
     void form_V() override;           ///< RV XC of the closed-shell density Da_
     void form_F() override;
     void form_initial_F() override;  ///< SAD iteration: H + G of the SAD density; otherwise form_F()
-    SharedMatrix form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) override;  ///< rms = TRAH / GVB-DIIS gate rms
+    /// SCF Dnorm: ||g||_F / nmo, g the orbital gradient of E_SA (Lagrangian asymmetry); no DIIS entry.
+    double compute_orbital_gradient(bool save_diis, int max_diis_vectors) override;
     void form_C(double shift = 0.0) override;
     double compute_E() override;
     void finalize() override;         ///< Releases workspaces; the microstate XC too unless the SI gradient follows

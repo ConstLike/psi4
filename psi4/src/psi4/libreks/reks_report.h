@@ -133,6 +133,13 @@ void reset_table_tags();
 /// Letter for active-orbital index p (0-based): 'a' + p. Uniform across variants.
 std::string orbital_label(int p);
 
+/// "o1,o2,..." with label(p) of each orbital p in s.
+std::string orbital_list(studio::IntSpan s, const std::function<std::string(int)>& label = orbital_label);
+
+/// Appends " & (o1,o2,...)" with label(p) of the doublet orbitals; nothing when there are none.
+void append_doublet_label(std::string& out, studio::IntSpan dbl,
+                          const std::function<std::string(int)>& label = orbital_label);
+
 /// Determinant string for global microstate L (catalog then runtime extras),
 /// e.g. "|a,b_|". Returns "" when L is outside [0, n_total_microstates).
 std::string microstate_label(const studio::Cassette& sa_cassette, int L);

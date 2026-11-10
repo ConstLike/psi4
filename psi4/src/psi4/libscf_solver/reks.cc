@@ -1954,12 +1954,9 @@ void REKS::print_orbitals() {
                 const auto& act = sa_cassette_.geminals_active(sec, gen);
                 if (act.empty()) continue;
                 std::vector<int> gen_schemes;
-                for (int g : act) {
-                    const int s = sa_cassette_.geminal_templates()[g].scheme;
-                    if (std::find(gen_schemes.begin(), gen_schemes.end(), s) == gen_schemes.end())
-                        gen_schemes.push_back(s);
-                }
+                for (int g : act) gen_schemes.push_back(sa_cassette_.geminal_templates()[g].scheme);
                 std::sort(gen_schemes.begin(), gen_schemes.end());
+                gen_schemes.erase(std::unique(gen_schemes.begin(), gen_schemes.end()), gen_schemes.end());
                 for (int s : gen_schemes) {
                     FonColumn col;
                     col.sector = sec;
@@ -1977,14 +1974,18 @@ void REKS::print_orbitals() {
                 }
             }
         }
+        // No active geminal in the SA pool: the doublet of scheme 0 still has its SA occupation.
+        if (cols.empty() && !sa_cassette_.doublet_orbitals(0).empty()) {
+            FonColumn col{0, 0, 0, std::vector<double>(n_active, std::numeric_limits<double>::quiet_NaN())};
+            for (int o : sa_cassette_.doublet_orbitals(0)) col.fon[o] = 2.0 * f_sa[o];
+            cols.push_back(std::move(col));
+        }
 
         std::vector<int> all_schemes;
-        for (const auto& c : cols)
-            if (std::find(all_schemes.begin(), all_schemes.end(), c.scheme) == all_schemes.end())
-                all_schemes.push_back(c.scheme);
+        for (const auto& c : cols) all_schemes.push_back(c.scheme);
         std::sort(all_schemes.begin(), all_schemes.end());
+        all_schemes.erase(std::unique(all_schemes.begin(), all_schemes.end()), all_schemes.end());
         const bool multi_scheme = all_schemes.size() > 1;
-        const int ncol = static_cast<int>(cols.size());
 
         // Slot-letter partition "(a,f) & ..." for scheme s and its energy-rank
         // twin, pooled over all generations and de-duplicated. A geminal of width
@@ -2000,122 +2001,77 @@ void REKS::print_orbitals() {
                         gems.push_back(std::move(orbs));
                 }
             std::sort(gems.begin(), gems.end());
+            const auto rank_label = [&](int p) {
+                return reks::report::mo_rank_label(rank[active_mo_indices_[p]], labels_irrep[h]);
+            };
             slots.clear();
             ranks.clear();
             for (size_t i = 0; i < gems.size(); ++i) {
-                if (i) { slots += " & "; ranks += " & "; }
-                slots += "(";
-                ranks += "(";
-                for (size_t j = 0; j < gems[i].size(); ++j) {
-                    const int p = gems[i][j];
-                    if (j) { slots += ","; ranks += ","; }
-                    slots += reks::report::orbital_label(p);
-                    ranks += std::to_string(rank[active_mo_indices_[p]] + 1) + labels_irrep[h];
-                }
-                slots += ")";
-                ranks += ")";
+                const reks::studio::IntSpan span{gems[i].data(), static_cast<int>(gems[i].size())};
+                slots += (i ? " & (" : "(") + reks::report::orbital_list(span) + ")";
+                ranks += (i ? " & (" : "(") + reks::report::orbital_list(span, rank_label) + ")";
             }
             const reks::studio::IntSpan dbl = sa_cassette_.doublet_orbitals(s);
-            if (!dbl.empty()) {
-                slots += " & (";
-                ranks += " & (";
-                for (int j = 0; j < dbl.size(); ++j) {
-                    if (j) { slots += ","; ranks += ","; }
-                    slots += reks::report::orbital_label(dbl[j]);
-                    ranks += std::to_string(rank[active_mo_indices_[dbl[j]]] + 1) + labels_irrep[h];
-                }
-                slots += ")";
-                ranks += ")";
-            }
+            reks::report::append_doublet_label(slots, dbl);
+            reks::report::append_doublet_label(ranks, dbl, rank_label);
             return gems.size();
         };
 
-        if (ncol > 1) {
-            // Header: one shared scheme line when a single pairing scheme spans
-            // all generations, else a per-scheme legend.
-            if (!multi_scheme) {
+        // Header: one shared scheme line when a single pairing scheme spans
+        // all generations, else a per-scheme legend.
+        if (all_schemes.size() == 1) {
+            std::string slots, ranks;
+            if (partition_strings(all_schemes[0], slots, ranks) > 0)
+                outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
+                                slots.c_str(), ranks.c_str());
+        } else if (multi_scheme) {
+            for (size_t i = 0; i < all_schemes.size(); ++i) {
                 std::string slots, ranks;
-                if (partition_strings(all_schemes[0], slots, ranks) > 0)
-                    outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
-                                    slots.c_str(), ranks.c_str());
-            } else {
-                for (size_t i = 0; i < all_schemes.size(); ++i) {
-                    std::string slots, ranks;
-                    partition_strings(all_schemes[i], slots, ranks);
-                    outfile->Printf("        Pairing scheme %d: %s = %s\n", all_schemes[i],
-                                    slots.c_str(), ranks.c_str());
-                }
-                outfile->Printf("\n");
+                partition_strings(all_schemes[i], slots, ranks);
+                outfile->Printf("        Pairing scheme %d: %s = %s\n", all_schemes[i],
+                                slots.c_str(), ranks.c_str());
             }
+            outfile->Printf("\n");
+        }
 
-            // Cell body "<label> = <fon>"; label carries a scheme index only when
-            // more than one pairing scheme is present.
-            auto make_body = [&](const FonColumn& c, const std::string& orb, double v) {
-                std::string lab = reks::studio::fon_channel_name(
-                    c.gen, c.sector, multi_scheme ? c.scheme : -1);
-                lab += "_" + orb;
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%s = %9.6f", lab.c_str(), v);
-                return std::string(buf);
-            };
+        // Cell body "<label> = <fon>"; label carries a scheme index only when
+        // more than one pairing scheme is present.
+        auto make_body = [&](const FonColumn& c, const std::string& orb, double v) {
+            std::string lab = reks::studio::fon_channel_name(c.gen, c.sector, multi_scheme ? c.scheme : -1);
+            lab += "_" + orb;
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%s = %9.6f", lab.c_str(), v);
+            return std::string(buf);
+        };
 
-            // Uniform value-cell width so the columns line up.
-            size_t body_w = 0;
-            for (const auto& it : active) {
-                const int apos = std::get<2>(it);
-                const std::string orb = reks::report::orbital_label(apos);
-                for (const auto& c : cols)
-                    if (!std::isnan(c.fon[apos]))
-                        body_w = std::max(body_w, make_body(c, orb, c.fon[apos]).size());
-            }
+        // Uniform value-cell width so the columns line up.
+        size_t body_w = 0;
+        for (const auto& it : active) {
+            const int apos = std::get<2>(it);
+            const std::string orb = reks::report::orbital_label(apos);
+            for (const auto& c : cols)
+                if (!std::isnan(c.fon[apos]))
+                    body_w = std::max(body_w, make_body(c, orb, c.fon[apos]).size());
+        }
 
-            constexpr int col_gap = 4;
-            for (const auto& it : active) {
-                const double e = std::get<0>(it);
-                const int rk = std::get<1>(it);
-                const int apos = std::get<2>(it);
-                const std::string orb = reks::report::orbital_label(apos);
-                char prefix[64];
-                std::snprintf(prefix, sizeof(prefix), "      %4d%-4s%11.6f  (%s)",
-                              rk, labels_irrep[h].c_str(), e, orb.c_str());
-                std::string row = prefix;
-                for (const auto& c : cols) {
-                    row += std::string(col_gap, ' ');
-                    std::string body = std::isnan(c.fon[apos])
-                                           ? std::string()
-                                           : make_body(c, orb, c.fon[apos]);
-                    body.resize(body_w, ' ');
-                    row += body;
-                }
-                while (!row.empty() && row.back() == ' ') row.pop_back();
-                outfile->Printf("%s\n", row.c_str());
+        constexpr int col_gap = 4;
+        for (const auto& it : active) {
+            const double e = std::get<0>(it);
+            const int rk = std::get<1>(it);
+            const int apos = std::get<2>(it);
+            const std::string orb = reks::report::orbital_label(apos);
+            char prefix[64];
+            std::snprintf(prefix, sizeof(prefix), "      %4d%-4s%11.6f  (%s)",
+                          rk, labels_irrep[h].c_str(), e, orb.c_str());
+            std::string row = prefix;
+            for (const auto& c : cols) {
+                row += std::string(col_gap, ' ');
+                std::string body = std::isnan(c.fon[apos]) ? std::string() : make_body(c, orb, c.fon[apos]);
+                body.resize(body_w, ' ');
+                row += body;
             }
-        } else {
-            std::vector<double> fon_of_active_pos(
-                n_active, std::numeric_limits<double>::quiet_NaN());
-            for (int g : sa_cassette_.geminals_active_gen(0)) {
-                const auto orbs = sa_cassette_.geminal_orbital_span(g);
-                for (int j = 0; j < orbs.size(); ++j)
-                    fon_of_active_pos[orbs[j]] = sa_cassette_.occupation(g, sa_fons().layers[0][g].n[j]);
-            }
-            for (int o : sa_cassette_.doublet_orbitals(all_schemes.empty() ? 0 : all_schemes[0]))
-                fon_of_active_pos[o] = 2.0 * f_sa[o];
-            if (!all_schemes.empty()) {
-                std::string slots, ranks;
-                if (partition_strings(all_schemes[0], slots, ranks) > 0)
-                    outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
-                                    slots.c_str(), ranks.c_str());
-            }
-
-            for (const auto& it : active) {
-                const double e = std::get<0>(it);
-                const int rk = std::get<1>(it);
-                const int apos = std::get<2>(it);
-                const std::string lbl = reks::report::orbital_label(apos);
-                outfile->Printf("      %4d%-4s%11.6f  (%s)    n_%s = %9.6f\n",
-                                rk, labels_irrep[h].c_str(), e, lbl.c_str(), lbl.c_str(),
-                                fon_of_active_pos[apos]);
-            }
+            while (!row.empty() && row.back() == ' ') row.pop_back();
+            outfile->Printf("%s\n", row.c_str());
         }
         outfile->Printf("\n");
     }
@@ -3116,9 +3072,7 @@ void REKS::reks_common_init() {
             outfile->Printf("{");
             for (size_t i = 0; i < gset.size(); ++i) {
                 const int g = gset[i];
-                const auto orbs = sa_cassette_.geminal_orbital_span(g);
-                std::string letters;
-                for (int j = 0; j < orbs.size(); ++j) letters += (j ? "," : "") + reks::report::orbital_label(orbs[j]);
+                const std::string letters = reks::report::orbital_list(sa_cassette_.geminal_orbital_span(g));
                 outfile->Printf("g%d(%s)%s", g, letters.c_str(), i + 1 < gset.size() ? ", " : "");
             }
             outfile->Printf("}");
@@ -4041,11 +3995,7 @@ void REKS::compute_si() {
                 reks::report::append_printf(occ_head, "  %-*s", static_cast<int>(occ_w),
                                             r[0].c_str());
             for (const auto& [g, cells] : relaxed_occ) {
-                std::string pair = "(";
-                const auto span = sa_cassette_.geminal_orbital_span(g);
-                for (int j = 0; j < span.size(); ++j)
-                    pair += (j ? "," : "") + reks::report::orbital_label(span[j]);
-                pair += ")";
+                const std::string pair = "(" + reks::report::orbital_list(sa_cassette_.geminal_orbital_span(g)) + ")";
                 std::vector<std::string> col(relax_rows.size(), "-");
                 for (const auto& cell : cells) col[cell.first] = cell.second;
                 dashed = dashed || std::find(col.begin(), col.end(), "-") != col.end();
@@ -5844,12 +5794,16 @@ void REKS::form_F() {
     timer_off("REKS: form_F");
 }
 
-// [F,D]_S via HF::form_FDSmSDF, rescaled to the gate rms under TRAH or GVB-DIIS.
-SharedMatrix REKS::form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) {
-    auto result = HF::form_FDSmSDF(Fso, Dso);
+// SCF Dnorm = ||g||_F / nmo, g[p,q] = -2 (F_gen[p,q] - F_gen[q,p]) over the ca, cv, av, aa rotations
+// (generalized Brillouin condition), the same quantity for every solver:
+//   TRAH:              max(sqrt(||g_orb||^2 + ||g_fon||^2), ||V - I||_F), same-role aa pairs excluded,
+//                      V the same-role canonicalizer of the current orbitals;
+//   GVB-DIIS active:   ||g_orb|| of the current point (the witnessed one on a landing at MAXITER);
+//   PLAIN and burn-in: ||g_orb|| of the current point.
+// The SAD iteration has no REKS Fock and returns 0 (not tested by the SCF loop).
+double REKS::compute_orbital_gradient(bool, int) {
+    if (iteration_ == 0 && sad_) return 0.0;
 
-    // TRAH: rms = max(sqrt(||g_orb||^2 + ||g_fon||^2), ||V - I||_F) / nmo, V the same-role
-    // canonicalizer of the current orbitals.
     if (trah_live() && iteration_ > 0) {
         double canon_residual = 0.0;
         if (auto V = same_role_canonicalizer()) {
@@ -5861,33 +5815,25 @@ SharedMatrix REKS::form_FDSmSDF(SharedMatrix Fso, SharedMatrix Dso) {
         const double gate_rms = gorb_rms(std::max(g_joint, canon_residual));
         set_scalar_variable("REKS GORB FRO", trah_gorb_norm_);
         set_scalar_variable("REKS GATE RMS", gate_rms);
-        const double current_rms = result->rms();
-        if (current_rms > 1e-15)
-            result->scale(gate_rms / current_rms);
-        else
-            result->set(gate_rms);
         if (reports(4))
             outfile->Printf("  [TRAH] iter=%d gate ||g_orb||=%.2e ||g_fon||=%.2e ||V-I||=%.2e\n",
                             iteration_, trah_gorb_norm_, trah_gfon_norm_, canon_residual);
+        return gate_rms;
     }
 
-    // GVB-DIIS: rescale the commutator so rms(result) == ||g_orb||_F / nmo
-    // (stock D_CONVERGENCE units). Gate: current gorb. Exported: witnessed gorb; the
-    // returned rms takes it on a landing at MAXITER.
     if (gvb_ && gvb_->active() && gvb_->gorb() > 0.0) {
         const double gate_rms = gorb_rms(gvb_->gorb());
         gvb_->advance_gate(iteration_, gate_rms);
         const double report_rms = gorb_rms(gvb_->report_gorb());
         set_scalar_variable("REKS GORB FRO", gvb_->report_gorb());
         set_scalar_variable("REKS GATE RMS", report_rms);
-        const double true_rms = gvb_->terminal_landing(iteration_) ? report_rms : gate_rms;
-        double current_rms = result->rms();
-        if (current_rms > 1e-15) {
-            result->scale(true_rms / current_rms);
-        }
+        return gvb_->terminal_landing(iteration_) ? report_rms : gate_rms;
     }
 
-    return result;
+    const double gorb = compute_full_gradient_norm(build_generalized_fock());
+    set_scalar_variable("REKS GORB FRO", gorb);
+    set_scalar_variable("REKS GATE RMS", gorb_rms(gorb));
+    return gorb_rms(gorb);
 }
 
 // iter<=0: guess Ca_ from Fa_. Afterwards: the step goes to the stage buffers, the evaluated state stays live.

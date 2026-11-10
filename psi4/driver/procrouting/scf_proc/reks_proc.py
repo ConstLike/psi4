@@ -40,10 +40,9 @@ from psi4 import core
 
 from ...p4util.exceptions import ValidationError
 from ...p4util.python_helpers import _reks_sector_psivar
-from .subclass_methods import _RHF_diis, _RHF_orbital_gradient
+from .subclass_methods import _RHF_diis
 
-# REKS inherits from HF (not RHF), so needs these methods explicitly
-core.REKS.compute_orbital_gradient = _RHF_orbital_gradient
+# REKS inherits from HF (not RHF); its orbital gradient is REKS::compute_orbital_gradient (C++).
 core.REKS.diis = _RHF_diis
 
 

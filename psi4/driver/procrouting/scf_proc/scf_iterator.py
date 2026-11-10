@@ -262,9 +262,14 @@ def scf_initialize(self):
     is_dfjk = core.get_global_option('SCF_TYPE').endswith('DF')
     diis_rms = core.get_option('SCF', 'DIIS_RMS_ERROR')
     core.print_out("  ==> Iterations <==\n\n")
-    core.print_out("%s                        Total Energy        Delta E     %s %s\n\n" %
-                   ("   " if is_dfjk else "", "RMS" if diis_rms else "MAX",
-                    "|[F,D]|" if isinstance(self, core.REKS) else "|[F,P]|"))
+    if isinstance(self, core.REKS):
+        core.print_out("  |g|_F/nmo: Frobenius norm of the SA-REKS orbital gradient (Lagrangian asymmetry)"
+                       " over the MO count, tested against D_CONVERGENCE.\n\n")
+        core.print_out("%s                        Total Energy        Delta E       |g|_F/nmo\n\n" %
+                       ("   " if is_dfjk else ""))
+    else:
+        core.print_out("%s                        Total Energy        Delta E     %s |[F,P]|\n\n" %
+                       ("   " if is_dfjk else "", "RMS" if diis_rms else "MAX"))
 
 
 def scf_iterate(self, e_conv=None, d_conv=None):

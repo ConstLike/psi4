@@ -154,21 +154,15 @@ std::string orbital_label(int p) {
     return std::string(1, static_cast<char>('a' + p));
 }
 
-namespace {
-
-// "o1,o2,..." with the labels of the orbitals in s.
-std::string orbital_list(studio::IntSpan s) {
+std::string orbital_list(studio::IntSpan s, const std::function<std::string(int)>& label) {
     std::string out;
-    for (int j = 0; j < s.size(); ++j) out += (j ? "," : "") + orbital_label(s[j]);
+    for (int j = 0; j < s.size(); ++j) out += (j ? "," : "") + label(s[j]);
     return out;
 }
 
-// Appends " & (o1,o2,...)" with the labels of the doublet orbitals; nothing when there are none.
-void append_doublet_label(std::string& out, studio::IntSpan dbl) {
-    if (!dbl.empty()) out += " & (" + orbital_list(dbl) + ")";
+void append_doublet_label(std::string& out, studio::IntSpan dbl, const std::function<std::string(int)>& label) {
+    if (!dbl.empty()) out += " & (" + orbital_list(dbl, label) + ")";
 }
-
-}  // namespace
 
 std::string microstate_label(const studio::Cassette& sa_cassette, int L) {
     if (L < 0 || L >= sa_cassette.n_total_microstates()) return "";
@@ -568,8 +562,7 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
         for (int g = 0; g < c.n_geminals(); ++g) {
             if (tpl[g].scheme != scheme) continue;
             if (tpl[g].orb_n != 2) return {};
-            const std::string pair = "(" + orbital_label(c.geminal_orbital(g, 0)) + "," +
-                                     orbital_label(c.geminal_orbital(g, 1)) + ")";
+            const std::string pair = "(" + orbital_list(c.geminal_orbital_span(g)) + ")";
             if (std::find(closed.begin(), closed.end(), g) != closed.end()) {
                 closed_part += (t.n_excited > 0 ? "Phi_2" : "Phi_0") + pair + " * ";
             } else {
@@ -627,8 +620,7 @@ std::vector<std::string> definition_lines(const studio::Cassette& c, int K, int 
                     const int m = tuples[i][k++];
                     fn = m > 0 ? "Phi_Tp" : (m < 0 ? "Phi_Tm" : "Phi_To");
                 }
-                line += (u ? " * " : "") + fn + "(" + orbital_label(c.geminal_orbital(g, 0)) +
-                        "," + orbital_label(c.geminal_orbital(g, 1)) + ")";
+                line += (u ? " * " : "") + fn + "(" + orbital_list(c.geminal_orbital_span(g)) + ")";
             }
             line += "]";
             lines.push_back(display_definition(line));
