@@ -1982,6 +1982,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             subspace, and its gradient and relaxed properties follow that
             choice. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
+        /*- Permission to run a REKS gradient by finite differences of energies
+            when the analytic gradient is not available (an SCF_TYPE without a
+            JK-derivative engine, a missing gradient catalog, an empty SI pool,
+            a relativistic Hamiltonian, a SPHERE or DX potential). False
+            (default): gradient() stops with the list of reasons. True:
+            gradient() prints the reasons and runs finite differences, which
+            differentiate the followed target only. An explicit dertype=0
+            runs finite differences whatever this option. -*/
+        options.add_bool("REKS_GRAD_FD_FALLBACK", false);
         /*- Convergence of the coupled-perturbed REKS (Z-vector) solver behind
             the SI gradient deck: a target converges when the 2-norm of its
             residual b - A_eff Z falls below this value times max(1, |b|)

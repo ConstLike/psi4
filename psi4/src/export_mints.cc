@@ -1668,7 +1668,9 @@ void export_mints(py::module& m) {
         .def("computePotentialMatrix", &ExternalPotential::computePotentialMatrix,
              "Compute the external potential matrix in the given basis set", "basis"_a)
         .def("computePotentialGradients", &ExternalPotential::computePotentialGradients,
-             "Compute the gradients due to the external potential in the given basis set for the given density matrix", "basis"_a, "D"_a)
+             "Compute the gradients due to the external potential in the given basis set for the given density matrix; "
+             "nuclear=False leaves out the density-independent interaction of the nuclei with the potential",
+             "basis"_a, "D"_a, "nuclear"_a = true)
         .def("computeNuclearEnergy", &ExternalPotential::computeNuclearEnergy,
              "Compute the contribution to the nuclear repulsion energy for the given molecule")
         .def("computeExternExternInteraction", &ExternalPotential::computeExternExternInteraction,

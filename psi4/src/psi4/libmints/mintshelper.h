@@ -155,6 +155,8 @@ class PSI_API MintsHelper {
     std::shared_ptr<PetiteList> petite_list(bool include_pure_transform) const;
     /// Returns CartAO->AO (cartesian->BF) transformation matrix of shape (nbf, nao).
     SharedMatrix cartao_to_ao_transform() const;
+    /// Options the integrals are built from.
+    Options& options() const { return options_; }
     /// Basis set being used.
     std::shared_ptr<BasisSet> basisset() const;
     /// SO basis set being used.

@@ -246,7 +246,8 @@ SharedMatrix ExternalPotential::computePotentialMatrix(std::shared_ptr<BasisSet>
     return V;
 }
 
-SharedMatrix ExternalPotential::computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt) {
+SharedMatrix ExternalPotential::computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt,
+                                                          bool nuclear) {
 
     SharedMolecule mol = basis->molecule();
     // Get the number of atoms.
@@ -285,27 +286,29 @@ SharedMatrix ExternalPotential::computePotentialGradients(std::shared_ptr<BasisS
         // Start with the nuclear contribution from embedded point charges.
         grad_on_atoms->zero();
         grad_on_charges->zero();
-        for (size_t A = 0; A < natom; ++A) {
-            // Get the atom coordinates and atomic charge.
-            auto Ax = mol->x(A);
-            auto Ay = mol->y(A);
-            auto Az = mol->z(A);
-            auto Z = mol->Z(A);
-            // Get the embedded point charge coordinates and charge.
-            for (size_t q = 0; const auto& [Q, Qx, Qy, Qz] : charges_) {
-                auto charge_prod = Z * Q;
-                auto x = Qx - Ax;
-                auto y = Qy - Ay;
-                auto z = Qz - Az;
-                auto r2 = x * x + y * y + z * z;
-                auto r = sqrt(r2);
-                Gap[A][0] += charge_prod * x / (r * r2);
-                Gap[A][1] += charge_prod * y / (r * r2);
-                Gap[A][2] += charge_prod * z / (r * r2);
-                Gcp[q][0] -= charge_prod * x / (r * r2);
-                Gcp[q][1] -= charge_prod * y / (r * r2);
-                Gcp[q][2] -= charge_prod * z / (r * r2);
-                q++;
+        if (nuclear) {
+            for (size_t A = 0; A < natom; ++A) {
+                // Get the atom coordinates and atomic charge.
+                auto Ax = mol->x(A);
+                auto Ay = mol->y(A);
+                auto Az = mol->z(A);
+                auto Z = mol->Z(A);
+                // Get the embedded point charge coordinates and charge.
+                for (size_t q = 0; const auto& [Q, Qx, Qy, Qz] : charges_) {
+                    auto charge_prod = Z * Q;
+                    auto x = Qx - Ax;
+                    auto y = Qy - Ay;
+                    auto z = Qz - Az;
+                    auto r2 = x * x + y * y + z * z;
+                    auto r = sqrt(r2);
+                    Gap[A][0] += charge_prod * x / (r * r2);
+                    Gap[A][1] += charge_prod * y / (r * r2);
+                    Gap[A][2] += charge_prod * z / (r * r2);
+                    Gcp[q][0] -= charge_prod * x / (r * r2);
+                    Gcp[q][1] -= charge_prod * y / (r * r2);
+                    Gcp[q][2] -= charge_prod * z / (r * r2);
+                    q++;
+                }
             }
         }
 
@@ -398,40 +401,42 @@ SharedMatrix ExternalPotential::computePotentialGradients(std::shared_ptr<BasisS
         grad_on_diffuses->zero();
         auto Gdp = grad_on_diffuses->pointer();
 
-        auto fact = std::make_shared<IntegralFactory>(aux, zero, zero, zero);
         auto fact2 = std::make_shared<IntegralFactory>(aux, zero, basis, basis);
-        std::shared_ptr<PotentialInt> pot(dynamic_cast<PotentialInt *>(fact->ao_potential(1).release()));
-        pot->set_charge_field(Zxyz);
         auto dp = d->pointer();
 
         // Start with the interaction between diffuse charges and nuclei.
-        for (int P = 0; P < aux->nshell(); P++) {
-            pot->compute_shell_deriv1(P, 0);
-            const auto& buffers = pot->buffers();
+        if (nuclear) {
+            auto fact = std::make_shared<IntegralFactory>(aux, zero, zero, zero);
+            std::shared_ptr<PotentialInt> pot(dynamic_cast<PotentialInt *>(fact->ao_potential(1).release()));
+            pot->set_charge_field(Zxyz);
+            for (int P = 0; P < aux->nshell(); P++) {
+                pot->compute_shell_deriv1(P, 0);
+                const auto& buffers = pot->buffers();
 
-            auto cP = aux->shell(P).ncenter();
-            auto nP = aux->shell(P).nfunction();
-            auto oP = aux->shell(P).function_index();
+                auto cP = aux->shell(P).ncenter();
+                auto nP = aux->shell(P).nfunction();
+                auto oP = aux->shell(P).function_index();
 
-            const auto *ref0 = buffers[0];
-            const auto *ref1 = buffers[1];
-            const auto *ref2 = buffers[2];
-            std::vector<const double*> refa(3*natom);
-            for (int A = 0; A < natom; A++) {
-                refa[A*3] = buffers[A*3 + 6];
-                refa[A*3 + 1] = buffers[A*3 + 7];
-                refa[A*3 + 2] = buffers[A*3 + 8];
-            }
-            for (int p = 0; p < nP; p++) {
-                auto coef = dp[p + oP];
-                Gdp[cP][0] += coef * (*ref0++);
-                Gdp[cP][1] += coef * (*ref1++);
-                Gdp[cP][2] += coef * (*ref2++);
-                const auto** refap = &refa[0];
+                const auto *ref0 = buffers[0];
+                const auto *ref1 = buffers[1];
+                const auto *ref2 = buffers[2];
+                std::vector<const double*> refa(3*natom);
                 for (int A = 0; A < natom; A++) {
-                    Gap[A][0] += coef * (*refap[A*3]++);
-                    Gap[A][1] += coef * (*refap[A*3 + 1]++);
-                    Gap[A][2] += coef * (*refap[A*3 + 2]++);
+                    refa[A*3] = buffers[A*3 + 6];
+                    refa[A*3 + 1] = buffers[A*3 + 7];
+                    refa[A*3 + 2] = buffers[A*3 + 8];
+                }
+                for (int p = 0; p < nP; p++) {
+                    auto coef = dp[p + oP];
+                    Gdp[cP][0] += coef * (*ref0++);
+                    Gdp[cP][1] += coef * (*ref1++);
+                    Gdp[cP][2] += coef * (*ref2++);
+                    const auto** refap = &refa[0];
+                    for (int A = 0; A < natom; A++) {
+                        Gap[A][0] += coef * (*refap[A*3]++);
+                        Gap[A][1] += coef * (*refap[A*3 + 1]++);
+                        Gap[A][2] += coef * (*refap[A*3 + 2]++);
+                    }
                 }
             }
         }

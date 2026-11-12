@@ -1472,7 +1472,7 @@ def scf_wavefunction_factory(name, ref_wfn, reference, **kwargs):
         wfn.set_basisset("DF_BASIS_SCF", core.BasisSet.zero_ao_basis_set())
 
     # Set the relativistic basis sets
-    if core.get_global_option("RELATIVISTIC") in ["X2C", "DKH"]:
+    if core.get_option("SCF", "RELATIVISTIC") in ["X2C", "DKH"]:
         decon_basis = core.BasisSet.build(wfn.molecule(), "BASIS_RELATIVISTIC",
                                         core.get_option("SCF", "BASIS_RELATIVISTIC"),
                                         "DECON", core.get_global_option('BASIS'),

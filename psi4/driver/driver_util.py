@@ -506,7 +506,8 @@ def sort_derivative_type(
         core.print_out('\nPCM analytic gradients are not implemented yet, re-routing to finite differences.\n')
         dertype = 0
 
-    if core.get_global_option("RELATIVISTIC") in ["X2C", "DKH", "ZORA"]:
+    # SCF scope: the option value the one-electron integrals of the SCF are built with.
+    if core.get_option("SCF", "RELATIVISTIC") in ["X2C", "DKH", "ZORA"]:
         core.print_out("\nRelativistic analytic gradients are not implemented yet, re-routing to finite differences.\n")
         dertype = 0
 

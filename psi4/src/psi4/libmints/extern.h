@@ -110,8 +110,11 @@ class PSI_API ExternalPotential {
 
     /// Compute the external potential matrix in the given basis set
     SharedMatrix computePotentialMatrix(std::shared_ptr<BasisSet> basis);
-    /// Compute the gradients due to the external potential
-    SharedMatrix computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt);
+    /// Compute the gradients due to the external potential. With nuclear = false the
+    /// density-independent nuclei - charges and nuclei - diffuse charges parts are left out
+    /// of the returned matrix and of the stored site gradients.
+    SharedMatrix computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt,
+                                           bool nuclear = true);
     /// Compute the contribution to the nuclear repulsion energy for the given molecule
     double computeNuclearEnergy(std::shared_ptr<Molecule> mol);
 

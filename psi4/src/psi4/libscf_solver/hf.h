@@ -154,13 +154,6 @@ class HF : public Wavefunction {
     /// Are we even using DIIS?
     int diis_enabled_;
 
-    // parameters for hard-sphere potentials
-    double radius_;     // radius of spherical potential
-    double thickness_;  // thickness of spherical barrier
-    int r_points_;      // number of radial integration points
-    int theta_points_;  // number of colatitude integration points
-    int phi_points_;    // number of azimuthal integration points
-
     /// DFT variables
     std::shared_ptr<SuperFunctional> functional_;
 

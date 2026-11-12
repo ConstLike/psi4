@@ -28,6 +28,8 @@
 
 #include "mp2.h"
 
+#include <algorithm>
+
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -46,6 +48,7 @@
 #include "psi4/libmints/mintshelper.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/oeprop.h"
+#include "psi4/libmints/one_electron_hamiltonian.h"
 #include "psi4/libmints/twobody.h"
 #include "psi4/libmints/vector.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -2513,18 +2516,16 @@ void RDFMP2::form_gradient() {
     gradients_["Nuclear"] = SharedMatrix(molecule_->nuclear_repulsion_energy_deriv1(dipole_field_strength_).clone());
     gradients_["Nuclear"]->set_name("Nuclear Gradient");
 
-    // => Kinetic Gradient <= //
-    timer_on("Grad: V T Perturb");
-    gradients_["Core"] = mints->core_hamiltonian_grad(PAO);
-    timer_off("Grad: V T Perturb");
-
-    // If an external field exists, add it to the one-electron Hamiltonian
-    if (external_pot_) {
-        gradient_terms.push_back("External Potential");
-        timer_on("Grad: External");
-        gradients_["External Potential"] = external_pot_->computePotentialGradients(basisset_, PAO);
-        timer_off("Grad: External");
-    }  // end external
+    // => One-electron Hamiltonian Gradients, one per term <= //
+    OneElectronHamiltonian h1e(mints, external_pot_);
+    h1e.require_gradient();
+    for (const auto& term : h1e.terms()) {
+        if (std::find(gradient_terms.begin(), gradient_terms.end(), term.name) == gradient_terms.end())
+            gradient_terms.push_back(term.name);
+        timer_on("Grad: " + term.name);
+        gradients_[term.name] = term.gradient(PAO, true);
+        timer_off("Grad: " + term.name);
+    }
 
     // => Overlap Gradient <= //
     timer_on("Grad: S");

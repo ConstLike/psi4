@@ -56,7 +56,7 @@
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/mintshelper.h"
-#include "psi4/libmints/petitelist.h"
+#include "psi4/libmints/one_electron_hamiltonian.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/extern.h"
 #include "psi4/libmints/factory.h"
@@ -536,167 +536,39 @@ void HF::print_header() {
 }
 
 void HF::form_H() {
-    T_ = mintshelper()->so_kinetic()->clone();
-    V_ = mintshelper()->so_potential()->clone();
+    // One-electron terms: T, V (all terms summed) and the nuclear repulsion shift.
+    OneElectronHamiltonian h1e(mintshelper(), external_pot_);
+
+    // Gradient runs need the nuclear derivative of every term.
+    if (options_.get_str("DERTYPE") == "FIRST") h1e.require_gradient();
+
+    T_ = h1e.kinetic();
+    V_ = h1e.potential();
 
     if (debug_ > 2) T_->print("outfile");
     if (debug_ > 2) V_->print("outfile");
 
-    if (perturb_h_) {
-        if (dipole_field_type_ == embpot || dipole_field_type_ == sphere ||
-            dipole_field_type_ == dx) {  // embedding potential read from file
-            if (nirrep_ > 1)
-                throw PSIEXCEPTION("RHF_embed: embedding, dx, and spherical potentials require 'symmetry c1'.");
-            int nso = 0;
-            for (int h = 0; h < nirrep_; h++) nso += nsopi_[h];
-            int nao = basisset_->nao();
-            int nbf = basisset_->nbf();
+    // Nuclear repulsion added by the one-electron terms (external potential)
+    double enuc2 = h1e.nuclear_energy();
 
-            // Set up AO->SO transformation matrix (u)
-            MintsHelper helper(basisset_, options_, 0);
-            SharedMatrix aotoso = helper.petite_list(false)->aotoso();
-            SharedMatrix cart_to_ao = helper.cartao_to_ao_transform();
-            Matrix u(nao, nso);
-            auto up = u.pointer();
-            auto cart_to_aop = cart_to_ao->pointer();
-
-            int offset = 0;
-            for (int h = 0; h < nirrep_; h++) {
-                int nsol = aotoso->coldim(h);
-                if (!nsol) continue;
-                C_DGEMM('T', 'N', nao, nsol, nbf, 1.0, cart_to_aop[0], nao, aotoso->pointer(h)[0], nsol, 0.0,
-                        &(up[0][offset]), nso);
-                offset += nsol;
-            }
-
-            Matrix V_eff(nso, nso);
-
-            if (dipole_field_type_ == embpot) {
-                FILE* input = fopen("EMBPOT", "r");
-                size_t npoints;
-                int statusvalue = fscanf(input, "%zu", &npoints);
-                if (statusvalue != 1) {
-                    throw PSIEXCEPTION("HF::form_H error: EOF or wrong number of inputs read from EMBPOT header, return=" +
-                                       std::to_string(statusvalue) + " (expected 1)");
-                }
-                if (npoints*5*8 > memory_) {
-                    throw PSIEXCEPTION("HF::form_H error: Size of EMBPOT file exceeds memory allocation, " +
-                                       std::to_string(npoints*5*8) + " bytes > " + std::to_string(memory_) + " bytes");
-                }
-                outfile->Printf("  npoints = %zu\n", npoints);
-                std::vector<double> phi_so(nso, 0);
-                double x, y, z, w, v;
-                double max = 0;
-                for (size_t k = 0; k < npoints; k++) {
-                    statusvalue = fscanf(input, "%lf %lf %lf %lf %lf", &x, &y, &z, &w, &v);
-                    if (statusvalue != 5) {
-                        throw PSIEXCEPTION("HF::form_H error: EOF or wrong number of inputs read from EMBPOT, return=" +
-                                           std::to_string(statusvalue) + " (expected 5)");
-                    }
-                    if (std::fabs(v) > max) max = std::fabs(v);
-
-                    basisset_->compute_phi(phi_so.data(), x, y, z);
-                    for (int i = 0; i < nso; i++) {
-                        for (int j = 0; j < nso; j++) {
-                            V_eff.add(i, j, w * v * phi_so[i] * phi_so[j]);
-                        }
-                    }
-                }  // npoints
-                outfile->Printf("  Max. embpot value = %20.10f\n", max);
-                fclose(input);
-
-
-            }  // embpot
-            else if (dipole_field_type_ == dx) {
-                std::vector<double> phi_ao(nao, 0);
-                std::vector<double> phi_so(nso, 0);
-
-                dx_read(V_eff.pointer(), phi_ao.data(), phi_so.data(), nao, nso, u.pointer());
-
-            }  // dx file
-            else if (dipole_field_type_ == sphere) {
-                radius_ = options_.get_double("RADIUS");
-                thickness_ = options_.get_double("THICKNESS");
-                r_points_ = options_.get_int("R_POINTS");
-                theta_points_ = options_.get_int("THETA_POINTS");
-                phi_points_ = options_.get_int("PHI_POINTS");
-                outfile->Printf("  Hard spherical potential radius         = %3.2f bohr\n", radius_);
-                outfile->Printf("  Spherical potential thickness           = %3.2f bohr\n", thickness_);
-                outfile->Printf("  Number of radial integration points     = %d\n", r_points_);
-                outfile->Printf("  Number of colatitude integration points = %d\n", theta_points_);
-                outfile->Printf("  Number of azimuthal integration points  = %d\n", phi_points_);
-
-                std::vector<double> phi_so(nso, 0);
-                double r_step = thickness_ / r_points_;         // bohr
-                double theta_step = 2 * pc_pi / theta_points_;  // 1 degree in radians
-                double phi_step = 2 * pc_pi / phi_points_;      // 1 degree in radians
-                double weight = r_step * theta_step * phi_step;
-                for (double r = radius_; r < radius_ + thickness_; r += r_step) {
-                    for (double theta = 0.0; theta < pc_pi; theta += theta_step) { /* colatitude */
-                        for (double phi = 0.0; phi < 2 * pc_pi; phi += phi_step) { /* azimuthal */
-
-                            double x = r * sin(theta) * cos(phi);
-                            double y = r * sin(theta) * sin(phi);
-                            double z = r * cos(theta);
-
-                            double jacobian = weight * r * r * sin(theta);
-
-                            basisset_->compute_phi(phi_so.data(), x, y, z);
-
-                            for (int i = 0; i < nso; i++)
-                                for (int j = 0; j < nso; j++)
-                                    V_eff.add(i, j, jacobian * (-1.0e6) * phi_so[i] * phi_so[j]);
-                        }
-                    }
-                }
-            }  // sphere
-
-            outfile->Printf("  Perturbing H by %f %f %f V_eff.\n", dipole_field_strength_[0], dipole_field_strength_[1],
-                            dipole_field_strength_[2]);
-            if (options_.get_int("PRINT") > 3) V_eff.print_out();
-
-            if (dipole_field_type_ == dx) {
-                V_->copy(V_eff);
-            } else {
-                V_->add(V_eff);
-            }
-
-        }  // embpot or sphere
-    }      // end perturb_h_
-
-    // If an external field exists, add it to the one-electron Hamiltonian
     if (external_pot_) {
-        if (options_.get_bool("EXTERNAL_POTENTIAL_SYMMETRY") == false && H_->nirrep() != 1)
-            throw PSIEXCEPTION("SCF: External Fields are not consistent with symmetry. Set symmetry c1.");
-
-        auto Vprime = external_pot_->computePotentialMatrix(basisset_);
-
-        if (options_.get_bool("EXTERNAL_POTENTIAL_SYMMETRY")) {
-            // Attempt to apply symmetry. No error checking is performed.
-            auto Vprimesym = factory_->create_shared_matrix("External Potential");
-            Vprimesym->apply_symmetry(Vprime, AO2SO_);
-            Vprime = Vprimesym;
-        }
-
         if (print_) {
             external_pot_->set_print(print_);
             external_pot_->print();
         }
-        if (print_ > 3) Vprime->print();
-        V_->add(Vprime);
+        if (print_ > 3)
+            for (const auto& term : h1e.terms())
+                if (term.name == "External Potential") term.potential()->print();
 
-        // Extra nuclear repulsion
-        double enuc2 = external_pot_->computeNuclearEnergy(molecule_);
         if (print_) {
             outfile->Printf("  Old nuclear repulsion        = %20.15f\n", nuclearrep_);
             outfile->Printf("  Additional nuclear repulsion = %20.15f\n", enuc2);
             outfile->Printf("  Total nuclear repulsion      = %20.15f\n\n", nuclearrep_ + enuc2);
         }
-        nuclearrep_ += enuc2;
+    }
+    nuclearrep_ += enuc2;
 
-    }  // end external
-
-    // Save perturbed V_ for future (e.g. correlated) calcs
+    // V_ includes the external-potential perturbation
     V_->save(psio_, PSIF_OEI);
 
     H_->copy(T_);

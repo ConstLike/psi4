@@ -642,7 +642,8 @@ def gradient(name, **kwargs):
     #   variants) with an emitted gradient catalog. Both analytic paths run the
     #   per-microstate JK-derivative sweep through the SCF_TYPE-matched JKGrad engine,
     #   so they pair with every SCF_TYPE that has such an engine. VV10 is refused by
-    #   the REKS SCF. Finite differences run only on an explicit dertype=0; an
+    #   the REKS SCF. Finite differences run on an explicit dertype=0, or, when the
+    #   analytic gradient is unavailable, with REKS_GRAD_FD_FALLBACK true; otherwise an
     #   infeasible analytic request raises ValidationError.
     if core.get_global_option('REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
@@ -656,12 +657,19 @@ def gradient(name, **kwargs):
             raise ValidationError(
                 f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
         _reks_is_sa = _reks_request_is_sa(kwargs)
+        _reks_why = []
         # Module-scoped read: the C++ side resolves SCF_TYPE after
         # prepare_options_for_module("SCF"). Whitelist kept in sync with
         # reks_sa_gradient (reks_nuclear_gradient.cc).
         _reks_scf_type = core.get_option('SCF', 'SCF_TYPE')
-        _reks_analytic_eri = _reks_scf_type in ('PK', 'DIRECT', 'OUT_OF_CORE',
-                                                'DF', 'MEM_DF', 'DISK_DF')
+        if _reks_scf_type not in ('PK', 'DIRECT', 'OUT_OF_CORE', 'DF', 'MEM_DF', 'DISK_DF'):
+            _reks_why.append(f"SCF_TYPE {_reks_scf_type}")
+        # One-electron terms without a nuclear derivative; kept in sync with
+        # OneElectronHamiltonian (libmints/one_electron_hamiltonian.cc).
+        if core.get_option('SCF', 'RELATIVISTIC') != 'NO':
+            _reks_why.append(f"RELATIVISTIC {core.get_option('SCF', 'RELATIVISTIC')}")
+        if core.get_option('SCF', 'PERTURB_H') and core.get_option('SCF', 'PERTURB_WITH') in ('SPHERE', 'DX'):
+            _reks_why.append(f"PERTURB_WITH {core.get_option('SCF', 'PERTURB_WITH')}")
         if not _reks_is_sa:
             # Analytic SI gradient feasibility: a JK-derivative engine, an
             # emitted gradient catalog for the variant, and an SI pool to target.
@@ -694,38 +702,34 @@ def gradient(name, **kwargs):
                 if core.has_option_changed('SCF', _reks_si_opt):
                     _reks_si_pool = any(core.get_option('SCF', _reks_si_opt))
                     break
-            _reks_si_why = []
-            if not _reks_analytic_eri:
-                _reks_si_why.append(f"SCF_TYPE {_reks_scf_type}")
             if not _reks_catalog:
-                _reks_si_why.append("no gradient catalog for this REKS variant")
+                _reks_why.append("no gradient catalog for this REKS variant")
             if not _reks_si_pool:
-                _reks_si_why.append("SI_REKS_CONFIGS empty")
-            if _reks_dt == 0:
-                if _reks_n_ordered > 1 or any(-1 in _inner for _inner in _reks_orders):
-                    core.print_out(
-                        "gradient: finite differences differentiate the followed "
-                        "target only; the other SI_REKS_GRAD orders produce no "
-                        "gradients in FD mode.\n")
-            elif not _reks_si_why:
-                pass  # planner negotiates the analytic SI path (dertype 1)
-            else:
+                _reks_why.append("SI_REKS_CONFIGS empty")
+        # An unavailable analytic gradient stops the run; finite differences take over
+        # only with REKS_GRAD_FD_FALLBACK, never against an explicit dertype=1.
+        if _reks_dt != 0 and _reks_why:
+            _reks_kind = 'SA-REKS' if _reks_is_sa else 'SI-REKS'
+            _reks_reasons = '; '.join(_reks_why)
+            if _reks_dt == 1 or not core.get_option('SCF', 'REKS_GRAD_FD_FALLBACK'):
                 raise ValidationError(
-                    f"gradient: the analytic SI-REKS gradient is unavailable with "
-                    f"{'; '.join(_reks_si_why)}. Use 'dertype=0' (finite differences):\n"
+                    f"gradient: the analytic {_reks_kind} gradient is unavailable with "
+                    f"{_reks_reasons}. Finite differences are not run unless allowed, by "
+                    "'set reks_grad_fd_fallback true' or by 'dertype=0':\n"
                     "\n"
                     f"    psi4.gradient('{lowername}', dertype=0)")
-        elif _reks_dt == 1 and not _reks_analytic_eri:
-            raise ValidationError(
-                f"gradient: the analytic SA-REKS gradient has no JK-derivative engine for "
-                f"SCF_TYPE {_reks_scf_type}. Use an SCF_TYPE in (PK, DIRECT, OUT_OF_CORE, "
-                f"DF, MEM_DF, DISK_DF), or 'dertype=0' (finite differences).")
-        elif _reks_dt is None and not _reks_analytic_eri:
-            raise ValidationError(
-                f"gradient: the analytic SA-REKS gradient is unavailable with "
-                f"SCF_TYPE {_reks_scf_type}. Use 'dertype=0' (finite differences):\n"
-                "\n"
-                f"    psi4.gradient('{lowername}', dertype=0)")
+            core.print_out(
+                f"gradient: the analytic {_reks_kind} gradient is unavailable with "
+                f"{_reks_reasons}; REKS_GRAD_FD_FALLBACK is set, running finite differences.\n")
+            kwargs['dertype'] = _reks_dt = 0
+        if _reks_dt == 0 and not _reks_is_sa:
+            _reks_nac = (core.has_option_changed('SCF', 'SI_REKS_NAC')
+                         and any(core.get_option('SCF', 'SI_REKS_NAC')))
+            if _reks_n_ordered > 1 or _reks_nac or any(-1 in _inner for _inner in _reks_orders):
+                core.print_out(
+                    "gradient: finite differences differentiate the followed "
+                    "target only; the other SI_REKS_GRAD orders and the SI_REKS_NAC "
+                    "pairs produce no gradients or couplings in FD mode.\n")
 
     # Orbital restart for finite differences: stage the user file before planning so
     # every displacement reads it. Pin the label so the points resolve the staged

@@ -34,6 +34,7 @@ list(APPEND sources
   molecule.cc
   intvector.cc
   mintshelper.cc
+  one_electron_hamiltonian.cc
   numinthelper.cc
   coordentry.cc
   matrix.cc

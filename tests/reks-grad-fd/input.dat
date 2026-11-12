@@ -201,13 +201,132 @@ compare_values(np.array([[0.0, 0.033960709558, -0.021205011570],
 
 # HF S1 gradient with three point charges; REKS_GRAD_DEGEN_TOL above every gap.
 # fd = directional_fd("OHH", R_h2o, v_h2o, h2o_pk, "hf", lambda w: ssr(w, 1), external_potentials=point_charges)
-g, _ = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[1]], "reks_cpreks_conv": 1e-10, "reks_cpreks_maxiter": 60,
-                               "reks_grad_degen_tol": 1.0}, "hf", external_potentials=point_charges)
+g, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[1]], "reks_cpreks_conv": 1e-10, "reks_cpreks_maxiter": 60,
+                                 "reks_grad_degen_tol": 1.0}, "hf", external_potentials=point_charges)
 # compare_values(fd, along(g.np, v_h2o), fd_tol, "HF S1 gradient with external point charges: analytic = FD")
 compare_values(np.array([[0.008882206035, 0.012319779142, -0.113345374354],
                          [-0.009998387278, -0.086970272699, 0.051718581506],
                          [-0.009004615591, 0.075236182666, 0.048406187498]]), g.np, 9,
                "HF S1 gradient with external point charges")  #TEST
+
+# dE(S1)/dR_q on the point charges: 5-point FD of E(S1) in each charge coordinate, |analytic - FD| = 3.5e-11.
+# def moved(q, k, step):
+#     charges = [[c, list(r)] for c, r in point_charges]
+#     charges[q][1][k] += step
+#     return charges
+# def e_s1(q, k, step):
+#     setup(h2o_pk)
+#     return ssr(energy("hf", molecule=molecule_at("OHH", R_h2o), return_wfn=True, external_potentials=moved(q, k, step))[1], 1)
+# fd = np.array([[(8.0 * (e_s1(q, k, h) - e_s1(q, k, -h)) - (e_s1(q, k, 2 * h) - e_s1(q, k, -2 * h))) / (12.0 * h)
+#                 for k in range(3)] for q in range(3)])
+g_q = wfn.array_variable("SSR ROOT 1 CHARGE GRADIENT CASSETTE 0").np
+# compare_values(fd, g_q, fd_tol, "HF S1 gradient on the point charges: analytic = FD")
+compare_values(np.array([[0.018334711609, 0.001884724543, 0.013856420974],
+                         [-0.001928032961, 0.000809238387, -0.001912454933],
+                         [-0.006285881814, -0.003279652039, 0.001276639309]]), g_q, 9,
+               "HF S1 gradient on the point charges")  #TEST
+compare_values(g_q, wfn.external_pot().gradient_on_charges().np, 12,
+               "external_pot().gradient_on_charges() = gradient of the followed state")  #TEST
+
+# He + H2 S0/S1 NAC with the point charges, ROHF seed; the sign of d_01 is fixed by its largest element.
+# Confirmed by the FD of the wavefunction overlap, d_01 = [<S0(x-h)|S1(x+h)> - <S1(x-h)|S0(x+h)>] / (4h),
+# h = 0.005, every point from the REKS orbitals of the central geometry: |analytic - FD| < 7e-6.
+# Psi_I = sum_K a_IK Phi_K over PPS, OSS, DES in determinants of the SA orbitals (core 0, active 1 and 2).
+# def dets(n_a, n_c):
+#     core, t = [(0, 0), (0, 1)], np.sqrt
+#     return [[(t(n_a / 2), core + [(1, 0), (1, 1)]), (-t(n_c / 2), core + [(2, 0), (2, 1)])],
+#             [(t(0.5), core + [(1, 0), (2, 1)]), (t(0.5), core + [(2, 0), (1, 1)])],
+#             [(t(n_c / 2), core + [(1, 0), (1, 1)]), (t(n_a / 2), core + [(2, 0), (2, 1)])]]
+# def det_ov(M, d1, d2):
+#     return np.linalg.det(np.array([[M[p, q] if s == t else 0.0 for q, t in d2] for p, s in d1]))
+# def point(x, seed, ext):
+#     setup({**h2o_pk, "reks_report_level": 3})
+#     w = energy("hf", molecule=molecule_at(["He", "H", "H"], x), return_wfn=True, external_potentials=ext,
+#                restart_file=seed)[1]
+#     n = 2 * w.occupation_a().np[1:3]
+#     return w, w.basisset(), w.Ca().np[:, :3].copy(), dets(n[0], n[1]), w.array_variable("SSR COEFFICIENTS K=0").np.reshape(3, 3).copy()
+# def nac_fd(atom, k, ext, hh=0.005):
+#     w0, bs0, C0, _, a0 = point(R_heh2, "heh2_rohf.npy", ext)
+#     w0.to_file("heh2_seed")
+#     pts = []
+#     for sg in (-1, 1):
+#         x = R_heh2.copy()
+#         x[atom, k] += sg * hh
+#         _, bs, C, cf, a = point(x, "heh2_seed.npy", ext)
+#         ph = np.sign(np.diag(C0.T @ MintsHelper(bs0).ao_overlap(bs0, bs).np @ C))
+#         a = a * np.array([1, ph[1] * ph[2], 1])[None, :]
+#         pts.append((bs, C * ph, cf, a * np.sign(np.sum(a * a0, axis=1))[:, None]))
+#     (bA, CA, cA, aA), (bB, CB, cB, aB) = pts
+#     M = CA.T @ MintsHelper(bA).ao_overlap(bA, bB).np @ CB
+#     D = np.array([[sum(x * y * det_ov(M, d1, d2) for x, d1 in A for y, d2 in B) for B in cB] for A in cA])
+#     G = aA @ D @ aB.T
+#     return (G[0, 1] - G[1, 0]) / (4 * hh), a0
+R_heh2 = np.array([[0.0, 0.0, 0.0], [0.0, 0.1, 1.9], [0.3, 0.0, 3.6]]) / psi_bohr2angstroms
+setup({"basis": "6-31g", "scf_type": "pk", "reference": "rohf", "e_convergence": 1e-11, "d_convergence": 1e-10})
+energy("hf", molecule=molecule_at(["He", "H", "H"], R_heh2), return_wfn=True,
+       external_potentials=point_charges)[1].to_file("heh2_rohf")
+_, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_nac": [[[0, 1]]], "reks_cpreks_conv": 1e-10}, "hf",
+                  external_potentials=point_charges, restart_file="heh2_rohf.npy")
+d01 = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+# for atom, k in ((1, 2), (2, 0), (2, 2), (0, 1)):
+#     compare_values(nac_fd(atom, k, point_charges)[0], (d01 * np.sign(d01[1, 2]))[atom, k], 1.0e-5, f"NAC with point charges, atom {atom} xyz[{k}]: analytic = FD")
+compare_values(np.array([[-0.000792143291, 0.001093886064, 0.021417893825],
+                         [0.067560605204, -0.014264034651, 0.242600132306],
+                         [0.003418402445, -0.002868343554, 0.029519885325]]), d01 * np.sign(d01[1, 2]), 8,
+               "HF S0/S1 NAC with external point charges")  #TEST
+
+# computePotentialGradients(nuclear=False) leaves out the nucleus - charge force sum_q Z_A q (R_q - R_A) / |R_q - R_A|^3.
+ext, D = wfn.external_pot(), core.Matrix.from_array(wfn.Da().np + wfn.Db().np)
+g_const = ext.computePotentialGradients(wfn.basisset(), D).np - ext.computePotentialGradients(wfn.basisset(), D, nuclear=False).np
+g_ref = np.zeros((3, 3))
+for q, r in point_charges:
+    d = np.array(r) - R_heh2
+    g_ref += (np.array([2.0, 1.0, 1.0]) * q)[:, None] * d / np.linalg.norm(d, axis=1)[:, None] ** 3
+compare_values(g_ref, g_const, 10, "External potential gradient: density-independent part")  #TEST
+
+# He + H2 S0, S1, S2 gradients on one point charge and two diffuse (Gaussian) charges, S1 followed and ordered first.
+# 5-point FD of the SI energies in each site coordinate: |analytic - FD| < 6e-9.
+sites = np.array([[-0.8, 3.1, 0.4, 1.2], [0.4, 4.2, -0.6, 2.0], [0.4, 3.6, 1.5, -0.3]])
+def mixed(s):
+    return {"points": [[s[0, 0], list(s[0, 1:])]], "diffuse": [[s[1, 0], list(s[1, 1:]), 0.8], [s[2, 0], list(s[2, 1:]), 1.5]]}
+# def e_roots(q, k, step):
+#     s = sites.copy()
+#     s[q, k + 1] += step
+#     setup(h2o_pk)
+#     return ssr(energy("hf", molecule=molecule_at(["He", "H", "H"], R_heh2), return_wfn=True, external_potentials=mixed(s),
+#                       restart_file="heh2_rohf.npy")[1], [0, 1, 2])
+# fd = np.array([[(8.0 * (e_roots(q, k, h) - e_roots(q, k, -h)) - (e_roots(q, k, 2 * h) - e_roots(q, k, -2 * h))) / (12.0 * h)
+#                 for k in range(3)] for q in range(3)])
+_, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_grad": [[1, 0, 2]], "reks_cpreks_conv": 1e-10}, "hf",
+                  external_potentials=mixed(sites), restart_file="heh2_rohf.npy")
+g_sites = [np.vstack([wfn.array_variable(f"SSR ROOT {m} CHARGE GRADIENT CASSETTE 0").np,
+                      wfn.array_variable(f"SSR ROOT {m} DIFFUSE GRADIENT 0 CASSETTE 0").np]) for m in range(3)]
+ref_sites = [np.array([[0.004252784972, 0.000211124797, -0.000158211723],
+                       [-0.000940775838, 0.000186131826, -0.000630001968],
+                       [-0.000776612694, -0.000247468377, 0.000233818317]]),
+             np.array([[0.026752305442, 0.001334277279, -0.011049827843],
+                       [-0.009680771075, 0.001922438232, -0.001148892573],
+                       [-0.005412808684, -0.001748154968, 0.003181880627]]),
+             np.array([[-0.030798462375, -0.000857717238, 0.011052658294],
+                       [0.010034735882, -0.002105314630, 0.002935240378],
+                       [0.006212961094, 0.001836248217, -0.003344508964]])]
+for m in range(3):
+    # compare_values(fd[:, :, m], g_sites[m], fd_tol, f"HF S{m} gradient on the point and diffuse charges: analytic = FD")
+    compare_values(ref_sites[m], g_sites[m], 9, f"HF S{m} gradient on the point and diffuse charges")  #TEST
+ext = wfn.external_pot()
+compare_values(g_sites[1], np.vstack([ext.gradient_on_charges().np, ext.gradients_on_gaussians()[0].np]), 12,
+               "Three targets: the site gradients held by external_pot() are those of the followed state")  #TEST
+
+# S0/S1 NAC with the point charge and the two diffuse charges; overlap FD as above: |analytic - FD| < 7e-6.
+_, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_nac": [[[0, 1]]], "reks_cpreks_conv": 1e-10}, "hf",
+                  external_potentials=mixed(sites), restart_file="heh2_rohf.npy")
+d01 = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+# for atom, k in ((1, 2), (2, 0), (2, 2), (0, 1)):
+#     compare_values(nac_fd(atom, k, mixed(sites))[0], (d01 * np.sign(d01[1, 2]))[atom, k], 1.0e-5, f"NAC with diffuse charges, atom {atom} xyz[{k}]: analytic = FD")
+compare_values(np.array([[-0.000800658533, 0.001094354231, 0.021412465064],
+                         [0.067787562153, -0.014306482093, 0.242591609275],
+                         [0.003370682949, -0.002855899207, 0.029390244356]]), d01 * np.sign(d01[1, 2]), 8,
+               "HF S0/S1 NAC with a point charge and diffuse charges")  #TEST
 
 # H4 REKS(4,4) bent chain: S0 and S2 gradients (S2 gaps 0.058, 0.172 Eh).
 h4 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "reks_m_fon": 1.99999999,
@@ -244,3 +363,40 @@ compare_values(np.array([[0.0, 0.080859467035, -0.038970627821],
                          [0.0, -0.062517005438, 0.051704675996],
                          [0.0, -0.018342461596, -0.012734048174]]), g_an.np, 9,
                "STO-3G SI S0 gradient (RHF guess from restart_file)")  #TEST
+
+# A one-electron term without a nuclear derivative (SPHERE potential): gradient() stops before the SCF
+# unless finite differences are allowed by REKS_GRAD_FD_FALLBACK.
+sphere = {**sto, "perturb_h": True, "perturb_with": "sphere", "radius": 20.0, "thickness": 1.0, "r_points": 2,
+          "theta_points": 4, "phi_points": 4, "points": 3}
+setup(sphere)
+refused = ""
+try:
+    gradient("hf", molecule=mol, restart_file="h2o_rhf.wfn.npy")
+except Exception as err:
+    refused = str(err)
+compare(True, "unavailable with PERTURB_WITH SPHERE" in refused and "reks_grad_fd_fallback" in refused,
+        "SPHERE potential: gradient() refused, names REKS_GRAD_FD_FALLBACK")  #TEST
+setup({**sphere, "reks_grad_fd_fallback": True})
+g_fd = gradient("hf", molecule=mol, restart_file="h2o_rhf.wfn.npy")
+setup(sphere)
+g_dt0 = gradient("hf", dertype=0, molecule=mol, restart_file="h2o_rhf.wfn.npy")
+compare_values(g_dt0.np, g_fd.np, 10, "SPHERE potential: REKS_GRAD_FD_FALLBACK runs the dertype=0 gradient")  #TEST
+
+# RHF: RELATIVISTIC set for the SCF module runs the gradient by finite differences, like the global option.
+rhf_fd = {"basis": "sto-3g", "reference": "rhf", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10, "points": 3}
+setup({**rhf_fd, "relativistic": "zora"})
+g_global = gradient("hf", molecule=mol)
+setup({**rhf_fd, "scf__relativistic": "zora"})
+g_module = gradient("hf", molecule=mol)
+compare_values(g_global.np, g_module.np, 9, "RHF ZORA gradient: module-scoped RELATIVISTIC = global RELATIVISTIC")  #TEST
+
+# DERTYPE FIRST without the gradient driver: the SCF itself refuses a one-electron term without a nuclear derivative.
+# Last in the file: the exception leaves the psi4 SCF timer on.
+setup({**sphere, "dertype": "first"})
+refused = ""
+try:
+    energy("hf", molecule=mol, restart_file="h2o_rhf.wfn.npy")
+except Exception as err:
+    refused = str(err)
+compare(True, "no analytic nuclear gradient for the one-electron term(s): Core" in refused,
+        "SPHERE potential with DERTYPE FIRST: refused in the SCF before the iterations")  #TEST

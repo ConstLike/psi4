@@ -236,6 +236,18 @@ DRIVER_CASES = [
      reks_call(fn=psi4.gradient)),
     ("grad_sa_dt1_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD"], reks_call(fn=psi4.gradient, dertype=1)),
     ("grad_sa_cd", {'scf_type': 'cd'}, ["SA-REKS", "SCF_TYPE CD", "dertype=0"], reks_call(fn=psi4.gradient)),
+    # no analytic gradient: stop unless REKS_GRAD_FD_FALLBACK allows finite differences; dertype=1 stops always
+    ("grad_fallback_named", {'scf_type': 'cd'}, ["SCF_TYPE CD", "reks_grad_fd_fallback"], reks_call(fn=psi4.gradient)),
+    ("grad_fallback_dt1", {'scf_type': 'cd', 'reks_grad_fd_fallback': True}, ["SA-REKS", "SCF_TYPE CD"],
+     reks_call(fn=psi4.gradient, dertype=1)),
+    ("grad_relativistic", {'relativistic': 'zora'}, ["SA-REKS", "RELATIVISTIC ZORA", "reks_grad_fd_fallback"],
+     reks_call(fn=psi4.gradient)),
+    ("grad_si_relativistic", {'relativistic': 'zora', 'si_reks_grad': [[0]]},
+     ["SI-REKS", "RELATIVISTIC ZORA", "reks_grad_fd_fallback"], reks_call(fn=psi4.gradient)),
+    ("grad_sphere", {'perturb_h': True, 'perturb_with': 'sphere'}, ["PERTURB_WITH SPHERE", "reks_grad_fd_fallback"],
+     reks_call(fn=psi4.gradient)),
+    ("grad_dx", {'perturb_h': True, 'perturb_with': 'dx'}, ["PERTURB_WITH DX", "reks_grad_fd_fallback"],
+     reks_call(fn=psi4.gradient)),
     # GUESS_ACTIVE_WINDOW against the READ guess
     ("window_needs_read", {'guess_active_window': ['HOMO', 'LUMO']}, ["GUESS_ACTIVE_WINDOW", "GUESS READ"],
      reks_call()),

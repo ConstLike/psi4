@@ -38,6 +38,7 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/mintshelper.h"
 #include "psi4/libmints/molecule.h"
+#include "psi4/libmints/one_electron_hamiltonian.h"
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/process.h"
@@ -571,6 +572,44 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             }
         }
 
+    auto root_name = [](const SweepTarget& d, const std::string& what) {
+        return "SSR ROOT " + std::to_string(d.root) + " " + what + " CASSETTE " + std::to_string(d.cassette);
+    };
+
+    // Channel (A) + external potential: g_1e[t] = d/dR tr(P_t h) per term of the one-electron
+    // Hamiltonian, plus the term's density-independent energy derivative for State and SA
+    // targets only. The followed target runs last, so the external potential's site
+    // gradients are those of the followed target; State targets publish them per root.
+    OneElectronHamiltonian h1e(mints, wfn->external_pot());
+    h1e.require_gradient();
+    std::vector<std::vector<std::pair<std::string, SharedMatrix>>> g_1e(targets.size());
+    {
+        std::vector<size_t> order;
+        for (size_t t = 0; t < targets.size(); ++t)
+            if (!targets[t].followed) order.push_back(t);
+        for (size_t t = 0; t < targets.size(); ++t)
+            if (targets[t].followed) order.push_back(t);
+        for (const size_t t : order) {
+            const auto& d = targets[t];
+            const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
+            for (const auto& term : h1e.terms())
+                g_1e[t].emplace_back(term.name, term.gradient(d.P_ao, energy_like));
+            const auto ext = wfn->external_pot();
+            if (!ext || d.kind != SweepKind::State) continue;
+            if (ext->getCharges().size()) {
+                auto g_site = ext->gradient_on_charges()->clone();
+                if (d.scale != 1.0) g_site->scale(d.scale);
+                wfn->set_array_variable(root_name(d, "CHARGE GRADIENT"), g_site);
+            }
+            const auto g_diffuse = ext->gradients_on_gaussians();
+            for (size_t i = 0; i < g_diffuse.size(); ++i) {
+                auto g_site = g_diffuse[i]->clone();
+                if (d.scale != 1.0) g_site->scale(d.scale);
+                wfn->set_array_variable(root_name(d, "DIFFUSE GRADIENT " + std::to_string(i)), g_site);
+            }
+        }
+    }
+
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
         const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
@@ -585,13 +624,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         auto g_xc_r = std::make_shared<Matrix>("XC", natom, 3);
 
         // Channel (A) + external potential.
-        auto g_core = mints->core_hamiltonian_grad(d.P_ao);
-        total->add(g_core);
-        SharedMatrix g_ext;
-        if (wfn->external_pot()) {
-            g_ext = wfn->external_pot()->computePotentialGradients(basisset, d.P_ao);
-            total->add(g_ext);
-        }
+        for (const auto& c : g_1e[t]) total->add(c.second);
 
         // Channel (B).
         auto g_ov = mints->overlap_grad(d.W_ao);
@@ -623,8 +656,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             chans.emplace_back("Nuclear", g_nuclear);
             if (g_disp) chans.emplace_back("Dispersion", g_disp);
         }
-        chans.emplace_back("Core (1e)", g_core);
-        if (g_ext) chans.emplace_back("External", g_ext);
+        chans.insert(chans.end(), g_1e[t].begin(), g_1e[t].end());
         chans.emplace_back("Overlap (Pulay)", g_ov);
         chans.emplace_back(std::string("JK (J") + (is_hybrid ? ",K" : "") + (is_lrc ? ",wK" : "") + ")", g_jk);
         if (needs_xc) chans.emplace_back("XC", g_xc_r);
@@ -677,16 +709,11 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         const std::string pair_tag = std::to_string(d.I) + " " + std::to_string(d.J) +
                                      " CASSETTE " + std::to_string(d.cassette);
         switch (d.kind) {
-            case SweepKind::State: {
-                auto root_name = [&](const std::string& what) {
-                    return "SSR ROOT " + std::to_string(d.root) + " " + what + " CASSETTE " +
-                           std::to_string(d.cassette);
-                };
+            case SweepKind::State:
                 total->set_name("SI Total Gradient");
-                wfn->set_array_variable(root_name("GRADIENT"), total);
+                wfn->set_array_variable(root_name(d, "GRADIENT"), total);
                 root_gradients[{d.cassette, d.root}] = {total, d.E};
                 break;
-            }
             case SweepKind::SA:
                 total->set_name("Total Gradient");
                 break;
