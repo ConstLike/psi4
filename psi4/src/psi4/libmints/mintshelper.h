@@ -100,7 +100,13 @@ class PSI_API MintsHelper {
      * @param[in] symm Use symmetry flag
      */
     void one_body_ao_computer(std::vector<std::shared_ptr<OneBodyAOInt>> ints, SharedMatrix out, bool symm);
-    void grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAOInt>> ints, SharedMatrix D, SharedMatrix out);
+    /// One pass over the derivative integrals of a two-center operator: out[t] = d/dR tr(D_t O) reading one
+    /// triangle of D_t, out_half[u][A][k] = sum_{mu nu} X_u[mu][nu] <mu|O|d nu/dR_Ak> for X_u = ket_half[u].
+    /// The half-derivative reads shell pairs P >= Q only, so it is valid for operators whose derivative block
+    /// within one shell (P == Q) has zero parity: overlap, kinetic.
+    void grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAOInt>> ints, const std::vector<SharedMatrix>& D,
+                                  const std::vector<SharedMatrix>& out, const std::vector<SharedMatrix>& ket_half,
+                                  const std::vector<SharedMatrix>& out_half);
     /// Helper function to convert ao integrals to so and cache them
     void cache_ao_to_so_ints(SharedMatrix ao_ints, const std::string& label, bool include_perturbation);
     /// Returns true if an integral type is already computed and cached
@@ -330,6 +336,18 @@ class PSI_API MintsHelper {
     SharedMatrix induction_operator(SharedMatrix coords, SharedMatrix moment);
     /// Electric Field Value at given sites
     SharedMatrix electric_field_value(SharedMatrix coords, SharedMatrix D);
+    /// Induction operators for several sets of dipole moments (each N x 3) at given sites, one integral pass
+    std::vector<SharedMatrix> induction_operators(SharedMatrix coords, const std::vector<SharedMatrix>& moments);
+    /// Electric field values (each N x 3) of several densities at given sites, one integral pass
+    std::vector<SharedMatrix> electric_field_values(SharedMatrix coords, const std::vector<SharedMatrix>& D);
+    /// Electronic electrostatic potential of several densities at given sites (N x m), one integral pass
+    SharedMatrix electrostatic_potential_values(SharedMatrix coords, const std::vector<SharedMatrix>& D);
+    /// Potential matrices of several charge sets, the columns of charges (N x m), at given sites, one integral pass
+    std::vector<SharedMatrix> potential_operators(SharedMatrix coords, SharedMatrix charges);
+    /// Sum over the sites and over the Cartesian components of the orders 0 .. order of the multipole potential
+    /// integrals (the order of ao_multipole_potential) times moments (N x (order + 1)(order + 2)(order + 3) / 6),
+    /// one integral pass
+    SharedMatrix multipole_potential_operator(SharedMatrix coords, int order, SharedMatrix moments);
     /// Vector AO Angular Momentum Integrals
     std::vector<SharedMatrix> ao_angular_momentum();
     /// Vector AO Nabla Integrals
@@ -367,9 +385,30 @@ class PSI_API MintsHelper {
 
     /// Gradient Integrals
     SharedMatrix overlap_grad(SharedMatrix D);
+    /// One pass over the overlap derivative integrals for a batch; returned in this order:
+    /// d/dR tr(D_t S) for every density (one triangle of D_t is read), then for every ket_half matrix X_u the
+    /// natom x 3 matrix g[A][k] = sum_{mu nu} X_u[mu][nu] <mu|d nu/dR_Ak>, nu running over the functions of atom A.
+    std::vector<SharedMatrix> overlap_grad(const std::vector<SharedMatrix>& D,
+                                           const std::vector<SharedMatrix>& ket_half);
 
     // Computes all "core" gradient terms T + V + perturb
     SharedMatrix core_hamiltonian_grad(SharedMatrix D);
+    /// The gradient terms below for a batch of densities: one pass over the derivative integrals of each
+    /// operator, one matrix per density. The single-density functions are these with one density.
+    std::vector<SharedMatrix> core_hamiltonian_grad(const std::vector<SharedMatrix>& D);
+    std::vector<SharedMatrix> kinetic_grad(const std::vector<SharedMatrix>& D);
+    std::vector<SharedMatrix> potential_grad(const std::vector<SharedMatrix>& D);
+    std::vector<SharedMatrix> multipole_grad(const std::vector<SharedMatrix>& D, int order,
+                                             const std::vector<double>& origin);
+    std::vector<SharedMatrix> embpot_grad(const std::vector<SharedMatrix>& D);
+    std::vector<SharedMatrix> perturb_grad(const std::vector<SharedMatrix>& D);
+    /// The gradient due to the dipole perturbation xlambda mu_x + ylambda mu_y + zlambda mu_z.
+    std::vector<SharedMatrix> perturb_grad(const std::vector<SharedMatrix>& D, double xlambda, double ylambda,
+                                           double zlambda);
+    SharedMatrix perturb_grad(SharedMatrix D, double xlambda, double ylambda, double zlambda);
+#ifdef USING_ecpint
+    std::vector<SharedMatrix> effective_core_potential_grad(const std::vector<SharedMatrix>& D);
+#endif
     // Computes the metric derivative gradient terms for DF methods
     // Uses a vector of "densities" for methods that decompose the "densities"
     std::map<std::string, SharedMatrix> metric_grad(std::map<std::string, SharedMatrix>& D,

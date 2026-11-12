@@ -364,6 +364,12 @@ void export_functional(py::module &m) {
          .def("potential_integral", &NumIntHelper::potential_integral,
               "Compute an integral \\int \\chi_\\mu(r) \\chi_\\nu(r) f(r) where f is a scalar function represented for "
               "each block of points of the integration grid as a vector of n_points.")
+         .def("dd_density_integrals", &NumIntHelper::dd_density_integrals,
+              "dd_density_integral for several densities in one pass over the grid. Returns one (n_atoms, n_data) "
+              "matrix per density.", "grid_data"_a, "D"_a)
+         .def("potential_integrals", &NumIntHelper::potential_integrals,
+              "potential_integral for several scalar functions in one pass over the grid; grid_data[k][block] is the "
+              "vector of n_points of the function k. Returns one (n_bas, n_bas) matrix per function.", "grid_data"_a)
          .def("potential_gradient", &NumIntHelper::potential_gradient,
               "Compute a Hellmann-Feynman gradient contribution 2 D \\int \\nabla \\chi_\\mu(r) \\chi_\\nu(r) f(r) "
               "where f is a scalar function represented for each block of points of the integration grid as a vector "

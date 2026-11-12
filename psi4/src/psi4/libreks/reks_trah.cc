@@ -82,6 +82,84 @@ void rotate_active_columns(Matrix& Ca, int Ncore, int n_act, const Matrix& U, Sh
     for (int mu = 0; mu < nso; ++mu) C_DCOPY(n_act, Rp[mu], 1, &Cp[mu][Ncore], 1);
 }
 
+std::vector<double> environment_hessian(EnvFrame frame, const studio::Cassette& sa_cassette,
+                                        const studio::Reel& reel, const std::vector<studio::FonBlock>& blocks,
+                                        int N, const std::vector<char>& skip, double* asymmetry) {
+    const int n_act = frame.n_active;
+    const int n_rot = n_act * (n_act - 1) / 2;
+    const int n_fon = N - n_rot;
+
+    // df_i/dn_v = sum_L (dC_L/dn_v) (n^a_Li + n^b_Li), rows in joint-vector order.
+    frame.n_fon = n_fon;
+    frame.df.assign(static_cast<size_t>(n_fon) * n_act, 0.0);
+    for (const auto& blk : blocks) {
+        const auto wd =
+            REKSGradientEngine::accumulate_weight_derivs(blk.s, blk.gen, sa_cassette, reel.fon_state[blk.s]);
+        for (int k = 0; k < blk.count; ++k) {
+            const double* dC = wd.dC_row(k);
+            double* df = frame.df.data() + static_cast<size_t>(blk.offset - n_rot + k) * n_act;
+            for (int L : sa_cassette.microstates_active) {
+                if (dC[L] == 0.0) continue;
+                const auto& m = sa_cassette.microstate(L);
+                for (int i = 0; i < n_act; ++i) df[i] += dC[L] * (m.alpha[i] + m.beta[i]);
+            }
+        }
+    }
+
+    std::vector<std::pair<int, int>> rot_pairs;
+    rot_pairs.reserve(static_cast<size_t>(n_rot));
+    for (int p = 0; p < n_act; ++p)
+        for (int q = p + 1; q < n_act; ++q) rot_pairs.emplace_back(p, q);
+
+    // Coordinates with a density: all but the skipped ones.
+    std::vector<int> kept;
+    for (int a = 0; a < N; ++a)
+        if (!skip[a]) kept.push_back(a);
+    const int n_kept = static_cast<int>(kept.size());
+
+    const double* f = frame.f_occ.data() + frame.Ncore;
+    std::vector<double> A(static_cast<size_t>(n_act) * n_act);
+    const EnvRows resp = env_response(
+        frame, n_kept,
+        [&](int c) {
+            const int a = kept[c];
+            std::fill(A.begin(), A.end(), 0.0);
+            if (a < n_rot) {
+                const auto [p, q] = rot_pairs[a];
+                A[static_cast<size_t>(p) * n_act + q] = A[static_cast<size_t>(q) * n_act + p] = f[q] - f[p];
+            } else {
+                const double* df = frame.df.data() + static_cast<size_t>(a - n_rot) * n_act;
+                for (int i = 0; i < n_act; ++i) A[static_cast<size_t>(i) * n_act + i] = df[i];
+            }
+            return frame.active_density(A);
+        },
+        frame.Ncore, n_act);
+
+    std::vector<double> H(static_cast<size_t>(N) * N, 0.0);
+    for (int c = 0; c < n_kept; ++c) {
+        const int b = kept[c];
+        double** R = resp.rows[c]->pointer(0) + frame.Ncore;
+        for (int a : kept) {
+            if (a < n_rot) {
+                const auto [p, q] = rot_pairs[a];
+                H[static_cast<size_t>(a) * N + b] = 2.0 * (R[q][p] - R[p][q]);
+            } else {
+                H[static_cast<size_t>(a) * N + b] = resp.fon[c][a - n_rot];
+            }
+        }
+    }
+    for (int a = 0; a < N; ++a)
+        for (int b = a + 1; b < N; ++b) {
+            if (asymmetry)
+                *asymmetry = std::max(*asymmetry,
+                                      std::abs(H[static_cast<size_t>(a) * N + b] - H[static_cast<size_t>(b) * N + a]));
+            const double s = 0.5 * (H[static_cast<size_t>(a) * N + b] + H[static_cast<size_t>(b) * N + a]);
+            H[static_cast<size_t>(a) * N + b] = s;
+            H[static_cast<size_t>(b) * N + a] = s;
+        }
+    return H;
+}
+
 void TrahDriver::configure() {
     state_ = TRAHState();
     state_.trust_radius = 0.1;
@@ -220,11 +298,44 @@ void TrahDriver::step(TrahStepContext& ctx) {
     }
     // XC-kernel block of the act-act Hessian (empty for HF content).
     const std::vector<double> hess_xc = ctx.xc_hessian();
+    // Same-role inter-geminal rotations (not stepped).
+    const std::vector<char> aa_frozen = ctx.aa_frozen();
+    // Environment block over rotations and FON (empty without environment terms). No density for a
+    // rotation that is not stepped (its row and column are replaced below) or that joins orbitals of
+    // equal occupation (dD/dkappa = 0); the FON locks follow the gradient of the engine and are not
+    // known here.
+    std::vector<double> hess_env;
+    if (EnvFrame frame = ctx.env_frame(); !frame.terms.empty()) {
+        ScopedStage _ss_env(ctx.stage, "env_hessian");
+        std::vector<char> skip(N, 0);
+        {
+            const double* f = frame.f_occ.data() + frame.Ncore;
+            int r = 0;
+            for (int p = 0; p < n_act; ++p)
+                for (int q = p + 1; q < n_act; ++q, ++r) skip[r] = aa_frozen[r] || f[p] == f[q];
+        }
+        const int n_densities = N - static_cast<int>(std::count(skip.begin(), skip.end(), 1));
+        double asymmetry = 0.0;
+        hess_env = environment_hessian(std::move(frame), cass, reel, blocks, N, skip, &asymmetry);
+        if (reports(4)) {
+            double largest = 0.0;
+            for (double h : hess_env) largest = std::max(largest, std::abs(h));
+            outfile->Printf("  [TRAH] iter=%d H_env: %d densities of %d coordinates, max|H_env| = %.3e, "
+                            "raw max|H - H^T| = %.3e\n",
+                            iter, n_densities, N, largest, asymmetry);
+            if (N <= report::kTrahHessianReportDim)
+                for (int a = 0; a < N; ++a) {
+                    outfile->Printf("  [TRAH] iter=%d H_env:", iter);
+                    for (int b = 0; b < N; ++b) outfile->Printf(" %.16e", hess_env[static_cast<size_t>(a) * N + b]);
+                    outfile->Printf("\n");
+                }
+        }
+    }
 
     // Joint gradient + Hessian, one FON block per active (sector, generation).
     auto gh = REKSGradientEngine::compute(F_gen, reel, cass, reel.F_MO_arows_a_L, reel.F_MO_arows_b_L,
                                           reel.E_L, reel.C_L, active, reports(4), &hess_eri, ctx.x_alpha,
-                                          &hess_xc);
+                                          &hess_xc, &hess_env);
 
     // Engine and host must agree on the joint-vector length.
     if (gh.N != N)
@@ -305,7 +416,6 @@ void TrahDriver::step(TrahStepContext& ctx) {
 
     // Same-role inter-geminal rotations: zero gradient and couplings, unit diagonal.
     {
-        const auto aa_frozen = ctx.aa_frozen();
         int n_rot_frozen = 0;
         for (int i = 0; i < n_rot; ++i) {
             if (!aa_frozen[i]) continue;
@@ -462,8 +572,8 @@ void TrahDriver::step(TrahStepContext& ctx) {
     // Decompose the quadratic model -dE = -(g^T s + 0.5 s^T H s) by subspace block:
     // orb (rotation block), one FON term per (sector, generation) block (its own
     // diagonal block), and one orbital x FON cross term per block (s_orb^T H_of
-    // s_fon). Cross-block FON x FON entries are identically zero (block-diagonal
-    // Hessian).
+    // s_fon). FON x FON entries between different blocks (nonzero only with
+    // environment terms) enter none of these parts.
     {
         const auto& s = step_result.step;
         const auto& g = gh.g;

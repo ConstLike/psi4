@@ -27,6 +27,7 @@
  */
 
 #include <pybind11/stl.h>
+#include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pytypes.h>
 #include <pybind11/stl_bind.h>
@@ -1432,8 +1433,6 @@ void export_mints(py::module& m) {
 
     typedef SharedMatrix (MintsHelper::*oneelectron)();
     typedef SharedMatrix (MintsHelper::*oneelectron_mixed_basis)(std::shared_ptr<BasisSet>, std::shared_ptr<BasisSet>);
-    typedef SharedMatrix (MintsHelper::*perturb_grad_options)(SharedMatrix);
-    typedef SharedMatrix (MintsHelper::*perturb_grad_xyz)(SharedMatrix, double, double, double);
 
     py::class_<PetiteList, std::shared_ptr<PetiteList>>(m, "PetiteList", "Handles symmetry transformations")
         .def("aotoso", &PetiteList::aotoso, "Return the AO->SO coefficient matrix")
@@ -1520,6 +1519,27 @@ void export_mints(py::module& m) {
         .def("electrostatic_potential_value", &MintsHelper::electrostatic_potential_value,
              "Electrostatic potential values at given sites with associated charge, specified as an (n_sites, 4) matrix.",
              "charges"_a, "coords"_a, "D"_a)
+        .def("induction_operators", &MintsHelper::induction_operators,
+             "Induction operators for several sets of dipole moments (each (n_sites, 3)) at given sites, "
+             "one integral pass for the batch.",
+             "coords"_a, "moments"_a)
+        .def("electric_field_values", &MintsHelper::electric_field_values,
+             "Electric field expectation values (each (n_sites, 3)) of several densities at given sites, "
+             "one integral pass for the batch.",
+             "coords"_a, "D"_a)
+        .def("electrostatic_potential_values", &MintsHelper::electrostatic_potential_values,
+             "Electronic electrostatic potential of several densities at given sites as an (n_sites, n_densities) "
+             "matrix, one integral pass for the batch.",
+             "coords"_a, "D"_a)
+        .def("potential_operators", &MintsHelper::potential_operators,
+             "Potential matrices of several charge sets, the columns of an (n_sites, n_sets) matrix, at given sites, "
+             "one integral pass for the batch.",
+             "coords"_a, "charges"_a)
+        .def("multipole_potential_operator", &MintsHelper::multipole_potential_operator,
+             "Sum over the sites and over the Cartesian components of the orders 0 .. order of the multipole "
+             "potential integrals, in the order of ao_multipole_potential, times the moments, an "
+             "(n_sites, (order + 1)(order + 2)(order + 3) / 6) matrix; one integral pass.",
+             "coords"_a, "order"_a, "moments"_a)
         .def("ao_potential_erf", &MintsHelper::ao_potential_erf, "AO Erf-attenuated Coulomb potential on a given point",
         "origin"_a = std::vector<double>{0, 0, 0}, "omega"_a = 0.0, "deriv"_a = 0)
         .def("ao_potential_erf_complement", &MintsHelper::ao_potential_erf_complement, "AO Erfc-attenuated Coulomb potential on a given point",
@@ -1567,16 +1587,32 @@ void export_mints(py::module& m) {
 
         // Contracted gradient terms
         .def("dipole_grad", &MintsHelper::dipole_grad, "First nuclear derivative dipole integrals")
-        .def("multipole_grad", &MintsHelper::multipole_grad, "First nuclear derivative multipole integrals", "D"_a,
-             "order"_a, "origin"_a)
-        .def("overlap_grad", &MintsHelper::overlap_grad, "First nuclear derivative overlap integrals")
-        .def("kinetic_grad", &MintsHelper::kinetic_grad, "First nuclear derivative kinetic integrals")
-        .def("potential_grad", &MintsHelper::potential_grad, "First nuclear derivative potential integrals")
-        .def("perturb_grad", perturb_grad_options(&MintsHelper::perturb_grad),
+        .def("multipole_grad",
+             py::overload_cast<SharedMatrix, int, const std::vector<double>&>(&MintsHelper::multipole_grad),
+             "First nuclear derivative multipole integrals", "D"_a, "order"_a, "origin"_a)
+        .def("overlap_grad", py::overload_cast<SharedMatrix>(&MintsHelper::overlap_grad),
+             "First nuclear derivative overlap integrals")
+        .def("overlap_grad",
+             py::overload_cast<const std::vector<SharedMatrix>&, const std::vector<SharedMatrix>&>(
+                 &MintsHelper::overlap_grad),
+             "First nuclear derivative overlap integrals for a batch in one pass: the gradients of the densities D "
+             "(one triangle read), then for every matrix X of ket_half the natom x 3 matrix "
+             "sum_{mu nu} X[mu][nu] <mu|d nu/dR>, nu on the displaced atom",
+             "D"_a, "ket_half"_a)
+        .def("kinetic_grad", py::overload_cast<SharedMatrix>(&MintsHelper::kinetic_grad),
+             "First nuclear derivative kinetic integrals")
+        .def("potential_grad", py::overload_cast<SharedMatrix>(&MintsHelper::potential_grad),
+             "First nuclear derivative potential integrals")
+        .def("perturb_grad", py::overload_cast<SharedMatrix>(&MintsHelper::perturb_grad),
              "First nuclear derivative perturb integrals")
-        .def("perturb_grad", perturb_grad_xyz(&MintsHelper::perturb_grad), "First nuclear derivative perturb integrals")
-        .def("core_hamiltonian_grad", &MintsHelper::core_hamiltonian_grad,
+        .def("perturb_grad", py::overload_cast<SharedMatrix, double, double, double>(&MintsHelper::perturb_grad),
+             "First nuclear derivative of the dipole perturbation xlambda mu_x + ylambda mu_y + zlambda mu_z",
+             "D"_a, "xlambda"_a, "ylambda"_a, "zlambda"_a)
+        .def("core_hamiltonian_grad", py::overload_cast<SharedMatrix>(&MintsHelper::core_hamiltonian_grad),
              "First nuclear derivative T + V + Perturb integrals")
+        .def("core_hamiltonian_grad",
+             py::overload_cast<const std::vector<SharedMatrix>&>(&MintsHelper::core_hamiltonian_grad),
+             "First nuclear derivative T + V + Perturb integrals for a batch of densities in one pass", "D"_a)
 
         // First and second derivatives of one and two electron integrals in AO and MO basis.
         .def("ao_oei_deriv1", &MintsHelper::ao_oei_deriv1,
@@ -1667,15 +1703,52 @@ void export_mints(py::module& m) {
         .def("clear", &ExternalPotential::clear, "Reset the field to zero (eliminates all entries)")
         .def("computePotentialMatrix", &ExternalPotential::computePotentialMatrix,
              "Compute the external potential matrix in the given basis set", "basis"_a)
-        .def("computePotentialGradients", &ExternalPotential::computePotentialGradients,
+        .def("computePotentialGradients",
+             py::overload_cast<std::shared_ptr<BasisSet>, std::shared_ptr<Matrix>, bool>(
+                 &ExternalPotential::computePotentialGradients),
              "Compute the gradients due to the external potential in the given basis set for the given density matrix; "
              "nuclear=False leaves out the density-independent interaction of the nuclei with the potential",
              "basis"_a, "D"_a, "nuclear"_a = true)
+        .def("computePotentialGradients",
+             py::overload_cast<std::shared_ptr<BasisSet>, const std::vector<SharedMatrix>&, const std::vector<double>&>(
+                 &ExternalPotential::computePotentialGradients),
+             "Compute the gradients due to the external potential for a batch of densities in one pass; s holds the "
+             "weight of the density-independent part per density. Per density a dict: GRADIENT, CHARGE GRADIENT, "
+             "DIFFUSE GRADIENT i",
+             "basis"_a, "D"_a, "s"_a)
         .def("computeNuclearEnergy", &ExternalPotential::computeNuclearEnergy,
              "Compute the contribution to the nuclear repulsion energy for the given molecule")
         .def("computeExternExternInteraction", &ExternalPotential::computeExternExternInteraction,
              "Compute the interaction between this potential and other external potential")
         .def("print_out", &ExternalPotential::py_print, "Print object summary to the outfile");
+
+    py::class_<EnvironmentTerm>(
+        m, "EnvironmentTerm",
+        "Environment polarized by the total AO density D: U[D], V[D] = dU/dD, the response (dV/dD) X and the "
+        "nuclear derivative. The energy of the term is published as the variable '<name> ENERGY'.")
+        .def(py::init([](const std::string& name, decltype(EnvironmentTerm::potential) potential,
+                         decltype(EnvironmentTerm::kernel) kernel,
+                         decltype(EnvironmentTerm::vertical_kernel) vertical_kernel,
+                         decltype(EnvironmentTerm::gradient) gradient) {
+                 return EnvironmentTerm{name, potential, kernel, vertical_kernel, gradient};
+             }),
+             "name"_a, "potential"_a, "kernel"_a = nullptr, "vertical_kernel"_a = nullptr, "gradient"_a = nullptr)
+        .def_readonly("name", &EnvironmentTerm::name, "Name of the term")
+        .def_readonly("potential", &EnvironmentTerm::potential, "potential(D) -> (U[D], V[D])")
+        .def_readonly("kernel", &EnvironmentTerm::kernel,
+                      "kernel(D, [X]) -> [(dV/dD) X] at the density D for a batch of density changes; None if absent")
+        .def_readonly("vertical_kernel", &EnvironmentTerm::vertical_kernel,
+                      "vertical_kernel(X) -> response of the fast degrees of freedom to X; None if absent")
+        .def_readonly("gradient", &EnvironmentTerm::gradient,
+                      "gradient(D, [P], [s]) -> per target a dict with 'GRADIENT' = s dU[D]/dR + d/dR tr((P - s D) V[D]) "
+                      "and further arrays of the term on its own sites; None if absent");
+
+    py::class_<ResponseSites, std::shared_ptr<ResponseSites>>(
+        m, "ResponseSites",
+        "Sites with a linear charge response to the electrostatic potential of the molecule: q = -R phi, U = q.phi / 2")
+        .def(py::init<const std::string&, SharedMatrix, SharedMatrix, SharedVector>(), "name"_a, "sites"_a,
+             "response"_a, "potential"_a = SharedVector())
+        .def("term", &ResponseSites::term, "The environment term of the sites in the given basis set", "basis"_a);
 
     typedef std::shared_ptr<Localizer> (*localizer_with_type)(const std::string&, std::shared_ptr<BasisSet>,
                                                               std::shared_ptr<Matrix>);

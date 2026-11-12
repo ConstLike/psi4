@@ -5,6 +5,7 @@ list(APPEND sources
   reks_cpreks.cc
   reks_davidson.cc
   reks_ekt.cc
+  reks_env_response.cc
   reks_fon_relax.cc
   reks_fon_step.cc
   reks_grad_arch.cc

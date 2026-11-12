@@ -68,6 +68,14 @@ class NumIntHelper {
     /// the vector (n_points). The output has (n_bas, n_bas)
     SharedMatrix potential_integral(const std::vector<SharedVector>& grid_data) const;
 
+    /// dd_density_integral for several densities in one pass over the grid; one (n_atoms, n_data) matrix each.
+    std::vector<SharedMatrix> dd_density_integrals(const std::vector<SharedMatrix>& grid_data,
+                                                   const std::vector<SharedMatrix>& D) const;
+
+    /// potential_integral for several scalar functions in one pass over the grid; grid_data[k][block] is the
+    /// vector (n_points) of the function k. One (n_bas, n_bas) matrix each.
+    std::vector<SharedMatrix> potential_integrals(const std::vector<std::vector<SharedVector>>& grid_data) const;
+
     /// Compute a Hellmann-Feynman gradient 2 D \int \nabla \chi_\mu(r) \chi_\nu(r) f(r)
     /// where f is a scalar function. f is represented for each block of points of the DFT
     /// integration grid as the vector (n_points). The output has (n_atom, 3)

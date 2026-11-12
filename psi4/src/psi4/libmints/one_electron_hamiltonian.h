@@ -30,6 +30,7 @@
 #define _psi_src_lib_libmints_one_electron_hamiltonian_h_
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,16 +53,20 @@ struct OneElectronTerm {
     std::function<SharedMatrix()> potential;
     /// Density-independent energy of the term; empty when the term has none.
     std::function<double()> nuclear_energy;
-    /// d/dR of tr(P h) for an AO density P (natom x 3). With constant_part the derivative of
-    /// nuclear_energy is added: true for an energy gradient, false for a coupling vector.
-    /// Empty when the term has no analytic nuclear derivative.
-    std::function<SharedMatrix(SharedMatrix P, bool constant_part)> gradient;
+    /// For each target t of the batch: d/dR tr(P_t h) + s_t d(nuclear_energy)/dR under the key "GRADIENT"
+    /// (natom x 3), P_t the AO density of the target (one triangle is read), s_t the weight of the
+    /// density-independent part: 1 for an energy gradient, 0 for a coupling vector. Further keys are
+    /// derivatives of the term with respect to its own sites. One pass over the derivative integrals of the
+    /// term for the whole batch. Empty when the term has no analytic nuclear derivative.
+    std::function<std::vector<std::map<std::string, SharedMatrix>>(const std::vector<SharedMatrix>& P,
+                                                                   const std::vector<double>& s)>
+        gradient;
 };
 
 /*! \ingroup MINTS
  *  \class OneElectronHamiltonian
  *  The list of terms of the one-electron Hamiltonian: h = sum over terms (kinetic + potential),
- *  E_const = sum over terms nuclear_energy, dE/dR = sum over terms gradient(P).
+ *  E_const = sum over terms nuclear_energy, dE/dR = sum over terms gradient({P}, {1}).
  *  The terms follow the options of the MintsHelper the list is built on.
  */
 class PSI_API OneElectronHamiltonian {

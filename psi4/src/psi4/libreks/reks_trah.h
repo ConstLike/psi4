@@ -30,6 +30,7 @@
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_env_response.h"
 #include "reks_reel.h"
 #include "reks_si_types.h"
 #include "reks_stage.h"
@@ -68,7 +69,23 @@ struct TrahStepContext {
     std::function<ActiveEriTiles(const std::vector<std::pair<int, int>>&)> active_eri;
     std::function<std::vector<double>()> xc_hessian;       ///< XC-kernel act-act Hessian block (empty for HF)
     std::function<std::vector<char>()> aa_frozen;          ///< same-role aa rotations (i<j packing), not stepped
+    /// The environment terms on the orbitals and weights of the frame; a frame without terms
+    /// when the run has none.
+    std::function<EnvFrame()> env_frame;
 };
+
+/// Environment block of the joint Hessian, N x N row-major, N = n_rot + sum of blocks' counts:
+///   H_env[a, b] = tr((dD/dx_a) K (dD/dx_b)),   K = sum_terms dV/dD,
+///   dD/dkappa_pq = (f_q - f_p) (c_p c_q^T + c_q c_p^T),   dD/dn_v = sum_i (df_i/dn_v) c_i c_i^T,
+/// rotations in p < q packing, FON variables in the order of blocks (offsets set). One env_response
+/// call over the densities of the coordinates a with skip[a] == 0, in the active window: with
+/// R_b = f_u (C^T K[dD/dx_b] C)[u, i],
+///   H_env[(p, q), b] = 2 (R_b[q, p] - R_b[p, q]),   H_env[v, b] = FON channel of column b.
+/// Rows and columns of the skipped coordinates are zero. Symmetrized; asymmetry, when given,
+/// receives max|H - H^T| of the block before that (start it at 0).
+std::vector<double> environment_hessian(EnvFrame frame, const studio::Cassette& sa_cassette,
+                                        const studio::Reel& reel, const std::vector<studio::FonBlock>& blocks,
+                                        int N, const std::vector<char>& skip, double* asymmetry = nullptr);
 
 /// Projected-gradient residual of the FONs, ||P(n - g) - n||, g = dE/dn, P the projection onto the FON
 /// box of fon_block_specs with lo = fon_lower[gen] if set, else margin, and budget 2 - margin.

@@ -32,6 +32,7 @@
 #include "typedefs.h"
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libmints/dimension.h"
+#include "psi4/libmints/environment.h"
 
 #include <cstddef>
 #include <vector>
@@ -241,6 +242,9 @@ class PSI_API Wavefunction : public std::enable_shared_from_this<Wavefunction> {
 
     // The external potential for the current wave function
     std::shared_ptr<ExternalPotential> external_pot_;
+
+    /// Environment terms polarized by the density of the current wave function
+    std::vector<EnvironmentTerm> environment_;
 
     // Collection of scalar variables
     std::map<std::string, double> variables_;
@@ -653,6 +657,12 @@ class PSI_API Wavefunction : public std::enable_shared_from_this<Wavefunction> {
 
     // Set the external potential
     void set_external_potential(std::shared_ptr<ExternalPotential> external) { external_pot_ = external; }
+
+    /// The environment terms polarized by the density
+    const std::vector<EnvironmentTerm>& environment() const { return environment_; }
+
+    /// Appends an environment term; the name must be unique in the list and potential must be set
+    void add_environment(const EnvironmentTerm& term);
 
     /// Get and set variables, arrays, and potentials dictionaries
     bool has_scalar_variable(const std::string& key);

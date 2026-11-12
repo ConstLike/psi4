@@ -54,10 +54,14 @@ protected:
     std::shared_ptr<VBase> potential_;
     std::map<std::string, SharedMatrix> gradients_;
     std::map<std::string, SharedMatrix> hessians_;
+    /// Arrays of the environment terms on their own sites, keyed "<term> <key>"
+    std::map<std::string, SharedMatrix> environment_arrays_;
 
 public:
     SCFDeriv(std::shared_ptr<scf::HF> ref_wfn, Options& options);
     ~SCFDeriv() override;
+
+    const std::map<std::string, SharedMatrix>& environment_arrays() const { return environment_arrays_; }
 
     double compute_energy() override { throw PSIEXCEPTION("SCFDeriv not implemented for the requested reference type."); }
     virtual SharedMatrix compute_gradient() override;

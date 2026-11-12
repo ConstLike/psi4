@@ -190,7 +190,11 @@ OneElectronHamiltonian::OneElectronHamiltonian(std::shared_ptr<MintsHelper> mint
     // core_hamiltonian_grad differentiates the non-relativistic T + V with the dipole field
     // and EMBPOT only.
     if (!relativistic && perturb_with != "SPHERE" && perturb_with != "DX")
-        core.gradient = [mints](SharedMatrix P, bool) -> SharedMatrix { return mints->core_hamiltonian_grad(P); };
+        core.gradient = [mints](const std::vector<SharedMatrix>& P, const std::vector<double>&) {
+            std::vector<std::map<std::string, SharedMatrix>> arrays;
+            for (const auto& gradient : mints->core_hamiltonian_grad(P)) arrays.push_back({{"GRADIENT", gradient}});
+            return arrays;
+        };
     terms_.push_back(std::move(core));
 
     if (external_pot) {
@@ -216,8 +220,8 @@ OneElectronHamiltonian::OneElectronHamiltonian(std::shared_ptr<MintsHelper> mint
         };
         // Point and diffuse charges; the elements of a user-provided potential matrix are
         // constants and have no nuclear derivative.
-        ext.gradient = [mints, external_pot](SharedMatrix P, bool constant_part) -> SharedMatrix {
-            return external_pot->computePotentialGradients(mints->basisset(), P, constant_part);
+        ext.gradient = [mints, external_pot](const std::vector<SharedMatrix>& P, const std::vector<double>& s) {
+            return external_pot->computePotentialGradients(mints->basisset(), P, s);
         };
         terms_.push_back(std::move(ext));
     }

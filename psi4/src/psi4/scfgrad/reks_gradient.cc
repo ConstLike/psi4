@@ -49,6 +49,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -350,12 +351,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     auto jk = JKGrad::build_JKGrad(1, mints);
     // The engine blocks its stripes by what is free now (the SCF's DF tensor
     // and the post-SCF caches stay resident), never by the whole limit.
-    {
-        const double limit = options.get_double("SCF_MEM_SAFETY_FACTOR") *
-                             static_cast<double>(Process::environment.get_memory());
-        const double used = static_cast<double>(reks::rss_now());
-        jk->set_memory(static_cast<size_t>(std::max(0.0, limit - used) / 8.0));
-    }
+    jk->set_memory(static_cast<size_t>(std::max<std::int64_t>(0, reks::free_doubles())));
     jk->set_do_J(true);
     jk->set_do_K(is_hybrid);
     jk->set_do_wK(is_lrc);
@@ -552,63 +548,155 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         outfile->Printf(buf);
     };
 
-    // Antisymmetric half-derivative overlap <mu|nabla_A nu>, ket side, per center (NAC
-    // residual): g_anti[t]_Ak = <W_anti^t, dS_A^k>, one integral pass per center for every
-    // target with W_anti. The per-center sign follows the raw half-derivative.
-    std::vector<SharedMatrix> g_anti(targets.size());
-    bool any_anti = false;
-    for (size_t t = 0; t < targets.size(); ++t)
-        if (targets[t].W_anti_ao) {
-            g_anti[t] = std::make_shared<Matrix>("W_anti.dS", natom, 3);
-            any_anti = true;
-        }
-    if (any_anti)
-        for (int A = 0; A < natom; ++A) {
-            const auto dS = mints->ao_overlap_half_deriv1("RIGHT", A);
-            for (size_t t = 0; t < targets.size(); ++t) {
-                if (!g_anti[t]) continue;
-                double* row = g_anti[t]->pointer(0)[A];
-                for (int k = 0; k < 3; ++k) row[k] += targets[t].W_anti_ao->vector_dot(dS[k]);
+    // Channel (B) and the NAC residual, one pass over the overlap derivative integrals for all
+    // targets:
+    //   g_ov[t]      = -d/dR tr(W_t S), one triangle of W_t read;
+    //   g_anti[t]_Ak = sum_{mu nu} W_anti^t[mu][nu] <mu|d nu/dR_Ak>, the ket half-derivative
+    //                  overlap of center A, for the targets with W_anti. The per-center sign
+    //                  follows the raw half-derivative.
+    std::vector<SharedMatrix> g_ov(targets.size()), g_anti(targets.size());
+    {
+        reks::ScopedStage _ss_ov(stages, "grad_overlap");
+        std::vector<SharedMatrix> W, W_anti;
+        std::vector<size_t> anti_targets;
+        for (size_t t = 0; t < targets.size(); ++t) {
+            W.push_back(targets[t].W_ao);
+            if (targets[t].W_anti_ao) {
+                W_anti.push_back(targets[t].W_anti_ao);
+                anti_targets.push_back(t);
             }
         }
+        const auto g = mints->overlap_grad(W, W_anti);
+        for (size_t t = 0; t < targets.size(); ++t) {
+            g_ov[t] = g[t];
+            g_ov[t]->scale(-1.0);
+        }
+        for (size_t u = 0; u < anti_targets.size(); ++u) {
+            g_anti[anti_targets[u]] = g[targets.size() + u];
+            g_anti[anti_targets[u]]->set_name("W_anti.dS");
+        }
+    }
 
     auto root_name = [](const SweepTarget& d, const std::string& what) {
         return "SSR ROOT " + std::to_string(d.root) + " " + what + " CASSETTE " + std::to_string(d.cassette);
     };
 
-    // Channel (A) + external potential: g_1e[t] = d/dR tr(P_t h) per term of the one-electron
-    // Hamiltonian, plus the term's density-independent energy derivative for State and SA
-    // targets only. The followed target runs last, so the external potential's site
-    // gradients are those of the followed target; State targets publish them per root.
+    // Arrays of a target on sites outside the molecule (external charges, sites of an environment
+    // term), scaled like the target's atomic vector and kept under the target's name:
+    //   State  "SSR ROOT n <what> CASSETTE k",   SA  "SSR SA <what>",
+    //   coupling  "SSR NAC i j <what> CASSETTE k" = scaled model part + residual part.
+    // add_site_array(name, scale, value): array name += scale * value.
+    std::map<std::string, SharedMatrix> site_arrays;
+    auto add_site_array = [&](const std::string& name, double scale, const SharedMatrix& value) {
+        auto it = site_arrays.find(name);
+        if (it == site_arrays.end()) {
+            it = site_arrays.emplace(name, value->clone()).first;
+            it->second->zero();
+            it->second->set_name(name);
+        }
+        it->second->axpy(scale, value);
+    };
+    auto add_target_array = [&](const SweepTarget& d, const std::string& what, const SharedMatrix& value) {
+        std::string name;
+        switch (d.kind) {
+            case SweepKind::State: name = root_name(d, what); break;
+            case SweepKind::SA: name = "SSR SA " + what; break;
+            case SweepKind::NacModel:
+            case SweepKind::NacResidual:
+                name = "SSR NAC " + std::to_string(d.I) + " " + std::to_string(d.J) + " " + what + " CASSETTE " +
+                       std::to_string(d.cassette);
+                break;
+        }
+        add_site_array(name, d.scale, value);
+    };
+
+    // Channel (A) + external potential: per term of the one-electron Hamiltonian ONE call for
+    // all targets, g_1e[t] = d/dR tr(P_t h) + s_t dE_const/dR with the term's density-independent
+    // energy E_const, s_t = 1 for State and SA targets, 0 for couplings. The further arrays of a
+    // term are derivatives on its own sites, kept as the site arrays of the target. The followed
+    // target closes the batch, so the external potential's own stored site gradients are those
+    // of the followed target.
     OneElectronHamiltonian h1e(mints, wfn->external_pot());
     h1e.require_gradient();
+    {
+        std::string missing;
+        for (const auto& term : wfn->environment())
+            if (!term.gradient) missing += (missing.empty() ? "" : ", ") + term.name;
+        if (!missing.empty())
+            throw PSIEXCEPTION("reks_gradient: no analytic nuclear gradient for the environment term(s): " +
+                               missing + ". Use finite differences (dertype=0).");
+    }
     std::vector<std::vector<std::pair<std::string, SharedMatrix>>> g_1e(targets.size());
     {
+        reks::ScopedStage _ss_1e(stages, "grad_one_electron");
         std::vector<size_t> order;
         for (size_t t = 0; t < targets.size(); ++t)
             if (!targets[t].followed) order.push_back(t);
         for (size_t t = 0; t < targets.size(); ++t)
             if (targets[t].followed) order.push_back(t);
+        std::vector<SharedMatrix> P;
+        std::vector<double> s;
         for (const size_t t : order) {
             const auto& d = targets[t];
-            const bool energy_like = (d.kind == SweepKind::State || d.kind == SweepKind::SA);
-            for (const auto& term : h1e.terms())
-                g_1e[t].emplace_back(term.name, term.gradient(d.P_ao, energy_like));
-            const auto ext = wfn->external_pot();
-            if (!ext || d.kind != SweepKind::State) continue;
-            if (ext->getCharges().size()) {
-                auto g_site = ext->gradient_on_charges()->clone();
-                if (d.scale != 1.0) g_site->scale(d.scale);
-                wfn->set_array_variable(root_name(d, "CHARGE GRADIENT"), g_site);
-            }
-            const auto g_diffuse = ext->gradients_on_gaussians();
-            for (size_t i = 0; i < g_diffuse.size(); ++i) {
-                auto g_site = g_diffuse[i]->clone();
-                if (d.scale != 1.0) g_site->scale(d.scale);
-                wfn->set_array_variable(root_name(d, "DIFFUSE GRADIENT " + std::to_string(i)), g_site);
+            P.push_back(d.P_ao);
+            s.push_back(d.kind == SweepKind::State || d.kind == SweepKind::SA ? 1.0 : 0.0);
+        }
+        for (const auto& term : h1e.terms()) {
+            const auto arrays = term.gradient(P, s);
+            for (size_t b = 0; b < order.size(); ++b) {
+                const size_t t = order[b];
+                for (const auto& [key, value] : arrays[b]) {
+                    if (key == "GRADIENT")
+                        g_1e[t].emplace_back(term.name, value);
+                    else
+                        add_target_array(targets[t], key, value);
+                }
             }
         }
     }
+
+    // Environment terms: per term ONE call for all targets,
+    //   g[t] = s_t dU[D]/dR + d/dR tr((P_t - s_t D) V[D]),  s_t = sum_L C_eff[t][L]
+    // (the norm of the target: tr(P_t S) = s_t N_e), D the SA density the potential of the term was
+    // built from. The further arrays of a term are quantities on its own sites, linear in the
+    // target, kept as the site arrays "<key> <term>" of each target. Without an SA target the SA
+    // density itself, (D, 1), closes the batch and its arrays are kept under the SA names.
+    if (!wfn->environment().empty()) {
+        reks::ScopedStage _ss_env(stages, "grad_env_gradient");
+        const SharedMatrix D = wfn->environment_density();
+        std::vector<SharedMatrix> P(targets.size());
+        std::vector<double> s(targets.size());
+        for (size_t t = 0; t < targets.size(); ++t) {
+            P[t] = targets[t].P_ao;
+            s[t] = std::accumulate(targets[t].C_eff.begin(), targets[t].C_eff.end(), 0.0);
+        }
+        if (!sa_only) {
+            P.push_back(D);
+            s.push_back(1.0);
+        }
+        for (const auto& term : wfn->environment()) {
+            const auto arrays = term.gradient(D, P, s);
+            if (arrays.size() != P.size())
+                throw PSIEXCEPTION("reks_gradient: the environment term " + term.name + " returned " +
+                                   std::to_string(arrays.size()) + " sets of arrays for " +
+                                   std::to_string(P.size()) + " targets.");
+            for (size_t t = 0; t < P.size(); ++t) {
+                if (!arrays[t].count("GRADIENT"))
+                    throw PSIEXCEPTION("reks_gradient: the environment term " + term.name +
+                                       " returned no array with the key GRADIENT.");
+                for (const auto& [key, value] : arrays[t]) {
+                    if (t == targets.size()) {
+                        if (key != "GRADIENT") add_site_array("SSR SA " + key + " " + term.name, 1.0, value);
+                    } else if (key == "GRADIENT") {
+                        g_1e[t].emplace_back(term.name, value);
+                    } else {
+                        add_target_array(targets[t], key + " " + term.name, value);
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& [name, value] : site_arrays) wfn->set_array_variable(name, value);
 
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
@@ -627,9 +715,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         for (const auto& c : g_1e[t]) total->add(c.second);
 
         // Channel (B).
-        auto g_ov = mints->overlap_grad(d.W_ao);
-        g_ov->scale(-1.0);
-        total->add(g_ov);
+        total->add(g_ov[t]);
 
         // Channels (C) + (D)/(E)/(F) JK: this target's slot.
         if (slot_used[t]) {
@@ -657,7 +743,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             if (g_disp) chans.emplace_back("Dispersion", g_disp);
         }
         chans.insert(chans.end(), g_1e[t].begin(), g_1e[t].end());
-        chans.emplace_back("Overlap (Pulay)", g_ov);
+        chans.emplace_back("Overlap (Pulay)", g_ov[t]);
         chans.emplace_back(std::string("JK (J") + (is_hybrid ? ",K" : "") + (is_lrc ? ",wK" : "") + ")", g_jk);
         if (needs_xc) chans.emplace_back("XC", g_xc_r);
         if (g_anti[t]) chans.emplace_back("W_anti.dS", g_anti[t]);
@@ -671,6 +757,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                             static_cast<int>(std::count_if(
                                 d.C_eff.begin(), d.C_eff.end(),
                                 [](double w) { return std::abs(w) > 1e-14; })));
+            outfile->Printf("    norm: sum_L C_eff = %.12f   tr(P S) / N_e = %.12f\n",
+                            std::accumulate(d.C_eff.begin(), d.C_eff.end(), 0.0),
+                            d.P_ao->vector_dot(wfn->S()) / (wfn->nalpha() + wfn->nbeta()));
             outfile->Printf("    %-18s %14s\n", "channel", "max|grad|");
             for (const auto& c : chans)
                 outfile->Printf("    %-18s %14.3e\n", c.first.c_str(), c.second->absmax());

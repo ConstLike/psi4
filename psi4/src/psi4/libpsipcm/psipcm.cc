@@ -143,10 +143,6 @@ PCM::PCM(const std::string &pcmsolver_parsed_fname, int print_level, std::shared
 
     std::shared_ptr<Molecule> molecule = basisset_->molecule();
 
-    auto integrals = std::make_shared<IntegralFactory>(basisset, basisset, basisset, basisset);
-
-    potential_int_ = static_cast<PCMPotentialInt *>(integrals->pcm_potentialint().release());
-
     context_ = detail::init_PCMSolver(pcmsolver_parsed_fname_, molecule);
     outfile->Printf("  **PSI4:PCMSOLVER Interface Active**\n");
     pcmsolver_citation(detail::host_writer);
@@ -157,23 +153,23 @@ PCM::PCM(const std::string &pcmsolver_parsed_fname, int print_level, std::shared
     std::fill(tmp.begin(), tmp.end(), ntessirr_);
     tesspi_ = Dimension(tmp);
 
-    // The charge and {x,y,z} coordinates (in bohr) for each tessera
-    tess_Zxyz_ = std::make_shared<Matrix>("Tess Zxyz", ntess_, 4);
-    double **ptess_Zxyz = tess_Zxyz_->pointer();
-    // Set the tesserae's coordinates (note the loop bounds; this function is 1-based)
-    for (int tess = 1; tess <= ntess_; ++tess) pcmsolver_get_center(context_.get(), tess, &(ptess_Zxyz[tess - 1][1]));
+    // Tessera centers in bohr
+    tess_xyz_ = std::make_shared<Matrix>("Tess xyz", ntess_, 3);
+    double **ptess_xyz = tess_xyz_->pointer();
+    // pcmsolver_get_center is 1-based
+    for (int tess = 1; tess <= ntess_; ++tess) pcmsolver_get_center(context_.get(), tess, ptess_xyz[tess - 1]);
 
     int natom = molecule->natom();
     std::vector<double> charges(natom), coordinates(3 * natom);
     std::tie(charges, coordinates) = detail::collect_atoms(molecule);
     MEP_n_ = std::make_shared<Vector>(tesspi_);
-    // Compute the nuclear potentials at the tesserae
+    // MEP_n[t] = sum_A Z_A / |r_t - R_A|
     for (int atom = 0; atom < natom; ++atom) {
         double Z = static_cast<double>(molecule->Z(atom));
         for (int tess = 0; tess < ntess_; ++tess) {
-            double dx = ptess_Zxyz[tess][1] - coordinates[atom * 3];
-            double dy = ptess_Zxyz[tess][2] - coordinates[atom * 3 + 1];
-            double dz = ptess_Zxyz[tess][3] - coordinates[atom * 3 + 2];
+            double dx = ptess_xyz[tess][0] - coordinates[atom * 3];
+            double dy = ptess_xyz[tess][1] - coordinates[atom * 3 + 1];
+            double dz = ptess_xyz[tess][2] - coordinates[atom * 3 + 2];
             double r = std::sqrt(dx * dx + dy * dy + dz * dz);
             MEP_n_->add(0, tess, Z / r);
         }
@@ -202,26 +198,17 @@ PCM::PCM(const PCM *other) {
     ntess_ = other->ntess_;
     ntessirr_ = other->ntessirr_;
     tesspi_ = other->tesspi_;
-    tess_Zxyz_ = other->tess_Zxyz_->clone();
+    tess_xyz_ = other->tess_xyz_->clone();
     MEP_n_ = std::make_shared<Vector>(std::move(other->MEP_n_->clone()));
     basisset_ = other->basisset_;
-    potential_int_ = other->potential_int_;
     context_ = detail::init_PCMSolver(other->pcmsolver_parsed_fname_, basisset_->molecule());
     pcm_print_ = other->pcm_print_;
 }
 
 SharedVector PCM::compute_electronic_MEP(const SharedMatrix &D) const {
-    double **pZxyz = tess_Zxyz_->pointer();
-    std::vector<std::pair<double, std::array<double, 3>>> field;
-    for (int tess = 0; tess < ntess_; ++tess) {
-        field.push_back({1.0, {pZxyz[tess][1], pZxyz[tess][2], pZxyz[tess][3]}});
-    }
-    potential_int_->set_charge_field(field);
-
+    auto potentials = site_potentials(basisset_, tess_xyz_, {D});
     auto MEP = std::make_shared<Vector>(tesspi_);
-    ContractOverDensityFunctor contract_density_functor(ntess_, MEP->pointer(0), D);
-    // Add in the electronic contribution to the potential at each tessera
-    potential_int_->compute(contract_density_functor);
+    for (int tess = 0; tess < ntess_; ++tess) MEP->set(0, tess, potentials->get(tess, 0));
 
     // A little debug info
     if (pcm_print_ > 2) {
@@ -258,15 +245,37 @@ std::pair<double, SharedMatrix> PCM::compute_PCM_terms(const SharedMatrix &D, Ca
 
 SharedMatrix PCM::compute_V(const SharedMatrix &D) {
     // returns V_elec for a given D with CalcType=total and response_asc if needed
-    auto MEP_e = compute_electronic_MEP(D);
-    auto ASC = std::make_shared<Vector>(tesspi_);
+    return compute_response({D}, true)[0];
+}
+
+std::vector<SharedMatrix> PCM::compute_response(const std::vector<SharedMatrix> &X, bool vertical) const {
+    // Electronic MEP of every density change at the tesserae, one integral pass
+    auto MEP = site_potentials(basisset_, tess_xyz_, X);
+    if (pcm_print_ > 2) {
+        for (size_t k = 0; k < X.size(); ++k) {
+            outfile->Printf("Electronic MEP at each tessera:\n");
+            outfile->Printf("-------------------------------\n");
+            for (int tess = 0; tess < ntess_; ++tess)
+                outfile->Printf("tess[%4d] -> %16.10f\n", tess, MEP->get(tess, k));
+        }
+    }
+    auto ASC = std::make_shared<Matrix>("OITASC", ntess_, static_cast<int>(X.size()));
     std::string MEP_label("OITMEP");  // one-index-transformed MEP
     std::string ASC_label("OITASC");  // one-index-transformed ASC
-    pcmsolver_set_surface_function(context_.get(), ntess_, MEP_e->pointer(0), MEP_label.c_str());
+    std::vector<double> column(ntess_);
     int irrep = 0;
-    pcmsolver_compute_response_asc(context_.get(), MEP_label.c_str(), ASC_label.c_str(), irrep);
-    pcmsolver_get_surface_function(context_.get(), ntess_, ASC->pointer(0), ASC_label.c_str());
-    return compute_Vpcm(ASC);
+    for (size_t k = 0; k < X.size(); ++k) {
+        for (int tess = 0; tess < ntess_; ++tess) column[tess] = MEP->get(tess, k);
+        pcmsolver_set_surface_function(context_.get(), ntess_, column.data(), MEP_label.c_str());
+        if (vertical)
+            pcmsolver_compute_response_asc(context_.get(), MEP_label.c_str(), ASC_label.c_str(), irrep);
+        else
+            pcmsolver_compute_asc(context_.get(), MEP_label.c_str(), ASC_label.c_str(), irrep);
+        pcmsolver_get_surface_function(context_.get(), ntess_, column.data(), ASC_label.c_str());
+        for (int tess = 0; tess < ntess_; ++tess) ASC->set(tess, k, column[tess]);
+    }
+    // Charge-attraction integrals contracted with every set of surface charges, one integral pass
+    return site_potential_matrices(basisset_, tess_xyz_, ASC);
 }
 
 double PCM::compute_E_total(const SharedVector &MEP_e) const {
@@ -365,9 +374,10 @@ double PCM::compute_E_electronic(const SharedVector &MEP_e) const {
 }
 
 SharedMatrix PCM::compute_Vpcm(const SharedVector &ASC) const {
-    auto V_pcm = std::make_shared<Matrix>("PCM potential cart", basisset_->nbf(), basisset_->nbf());
-    ContractOverChargesFunctor contract_charges_functor(ASC->pointer(0), V_pcm);
-    potential_int_->compute(contract_charges_functor);
+    auto charges = std::make_shared<Matrix>("ASC", ntess_, 1);
+    for (int tess = 0; tess < ntess_; ++tess) charges->set(tess, 0, ASC->get(0, tess));
+    auto V_pcm = site_potential_matrices(basisset_, tess_xyz_, charges)[0];
+    V_pcm->set_name("PCM potential cart");
     return V_pcm;
 }
 }  // namespace psi

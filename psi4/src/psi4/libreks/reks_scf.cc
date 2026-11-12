@@ -98,6 +98,25 @@ std::vector<double> active_occupations(const studio::Cassette& sa_cassette,
     return f;
 }
 
+SharedMatrix scaled_window(const SharedMatrix& C, const std::vector<double>& occupations) {
+    const int nso = C->rowspi()[0];
+    const int n_p = static_cast<int>(occupations.size());
+    auto Cw = std::make_shared<Matrix>("Scaled window", nso, n_p);
+    double** Cp = C->pointer(0);
+    for (int mu = 0; mu < nso; ++mu)
+        std::memcpy(Cw->pointer(0)[mu], Cp[mu], static_cast<size_t>(n_p) * sizeof(double));
+    for (int u = 0; u < n_p; ++u)
+        if (occupations[u] != 1.0) Cw->scale_column(0, u, occupations[u]);
+    return Cw;
+}
+
+void window_density(const SharedMatrix& Cw, const SharedMatrix& C, const SharedMatrix& D) {
+    const int nso = C->rowspi()[0];
+    const int n_p = Cw->colspi()[0];
+    C_DGEMM('N', 'T', nso, nso, n_p, 1.0, Cw->pointer(0)[0], n_p, C->pointer(0)[0], C->colspi()[0], 0.0,
+            D->pointer(0)[0], nso);
+}
+
 MicrostateEnergy microstate_energy(const studio::Reel& reel, int L,
                                    int alpha_idx, int beta_idx, double E_const,
                                    bool apply_xc) {

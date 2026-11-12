@@ -160,43 +160,81 @@ class CppeInterface:
 
 
     def get_pe_contribution(self, density_matrix, elec_only=False):
-        # build electrostatics operator
+        E_pe, V_pe = self.get_pe_contribution_batch([density_matrix], elec_only)
+        return E_pe[0], V_pe[0]
+
+    def environment_term(self):
+        """The environment term of the embedding: kernel is the electronic response of the induced moments."""
+
+        def kernel(D, X):
+            return self.get_pe_contribution_batch(X, elec_only=True)[1]
+
+        return core.EnvironmentTerm("PE", self.get_pe_contribution, kernel)
+
+    def get_pe_contribution_batch(self, density_matrices, elec_only=False):
+        """PE energy and Fock-matrix contribution for every density of the batch. The fields at the
+        polarizable sites and the induction operators are one integral pass each for the batch; the
+        induced moments are solved per density."""
         if self.V_es is None and not elec_only:
             self.build_electrostatics_operator()
 
         n_bas = self.basisset.nbf()
-        V_pe = np.zeros((n_bas, n_bas))
-        if self._enable_induction:
+        E_pe = []
+        V_pe = [np.zeros((n_bas, n_bas)) for _ in density_matrices]
+        induced_moments = []
+        if self._enable_induction and density_matrices:
             # obtain expectation values of elec. field at polarizable sites
-            elec_fields = self.mints.electric_field_value(self.polarizable_coords, density_matrix).np
-            # solve induced moments
-            self.cppe_state.update_induced_moments(elec_fields.flatten(), elec_only)
-            induced_moments = np.array(self.cppe_state.get_induced_moments()).reshape(self.polarizable_coords.shape)
-
-            # build induction operator
-            V_ind = self.mints.induction_operator(self.polarizable_coords, core.Matrix.from_array(induced_moments)).np
-            V_pe += V_ind
-        # only take electronic contributions into account
-        if elec_only:
-            E_pe = self.cppe_state.energies["Polarization"]["Electronic"]
-        else:
-            e_el = np.sum(density_matrix.np * self.V_es)
-            self.cppe_state.energies["Electrostatic"]["Electronic"] = e_el
-            V_pe += self.V_es
-            E_ecp = 0.0
-            if self.pe_ecp:
-                E_ecp = np.sum(density_matrix.np * self.V_pe_ecp)
-                V_pe += self.V_pe_ecp
-            E_pe = self.cppe_state.total_energy + E_ecp
-        return E_pe, core.Matrix.from_array(V_pe)
+            elec_fields = self.mints.electric_field_values(self.polarizable_coords, density_matrices)
+        for k, density_matrix in enumerate(density_matrices):
+            if self._enable_induction:
+                self.cppe_state.update_induced_moments(elec_fields[k].np.flatten(), elec_only)
+                induced_moments.append(core.Matrix.from_array(
+                    np.array(self.cppe_state.get_induced_moments()).reshape(self.polarizable_coords.shape)))
+            # only take electronic contributions into account
+            if elec_only:
+                E_pe.append(self.cppe_state.energies["Polarization"]["Electronic"])
+            else:
+                e_el = np.sum(density_matrix.np * self.V_es)
+                self.cppe_state.energies["Electrostatic"]["Electronic"] = e_el
+                V_pe[k] += self.V_es
+                E_ecp = 0.0
+                if self.pe_ecp:
+                    E_ecp = np.sum(density_matrix.np * self.V_pe_ecp)
+                    V_pe[k] += self.V_pe_ecp
+                E_pe.append(self.cppe_state.total_energy + E_ecp)
+        if induced_moments:
+            for V, V_ind in zip(V_pe, self.mints.induction_operators(self.polarizable_coords, induced_moments)):
+                V += V_ind.np
+        return E_pe, [core.Matrix.from_array(V) for V in V_pe]
 
     def build_electrostatics_operator(self):
+        """V_es = sum_s sum_c prefactor_c M_sc I_sc: s the sites, c the Cartesian components of their
+        multipoles, M_sc the multipole moments, I_sc the multipole potential integrals of the site."""
         n_bas = self.basisset.nbf()
         self.V_es = np.zeros((n_bas, n_bas))
-        # TODO: run this in one go...
-        for site in self.cppe_state.potentials:
-            prefactors = []
+        potentials = self.cppe_state.potentials
+        top = max((multipole.k for site in potentials for multipole in site.multipoles), default=-1)
+        if top < 0:
+            return
+
+        # weights[s, c] = prefactor_c M_sc, the components of the orders 0 .. top in the order of
+        # ao_multipole_potential: order k starts at k (k + 1) (k + 2) / 6 and has (k + 1) (k + 2) / 2 components.
+        coords = core.Matrix.from_array(np.array([site.position for site in potentials], dtype=float))
+        weights = np.zeros((len(potentials), (top + 1) * (top + 2) * (top + 3) // 6))
+        for s, site in enumerate(potentials):
             for multipole in site.multipoles:
-                prefactors.extend(cppe.prefactors(multipole.k) * multipole.values)
-            integrals = self.mints.ao_multipole_potential(order=multipole.k, origin=site.position)
-            self.V_es += sum(pref * intv.np for pref, intv in zip(prefactors, integrals))
+                k = multipole.k
+                first = k * (k + 1) * (k + 2) // 6
+                weights[s, first:first + (k + 1) * (k + 2) // 2] = cppe.prefactors(k) * multipole.values
+
+        if top >= 2:
+            self.V_es += self.mints.multipole_potential_operator(coords, top, core.Matrix.from_array(weights)).np
+            return
+        # Order 0: I_s = (p| 1/|r - r_s| |q), the potential pass gives sum_s q_s (p| -1/|r - r_s| |q).
+        if np.any(weights[:, 0]):
+            charges = core.Matrix.from_array(-weights[:, :1])
+            self.V_es += self.mints.potential_operators(coords, charges)[0].np
+        # Order 1: I_sc = d/dr_sc (p| 1/|r - r_s| |q), the field pass gives -sum_sc mu_sc d/dr_sc (p| 1/|r - r_s| |q).
+        if top == 1 and np.any(weights[:, 1:4]):
+            dipoles = core.Matrix.from_array(-weights[:, 1:4])
+            self.V_es += self.mints.induction_operators(coords, [dipoles])[0].np

@@ -255,6 +255,56 @@ void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, i
     for (int L : pool.config_microstate_writes(K)) out[L] += scale * dC[L];
 }
 
+EnvKernel build_env_kernel(EnvFrame frame,
+                           const studio::grad::GradDeck& deck,
+                           const studio::Cassette& sa_cassette,
+                           const std::vector<studio::FONSnapshot>& fon_state) {
+    EnvKernel env;
+    const int n_active = frame.n_active;
+    const int n_total = sa_cassette.n_total_microstates();
+    const int n_cat = sa_cassette.n_catalog_microstates();
+
+    // df_i/dn_v = sum_L (dC^SA_L/dn_v) (n^a_{L,i} + n^b_{L,i}) of every SA variable of the deck.
+    std::vector<double> dC_sa(static_cast<size_t>(n_total));
+    std::vector<double> dC(static_cast<size_t>(n_cat), 0.0);
+    std::vector<double> d2C(static_cast<size_t>(n_cat), 0.0);
+    frame.df.clear();
+    for (int gen = 0; gen < studio::kMaxGen; ++gen)
+        for (const studio::grad::SaVar& v : deck.sa_vars[gen]) {
+            std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
+            studio::grad::sa_weight_derivs_add(sa_cassette, v.s, gen, v.g, v.comp, fon_state, 1.0, dC_sa, dC, d2C);
+            const size_t row = frame.df.size();
+            frame.df.resize(row + n_active, 0.0);
+            for (int L = 0; L < n_total; ++L) {
+                if (dC_sa[L] == 0.0) continue;
+                const auto& m = sa_cassette.microstate(L);
+                for (int i = 0; i < n_active; ++i) frame.df[row + i] += dC_sa[L] * (m.alpha[i] + m.beta[i]);
+            }
+        }
+    const int n = n_active > 0 ? static_cast<int>(frame.df.size()) / n_active : 0;
+    frame.n_fon = n;
+
+    // X_v = dD/dn_v = C_act diag(df_v) C_act^T.
+    std::vector<double> A(static_cast<size_t>(n_active) * n_active, 0.0);
+    EnvRows resp = env_response(
+        frame, n,
+        [&](int v) {
+            for (int i = 0; i < n_active; ++i)
+                A[static_cast<size_t>(i) * n_active + i] = frame.df[static_cast<size_t>(v) * n_active + i];
+            return frame.active_density(A);
+        },
+        0, frame.C->colspi()[0]);
+
+    // K_nn[a, b] = tr((dD/dn_b) K dD/dn_a), symmetrized.
+    env.K_nn.assign(static_cast<size_t>(n) * n, 0.0);
+    for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b)
+            env.K_nn[static_cast<size_t>(a) * n + b] = 0.5 * (resp.fon[a][b] + resp.fon[b][a]);
+    env.rows = std::move(resp.rows);
+    env.frame = std::move(frame);
+    return env;
+}
+
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::Cassette>& relax_pools,
@@ -263,6 +313,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double fon_margin,
                            double relax_margin,
+                           const EnvKernel* env,
                            double stat_tol) {
     const double sa_fon_ceiling = 2.0 - fon_margin;
     // Variable classification: the KKT active set of the box [lo, hi] the
@@ -382,12 +433,17 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     const int n_micro_sa = sa_cassette.n_catalog_microstates();
     std::vector<double> dC_sa(static_cast<size_t>(n_micro_sa), 0.0);
     std::vector<double> d2C_sa(static_cast<size_t>(n_micro_sa), 0.0);
-    // Mixed d2E_SA/dn_a dn_b (a != b) over the configs of the variables' common sector (zero
-    // across sectors); the diagonal is the slot loop's H.
-    auto sa_hessian = [&](const FonVar& va, const FonVar& vb) {
-        if (va.s != vb.s) return 0.0;
+    // Environment part of d2E_SA/dn_a dn_b, a and b positions among the deck's SA variables.
+    auto env_hessian = [&](int a, int b) {
+        return env ? env->K_nn[static_cast<size_t>(a) * env->n() + b] : 0.0;
+    };
+    // Mixed d2E_SA/dn_a dn_b (a != b) at deck positions (pa, pb): the weight curvature over the
+    // configs of the variables' common sector (zero across sectors) plus the environment part;
+    // the diagonal is the slot loop's H.
+    auto sa_hessian = [&](const FonVar& va, int pa, const FonVar& vb, int pb) {
+        double H_ab = env_hessian(pa, pb);
+        if (va.s != vb.s) return H_ab;
         const studio::FONSnapshot& fons = fon_state[va.s];
-        double H_ab = 0.0;
         for (int i : sa_cassette.sector_config_positions(va.s)) {
             const int K = sa_cassette.K_indices[i];
             sa_cassette.compute_mixed_weight_derivs(K, va.gen, va.g, va.comp, vb.gen, vb.g, vb.comp, fons,
@@ -397,6 +453,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         return H_ab;
     };
     std::vector<double> sa_diag;  // d2E_SA/dn^2 of each fsys.sa entry
+    int deck_pos = 0;             // position of the slot's first variable among the deck's SA variables
     // SA variables slot by slot (deck order: sector, slot, comp ascending within a gen).
     for (int gen = 0; gen < studio::kMaxGen; ++gen) {
         const std::vector<studio::grad::SaVar>& dofs = deck.sa_vars[gen];
@@ -421,12 +478,14 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 }
                 p[k] = fons.layers[gen][g].n[comp];
                 G[k] = g_sa;
-                H[k] = h_sa;
+                H[k] = h_sa + env_hessian(deck_pos + k, deck_pos + k);
             }
 
             const SlotKinds sk = slot_kinds(p, G, H, sa_cassette.geminal_width(g), lo, sa_fon_ceiling,
                                             kTrahWindow, [&](int a, int c) {
-                                                return a == c ? H[a] : sa_hessian(vars[a], vars[c]);
+                                                return a == c ? H[a]
+                                                              : sa_hessian(vars[a], deck_pos + a, vars[c],
+                                                                           deck_pos + c);
                                             });
             const std::vector<double>& G_eff = sk.G_eff;
             const bool facet = sk.facet;
@@ -455,6 +514,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                                 s, gen, g, comp, p[k], G_eff[k], H[k]);
                         if (facet) facet_positions.push_back(fsys.n_sa());
                         fsys.sa.push_back(vars[k]);
+                        fsys.sa_deck.push_back(deck_pos + k);
                         sa_diag.push_back(H[k]);
                         break;
                     case Kind::Unconverged:
@@ -473,6 +533,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 }
             }
             if (facet_positions.size() >= 2) fsys.sa_facets.push_back(std::move(facet_positions));
+            deck_pos += nk;
             i0 = i1;
         }
     }
@@ -571,10 +632,22 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         for (int a = 0; a < n; ++a) {
             fsys.H_nn[static_cast<size_t>(a) * n + a] = sa_diag[a];
             for (int b = a + 1; b < n; ++b) {
-                const double H_ab = sa_hessian(fsys.sa[a], fsys.sa[b]);
+                const double H_ab = sa_hessian(fsys.sa[a], fsys.sa_deck[a], fsys.sa[b], fsys.sa_deck[b]);
                 fsys.H_nn[static_cast<size_t>(a) * n + b] = H_ab;
                 fsys.H_nn[static_cast<size_t>(b) * n + a] = H_ab;
             }
+        }
+        if (env && report::reports(4)) {
+            double k_max = 0.0, k_cross = 0.0;
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < n; ++b) {
+                    const double k = std::abs(env_hessian(fsys.sa_deck[a], fsys.sa_deck[b]));
+                    k_max = std::max(k_max, k);
+                    if (fsys.sa[a].s != fsys.sa[b].s) k_cross = std::max(k_cross, k);
+                }
+            outfile->Printf("  [GRAD-FON] environment curvature K_nn over %d free SA variables: max |K_nn| = %.3e, "
+                            "max between sectors = %.3e\n",
+                            n, k_max, k_cross);
         }
         fsys.H_nn_lu = fsys.H_nn;
         fsys.H_nn_piv.assign(static_cast<size_t>(n), 0);
@@ -1985,7 +2058,6 @@ class DfRowJK final : public RowJK {
 #endif
         Cocc_ = column_block(Ca, 0, Ncore + n_active_);
         debug_ = Process::environment.options.get_int("DEBUG");
-        safety_ = Process::environment.options.get_double("SCF_MEM_SAFETY_FACTOR");
         hold_windows();
 
         // The pass over [Cocc] on every tensor: the pair rows, the cache's blocks. Its pieces
@@ -2251,12 +2323,6 @@ class DfRowJK final : public RowJK {
     }
     int class_index(int o) const { return o < Ncore_ ? 0 : p_act0_ + (o - Ncore_); }
 
-    // Doubles free under the safety factor of the memory limit, by the resident set now.
-    int64_t available() const {
-        const int64_t limit = static_cast<int64_t>(safety_ * static_cast<double>(Process::environment.get_memory()));
-        return (limit - static_cast<int64_t>(rss_now())) / static_cast<int64_t>(sizeof(double));
-    }
-
     // The cache of every window the rounds read (W of the plain tensor, Tw of it under
     // exchange, the combined W_V and Tw_V under range-separated exchange) when it fits half
     // of what is free now; it is resident before the pass's budget is taken.
@@ -2265,7 +2331,7 @@ class DfRowJK final : public RowJK {
         const int64_t cache = static_cast<int64_t>(n_p_) * naux_ *
                               (static_cast<int64_t>(nso_) * (do_wK_ ? 2 : 1) +
                                static_cast<int64_t>(n_p_) * ((hold_Tw ? 1 : 0) + (do_wK_ ? 1 : 0)));
-        hold_W_ = debug_ < 2 && cache <= available() / 2;
+        hold_W_ = debug_ < 2 && cache <= free_doubles() / 2;
         if (hold_W_) {
             W_.assign(static_cast<size_t>(n_p_) * naux_ * nso_, 0.0);
             if (hold_Tw) Tw_.assign(static_cast<size_t>(n_p_) * naux_ * n_p_, 0.0);
@@ -2383,7 +2449,7 @@ class DfRowJK final : public RowJK {
     // DEBUG >= 2 cuts the block to one shell. The accumulators are zeroed for the pass.
     void reserve_pass(size_t stack_cols, size_t n_rows_out) {
         const int64_t min_rows = static_cast<int64_t>(src_.min_rows);
-        int64_t avail = available();
+        int64_t avail = free_doubles();
         const int64_t outside = 2 * static_cast<int64_t>(n_rows_out) * n_p_ * nmo_ +
                                 static_cast<int64_t>(nso_) * static_cast<int64_t>(stack_cols);
         int64_t a = static_cast<int64_t>(segments(0).total());
@@ -2404,7 +2470,7 @@ class DfRowJK final : public RowJK {
                 const int64_t need_before = 2 * outside + a + min_rows * b - held;
                 const std::uint64_t rss_before = rss_now();
                 auto size_pass = [&]() {
-                    avail = available();
+                    avail = free_doubles();
                     a = static_cast<int64_t>(segments(0).total());
                     b = static_cast<int64_t>(segments(1).total()) - a;
                     nQ_new = fresh_rows();
@@ -2604,7 +2670,6 @@ class DfRowJK final : public RowJK {
     int P_ = 0;       ///< active pairs p <= q
     int nth_ = 1;
     int debug_ = 0;
-    double safety_ = 1.0;
     bool one_shell_told_ = false;  ///< the one-shell fallback of reserve_pass was reported
     std::vector<std::pair<int, int>> pairs_;  ///< (p, q) of pair pq
     bool hold_W_ = false;
@@ -2655,12 +2720,14 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                        xc::MicrostateXC* xc,
                        const FockPatternBook& book,
                        const FockCacheMO& cache,
-                       xc::MicrostateSet set)
+                       xc::MicrostateSet set,
+                       const EnvKernel* env)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
       pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
       row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, pol)),
       use_x_(pol.apply_K || pol.apply_wK), xc_(xc),
-      kernel_xc_(!book.rows.empty()), set_(std::move(set)) {
+      kernel_xc_(!book.rows.empty()), env_(env), set_(std::move(set)) {
+    if (env_) env_window_ = env_->frame.C_scaled;
     nmo_ = reel.Ca_fock_transform->colspi()[0];
     nso_ = reel.Ca_fock_transform->rowspi()[0];
     n_active_ = sa_cassette.n_active_orbitals();
@@ -2734,6 +2801,8 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         const int p = book.omega[v];
         omega_rows_[v] = class_rows(cache, pol_, sa_cassette, Ncore_, book.W[p],
                                     kernel_xc_ ? book.rows[p] : SharedMatrix{});
+        // Environment: the rows of the SA Fock change K dD/dn_v.
+        if (env_) omega_rows_[v]->add(env_->rows[fsys_.sa_deck[v]]);
         double** R = omega_rows_[v]->pointer(0);
         auto A_at = [&](int u, int w) -> double {
             if (cls_[u] == 0) return R[u][w];
@@ -2929,6 +2998,29 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
             xc_->compute_response(set_, xc_cols, memo_.get(), rows_xc);
         }
 
+        // Environment rows per column: the SA density change of the rotation is
+        //   X = CY F C_occ^T + transpose,  F = diag(f_u)  (2 B_core + sum_i f_i B_i, symmetrized),
+        // and its rows are f_u (C_occ^T (K X) C)[u, :]; one kernel call per term for all columns.
+        std::vector<SharedMatrix> rows_env;
+        if (env_) {
+            ScopedStage stage_env(stages_, "grad_cg_env");
+            rows_env = env_response(
+                           env_->frame, nY,
+                           [&](int c) {
+                               auto X = std::make_shared<Matrix>("X", nso_, nso_);
+                               double** Xp = X->pointer(0);
+                               C_DGEMM('N', 'T', nso_, nso_, n_p, 1.0, CYs[c]->pointer(0)[0], n_p,
+                                       env_window_->pointer(0)[0], n_p, 0.0, Xp[0], nso_);
+                               for (int mu = 0; mu < nso_; ++mu) {
+                                   Xp[mu][mu] *= 2.0;
+                                   for (int nu = 0; nu < mu; ++nu) Xp[mu][nu] = Xp[nu][mu] = Xp[mu][nu] + Xp[nu][mu];
+                               }
+                               return X;
+                           },
+                           0, nmo)
+                           .rows;
+        }
+
         // Class fold on the occupied rows per column: rows [0, Ncore) of I_tot,
         // row Ncore + i of I_act[i], as DAXPY sweeps over the stored class rows.
         ScopedStage stage_fold(stages_, "grad_cg_algebra");
@@ -2969,6 +3061,7 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
             // f_xc kernel rows: already class-weighted MO rows (core: both spins;
             // active row i: spin-resolved occupation).
             if (kernel_xc_) rows->add(rows_xc[c]);
+            if (env_) rows->add(rows_env[c]);
 
             double** Bp = Bs[c]->pointer(0);
             for (int u = 0; u < nmo; ++u) {
@@ -3595,7 +3688,8 @@ std::vector<TargetSolution> solve_targets(
     int print_lvl,
     int reks_debug,
     const std::string& header,
-    const std::vector<std::string>& target_labels) {
+    const std::vector<std::string>& target_labels,
+    const EnvKernel* env) {
     const int n_sa = fsys.n_sa();
     const int nT = static_cast<int>(xrs.size());
     const int nmo = reel.Ca_fock_transform->colspi()[0];
@@ -3647,6 +3741,40 @@ std::vector<TargetSolution> solve_targets(
         std::vector<SharedMatrix> Ms(static_cast<size_t>(nT));
         for (int t = 0; t < nT; ++t) Ms[t] = sols[t].M_kernel;
         A.add_carrier_kernel_block(xrs, Ms);
+    }
+
+    // Environment: dQ_t = tr(dGamma_t K dD), dGamma_t = Gamma_t - s_t D, Gamma_t = dQ_t/dH. With
+    //   g_i = sum_L W_L (n^a_{L,i} + n^b_{L,i}),  s_t = sum_L W_L  (W the target's pattern),
+    // the core parts cancel and dGamma_t = C_act G C_act^T,
+    //   G = diag(g_i - s_t f_i) + (1/2) sum_carriers A.
+    // One kernel call per term for all targets.
+    if (env) {
+        ScopedStage stage_env(A.stage_bucket(), "grad_rhs_env");
+        const EnvFrame& frame = env->frame;
+        const size_t na2 = static_cast<size_t>(n_active) * n_active;
+        std::vector<int> with_density;
+        std::vector<std::vector<double>> Gs;
+        for (int t = 0; t < nT; ++t) {
+            // pattern_weights(W, W): sumV = 2 s_t, wJ[i] = 2 g_i.
+            const std::vector<double>& W = book.W[book.targets[t]];
+            const PatternWeights w = pattern_weights(sa_cassette, n_active, W, W);
+            const double s_t = 0.5 * w.sumV;
+            std::vector<double> G(na2, 0.0);
+            for (int i = 0; i < n_active; ++i)
+                G[static_cast<size_t>(i) * n_active + i] = 0.5 * w.wJ[i] - s_t * frame.f_occ[Ncore + i];
+            for (const auto& car : xrs[t].carriers.fock) C_DAXPY(na2, 0.5, car.A.data(), 1, G.data(), 1);
+            if (std::all_of(G.begin(), G.end(), [](double g) { return g == 0.0; })) continue;
+            with_density.push_back(t);
+            Gs.push_back(std::move(G));
+        }
+        const EnvRows resp = env_response(
+            frame, static_cast<int>(with_density.size()), [&](int k) { return frame.active_density(Gs[k]); }, 0,
+            nmo);
+        for (size_t k = 0; k < with_density.size(); ++k) {
+            const int t = with_density[k];
+            fold_rows(xrs[t], resp.rows[k]);
+            for (int v = 0; v < n_sa; ++v) rhs[t].Y[v] += resp.fon[k][fsys.sa_deck[v]];
+        }
     }
 
     std::vector<std::vector<double>> RHSs(static_cast<size_t>(nT));

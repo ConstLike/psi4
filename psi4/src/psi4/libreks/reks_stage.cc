@@ -28,6 +28,9 @@
 
 #include "reks_stage.h"
 
+#include "psi4/liboptions/liboptions.h"
+#include "psi4/libpsi4util/process.h"
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -140,6 +143,12 @@ std::uint64_t rss_now() {
     return static_cast<std::uint64_t>(resident) *
            static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
 #endif
+}
+
+std::int64_t free_doubles() {
+    const double safety = Process::environment.options.get_double("SCF_MEM_SAFETY_FACTOR");
+    const auto limit = static_cast<std::int64_t>(safety * static_cast<double>(Process::environment.get_memory()));
+    return (limit - static_cast<std::int64_t>(rss_now())) / static_cast<std::int64_t>(sizeof(double));
 }
 
 std::uint64_t rss_peak() {

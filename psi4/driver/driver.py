@@ -32,6 +32,7 @@ frequency calculations.
 
 """
 import copy
+import functools
 import json
 import logging
 import os
@@ -45,7 +46,8 @@ import numpy as np
 
 from psi4 import core  # for typing
 
-from . import driver_cbs, driver_findif, driver_nbody, driver_util, p4util, qcdb, task_planner
+from . import driver_cbs, driver_findif, driver_nbody, driver_util, environment_terms, p4util, qcdb, task_planner
+from .environment_terms import scoped_registry
 from .constants import constants, nppp, nppp10, pp
 from .mdi_engine import mdi_run
 from .p4util.exceptions import *
@@ -58,6 +60,21 @@ from .procrouting.sapt import fsapt
 # never import wrappers or aliases into this file
 
 logger = logging.getLogger(__name__)
+
+
+def _timers_unwound(driver_function):
+    """Decorator of a driver function: an exception leaving its call stops the timers the call left on."""
+
+    @functools.wraps(driver_function)
+    def wrapper(*args, **kwargs):
+        depth = core.timer_depth()
+        try:
+            return driver_function(*args, **kwargs)
+        except BaseException:
+            core.timer_unwind(depth)
+            raise
+
+    return wrapper
 
 
 def _energy_is_invariant(gradient_rms, stationary_criterion=1.e-2):
@@ -83,6 +100,8 @@ def _filter_renamed_methods(compute, method):
     pass
 
 
+@_timers_unwound
+@scoped_registry
 def energy(name, **kwargs):
     r"""Function to compute the single-point electronic energy.
 
@@ -585,6 +604,8 @@ def _reks_request_is_sa(kwargs):
     return True
 
 
+@_timers_unwound
+@scoped_registry
 def gradient(name, **kwargs):
     r"""Function complementary to :py:func:`~psi4.driver.optimize()`. Carries out one gradient pass,
     deciding analytic or finite difference.
@@ -636,16 +657,13 @@ def gradient(name, **kwargs):
     if lowername in integrated_basis_methods and userbas is None:
         kwargs['basis'] = '(auto)'
 
-    # * REKS derivative routing. SA-REKS (empty SI_REKS_GRAD) has an analytic
-    #   gradient; SI/state-specific REKS has an analytic per-state response gradient
-    #   for HF and LDA/GGA/meta-GGA functionals (and their hybrids and range-separated
-    #   variants) with an emitted gradient catalog. Both analytic paths run the
-    #   per-microstate JK-derivative sweep through the SCF_TYPE-matched JKGrad engine,
-    #   so they pair with every SCF_TYPE that has such an engine. VV10 is refused by
-    #   the REKS SCF. Finite differences run on an explicit dertype=0, or, when the
-    #   analytic gradient is unavailable, with REKS_GRAD_FD_FALLBACK true; otherwise an
-    #   infeasible analytic request raises ValidationError.
-    if core.get_global_option('REFERENCE') == 'REKS':
+    # * REKS derivative routing. SA-REKS (empty SI_REKS_GRAD) and SI/state-specific REKS
+    #   (HF, LDA/GGA/meta-GGA and their hybrids, with an emitted gradient catalog) have
+    #   analytic gradients; both need a JKGrad engine for SCF_TYPE. Finite differences
+    #   run on an explicit dertype=0 or, when the analytic gradient is unavailable, with
+    #   REKS_GRAD_FD_FALLBACK true; otherwise an infeasible analytic request raises
+    #   ValidationError.
+    if core.get_option('SCF', 'REFERENCE') == 'REKS':
         _reks_dt_raw = kwargs.get('dertype', None)
         if _reks_dt_raw is None:
             _reks_dt = None
@@ -658,18 +676,22 @@ def gradient(name, **kwargs):
                 f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
         _reks_is_sa = _reks_request_is_sa(kwargs)
         _reks_why = []
-        # Module-scoped read: the C++ side resolves SCF_TYPE after
-        # prepare_options_for_module("SCF"). Whitelist kept in sync with
-        # reks_sa_gradient (reks_nuclear_gradient.cc).
+        # Module-scoped read: SCF_TYPE is resolved after prepare_options_for_module("SCF").
         _reks_scf_type = core.get_option('SCF', 'SCF_TYPE')
         if _reks_scf_type not in ('PK', 'DIRECT', 'OUT_OF_CORE', 'DF', 'MEM_DF', 'DISK_DF'):
             _reks_why.append(f"SCF_TYPE {_reks_scf_type}")
-        # One-electron terms without a nuclear derivative; kept in sync with
-        # OneElectronHamiltonian (libmints/one_electron_hamiltonian.cc).
+        # One-electron terms without a nuclear derivative.
         if core.get_option('SCF', 'RELATIVISTIC') != 'NO':
             _reks_why.append(f"RELATIVISTIC {core.get_option('SCF', 'RELATIVISTIC')}")
         if core.get_option('SCF', 'PERTURB_H') and core.get_option('SCF', 'PERTURB_WITH') in ('SPHERE', 'DX'):
             _reks_why.append(f"PERTURB_WITH {core.get_option('SCF', 'PERTURB_WITH')}")
+        # Density-polarized environment terms: every analytic gradient needs the term's nuclear
+        # derivative; SI gradients and couplings also need its response kernel (CP-REKS).
+        for _term, _has_kernel, _has_gradient in environment_terms.reference_terms(kwargs):
+            if not _has_gradient:
+                _reks_why.append(f"the environment term {_term} (no analytic nuclear derivative)")
+            elif not _has_kernel and not _reks_is_sa:
+                _reks_why.append(f"the environment term {_term} (no response kernel)")
         if not _reks_is_sa:
             # Analytic SI gradient feasibility: a JK-derivative engine, an
             # emitted gradient catalog for the variant, and an SI pool to target.
@@ -802,6 +824,8 @@ def gradient(name, **kwargs):
         return wfn.gradient()
 
 
+@_timers_unwound
+@scoped_registry
 def properties(*args, **kwargs):
     r"""Function to compute various properties.
 
@@ -1533,6 +1557,8 @@ def optimize(name, **kwargs):
     raise OptimizationConvergenceError("""geometry optimization""", n - 1, wfn)
 
 
+@_timers_unwound
+@scoped_registry
 def hessian(name, **kwargs):
     r"""Function complementary to :py:func:`~psi4.driver.frequency`. Computes force
     constants, deciding analytic, finite difference of gradients, or
@@ -1596,7 +1622,7 @@ def hessian(name, **kwargs):
 
     # * REKS hessian routing: no analytic hessian. SA-REKS (empty SI_REKS_GRAD)
     #   runs dertype=1 (finite difference of analytic gradients); SI-REKS runs dertype=0.
-    if core.get_global_option('REFERENCE') == 'REKS':
+    if core.get_option('SCF', 'REFERENCE') == 'REKS':
         _reks_is_sa = _reks_request_is_sa(kwargs)
         _reks_dt = str(kwargs.get('dertype')).lower()
         if _reks_dt in ('none', '2', 'hessian', 'second'):

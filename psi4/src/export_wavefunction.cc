@@ -282,6 +282,18 @@ void export_wavefunction(py::module& m) {
         .def("compute_hessian", &Wavefunction::compute_hessian, "Computes the Hessian of the Wavefunction.")
         .def("set_external_potential", &Wavefunction::set_external_potential, "Sets the requested external potential.")
         .def("external_pot", &Wavefunction::external_pot, "Gets the requested external potential.")
+        .def("environment", &Wavefunction::environment, "The environment terms polarized by the density.")
+        .def("add_environment", &Wavefunction::add_environment,
+             "Appends an environment term polarized by the density; its name must be unique in the list.", "term"_a)
+        .def("add_environment",
+             [](Wavefunction& wfn, const std::string& name, decltype(EnvironmentTerm::potential) potential,
+                decltype(EnvironmentTerm::kernel) kernel, decltype(EnvironmentTerm::vertical_kernel) vertical_kernel,
+                decltype(EnvironmentTerm::gradient) gradient) {
+                 wfn.add_environment(EnvironmentTerm{name, potential, kernel, vertical_kernel, gradient});
+             },
+             "Appends an environment term built of callables: potential(D) -> (U, V), kernel(D, [X]) -> [V'], "
+             "vertical_kernel(X) -> V', gradient(D, [P], [s]) -> [dict]. D, X, P are total AO densities.",
+             "name"_a, "potential"_a, "kernel"_a = nullptr, "vertical_kernel"_a = nullptr, "gradient"_a = nullptr)
         .def("has_scalar_variable", &Wavefunction::has_scalar_variable,
              "Is the double QC variable (case-insensitive) set? Prefer :meth:`~psi4.core.Wavefunction.has_variable`.")
         .def("has_array_variable", &Wavefunction::has_array_variable,

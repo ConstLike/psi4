@@ -79,9 +79,11 @@ namespace reks {
 ///
 /// predicted_decrease = pred_orb + sum_b pred_fon[b] + sum_b pred_cross[b] is the
 /// quadratic-model energy change -(g^T s + 0.5 s^T H s); it is negative for a step
-/// climbing to a saddle and is reported for diagnostics only. Block-diagonal Hessian
-/// (FON blocks decouple) gives zero FON x FON cross terms. pred_fon/pred_cross
-/// indexed by FON block b, parallel to CombinedGradient::fon_blocks.
+/// climbing to a saddle and is reported for diagnostics only. The FON x FON terms
+/// between different FON blocks are zero without environment terms (the FON blocks
+/// decouple); the environment block adds them to predicted_decrease only, not to the
+/// parts. pred_fon/pred_cross indexed by FON block b, parallel to
+/// CombinedGradient::fon_blocks.
 struct TRAHResult {
     std::vector<double> step;       ///< Step vector (size N)
     double predicted_decrease;      ///< Quadratic-model energy decrease (positive = down)

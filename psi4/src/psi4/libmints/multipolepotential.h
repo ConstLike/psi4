@@ -68,4 +68,10 @@ class MultipolePotentialInt : public OneBodyAOInt, public mdintegrals::MDHelper 
     ~MultipolePotentialInt() override;
 };
 
+/// V = sum_s sum_c W[s][c] M_sc: the multipole potential integrals M_sc of the sites s (N x 3, bohr), c over the
+/// Cartesian components of the orders 0 .. order in the order of MultipolePotentialInt, contracted with the
+/// weights W (N x (order + 1)(order + 2)(order + 3) / 6). One pass over the shell pairs for all sites.
+PSI_API SharedMatrix site_multipole_matrix(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites, int order,
+                                           const SharedMatrix& W);
+
 }  // namespace psi

@@ -185,11 +185,39 @@ SharedMatrix SCFDeriv::compute_gradient()
     // => One-electron Hamiltonian Gradients, one per term <= //
     OneElectronHamiltonian h1e(mints, external_pot_);
     h1e.require_gradient();
+    {
+        std::string missing;
+        for (const auto& term : environment_)
+            if (!term.gradient) missing += (missing.empty() ? "" : ", ") + term.name;
+        if (!missing.empty())
+            throw PSIEXCEPTION("SCFDeriv: no analytic nuclear gradient for the environment term(s): " + missing +
+                               ". Use finite differences (dertype=0).");
+    }
     for (const auto& term : h1e.terms()) {
         if (std::find(gradient_terms.begin(), gradient_terms.end(), term.name) == gradient_terms.end())
             gradient_terms.push_back(term.name);
         timer_on("Grad: " + term.name);
-        gradients_[term.name] = term.gradient(Dt, true);
+        gradients_[term.name] = term.gradient({Dt}, {1.0})[0].at("GRADIENT");
+        timer_off("Grad: " + term.name);
+    }
+
+    // => Environment Gradients: dU[Dt]/dR per term; extra arrays stored as "<term> <key>" <= //
+    for (const auto& term : environment_) {
+        if (std::find(gradient_terms.begin(), gradient_terms.end(), term.name) != gradient_terms.end())
+            throw PSIEXCEPTION("SCFDeriv: the name of the environment term " + term.name +
+                               " is the name of another gradient contribution; give the term another name.");
+        gradient_terms.push_back(term.name);
+        timer_on("Grad: " + term.name);
+        const auto arrays = term.gradient(Dt, {Dt}, {1.0});
+        if (arrays.size() != 1 || !arrays[0].count("GRADIENT"))
+            throw PSIEXCEPTION("SCFDeriv: the environment term " + term.name +
+                               " did not return one set of arrays with the key GRADIENT.");
+        for (const auto& [key, value] : arrays[0]) {
+            if (key == "GRADIENT")
+                gradients_[term.name] = value;
+            else
+                environment_arrays_[term.name + " " + key] = value;
+        }
         timer_off("Grad: " + term.name);
     }
 

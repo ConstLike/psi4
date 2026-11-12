@@ -43,7 +43,6 @@
 namespace psi {
 class BasisSet;
 class Options;
-class PCMPotentialInt;
 
 class PCM final {
    public:
@@ -58,6 +57,12 @@ class PCM final {
      */
     std::pair<double, SharedMatrix> compute_PCM_terms(const SharedMatrix &D, CalcType type = CalcType::Total) const;
     SharedMatrix compute_V(const SharedMatrix &D);
+    /*! \brief Electronic PCM potentials of a batch of density changes
+     *  \param[in] X density changes
+     *  \param[in] vertical surface charges from the response matrix of PCMSolver
+     *  (pcmsolver_compute_response_asc); otherwise from its static matrix (pcmsolver_compute_asc)
+     */
+    std::vector<SharedMatrix> compute_response(const std::vector<SharedMatrix> &X, bool vertical) const;
 
    private:
     /// The number of tesserae in PCMSolver.
@@ -65,8 +70,8 @@ class PCM final {
     /// The number of irreducible tesserae in PCMSolver.
     int ntessirr_;
     Dimension tesspi_;
-    /// Charges and {x,y,z} coordinates of the cavity points
-    SharedMatrix tess_Zxyz_;
+    /// {x,y,z} coordinates of the cavity points
+    SharedMatrix tess_xyz_;
     /// Nucler MEP at cavity points
     SharedVector MEP_n_;
     /// Computes electronic MEP at cavity points
@@ -85,9 +90,6 @@ class PCM final {
 
     /// Current basis set (for puream and nao/nso info)
     std::shared_ptr<BasisSet> basisset_;
-
-    /// Factory for the electrostatic integrals
-    PCMPotentialInt *potential_int_;
 
     /// Handle to stuff provided by PCMSolver
     std::shared_ptr<pcmsolver_context_t> context_;

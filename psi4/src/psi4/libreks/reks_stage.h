@@ -41,6 +41,9 @@ namespace reks {
 /// footprint (resident + compressed), which page compression cannot shrink;
 /// Linux: the resident set.
 std::uint64_t rss_now();
+/// Doubles free now: SCF_MEM_SAFETY_FACTOR of the memory limit less rss_now(), in units of
+/// sizeof(double); negative when the process is over that share.
+std::int64_t free_doubles();
 /// Process high-water mark of the same quantity, bytes.
 std::uint64_t rss_peak();
 /// Bytes the program currently holds from malloc (allocated, not freed); 0 when

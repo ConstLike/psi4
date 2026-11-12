@@ -56,6 +56,14 @@ namespace scf {
 std::vector<double> active_occupations(const studio::Cassette& sa_cassette,
                                        const std::vector<double>& C_L);
 
+/// The window of C scaled by occupations: its leading occupations.size() columns, column u times
+/// occupations[u] (nso x n_p, a new matrix).
+SharedMatrix scaled_window(const SharedMatrix& C, const std::vector<double>& occupations);
+
+/// D = Cw C[:, :n_p]^T for a scaled window Cw (nso x n_p) of C: the density of the window orbitals at the
+/// occupations of the scaling.
+void window_density(const SharedMatrix& Cw, const SharedMatrix& C, const SharedMatrix& D);
+
 /// Aggregate per-K weights into the per-microstate C_L vector (sized
 /// n_total_microstates: catalog L's from compute_C_L, extra determinants at
 /// their fixed ensemble weight). Pre: reel.fon_state is current.
@@ -77,7 +85,8 @@ struct MicrostateEnergy {
 };
 
 /// Energy of microstate L from the cached Fock scalars (reel.E_Fa_L/E_Fb_L) and
-/// one-electron traces (reel.base_density_e1[alpha_idx/beta_idx]); E_const = E_nuc + E_-D.
+/// one-electron traces (reel.base_density_e1[alpha_idx/beta_idx]); E_const is the part common to all
+/// microstates: E_nuc + E_-D + U[D] - tr(D V[D]) of the environment terms.
 MicrostateEnergy microstate_energy(const studio::Reel& reel, int L,
                                    int alpha_idx, int beta_idx, double E_const,
                                    bool apply_xc);

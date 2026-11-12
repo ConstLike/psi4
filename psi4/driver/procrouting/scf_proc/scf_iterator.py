@@ -52,6 +52,27 @@ from ..solvent.efp import get_qm_atoms_opts, modify_Fock_induced, modify_Fock_pe
 #   or (B) functional. options never touched
 #    self.iterations(e_conv=1.e-5, d_conv=1.e-4)
 
+# Printout labels of the library solvent energies, keyed by term name.
+_solvent_terms = {
+    "PCM POLARIZATION": "PCM Polarization Energy",
+    "DD SOLVATION": "DD Solvation Energy",
+    "PE": "PE Energy",
+}
+
+
+def _environment_response(term, Dt):
+    """Response of an environment term to a perturbed density: its vertical kernel, else its kernel at `Dt`."""
+    if term.vertical_kernel is not None:
+        return term.vertical_kernel
+    if term.kernel is not None:
+        kernel = term.kernel
+        return lambda pert_dm: kernel(Dt, [pert_dm])[0]
+
+    def no_response(pert_dm):
+        raise ValidationError(f"The environment term {term.name} has no kernel: no response to a perturbed density.")
+
+    return no_response
+
 
 def scf_compute_energy(self):
     """Base class Wavefunction requires this function. Here it is
@@ -401,40 +422,23 @@ def scf_iterate(self, e_conv=None, d_conv=None):
 
         # Check if special J/K construction algorithms were used
         incfock_performed = hasattr(self.jk(), "do_incfock_iter") and self.jk().do_incfock_iter()
-        upcm = 0.0
-        if core.get_option('SCF', 'PCM'):
-            calc_type = core.PCM.CalcType.Total
-            if core.get_option("PCM", "PCM_SCF_TYPE") == "SEPARATE":
-                calc_type = core.PCM.CalcType.NucAndEle
-            Dt = self.Da().clone()
-            Dt.add(self.Db())
-            upcm, Vpcm = self.get_PCM().compute_PCM_terms(Dt, calc_type)
-            SCFE += upcm
-            self.push_back_external_potential(Vpcm)
-        self.set_variable("PCM POLARIZATION ENERGY", upcm)  # P::e PCM
-        self.set_energies("PCM Polarization", upcm)
 
-        uddx = 0.0
-        if core.get_option('SCF', 'DDX'):
-            Dt = self.Da().clone()
-            Dt.add(self.Db())
-            uddx, Vddx, self.ddx_state = self.ddx.get_solvation_contributions(Dt, self.ddx_state)
-            SCFE += uddx
-            self.push_back_external_potential(Vddx)
-        self.set_variable("DD SOLVATION ENERGY", uddx)  # P::e DDX
-        self.set_energies("DD Solvation Energy", uddx)
-
-        upe = 0.0
-        if core.get_option('SCF', 'PE'):
-            Dt = self.Da().clone()
-            Dt.add(self.Db())
-            upe, Vpe = self.pe_state.get_pe_contribution(
-                Dt, elec_only=False
-            )
-            SCFE += upe
-            self.push_back_external_potential(Vpe)
-        self.set_variable("PE ENERGY", upe)  # P::e PE
-        self.set_energies("PE Energy", upe)
+        # Environment terms polarized by the density Dt: energy U[Dt], Fock potential V[Dt].
+        # The energy of a term is the variable "<name> ENERGY"; the library solvents' are zero
+        # without the solvent.
+        if not isinstance(self, core.REKS):
+            self.set_variable("PCM POLARIZATION ENERGY", 0.0)  # P::e PCM
+            self.set_variable("DD SOLVATION ENERGY", 0.0)  # P::e DDX
+            self.set_variable("PE ENERGY", 0.0)  # P::e PE
+            if self.environment():
+                Dt = self.Da().clone()
+                Dt.add(self.Db())
+                for term in self.environment():
+                    term_energy, V = term.potential(Dt)
+                    SCFE += term_energy
+                    self.push_back_external_potential(V)
+                    self.set_variable(f"{term.name} ENERGY", term_energy)
+                    self.set_energies(f"{term.name} ENERGY", term_energy)
 
         core.timer_on("HF: Form F")
         # SAD: since we don't have orbitals yet, we might not be able
@@ -801,35 +805,15 @@ def scf_finalize_energy(self):
     self.set_variable("SCF TOTAL ENERGIES", core.Matrix.from_array(iteration_energies))
 
     self.clear_external_potentials()
-    if core.get_option('SCF', 'PCM'):
-        calc_type = core.PCM.CalcType.Total
-        if core.get_option("PCM", "PCM_SCF_TYPE") == "SEPARATE":
-            calc_type = core.PCM.CalcType.NucAndEle
+    # Environment terms at the converged density Dt: V[Dt] stays in the external potentials;
+    # the response of each term to a perturbed density is registered for CPSCF.
+    if not isinstance(self, core.REKS) and self.environment():
         Dt = self.Da().clone()
         Dt.add(self.Db())
-        _, Vpcm = self.get_PCM().compute_PCM_terms(Dt, calc_type)
-        self.push_back_external_potential(Vpcm)
-        # Set callback function for CPSCF
-        self.set_external_cpscf_perturbation("PCM", lambda pert_dm : self.get_PCM().compute_V(pert_dm))
-
-    if core.get_option('SCF', 'PE'):
-        Dt = self.Da().clone()
-        Dt.add(self.Db())
-        _, Vpe = self.pe_state.get_pe_contribution(
-            Dt, elec_only=False
-        )
-        self.push_back_external_potential(Vpe)
-        # Set callback function for CPSCF
-        self.set_external_cpscf_perturbation("PE", lambda pert_dm : self.pe_state.get_pe_contribution(pert_dm, elec_only=True)[1])
-
-    if core.get_option('SCF', 'DDX'):
-        Dt = self.Da().clone()
-        Dt.add(self.Db())
-        Vddx = self.ddx.get_solvation_contributions(Dt)[1]
-        self.push_back_external_potential(Vddx)
-        # Set callback function for CPSCF
-        self.set_external_cpscf_perturbation(
-            "DDX", lambda pert_dm : self.ddx.get_solvation_contributions(pert_dm, elec_only=True, nonequilibrium=True)[1])
+        for term in self.environment():
+            _, V = term.potential(Dt)
+            self.push_back_external_potential(V)
+            self.set_external_cpscf_perturbation(term.name, _environment_response(term, Dt))
 
     # Orbitals are always saved, in case an MO guess is requested later
     # save_orbitals()
@@ -858,16 +842,13 @@ def scf_print_energies(self):
     self.del_variable('-D Energy')
     evv10 = self.get_energies('VV10')
     eefp = self.get_energies('EFP')
-    epcm = self.get_energies('PCM Polarization')
-    edd = self.get_energies('DD Solvation Energy')
-    epe = self.get_energies('PE Energy')
+    environment_energies = {term.name: self.get_energies(f"{term.name} ENERGY") for term in self.environment()}
     ke = self.get_energies('Kinetic')
 
     hf_energy = enuc + e1 + e2
     dft_energy = hf_energy + exc + ed + evv10
-    total_energy = dft_energy + eefp + epcm + edd + epe
-    full_qm = (not core.get_option('SCF', 'PCM') and not core.get_option('SCF', 'DDX') and not core.get_option('SCF', 'PE')
-               and not hasattr(self.molecule(), 'EFP'))
+    total_energy = dft_energy + eefp + sum(environment_energies.values())
+    full_qm = not self.environment() and not hasattr(self.molecule(), 'EFP')
 
     core.print_out("   => Energetics <=\n\n")
     core.print_out("    Nuclear Repulsion Energy =        {:24.16f}\n".format(enuc))
@@ -877,12 +858,9 @@ def scf_print_energies(self):
         core.print_out("    DFT Exchange-Correlation Energy = {:24.16f}\n".format(exc))
         core.print_out("    Empirical Dispersion Energy =     {:24.16f}\n".format(ed))
         core.print_out("    VV10 Nonlocal Energy =            {:24.16f}\n".format(evv10))
-    if core.get_option('SCF', 'PCM'):
-        core.print_out("    PCM Polarization Energy =         {:24.16f}\n".format(epcm))
-    if core.get_option('SCF', 'DDX'):
-        core.print_out("    DD Solvation Energy =            {:24.16f}\n".format(edd))
-    if core.get_option('SCF', 'PE'):
-        core.print_out("    PE Energy =                       {:24.16f}\n".format(epe))
+    for term_name, term_energy in environment_energies.items():
+        label = _solvent_terms.get(term_name, f"{term_name.title()} Energy")
+        core.print_out("    {:<33s} {:24.16f}\n".format(label + " =", term_energy))
     if hasattr(self.molecule(), 'EFP'):
         core.print_out("    EFP Energy =                      {:24.16f}\n".format(eefp))
     core.print_out("    Total Energy =                    {:24.16f}\n".format(total_energy))

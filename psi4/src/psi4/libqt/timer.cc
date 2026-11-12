@@ -946,6 +946,14 @@ std::time_t timer_start, timer_end;
 bool skip_timers;
 static omp_lock_t lock_timer;
 
+// Holds lock_timer for a scope; the lock is released on every exit, a throw included.
+struct TimerLock {
+    TimerLock() { omp_set_lock(&lock_timer); }
+    ~TimerLock() { omp_unset_lock(&lock_timer); }
+    TimerLock(const TimerLock &) = delete;
+    TimerLock &operator=(const TimerLock &) = delete;
+};
+
 void print_timer(const Timer_Structure &timer, std::shared_ptr<PsiOutStream> printer, int align_key_width) {
     std::string key = timer.get_key();
     if (key.length() < align_key_width) {
@@ -1088,10 +1096,9 @@ void stop_skip_timers() {
 */
 PSI_API void timer_on(const std::string &key) {
     validate_timer_label(key);
-    omp_set_lock(&lock_timer);
+    TimerLock lock;
     extern bool skip_timers;
     if (skip_timers) {
-        omp_unset_lock(&lock_timer);
         return;
     }
     extern Timer_Structure parallel_timer;
@@ -1111,7 +1118,34 @@ PSI_API void timer_on(const std::string &key) {
         ser_on_timers.push_back(top_timer_ptr);
         top_timer_ptr->turn_on();
     }
-    omp_unset_lock(&lock_timer);
+}
+
+/*!
+** timer_depth(): Number of serial timers that are on.
+**
+** \ingroup QT
+*/
+PSI_API size_t timer_depth() {
+    TimerLock lock;
+    extern std::list<Timer_Structure *> ser_on_timers;
+    return ser_on_timers.size();
+}
+
+/*!
+** timer_unwind(): Turn off the serial timers turned on after the depth was taken, innermost
+** first: the timer_off calls skipped by an exception.
+**
+** \param depth = value of timer_depth() to return to
+**
+** \ingroup QT
+*/
+PSI_API void timer_unwind(size_t depth) {
+    TimerLock lock;
+    extern std::list<Timer_Structure *> ser_on_timers;
+    while (ser_on_timers.size() > depth && ser_on_timers.size() > 1) {
+        ser_on_timers.back()->turn_off();
+        ser_on_timers.pop_back();
+    }
 }
 
 /*!
@@ -1125,10 +1159,9 @@ PSI_API void timer_on(const std::string &key) {
 */
 PSI_API void timer_off(const std::string &key) {
     validate_timer_label(key);
-    omp_set_lock(&lock_timer);
+    TimerLock lock;
     extern bool skip_timers;
     if (skip_timers) {
-        omp_unset_lock(&lock_timer);
         return;
     }
     extern Timer_Structure parallel_timer;
@@ -1183,7 +1216,6 @@ PSI_API void timer_off(const std::string &key) {
             parent_ptr = on_child_ptr;
         }
     }
-    omp_unset_lock(&lock_timer);
 }
 
 /*!
@@ -1197,10 +1229,9 @@ PSI_API void timer_off(const std::string &key) {
 */
 void parallel_timer_on(const std::string &key, int thread_rank) {
     validate_timer_label(key);
-    omp_set_lock(&lock_timer);
+    TimerLock lock;
     extern bool skip_timers;
     if (skip_timers) {
-        omp_unset_lock(&lock_timer);
         return;
     }
     extern std::list<Timer_Structure *> ser_on_timers;
@@ -1227,7 +1258,6 @@ void parallel_timer_on(const std::string &key, int thread_rank) {
             top_timer_ptr->turn_on(thread_rank);
         }
     }
-    omp_unset_lock(&lock_timer);
 }
 
 /*!
@@ -1241,10 +1271,9 @@ void parallel_timer_on(const std::string &key, int thread_rank) {
 */
 void parallel_timer_off(const std::string &key, int thread_rank) {
     validate_timer_label(key);
-    omp_set_lock(&lock_timer);
+    TimerLock lock;
     extern bool skip_timers;
     if (skip_timers) {
-        omp_unset_lock(&lock_timer);
         return;
     }
     extern std::vector<std::list<Timer_Structure *>> par_on_timers;
@@ -1307,7 +1336,6 @@ void parallel_timer_off(const std::string &key, int thread_rank) {
         parallel_timer.get_parent()->merge_move_all(&parallel_timer);
         parallel_timer.set_parent(nullptr);
     }
-    omp_unset_lock(&lock_timer);
 }
 
 /*!

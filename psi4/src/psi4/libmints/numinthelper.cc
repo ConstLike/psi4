@@ -29,16 +29,15 @@ struct GridFunction {
     GridFunction(const std::vector<SharedMatrix>& grid_data)
         : n_output(grid_data[0]->rowspi()[0]), grid_data(grid_data) {}
 
-    void process_block(size_t iblock, const std::shared_ptr<BlockOPoints>& block,
-                       const std::shared_ptr<PointFunctions>& worker, bool sum_over_atoms, SharedMatrix& output) const {
-        auto rho_block = worker->point_values()["RHO_A"];
+    /// output[atom or 0][idata] -= sum_g f[idata][g] rho[g] w[g] over the points g of the block.
+    void accumulate(size_t iblock, const std::shared_ptr<BlockOPoints>& block, const double* rho,
+                    bool sum_over_atoms, SharedMatrix& output) const {
         double** data_block = grid_data[iblock]->pointer();
-        size_t n_data = static_cast<size_t>(n_output);
-
+        const size_t n_data = static_cast<size_t>(n_output);
+        double* out = output->pointer()[sum_over_atoms ? 0 : block->parent_atom()];
         for (size_t idata = 0; idata < n_data; ++idata) {
             for (int ig = 0; ig < block->npoints(); ++ig) {
-                const size_t icomponent = sum_over_atoms ? 0 : block->parent_atom();
-                output->pointer()[icomponent][idata] -= data_block[idata][ig] * rho_block->get(ig) * block->w()[ig];
+                out[idata] -= data_block[idata][ig] * rho[ig] * block->w()[ig];
             }
         }
     }
@@ -93,58 +92,74 @@ inline void gradient_integrator(std::shared_ptr<BasisSet> primary, std::shared_p
     }
 }
 
-}  // namespace
-
-template <typename Integrand>
-SharedMatrix evaluate_density_integral(const std::shared_ptr<DFTGrid>& numint_grid, int nthread, bool sum_over_atoms,
-                                       Integrand integrand, const SharedMatrix& D) {
+/// For every density D_k of the batch: output_k[atom or 0][idata] = -sum_g f[idata][g] rho_k[g] w[g],
+/// rho_k[g] = sum_mn phi_m[g] D_k[m][n] phi_n[g] with the lower triangle of D_k read for both triangles.
+/// One pass over the grid: the basis functions of a block are evaluated once for the batch.
+std::vector<SharedMatrix> evaluate_density_integrals(const std::shared_ptr<DFTGrid>& numint_grid, int nthread,
+                                                     bool sum_over_atoms, const GridFunction& integrand,
+                                                     const std::vector<SharedMatrix>& D) {
     const int max_points = numint_grid->max_points();
     const int max_functions = numint_grid->max_functions();
     const std::shared_ptr<BasisSet> basisset = numint_grid->primary();
-    const int n_atoms = basisset->molecule()->natom();
-    const int n_components = sum_over_atoms ? 1 : n_atoms;
+    const int n_components = sum_over_atoms ? 1 : basisset->molecule()->natom();
+    const size_t m = D.size();
 
-    std::vector<SharedMatrix> integral_local;
-    std::vector<std::shared_ptr<PointFunctions>> numint_point_workers;
-    for (size_t i = 0; i < nthread; i++) {
-        integral_local.push_back(std::make_shared<Matrix>("Integral Temp", n_components, integrand.n_output));
-
-        // Use RKS function to have total density at grid points available
-        auto point_tmp = std::make_shared<RKSFunctions>(basisset, max_points, max_functions);
-        point_tmp->set_ansatz(0);    // LDA is enough
-        point_tmp->set_pointers(D);  // TODO What is needed for unrestricted?
-        numint_point_workers.push_back(point_tmp);
+    // Per thread: the basis functions on the points, the local density, the density on the points and
+    // the integrals of the m densities.
+    std::vector<std::shared_ptr<PointFunctions>> workers;
+    std::vector<SharedMatrix> D_local;
+    std::vector<std::vector<double>> rho(nthread, std::vector<double>(max_points));
+    std::vector<std::vector<SharedMatrix>> integral_local(nthread);
+    for (int i = 0; i < nthread; i++) {
+        auto worker = std::make_shared<SAPFunctions>(basisset, max_points, max_functions);
+        worker->set_ansatz(0);
+        workers.push_back(worker);
+        D_local.push_back(std::make_shared<Matrix>("D local", max_functions, max_functions));
+        for (size_t k = 0; k < m; ++k)
+            integral_local[i].push_back(std::make_shared<Matrix>("Integral Temp", n_components, integrand.n_output));
     }
 
-    int rank = 0;
-// Traverse the blocks of points
-#pragma omp parallel for private(rank) schedule(guided) num_threads(nthread)
+#pragma omp parallel for schedule(guided) num_threads(nthread)
     for (size_t Q = 0; Q < numint_grid->blocks().size(); Q++) {
+        int rank = 0;
 #ifdef _OPENMP
         rank = omp_get_thread_num();
 #endif
-        // Extract per-thread info
         std::shared_ptr<BlockOPoints> block = numint_grid->blocks()[Q];
-        std::shared_ptr<PointFunctions> worker = numint_point_workers[rank];
-        // worker->set_pointers(D);   // TODO Check with parallelised version ... does not seem to be needed
-
-        // Compute Rho on grid.
-        parallel_timer_on("Density evaluation", rank);
+        std::shared_ptr<PointFunctions> worker = workers[rank];
         worker->compute_points(block, false);
-        parallel_timer_off("Density evaluation", rank);
 
-        parallel_timer_on("Process block", rank);
-        integrand.process_block(Q, block, worker, sum_over_atoms, integral_local[rank]);
-        parallel_timer_off("Process block", rank);
-    }  // grid blocks
+        const int npoints = block->npoints();
+        const std::vector<int>& function_map = block->functions_local_to_global();
+        const int nlocal = function_map.size();
+        double** phip = worker->basis_value("PHI")->pointer();
+        const size_t coll_funcs = worker->basis_value("PHI")->ncol();
+        double** Tp = worker->scratch()[0]->pointer();
+        double** D2p = D_local[rank]->pointer();
 
-    // Accumulate results in integral_local[0]
-    for (size_t rank = 1; rank < nthread; rank++) {
-        integral_local[0]->add(integral_local[rank]);
+        for (size_t k = 0; k < m; ++k) {
+            double** Dp = D[k]->pointer();
+            for (int ml = 0; ml < nlocal; ml++) {
+                const int mg = function_map[ml];
+                for (int nl = 0; nl <= ml; nl++) {
+                    const double Dval = Dp[mg][function_map[nl]];
+                    D2p[ml][nl] = Dval;
+                    D2p[nl][ml] = Dval;
+                }
+            }
+            C_DGEMM('N', 'N', npoints, nlocal, nlocal, 1.0, phip[0], coll_funcs, D2p[0], max_functions, 0.0, Tp[0],
+                    max_functions);
+            for (int P = 0; P < npoints; P++) rho[rank][P] = C_DDOT(nlocal, phip[P], 1, Tp[P], 1);
+            integrand.accumulate(Q, block, rho[rank].data(), sum_over_atoms, integral_local[rank][k]);
+        }
     }
-    integral_local[0]->scale(0.5);  // TODO Why is this needed?
+
+    for (int rank = 1; rank < nthread; rank++)
+        for (size_t k = 0; k < m; ++k) integral_local[0][k]->add(integral_local[rank][k]);
     return integral_local[0];
 }
+
+}  // namespace
 
 SharedVector NumIntHelper::density_integral(const std::vector<SharedMatrix>& grid_data, const SharedMatrix& D) const {
     if (numint_grid_->blocks().size() != grid_data.size()) {
@@ -152,86 +167,18 @@ SharedVector NumIntHelper::density_integral(const std::vector<SharedMatrix>& gri
     }
     timer_on("NumIntHelper: density_integral");
     const bool sum_over_atoms = true;
-    auto Vout = evaluate_density_integral(numint_grid_, nthread_, sum_over_atoms, GridFunction(grid_data), D);
+    auto Vout = evaluate_density_integrals(numint_grid_, nthread_, sum_over_atoms, GridFunction(grid_data), {D})[0];
     timer_off("NumIntHelper: density_integral");
-    return Vout->get_row(0, 0);  // get first (and only) row
+    return Vout->get_row(0, 0);
 }
 
 SharedMatrix NumIntHelper::dd_density_integral(const std::vector<SharedMatrix>& grid_data,
                                                const SharedMatrix& D) const {
-    if (numint_grid_->blocks().size() != grid_data.size()) {
-        throw PSIEXCEPTION("Mismatch of grid data size and DFT integration blocks.");
-    }
-    timer_on("NumIntHelper: dd_density_integral");
-    const bool sum_over_atoms = false;
-    auto Vout = evaluate_density_integral(numint_grid_, nthread_, sum_over_atoms, GridFunction(grid_data), D);
-    timer_off("NumIntHelper: dd_density_integral");
-    return Vout;
+    return dd_density_integrals(grid_data, {D})[0];
 }
 
 SharedMatrix NumIntHelper::potential_integral(const std::vector<SharedVector>& grid_data) const {
-    if (numint_grid_->blocks().size() != grid_data.size()) {
-        throw PSIEXCEPTION("Mismatch of grid data size and DFT integration blocks.");
-    }
-    timer_on("NumIntHelper: potential_integral");
-    const int max_points = numint_grid_->max_points();
-    const int max_functions = numint_grid_->max_functions();
-    std::shared_ptr<BasisSet> basisset = numint_grid_->primary();
-
-    std::vector<std::shared_ptr<PointFunctions>> numint_point_workers;
-    std::vector<SharedMatrix> V_local;
-    for (size_t i = 0; i < nthread_; i++) {
-        V_local.push_back(std::make_shared<Matrix>("V Temp", max_functions, max_functions));
-        auto point_tmp = std::make_shared<SAPFunctions>(basisset, max_points, max_functions);
-        point_tmp->set_ansatz(0);
-        numint_point_workers.push_back(point_tmp);
-    }
-
-    auto V_AO = std::make_shared<Matrix>("V(PC) operator", basisset->nbf(), basisset->nbf());
-    double** Vp = V_AO->pointer();
-
-    int rank = 0;
-    // Traverse the blocks of points
-#pragma omp parallel for private(rank) schedule(guided) num_threads(nthread_)
-    for (size_t Q = 0; Q < numint_grid_->blocks().size(); Q++) {
-#ifdef _OPENMP
-        rank = omp_get_thread_num();
-#endif
-
-        // Extract per-thread info
-        std::shared_ptr<BlockOPoints> block = numint_grid_->blocks()[Q];
-        std::shared_ptr<PointFunctions> worker = numint_point_workers[rank];
-
-        // Compute data on grid points
-        parallel_timer_on("Properties", rank);
-        worker->compute_points(block, false);
-        parallel_timer_off("Properties", rank);
-
-        parallel_timer_on("finish operator", rank);
-        // PHI * potential * PHI.
-        dft_integrators::sap_integrator(block, grid_data[Q], worker, V_local[rank]);
-
-        // => Unpacking <= //
-        double** V2p = V_local[rank]->pointer();
-        const std::vector<int>& function_map = block->functions_local_to_global();
-        int nlocal = function_map.size();
-
-        for (int ml = 0; ml < nlocal; ml++) {
-            int mg = function_map[ml];
-            for (int nl = 0; nl < ml; nl++) {
-                int ng = function_map[nl];
-#pragma omp atomic update
-                Vp[mg][ng] += V2p[ml][nl];
-#pragma omp atomic update
-                Vp[ng][mg] += V2p[ml][nl];
-            }
-#pragma omp atomic update
-            Vp[mg][mg] += V2p[ml][ml];
-        }
-        parallel_timer_off("finish operator", rank);
-    }  // grid blocks
-    timer_off("NumIntHelper: potential_integral");
-    return V_AO;
+    return potential_integrals({grid_data})[0];
 }
 
 SharedMatrix NumIntHelper::potential_gradient(const std::vector<SharedVector>& grid_data,
@@ -298,8 +245,82 @@ SharedMatrix NumIntHelper::potential_gradient(const std::vector<SharedVector>& g
     for (auto const& val : G_local) {
         G->add(val);
     }
-    G->print();
+    if (print_ > 2) G->print();
     timer_off("NumIntHelper: potential_gradient");
     return G;
+}
+
+std::vector<SharedMatrix> NumIntHelper::dd_density_integrals(const std::vector<SharedMatrix>& grid_data,
+                                                             const std::vector<SharedMatrix>& D) const {
+    if (numint_grid_->blocks().size() != grid_data.size()) {
+        throw PSIEXCEPTION("Mismatch of grid data size and DFT integration blocks.");
+    }
+    timer_on("NumIntHelper: dd_density_integral");
+    auto Vout = evaluate_density_integrals(numint_grid_, nthread_, false, GridFunction(grid_data), D);
+    timer_off("NumIntHelper: dd_density_integral");
+    return Vout;
+}
+
+std::vector<SharedMatrix> NumIntHelper::potential_integrals(
+    const std::vector<std::vector<SharedVector>>& grid_data) const {
+    for (const auto& data : grid_data)
+        if (numint_grid_->blocks().size() != data.size()) {
+            throw PSIEXCEPTION("Mismatch of grid data size and DFT integration blocks.");
+        }
+    timer_on("NumIntHelper: potential_integral");
+    const int max_points = numint_grid_->max_points();
+    const int max_functions = numint_grid_->max_functions();
+    std::shared_ptr<BasisSet> basisset = numint_grid_->primary();
+    const size_t m = grid_data.size();
+
+    std::vector<std::shared_ptr<PointFunctions>> numint_point_workers;
+    std::vector<SharedMatrix> V_local;
+    for (size_t i = 0; i < nthread_; i++) {
+        V_local.push_back(std::make_shared<Matrix>("V Temp", max_functions, max_functions));
+        auto point_tmp = std::make_shared<SAPFunctions>(basisset, max_points, max_functions);
+        point_tmp->set_ansatz(0);
+        numint_point_workers.push_back(point_tmp);
+    }
+
+    std::vector<SharedMatrix> V_AO;
+    for (size_t k = 0; k < m; ++k)
+        V_AO.push_back(std::make_shared<Matrix>("V(PC) operator", basisset->nbf(), basisset->nbf()));
+
+    // Traverse the blocks of points: the basis functions of a block are evaluated once for the batch
+#pragma omp parallel for schedule(guided) num_threads(nthread_)
+    for (size_t Q = 0; Q < numint_grid_->blocks().size(); Q++) {
+        int rank = 0;
+#ifdef _OPENMP
+        rank = omp_get_thread_num();
+#endif
+        std::shared_ptr<BlockOPoints> block = numint_grid_->blocks()[Q];
+        std::shared_ptr<PointFunctions> worker = numint_point_workers[rank];
+        worker->compute_points(block, false);
+
+        double** V2p = V_local[rank]->pointer();
+        const std::vector<int>& function_map = block->functions_local_to_global();
+        int nlocal = function_map.size();
+
+        for (size_t k = 0; k < m; ++k) {
+            // V_local[mn] = sum_g phi_m[g] v[g] phi_n[g] (lower triangle)
+            dft_integrators::sap_integrator(block, grid_data[k][Q], worker, V_local[rank]);
+
+            double** Vp = V_AO[k]->pointer();
+            for (int ml = 0; ml < nlocal; ml++) {
+                int mg = function_map[ml];
+                for (int nl = 0; nl < ml; nl++) {
+                    int ng = function_map[nl];
+#pragma omp atomic update
+                    Vp[mg][ng] += V2p[ml][nl];
+#pragma omp atomic update
+                    Vp[ng][mg] += V2p[ml][nl];
+                }
+#pragma omp atomic update
+                Vp[mg][mg] += V2p[ml][ml];
+            }
+        }
+    }
+    timer_off("NumIntHelper: potential_integral");
+    return V_AO;
 }
 }  // namespace psi

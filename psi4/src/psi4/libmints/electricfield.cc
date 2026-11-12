@@ -28,12 +28,19 @@
 #include "psi4/libmints/electricfield.h"
 #include "psi4/libmints/molecule.h"
 #include "psi4/libmints/basisset.h"
+#include "psi4/libmints/potentialint.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
-#include <stdexcept>
+#include "psi4/libpsi4util/process.h"
+#include "psi4/libqt/qt.h"
+#include <algorithm>
 #include <vector>
 #include "psi4/libciomr/libciomr.h"
 
 #include <libint2/engine.h>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using namespace psi;
 
@@ -136,62 +143,92 @@ Vector3 ElectricFieldInt::nuclear_contribution(const Vector3& origin, std::share
     return result;
 }
 
+namespace {
 
-template <typename ContractionFunctor>
-void ElectricFieldInt::compute_with_functor(ContractionFunctor functor, SharedMatrix coords) {
-    set_chunks(3 * (coords->rowdim() + 2));
-    std::vector<std::pair<double, std::array<double, 3>>> Zxyz;
-    for (int site = 0; site < coords->rowdim(); ++site) {
-        Zxyz.push_back({-1.0, {coords->get(0, site, 0), coords->get(0, site, 1), coords->get(0, site, 2)}});
-    }
-    bool bs1_is_bs2 = bs1_ == bs2_;
-    engine0_->set_params(Zxyz);
-    size_t npairs = shellpairs_.size();
-    for (int shellpair = 0; shellpair < npairs; ++shellpair) {
-        int idx1 = shellpairs_[shellpair].first;
-        int idx2 = shellpairs_[shellpair].second;
+/// Runs pair(thread, P, Q, buffers) once per shell pair, pairs distributed over threads; each thread has
+/// a first-derivative engine holding all sites. Buffers are ordered bra center, ket center, then sites:
+/// the buffer of F_sk is buffers[3 * (2 + s) + k].
+template <typename Pair>
+void field_pass(const std::shared_ptr<BasisSet>& basis, const SharedMatrix& sites, Pair pair) {
+    IntegralFactory factory(basis, basis, basis, basis);
+    const std::vector<std::pair<int, int>> pairs = factory.electric_field()->shellpairs();
+    const int nthreads = Process::environment.get_n_threads();
+    std::vector<std::pair<double, std::array<double, 3>>> charges;
+    for (int s = 0; s < sites->nrow(); ++s)
+        charges.push_back({-1.0, {sites->get(s, 0), sites->get(s, 1), sites->get(s, 2)}});
+    libint2::Engine engine(libint2::Operator::nuclear, basis->max_nprimitive(), basis->max_am(), 1);
+    engine.set_params(charges);
+    std::vector<libint2::Engine> engines(nthreads, engine);
 
-        const auto &s1 = bs1_->l2_shell(idx1);
-        const auto &s2 = bs2_->l2_shell(idx2);
-        engine0_->compute(s1, s2);
-        const auto &shell1 = bs1_->shell(idx1);
-        const auto &shell2 = bs2_->shell(idx2);
-        auto nbf1 = shell1.nfunction();
-        auto nbf2 = shell2.nfunction();
-        auto offset_1 = shell1.function_index();
-        auto offset_2 = shell2.function_index();
-        for (int site = 0; site < coords->rowdim(); ++site) {
-            // The +2 here is because we're using an L2 derivative engine, which gives us the
-            // bra atom derivatives, then the ket atom derivatives, then the derivatives w.r.t.
-            // atomic charge positions, which are what we want.
-            const double *bufferx = engine0_->results()[3 * (2+site) + 0];
-            const double *buffery = engine0_->results()[3 * (2+site) + 1];
-            const double *bufferz = engine0_->results()[3 * (2+site) + 2];
-            for (int bf1 = 0; bf1 < nbf1; ++bf1) {
-                for (int bf2 = 0; bf2 < nbf2; ++bf2) {
-                    functor(bf1 + offset_1, bf2 + offset_2, site, *bufferx, *buffery, *bufferz);
-                    ++bufferx;
-                    ++buffery;
-                    ++bufferz;
-                }
-            }
-            if (s1 != s2 && bs1_is_bs2) {
-                bufferx = engine0_->results()[3 * (2+site) + 0];
-                buffery = engine0_->results()[3 * (2+site) + 1];
-                bufferz = engine0_->results()[3 * (2+site) + 2];
-                for (int bf1 = 0; bf1 < nbf1; ++bf1) {
-                    for (int bf2 = 0; bf2 < nbf2; ++bf2) {
-                        functor(bf2 + offset_2, bf1 + offset_1, site, *bufferx, *buffery, *bufferz);
-                        ++bufferx;
-                        ++buffery;
-                        ++bufferz;
-                    }
-                }
-            }
-        }
+#pragma omp parallel for schedule(dynamic) num_threads(nthreads)
+    for (long int pq = 0; pq < static_cast<long int>(pairs.size()); ++pq) {
+        int thread = 0;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+#endif
+        const auto [P, Q] = pairs[pq];
+        engines[thread].compute(basis->l2_shell(P), basis->l2_shell(Q));
+        pair(thread, P, Q, engines[thread].results());
     }
 }
 
-template void ElectricFieldInt::compute_with_functor(ContractOverDipolesFunctor, SharedMatrix);
-template void ElectricFieldInt::compute_with_functor(ContractOverDensityFieldFunctor, SharedMatrix);
+}  // namespace
+
+std::vector<SharedMatrix> psi::site_fields(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
+                                           const std::vector<SharedMatrix>& X) {
+    check_site_batch(*basis, sites, X);
+    const size_t nsite = sites->nrow();
+    const size_t m = X.size();
+    std::vector<SharedMatrix> fields;
+    for (size_t k = 0; k < m; ++k) fields.push_back(std::make_shared<Matrix>("Site fields", nsite, 3));
+    if (nsite == 0 || m == 0) return fields;
+    const int nthreads = Process::environment.get_n_threads();
+    const size_t npair = ShellPairRange::max_size(*basis);
+    // Per thread: the gathered blocks of the m densities and the fields of the m densities.
+    std::vector<std::vector<double>> Xg(nthreads, std::vector<double>(m * npair));
+    std::vector<std::vector<double>> acc(nthreads, std::vector<double>(m * nsite * 3, 0.0));
+
+    field_pass(basis, sites, [&](int thread, int P, int Q, const libint2::Engine::target_ptr_vec& buffers) {
+        ShellPairRange range(*basis, P, Q);
+        const int n = range.size();
+        for (size_t k = 0; k < m; ++k) range.gather(X[k]->pointer(), &Xg[thread][k * npair]);
+        for (size_t sk = 0; sk < 3 * nsite; ++sk)
+            for (size_t k = 0; k < m; ++k)
+                acc[thread][sk * m + k] += block_dot(n, &Xg[thread][k * npair], buffers[6 + sk]);
+    });
+
+    for (int thread = 0; thread < nthreads; ++thread)
+        for (size_t k = 0; k < m; ++k)
+            C_DAXPY(3 * nsite, 1.0, &acc[thread][k], m, fields[k]->pointer()[0], 1);
+    return fields;
+}
+
+std::vector<SharedMatrix> psi::site_field_matrices(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
+                                                   const std::vector<SharedMatrix>& mu) {
+    check_site_batch(*basis, sites, {});
+    const size_t nsite = sites->nrow();
+    const size_t m = mu.size();
+    for (const auto& dipoles : mu)
+        if (dipoles->nirrep() != 1 || static_cast<size_t>(dipoles->nrow()) != nsite || dipoles->ncol() != 3)
+            throw PSIEXCEPTION("Site integrals: every dipole set must be an N x 3 matrix.");
+    const int nbf = basis->nbf();
+    std::vector<SharedMatrix> V;
+    for (size_t k = 0; k < m; ++k) V.push_back(std::make_shared<Matrix>("Site field matrix", nbf, nbf));
+    if (nsite == 0 || m == 0) return V;
+    const int nthreads = Process::environment.get_n_threads();
+    const size_t npair = ShellPairRange::max_size(*basis);
+    // Per thread: the blocks of the m matrices for the current shell pair.
+    std::vector<std::vector<double>> Vg(nthreads, std::vector<double>(m * npair));
+
+    field_pass(basis, sites, [&](int thread, int P, int Q, const libint2::Engine::target_ptr_vec& buffers) {
+        ShellPairRange range(*basis, P, Q);
+        const int n = range.size();
+        std::fill(Vg[thread].begin(), Vg[thread].end(), 0.0);
+        for (size_t sk = 0; sk < 3 * nsite; ++sk)
+            for (size_t k = 0; k < m; ++k)
+                block_axpy(n, mu[k]->pointer()[0][sk], buffers[6 + sk], &Vg[thread][k * npair]);
+        for (size_t k = 0; k < m; ++k) range.scatter(&Vg[thread][k * npair], V[k]->pointer());
+    });
+    return V;
+}
 

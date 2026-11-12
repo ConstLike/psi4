@@ -50,6 +50,7 @@
 ///       [ H_oo     H_of(b0)  H_of(b1) ... ]
 ///       [ H_fo(b0) H_ff(b0)  0        ... ]
 ///       [ H_fo(b1) 0         H_ff(b1) ... ]
+///   plus, with environment terms, the dense block H_env[a, b] = tr((dD/dx_a) K (dD/dx_b)).
 ///
 /// - g_orb:      orbital gradient from generalized Fock asymmetry
 /// - g_fon(b):   block b's FON gradient via compute_weight_derivs[gen] accumulated
@@ -184,9 +185,10 @@ inline void restore_root_signs(studio::Reel& reel, const studio::Cassette& sa_ca
 ///   [0 .. n_rot)                        kappa orbital rotations
 ///   [block.offset .. +block.count)      block b's (sector, generation) FON occupations
 ///
-/// Same layout for H (row-major NxN). Cross-block FON x FON blocks are identically
-/// zero: within a sector every config reads geminals of a single generation, and no
-/// config reads another sector's geminals (block-diagonal Hessian).
+/// Same layout for H (row-major NxN). Without environment terms the cross-block
+/// FON x FON blocks are identically zero: within a sector every config reads geminals
+/// of a single generation, and no config reads another sector's geminals. The
+/// environment block couples every pair of variables through the total density.
 struct CombinedGradient {
     std::vector<studio::FonBlock> fon_blocks;   ///< FON blocks, lexicographic (s, gen) order
     int N = 0;                                  ///< n_rot + sum_blocks block.count
@@ -624,6 +626,9 @@ class REKSGradientEngine {
     /// @param x_alpha           Hybrid exact-exchange coefficient.
     /// @param hoo_xc            XC-kernel block of H_oo (n_rot x n_rot), null or empty
     ///                          for HF content.
+    /// @param hess_env          Environment block tr((dD/dx_a) K (dD/dx_b)) over the whole
+    ///                          joint vector (N x N), added to H; null or empty without
+    ///                          environment terms.
     static CombinedGradient compute(SharedMatrix                       F_gen,
                                     studio::Reel&                        reel,
                                     const studio::Cassette&              sa_cassette,
@@ -635,7 +640,8 @@ class REKSGradientEngine {
                                     bool                               want_diagnostics,
                                     const ActiveEriTiles*              active_eri,
                                     double                             x_alpha,
-                                    const std::vector<double>*         hoo_xc = nullptr) {
+                                    const std::vector<double>*         hoo_xc = nullptr,
+                                    const std::vector<double>*         hess_env = nullptr) {
         const int n_act  = static_cast<int>(active.size());
         const int n_rot  = n_act * (n_act - 1) / 2;
 
@@ -673,11 +679,6 @@ class REKSGradientEngine {
                                                             active, x_alpha, hoo_xc);
             for (int i = 0; i < n_rot; ++i)
                 for (int j = 0; j < n_rot; ++j) result.H[i * N + j] = H_oo_exact[i * n_rot + j];
-            if (want_diagnostics) {
-                std::vector<double> evals, evecs;
-                lapack_diagonalize(H_oo_exact.data(), n_rot, evals, evecs);
-                result.hoo_evals_raw = std::move(evals);
-            }
         } else {
             auto H_oo_diag = compute_orbital_hessian_diag(F_MO_arows_a_L, F_MO_arows_b_L,
                                                           C_L, sa_cassette, active);
@@ -717,12 +718,36 @@ class REKSGradientEngine {
                     result.H[i * N + (off + k)] = v;
                     result.H[(off + k) * N + i] = v;
                 }
+        }
 
-            // Diagnostics: per-block FON-Hessian spectrum + block.
-            if (want_diagnostics) {
-                std::vector<double> evals, evecs;
-                lapack_diagonalize(H_ff.data(), nf, evals, evecs);  // leaves H_ff intact
-                result.fon_hess_evals[bi] = std::move(evals);
+        if (hess_env && !hess_env->empty()) {
+            if (hess_env->size() != result.H.size())
+                throw PSIEXCEPTION("REKSGradientEngine::compute: environment block size mismatch.");
+            for (size_t k = 0; k < result.H.size(); ++k) result.H[k] += (*hess_env)[k];
+        }
+
+        // Diagnostics off the assembled H: spectrum of the exact H_oo block, spectrum and
+        // copy of each FON block.
+        if (want_diagnostics) {
+            // n x n diagonal block of H starting at off, row-major.
+            auto diagonal_block = [&](int off, int n) {
+                std::vector<double> B(static_cast<size_t>(n) * n);
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j) B[i * n + j] = result.H[(off + i) * N + (off + j)];
+                return B;
+            };
+            std::vector<double> evals, evecs;
+            if (n_rot > 0 && active_eri && !active_eri->empty()) {
+                std::vector<double> H_oo = diagonal_block(0, n_rot);
+                lapack_diagonalize(H_oo.data(), n_rot, evals, evecs);
+                result.hoo_evals_raw = evals;
+            }
+            for (size_t bi = 0; bi < result.fon_blocks.size(); ++bi) {
+                const studio::FonBlock& blk = result.fon_blocks[bi];
+                if (blk.count == 0) continue;
+                std::vector<double> H_ff = diagonal_block(blk.offset, blk.count);
+                lapack_diagonalize(H_ff.data(), blk.count, evals, evecs);  // leaves H_ff intact
+                result.fon_hess_evals[bi] = evals;
                 result.fon_hess_block[bi] = std::move(H_ff);
             }
         }

@@ -43,6 +43,7 @@
 #include "psi4/libreks/reks_scf.h"
 #include "psi4/libreks/reks_si.h"
 #include "psi4/libreks/reks_ekt.h"
+#include "psi4/libreks/reks_env_response.h"
 #include "psi4/libreks/reks_naturals.h"
 #include "psi4/libreks/reks_population.h"
 #include "psi4/libreks/reks_properties.h"
@@ -175,9 +176,39 @@ class REKS : public HF {
     /// Requires reel_.D_core current for the same Ca_.
     void form_Da_from_core();
 
-    /// Da_ (= Db_) = half the SA-ensemble density on Ca_ (core at 1, active i at
-    /// (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i})); the density of record after the SCF.
+    /// D = half the SA-ensemble density on the orbitals C: core at 1, active i at
+    /// (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i}) of the current C_L.
+    void sa_half_density(const SharedMatrix& C, const SharedMatrix& D) const;
+
+    /// Da_ (= Db_) = sa_half_density on Ca_.
     void form_sa_densities();
+
+    /// Total SA density D = sum_L C_L D_L on the orbitals C, a new matrix.
+    SharedMatrix sa_density(const SharedMatrix& C) const;
+
+    /// Occupations of the window [core | active] of the current C_L times scale: scale for a core
+    /// orbital, scale times the per-spin ensemble occupation for an active one.
+    std::vector<double> window_occupations(double scale) const;
+
+    /// One-electron Hamiltonian of the microstate Focks and energies: H_ + V[D] of the
+    /// environment terms at the SA density of the last frame; H_ without terms and before
+    /// the first frame.
+    const SharedMatrix& h_eff() const { return H_env_ ? H_env_ : H_; }
+
+    /// Environment terms at the SA density D = sum_L C_L D_L of the live (Ca_, C_L):
+    /// H_env_ = H_ + sum_t V_t[D], E_env_const_ = sum_t U_t[D] - tr(D sum_t V_t[D]).
+    void build_environment();
+
+    /// E_nuc + E_-D + E_env_const_: the part of a microstate energy common to all microstates.
+    double microstate_energy_constant();
+
+    /// H_ + V[D] of the last frame; empty without environment terms.
+    SharedMatrix H_env_;
+    /// U[D] - tr(D V[D]) of the last frame.
+    double E_env_const_ = 0.0;
+    /// tr(D V[D]) of the last frame and (name, U_t[D]) of each term of that frame.
+    double env_tr_DV_ = 0.0;
+    std::vector<std::pair<std::string, double>> env_energies_;
 
     /// Build the SA per-L Focks (AO + MO) for the SA cassette's active microstate set.
     /// SI-only L's outside that set are left unfilled until post-SCF.
@@ -251,6 +282,22 @@ class REKS : public HF {
         /// the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;
     };
+
+    /// Total SA density D = sum_L C_L D_L on the Fock-snapshot orbitals: the density the potential
+    /// of the environment terms of the last frame was built from.
+    [[nodiscard]] SharedMatrix environment_density() const;
+
+    /// Input check of the environment terms against the ordered REKS paths (no frame evaluated);
+    /// each refusal names the terms: an ordered first derivative with a term without gradient;
+    /// REKS_USE_TRAH (environment block of the TRAH Hessian) or a CP-REKS response
+    /// (SI_REKS_PROPERTY_FOR, or an ordered first derivative with SI_REKS_GRAD or SI_REKS_NAC
+    /// targets) with a term without kernel.
+    void check_environment() const;
+
+    /// The SA-REKS solution as the response of the environment terms reads it: the terms, the
+    /// total SA density on the Fock-snapshot orbitals, the occupied window and its occupations
+    /// (EnvFrame::df left empty).
+    [[nodiscard]] reks::EnvFrame environment_frame() const;
 
     /// True once compute_si() has built a deck with gradient or NAC targets.
     [[nodiscard]] bool has_si_gradient_deck() const {
@@ -595,7 +642,8 @@ class REKS : public HF {
 
     /// Core/base densities and Da_ of the live Ca_.
     void form_frame_densities();
-    /// form_frame_densities, then the SA microstate Focks, C_L and E_L of the live state.
+    /// C_L, the environment terms, form_frame_densities, then the SA microstate Focks and E_L
+    /// of the live state.
     void evaluate_frame();
 
     /// Validate reel_ array sizes against the catalog (base-density count,

@@ -2519,11 +2519,14 @@ void RDFMP2::form_gradient() {
     // => One-electron Hamiltonian Gradients, one per term <= //
     OneElectronHamiltonian h1e(mints, external_pot_);
     h1e.require_gradient();
+    if (!environment_.empty())
+        throw PSIEXCEPTION("DFMP2: the analytic gradient has no contribution of the environment term " +
+                           environment_.front().name + ". Use finite differences (dertype=0).");
     for (const auto& term : h1e.terms()) {
         if (std::find(gradient_terms.begin(), gradient_terms.end(), term.name) == gradient_terms.end())
             gradient_terms.push_back(term.name);
         timer_on("Grad: " + term.name);
-        gradients_[term.name] = term.gradient(PAO, true);
+        gradients_[term.name] = term.gradient({PAO}, {1.0})[0].at("GRADIENT");
         timer_off("Grad: " + term.name);
     }
 

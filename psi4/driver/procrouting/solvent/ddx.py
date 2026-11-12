@@ -222,28 +222,49 @@ class DdxInterface:
 
     def get_solvation_contributions(self, density_matrix, state=None,
                                     elec_only=False, nonequilibrium=False):
-        # Symmetrise the density matrix
-        D = density_matrix.transpose()
-        D.add(density_matrix)
-        D.scale(0.5)
+        E_ddx, V_ddx, states = self.get_solvation_contributions_batch([density_matrix], [state], elec_only,
+                                                                      nonequilibrium)
+        return E_ddx[0], V_ddx[0], states[0]
+
+    def environment_term(self):
+        """Environment term: potential(D) -> (E, V), reusing the solver state as the next guess;
+        kernel(D, X) -> V[X] (electronic response, static epsilon); vertical_kernel(X) -> V[X] (optical epsilon)."""
+        solver = {"state": None}
+
+        def potential(D):
+            E_ddx, V_ddx, solver["state"] = self.get_solvation_contributions(D, solver["state"])
+            return E_ddx, V_ddx
+
+        def kernel(D, X):
+            return self.get_solvation_contributions_batch(X, [None] * len(X), elec_only=True)[1]
+
+        def vertical_kernel(X):
+            return self.get_solvation_contributions(X, elec_only=True, nonequilibrium=True)[1]
+
+        return core.EnvironmentTerm("DD SOLVATION", potential, kernel, vertical_kernel)
+
+    def get_solvation_contributions_batch(self, density_matrices, states, elec_only=False, nonequilibrium=False):
+        """Solvation energy, Fock-matrix contribution and solver state for every density of the batch.
+        Each grid and cavity integral pass runs once for the batch; the ddX problems are solved per density."""
+        if not density_matrices:
+            return [], [], []
+
+        # Symmetrise the density matrices
+        Ds = []
+        for density_matrix in density_matrices:
+            D = density_matrix.transpose()
+            D.add(density_matrix)
+            D.scale(0.5)
+            Ds.append(D)
 
         # Compute electronic contributions
-        psi = self.numints.dd_density_integral(self.scaled_ylms, D).np.T
-        dummy_charges = core.Vector.from_array(np.ones(self.model.n_cav))
-        cavcoords = core.Matrix.from_array(self.model.cavity.T)
-        phi = self.mints.electrostatic_potential_value(dummy_charges, cavcoords, D).np
+        psis = [psi.np.T for psi in self.numints.dd_density_integrals(self.scaled_ylms, Ds)]
+        phis = self.mints.electrostatic_potential_values(self.cavity, Ds).np
 
-        elec_field = None
+        elec_fields = [None] * len(Ds)
         derivative_order = self.model.required_phi_derivative_order(compute_forces=False)
         if derivative_order > 0:
-            elec_field = self.mints.electric_field_value(cavcoords, D).np.T
-
-        # elec_only = True
-        if not elec_only:
-            psi += self.nuclear["psi"]
-            phi += self.nuclear["phi"]
-            if elec_field is not None:
-                elec_field += self.nuclear["e"]
+            elec_fields = [field.np.T for field in self.mints.electric_field_values(self.cavity, Ds)]
 
         if not nonequilibrium:
             model = self.model  # Use standard dielectric constant
@@ -256,38 +277,51 @@ class DdxInterface:
         else:
             model = self.model_optical  # Use optical dielectric constant
 
-        # Update solvation problem with current phi, elec_field and psi
-        if state is None:
-            state = pyddx.State(model, psi, phi, elec_field)
-            state.fill_guess(**self.op_solver)
-            state.fill_guess_adjoint(**self.op_solver)
-        else:
-            state.update_problem(psi, phi, elec_field)
-
-        # Solve problem and adjoint problem
-        state.solve(**self.op_solver)
-        state.solve_adjoint(**self.op_solver)
-
-        # Compute solvation energy
         fepsilon = 1.0
         if model.model == "cosmo":
             epsilon = model.solvent_epsilon
             fepsilon = (epsilon - 1) / epsilon
-        E_ddx = fepsilon * state.energy()
+
+        E_ddx = []
+        states = list(states)
+        for k, psi in enumerate(psis):
+            phi = np.ascontiguousarray(phis[:, k])
+            elec_field = elec_fields[k]
+
+            if not elec_only:
+                psi += self.nuclear["psi"]
+                phi += self.nuclear["phi"]
+                if elec_field is not None:
+                    elec_field += self.nuclear["e"]
+
+            # Update solvation problem with current phi, elec_field and psi
+            if states[k] is None:
+                states[k] = pyddx.State(model, psi, phi, elec_field)
+                states[k].fill_guess(**self.op_solver)
+                states[k].fill_guess_adjoint(**self.op_solver)
+            else:
+                states[k].update_problem(psi, phi, elec_field)
+
+            # Solve problem and adjoint problem
+            states[k].solve(**self.op_solver)
+            states[k].solve_adjoint(**self.op_solver)
+
+            # Compute solvation energy
+            E_ddx.append(fepsilon * states[k].energy())
 
         # Fock-matrix contributions
-        eta = [core.Vector.from_array(ylm.np.T @ state.x[:, block.parent_atom()])
-               for (block, ylm) in zip(self.dftgrid.blocks(), self.scaled_ylms)]
-        V_ddx = self.numints.potential_integral(eta)
+        etas = [[core.Vector.from_array(ylm.np.T @ state.x[:, block.parent_atom()])
+                 for (block, ylm) in zip(self.dftgrid.blocks(), self.scaled_ylms)] for state in states]
+        V_ddx = self.numints.potential_integrals(etas)
 
         if model.model in ("lpb", ):
-            V_ind = self.mints.induction_operator(cavcoords, core.Matrix.from_array(state.zeta_dip.T))
-            V_ddx.add(V_ind)
+            V_ind = self.mints.induction_operators(self.cavity,
+                                                   [core.Matrix.from_array(state.zeta_dip.T) for state in states])
+            for V, V_k in zip(V_ddx, V_ind):
+                V.add(V_k)
 
-        extern = core.ExternalPotential()
-        for xi_nj, pos_nj in zip(state.xi, model.cavity.T):
-            extern.addCharge(xi_nj, pos_nj[0], pos_nj[1], pos_nj[2])
-        V_ddx.add(extern.computePotentialMatrix(self.basisset))
-
-        V_ddx.scale(-0.5 * fepsilon)  # Scale total potential
-        return E_ddx, V_ddx, state
+        xi = core.Matrix.from_array(np.column_stack([state.xi for state in states]))
+        for V, V_k in zip(V_ddx, self.mints.potential_operators(self.cavity, xi)):
+            V.add(V_k)
+            V.scale(-0.5 * fepsilon)  # Scale total potential
+        return E_ddx, V_ddx, states

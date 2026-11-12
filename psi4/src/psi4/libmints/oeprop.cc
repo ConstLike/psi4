@@ -53,6 +53,7 @@
 #include "psi4/libmints/pointgrp.h"
 #include "psi4/libmints/electricfield.h"
 #include "psi4/libmints/electrostatic.h"
+#include "psi4/libmints/potentialint.h"
 #include "psi4/libmints/petitelist.h"
 #include "psi4/libmints/multipoles.h"
 #include "psi4/libmints/dipole.h"
@@ -1105,42 +1106,20 @@ SharedVector ESPPropCalc::compute_esp_over_grid_in_memory(SharedMatrix input_gri
         Dtot->add(wfn_->matrix_subset_helper(Db_so_, Cb_so_, "AO", "D beta"));
     }
 
-    int const nbf = basisset_->nbf();
+    // coords in bohr
+    auto coords = input_grid;
 
-    bool convert = mol->units() == Molecule::Angstrom;
-
-    int nthreads = 1;
-#ifdef _OPENMP
-    nthreads = Process::environment.get_n_threads();
-#endif
-
-    std::vector<std::shared_ptr<Matrix>> VtempT;
-    std::vector<std::shared_ptr<ElectrostaticInt>> VintT;
-
-    for (int thread = 0; thread < nthreads; thread++) {
-        VtempT.push_back(std::make_shared<Matrix>("ints", nbf, nbf));
-        VintT.push_back(std::shared_ptr<ElectrostaticInt>(static_cast<ElectrostaticInt*>(integral_->electrostatic().release())));
+    if (mol->units() == Molecule::Angstrom) {
+        coords = input_grid->clone();
+        coords->scale(1.0 / pc_bohr2angstroms);
     }
 
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic)
-#endif
-    for (int i = 0; i < number_of_grid_points; ++i) {
-        Vector3 origin(input_grid->get(i, 0), input_grid->get(i, 1), input_grid->get(i, 2));
-        if (convert) origin /= pc_bohr2angstroms;
-         
-        // Thread info
-        int thread = 0;
-#ifdef _OPENMP
-        thread = omp_get_thread_num();
-#endif
-        // => Electronic part <= //
-        VtempT[thread]->zero();
-        VintT[thread]->compute(VtempT[thread],origin);
-        
-        double Velec = Dtot->vector_dot(VtempT[thread]);
+    // V(r_s) = sum_A Z_A/|r_s - R_A| + tr(D J_s), J_s[p][q] = (p| -1/|r - r_s| |q)
+    SharedMatrix Velec = site_potentials(basisset_, coords, {Dtot});
 
-        // => Nuclear part <= //
+    for (int i = 0; i < number_of_grid_points; ++i) {
+        Vector3 origin(coords->get(i, 0), coords->get(i, 1), coords->get(i, 2));
+
         double Vnuc = 0.0;
         int natom = mol->natom();
         for (int iat = 0; iat < natom; iat++) {
@@ -1149,7 +1128,7 @@ SharedVector ESPPropCalc::compute_esp_over_grid_in_memory(SharedMatrix input_gri
             if (r > 1.0E-8) Vnuc += mol->Z(iat) / r;
         }
 
-        (*output)[i] = Velec + Vnuc;
+        (*output)[i] = Velec->get(i, 0) + Vnuc;
     }
     return output;
 }
@@ -1223,8 +1202,6 @@ SharedMatrix ESPPropCalc::compute_field_over_grid_in_memory(SharedMatrix input_g
         Dtot->add(wfn_->Db_subset("AO"));
     }
 
-    std::shared_ptr<ElectricFieldInt> field_ints(dynamic_cast<ElectricFieldInt*>(wfn_->integral()->electric_field().release()));
-
     // Scale the coordinates if needed
     auto coords = input_grid;
 
@@ -1236,15 +1213,13 @@ SharedMatrix ESPPropCalc::compute_field_over_grid_in_memory(SharedMatrix input_g
     // Compute the electric field at all grid points.
     int number_of_grid_points = coords->rowdim();
 
-    SharedMatrix efield = std::make_shared<Matrix>("efield", number_of_grid_points, 3);
-
-    auto field_functor = ContractOverDensityFieldFunctor(efield, Dtot);
-    field_ints->compute_with_functor(field_functor, coords);
+    SharedMatrix efield = site_fields(basisset_, coords, {Dtot})[0];
+    efield->set_name("efield");
 
     // Add the nuclear contribution.
     for (int i = 0; i < number_of_grid_points; ++i) {
         Vector3 origin(coords->get(i, 0), coords->get(i, 1), coords->get(i, 2));
-        Vector3 nuc = field_ints->nuclear_contribution(origin, mol);
+        Vector3 nuc = ElectricFieldInt::nuclear_contribution(origin, mol);
         efield->set(i, 0, efield->get(i, 0) + nuc[0]);
         efield->set(i, 1, efield->get(i, 1) + nuc[1]);
         efield->set(i, 2, efield->get(i, 2) + nuc[2]);

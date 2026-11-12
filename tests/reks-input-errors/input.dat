@@ -210,9 +210,6 @@ def reks_call(method='hf', fn=psi4.energy, **kwargs):
 # (label, opts, wanted fragments, call); H2, REKS [2, 2]
 DRIVER_CASES = [
     # refused SCF features
-    ("pcm", {'pcm': True}, ["PCM"], reks_call()),
-    ("ddx", {'ddx': True}, ["DDX"], reks_call()),
-    ("pe", {'pe': True}, ["PE is not"], reks_call()),
     ("mom", {'mom_start': 3}, ["MOM_START"], reks_call()),
     ("frac", {'frac_start': 3}, ["FRAC_START"], reks_call()),
     ("vv10", {}, ["VV10", "WB97X-V"], reks_call('wb97x-v')),

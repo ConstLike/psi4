@@ -78,6 +78,8 @@ void timer_init();
 void timer_done();
 void timer_on(const std::string& key);
 void timer_off(const std::string& key);
+size_t timer_depth();
+void timer_unwind(size_t depth);
 void parallel_timer_on(const std::string& key, int thread_rank);
 void parallel_timer_off(const std::string& key, int thread_rank);
 void start_skip_timers();

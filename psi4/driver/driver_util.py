@@ -502,9 +502,12 @@ def sort_derivative_type(
             raise MissingMethodError(msg)
 
     # hack section
-    if core.get_global_option('PCM') and dertype != 0:
-        core.print_out('\nPCM analytic gradients are not implemented yet, re-routing to finite differences.\n')
-        dertype = 0
+    solvents = {'PCM': core.get_global_option('PCM'), 'DDX': core.get_option('SCF', 'DDX'),
+                'PE': core.get_option('SCF', 'PE')}
+    for solvent, enabled in solvents.items():
+        if enabled and dertype != 0:
+            core.print_out(f'\n{solvent} analytic gradients are not implemented yet, re-routing to finite differences.\n')
+            dertype = 0
 
     # SCF scope: the option value the one-electron integrals of the SCF are built with.
     if core.get_option("SCF", "RELATIVISTIC") in ["X2C", "DKH", "ZORA"]:

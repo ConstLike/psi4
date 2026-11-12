@@ -706,7 +706,7 @@ void REKS::setup_potential() {
 // REKS keeps no previous density: it has no damping step, the only reader of one.
 void REKS::save_density_and_energy() {}
 
-double REKS::compute_initial_E() { return nuclearrep_ + Da_->vector_dot(H_); }
+double REKS::compute_initial_E() { return nuclearrep_ + Da_->vector_dot(h_eff()); }
 
 int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
                                   int n_loaded, int h) {
@@ -851,6 +851,9 @@ int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
 }
 
 void REKS::guess() {
+    // The environment list is complete here and no frame has been evaluated.
+    check_environment();
+
     std::string guess_type = options_.get_str("GUESS");
 
     if (guess_type != "READ" || !guess_Ca_) {
@@ -1034,7 +1037,7 @@ void REKS::finalize() {
         !call_sheet_.sa_referenced_bitmask.empty()) {
         reks::scf::build_base_densities(
             sa_cassette_, call_sheet_.sa_referenced_bitmask, reel_, Ncore_,
-            active_mo_indices_, reel_.Ca_fock_transform, H_);
+            active_mo_indices_, reel_.Ca_fock_transform, h_eff());
     }
 
     // Print the converged E[SA-REKS] energy decomposition (per-config + extra-microstate terms).
@@ -1697,7 +1700,7 @@ void REKS::build_F_acc_MO() {
     // F_acc_AO = Sum_L C_L (Fa_AO_L + Fb_AO_L). Coulomb weight 2*wJ (spin-shared,
     // doubled by the both-spin add), exchange weight wJ; core weights 4*sumC : 2*sumC.
     SharedMatrix F_acc_AO = reel_.F_acc_AO;
-    F_acc_AO->copy(H_);
+    F_acc_AO->copy(h_eff());
     F_acc_AO->scale(2.0 * sumC);
     reks::scf::add_coulomb_pattern(F_acc_AO, reel_, Ncore_, n_active, 4.0 * sumC, wJ2.data());
     reks::scf::add_exchange_pattern(F_acc_AO, reel_, Ncore_, n_active, pol, 2.0 * sumC, wJ.data());
@@ -1789,7 +1792,7 @@ SharedMatrix REKS::build_uniform_active_fock() const {
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
 
     auto F_avg = std::make_shared<Matrix>("F_avg AO", nsopi_, nsopi_);
-    F_avg->copy(H_);
+    F_avg->copy(h_eff());
     reks::scf::add_coulomb_pattern(F_avg, reel_, Ncore_, n_act, 2.0, w_ab.data());
     reks::scf::add_exchange_pattern(F_avg, reel_, Ncore_, n_act, pol, 1.0, w_a.data());
     return F_avg;
@@ -2223,16 +2226,8 @@ void REKS::reks_common_init() {
             "REKS requires C1 symmetry, but the molecule has " + std::to_string(nirrep_) +
             " irreps. Add 'symmetry c1' to the molecule.", false);
 
-    // Stock SCF features that act on the aufbau density or the single-determinant
-    // occupation, which the ensemble Fock build never reads: the SCF iterator adds
-    // the PCM/DDX/PE reaction-field potential to external_potentials_ (folded into
-    // the Fock by RHF/UHF only) from Da_, and MOM/FRAC reorder or fractionalize the
-    // aufbau occupation of Ca_.
-    for (const char* opt : {"PCM", "DDX", "PE"})
-        if (options_.get_bool(opt))
-            reks::report::input_error(
-                std::string(opt) + " is not available with REKS: the reaction-field potential "
-                "enters no microstate Fock and its energy would read the aufbau density.", false);
+    // Stock SCF features that act on the single-determinant occupation, which the ensemble
+    // Fock build never reads: MOM/FRAC reorder or fractionalize the aufbau occupation of Ca_.
     if (options_.get_int("MOM_START") != 0)
         reks::report::input_error(
             "MOM_START is not available with REKS: the ensemble has no single-determinant "
@@ -3265,11 +3260,12 @@ void REKS::allocate_reks_matrices() {
 void REKS::print_memory_footprint(const std::string& tag) const {
     // Wavefunction matrices, then the HF base's working set: Fock, potential,
     // guess-path G/J/K/wK and the orthogonalizer.
-    const std::vector<std::pair<const char*, SharedMatrix>> wfn_rows = {
+    std::vector<std::pair<const char*, SharedMatrix>> wfn_rows = {
         {"Ca_", Ca_},   {"Cb_", Cb_},   {"Da_", Da_},   {"Db_", Db_},   {"H_", H_},
-        {"S_", S_},     {"Fa_", Fa_},   {"Fb_", Fb_},   {"Va_", Va_},   {"Vb_", Vb_},
+        {"S_", S_},   {"Fa_", Fa_},   {"Fb_", Fb_},   {"Va_", Va_},   {"Vb_", Vb_},
         {"G_", G_},     {"J_", J_},     {"K_", K_},     {"wK_", wK_},   {"X_", X_},
         {"T_", T_},     {"V_", V_},     {"Lagrangian_", Lagrangian_}, {"S_half_", S_half_}};
+    if (H_env_) wfn_rows.emplace_back("H_env_", H_env_);
     reks::report::print_memory_footprint(tag, report_frame(), nsopi_[0], wfn_rows, jk_.get());
 }
 
@@ -3287,33 +3283,72 @@ void REKS::form_Da_from_core() {
                 Da_->pointer(0)[0], nso);
 }
 
-// Da_ (= Db_) <- half the SA-ensemble density on Ca_: the core columns at
-// occupation 1 plus every active orbital at half its ensemble occupation
-// (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i}) over the SA pool, the FON of
-// active_occupations. The pool folds each spin-mirror pair into one stored
-// microstate at twice the weight, so only the spin-summed occupation is
-// physical; the restricted aliasing Db_ = Da_ stays.
-void REKS::form_sa_densities() {
-    const int nso = Ca_->rowspi()[0];
-    const int n_active = sa_cassette_.n_active_orbitals();
-    const int n_p = Ncore_ + n_active;
-    const std::vector<double> occ = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
-    // Da = W C^T over the leading n_p columns [core | active] of Ca_, W = C with active columns scaled by occ.
-    auto W = std::make_shared<Matrix>("W", nso, n_p);
-    double** Cp = Ca_->pointer(0);
-    for (int mu = 0; mu < nso; ++mu)
-        std::memcpy(W->pointer(0)[mu], Cp[mu], static_cast<size_t>(n_p) * sizeof(double));
-    for (int i = 0; i < n_active; ++i) W->scale_column(0, Ncore_ + i, occ[i]);
-    C_DGEMM('N', 'T', nso, nso, n_p, 1.0, W->pointer(0)[0], n_p, Cp[0], Ca_->colspi()[0], 0.0,
-            Da_->pointer(0)[0], nso);
+// D <- sum_u w_u c_u c_u^T over the window [core | active] of C, w = window_occupations(1.0):
+// half the SA-ensemble density.
+void REKS::sa_half_density(const SharedMatrix& C, const SharedMatrix& D) const {
+    reks::scf::window_density(reks::scf::scaled_window(C, window_occupations(1.0)), C, D);
 }
+
+// Occupations of the window [core | active] times scale: scale for a core orbital,
+// scale (1/2) sum_L C_L (n^a_{L,i} + n^b_{L,i}) for active i.
+std::vector<double> REKS::window_occupations(double scale) const {
+    const std::vector<double> occ = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
+    std::vector<double> window(static_cast<size_t>(Ncore_) + occ.size(), scale);
+    for (size_t i = 0; i < occ.size(); ++i) window[Ncore_ + i] = scale * occ[i];
+    return window;
+}
+
+// Da_ <- half the SA-ensemble density on Ca_; Db_ aliases Da_.
+void REKS::form_sa_densities() { sa_half_density(Ca_, Da_); }
+
+// Total SA density on the orbitals C: D = sum_u w_u c_u c_u^T, w = window_occupations(2.0).
+SharedMatrix REKS::sa_density(const SharedMatrix& C) const {
+    const int nso = C->rowspi()[0];
+    auto D = std::make_shared<Matrix>("SA density", nso, nso);
+    reks::scf::window_density(reks::scf::scaled_window(C, window_occupations(2.0)), C, D);
+    return D;
+}
+
+// Environment of the frame at the SA density of the live orbitals and weights:
+//   D = sum_L C_L D_L,  U = sum_t U_t[D],  V = sum_t V_t[D],
+//   H_env_ = H_ + V,  E_env_const_ = U - tr(D V),
+// so that sum_L C_L (E_L[H_env_] + E_env_const_) = sum_L C_L E_L[H_] + U[D] for sum_L C_L = 1.
+void REKS::build_environment() {
+    timer_on("REKS: environment");
+    ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr, "environment");
+
+    double sum_C = 0.0;
+    for (int L : sa_cassette_.microstates()) sum_C += reel_.C_L[L];
+    if (std::fabs(sum_C - 1.0) > 1.0e-10)
+        throw PSIEXCEPTION("REKS: the environment terms need a normalized SA ensemble, sum_L C_L = " +
+                           std::to_string(sum_C) + ".");
+
+    const SharedMatrix D = sa_density(Ca_);
+
+    if (!H_env_) H_env_ = std::make_shared<Matrix>("H + V[D]", nsopi_, nsopi_);
+    H_env_->copy(H_);
+    env_energies_.clear();
+    env_tr_DV_ = 0.0;
+    double U = 0.0;
+    for (const auto& term : environment_) {
+        const auto [U_t, V_t] = term.potential(D);
+        env_energies_.emplace_back(term.name, U_t);
+        U += U_t;
+        env_tr_DV_ += D->vector_dot(V_t);
+        H_env_->add(V_t);
+    }
+    E_env_const_ = U - env_tr_DV_;
+    timer_off("REKS: environment");
+}
+
+double REKS::microstate_energy_constant() { return nuclearrep_ + dispersion_energy() + E_env_const_; }
 
 void REKS::build_base_densities() {
     timer_on("REKS: build_base_densities");
     ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr,
                     "build_base_densities");
     reks::scf::build_base_densities(sa_cassette_, call_sheet_.sa_referenced_bitmask,
-                                         reel_, Ncore_, active_mo_indices_, Ca_, H_);
+                                         reel_, Ncore_, active_mo_indices_, Ca_, h_eff());
     timer_off("REKS: build_base_densities");
 }
 
@@ -3376,7 +3411,7 @@ void REKS::assemble_F_reks() {
             const int nso = Ca_->rowspi()[0];
             // G_ is the closed-shell Fock contribution (2J - x_alpha K - .. wK + Vxc).
             auto F_rhf_AO = std::make_shared<Matrix>("F_rhf_AO", nsopi_, nsopi_);
-            F_rhf_AO->copy(H_);
+            F_rhf_AO->copy(h_eff());
             F_rhf_AO->add(G_);
 
             // Cv is the trailing column block of Ca_, used in place with lda = nmo; the
@@ -3440,9 +3475,6 @@ void REKS::build_sa_focks() {
             "must run first");
     }
 
-    // Refreshes C_L from the current FON.
-    reks::scf::compute_weights(reel_, sa_cassette_, reel_.C_L);
-
     {
         ScopedStage _ss_jk(reports(4) ? &scf_iter_times_ : nullptr, "jk_compute_sa");
         reks::scf::build_jk_cache(
@@ -3501,7 +3533,7 @@ void REKS::build_sa_focks() {
         // C_core C_core^T over that same Ca_, so it is the core density of the
         // transform basis.
         reks::scf::build_sa_focks_MO(
-            reel_, sa_cassette_, sa_cassette_.microstates(), Ncore_, *functional_, *jk_, H_,
+            reel_, sa_cassette_, sa_cassette_.microstates(), Ncore_, *functional_, *jk_, h_eff(),
             reel_.D_core, /*want_curvature=*/want_curvature_diagonals(),
             /*mo_lo=*/0, /*mo_width=*/reel_.Ca_fock_transform->colspi()[0]);
     }
@@ -3516,6 +3548,63 @@ bool REKS::si_response_requested() const {
 
 bool REKS::response_ordered() const {
     return options_.get_str("DERTYPE") == "FIRST";
+}
+
+void REKS::check_environment() const {
+    if (environment_.empty()) return;
+    std::string no_gradient, no_kernel;
+    for (const auto& term : environment_) {
+        if (!term.gradient) no_gradient += (no_gradient.empty() ? "" : ", ") + term.name;
+        if (!term.kernel) no_kernel += (no_kernel.empty() ? "" : ", ") + term.name;
+    }
+
+    if (!no_kernel.empty() && options_.get_bool("REKS_USE_TRAH"))
+        reks::report::input_error(
+            "REKS_USE_TRAH is not available with the environment term(s) " + no_kernel +
+            ": no response kernel of the term for the TRAH Hessian. Converge with GVB-DIIS "
+            "(reks_use_trah false).", false);
+
+    // An option holding at least one non-empty per-cassette list orders targets.
+    auto orders = [&](const char* option) {
+        Data& lists = options_[option];
+        for (size_t e = 0; e < lists.size(); ++e)
+            if (lists[e].type() == "array" && lists[e].size() > 0) return true;
+        return false;
+    };
+    if (response_ordered()) {
+        if (!no_gradient.empty())
+            reks::report::input_error(
+                "The analytic REKS gradient is not available with the environment term(s) " + no_gradient +
+                ": no analytic nuclear derivative of the term. Use finite differences (dertype=0).", false);
+        if (!no_kernel.empty() && (orders("SI_REKS_GRAD") || orders("SI_REKS_NAC")))
+            reks::report::input_error(
+                "The analytic SI-REKS gradients and couplings are not available with the environment term(s) " +
+                no_kernel + ": no response kernel of the term for the CP-REKS response. "
+                "Use finite differences (dertype=0).", false);
+    }
+    if (!no_kernel.empty() && orders("SI_REKS_PROPERTY_FOR"))
+        reks::report::input_error(
+            "SI_REKS_PROPERTY_FOR is not available with the environment term(s) " + no_kernel +
+            ": no response kernel of the term for the CP-REKS response.", false);
+}
+
+SharedMatrix REKS::environment_density() const { return sa_density(reel_.Ca_fock_transform); }
+
+reks::EnvFrame REKS::environment_frame() const {
+    reks::EnvFrame frame;
+    frame.terms = environment_;
+    frame.C = reel_.Ca_fock_transform;
+    frame.Ncore = Ncore_;
+    frame.n_active = static_cast<int>(active_mo_indices_.size());
+    const int n_p = frame.Ncore + frame.n_active;
+
+    // Window [core | active] = the leading n_p columns of C; D = sum_u f_u c_u c_u^T.
+    frame.C_occ = reks::pop::column_block(*frame.C, 0, n_p);
+    frame.f_occ = window_occupations(2.0);
+    frame.C_scaled = reks::scf::scaled_window(frame.C, frame.f_occ);
+    frame.D = std::make_shared<Matrix>("SA density", frame.C->rowspi()[0], frame.C->rowspi()[0]);
+    reks::scf::window_density(frame.C_scaled, frame.C, frame.D);
+    return frame;
 }
 
 const std::vector<REKS::SweepTarget>& REKS::sweep_targets() const {
@@ -3894,7 +3983,7 @@ void REKS::compute_si() {
         reks::scf::build_base_densities(sa_cassette_, call_sheet_.si_only_bitmask,
                                         reel_, Ncore_, active_mo_indices_,
                                         reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_,
-                                        H_);
+                                        h_eff());
     }
 
     // Per-L Focks for the L outside the SA cassette's set, from the SCF JK cache
@@ -3903,7 +3992,7 @@ void REKS::compute_si() {
         ScopedStage _ss_xsi(reports(4) ? &post_scf_times_ : nullptr, "xc_compute_si");
         reks::scf::fill_missing_si_focks(
             reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
-            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, H_);
+            ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, h_eff());
     }
     if (reports(4)) log_mo_sweep_split(ms_xc_.get(), "compute_si");
 
@@ -3913,7 +4002,7 @@ void REKS::compute_si() {
     for (const reks::studio::Cassette& cassette : si_cassettes_) {
         reks::scf::build_si_microstate_focks(
             reel_, cassette, sa_cassette_,
-            nuclearrep_ + dispersion_energy(), needs_xc, reel_.E_L);
+            microstate_energy_constant(), needs_xc, reel_.E_L);
     }
 
     // Per-sector SI FON: one relaxation over the union of the sector's SI cassettes.
@@ -4455,11 +4544,20 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     }
     const size_t n_state_targets = deck.targets.size();
 
+    // Environment terms: the kernel of every SA FON variable of the deck, before the FON block
+    // (its curvature K_nn enters the classification of the variables and H_nn).
+    std::unique_ptr<reks::cpreks::EnvKernel> env_kernel;
+    if (!environment_.empty()) {
+        ScopedStage _ss_gek(stage_bucket(), "grad_env_kernel");
+        env_kernel = std::make_unique<reks::cpreks::EnvKernel>(
+            reks::cpreks::build_env_kernel(environment_frame(), deck, sa_cassette_, reel_.fon_state));
+    }
+
     ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
         deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
-        fon_bound_margin_, si_fon_bound_margin_);
+        fon_bound_margin_, si_fon_bound_margin_, env_kernel.get());
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
@@ -4516,7 +4614,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // MO-basis Fock cache; the AO Fock-build workspace is released once it is built.
     ScopedStage _ss_gfc(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockCacheMO cache =
-        reks::cpreks::build_fock_cache_mo(reel_, H_, pol, Ncore_);
+        reks::cpreks::build_fock_cache_mo(reel_, h_eff(), pol, Ncore_);
     reks::studio::release_fock_workspace(reel_);
     _ss_gfc.release();
 
@@ -4619,7 +4717,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
                                   active_mo_indices_, *jk_, ms_xc_.get(), book, cache,
-                                  std::move(set));
+                                  std::move(set), env_kernel.get());
     if (ms_xc_) aeff.set_memo(ms_xc_->kernel_memo());
     aeff.set_stage_bucket(stage_bucket());
     // The engine holds the MO form and the book the class rows of the XC data.
@@ -4666,7 +4764,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         sa_cassette_, reel_, pol, Ncore_, active_mo_indices_,
         static_cast<int>(deck.nac_pairs.size()), options_.get_double("REKS_CPREKS_CONV"),
         options_.get_int("REKS_CPREKS_MAXITER"), reports(2) ? options_.get_int("PRINT") : 0,
-        reports(4) ? 1 : 0, zvector_header, target_labels);
+        reports(4) ? 1 : 0, zvector_header, target_labels, env_kernel.get());
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
     if (reports(4) && ms_xc_) {
@@ -5273,9 +5371,9 @@ void REKS::compute_sa_energies() {
     timer_on("REKS: compute_sa_energies");
     ScopedStage _ss_csae(reports(4) ? &scf_iter_times_ : nullptr, "compute_sa_energies");
     // E_L = tr(Da H) + tr(Db H) + 1/2 [tr(Da Fa) + tr(Db Fb) - E_1e] + E_const
-    //       + (E_xc - 1/2 tr(D V_xc))   (DFT correction),   E_const = E_nuc + E_-D
-
-    const double E_const = nuclearrep_ + dispersion_energy();
+    //       + (E_xc - 1/2 tr(D V_xc))   (DFT correction),
+    // H = h_eff(),  E_const = E_nuc + E_-D + E_env_const_
+    const double E_const = microstate_energy_constant();
     bool needs_xc = functional_->needs_xc();
     double alpha = functional_->x_alpha();
 
@@ -5404,6 +5502,15 @@ void REKS::form_frame_densities() {
 }
 
 void REKS::evaluate_frame() {
+    // C_L of the current FONs.
+    {
+        timer_on("REKS: compute_weighting_factors");
+        ScopedStage _ss_cwf(reports(4) ? &scf_iter_times_ : nullptr, "compute_weighting_factors");
+        reks::scf::compute_weights(reel_, sa_cassette_, reel_.C_L);
+        timer_off("REKS: compute_weighting_factors");
+    }
+    if (!environment_.empty()) build_environment();
+
     form_frame_densities();
 
     // SA microstate Focks in a single JK batch.
@@ -5590,7 +5697,7 @@ void REKS::form_initial_F() {
     }
     timer_on("REKS: form_F");
     if (reports(4)) outfile->Printf("\n  form_F: SAD iteration\n");
-    Fa_->copy(H_);
+    Fa_->copy(h_eff());
     Fa_->add(G_);
     timer_off("REKS: form_F");
 }
@@ -6002,6 +6109,7 @@ void REKS::form_C_step(double shift) {
         };
         ctx.xc_hessian = [this]() { return compute_active_xc_hessian(&scf_iter_times_); };
         ctx.aa_frozen = [this]() { return same_role_aa_frozen(); };
+        ctx.env_frame = [this]() { return environment_.empty() ? reks::EnvFrame() : environment_frame(); };
         trah_->step(ctx);
     }
 
@@ -6307,7 +6415,7 @@ void REKS::form_C_read_guess_update() {
 // iterate's under a stand-on-best override.
 double REKS::compute_E() {
     if (sad_ && iteration_ <= 0) {
-        double one_electron_E = 2.0 * Da_->vector_dot(H_);
+        double one_electron_E = 2.0 * Da_->vector_dot(h_eff());
         double kinetic_E = 2.0 * Da_->vector_dot(T_);
         double coulomb_E = 2.0 * Da_->vector_dot(J_);
 
@@ -6380,6 +6488,13 @@ double REKS::compute_E() {
         }
     }
 
+    // Environment terms: sum_L C_L E_1e_L = tr(D H_) + tr(D V); the one-electron energy is
+    // reported with the bare H_ and each term with its U[D], so the components sum to E_SA.
+    if (!env_energies_.empty()) {
+        one_electron_E -= env_tr_DV_;
+        for (const auto& [name, U_t] : env_energies_) energies_[name + " ENERGY"] = U_t;
+    }
+
     energies_["Nuclear"]      = nuclearrep_;
     energies_["One-Electron"] = one_electron_E;
     energies_["Two-Electron"] = two_electron_E;
@@ -6392,7 +6507,13 @@ double REKS::compute_E() {
         outfile->Printf("  E_SA    = %20.12f\n", E_SA);
     }
 
-    return gvb_ ? gvb_->report_energy(energies_, iteration_) : energies_["Total Energy"];
+    const double E_report = gvb_ ? gvb_->report_energy(energies_, iteration_) : energies_["Total Energy"];
+    // Term energies of the reported iterate (the best one under a stand-on-best override).
+    for (const auto& term_energy : env_energies_) {
+        const std::string key = term_energy.first + " ENERGY";
+        set_scalar_variable(key, energies_[key]);
+    }
+    return E_report;
 }
 
 SharedVector REKS::occupation_a() const {
@@ -6848,7 +6969,7 @@ bool REKS::geminal_deloc_finish(bool converged) {
 namespace {
 
 const char* const kScfStageOrder[] = {
-    "form_G",       "build_sa_focks",        "build_sa_focks_MO",
+    "form_G",       "environment",           "build_sa_focks",        "build_sa_focks_MO",
     "compute_sa_energies",
     "compute_weighting_factors",
     "form_F",       "build_generalized_fock",
@@ -6856,7 +6977,7 @@ const char* const kScfStageOrder[] = {
     "form_D",       "build_base_densities",
     "gvb_fon_step",
     "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri",
-    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa",
+    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa", "env_hessian",
 };
 
 const char* const kPostScfStageOrder[] = {
@@ -6866,14 +6987,15 @@ const char* const kPostScfStageOrder[] = {
     "property_cache",    "state_properties",  "state_nto",         "state_exciton",
     "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
-    "grad_response_data", "grad_fon_system",   "grad_fon_jacobian",
+    "grad_response_data", "grad_env_kernel",   "grad_fon_system",   "grad_fon_jacobian",
     "grad_assemble_Y",    "grad_assemble_X_deck", "grad_fock_book",
     "grad_xc_patterns",   "grad_engine",        "grad_residual_fon",
     "grad_solve_targets",
-    "grad_residual_nac",  "grad_rhs_jk",        "grad_rhs_xc",
-    "grad_cg_jk",         "grad_cg_xc",         "grad_cg_algebra",
+    "grad_residual_nac",  "grad_rhs_jk",        "grad_rhs_xc",        "grad_rhs_env",
+    "grad_cg_jk",         "grad_cg_xc",         "grad_cg_env",        "grad_cg_algebra",
     "grad_assemble_X",    "grad_model_nac",
-    "grad_xc_gradient",   "grad_jk_slots",      "grad_jk_gradient",
+    "grad_xc_gradient",   "grad_jk_slots",      "grad_jk_gradient",   "grad_overlap",
+    "grad_one_electron",  "grad_env_gradient",
     "grad_assemble",      "grad_nac",
 };
 

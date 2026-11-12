@@ -62,61 +62,22 @@ class ElectricFieldInt : public OneBodyAOInt {
     /// Computes all integrals and stores them in result by default this method throws
     void compute(std::vector<SharedMatrix>& result) override;
 
-    /** Compute field integrals at coords with a functor to obtain
-    a) the expectation value of the electric field at all coords (ContractOverDensityFieldFunctor)
-    b) the induction operator matrix by contraction with dipoles (ContractOverDipolesFunctor)
-    */
-    template <typename ContractionFunctor>
-    void compute_with_functor(ContractionFunctor functor, SharedMatrix coords);
-
     void set_origin(const Vector3& _origin) override;
 };
 
-class ContractOverDipolesFunctor {
-    /**
-    Contracts the electric field integrals with a matrix of dipoles,
-    result is added to the matrix F
-    */
-   protected:
-    /// Pointer to the resulting operator matrix
-    double **pF_;
-    /// The array of dipoles
-    double **dipoles_;
+/**
+ * Electric field integrals at each site s of a set (N x 3, bohr), resolved by site and component k:
+ *     F_sk[p][q] = d/dr_sk (p| 1/|r - r_s| |q).
+ * Each function is one pass over the shell pairs for its whole batch.
+ */
 
-   public:
-    ContractOverDipolesFunctor(SharedMatrix dipoles, SharedMatrix F) : pF_(F->pointer()), dipoles_(dipoles->pointer()) {
-        if (F->rowdim() != F->coldim()) throw PSIEXCEPTION("Invalid Fock matrix in ContractOverCharges");
-        if (dipoles->coldim() != 3) throw PSIEXCEPTION("Dipole matrix must have 3 columns.");
-    }
+/// field[m][s][k] = tr(X_m F_sk) for the densities X_m (each N x 3).
+PSI_API std::vector<SharedMatrix> site_fields(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
+                                              const std::vector<SharedMatrix>& X);
 
-    void operator()(int bf1, int bf2, int center, double integralx, double integraly, double integralz) {
-        pF_[bf1][bf2] +=
-            integralx * dipoles_[center][0] + integraly * dipoles_[center][1] + integralz * dipoles_[center][2];
-    }
-};
-
-class ContractOverDensityFieldFunctor {
-    /**
-    Contracts the electric field integrals with a density matrix D
-    and writes the result (expectation value) to field
-    */
-   protected:
-    /// The array of the density matrix
-    double **pD_;
-    /// The array of electric fields
-    double **field_;
-
-   public:
-    ContractOverDensityFieldFunctor(SharedMatrix field, SharedMatrix D) : pD_(D->pointer()), field_(field->pointer()) {
-        if (D->rowdim() != D->coldim()) throw PSIEXCEPTION("Invalid density matrix in ContractOverDensityFieldFunctor");
-        if (field->coldim() != 3) throw PSIEXCEPTION("Field matrix must have 3 columns.");
-    }
-    void operator()(int bf1, int bf2, int center, double integralx, double integraly, double integralz) {
-        field_[center][0] += pD_[bf1][bf2] * integralx;
-        field_[center][1] += pD_[bf1][bf2] * integraly;
-        field_[center][2] += pD_[bf1][bf2] * integralz;
-    }
-};
+/// V_m = sum_sk mu_m[s][k] F_sk for the dipole sets mu_m (each N x 3).
+PSI_API std::vector<SharedMatrix> site_field_matrices(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
+                                                      const std::vector<SharedMatrix>& mu);
 
 }  // namespace psi
 

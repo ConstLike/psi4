@@ -29,6 +29,15 @@
 #include "psi4/libmints/multipolepotential.h"
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/integral.h"
+#include "psi4/libmints/matrix.h"
+#include "psi4/libmints/potentialint.h"
+#include "psi4/libmints/vector3.h"
+#include "psi4/libpsi4util/exception.h"
+#include "psi4/libpsi4util/process.h"
+
+#include <algorithm>
+#include <string>
+#include <vector>
 
 #include <libint2/shell.h>
 #include <libint2/boys.h>
@@ -169,4 +178,89 @@ void MultipolePotentialInt::compute_pair(const libint2::Shell& s1, const libint2
     for (int chunk = 0; chunk < cumulative_cart_dim(order_); ++chunk) {
         buffers_[chunk] = buffer_ + chunk * s1.size() * s2.size();
     }
+}
+
+namespace {
+
+/// Engines of the multipole potential integrals of the orders 0 .. order: one integral object per thread
+/// with the site as its origin; the buffers are the Cartesian components in cumulative order.
+struct MultipoleEngines {
+    std::shared_ptr<BasisSet> basis;
+    int order;
+
+    // The integral object refers to the spherical transforms of its factory.
+    struct State {
+        std::shared_ptr<IntegralFactory> factory;
+        std::shared_ptr<OneBodyAOInt> ints;
+        double** xyz;
+        size_t first;
+        int P, Q;
+    };
+    State make() const {
+        auto factory = std::make_shared<IntegralFactory>(basis, basis, basis, basis);
+        return {factory, factory->ao_multipole_potential(order), nullptr, 0, 0, 0};
+    }
+    void set_sites(State& state, double** xyz, size_t first, size_t) const {
+        state.xyz = xyz;
+        state.first = first;
+    }
+    void set_pair(State& state, int P, int Q) const {
+        state.P = P;
+        state.Q = Q;
+    }
+    const std::vector<const double*>& compute(State& state, size_t b) const {
+        const double* r = state.xyz[state.first + b];
+        state.ints->set_origin(Vector3(r[0], r[1], r[2]));
+        state.ints->compute_shell(state.P, state.Q);
+        return state.ints->buffers();
+    }
+};
+
+}  // namespace
+
+SharedMatrix psi::site_multipole_matrix(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites, int order,
+                                        const SharedMatrix& W) {
+    check_site_batch(*basis, sites, {});
+    const int nsite = sites->nrow();
+    const int ncomp = cumulative_cart_dim(order);
+    if (W->nirrep() != 1 || W->nrow() != nsite || W->ncol() != ncomp)
+        throw PSIEXCEPTION("Site integrals: the multipole weights must be an N x " + std::to_string(ncomp) +
+                           " matrix for the order " + std::to_string(order) + ".");
+    const int nbf = basis->nbf();
+    auto V = std::make_shared<Matrix>("Site multipole potential matrix", nbf, nbf);
+
+    // Sites with a nonzero row of W: indices, rows, coordinates.
+    std::vector<const double*> weights;
+    std::vector<int> active;
+    for (int s = 0; s < nsite; ++s) {
+        const double* w = W->pointer()[s];
+        if (std::any_of(w, w + ncomp, [](double value) { return value != 0.0; })) {
+            active.push_back(s);
+            weights.push_back(w);
+        }
+    }
+    if (active.empty()) return V;
+    auto active_sites = std::make_shared<Matrix>("Sites with a weight", active.size(), 3);
+    for (size_t a = 0; a < active.size(); ++a)
+        std::copy(sites->pointer()[active[a]], sites->pointer()[active[a]] + 3, active_sites->pointer()[a]);
+
+    // Per thread: the block of V for the current shell pair.
+    const int nthreads = Process::environment.get_n_threads();
+    IntegralFactory factory(basis, basis, basis, basis);
+    const std::vector<std::pair<int, int>> pairs = factory.ao_multipole_potential(order)->shellpairs();
+    std::vector<std::vector<double>> Vg(nthreads, std::vector<double>(ShellPairRange::max_size(*basis)));
+    double** Vp = V->pointer();
+
+    site_pass(
+        basis, active_sites, pairs, MultipoleEngines{basis, order},
+        [&](int thread, const ShellPairRange& range) {
+            std::fill(Vg[thread].begin(), Vg[thread].begin() + range.size(), 0.0);
+        },
+        [&](int thread, const ShellPairRange& range, size_t s, const std::vector<const double*>& buffers) {
+            for (int c = 0; c < ncomp; ++c)
+                if (weights[s][c] != 0.0) block_axpy(range.size(), weights[s][c], buffers[c], Vg[thread].data());
+        },
+        [&](int thread, const ShellPairRange& range) { range.scatter(Vg[thread].data(), Vp); },
+        [](int, size_t, size_t) {});
+    return V;
 }

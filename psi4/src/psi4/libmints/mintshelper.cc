@@ -43,10 +43,13 @@
 #endif
 #include "psi4/libmints/sointegral_twobody.h"
 #include "psi4/libmints/petitelist.h"
+#include "psi4/libmints/overlap.h"
+#include "psi4/libmints/kinetic.h"
 #include "psi4/libmints/potential.h"
 #include "psi4/libmints/factory.h"
 #include "psi4/libmints/3coverlap.h"
 #include "psi4/libmints/potentialint.h"
+#include "psi4/libmints/multipolepotential.h"
 #include "psi4/libqt/qt.h"
 #include "psi4/libmints/sointegral_onebody.h"
 #include "psi4/psi4-dec.h"
@@ -503,32 +506,68 @@ void MintsHelper::one_body_ao_computer(std::vector<std::shared_ptr<OneBodyAOInt>
     }
 }
 
-void MintsHelper::grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAOInt>> ints, SharedMatrix D,
-                                           SharedMatrix out) {
-    // Grab basis info
+namespace {
+
+// The row pointers of every matrix of a batch; each matrix has one irrep.
+std::vector<double **> batch_pointers(const std::vector<SharedMatrix> &batch) {
+    std::vector<double **> pointers;
+    for (const auto &M : batch) {
+        if (M->nirrep() > 1) throw PSIEXCEPTION("Density must be of C1 symmetry");
+        pointers.push_back(M->pointer());
+    }
+    return pointers;
+}
+
+// One natom x 3 matrix per density of a batch.
+std::vector<SharedMatrix> batch_gradients(const std::string &name, size_t count, int natom) {
+    std::vector<SharedMatrix> gradients;
+    for (size_t t = 0; t < count; t++) gradients.push_back(std::make_shared<Matrix>(name, natom, 3));
+    return gradients;
+}
+
+}  // namespace
+
+// One pass over the shell pairs P >= Q of a two-center operator O for a batch. With the bra and ket derivative
+// buffers dO^k_bra[p][q] = <d_k p|O|q>, dO^k_ket[p][q] = <p|O|d_k q> (k = x, y, z; centers aP and aQ) and
+// perm = 1 (P == Q) or 2:
+//   density D_t (one triangle read):  out[t][aP][k] += perm sum_pq D_t[p][q] dO^k_bra[p][q],
+//                                     out[t][aQ][k] += perm sum_pq D_t[p][q] dO^k_ket[p][q];
+//   ket half-derivative target X_u:   out_half[u][aQ][k] += sum_pq X_u[p][q] dO^k_ket[p][q],
+//                         P != Q:     out_half[u][aP][k] += sum_pq X_u[q][p] dO^k_bra[p][q],
+// that is out_half[u][A][k] = sum_{mu nu} X_u[mu][nu] <mu|O|d_k nu> over the functions nu of atom A:
+// the ket term covers mu in P, nu in Q; with <d_k p|O|q> = <q|O|d_k p> (symmetric O) the bra term covers
+// mu in Q, nu in P, a block the ket term of a diagonal pair already holds. The half-derivative is given for
+// the overlap and kinetic integrals (symmetric, bra and ket derivative buffers only), refused for any other.
+void MintsHelper::grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAOInt>> ints,
+                                           const std::vector<SharedMatrix> &D, const std::vector<SharedMatrix> &out,
+                                           const std::vector<SharedMatrix> &ket_half,
+                                           const std::vector<SharedMatrix> &out_half) {
     std::shared_ptr<BasisSet> bs1 = ints[0]->basis1();
     std::shared_ptr<BasisSet> bs2 = ints[0]->basis2();
     if (bs1 != bs2) {
         throw PSIEXCEPTION("BasisSets must be the same for deriv1");
     }
-
-    if (D->nirrep() > 1) {
-        throw PSIEXCEPTION("Density must be of C1 symmetry");
+    if (!ket_half.empty() && !dynamic_cast<OverlapInt *>(ints[0].get()) && !dynamic_cast<KineticInt *>(ints[0].get())) {
+        throw PSIEXCEPTION("The ket half-derivative is available for the overlap and kinetic integrals only");
     }
 
-    // Limit to the number of incoming onbody ints
     size_t nthread = nthread_;
     if (nthread > ints.size()) {
         nthread = ints.size();
     }
 
-    double **outp = out->pointer();
-    double **Dp = D->pointer();
+    const auto Dp = batch_pointers(D);
+    const auto Xp = batch_pointers(ket_half);
+    const auto outp = batch_pointers(out);
+    const auto halfp = batch_pointers(out_half);
 
     const auto &shell_pairs = ints[0]->shellpairs();
     size_t n_pairs = shell_pairs.size();
 
-    // Loop it
+    // Per thread: the block of the shell pair of one matrix, bra side and ket side
+    const size_t npair = ShellPairRange::max_size(*basisset_);
+    std::vector<std::vector<double>> blocks(nthread, std::vector<double>(2 * npair));
+
 #pragma omp parallel for schedule(guided) num_threads(nthread)
     for (size_t p = 0; p < n_pairs; ++p) {
         size_t rank = 0;
@@ -540,81 +579,40 @@ void MintsHelper::grad_two_center_computer(std::vector<std::shared_ptr<OneBodyAO
         ints[rank]->compute_shell_deriv1(P, Q);
         const auto &ints_buff = ints[rank]->buffers();
 
-        size_t nP = basisset_->shell(P).nfunction();
-        size_t oP = basisset_->shell(P).function_index();
-        size_t aP = basisset_->shell(P).ncenter();
-
-        size_t nQ = basisset_->shell(Q).nfunction();
-        size_t oQ = basisset_->shell(Q).function_index();
-        size_t aQ = basisset_->shell(Q).ncenter();
+        const ShellPairRange range(*basisset_, P, Q);
+        const int n = range.size();
+        const size_t aP = range.cP;
+        const size_t aQ = range.cQ;
 
         double perm = (P == Q ? 1.0 : 2.0);
 
-        // Px
-        double Px = 0.0;
-        const double *ref = ints_buff[0];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Px += perm * Dp[p + oP][q + oQ] * (*ref++);
-            }
-        }
-#pragma omp atomic update
-        outp[aP][0] += Px;
+        double *bra_block = blocks[rank].data();
+        double *ket_block = bra_block + npair;
 
-        // Py
-        double Py = 0.0;
-        ref = ints_buff[1];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Py += perm * Dp[p + oP][q + oQ] * (*ref++);
+        for (size_t t = 0; t < Dp.size(); t++) {
+            range.gather_block(Dp[t], perm, ket_block);
+            for (int k = 0; k < 3; k++) {
+                const double bra = block_dot(n, ket_block, ints_buff[k]);
+                const double ket = block_dot(n, ket_block, ints_buff[3 + k]);
+#pragma omp atomic update
+                outp[t][aP][k] += bra;
+#pragma omp atomic update
+                outp[t][aQ][k] += ket;
             }
         }
+        for (size_t u = 0; u < Xp.size(); u++) {
+            range.gather_block(Xp[u], 1.0, ket_block);
+            if (P != Q) range.gather_transposed(Xp[u], bra_block);
+            for (int k = 0; k < 3; k++) {
+                const double ket = block_dot(n, ket_block, ints_buff[3 + k]);
 #pragma omp atomic update
-        outp[aP][1] += Py;
-
-        // Pz
-        double Pz = 0.0;
-        ref = ints_buff[2];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Pz += perm * Dp[p + oP][q + oQ] * (*ref++);
+                halfp[u][aQ][k] += ket;
+                if (P == Q) continue;
+                const double bra = block_dot(n, bra_block, ints_buff[k]);
+#pragma omp atomic update
+                halfp[u][aP][k] += bra;
             }
         }
-#pragma omp atomic update
-        outp[aP][2] += Pz;
-
-        // Qx
-        double Qx = 0.0;
-        ref = ints_buff[3];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Qx += perm * Dp[p + oP][q + oQ] * (*ref++);
-            }
-        }
-#pragma omp atomic update
-        outp[aQ][0] += Qx;
-
-        // Qy
-        double Qy = 0.0;
-        ref = ints_buff[4];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Qy += perm * Dp[p + oP][q + oQ] * (*ref++);
-            }
-        }
-#pragma omp atomic update
-        outp[aQ][1] += Qy;
-
-        // Qz
-        double Qz = 0.0;
-        ref = ints_buff[5];
-        for (size_t p = 0; p < nP; p++) {
-            for (size_t q = 0; q < nQ; q++) {
-                Qz += perm * Dp[p + oP][q + oQ] * (*ref++);
-            }
-        }
-#pragma omp atomic update
-        outp[aQ][2] += Qz;
     }
 }
 
@@ -1793,23 +1791,37 @@ std::vector<SharedMatrix> MintsHelper::electric_field(const std::vector<double> 
 }
 
 SharedMatrix MintsHelper::induction_operator(SharedMatrix coords, SharedMatrix moments) {
-    SharedMatrix mat = std::make_shared<Matrix>("Induction operator", basisset_->nbf(), basisset_->nbf());
-    ContractOverDipolesFunctor dipfun(moments, mat);
-    auto field_integrals_ = std::unique_ptr<ElectricFieldInt>(static_cast<ElectricFieldInt *>(integral_->electric_field().release()));
-    field_integrals_->compute_with_functor(dipfun, coords);
-    mat->scale(-1.0);
-
-    return mat;
+    return induction_operators(coords, {moments})[0];
 }
 
 SharedMatrix MintsHelper::electric_field_value(SharedMatrix coords, SharedMatrix D) {
-    auto field_integrals_ = std::unique_ptr<ElectricFieldInt>(static_cast<ElectricFieldInt *>(integral_->electric_field().release()));
+    return electric_field_values(coords, {D})[0];
+}
 
-    SharedMatrix efields = std::make_shared<Matrix>("efields", coords->nrow(), 3);
-    auto fieldfun = ContractOverDensityFieldFunctor(efields, D);
-    field_integrals_->compute_with_functor(fieldfun, coords);
+std::vector<SharedMatrix> MintsHelper::induction_operators(SharedMatrix coords,
+                                                           const std::vector<SharedMatrix>& moments) {
+    auto operators = site_field_matrices(basisset_, coords, moments);
+    for (auto& mat : operators) {
+        mat->set_name("Induction operator");
+        mat->scale(-1.0);
+    }
+    return operators;
+}
 
-    return efields;
+std::vector<SharedMatrix> MintsHelper::electric_field_values(SharedMatrix coords, const std::vector<SharedMatrix>& D) {
+    return site_fields(basisset_, coords, D);
+}
+
+SharedMatrix MintsHelper::electrostatic_potential_values(SharedMatrix coords, const std::vector<SharedMatrix>& D) {
+    return site_potentials(basisset_, coords, D);
+}
+
+std::vector<SharedMatrix> MintsHelper::potential_operators(SharedMatrix coords, SharedMatrix charges) {
+    return site_potential_matrices(basisset_, coords, charges);
+}
+
+SharedMatrix MintsHelper::multipole_potential_operator(SharedMatrix coords, int order, SharedMatrix moments) {
+    return site_multipole_matrix(basisset_, coords, order, moments);
 }
 
 SharedMatrix MintsHelper::ao_potential_erf(const std::vector<double> &origin, double omega, int deriv) {
@@ -1850,18 +1862,9 @@ SharedVector MintsHelper::electrostatic_potential_value(SharedVector charges, Sh
         throw PSIEXCEPTION("Dimension mismatch charges and coordinates.");
     }
 
-    auto potential_integrals_ = std::unique_ptr<PCMPotentialInt>(static_cast<PCMPotentialInt *>(integral_->pcm_potentialint().release()));
-    std::vector<std::pair<double, std::array<double, 3>>> Zxyz;
-    for (size_t i = 0; i < coords->nrow(); ++i) {
-        Zxyz.push_back({charges->pointer()[i], {coords->pointer()[i][0],
-                                                coords->pointer()[i][1],
-                                                coords->pointer()[i][2]}});
-    }
-    potential_integrals_->set_charge_field(Zxyz);
-
+    auto potentials = site_potentials(basisset_, coords, {D});
     SharedVector potvalues = std::make_shared<Vector>("potential values", coords->nrow());
-    ContractOverDensityFunctor contract_density_functor(potvalues->dim(), potvalues->pointer(), D);
-    potential_integrals_->compute(contract_density_functor);
+    for (size_t i = 0; i < coords->nrow(); ++i) potvalues->set(i, charges->get(i) * potentials->get(i, 0));
     return potvalues;
 }
 
@@ -2037,10 +2040,11 @@ SharedMatrix MintsHelper::mo_transform(SharedMatrix Iso, SharedMatrix C1, Shared
 
     return Imo;
 }
-SharedMatrix MintsHelper::potential_grad(SharedMatrix D) {
-    // Potential derivs
+SharedMatrix MintsHelper::potential_grad(SharedMatrix D) { return potential_grad(std::vector<SharedMatrix>{D})[0]; }
+
+std::vector<SharedMatrix> MintsHelper::potential_grad(const std::vector<SharedMatrix> &D) {
     int natom = basisset_->molecule()->natom();
-    auto V = std::make_shared<Matrix>("Potential Gradient", natom, 3);
+    auto V = batch_gradients("Potential Gradient", D.size(), natom);
 #ifdef USING_BrianQC
     if (brianEnable) {
         int densityCount = (brianRestrictionType == BRIAN_RESTRICTION_TYPE_RHF) ? 1 : 2;
@@ -2052,25 +2056,30 @@ SharedMatrix MintsHelper::potential_grad(SharedMatrix D) {
         }
 
         brianInt integralType = BRIAN_INTEGRAL_TYPE_NUCLEAR;
-        brianOPTBuildGradient1eDeriv(&brianCookie, &integralType, D->get_pointer(),
-                                     (densityCount > 1 ? dummyInput->get_pointer() : nullptr), nullptr, nullptr,
-                                     V->get_pointer(), (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        for (size_t t = 0; t < D.size(); t++) {
+            brianOPTBuildGradient1eDeriv(&brianCookie, &integralType, D[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyInput->get_pointer() : nullptr), nullptr, nullptr,
+                                         V[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        }
 
         return V;
     }
 #endif
 
-    // Build temps
+    // Build temps: per thread one natom x 3 block per density and the blocks perm * D_t of the shell pair
+    const size_t ntarget = D.size();
+    const size_t npair = ShellPairRange::max_size(*basisset_);
     std::vector<std::shared_ptr<OneBodyAOInt>> ints_vec;
-    std::vector<SharedMatrix> Vtemps;
+    std::vector<std::vector<double>> Vtemps(nthread_, std::vector<double>(ntarget * natom * 3, 0.0));
+    std::vector<std::vector<double>> Dblocks(nthread_, std::vector<double>(ntarget * npair));
     for (size_t i = 0; i < nthread_; i++) {
-        Vtemps.push_back(V->clone());
         ints_vec.push_back(std::shared_ptr<OneBodyAOInt>(integral_->ao_potential(1)));
     }
 
     const auto &shell_pairs = ints_vec[0]->shellpairs();
 
-    double **Dp = D->pointer();
+    const auto Dp = batch_pointers(D);
 
 #pragma omp parallel for schedule(dynamic) num_threads(nthread_)
     for (size_t PQ = 0L; PQ < shell_pairs.size(); PQ++) {
@@ -2084,47 +2093,42 @@ SharedMatrix MintsHelper::potential_grad(SharedMatrix D) {
         ints_vec[rank]->compute_shell_deriv1(P, Q);
         const auto &buffers = ints_vec[rank]->buffers();
 
-        size_t nP = basisset_->shell(P).nfunction();
-        size_t oP = basisset_->shell(P).function_index();
-        size_t aP = basisset_->shell(P).ncenter();
-
-        size_t nQ = basisset_->shell(Q).nfunction();
-        size_t oQ = basisset_->shell(Q).function_index();
-        size_t aQ = basisset_->shell(Q).ncenter();
+        const ShellPairRange range(*basisset_, P, Q);
+        const int n = range.size();
+        const size_t aP = range.cP;
+        const size_t aQ = range.cQ;
 
         double perm = (P == Q ? 1.0 : 2.0);
 
-        double **Vp = Vtemps[rank]->pointer();
+        double *Vp = Vtemps[rank].data();
+        double *Dblock = Dblocks[rank].data();
+        for (size_t t = 0; t < ntarget; t++) range.gather_block(Dp[t], perm, Dblock + t * npair);
 
         // The three buffers have Px, Py, Pz, then the next three are Qx, Qy, Qz, with the next
         // 3*natom containing derivatives with respect to each atom's nuclear charge position.
         for (size_t X = 0; X < 2 + natom; X++) {
             auto A = (X == 0) ? aP : ((X == 1) ? aQ : X - 2);
 
-            const double *ref0 = buffers[3 * X + 0];
-            const double *ref1 = buffers[3 * X + 1];
-            const double *ref2 = buffers[3 * X + 2];
-            for (size_t p = 0; p < nP; p++) {
-                for (size_t q = 0; q < nQ; q++) {
-                    double Vval = perm * Dp[p + oP][q + oQ];
-                    Vp[A][0] += Vval * (*ref0++);
-                    Vp[A][1] += Vval * (*ref1++);
-                    Vp[A][2] += Vval * (*ref2++);
+            for (size_t t = 0; t < ntarget; t++) {
+                for (int k = 0; k < 3; k++) {
+                    Vp[(t * natom + A) * 3 + k] += block_dot(n, Dblock + t * npair, buffers[3 * X + k]);
                 }
             }
         }
     }
 
-    // Sum it up
-    for (size_t t = 0; t < nthread_; t++) {
-        V->axpy(1.0, Vtemps[t]);
+    for (size_t i = 0; i < nthread_; i++) {
+        for (size_t t = 0; t < ntarget; t++) {
+            C_DAXPY(natom * 3, 1.0, Vtemps[i].data() + t * natom * 3, 1, V[t]->pointer()[0], 1);
+        }
     }
     return V;
 }
 
-SharedMatrix MintsHelper::kinetic_grad(SharedMatrix D) {
-    // Kinetic
-    SharedMatrix kinetic_mat(new Matrix("Kinetic Gradient", basisset_->molecule()->natom(), 3));
+SharedMatrix MintsHelper::kinetic_grad(SharedMatrix D) { return kinetic_grad(std::vector<SharedMatrix>{D})[0]; }
+
+std::vector<SharedMatrix> MintsHelper::kinetic_grad(const std::vector<SharedMatrix> &D) {
+    auto kinetic_mat = batch_gradients("Kinetic Gradient", D.size(), basisset_->molecule()->natom());
 #ifdef USING_BrianQC
     if (brianEnable) {
         int densityCount = (brianRestrictionType == BRIAN_RESTRICTION_TYPE_RHF) ? 1 : 2;
@@ -2136,9 +2140,12 @@ SharedMatrix MintsHelper::kinetic_grad(SharedMatrix D) {
         }
 
         brianInt integralType = BRIAN_INTEGRAL_TYPE_KINETIC;
-        brianOPTBuildGradient1eDeriv(
-            &brianCookie, &integralType, D->get_pointer(), (densityCount > 1 ? dummyInput->get_pointer() : nullptr),
-            nullptr, nullptr, kinetic_mat->get_pointer(), (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        for (size_t t = 0; t < D.size(); t++) {
+            brianOPTBuildGradient1eDeriv(&brianCookie, &integralType, D[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyInput->get_pointer() : nullptr), nullptr, nullptr,
+                                         kinetic_mat[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        }
 
         return kinetic_mat;
     }
@@ -2147,12 +2154,18 @@ SharedMatrix MintsHelper::kinetic_grad(SharedMatrix D) {
     for (size_t i = 0; i < nthread_; i++) {
         ints_vec.push_back(std::shared_ptr<OneBodyAOInt>(integral_->ao_kinetic(1)));
     }
-    grad_two_center_computer(ints_vec, D, kinetic_mat);
+    grad_two_center_computer(ints_vec, D, kinetic_mat, {}, {});
     return kinetic_mat;
 }
-SharedMatrix MintsHelper::overlap_grad(SharedMatrix D) {
-    // Overlap
-    SharedMatrix overlap_mat(new Matrix("Overlap Gradient", basisset_->molecule()->natom(), 3));
+
+SharedMatrix MintsHelper::overlap_grad(SharedMatrix D) { return overlap_grad(std::vector<SharedMatrix>{D}, {})[0]; }
+
+std::vector<SharedMatrix> MintsHelper::overlap_grad(const std::vector<SharedMatrix> &D,
+                                                    const std::vector<SharedMatrix> &ket_half) {
+    const int natom = basisset_->molecule()->natom();
+    auto overlap_mat = batch_gradients("Overlap Gradient", D.size(), natom);
+    auto half_mat = batch_gradients("Overlap Ket Half-Derivative", ket_half.size(), natom);
+    std::vector<SharedMatrix> densities = D;
 #ifdef USING_BrianQC
     if (brianEnable) {
         int densityCount = (brianRestrictionType == BRIAN_RESTRICTION_TYPE_RHF) ? 1 : 2;
@@ -2164,25 +2177,52 @@ SharedMatrix MintsHelper::overlap_grad(SharedMatrix D) {
         }
 
         brianInt integralType = BRIAN_INTEGRAL_TYPE_OVERLAP;
-        brianOPTBuildGradient1eDeriv(&brianCookie, &integralType, nullptr, nullptr, D->get_pointer(),
-                                     (densityCount > 1 ? dummyInput->get_pointer() : nullptr),
-                                     overlap_mat->get_pointer(),
-                                     (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        for (size_t t = 0; t < D.size(); t++) {
+            brianOPTBuildGradient1eDeriv(&brianCookie, &integralType, nullptr, nullptr, D[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyInput->get_pointer() : nullptr),
+                                         overlap_mat[t]->get_pointer(),
+                                         (densityCount > 1 ? dummyOutput->get_pointer() : nullptr));
+        }
 
-        return overlap_mat;
+        // The half-derivative targets alone go through the shell-pair pass.
+        densities.clear();
     }
 #endif
-    std::vector<std::shared_ptr<OneBodyAOInt>> ints_vec;
-    for (size_t i = 0; i < nthread_; i++) {
-        ints_vec.push_back(std::shared_ptr<OneBodyAOInt>(integral_->ao_overlap(1)));
+    if (!densities.empty() || !ket_half.empty()) {
+        std::vector<std::shared_ptr<OneBodyAOInt>> ints_vec;
+        for (size_t i = 0; i < nthread_; i++) {
+            ints_vec.push_back(std::shared_ptr<OneBodyAOInt>(integral_->ao_overlap(1)));
+        }
+        grad_two_center_computer(ints_vec, densities, overlap_mat, ket_half, half_mat);
     }
-    grad_two_center_computer(ints_vec, D, overlap_mat);
+    overlap_mat.insert(overlap_mat.end(), half_mat.begin(), half_mat.end());
     return overlap_mat;
 }
-SharedMatrix MintsHelper::perturb_grad(SharedMatrix D) {
+
+SharedMatrix MintsHelper::perturb_grad(SharedMatrix D) { return perturb_grad(std::vector<SharedMatrix>{D})[0]; }
+
+SharedMatrix MintsHelper::perturb_grad(SharedMatrix D, double xlambda, double ylambda, double zlambda) {
+    return perturb_grad(std::vector<SharedMatrix>{D}, xlambda, ylambda, zlambda)[0];
+}
+
+// g_t[A][k] = sum_c lambda_c d mu_c / dR_Ak: the rows 3A + k of the dipole derivatives of D_t times the field.
+std::vector<SharedMatrix> MintsHelper::perturb_grad(const std::vector<SharedMatrix> &D, double xlambda, double ylambda,
+                                                    double zlambda) {
     int natoms = basisset_->molecule()->natom();
-    auto perturbation_gradient = std::make_shared<Matrix>("Perturbation Gradient", natoms, 3);
-    
+    auto perturbation_gradient = batch_gradients("Perturbation Gradient", D.size(), natoms);
+    auto dipole_gradients = multipole_grad(D, 1, {0.0, 0.0, 0.0});
+    double lambdas[3] = {xlambda, ylambda, zlambda};
+    for (size_t t = 0; t < D.size(); t++) {
+        C_DGEMM('n', 't', 3 * natoms, 1, 3, 1.0, dipole_gradients[t]->pointer()[0], 3, &lambdas[0], 3, 0.0,
+                perturbation_gradient[t]->pointer()[0], 1);
+    }
+    return perturbation_gradient;
+}
+
+std::vector<SharedMatrix> MintsHelper::perturb_grad(const std::vector<SharedMatrix> &D) {
+    int natoms = basisset_->molecule()->natom();
+    auto perturbation_gradient = batch_gradients("Perturbation Gradient", D.size(), natoms);
+
     std::string perturb_with = options_.get_str("PERTURB_WITH");
     
     if (perturb_with == "DIPOLE" || perturb_with == "DIPOLE_X" ||
@@ -2205,12 +2245,10 @@ SharedMatrix MintsHelper::perturb_grad(SharedMatrix D) {
             zlambda = options_["PERTURB_DIPOLE"][2].to_double();
         } 
 
-        auto dipole_gradients = dipole_grad(D);
-        double lambdas[3] = {xlambda, ylambda, zlambda};
-        C_DGEMM('n', 't', 3 * natoms, 1, 3, 1.0, dipole_gradients->pointer()[0], 3, &lambdas[0], 3, 0.0,
-                perturbation_gradient->pointer()[0], 1);
+        return perturb_grad(D, xlambda, ylambda, zlambda);
     } else if (perturb_with == "EMBPOT") {
-        perturbation_gradient->add(embpot_grad(D));
+        auto embpot_gradients = embpot_grad(D);
+        for (size_t t = 0; t < D.size(); t++) perturbation_gradient[t]->add(embpot_gradients[t]);
     } else {
         std::string msg("Gradients for a ");
         msg += perturb_with;
@@ -2222,18 +2260,23 @@ SharedMatrix MintsHelper::perturb_grad(SharedMatrix D) {
 
 #ifdef USING_ecpint
 SharedMatrix MintsHelper::effective_core_potential_grad(SharedMatrix D) {
-    int natom = basisset_->molecule()->natom();
-    auto grad = std::make_shared<Matrix>("Effective Core Potential Gradient", natom, 3);
+    return effective_core_potential_grad(std::vector<SharedMatrix>{D})[0];
+}
 
-    // Build temps
+std::vector<SharedMatrix> MintsHelper::effective_core_potential_grad(const std::vector<SharedMatrix> &D) {
+    int natom = basisset_->molecule()->natom();
+    const size_t ntarget = D.size();
+    auto grad = batch_gradients("Effective Core Potential Gradient", ntarget, natom);
+
+    // Build temps: per thread one natom x 3 block per density and the blocks perm * D_t of the shell pair
+    const size_t npair = ShellPairRange::max_size(*basisset_);
     std::vector<std::shared_ptr<OneBodyAOInt>> ecp_ints_vec;
-    std::vector<SharedMatrix> gradtemps;
+    std::vector<std::vector<double>> gradtemps(nthread_, std::vector<double>(ntarget * natom * 3, 0.0));
+    std::vector<std::vector<double>> Dblocks(nthread_, std::vector<double>(ntarget * npair));
     for (size_t i = 0; i < nthread_; i++) {
-        gradtemps.push_back(grad->clone());
         ecp_ints_vec.push_back(std::shared_ptr<ECPInt>(dynamic_cast<ECPInt*>(integral_->ao_ecp(1).release())));
     }
 
-    // Lower Triangle
     std::vector<std::pair<int, int>> PQ_pairs;
     for (int P = 0; P < basisset_->nshell(); P++) {
         for (int Q = 0; Q <= P; Q++) {
@@ -2248,7 +2291,7 @@ SharedMatrix MintsHelper::effective_core_potential_grad(SharedMatrix D) {
         ecp_centers.insert(ecp.ncenter());
     }
 
-    double **Dp = D->pointer();
+    const auto Dp = batch_pointers(D);
 
 #pragma omp parallel for schedule(dynamic) num_threads(nthread_)
     for (size_t PQ = 0L; PQ < PQ_pairs.size(); PQ++) {
@@ -2263,56 +2306,56 @@ SharedMatrix MintsHelper::effective_core_potential_grad(SharedMatrix D) {
         ecp_ints_vec[rank]->compute_shell_deriv1(P, Q);
         const auto &buffers = ecp_ints_vec[rank]->buffers();
 
-        size_t nP = basisset_->shell(P).nfunction();
-        size_t oP = basisset_->shell(P).function_index();
-        size_t aP = basisset_->shell(P).ncenter();
-
-        size_t nQ = basisset_->shell(Q).nfunction();
-        size_t oQ = basisset_->shell(Q).function_index();
-        size_t aQ = basisset_->shell(Q).ncenter();
+        const ShellPairRange range(*basisset_, P, Q);
+        const int n = range.size();
 
         // Make a list of all ECP centers and the current basis function pair
         std::set<int> all_centers(ecp_centers.begin(), ecp_centers.end());
-        all_centers.insert(aP);
-        all_centers.insert(aQ);
+        all_centers.insert(range.cP);
+        all_centers.insert(range.cQ);
 
         double perm = (P == Q ? 1.0 : 2.0);
 
-        double **Vp = gradtemps[rank]->pointer();
+        double *Vp = gradtemps[rank].data();
+        double *Dblock = Dblocks[rank].data();
+        for (size_t t = 0; t < ntarget; t++) range.gather_block(Dp[t], perm, Dblock + t * npair);
 
-        size_t size = nP * nQ;
         for (const int center : all_centers) {
-            const double *ref0 = buffers[3 * center + 0];
-            const double *ref1 = buffers[3 * center + 1];
-            const double *ref2 = buffers[3 * center + 2];
-            for (size_t p = 0; p < nP; p++) {
-                for (size_t q = 0; q < nQ; q++) {
-                    double Vval = perm * Dp[p + oP][q + oQ];
-                    Vp[center][0] += Vval * (*ref0++);
-                    Vp[center][1] += Vval * (*ref1++);
-                    Vp[center][2] += Vval * (*ref2++);
+            for (size_t t = 0; t < ntarget; t++) {
+                for (int k = 0; k < 3; k++) {
+                    Vp[(t * natom + center) * 3 + k] += block_dot(n, Dblock + t * npair, buffers[3 * center + k]);
                 }
             }
         }
     }
 
-    // Sum it up
-    for (size_t t = 0; t < nthread_; t++) {
-        grad->axpy(1.0, gradtemps[t]);
+    for (size_t i = 0; i < nthread_; i++) {
+        for (size_t t = 0; t < ntarget; t++) {
+            C_DAXPY(natom * 3, 1.0, gradtemps[i].data() + t * natom * 3, 1, grad[t]->pointer()[0], 1);
+        }
     }
     return grad;
 }
 #endif
 
 SharedMatrix MintsHelper::multipole_grad(SharedMatrix D, int order, const std::vector<double> &origin) {
+    return multipole_grad(std::vector<SharedMatrix>{D}, order, origin)[0];
+}
+
+std::vector<SharedMatrix> MintsHelper::multipole_grad(const std::vector<SharedMatrix> &D, int order,
+                                                      const std::vector<double> &origin) {
     if (origin.size() != 3) throw PSIEXCEPTION("Origin argument must have length 3.");
     // Computes skeleton (Hellman-Feynman like) multipole derivatives for each perturbation
-    double **Dp = D->pointer();
+    const auto Dp = batch_pointers(D);
 
     int natom = molecule_->natom();
     int nmult = (order + 1) * (order + 2) * (order + 3) / 6 - 1;
-    auto ret = std::make_shared<Matrix>("Multipole dervatives (pert*component, i.e. 3NxN_mult)", 3 * natom, nmult);
-    double **Pp = ret->pointer();
+    std::vector<SharedMatrix> ret;
+    for (size_t t = 0; t < D.size(); t++) {
+        ret.push_back(
+            std::make_shared<Matrix>("Multipole dervatives (pert*component, i.e. 3NxN_mult)", 3 * natom, nmult));
+    }
+    const auto Pp = batch_pointers(ret);
 
     std::shared_ptr<OneBodyAOInt> Mint(integral_->ao_multipoles(order, 1));
     Vector3 v3origin(origin[0], origin[1], origin[2]);
@@ -2321,6 +2364,10 @@ SharedMatrix MintsHelper::multipole_grad(SharedMatrix D, int order, const std::v
     const auto &shell_pairs = Mint->shellpairs();
     size_t n_pairs = shell_pairs.size();
 
+    // The blocks prefac * D_t of the shell pair
+    const size_t npair = ShellPairRange::max_size(*basisset_);
+    std::vector<double> Dblock(Dp.size() * npair);
+
     for (size_t p = 0; p < n_pairs; ++p) {
         auto P = shell_pairs[p].first;
         auto Q = shell_pairs[p].second;
@@ -2328,18 +2375,13 @@ SharedMatrix MintsHelper::multipole_grad(SharedMatrix D, int order, const std::v
         Mint->compute_shell_deriv1(P, Q);
         const auto &buffers = Mint->buffers();
 
-        const auto &shellP = basisset_->shell(P);
-        const auto &shellQ = basisset_->shell(Q);
-
-        int nP = shellP.nfunction();
-        int oP = shellP.function_index();
-        int aP = shellP.ncenter();
-
-        int nQ = shellQ.nfunction();
-        int oQ = shellQ.function_index();
-        int aQ = shellQ.ncenter();
+        const ShellPairRange range(*basisset_, P, Q);
+        const int n = range.size();
+        const int aP = range.cP;
+        const int aQ = range.cQ;
 
         double prefac = (P == Q ? 1.0 : 2.0);
+        for (size_t t = 0; t < Dp.size(); t++) range.gather_block(Dp[t], prefac, Dblock.data() + t * npair);
 
         // loop over the multipole components (x, y, z, xx, xy, xz, ...)
         for (int chunk = 0; chunk < nmult; ++chunk) {
@@ -2350,11 +2392,9 @@ SharedMatrix MintsHelper::multipole_grad(SharedMatrix D, int order, const std::v
                 const double *ref_bra = buffers[6 * chunk + comp];
                 // ket derivatives on atom aQ (3 elements offset)
                 const double *ref_ket = buffers[6 * chunk + comp + 3];
-                for (int p = 0; p < nP; p++) {
-                    for (int q = 0; q < nQ; q++) {
-                        Pp[3 * aP + comp][chunk] += prefac * Dp[p + oP][q + oQ] * (*ref_bra++);
-                        Pp[3 * aQ + comp][chunk] += prefac * Dp[p + oP][q + oQ] * (*ref_ket++);
-                    }
+                for (size_t t = 0; t < Dp.size(); t++) {
+                    Pp[t][3 * aP + comp][chunk] += block_dot(n, Dblock.data() + t * npair, ref_bra);
+                    Pp[t][3 * aQ + comp][chunk] += block_dot(n, Dblock.data() + t * npair, ref_ket);
                 }
             }
         }
@@ -2369,16 +2409,23 @@ SharedMatrix MintsHelper::dipole_grad(SharedMatrix D) {
 }
 
 SharedMatrix MintsHelper::core_hamiltonian_grad(SharedMatrix D) {
+    return core_hamiltonian_grad(std::vector<SharedMatrix>{D})[0];
+}
+
+std::vector<SharedMatrix> MintsHelper::core_hamiltonian_grad(const std::vector<SharedMatrix> &D) {
     auto ret = kinetic_grad(D);
-    ret->set_name("Core Hamiltonian Gradient");
-    ret->add(potential_grad(D));
+    auto add = [&ret](const std::vector<SharedMatrix> &part) {
+        for (size_t t = 0; t < ret.size(); t++) ret[t]->add(part[t]);
+    };
+    for (auto &gradient : ret) gradient->set_name("Core Hamiltonian Gradient");
+    add(potential_grad(D));
 
     if (options_.get_bool("PERTURB_H")) {
-        ret->add(perturb_grad(D));
+        add(perturb_grad(D));
     }
     if (basisset_->n_ecp_shell()) {
 #ifdef USING_ecpint
-        ret->add(effective_core_potential_grad(D));
+        add(effective_core_potential_grad(D));
 #endif
     }
     return ret;
@@ -2489,18 +2536,23 @@ std::map<std::string, SharedMatrix> MintsHelper::metric_grad(std::map<std::strin
     return gradient_contributions;
 }
 
-SharedMatrix MintsHelper::embpot_grad(SharedMatrix D) {
+SharedMatrix MintsHelper::embpot_grad(SharedMatrix D) { return embpot_grad(std::vector<SharedMatrix>{D})[0]; }
+
+std::vector<SharedMatrix> MintsHelper::embpot_grad(const std::vector<SharedMatrix> &D) {
     // Computes skeleton (Hellman-Feynman like) derivatives for an arbitrary potential
     int natom = molecule_->natom();
     bool puream = basisset_->has_puream();
 
-    auto ret = std::make_shared<Matrix>("EMBPOT dervatives (i.e. Nx3)", natom, 3);
-    double **Gp = ret->pointer();
-    double **Dp = D->pointer();
+    auto ret = batch_gradients("EMBPOT dervatives (i.e. Nx3)", D.size(), natom);
+    const auto Gp = batch_pointers(ret);
+    const auto Dp = batch_pointers(D);
 
-    FILE* input = fopen("EMBPOT", "r");
+    std::unique_ptr<FILE, int (*)(FILE*)> input(fopen("EMBPOT", "r"), fclose);
+    if (!input) {
+        throw PSIEXCEPTION("MintsHelper::embpot_grad error: the file EMBPOT cannot be opened for reading");
+    }
     size_t npoints;
-    int statusvalue = fscanf(input, "%zu", &npoints);
+    int statusvalue = fscanf(input.get(), "%zu", &npoints);
     if (statusvalue != 1) {
         throw PSIEXCEPTION("MintsHelper::embpot_grad error: EOF or wrong number of inputs read from EMBPOT header, return=" +
                            std::to_string(statusvalue) + " (expected 1)");
@@ -2514,9 +2566,8 @@ SharedMatrix MintsHelper::embpot_grad(SharedMatrix D) {
     std::vector<double> w_vec(npoints);
     std::vector<double> v_vec(npoints);
 
-    // Pull out data
     for (size_t k = 0; k < npoints; k++) {
-        statusvalue = fscanf(input, "%lf %lf %lf %lf %lf", &x, &y, &z, &w, &v);
+        statusvalue = fscanf(input.get(), "%lf %lf %lf %lf %lf", &x, &y, &z, &w, &v);
         if (statusvalue != 5) {
             throw PSIEXCEPTION("MintsHelper::embpot_grad error: EOF or wrong number of inputs read from EMBPOT, return=" +
                                std::to_string(statusvalue) + " (expected 5)");
@@ -2528,76 +2579,56 @@ SharedMatrix MintsHelper::embpot_grad(SharedMatrix D) {
         v_vec[k] = v;
     }
 
-    // Declare tmps
-    std::vector<double> center(3, 0.0);
-
-    for (int P = 0; P < basisset_->nshell(); P++) {
-        const GaussianShell& Pshell = basisset_->shell(P);
-        Vector3 temp = Pshell.center();
-        int L = Pshell.am();
-        int nprim = Pshell.nprimitive();
-        int nP = Pshell.nfunction();
-        int oP = Pshell.function_index();
-        int atom = Pshell.ncenter();
-        const double* alpha = Pshell.exps();
-        const double* norm = Pshell.coefs();
-
-        // Copy over centerp to a double*
-        center[0] = temp[0];
-        center[1] = temp[1];
-        center[2] = temp[2];
-
 #if psi4_SHGSHELL_ORDERING == LIBINT_SHGSHELL_ORDERING_STANDARD
-        const int order = (int)puream ? GG_SPHERICAL_CCA : GG_CARTESIAN_CCA;
+    const int order = (int)puream ? GG_SPHERICAL_CCA : GG_CARTESIAN_CCA;
 #elif psi4_SHGSHELL_ORDERING == LIBINT_SHGSHELL_ORDERING_GAUSSIAN
-        const int order = (int)puream ? GG_SPHERICAL_GAUSSIAN : GG_CARTESIAN_CCA;
+    const int order = (int)puream ? GG_SPHERICAL_GAUSSIAN : GG_CARTESIAN_CCA;
 #else
 #  error "unknown value of macro psi4_SHGSHELL_ORDERING"
 #endif
 
-        std::vector<double> phi(nP*npoints, 0.0);
-        std::vector<double> phi_x(nP*npoints, 0.0);
-        std::vector<double> phi_y(nP*npoints, 0.0);
-        std::vector<double> phi_z(nP*npoints, 0.0);
+    // With the collocation phi_q(k) of the basis on the grid points k and its derivatives dphi_p(k)/dc,
+    //   G_t[atom(p)][c] = sum_p sum_k dphi_p(k)/dc X_t[p][k],   X_t = D_t Phi~,   Phi~[q][k] = -2 v_k w_k phi_q(k).
+    // The points go in blocks; a block holds the five nbf x block arrays phi, dphi/dx, dphi/dy, dphi/dz and X
+    // within half of the memory limit.
+    const size_t nbf = basisset_->nbf();
+    const int nshell = basisset_->nshell();
+    const size_t block = std::clamp<size_t>(Process::environment.get_memory() / 2 / sizeof(double) / (5 * nbf),
+                                            1, std::max<size_t>(npoints, 1));
+    std::vector<double> phi(nbf * block), phi_x(nbf * block), phi_y(nbf * block), phi_z(nbf * block), X(nbf * block);
+    double* derivs[3] = {phi_x.data(), phi_y.data(), phi_z.data()};
 
-        gg_collocation_deriv1(L, npoints, xyz.data(), 3,
-                              nprim, norm, alpha, center.data(), order,
-                              phi.data(), phi_x.data(), phi_y.data(), phi_z.data());
+    for (size_t first = 0; first < npoints; first += block) {
+        const size_t count = std::min(block, npoints - first);
 
-        for (int Q = 0; Q < basisset_->nshell(); Q++) {
-            const GaussianShell& Qshell = basisset_->shell(Q);
-            Vector3 temp = Qshell.center();
-            int L = Qshell.am();
-            int nprim = Qshell.nprimitive();
-            int nQ = Qshell.nfunction();
-            int oQ = Qshell.function_index();
-            const double* alpha = Qshell.exps();
-            const double* norm = Qshell.coefs();
+        // Rows of shell P: phi[(oP + p) count + k]; every shell writes its own rows.
+#pragma omp parallel for schedule(dynamic) num_threads(nthread_)
+        for (int P = 0; P < nshell; P++) {
+            const GaussianShell& Pshell = basisset_->shell(P);
+            const Vector3 temp = Pshell.center();
+            const double center[3] = {temp[0], temp[1], temp[2]};
+            const size_t row = static_cast<size_t>(Pshell.function_index()) * count;
+            gg_collocation_deriv1(Pshell.am(), count, xyz.data() + 3 * first, 3, Pshell.nprimitive(), Pshell.coefs(),
+                                  Pshell.exps(), center, order, phi.data() + row, phi_x.data() + row,
+                                  phi_y.data() + row, phi_z.data() + row);
+            for (int p = 0; p < Pshell.nfunction(); p++) {
+                double* values = phi.data() + row + p * count;
+                for (size_t k = 0; k < count; k++) values[k] *= -2 * v_vec[first + k] * w_vec[first + k];
+            }
+        }
 
-            // Copy over centerp to a double*
-            center[0] = temp[0];
-            center[1] = temp[1];
-            center[2] = temp[2];
-
-            std::vector<double> phi(nQ*npoints, 0.0);
-
-            gg_collocation(L, npoints, xyz.data(), 3,
-                           nprim, norm, alpha, center.data(), order,
-                           phi.data());
-    
-            // Loop over points in EMBPOT
-            for (int k = 0; k < npoints; k++) {
-                for (int p = 0; p < nP; p++) {
-                    for (int q = 0; q < nQ; q++) {
-                        Gp[atom][0] += -2*Dp[p + oP][q + oQ]*v_vec[k]*w_vec[k]*phi[q*npoints + k]*phi_x[p*npoints + k];
-                        Gp[atom][1] += -2*Dp[p + oP][q + oQ]*v_vec[k]*w_vec[k]*phi[q*npoints + k]*phi_y[p*npoints + k];
-                        Gp[atom][2] += -2*Dp[p + oP][q + oQ]*v_vec[k]*w_vec[k]*phi[q*npoints + k]*phi_z[p*npoints + k];
-                    }
+        for (size_t t = 0; t < Dp.size(); t++) {
+            C_DGEMM('N', 'N', nbf, count, nbf, 1.0, Dp[t][0], D[t]->coldim(), phi.data(), count, 0.0, X.data(), count);
+            for (int P = 0; P < nshell; P++) {
+                const GaussianShell& Pshell = basisset_->shell(P);
+                const size_t row = static_cast<size_t>(Pshell.function_index()) * count;
+                const size_t n = static_cast<size_t>(Pshell.nfunction()) * count;
+                for (int c = 0; c < 3; c++) {
+                    Gp[t][Pshell.ncenter()][c] += C_DDOT(n, derivs[c] + row, 1, X.data() + row, 1);
                 }
             }
         }
     }
-    fclose(input);
     return ret;
 }
 

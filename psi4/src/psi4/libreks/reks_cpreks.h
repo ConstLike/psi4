@@ -30,6 +30,7 @@
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_env_response.h"
 #include "reks_grad_arch.h"
 #include "reks_reel.h"
 #include "reks_scf.h"
@@ -75,20 +76,42 @@ void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, i
                              double scale, std::vector<double>& out, std::vector<double>& dC,
                              std::vector<double>& d2C);
 
+/// Response of the environment terms to the SA FON variables of one CP-REKS run, over the
+/// deck's SA variables (deck.sa_vars order: gen-major, then the order within a gen), pinned
+/// ones included:
+///   K_nn[a, b] = tr((dD/dn_a) K (dD/dn_b)),  dD/dn_v = sum_i (df_i/dn_v) c_i c_i^T,
+///   rows[v]    = f_u (C_occ^T (K dD/dn_v) C)[u, :]   (n_p x nmo),
+/// K the summed kernel of the terms. frame.df holds df_i/dn_v of the same variables.
+struct EnvKernel {
+    EnvFrame frame;
+    std::vector<double> K_nn;        ///< row-major n x n, symmetric
+    std::vector<SharedMatrix> rows;
+    int n() const { return static_cast<int>(rows.size()); }
+};
+
+/// EnvKernel of the deck's SA variables at the SA weights of fon_state: ONE kernel call of each
+/// term for all variables. frame arrives without the FON channel (df, n_fon), which is set here.
+EnvKernel build_env_kernel(EnvFrame frame,
+                           const studio::grad::GradDeck& deck,
+                           const studio::Cassette& sa_cassette,
+                           const std::vector<studio::FONSnapshot>& fon_state);
+
 /// The FON block of the CP-REKS response: the run's variable lists with the
 /// SA-side Hessian H_nn (dense over the free SA variables) and the fon_relax
 /// Jacobian J (nonsymmetric, primary-config rows, relax x relax).
 /// Flat y-ordering: all SA variables (deck.sa_vars order: gen-major, then
 /// sector, slot and comp ascending) then all relax variables (same order as
-/// deck.relax_vars). H_nn and J couple variables of one sector only: a config
-/// reads the snapshot of its own sector.
+/// deck.relax_vars). Without environment terms H_nn and J couple variables of one
+/// sector only: a config reads the snapshot of its own sector. The environment
+/// terms read the SA density of all sectors and couple the SA variables across them.
 struct FonSystem {
     std::vector<FonVar> sa;
+    std::vector<int>    sa_deck;         ///< position of each free SA variable among the deck's SA variables
     std::vector<FonVar> relax;
     std::vector<int>    relax_primary;   ///< K_prim per relax var
 
     /// H_nn over the free SA variables, row-major n_sa x n_sa in the order of
-    /// `sa` (H_nn[v,w] = sum_L d2C^SA_L/dn_v dn_w E_L).
+    /// `sa` (H_nn[v,w] = sum_L d2C^SA_L/dn_v dn_w E_L + K_nn[v,w] of the environment terms).
     std::vector<double> H_nn;
 
     /// Sum facets of SA slots (width >= 3) with the dependent occupation 2 - sum_comp n
@@ -128,7 +151,8 @@ struct FonSystem {
 /// pool of run sector s the energy run's fon_relax used (the deck derived relax_vars from
 /// it); variable (s, ...) is read in fon_state[s]. Throws on a DOF that is neither frozen
 /// nor free (unconverged FON, or a primary-K attribution that disagrees with what
-/// fon_relax converged).
+/// fon_relax converged). env (null without environment terms) adds K_nn to the SA
+/// curvatures: to the diagonal and the mixed elements the classification reads and to H_nn.
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::Cassette>& relax_pools,
@@ -137,6 +161,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double fon_margin,
                            double relax_margin,
+                           const EnvKernel* env = nullptr,
                            double stat_tol = 1e-5);
 
 /// Y_m of every listed target of one SI cassette over the full flat v-range
@@ -474,7 +499,10 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
 /// channel runs one RowJK round per apply; with XC content (the book carries
 /// pattern rows) it adds the per-microstate f_xc kernel (xc::MicrostateXC::compute_response
 /// at each L's densities, alpha-beta coupled) to the same row aggregates over
-/// `set`, the microstates of the global L space.
+/// `set`, the microstates of the global L space. With environment terms (env not
+/// null) every apply adds the rows of env_response at the SA density change of the
+/// rotation, one kernel call per term for all columns, and the Omega class rows
+/// carry env->rows of their variables.
 class AEffEngine {
    public:
     AEffEngine(const RotationSpace& rot,
@@ -488,7 +516,8 @@ class AEffEngine {
                xc::MicrostateXC* xc,
                const FockPatternBook& book,
                const FockCacheMO& cache,
-               xc::MicrostateSet set);
+               xc::MicrostateSet set,
+               const EnvKernel* env = nullptr);
 
     /// A_eff * Y per column of Ys, absolute: -2 x the crew-row antisym of
     /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
@@ -567,6 +596,8 @@ class AEffEngine {
     bool use_x_ = false;                   ///< the policy carries an exchange term
     xc::MicrostateXC* xc_ = nullptr;       ///< f_xc kernel; null = HF content
     bool kernel_xc_ = false;               ///< the book carries XC pattern rows
+    const EnvKernel* env_ = nullptr;       ///< environment terms; null = none
+    SharedMatrix env_window_;              ///< f_u C_occ[:, u] of the environment frame (nso x n_p)
 
     /// Every global microstate L (catalog + extras) as occupation strings over
     /// the active window: the f_xc base densities, indexed by L.
@@ -669,6 +700,11 @@ struct TargetSolution {
 /// target_labels (one per xrs entry, e.g. "S1 (cassette 0)", "S0-S1 (cassette 0)"
 /// for a pair) name the equations in the printout; missing entries get
 /// positional names.
+///
+/// With environment terms (env not null) one kernel call per term serves every target:
+/// the density dGamma_t = Gamma_t - s_t D of target t (Gamma_t: the occupations of its
+/// pattern plus the active pair densities of its Fock carriers, s_t = sum_L W^t_L) gives
+/// rows folded like the class rows and a FON channel added to Y[sa].
 std::vector<TargetSolution> solve_targets(
     const RotationSpace& rot,
     const FonSystem& fsys,
@@ -688,7 +724,8 @@ std::vector<TargetSolution> solve_targets(
     int print_lvl = 1,
     int reks_debug = 0,
     const std::string& header = "",
-    const std::vector<std::string>& target_labels = {});
+    const std::vector<std::string>& target_labels = {},
+    const EnvKernel* env = nullptr);
 
 }  // namespace cpreks
 }  // namespace reks

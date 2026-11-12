@@ -44,7 +44,7 @@ from qcelemental.util import parse_version, which
 
 from psi4 import core, extras
 
-from .. import p4util
+from .. import environment_terms, p4util
 from .. import psifiles as psif
 from .. import qcdb
 from ..constants import constants
@@ -1512,6 +1512,9 @@ def scf_wavefunction_factory(name, ref_wfn, reference, **kwargs):
     if ep is not None:
         _set_external_potentials_to_wavefunction(ep, wfn)
 
+    if kwargs.get("environment") is not None:
+        environment_terms.add_terms(kwargs["environment"], wfn)
+
     return wfn
 
 
@@ -1717,6 +1720,15 @@ def _set_external_potentials_to_wavefunction(external_potential: Union[List, Dic
     #   `set_potential_variable("C", total_ep)` is needed for the FSAPT procedure.
 
 
+def _refuse_environment(derivative: str, kwargs: Dict):
+    """Raises when the reference of `derivative` carries environment terms
+    (:func:`environment_terms.reference_names`): the analytic derivative has no contribution of them."""
+    terms = environment_terms.reference_names(kwargs)
+    if terms:
+        raise ValidationError(f"{derivative}: the analytic derivative has no contribution of the environment "
+                              f"term(s) {', '.join(terms)}. Use finite differences (dertype=0).")
+
+
 def scf_helper(name, post_scf=True, **kwargs):
     """Function serving as helper to SCF, choosing whether to cast
     up or just run SCF with a standard guess. This preserves
@@ -1790,7 +1802,7 @@ def scf_helper(name, post_scf=True, **kwargs):
                        """further calculations in C1 point group.\n""")
 
     # PE needs to use exactly input orientation to correspond to potfile
-    if core.get_option("SCF", "PE") or "external_potentials" in kwargs:
+    if core.get_option("SCF", "PE") or "external_potentials" in kwargs or kwargs.get("environment") is not None:
         c1_molecule = scf_molecule.clone()
         if getattr(scf_molecule, "_initial_cartesian", None) is not None:
             c1_molecule._initial_cartesian = scf_molecule._initial_cartesian.clone()
@@ -2060,7 +2072,16 @@ def scf_helper(name, post_scf=True, **kwargs):
             raise ValidationError("""Error: 3-layer QM/MM/PCM not implemented.\n""")
         pcmsolver_parsed_fname = core.get_local_option('PCM', 'PCMSOLVER_PARSED_FNAME')
         pcm_print_level = core.get_option('SCF', "PRINT")
-        scf_wfn.set_PCM(core.PCM(pcmsolver_parsed_fname, pcm_print_level, scf_wfn.basisset()))
+        pcm = core.PCM(pcmsolver_parsed_fname, pcm_print_level, scf_wfn.basisset())
+        scf_wfn.set_PCM(pcm)
+        pcm_calc_type = core.PCM.CalcType.Total
+        if core.get_option("PCM", "PCM_SCF_TYPE") == "SEPARATE":
+            pcm_calc_type = core.PCM.CalcType.NucAndEle
+        scf_wfn.add_environment(
+            "PCM POLARIZATION",
+            lambda D: pcm.compute_PCM_terms(D, pcm_calc_type),
+            kernel=lambda D, X: pcm.compute_response(X, False),
+            vertical_kernel=pcm.compute_V)
 
     # DDPCM preparation
     if core.get_option('SCF', 'DDX'):
@@ -2071,7 +2092,7 @@ def scf_helper(name, post_scf=True, **kwargs):
             molecule=scf_molecule, options=ddx_options,
             basisset=scf_wfn.basisset()
         )
-        scf_wfn.ddx_state = None
+        scf_wfn.add_environment(scf_wfn.ddx.environment_term())
 
     # PE preparation
     if core.get_option('SCF', 'PE'):
@@ -2086,6 +2107,7 @@ def scf_helper(name, post_scf=True, **kwargs):
             molecule=scf_molecule, options=pol_embed_options,
             basisset=scf_wfn.basisset()
         )
+        scf_wfn.add_environment(scf_wfn.pe_state.environment_term())
 
     if (jk_obj := kwargs.get('jk')):
         core.print_out("  Using user-supplied JK object.\n")
@@ -2302,6 +2324,7 @@ def run_dct_gradient(name, **kwargs):
     DCT gradient calculation.
 
     """
+    _refuse_environment("DCT gradient", kwargs)
     optstash = p4util.OptionsState(
         ['GLOBALS', 'DERTYPE'])
 
@@ -2531,6 +2554,7 @@ def run_dfocc_gradient(name, **kwargs):
     core.set_local_option('SCF', 'DF_INTS_IO', 'SAVE')
 
     # Bypass the scf call if a reference wavefunction is given
+    _refuse_environment("DFOCC gradient", kwargs)
     ref_wfn = kwargs.get('ref_wfn', None)
     if ref_wfn is None:
         ref_wfn = scf_helper(name, use_c1=True, **kwargs)  # C1 certified
@@ -2824,6 +2848,7 @@ def run_occ_gradient(name, **kwargs):
     core.set_local_option('OCC', 'SPIN_SCALE_TYPE', 'NONE')
 
     # Bypass the scf call if a reference wavefunction is given
+    _refuse_environment("OCC gradient", kwargs)
     ref_wfn = kwargs.get('ref_wfn', None)
     if ref_wfn is None:
         ref_wfn = scf_helper(name, **kwargs)  # C1 certified
@@ -3031,6 +3056,7 @@ def run_scf_hessian(name, **kwargs):
     optstash = proc_util.scf_set_reference_local(name)
 
     # Bypass the scf call if a reference wavefunction is given
+    _refuse_environment("SCF Hessian", kwargs)
     ref_wfn = kwargs.get('ref_wfn', None)
     if ref_wfn is None:
         ref_wfn = run_scf(name, **kwargs)
@@ -3095,6 +3121,7 @@ def run_dfmp2_gradient(name, **kwargs):
         raise ValidationError('DF-MP2 gradients need DF-SCF reference.')
 
     # Bypass the scf call if a reference wavefunction is given
+    _refuse_environment("DF-MP2 gradient", kwargs)
     ref_wfn = kwargs.get('ref_wfn', None)
     if ref_wfn is None:
         ref_wfn = scf_helper(name, **kwargs)  # C1 certified
@@ -3258,6 +3285,7 @@ def run_ccenergy_gradient(name, **kwargs):
     if core.get_global_option('FREEZE_CORE') not in ["FALSE", "0"]:
         raise ValidationError('Frozen core is not available for the CC gradients.')
 
+    _refuse_environment("CC gradient", kwargs)
     ccwfn = run_ccenergy(name, **kwargs)
 
     if name == 'cc2':
@@ -3993,6 +4021,7 @@ def run_eom_cc_gradient(name, **kwargs):
     if name == 'eom-ccsd':
         core.set_local_option('CCLAMBDA', 'WFN', 'EOM_CCSD')
         core.set_local_option('CCDENSITY', 'WFN', 'EOM_CCSD')
+        _refuse_environment("EOM-CC gradient", kwargs)
         ref_wfn = run_eom_cc(name, **kwargs)
     else:
         core.print_out('DGAS: proc.py:1599 hitting an undefined sequence')

@@ -38,6 +38,10 @@ using namespace pybind11::literals;
 void export_misc(py::module &m) {
     m.def("timer_on", timer_on, "label"_a, "Start timer with *label*. Needs to be paired with :func:`psi4.core.timer_off`.");
     m.def("timer_off", timer_off, "label"_a, "Stop timer with *label*.");
+    m.def("timer_depth", timer_depth, "Number of timers that are on.");
+    m.def("timer_unwind", timer_unwind, "depth"_a,
+          "Stop the timers started after :func:`psi4.core.timer_depth` returned *depth*, innermost first: "
+          "the :func:`psi4.core.timer_off` calls skipped by an exception.");
     m.def("tstart", tstart, "Start module-level timer. Only one active at once.");
     m.def("tstop", tstop, "Stop module-level timer. Prints user, system, and total times to outfile.");
     m.def("clean_timers", clean_timers, "Reinitialize timers for independent ``timer.dat`` entries. Vital when earlier independent calc finished improperly.");

@@ -29,6 +29,7 @@
 #ifndef _psi_src_lib_libmints_extern_potential_h_
 #define _psi_src_lib_libmints_extern_potential_h_
 
+#include <map>
 #include <vector>
 #include <utility>
 #include <string>
@@ -36,12 +37,47 @@
 #include "typedefs.h"
 
 #include "psi4/pragma.h"
+#include "psi4/libmints/environment.h"
 
 namespace psi {
 
 class Matrix;
 class Molecule;
 class BasisSet;
+
+/*! \ingroup MINTS
+ *  \class ResponseSites
+ *  Sites r_s with a linear charge response to the electrostatic potential of the molecule.
+ *  With J_s[p][q] = (p| -1/|r - r_s| |q) and the total AO density D:
+ *      phi_s[D] = phi0_s + sum_A Z_A / |r_s - R_A| + tr(D J_s),
+ *      q = -R phi,   U = q.phi / 2,   V = dU/dD = sum_s q_s J_s,   (dV/dD) X = sum_s q'_s J_s,  q' = -R tr(X J).
+ *  R is symmetric; R and phi0 do not depend on the density or on the nuclei.
+ */
+class PSI_API ResponseSites {
+   private:
+    std::string name_;
+    /// Site coordinates [a0], N x 3
+    SharedMatrix sites_;
+    /// Response matrix, N x N, or its diagonal, N x 1
+    SharedMatrix response_;
+    /// Static potential at the sites; empty when there is none
+    SharedVector phi0_;
+
+    /// phi0_s + sum_A Z_A / |r_s - R_A|
+    SharedVector fixed_potential(const Molecule& mol) const;
+    /// -R phi for every column of phi (N x m)
+    SharedMatrix charges(const SharedMatrix& phi) const;
+
+   public:
+    ResponseSites(const std::string& name, SharedMatrix sites, SharedMatrix response, SharedVector potential);
+
+    /// The environment term of the sites in the given basis set. Its gradient returns per target, besides
+    /// "GRADIENT": "SITE GRADIENT" (N x 3, derivative with respect to the site positions at fixed R and phi0)
+    /// and "SITE POTENTIAL" (N x 1, the potential of the target on the sites,
+    /// s_t (phi0_s + sum_A Z_A / |r_s - R_A|) + tr(P_t J_s); phi[D] for P_t = D, s_t = 1). Both are linear in
+    /// the target (P_t, s_t).
+    EnvironmentTerm term(std::shared_ptr<BasisSet> basis) const;
+};
 
 /*! \ingroup MINTS
  *  \class ExternalPotential
@@ -115,6 +151,14 @@ class PSI_API ExternalPotential {
     /// of the returned matrix and of the stored site gradients.
     SharedMatrix computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt,
                                            bool nuclear = true);
+    /// The gradients due to the external potential for a batch of densities in one pass over the derivative
+    /// integrals; one triangle of every density is read. Per density D_t with the weight s_t of the
+    /// density-independent part (nuclei - charges, nuclei - diffuse charges): "GRADIENT" (natom x 3),
+    /// "CHARGE GRADIENT" (ncharge x 3, present with point charges) and "DIFFUSE GRADIENT i" for the i-th set of
+    /// diffuse charges. The stored site gradients are those of the last density.
+    std::vector<std::map<std::string, SharedMatrix>> computePotentialGradients(std::shared_ptr<BasisSet> basis,
+                                                                               const std::vector<SharedMatrix>& D,
+                                                                               const std::vector<double>& s);
     /// Compute the contribution to the nuclear repulsion energy for the given molecule
     double computeNuclearEnergy(std::shared_ptr<Molecule> mol);
 

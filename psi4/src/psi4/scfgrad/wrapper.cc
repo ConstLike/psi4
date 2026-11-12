@@ -47,6 +47,7 @@ SharedMatrix scfgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
 
     SCFDeriv grad(ref_wfn, options);
     SharedMatrix G = grad.compute_gradient();
+    for (const auto& [key, value] : grad.environment_arrays()) ref_wfn->set_array_variable(key, value);
 
     tstop();
     return G;

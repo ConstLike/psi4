@@ -41,7 +41,7 @@ from qcelemental.models.v2 import DriverEnum
 
 from psi4 import core
 
-from . import p4util
+from . import environment_terms, p4util
 from .constants import pp
 from .driver_findif import FiniteDifferenceComputer
 from .driver_nbody import ManyBodyComputer
@@ -129,6 +129,10 @@ def task_planner(driver: DriverEnum, method: str, molecule: core.Molecule, **kwa
     keywords["function_kwargs"] = {}
     if "external_potentials" in kwargs:
         keywords["function_kwargs"].update({"external_potentials": kwargs.pop("external_potentials")})
+    # Terms given by functions travel as keys of the process registry: keywords are copied and serialized.
+    environment = kwargs.pop("environment", None)
+    if environment is not None:
+        keywords["function_kwargs"].update({"environment": environment_terms.register_callables(environment)})
 
     # Need to add full path to pcm file
     if "PCM__PCMSOLVER_PARSED_FNAME" in keywords.keys():
