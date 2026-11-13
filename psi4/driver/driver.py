@@ -604,6 +604,62 @@ def _reks_request_is_sa(kwargs):
     return True
 
 
+def _reks_gradient_blockers(kwargs, is_sa):
+    """Reasons the analytic REKS gradient of the request cannot run (empty when it can):
+    an SCF_TYPE without a JK-derivative engine, a one-electron term or an environment
+    term without a nuclear derivative; for SI targets also an environment term without
+    a response kernel, a missing gradient catalog or an empty SI pool."""
+    why = []
+    # Module-scoped read: SCF_TYPE is resolved after prepare_options_for_module("SCF").
+    scf_type = core.get_option('SCF', 'SCF_TYPE')
+    if scf_type not in ('PK', 'DIRECT', 'OUT_OF_CORE', 'DF', 'MEM_DF', 'DISK_DF'):
+        why.append(f"SCF_TYPE {scf_type}")
+    if core.get_option('SCF', 'RELATIVISTIC') != 'NO':
+        why.append(f"RELATIVISTIC {core.get_option('SCF', 'RELATIVISTIC')}")
+    if core.get_option('SCF', 'PERTURB_H') and core.get_option('SCF', 'PERTURB_WITH') in ('SPHERE', 'DX'):
+        why.append(f"PERTURB_WITH {core.get_option('SCF', 'PERTURB_WITH')}")
+    # Density-polarized environment terms: every analytic gradient needs the term's nuclear
+    # derivative; SI gradients and couplings also need its response kernel (CP-REKS).
+    for term, has_kernel, has_gradient in environment_terms.reference_terms(kwargs):
+        if not has_gradient:
+            why.append(f"the environment term {term} (no analytic nuclear derivative)")
+        elif not has_kernel and not is_sa:
+            why.append(f"the environment term {term} (no response kernel)")
+    if is_sa:
+        return why
+    spec = core.get_option('SCF', 'REKS')
+    # The unit list names the blob file, so a unit variant has to be probed
+    # as itself; unset means every unit is a two-orbital electron geminal.
+    units = (core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')
+             if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS') else [])
+    # 'reks' is [N, M]; the spin manifold is SA_REKS_2SPIN (or its alias),
+    # default the lowest, 2S = N mod 2.
+    two_spin = []
+    for spin_option in ('SA_REKS_2SPIN', 'REKS_SA_2SPIN'):
+        if core.has_option_changed('SCF', spin_option):
+            two_spin = core.get_option('SCF', spin_option)
+            break
+    # A 'reks' value other than [N, M] names no catalog; the SCF input check
+    # reports it, so it is not counted as a missing gradient catalog here.
+    catalog = len(spec) != 2
+    if not catalog:
+        n, m = (int(round(v)) for v in spec)
+        spin = int(round(two_spin[0])) if len(two_spin) else n % 2
+        catalog = core.reks_si_grad_catalog_available(n, m, spin, units)
+    # SI pool: unset option (and its alias) means the default pool
+    # (one cassette of all configs); explicitly-set empty means SA-only.
+    si_pool = True
+    for si_option in ('SI_REKS_CONFIGS', 'REKS_SI_CONFIGS'):
+        if core.has_option_changed('SCF', si_option):
+            si_pool = any(core.get_option('SCF', si_option))
+            break
+    if not catalog:
+        why.append("no gradient catalog for this REKS variant")
+    if not si_pool:
+        why.append("SI_REKS_CONFIGS empty")
+    return why
+
+
 @_timers_unwound
 @scoped_registry
 def gradient(name, **kwargs):
@@ -675,59 +731,7 @@ def gradient(name, **kwargs):
             raise ValidationError(
                 f"gradient: dertype {_reks_dt_raw!r} is not valid for REKS (use 0 or 1).")
         _reks_is_sa = _reks_request_is_sa(kwargs)
-        _reks_why = []
-        # Module-scoped read: SCF_TYPE is resolved after prepare_options_for_module("SCF").
-        _reks_scf_type = core.get_option('SCF', 'SCF_TYPE')
-        if _reks_scf_type not in ('PK', 'DIRECT', 'OUT_OF_CORE', 'DF', 'MEM_DF', 'DISK_DF'):
-            _reks_why.append(f"SCF_TYPE {_reks_scf_type}")
-        # One-electron terms without a nuclear derivative.
-        if core.get_option('SCF', 'RELATIVISTIC') != 'NO':
-            _reks_why.append(f"RELATIVISTIC {core.get_option('SCF', 'RELATIVISTIC')}")
-        if core.get_option('SCF', 'PERTURB_H') and core.get_option('SCF', 'PERTURB_WITH') in ('SPHERE', 'DX'):
-            _reks_why.append(f"PERTURB_WITH {core.get_option('SCF', 'PERTURB_WITH')}")
-        # Density-polarized environment terms: every analytic gradient needs the term's nuclear
-        # derivative; SI gradients and couplings also need its response kernel (CP-REKS).
-        for _term, _has_kernel, _has_gradient in environment_terms.reference_terms(kwargs):
-            if not _has_gradient:
-                _reks_why.append(f"the environment term {_term} (no analytic nuclear derivative)")
-            elif not _has_kernel and not _reks_is_sa:
-                _reks_why.append(f"the environment term {_term} (no response kernel)")
-        if not _reks_is_sa:
-            # Analytic SI gradient feasibility: a JK-derivative engine, an
-            # emitted gradient catalog for the variant, and an SI pool to target.
-            _reks_orders = _reks_grad_orders()
-            _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
-            _reks_spec = core.get_option('SCF', 'REKS')
-            # The unit list names the blob file, so a unit variant has to be probed
-            # as itself; unset means every unit is a two-orbital electron geminal.
-            _reks_units = (core.get_option('SCF', 'REKS_GEMINAL_WIDTHS')
-                           if core.has_option_changed('SCF', 'REKS_GEMINAL_WIDTHS')
-                           else [])
-            # 'reks' is [N, M]; the spin manifold is SA_REKS_2SPIN (or its alias),
-            # default the lowest, 2S = N mod 2.
-            _reks_2spin = []
-            for _reks_spin_opt in ('SA_REKS_2SPIN', 'REKS_SA_2SPIN'):
-                if core.has_option_changed('SCF', _reks_spin_opt):
-                    _reks_2spin = core.get_option('SCF', _reks_spin_opt)
-                    break
-            # A 'reks' value other than [N, M] names no catalog; the SCF input check
-            # reports it, so it is not counted as a missing gradient catalog here.
-            _reks_catalog = len(_reks_spec) != 2
-            if not _reks_catalog:
-                _reks_n, _reks_m = (int(round(_v)) for _v in _reks_spec)
-                _reks_spin = int(round(_reks_2spin[0])) if len(_reks_2spin) else _reks_n % 2
-                _reks_catalog = core.reks_si_grad_catalog_available(_reks_n, _reks_m, _reks_spin, _reks_units)
-            # SI pool: unset option (and its alias) means the DEFAULT pool
-            # (one cassette of all configs); explicitly-set empty means SA-only.
-            _reks_si_pool = True
-            for _reks_si_opt in ('SI_REKS_CONFIGS', 'REKS_SI_CONFIGS'):
-                if core.has_option_changed('SCF', _reks_si_opt):
-                    _reks_si_pool = any(core.get_option('SCF', _reks_si_opt))
-                    break
-            if not _reks_catalog:
-                _reks_why.append("no gradient catalog for this REKS variant")
-            if not _reks_si_pool:
-                _reks_why.append("SI_REKS_CONFIGS empty")
+        _reks_why = _reks_gradient_blockers(kwargs, _reks_is_sa)
         # An unavailable analytic gradient stops the run; finite differences take over
         # only with REKS_GRAD_FD_FALLBACK, never against an explicit dertype=1.
         if _reks_dt != 0 and _reks_why:
@@ -745,6 +749,8 @@ def gradient(name, **kwargs):
                 f"{_reks_reasons}; REKS_GRAD_FD_FALLBACK is set, running finite differences.\n")
             kwargs['dertype'] = _reks_dt = 0
         if _reks_dt == 0 and not _reks_is_sa:
+            _reks_orders = _reks_grad_orders()
+            _reks_n_ordered = sum(len(_inner) for _inner in _reks_orders)
             _reks_nac = (core.has_option_changed('SCF', 'SI_REKS_NAC')
                          and any(core.get_option('SCF', 'SI_REKS_NAC')))
             if _reks_n_ordered > 1 or _reks_nac or any(-1 in _inner for _inner in _reks_orders):
@@ -1620,19 +1626,43 @@ def hessian(name, **kwargs):
     if lowername in integrated_basis_methods and userbas is None:
         kwargs['basis'] = '(auto)'
 
-    # * REKS hessian routing: no analytic hessian. SA-REKS (empty SI_REKS_GRAD)
-    #   runs dertype=1 (finite difference of analytic gradients); SI-REKS runs dertype=0.
+    # * REKS hessian routing: no analytic hessian. Finite differences run with
+    #   REKS_HESS_FD true or an explicit dertype: SA-REKS (empty SI_REKS_GRAD)
+    #   differentiates analytic gradients (dertype=1) when they can run, otherwise
+    #   energies; SI-REKS differentiates energies (dertype=0).
     if core.get_option('SCF', 'REFERENCE') == 'REKS':
         _reks_is_sa = _reks_request_is_sa(kwargs)
         _reks_dt = str(kwargs.get('dertype')).lower()
-        if _reks_dt in ('none', '2', 'hessian', 'second'):
-            kwargs['dertype'] = 1 if _reks_is_sa else 0
-            core.print_out(f"hessian: REKS has no analytic hessian; "
-                           f"using dertype={kwargs['dertype']}.\n")
+        _reks_why = _reks_gradient_blockers(kwargs, True) if _reks_is_sa else []
+        _reks_fd_dt = 1 if _reks_is_sa and not _reks_why else 0
+        _reks_fd_of = ("analytic SA-REKS gradients" if _reks_fd_dt == 1 else
+                       "SA-REKS energies" if _reks_is_sa else "SI-REKS energies")
+        if _reks_dt in ('1', 'gradient', 'first') and _reks_why:
+            raise ValidationError(
+                f"hessian: the analytic SA-REKS gradient is unavailable with {'; '.join(_reks_why)}, "
+                f"dertype {kwargs['dertype']!r} cannot run. Finite differences of {_reks_fd_of}:\n"
+                "\n"
+                f"    psi4.hessian('{lowername}', dertype=0)")
+        if _reks_dt in ('2', 'hessian', 'second'):
+            raise ValidationError(
+                f"hessian: REKS has no analytic hessian, dertype {kwargs['dertype']!r} cannot run. "
+                f"Finite differences of {_reks_fd_of}:\n"
+                "\n"
+                f"    psi4.hessian('{lowername}', dertype={_reks_fd_dt})")
+        if _reks_dt == 'none':
+            if not core.get_option('SCF', 'REKS_HESS_FD'):
+                raise ValidationError(
+                    f"hessian: REKS has no analytic hessian. Finite differences of {_reks_fd_of} "
+                    "are not run unless allowed, by 'set reks_hess_fd true' or by an explicit dertype:\n"
+                    "\n"
+                    f"    psi4.hessian('{lowername}', dertype={_reks_fd_dt})")
+            kwargs['dertype'] = _reks_fd_dt
+            core.print_out("hessian: REKS has no analytic hessian; REKS_HESS_FD is set, "
+                           f"running finite differences of {_reks_fd_of} (dertype={_reks_fd_dt}).\n")
         elif _reks_dt in ('1', 'gradient', 'first') and not _reks_is_sa:
             raise ValidationError(
-                f"hessian: SI-REKS (SI_REKS_GRAD ordered) runs the hessian from "
-                f"energy points only. Use 'dertype=0' (finite differences):\n"
+                "hessian: SI-REKS (SI_REKS_GRAD ordered) runs the hessian from "
+                "energy points only. Use 'dertype=0' (finite differences):\n"
                 "\n"
                 f"    psi4.frequencies('{lowername}', dertype=0)")
 

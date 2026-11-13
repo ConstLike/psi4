@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev618 
+                               Psi4 1.12a1.dev619 
 
-                         Git: Rev {kk/reks.v42} 00a9bbf dirty
+                         Git: Rev {kk/reks.v42} 02641d5 dirty
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 13 November 2026 06:55AM
+    Psi4 started on: Friday, 13 November 2026 01:03PM
 
-    Process ID: 78021
+    Process ID: 78798
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -315,8 +315,22 @@ DRIVER_CASES = [
      reks_call(fn=psi4.gradient, restart_file="missing_orbitals.npy")),
     ("restart_missing_optimize", {}, ["optimize(restart_file='missing_orbitals')", "missing_orbitals.npy"],
      reks_call(fn=psi4.optimize, restart_file="missing_orbitals")),
-    ("restart_missing_hessian", {}, ["hessian(restart_file='missing_orbitals.npy')", "os.path.abspath"],
+    ("restart_missing_hessian", {'reks_hess_fd': True},
+     ["hessian(restart_file='missing_orbitals.npy')", "os.path.abspath"],
      reks_call(fn=psi4.hessian, restart_file="missing_orbitals.npy")),
+    # no analytic hessian: finite differences only with REKS_HESS_FD or an explicit dertype; dertype=2 stops always
+    ("hess_fd_named", {}, ["no analytic hessian", "analytic SA-REKS gradients", "reks_hess_fd", "dertype=1"],
+     reks_call(fn=psi4.hessian)),
+    ("hess_si_fd_named", {'si_reks_grad': [[0]]}, ["SI-REKS energies", "reks_hess_fd", "dertype=0"],
+     reks_call(fn=psi4.frequency)),
+    ("hess_dertype2", {'reks_hess_fd': True}, ["no analytic hessian", "dertype 2"],
+     reks_call(fn=psi4.hessian, dertype=2)),
+    # no analytic SA gradient: the SA hessian differentiates energies; dertype=1 stops with the reasons
+    ("hess_sa_cd_named", {'scf_type': 'cd'}, ["SA-REKS energies", "reks_hess_fd", "dertype=0"],
+     reks_call(fn=psi4.hessian)),
+    ("hess_sa_cd_dt1", {'scf_type': 'cd', 'reks_hess_fd': True},
+     ["analytic SA-REKS gradient is unavailable", "SCF_TYPE CD", "dertype=0"],
+     reks_call(fn=psi4.hessian, dertype=1)),
 ]
 
 n_raised = 0
@@ -539,7 +553,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -665,7 +679,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -793,7 +807,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -921,7 +935,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1048,7 +1062,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1174,7 +1188,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1256,7 +1270,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1382,7 +1396,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1524,7 +1538,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1606,7 +1620,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1687,7 +1701,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1769,7 +1783,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1850,7 +1864,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -1931,7 +1945,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -2014,7 +2028,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -2097,7 +2111,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -2180,7 +2194,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:42 2026
 
    => Loading Basis Set <=
 
@@ -2267,7 +2281,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2353,7 +2367,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2436,7 +2450,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2519,7 +2533,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2602,7 +2616,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2685,7 +2699,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2770,7 +2784,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2853,7 +2867,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -2981,7 +2995,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3109,7 +3123,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3237,7 +3251,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3369,7 +3383,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3497,7 +3511,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3625,7 +3639,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3753,7 +3767,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -3883,7 +3897,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4100,7 +4114,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:01 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4184,7 +4198,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4312,7 +4326,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4440,7 +4454,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4568,7 +4582,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4696,7 +4710,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4824,7 +4838,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -4952,7 +4966,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5080,7 +5094,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5208,7 +5222,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5337,7 +5351,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5466,7 +5480,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5594,7 +5608,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5722,7 +5736,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5850,7 +5864,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -5978,7 +5992,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:43 2026
 
    => Loading Basis Set <=
 
@@ -6106,7 +6120,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6234,7 +6248,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6362,7 +6376,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6492,7 +6506,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6571,7 +6585,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6649,7 +6663,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6728,7 +6742,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6807,7 +6821,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6886,7 +6900,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -6965,7 +6979,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7042,7 +7056,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7168,7 +7182,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7294,7 +7308,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7420,7 +7434,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7496,7 +7510,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7623,7 +7637,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7752,7 +7766,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -7880,7 +7894,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8008,7 +8022,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8134,7 +8148,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:02 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8262,7 +8276,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8390,7 +8404,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8518,7 +8532,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8646,7 +8660,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8775,7 +8789,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -8972,7 +8986,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -9169,7 +9183,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -9367,7 +9381,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -9567,7 +9581,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -9764,7 +9778,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -9961,7 +9975,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -10158,7 +10172,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -10355,7 +10369,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -10553,7 +10567,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -10750,7 +10764,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -10967,7 +10981,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -11176,7 +11190,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -11382,7 +11396,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:44 2026
 
    => Loading Basis Set <=
 
@@ -11597,7 +11611,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -11810,7 +11824,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12008,7 +12022,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12376,7 +12390,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12545,15 +12559,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Nov 13 06:55:03 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:45 2026
 Module time:
-	user time   =       0.18 seconds =       0.00 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       0.20 seconds =       0.00 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.64 seconds =       0.04 minutes
-	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       2.69 seconds =       0.04 minutes
+	system time =       0.09 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -12564,7 +12578,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12741,15 +12755,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Nov 13 06:55:03 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:45 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.70 seconds =       0.04 minutes
-	system time =       0.08 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       2.74 seconds =       0.05 minutes
+	system time =       0.09 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -12760,7 +12774,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12841,7 +12855,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -12922,7 +12936,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13004,7 +13018,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13086,7 +13100,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13167,7 +13181,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
 
   basis_guess raised ValidationError: BASIS_GUESS is not available with REKS. Converge REKS in the smaller basis and read its orbitals (GUESS READ / restart_file): they are projected onto the target basis pair by pair.
@@ -13182,7 +13196,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13348,7 +13362,7 @@ Scratch directory: /tmp/
     read_missing: 'no saved orbitals'.....................................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:03 2026
+*** at Fri Nov 13 13:03:45 2026
 
 
   property_unknown raised ValidationError: SCF Property: REKS state analysis 'BOGUS' is not recognized.
@@ -13356,7 +13370,7 @@ Scratch directory: /tmp/
     property_unknown: 'not recognized'....................................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
 
   property_response raised ValidationError: SCF Property: 'DIPOLE_POLARIZABILITIES' is a linear-response property, not available for REFERENCE REKS.
@@ -13399,7 +13413,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13575,7 +13589,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13742,7 +13756,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_length.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_length.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -13751,7 +13765,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -13925,7 +13939,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_token.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_token.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -13934,7 +13948,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -14108,7 +14122,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_range.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_range.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14117,7 +14131,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -14291,7 +14305,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_repeat.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_repeat.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14300,7 +14314,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -14474,7 +14488,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf_tz.npy> to </tmp/output.err_read_puream.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf_tz.npy> to </tmp/output.err_read_puream.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14483,7 +14497,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -14664,15 +14678,40 @@ Scratch directory: /tmp/
   restart_missing_optimize raised FileNotFoundError: optimize(restart_file='missing_orbitals'): orbital file not found.
     restart_missing_optimize: "optimize(restart_file='missing_orbitals')".................PASSED
     restart_missing_optimize: 'missing_orbitals.npy'......................................PASSED
-hessian: REKS has no analytic hessian; using dertype=1.
+hessian: REKS has no analytic hessian; REKS_HESS_FD is set, running finite differences of analytic SA-REKS gradients (dertype=1).
 
   restart_missing_hessian raised FileNotFoundError: hessian(restart_file='missing_orbitals.npy'): orbital file not found.
     restart_missing_hessian: "hessian(restart_file='missing_orbitals.npy')"...............PASSED
     restart_missing_hessian: 'os.path.abspath'............................................PASSED
 
+  hess_fd_named raised ValidationError: hessian: REKS has no analytic hessian. Finite differences of analytic SA-REKS gradients are not run unless allowed, by 'set reks_hess_fd true' or by an explicit dertype:
+    hess_fd_named: 'no analytic hessian'..................................................PASSED
+    hess_fd_named: 'analytic SA-REKS gradients'...........................................PASSED
+    hess_fd_named: 'reks_hess_fd'.........................................................PASSED
+    hess_fd_named: 'dertype=1'............................................................PASSED
+
+  hess_si_fd_named raised ValidationError: hessian: REKS has no analytic hessian. Finite differences of SI-REKS energies are not run unless allowed, by 'set reks_hess_fd true' or by an explicit dertype:
+    hess_si_fd_named: 'SI-REKS energies'..................................................PASSED
+    hess_si_fd_named: 'reks_hess_fd'......................................................PASSED
+    hess_si_fd_named: 'dertype=0'.........................................................PASSED
+
+  hess_dertype2 raised ValidationError: hessian: REKS has no analytic hessian, dertype 2 cannot run. Finite differences of analytic SA-REKS gradients:
+    hess_dertype2: 'no analytic hessian'..................................................PASSED
+    hess_dertype2: 'dertype 2'............................................................PASSED
+
+  hess_sa_cd_named raised ValidationError: hessian: REKS has no analytic hessian. Finite differences of SA-REKS energies are not run unless allowed, by 'set reks_hess_fd true' or by an explicit dertype:
+    hess_sa_cd_named: 'SA-REKS energies'..................................................PASSED
+    hess_sa_cd_named: 'reks_hess_fd'......................................................PASSED
+    hess_sa_cd_named: 'dertype=0'.........................................................PASSED
+
+  hess_sa_cd_dt1 raised ValidationError: hessian: the analytic SA-REKS gradient is unavailable with SCF_TYPE CD, dertype 1 cannot run. Finite differences of SA-REKS energies:
+    hess_sa_cd_dt1: 'analytic SA-REKS gradient is unavailable'............................PASSED
+    hess_sa_cd_dt1: 'SCF_TYPE CD'.........................................................PASSED
+    hess_sa_cd_dt1: 'dertype=0'...........................................................PASSED
+
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.named_restart.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.named_restart.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14681,7 +14720,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -14848,7 +14887,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.named_restart.78021.180.npy, no projection.
+  Reading orbitals from file /tmp/output.named_restart.78798.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -15211,570 +15250,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
-Module time:
-	user time   =       0.03 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
-Total time:
-	user time   =       3.19 seconds =       0.05 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
-
-Scratch directory: /tmp/
- Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <normal.npy> to </tmp/output.named_restart.78021.180.npy> for internal processing
-   => Libint2 <=
-
-    Primary   basis highest AM E, G, H:  6, 6, 3
-    Auxiliary basis highest AM E, G, H:  7, 7, 4
-    Onebody   basis highest AM E, G, H:  -, -, -
-    Solid Harmonics ordering:            Gaussian
-
-*** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
-
-   => Loading Basis Set <=
-
-    Name: 6-31G(D)
-    Role: ORBITAL
-    Keyword: BASIS
-    atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
-
-
-         ---------------------------------------------------------
-                                   SCF
-               by Justin Turney, Rob Parrish, Andy Simmonett
-                          and Daniel G. A. Smith
-                             REKS Reference
-                        1 Threads,    500 MiB Core
-         ---------------------------------------------------------
-
-  ==> Geometry <==
-
-    Molecular point group: c1
-    Full point group: C_inf_v
-
-    Geometry (in Angstrom), charge = 0, multiplicity = 1:
-
-       Center              X                  Y                   Z               Mass       
-    ------------   -----------------  -----------------  -----------------  -----------------
-         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
-         H            0.000000000000     0.000000000000     1.600000000000     1.007825032230
-
-  Running in c1 symmetry.
-
-  Rotational constants: A = ************  B =      6.53388  C =      6.53388 [cm^-1]
-  Rotational constants: A = ************  B = 195880.90097  C = 195880.90097 [MHz]
-  Nuclear repulsion =    0.330735756668750
-
-  Charge       = 0
-  Multiplicity = 1
-  Electrons    = 2
-  Nalpha       = 1
-  Nbeta        = 1
-
-  ==> Algorithm <==
-
-  SCF Algorithm Type is PK.
-  DIIS disabled.
-  MOM disabled.
-  Fractional occupation disabled.
-  Guess Type is READ.
-  Energy threshold   = 1.00e-06
-  Density threshold  = 1.00e-06
-  Integral threshold = 1.00e-12
-
-  ==> Primary Basis <==
-
-  Basis Set: 6-31G(D)
-    Blend: 6-31G(D)
-    Number of shells: 4
-    Number of basis functions: 4
-    Number of Cartesian functions: 4
-    Spherical Harmonics?: false
-    Max angular momentum: 0
-
-
-   =========================================================================
-
-                                  REKS Studio
-
-               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
-       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
-
-              Konstantin Komarov, Michael Filatov, Seung Kyu Min
-
-    Ulsan National Institute of Science and Technology (UNIST), South Korea
-
-   =========================================================================
-
-  ==> REKS Studio setup <==
-
-      SA ensemble           REKS(2,2), 2S=0 (singlet)
-      SI cassettes          2S = 0 (SI pools)
-      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
-      Active MO indices     1A(a), 2A(b)
-      Orbital solver        TRAH warmup + GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
-      FON solver            projected Newton, interpolation delta 0.40
-
-   => Pairing schemes (geminal orbitals) <=
-
-      Scheme 0: (a,b)
-
-      Geminals of the pair (p,q)
-        Singlet, paired (two closed-shell microstates)
-          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
-                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
-          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
-                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
-        Singlet open-shell
-          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
-                        +1/sqrt(2.0) * |q,p_|
-        FON constraint: n_p + n_q = 2.0
-
-      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
-
-   => SA pool <=
-
-       Cat  Config       SA weight  Definition
-      -------------------------------------------
-         0  PPS1          0.500000  A[Phi_0(a,b)]
-         1  OSS1          0.500000  A[Phi_1(a,b)]
-      -------------------------------------------
-                    sum = 1.000000
-
-      E[SA-REKS] = 0.500000 * E(PPS1)
-                 + 0.500000 * E(OSS1)
-
-      Cat = catalog index of the configuration. A[...] = antisymmetrized product
-      of the geminals (pairing schemes above).
-
-   => SI pools <=
-
-      Cassette  Spin          Configs  Method             Wfn storage
-      ---------------------------------------------------------------
-             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
-      ---------------------------------------------------------------
-      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
-      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
-
-      Cassette 0, 2S=0 (singlet)
-       Cat  Config  FON set  Definition
-      ------------------------------------
-         0  PPS1    n0       A[Phi_0(a,b)]
-         1  OSS1    -        A[Phi_1(a,b)]
-         2  DES1    n0       A[Phi_2(a,b)]
-      ------------------------------------
-
-   => State analysis [PROPERTIES] <=
-
-      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
-      DIPOLE                  permanent and difference dipoles of the states
-      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
-      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
-      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
-      LOWDIN_CHARGES          Lowdin charges of the states
-      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
-      M_TDM                   magnetic transition moments, rotatory strengths
-      MAYER_INDICES           Mayer bond indices of the states
-      MULLIKEN_CHARGES        Mulliken charges of the states
-      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
-      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
-      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
-      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
-      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
-      RADICAL                 radical indices; unpaired atomic populations (stored)
-      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
-      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
-      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
-      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
-      TRANSITION_QUADRUPOLE   transition second moments, trace included
-      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
-
-   => Loading Basis Set <=
-
-    Name: 6-31G(D)
-    Role: ORBITAL
-    Keyword: BASIS
-    atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
-
-  Reading orbitals from file /tmp/output.named_restart.78021.180.npy, no projection.
-
-  ==> Integral Setup <==
-
-  Using in-core PK algorithm.
-   Calculation information:
-      Number of atoms:                   2
-      Number of AO shells:               4
-      Number of primitives:              8
-      Number of atomic orbitals:         4
-      Number of basis functions:         4
-
-      Integral cutoff                 1.00e-12
-      Number of threads:                 1
-
-  Performing in-core PK
-  Using 110 doubles for integral storage.
-  We computed 55 shell quartets total.
-  Whereas there are 55 unique shell quartets.
-
-  ==> DiskJK: Disk-Based J/K Matrices <==
-
-    J tasked:                  Yes
-    K tasked:                  Yes
-    wK tasked:                  No
-    Memory [MiB]:              375
-    Schwarz Cutoff:          1E-12
-
-    OpenMP threads:              1
-
-  Minimum eigenvalue in the overlap matrix is 2.3181403645E-01.
-  Reciprocal condition number of the overlap matrix is 1.0819557609E-01.
-    Using symmetric orthogonalization.
-
-  ==> Pre-Iterations <==
-
-  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
-
-   -------------------------
-    Irrep   Nso     Nmo    
-   -------------------------
-     A          4       4 
-   -------------------------
-    Total       4       4
-   -------------------------
-
-    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 2
-
-  ==> Iterations <==
-
-  |g|_F/nmo: Frobenius norm of the SA-REKS orbital gradient (Lagrangian asymmetry) over the MO count, tested against D_CONVERGENCE.
-
-                        Total Energy        Delta E       |g|_F/nmo
-
-   @REKS iter   0:    -0.79629144620617   -7.96291e-01   2.36184e-02 
-   @REKS iter   1:    -0.79629144620617    0.00000e+00   3.34435e-02 TRAH/SHIFT
-   @REKS iter   2:    -0.80707023577605   -1.07788e-02   2.38776e-02 TRAH/SHIFT
-   @REKS iter   3:    -0.82276739330459   -1.56972e-02   3.78634e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -0.83636814473221   -1.36008e-02   7.03718e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -0.83649905599652   -1.30911e-04   3.50046e-03 ORB-GVB-DIIS
-   @REKS iter   6:    -0.83655489186910   -5.58359e-05   4.00875e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -0.83655572693223   -8.35063e-07   1.55847e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -0.83655585988783   -1.32956e-07   9.59893e-07 ORB-GVB-DIIS
-   @REKS iter   9:    -0.83655585989309   -5.26290e-12   2.36068e-07 ORB-GVB-DIIS
-
-  Energy and wave function converged.
-
-  ==> Post-Iterations <==
-
-      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
-
-      Core, doubly occupied (0): (none)
-
-      Active, fractionally occupied (2):
-
-        Pairing scheme 0: (a,b) = (1A,2A)
-
-         1A     -0.417413  (a)    n_a =  1.663706
-         2A     -0.215182  (b)    n_b =  0.336294
-
-      Virtual (2):
-
-         3A      0.995546     4A      1.035823
-
-  @REKS Final Energy:    -0.83655585989309
-
-   => Energetics <=
-
-    Nuclear Repulsion Energy =              0.3307357566687500
-    One-Electron Energy =                  -1.6348776897731649
-    Two-Electron Energy =                   0.4675860732113249
-    Total Energy =                         -0.8365558598930901
-
-   => SA-REKS energy decomposition <=
-
-      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
-      ------------------------------------------------------------------
-      PPS1          0.500000      -1.018313195101        -0.509156597551
-      OSS1          0.500000      -0.654798524685        -0.327399262342
-      ------------------------------------------------------------------
-      E[SA-REKS]                                         -0.836555859893
-
-  ==> State interaction: setup over the union of the SI cassettes <==
-
-      Microstates                   4: 4 in the SA ensemble, 0 SI-only
-      Spin-string densities         4: 4 from the SCF, 0 built
-      Fock matrices, energies       0 SI-only microstates
-      FON optimization              none (no SI-only geminals)
-      Active-MO ERIs (pq|rs)        1 active MO pairs pq
-      Spin-string densities = densities of the microstate occupation bitmasks.
-
-  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
-
-   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
-
-      Configurations        3
-      Microstates           4        entering the matrix elements of this cassette
-      Matrix elements       6        diagonal 3, off-diagonal 3
-      Overlap               S = I (no overlapping pair)
-      Eigenproblem          H c = E c, dimension 3
-      Independent states    3
-
-   => Adiabatic states <=
-
-      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      ------------------------------------------------------------------------
-      S0     -1.018313195101         0.000   PPS1(100.0)
-      S1     -0.654798524685         9.892   OSS1(100.0)
-      S2     -0.566497074742        12.295   DES1(100.0)
-      ------------------------------------------------------------------------
-      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
-
-   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
-
-      S0
-        occ         1.663706    0.336294
-        --------------------------------
-        NO 1        1.0000 a    0.0000 b
-        NO 2        0.0000 a    1.0000 b
-
-      S1
-        occ         1.000000    1.000000
-        --------------------------------
-        NO 2        1.0000 a    0.0000 b
-        NO 1        0.0000 a    1.0000 b
-
-      S2
-        occ         0.336294    1.663706
-        --------------------------------
-        NO 2        1.0000 a    0.0000 b
-        NO 1        0.0000 a    1.0000 b
-
-      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
-
-   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
-
-      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
-      -----------------------------------------------------------------------------------------------------------
-      S0->S1         9.892        125.3     0.000000     0.000000     1.166471     1.166471   2.964873    0.32975
-      S0->S2        12.295        100.8     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-
-      S1->S2         2.403        516.0     0.000000     0.000000    -3.072118     3.072118   7.808545    0.55559
-      -----------------------------------------------------------------------------------------------------------
-      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
-      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
-      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
-
-   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
-
-      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
-      ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000   -0.450736    0.000000    0.000000    0.000000    0.372590      0.000000
-      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
-
-      S1->S2        0.000000    0.000000    0.171143    0.000000    0.000000    0.000000    0.221135      0.000000
-      ------------------------------------------------------------------------------------------------------------
-      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
-      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
-      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
-
-   => Radical character [RADICAL] <=
-
-      State             y0          y1         N_D         N_U      N_U,nl
-      --------------------------------------------------------------------
-      S0          0.336294           -    1.118988    0.672588    0.626067
-      S1          1.000000           -    2.000000    2.000000    2.000000
-      S2          0.336294           -    1.118988    0.672588    0.626067
-      --------------------------------------------------------------------
-      Radical character of each state. y0, y1 = diradical/tetraradical indices
-      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
-      - in y1 = no LUNO+1 in the active space.
-      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
-      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
-      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
-      (Head-Gordon, nonlinear).
-
-   => Dipole moment (unrelaxed state density matrix) [DIPOLE] <=
-
-      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
-      ---------------------------------------------------------------------------
-      S0             0.000000     0.000000     0.000000     0.000000     0.000000
-      S1             0.000000     0.000000     0.000000     0.000000     0.000000
-      S2             0.000000     0.000000     0.000000     0.000000     0.000000
-      ---------------------------------------------------------------------------
-
-      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
-      ---------------------------------------------------------------------------
-      S1             0.000000     0.000000     0.000000     0.000000     0.000000
-      S2             0.000000     0.000000     0.000000     0.000000     0.000000
-      ---------------------------------------------------------------------------
-      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
-      from the unrelaxed state density of the model wavefunction (adiabatic states);
-      dmu = mu(I) - mu(S0) = difference dipole.
-
-   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE] <=
-
-      State                         xx          xy          xz          yy          yz          zz
-      --------------------------------------------------------------------------------------------
-      S0        Q_ij         -2.177960    0.000000    0.000000   -2.177960    0.000000   -1.754858
-                Q_tl_ij      -0.141034    0.000000    0.000000   -0.141034    0.000000    0.282068
-      S1        Q_ij         -2.167369    0.000000    0.000000   -2.167369    0.000000   -2.997504
-                Q_tl_ij       0.276712    0.000000    0.000000    0.276712    0.000000   -0.553423
-      S2        Q_ij         -2.156779    0.000000    0.000000   -2.156779    0.000000   -4.240150
-                Q_tl_ij       0.694457    0.000000    0.000000    0.694457    0.000000   -1.388914
-      --------------------------------------------------------------------------------------------
-      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
-      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
-
-   => Transition second moments [TRANSITION_QUADRUPOLE] <=
-
-      Transition          xx          xy          xz          yy          yz          zz
-      ----------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    3.526897
-      S0->S2        0.011936    0.000000    0.000000    0.011936    0.000000   -1.400455
-
-      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   -9.288738
-      ----------------------------------------------------------------------------------
-      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
-      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
-
-   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES] <=
-
-      Mulliken
-      Atom                S0          S1          S2
-      ----------------------------------------------
-      H1            0.000000    0.000000    0.000000
-      H2            0.000000    0.000000    0.000000
-      ----------------------------------------------
-
-      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
-
-      Lowdin
-      Atom                S0          S1          S2
-      ----------------------------------------------
-      H1            0.000000    0.000000    0.000000
-      H2            0.000000    0.000000    0.000000
-      ----------------------------------------------
-
-      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
-
-   => Transition charges [TRANSITION_CHARGES] <=
-
-      Mulliken
-      Atom            S0->S1      S0->S2      S1->S2
-      ----------------------------------------------
-      H1           -0.390664    0.000000    1.028887
-      H2            0.390664    0.000000   -1.028887
-      ----------------------------------------------
-
-      Lowdin
-      Atom            S0->S1      S0->S2      S1->S2
-      ----------------------------------------------
-      H1           -0.353479    0.000000    0.930954
-      H2            0.353479    0.000000   -0.930954
-      ----------------------------------------------
-      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
-
-   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES] <=
-
-      Mayer
-      Bond                S0          S1          S2
-      ----------------------------------------------
-      H1-H2         0.429345   -0.019949    0.429345
-      ----------------------------------------------
-
-      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
-      Bond            S0->S1      S0->S2
-      ----------------------------------
-      H1-H2        -0.449293           -
-      ----------------------------------
-      Bond            S1->S2
-      ----------------------
-      H1-H2         0.449293
-      ----------------------
-
-      Wiberg-Lowdin
-      Bond                S0          S1          S2
-      ----------------------------------------------
-      H1-H2         0.442849    0.004188    0.442849
-      ----------------------------------------------
-
-      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
-      Bond            S0->S1      S0->S2
-      ----------------------------------
-      H1-H2        -0.438661           -
-      ----------------------------------
-      Bond            S1->S2
-      ----------------------
-      H1-H2         0.438661
-      ----------------------
-      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
-      Qualitative for correlated states; compare between states, not with integer bond orders.
-
-   => Natural transition orbitals (NTO): weights and participation ratios [NTO] <=
-
-      Transition        w_1        w_2         PR      Omega
-      ------------------------------------------------------
-      S0->S1       0.831853   0.168147   1.388401   1.000000
-      S0->S2       0.500000   0.500000   2.000000   0.559494
-
-      S1->S2       0.831853   0.168147   1.388401   1.000000
-      ------------------------------------------------------
-      NTO decomposition of each transition into hole -> electron orbital pairs.
-      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
-      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
-      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
-      of the one-electron transition density.
-
-   => Exciton descriptors [EXCITON] <=
-
-      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
-      ----------------------------------------------------------------------
-      S0->S1        0.0000    2.3110    2.5617    3.9927   -0.3411    0.6637
-      S0->S2        0.0000    2.4396    2.4396    4.1596   -0.4536    1.3274
-
-      S1->S2        0.0000    2.3110    2.5617    2.8044    0.3411    0.6637
-      ----------------------------------------------------------------------
-      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
-      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
-      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
-      p_prom = number of electrons promoted I -> J.
-
-   => Hole and electron populations [EXCITON] <=
-
-      Hole h_A
-      Atom            S0->S1      S0->S2      S1->S2
-      ----------------------------------------------
-      H1            0.500000    0.279747    0.500000
-      H2            0.500000    0.279747    0.500000
-      ----------------------------------------------
-
-      Electron e_A
-      Atom            S0->S1      S0->S2      S1->S2
-      ----------------------------------------------
-      H1            0.500000    0.279747    0.500000
-      H2            0.500000    0.279747    0.500000
-      ----------------------------------------------
-      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
-      origin and destination of the excited electron; each column sums to Omega of the NTO table.
-
-Computation Completed
-
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:45 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       3.23 seconds =       0.05 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	system time =       0.10 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <one.npy> to </tmp/output.named_restart.78021.180.npy> for internal processing
+ Copying restart file <normal.npy> to </tmp/output.named_restart.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -15783,7 +15271,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -15950,7 +15438,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.named_restart.78021.180.npy, no projection.
+  Reading orbitals from file /tmp/output.named_restart.78798.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -16313,14 +15801,565 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:45 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       3.27 seconds =       0.05 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	system time =       0.10 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <one.npy> to </tmp/output.named_restart.78798.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Fri Nov 13 13:03:45 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G(D)
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     1.600000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      6.53388  C =      6.53388 [cm^-1]
+  Rotational constants: A = ************  B = 195880.90097  C = 195880.90097 [MHz]
+  Nuclear repulsion =    0.330735756668750
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 2
+  Nalpha       = 1
+  Nbeta        = 1
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-06
+  Density threshold  = 1.00e-06
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G(D)
+    Blend: 6-31G(D)
+    Number of shells: 4
+    Number of basis functions: 4
+    Number of Cartesian functions: 4
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(2,2), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b)
+      Orbital solver        TRAH warmup + GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+
+   => Pairing schemes (geminal orbitals) <=
+
+      Scheme 0: (a,b)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      -------------------------------------------
+         0  PPS1          0.500000  A[Phi_0(a,b)]
+         1  OSS1          0.500000  A[Phi_1(a,b)]
+      -------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.500000 * E(PPS1)
+                 + 0.500000 * E(OSS1)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method             Wfn storage
+      ---------------------------------------------------------------
+             0  2S=0 (singlet)      3  3SI-2SA-REKS(2,2)  all states
+      ---------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config  FON set  Definition
+      ------------------------------------
+         0  PPS1    n0       A[Phi_0(a,b)]
+         1  OSS1    -        A[Phi_1(a,b)]
+         2  DES1    n0       A[Phi_2(a,b)]
+      ------------------------------------
+
+   => State analysis [PROPERTIES] <=
+
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
+      DIPOLE                  permanent and difference dipoles of the states
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
+      LOWDIN_CHARGES          Lowdin charges of the states
+      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
+      MAYER_INDICES           Mayer bond indices of the states
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
+      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
+      RADICAL                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition second moments, trace included
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+
+   => Loading Basis Set <=
+
+    Name: 6-31G(D)
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g_d_.gbs 
+
+  Reading orbitals from file /tmp/output.named_restart.78798.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   2
+      Number of AO shells:               4
+      Number of primitives:              8
+      Number of atomic orbitals:         4
+      Number of basis functions:         4
+
+      Integral cutoff                 1.00e-12
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 110 doubles for integral storage.
+  We computed 55 shell quartets total.
+  Whereas there are 55 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          1E-12
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 2.3181403645E-01.
+  Reciprocal condition number of the overlap matrix is 1.0819557609E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation (REKS::guess override).
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A          4       4 
+   -------------------------
+    Total       4       4
+   -------------------------
+
+    REKS orbitals: core 0 / active 2 (2 electrons) / virtual 2
+
+  ==> Iterations <==
+
+  |g|_F/nmo: Frobenius norm of the SA-REKS orbital gradient (Lagrangian asymmetry) over the MO count, tested against D_CONVERGENCE.
+
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter   0:    -0.79629144620617   -7.96291e-01   2.36184e-02 
+   @REKS iter   1:    -0.79629144620617    0.00000e+00   3.34435e-02 TRAH/SHIFT
+   @REKS iter   2:    -0.80707023577605   -1.07788e-02   2.38776e-02 TRAH/SHIFT
+   @REKS iter   3:    -0.82276739330459   -1.56972e-02   3.78634e-03 ORB-GVB-DIIS
+   @REKS iter   4:    -0.83636814473221   -1.36008e-02   7.03718e-03 ORB-GVB-DIIS
+   @REKS iter   5:    -0.83649905599652   -1.30911e-04   3.50046e-03 ORB-GVB-DIIS
+   @REKS iter   6:    -0.83655489186910   -5.58359e-05   4.00875e-04 ORB-GVB-DIIS
+   @REKS iter   7:    -0.83655572693223   -8.35063e-07   1.55847e-04 ORB-GVB-DIIS
+   @REKS iter   8:    -0.83655585988783   -1.32956e-07   9.59893e-07 ORB-GVB-DIIS
+   @REKS iter   9:    -0.83655585989309   -5.26290e-12   2.36068e-07 ORB-GVB-DIIS
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (2):
+
+        Pairing scheme 0: (a,b) = (1A,2A)
+
+         1A     -0.417413  (a)    n_a =  1.663706
+         2A     -0.215182  (b)    n_b =  0.336294
+
+      Virtual (2):
+
+         3A      0.995546     4A      1.035823
+
+  @REKS Final Energy:    -0.83655585989309
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              0.3307357566687500
+    One-Electron Energy =                  -1.6348776897731649
+    Two-Electron Energy =                   0.4675860732113249
+    Total Energy =                         -0.8365558598930901
+
+   => SA-REKS energy decomposition <=
+
+      Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ------------------------------------------------------------------
+      PPS1          0.500000      -1.018313195101        -0.509156597551
+      OSS1          0.500000      -0.654798524685        -0.327399262342
+      ------------------------------------------------------------------
+      E[SA-REKS]                                         -0.836555859893
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   4: 4 in the SA ensemble, 0 SI-only
+      Spin-string densities         4: 4 from the SCF, 0 built
+      Fock matrices, energies       0 SI-only microstates
+      FON optimization              none (no SI-only geminals)
+      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+  ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
+
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
+
+      Configurations        3
+      Microstates           4        entering the matrix elements of this cassette
+      Matrix elements       6        diagonal 3, off-diagonal 3
+      Overlap               S = I (no overlapping pair)
+      Eigenproblem          H c = E c, dimension 3
+      Independent states    3
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      ------------------------------------------------------------------------
+      S0     -1.018313195101         0.000   PPS1(100.0)
+      S1     -0.654798524685         9.892   OSS1(100.0)
+      S2     -0.566497074742        12.295   DES1(100.0)
+      ------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
+
+      S0
+        occ         1.663706    0.336294
+        --------------------------------
+        NO 1        1.0000 a    0.0000 b
+        NO 2        0.0000 a    1.0000 b
+
+      S1
+        occ         1.000000    1.000000
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      S2
+        occ         0.336294    1.663706
+        --------------------------------
+        NO 2        1.0000 a    0.0000 b
+        NO 1        0.0000 a    1.0000 b
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         9.892        125.3     0.000000     0.000000     1.166471     1.166471   2.964873    0.32975
+      S0->S2        12.295        100.8     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         2.403        516.0     0.000000     0.000000    -3.072118     3.072118   7.808545    0.55559
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000   -0.450736    0.000000    0.000000    0.000000    0.372590      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000    0.171143    0.000000    0.000000    0.000000    0.221135      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Radical character [RADICAL] <=
+
+      State             y0          y1         N_D         N_U      N_U,nl
+      --------------------------------------------------------------------
+      S0          0.336294           -    1.118988    0.672588    0.626067
+      S1          1.000000           -    2.000000    2.000000    2.000000
+      S2          0.336294           -    1.118988    0.672588    0.626067
+      --------------------------------------------------------------------
+      Radical character of each state. y0, y1 = diradical/tetraradical indices
+      from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
+      - in y1 = no LUNO+1 in the active space.
+      N_D, N_U, N_U,nl = effective number of unpaired electrons, sums over the
+      active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
+      N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
+      (Head-Gordon, nonlinear).
+
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE] <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      S0             0.000000     0.000000     0.000000     0.000000     0.000000
+      S1             0.000000     0.000000     0.000000     0.000000     0.000000
+      S2             0.000000     0.000000     0.000000     0.000000     0.000000
+      ---------------------------------------------------------------------------
+
+      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
+      ---------------------------------------------------------------------------
+      S1             0.000000     0.000000     0.000000     0.000000     0.000000
+      S2             0.000000     0.000000     0.000000     0.000000     0.000000
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states);
+      dmu = mu(I) - mu(S0) = difference dipole.
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE] <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      S0        Q_ij         -2.177960    0.000000    0.000000   -2.177960    0.000000   -1.754858
+                Q_tl_ij      -0.141034    0.000000    0.000000   -0.141034    0.000000    0.282068
+      S1        Q_ij         -2.167369    0.000000    0.000000   -2.167369    0.000000   -2.997504
+                Q_tl_ij       0.276712    0.000000    0.000000    0.276712    0.000000   -0.553423
+      S2        Q_ij         -2.156779    0.000000    0.000000   -2.156779    0.000000   -4.240150
+                Q_tl_ij       0.694457    0.000000    0.000000    0.694457    0.000000   -1.388914
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Transition second moments [TRANSITION_QUADRUPOLE] <=
+
+      Transition          xx          xy          xz          yy          yz          zz
+      ----------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    3.526897
+      S0->S2        0.011936    0.000000    0.000000    0.011936    0.000000   -1.400455
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000   -9.288738
+      ----------------------------------------------------------------------------------
+      Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
+      Its traceless part governs electric-quadrupole transitions, not contained in f_len.
+
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES] <=
+
+      Mulliken
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+      Lowdin
+      Atom                S0          S1          S2
+      ----------------------------------------------
+      H1            0.000000    0.000000    0.000000
+      H2            0.000000    0.000000    0.000000
+      ----------------------------------------------
+
+      Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+
+   => Transition charges [TRANSITION_CHARGES] <=
+
+      Mulliken
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.390664    0.000000    1.028887
+      H2            0.390664    0.000000   -1.028887
+      ----------------------------------------------
+
+      Lowdin
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1           -0.353479    0.000000    0.930954
+      H2            0.353479    0.000000   -0.930954
+      ----------------------------------------------
+      Transition charge of each atom for I -> J (e); measures the localization of the transition density.
+
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES] <=
+
+      Mayer
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.429345   -0.019949    0.429345
+      ----------------------------------------------
+
+      Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.449293           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.449293
+      ----------------------
+
+      Wiberg-Lowdin
+      Bond                S0          S1          S2
+      ----------------------------------------------
+      H1-H2         0.442849    0.004188    0.442849
+      ----------------------------------------------
+
+      Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
+      Bond            S0->S1      S0->S2
+      ----------------------------------
+      H1-H2        -0.438661           -
+      ----------------------------------
+      Bond            S1->S2
+      ----------------------
+      H1-H2         0.438661
+      ----------------------
+      Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
+      Qualitative for correlated states; compare between states, not with integer bond orders.
+
+   => Natural transition orbitals (NTO): weights and participation ratios [NTO] <=
+
+      Transition        w_1        w_2         PR      Omega
+      ------------------------------------------------------
+      S0->S1       0.831853   0.168147   1.388401   1.000000
+      S0->S2       0.500000   0.500000   2.000000   0.559494
+
+      S1->S2       0.831853   0.168147   1.388401   1.000000
+      ------------------------------------------------------
+      NTO decomposition of each transition into hole -> electron orbital pairs.
+      w_1..w_2 = weights of the leading NTO pairs; PR = participation ratio;
+      PR ~ 1 = transition dominated by one NTO pair, larger PR = transition distributed over several pairs.
+      Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
+      of the one-electron transition density.
+
+   => Exciton descriptors [EXCITON] <=
+
+      Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
+      ----------------------------------------------------------------------
+      S0->S1        0.0000    2.3110    2.5617    3.9927   -0.3411    0.6637
+      S0->S2        0.0000    2.4396    2.4396    4.1596   -0.4536    1.3274
+
+      S1->S2        0.0000    2.3110    2.5617    2.8044    0.3411    0.6637
+      ----------------------------------------------------------------------
+      Exciton descriptors (a0): d_h->e = hole-electron centroid distance
+      (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
+      d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
+      p_prom = number of electrons promoted I -> J.
+
+   => Hole and electron populations [EXCITON] <=
+
+      Hole h_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.279747    0.500000
+      H2            0.500000    0.279747    0.500000
+      ----------------------------------------------
+
+      Electron e_A
+      Atom            S0->S1      S0->S2      S1->S2
+      ----------------------------------------------
+      H1            0.500000    0.279747    0.500000
+      H2            0.500000    0.279747    0.500000
+      ----------------------------------------------
+      Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
+      origin and destination of the excited electron; each column sums to Omega of the NTO table.
+
+Computation Completed
+
+*** tstop() called on constlike at Fri Nov 13 13:03:45 2026
+Module time:
+	user time   =       0.02 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       3.31 seconds =       0.06 minutes
+	system time =       0.10 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
     restart_file='normal.npy' read as a file..............................................PASSED
     restart_file='one.npy' read as a file.................................................PASSED
@@ -16334,7 +16373,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:45 2026
 
    => Loading Basis Set <=
 
@@ -16501,19 +16540,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:46 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       3.32 seconds =       0.06 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       3.36 seconds =       0.06 minutes
+	system time =       0.11 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_he2_sto3g.npy> to </tmp/output.err_window_past_guess.78021.180.npy> for internal processing
+ Copying restart file <reks_input_errors_he2_sto3g.npy> to </tmp/output.err_window_past_guess.78798.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -16522,7 +16561,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -16703,7 +16742,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -16900,7 +16939,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -17191,7 +17230,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -17482,7 +17521,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -17773,7 +17812,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -18064,7 +18103,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -18599,7 +18638,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -19121,21 +19160,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:46 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.65 seconds =       0.06 minutes
-	system time =       0.10 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       3.70 seconds =       0.06 minutes
+	system time =       0.12 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
 
   grad_ref_wfn_no_deck raised RuntimeError: Fatal Error: reksgrad: SI_REKS_GRAD orders targets but the wavefunction carries no gradient deck. Use dertype=0 (finite differences).
@@ -19166,7 +19205,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Nov 13 06:55:04 2026
+*** at Fri Nov 13 13:03:46 2026
 
    => Loading Basis Set <=
 
@@ -19719,15 +19758,15 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Nov 13 06:55:04 2026
+*** tstop() called on constlike at Fri Nov 13 13:03:46 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.72 seconds =       0.06 minutes
-	system time =       0.10 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       3.76 seconds =       0.06 minutes
+	system time =       0.12 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
     energy returns a REKS wavefunction....................................................PASSED
     catalog shape [1, 4, 4, 4, 4, 1, 0, 2, 0, 1]..........................................PASSED
     microstate labels.....................................................................PASSED
@@ -19906,7 +19945,7 @@ Total time:
     c1_deep_copy Ca.......................................................................PASSED
     c1_deep_copy H........................................................................PASSED
 
-    Psi4 stopped on: Friday, 13 November 2026 06:55AM
-    Psi4 wall time for execution: 0:00:03.88
+    Psi4 stopped on: Friday, 13 November 2026 01:03PM
+    Psi4 wall time for execution: 0:00:03.94
 
 *** Psi4 exiting successfully. Buy a developer a beer!

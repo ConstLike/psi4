@@ -263,8 +263,22 @@ DRIVER_CASES = [
      reks_call(fn=psi4.gradient, restart_file="missing_orbitals.npy")),
     ("restart_missing_optimize", {}, ["optimize(restart_file='missing_orbitals')", "missing_orbitals.npy"],
      reks_call(fn=psi4.optimize, restart_file="missing_orbitals")),
-    ("restart_missing_hessian", {}, ["hessian(restart_file='missing_orbitals.npy')", "os.path.abspath"],
+    ("restart_missing_hessian", {'reks_hess_fd': True},
+     ["hessian(restart_file='missing_orbitals.npy')", "os.path.abspath"],
      reks_call(fn=psi4.hessian, restart_file="missing_orbitals.npy")),
+    # no analytic hessian: finite differences only with REKS_HESS_FD or an explicit dertype; dertype=2 stops always
+    ("hess_fd_named", {}, ["no analytic hessian", "analytic SA-REKS gradients", "reks_hess_fd", "dertype=1"],
+     reks_call(fn=psi4.hessian)),
+    ("hess_si_fd_named", {'si_reks_grad': [[0]]}, ["SI-REKS energies", "reks_hess_fd", "dertype=0"],
+     reks_call(fn=psi4.frequency)),
+    ("hess_dertype2", {'reks_hess_fd': True}, ["no analytic hessian", "dertype 2"],
+     reks_call(fn=psi4.hessian, dertype=2)),
+    # no analytic SA gradient: the SA hessian differentiates energies; dertype=1 stops with the reasons
+    ("hess_sa_cd_named", {'scf_type': 'cd'}, ["SA-REKS energies", "reks_hess_fd", "dertype=0"],
+     reks_call(fn=psi4.hessian)),
+    ("hess_sa_cd_dt1", {'scf_type': 'cd', 'reks_hess_fd': True},
+     ["analytic SA-REKS gradient is unavailable", "SCF_TYPE CD", "dertype=0"],
+     reks_call(fn=psi4.hessian, dertype=1)),
 ]
 
 n_raised = 0

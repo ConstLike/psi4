@@ -1991,6 +1991,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             differentiate the followed target only. An explicit dertype=0
             runs finite differences whatever this option. -*/
         options.add_bool("REKS_GRAD_FD_FALLBACK", false);
+        /*- Permission to run a REKS Hessian (hessian(), frequency()) by finite
+            differences: REKS has no analytic Hessian. SA-REKS differentiates
+            analytic gradients when they are available (otherwise energies),
+            SI-REKS energies. False (default): hessian()
+            stops and names the permission. True: hessian() runs finite
+            differences. An explicit dertype=1 (SA-REKS) or dertype=0 runs
+            finite differences whatever this option. -*/
+        options.add_bool("REKS_HESS_FD", false);
         /*- Convergence of the coupled-perturbed REKS (Z-vector) solver behind
             the SI gradient deck: a target converges when the 2-norm of its
             residual b - A_eff Z falls below this value times max(1, |b|)
