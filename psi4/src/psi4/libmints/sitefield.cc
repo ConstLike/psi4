@@ -1,0 +1,2345 @@
+/*
+ * @BEGIN LICENSE
+ *
+ * Psi4: an open-source quantum chemistry software package
+ *
+ * Copyright (c) 2007-2026 The Psi4 Developers.
+ *
+ * The copyrights for code used from other parties are included in
+ * the corresponding files.
+ *
+ * This file is part of Psi4.
+ *
+ * Psi4 is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, version 3.
+ *
+ * Psi4 is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License along
+ * with Psi4; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * @END LICENSE
+ */
+
+#include "psi4/libmints/sitefield.h"
+#include "psi4/libmints/basisset.h"
+#include "psi4/libmints/integral.h"
+#include "psi4/libmints/matrix.h"
+#include "psi4/libmints/mcmurchiedavidson.h"
+#include "psi4/libmints/molecule.h"
+#include "psi4/libmints/vector.h"
+#include "psi4/libpsi4util/exception.h"
+#include "psi4/libpsi4util/process.h"
+#include "psi4/libqt/qt.h"
+#include "libint2/engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <random>
+#include <tuple>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace psi {
+
+namespace {
+
+using Complex = std::complex<double>;
+
+/// Engines of the unit point charge integrals: inside a block of sites a thread holds one single-charge libint
+/// engine per site; the buffers come in libint order.
+struct NuclearEngines {
+    std::shared_ptr<BasisSet> basis;
+    libint2::Engine engine;
+    size_t block;
+
+    struct State {
+        std::vector<libint2::Engine> engines;
+        const libint2::Shell* sP;
+        const libint2::Shell* sQ;
+    };
+    State make() const { return {std::vector<libint2::Engine>(block, engine), nullptr, nullptr}; }
+    void set_sites(State& state, double** xyz, size_t first, size_t count) const {
+        for (size_t b = 0; b < count; ++b) {
+            const double* r = xyz[first + b];
+            state.engines[b].set_params(
+                std::vector<std::pair<double, std::array<double, 3>>>{{1.0, {r[0], r[1], r[2]}}});
+        }
+    }
+    void set_pair(State& state, int P, int Q) const {
+        state.sP = &basis->l2_shell(P);
+        state.sQ = &basis->l2_shell(Q);
+    }
+    const libint2::Engine::target_ptr_vec& compute(State& state, size_t b) const {
+        return state.engines[b].compute1(*state.sP, *state.sQ);
+    }
+};
+
+NuclearEngines nuclear_engines(const std::shared_ptr<BasisSet>& basis, size_t nsite, int deriv) {
+    return {basis, libint2::Engine(libint2::Operator::nuclear, basis->max_nprimitive(), basis->max_am(), deriv),
+            std::min(kSiteBlock, nsite)};
+}
+
+/// Grid of the split exponents theta of the screening bound.
+constexpr int kNtheta = 10;
+constexpr double kTheta[kNtheta] = {0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50};
+/// theta = 0: the only split of the value factor of an s shell (its factor is 1 for every theta).
+constexpr double kThetaZero[1] = {0.0};
+/// Split of the shell-pair prefilter.
+constexpr double kThetaPrefilter = 0.25;
+
+/// log of max_r r^n exp(-theta alpha r^2) = (n / (2 e theta alpha))^(n/2); 0 for n = 0.
+double log_power_max(int n, double theta, double alpha) {
+    return n == 0 ? 0.0 : 0.5 * n * std::log(n / (2.0 * M_E * theta * alpha));
+}
+
+/// log of the value factor (l / (2 e theta alpha))^(l/2) of a primitive of angular momentum l.
+double log_value_factor(int l, double theta, double alpha) { return log_power_max(l, theta, alpha); }
+
+/// log of the derivative factor l ((l-1)/(2 e theta alpha))^((l-1)/2) + 2 alpha ((l+1)/(2 e theta alpha))^((l+1)/2)
+/// of a primitive of angular momentum l (first term absent for l = 0).
+double log_derivative_factor(int l, double theta, double alpha) {
+    const double low = l == 0 ? 0.0 : l * std::exp(log_power_max(l - 1, theta, alpha));
+    return std::log(low + 2.0 * alpha * std::exp(log_power_max(l + 1, theta, alpha)));
+}
+
+/// Screening data of one shell: log|c_i| of the primitives, log value factors on the value thetas
+/// (nprim x nvalue) and log derivative factors on kTheta (nprim x kNtheta), the prefilter sums S, S' and the
+/// smallest exponent.
+struct ShellBound {
+    int l = 0;
+    int nprim = 0;
+    int nfunction = 0;
+    std::array<double, 3> O{};
+    const double* alpha = nullptr;
+    double log_g = 0.0;
+    std::vector<double> log_c;
+    const double* value_theta = nullptr;
+    int nvalue = 0;
+    std::vector<double> log_value;
+    std::vector<double> log_derivative;
+    double alpha_min = 0.0;
+    double S = 0.0;
+    double S_derivative = 0.0;
+};
+
+/// min over theta_a, theta_b of fa[a] + fb[b] + log(2 pi / p') - mu' AB^2,
+/// alpha' = (1 - theta_a) alpha, beta' = (1 - theta_b) beta, p' = alpha' + beta', mu' = alpha' beta' / p'.
+double min_log_bound(double alpha, const double* ta, const double* fa, int na, double beta, const double* tb,
+                     const double* fb, int nb, double ab2) {
+    double best = std::numeric_limits<double>::infinity();
+    for (int a = 0; a < na; ++a) {
+        const double a1 = (1.0 - ta[a]) * alpha;
+        for (int b = 0; b < nb; ++b) {
+            const double b1 = (1.0 - tb[b]) * beta;
+            const double p = a1 + b1;
+            best = std::min(best, fa[a] + fb[b] + std::log(2.0 * M_PI / p) - a1 * b1 / p * ab2);
+        }
+    }
+    return best;
+}
+
+/// Interleaves the low 21 bits of x with two zero bits between each.
+std::uint64_t spread_bits(std::uint64_t x) {
+    x &= 0x1fffffULL;
+    x = (x | x << 32) & 0x1f00000000ffffULL;
+    x = (x | x << 16) & 0x1f0000ff0000ffULL;
+    x = (x | x << 8) & 0x100f00f00f00f00fULL;
+    x = (x | x << 4) & 0x10c30c30c30c30c3ULL;
+    x = (x | x << 2) & 0x1249249249249249ULL;
+    return x;
+}
+
+/// A candidate of the drop order: primitive pair (i, j) of shell pair `pair`, or the whole shell pair
+/// (i = j = kWhole) for a prefiltered one.
+struct DropItem {
+    double w;
+    size_t pair;
+    std::uint16_t i, j;
+};
+constexpr std::uint16_t kWhole = std::numeric_limits<std::uint16_t>::max();
+
+/// Q(n + 1/2, T) = erfc(sqrt T) + exp(-T) sum_{j<n} T^(j+1/2) / Gamma(j + 3/2), the relative error of the
+/// asymptotic F_n(T) = Gamma(n + 1/2) / (2 T^(n+1/2)).
+double upper_gamma_half(int n, double T) {
+    double sum = std::erfc(std::sqrt(T));
+    for (int j = 0; j < n; ++j) sum += std::exp(-T + (j + 0.5) * std::log(T) - std::lgamma(j + 1.5));
+    return sum;
+}
+
+/// T0 with Q(n + 1/2, T0) = target, by bisection (Q decreases in T).
+double asymptotic_threshold(int n, double target) {
+    double lo = 0.0;
+    double hi = 1.0;
+    while (upper_gamma_half(n, hi) > target) hi *= 2.0;
+    for (int it = 0; it < 200 && hi - lo > 1e-12 * hi; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        (upper_gamma_half(n, mid) > target ? lo : hi) = mid;
+    }
+    return hi;
+}
+
+/// Per-thread buffers of the Hermite coefficients E of one primitive pair (angular momenta <= max_am) and of
+/// one derivative factor E'.
+struct HermiteE {
+    std::vector<double> x, y, z, d;
+    explicit HermiteE(int max_am) {
+        const size_t size = (max_am + 1) * (max_am + 2) * (2 * max_am + 2);
+        x.resize(size);
+        y.resize(size);
+        z.resize(size);
+        d.resize(2 * max_am + 2);
+    }
+};
+
+/// f(c1 ncart_Q + c2, index, value) for every Cartesian pair (c1, c2) of the primitive pair (i, j) of shells
+/// s1, s2 (CCA order) and every Hermite component (t, u, v), t <= l1x + l2x, ...:
+///     value = H^{c1 c2}_tuv = (pi/p)^(3/2) c_i c_j E^x_t E^y_u E^z_v,   index = tuv_index[(t D + u) D + v].
+template <typename F>
+void for_each_hermite(const libint2::Shell& s1, const libint2::Shell& s2, int i, int j,
+                      const std::array<double, 3>& Pk, const std::vector<std::vector<std::array<int, 3>>>& cca,
+                      const std::vector<int>& tuv_index, int D, HermiteE& E, F f) {
+    const int l1 = s1.contr[0].l;
+    const int l2 = s2.contr[0].l;
+    const double a = s1.alpha[i];
+    const double b = s2.alpha[j];
+    const double p = a + b;
+    const double pref = std::pow(M_PI / p, 1.5) * s1.contr[0].coeff[i] * s2.contr[0].coeff[j];
+    mdintegrals::fill_E_matrix(l1, l2, Pk, s1.O, s2.O, a, b, E.x, E.y, E.z);
+    const int edim2 = l2 + 1;
+    const int edim3 = l1 + l2 + 2;
+    const auto& comps1 = cca[l1];
+    const auto& comps2 = cca[l2];
+    const int nc2 = comps2.size();
+    for (int c1 = 0; c1 < static_cast<int>(comps1.size()); ++c1)
+        for (int c2 = 0; c2 < nc2; ++c2) {
+            const auto& x1 = comps1[c1];
+            const auto& x2 = comps2[c2];
+            const double* ex = &E.x[edim3 * (x2[0] + edim2 * x1[0])];
+            const double* ey = &E.y[edim3 * (x2[1] + edim2 * x1[1])];
+            const double* ez = &E.z[edim3 * (x2[2] + edim2 * x1[2])];
+            const int cc = c1 * nc2 + c2;
+            for (int t = 0; t <= x1[0] + x2[0]; ++t)
+                for (int u = 0; u <= x1[1] + x2[1]; ++u) {
+                    const double etu = pref * ex[t] * ey[u];
+                    const int base = (t * D + u) * D;
+                    for (int v = 0; v <= x1[2] + x2[2]; ++v) f(cc, tuv_index[base + v], etu * ez[v]);
+                }
+        }
+}
+
+/// f(c1 ncart_Q + c2, d, index, value) for the six atom derivative distributions d = 3 centre + axis (centre 0
+/// the centre A of s1, 1 the centre B of s2) of every Cartesian pair (c1, c2) of the primitive pair (i, j):
+///     value = (pi/p)^(3/2) c_i c_j E'_t E_u E_v, the factor E' on the axis of d,
+///     E'^{ab}_t = 2 alpha E^{a+1,b}_t - a E^{a-1,b}_t (A),   E'^{ab}_t = 2 beta E^{a,b+1}_t - b E^{a,b-1}_t (B),
+/// t <= a + b + 1 on that axis; E comes from fill_E_matrix(l1 + 1, l2 + 1) at the same P_k, so E (HermiteE)
+/// must be sized for max_am + 1.
+template <typename F>
+void for_each_hermite_derivative(const libint2::Shell& s1, const libint2::Shell& s2, int i, int j,
+                                 const std::array<double, 3>& Pk,
+                                 const std::vector<std::vector<std::array<int, 3>>>& cca,
+                                 const std::vector<int>& tuv_index, int D, HermiteE& E, F f) {
+    const int l1 = s1.contr[0].l;
+    const int l2 = s2.contr[0].l;
+    const double a = s1.alpha[i];
+    const double b = s2.alpha[j];
+    const double p = a + b;
+    const double pref = std::pow(M_PI / p, 1.5) * s1.contr[0].coeff[i] * s2.contr[0].coeff[j];
+    mdintegrals::fill_E_matrix(l1 + 1, l2 + 1, Pk, s1.O, s2.O, a, b, E.x, E.y, E.z);
+    const int edim2 = l2 + 2;
+    const int edim3 = l1 + l2 + 4;
+    const std::vector<double>* table[3] = {&E.x, &E.y, &E.z};
+    // E^{ia,ib}_t of an axis; zero beyond t = ia + ib.
+    auto row = [&](int axis, int ia, int ib) { return &(*table[axis])[edim3 * (ib + edim2 * ia)]; };
+    const auto& comps1 = cca[l1];
+    const auto& comps2 = cca[l2];
+    const int nc2 = comps2.size();
+    for (int c1 = 0; c1 < static_cast<int>(comps1.size()); ++c1)
+        for (int c2 = 0; c2 < nc2; ++c2) {
+            const auto& x1 = comps1[c1];
+            const auto& x2 = comps2[c2];
+            const int cc = c1 * nc2 + c2;
+            for (int centre = 0; centre < 2; ++centre)
+                for (int ax = 0; ax < 3; ++ax) {
+                    const int ia = x1[ax], ib = x2[ax];
+                    const double* up = centre == 0 ? row(ax, ia + 1, ib) : row(ax, ia, ib + 1);
+                    const int low = centre == 0 ? ia : ib;
+                    const double* down = low > 0 ? (centre == 0 ? row(ax, ia - 1, ib) : row(ax, ia, ib - 1)) : nullptr;
+                    const double two = 2.0 * (centre == 0 ? a : b);
+                    for (int t = 0; t <= ia + ib + 1; ++t) E.d[t] = two * up[t] - (down ? low * down[t] : 0.0);
+                    const double* f1[3];
+                    int n1[3];
+                    for (int k = 0; k < 3; ++k) {
+                        f1[k] = k == ax ? E.d.data() : row(k, x1[k], x2[k]);
+                        n1[k] = x1[k] + x2[k] + (k == ax ? 1 : 0);
+                    }
+                    for (int t = 0; t <= n1[0]; ++t)
+                        for (int u = 0; u <= n1[1]; ++u) {
+                            const double etu = pref * f1[0][t] * f1[1][u];
+                            const int base = (t * D + u) * D;
+                            for (int v = 0; v <= n1[2]; ++v) f(cc, 3 * centre + ax, tuv_index[base + v], etu * f1[2][v]);
+                        }
+                }
+        }
+}
+
+std::vector<std::vector<std::array<int, 3>>> cca_components(int max_am) {
+    std::vector<std::vector<std::array<int, 3>>> cca;
+    for (int l = 0; l <= max_am; ++l) cca.push_back(mdintegrals::generate_am_components_cca(l));
+    return cca;
+}
+
+double distance(const double* x, const double* y) {
+    return std::sqrt((x[0] - y[0]) * (x[0] - y[0]) + (x[1] - y[1]) * (x[1] - y[1]) + (x[2] - y[2]) * (x[2] - y[2]));
+}
+
+// Scaled solid harmonics. Full tables hold m = -l .. l at l^2 + l + m; packed real tables hold m >= 0 at
+// l^2 (m = 0, real part) and l^2 + 2m - 1, l^2 + 2m (real and imaginary parts of m > 0): (L + 1)^2 reals.
+// Every table of this file satisfies X_{l,-m} = (-1)^m conj(X_lm); the pairing of two of them is
+//     <A, B> = sum_l sum_{m=-l..l} A_lm B_lm = sum_l (A_l0 B_l0 + 2 sum_{m>0} Re(A_lm B_lm)).
+
+int full_index(int l, int m) { return l * l + l + m; }
+int packed_size(int L) { return (L + 1) * (L + 1); }
+
+/// R_lm(r), l <= L, all m:
+///     R_00 = 1, R_ll = -(x + i y) R_{l-1,l-1} / (2l),
+///     R_lm = ((2l - 1) z R_{l-1,m} - r^2 R_{l-2,m}) / ((l + m)(l - m)) (m < l), R_{l,-m} = (-1)^m conj(R_lm).
+void regular_harmonics(int L, const double* r, Complex* R) {
+    const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+    const Complex xy(r[0], r[1]);
+    R[0] = 1.0;
+    for (int l = 1; l <= L; ++l) {
+        R[full_index(l, l)] = -xy * R[full_index(l - 1, l - 1)] / (2.0 * l);
+        for (int m = 0; m < l; ++m) {
+            const Complex prev2 = (m <= l - 2) ? R[full_index(l - 2, m)] : Complex(0.0);
+            R[full_index(l, m)] = ((2 * l - 1) * r[2] * R[full_index(l - 1, m)] - r2 * prev2) /
+                                  static_cast<double>((l + m) * (l - m));
+        }
+        for (int m = 1; m <= l; ++m) R[full_index(l, -m)] = (m % 2 ? -1.0 : 1.0) * std::conj(R[full_index(l, m)]);
+    }
+}
+
+/// I_lm(r), l <= L, m >= 0, at l (l + 1)/2 + m:
+///     I_00 = 1/r, I_ll = -(2l - 1)(x + i y) I_{l-1,l-1} / r^2,
+///     I_lm = ((2l - 1) z I_{l-1,m} - ((l - 1)^2 - m^2) I_{l-2,m}) / r^2 (m < l).
+void irregular_harmonics(int L, const double* r, Complex* I) {
+    const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+    const double inv2 = 1.0 / r2;
+    const Complex xy(r[0], r[1]);
+    auto at = [](int l, int m) { return l * (l + 1) / 2 + m; };
+    I[0] = std::sqrt(inv2);
+    for (int l = 1; l <= L; ++l) {
+        I[at(l, l)] = -(2.0 * l - 1.0) * xy * I[at(l - 1, l - 1)] * inv2;
+        for (int m = 0; m < l; ++m) {
+            const Complex prev2 = (m <= l - 2) ? I[at(l - 2, m)] : Complex(0.0);
+            I[at(l, m)] = ((2 * l - 1) * r[2] * I[at(l - 1, m)] - static_cast<double>((l - 1) * (l - 1) - m * m) * prev2) * inv2;
+        }
+    }
+}
+
+/// Row of packed I_lm(r), l <= L: plain (Re, Im) or weighted for the pairing (I_l0, 2 Re I_lm, -2 Im I_lm),
+/// so that <M, I> = sum_p M_p row_p for a packed plain M.
+void packed_irregular(int L, const double* r, Complex* work, double* row, bool weighted) {
+    irregular_harmonics(L, r, work);
+    for (int l = 0; l <= L; ++l) {
+        row[l * l] = work[l * (l + 1) / 2].real();
+        for (int m = 1; m <= l; ++m) {
+            const Complex v = work[l * (l + 1) / 2 + m];
+            row[l * l + 2 * m - 1] = weighted ? 2.0 * v.real() : v.real();
+            row[l * l + 2 * m] = weighted ? -2.0 * v.imag() : v.imag();
+        }
+    }
+}
+
+/// Weighted packed rows (as packed_irregular) of d_a I_lm(r), a = x, y, z at rows + a nc, l <= L,
+/// nc = (L + 1)^2, from I_{l+1}:
+///     d_z I_lm = -I_{l+1,m},  d_x I_lm = (I_{l+1,m+1} - I_{l+1,m-1}) / 2,  d_y I_lm = (I_{l+1,m+1} + I_{l+1,m-1}) / (2i),
+/// I_{l,-m} = (-1)^m conj(I_lm); work holds (L + 2)(L + 3)/2 values.
+void packed_irregular_gradient(int L, const double* r, Complex* work, double* rows) {
+    irregular_harmonics(L + 1, r, work);
+    auto I = [&](int l, int m) {
+        const Complex v = work[l * (l + 1) / 2 + std::abs(m)];
+        return m >= 0 ? v : ((-m) % 2 ? -1.0 : 1.0) * std::conj(v);
+    };
+    const int nc = packed_size(L);
+    for (int l = 0; l <= L; ++l)
+        for (int m = 0; m <= l; ++m) {
+            const Complex plus = I(l + 1, m + 1);
+            const Complex minus = I(l + 1, m - 1);
+            const Complex g[3] = {0.5 * (plus - minus), Complex(0.0, -0.5) * (plus + minus), -I(l + 1, m)};
+            for (int a = 0; a < 3; ++a) {
+                double* out = rows + a * nc;
+                if (m == 0) {
+                    out[l * l] = g[a].real();
+                } else {
+                    out[l * l + 2 * m - 1] = 2.0 * g[a].real();
+                    out[l * l + 2 * m] = -2.0 * g[a].imag();
+                }
+            }
+        }
+}
+
+/// X_lm of a packed table with nd densities (X[p nd + x]), any m.
+Complex packed_value(const double* X, size_t nd, size_t x, int l, int m) {
+    if (m == 0) return {X[l * l * nd + x], 0.0};
+    const int a = std::abs(m);
+    const Complex v(X[(l * l + 2 * a - 1) * nd + x], X[(l * l + 2 * a) * nd + x]);
+    return m > 0 ? v : (a % 2 ? -1.0 : 1.0) * std::conj(v);
+}
+
+void packed_add(double* X, size_t nd, size_t x, int l, int m, Complex v) {
+    if (m == 0) {
+        X[l * l * nd + x] += v.real();
+        return;
+    }
+    X[(l * l + 2 * m - 1) * nd + x] += v.real();
+    X[(l * l + 2 * m) * nd + x] += v.imag();
+}
+
+/// M2M: M'_lm += sum_{j <= l} sum_k M_jk conj(R_{l-j,m-k}(d)), l <= L, d = C_child - C_parent, R full table of d.
+void moments_up(int L, const double* M, size_t nd, const Complex* R, double* Mp) {
+    for (int l = 0; l <= L; ++l)
+        for (int m = 0; m <= l; ++m)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int j = 0; j <= l; ++j)
+                    for (int k = std::max(-j, m - (l - j)); k <= std::min(j, m + (l - j)); ++k)
+                        sum += packed_value(M, nd, x, j, k) * std::conj(R[full_index(l - j, m - k)]);
+                packed_add(Mp, nd, x, l, m, sum);
+            }
+}
+
+/// L2L, the transpose of M2M under <.,.>: W_jk += sum_{l = j..L} sum_m W'_lm conj(R_{l-j,m-k}(d)).
+void locals_down(int L, const double* Wp, size_t nd, const Complex* R, double* W) {
+    for (int j = 0; j <= L; ++j)
+        for (int k = 0; k <= j; ++k)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int l = j; l <= L; ++l)
+                    for (int m = std::max(-l, k - (l - j)); m <= std::min(l, k + (l - j)); ++m)
+                        sum += packed_value(Wp, nd, x, l, m) * std::conj(R[full_index(l - j, m - k)]);
+                packed_add(W, nd, x, j, k, sum);
+            }
+}
+
+/// P2M of the Hermite point multipoles D (D[c nd + x], c < count(n)) at a = P - C:
+///     M_lm += conj(sum_{n'} sum_d q_{n'd} R_{l-n', m+d}(a)),  q_{n'd} = sum_{|c| = n'} D_c ladder[c][d + n'].
+void moments_from_hermite(int L, int n, const SiteFieldHermite& H, const double* D, size_t nd, const Complex* R,
+                          Complex* q, double* M) {
+    const int width = 2 * n + 1;
+    for (int o = 0; o <= n; ++o)
+        for (int d = -o; d <= o; ++d)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int c = SiteFieldHermite::count(o - 1); c < SiteFieldHermite::count(o); ++c)
+                    sum += D[c * nd + x] * H.ladder[c][d + o];
+                q[(o * width + d + n) * nd + x] = sum;
+            }
+    for (int l = 0; l <= L; ++l)
+        for (int m = 0; m <= l; ++m)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int o = 0; o <= std::min(n, l); ++o)
+                    for (int d = std::max(-o, -(l - o) - m); d <= std::min(o, (l - o) - m); ++d)
+                        sum += q[(o * width + d + n) * nd + x] * R[full_index(l - o, m + d)];
+                packed_add(M, nd, x, l, m, std::conj(sum));
+            }
+}
+
+/// L2P, the transpose of P2M: w_c += Re sum_d conj(ladder[c][d + n']) G_{n'd},
+///     G_{n'd} = sum_{l, m >= 0} f_m conj(R_{l-n', m+d}(a)) W_lm,  f_0 = 1, f_m = 2.
+void hermite_from_locals(int L, int n, const SiteFieldHermite& H, const double* W, size_t nd, const Complex* R,
+                         Complex* G, double* w) {
+    const int width = 2 * n + 1;
+    for (int o = 0; o <= n; ++o)
+        for (int d = -o; d <= o; ++d)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int l = o; l <= L; ++l)
+                    for (int m = std::max(0, -(l - o) - d); m <= std::min(l, (l - o) - d); ++m)
+                        sum += (m == 0 ? 1.0 : 2.0) * std::conj(R[full_index(l - o, m + d)]) *
+                               packed_value(W, nd, x, l, m);
+                G[(o * width + d + n) * nd + x] = sum;
+            }
+    for (int o = 0; o <= n; ++o)
+        for (int c = SiteFieldHermite::count(o - 1); c < SiteFieldHermite::count(o); ++c)
+            for (size_t x = 0; x < nd; ++x) {
+                Complex sum = 0.0;
+                for (int d = -o; d <= o; ++d) sum += std::conj(H.ladder[c][d + o]) * G[(o * width + d + n) * nd + x];
+                w[c * nd + x] += sum.real();
+            }
+}
+
+/// S(L, m, x) = sum_{l > L} binom(l, m) x^(l-m) for L = 0 .. Lmax into S[L], 0 <= x < 1: the terms from
+/// l = max(Lmax + 1, m) are summed forward until they fall below the machine epsilon of the sum, the rest bounded
+/// by the geometric series of the current ratio (l + 1) x / (l + 1 - m), which decreases with l; then
+/// S(L - 1) = S(L) + binom(L, m) x^(L-m).
+void tail_series(int Lmax, int m, double x, double* S) {
+    if (x == 0.0) {
+        for (int L = 0; L <= Lmax; ++L) S[L] = L < m ? 1.0 : 0.0;
+        return;
+    }
+    const int l0 = std::max(Lmax + 1, m);
+    const double first =
+        std::exp(std::lgamma(l0 + 1.0) - std::lgamma(m + 1.0) - std::lgamma(l0 - m + 1.0) + (l0 - m) * std::log(x));
+    double term = first;
+    double sum = 0.0;
+    for (int l = l0;; ++l) {
+        sum += term;
+        const double ratio = (l + 1.0) * x / (l + 1.0 - m);
+        if (ratio < 1.0 && term <= std::numeric_limits<double>::epsilon() * sum) {
+            sum += term * ratio / (1.0 - ratio);
+            break;
+        }
+        term *= ratio;
+    }
+    S[Lmax] = sum;
+    // t_L = binom(L, m) x^(L-m) for L = m .. Lmax from t_m = 1, t_{L+1} = t_L (L + 1) x / (L + 1 - m);
+    // S(L - 1) = S(L) + t_L.
+    std::array<double, SiteField::kMaxOrder + 1> t{};
+    if (m <= Lmax) {
+        t[m] = 1.0;
+        for (int L = m; L < Lmax; ++L) t[L + 1] = t[L] * (L + 1.0) * x / (L + 1.0 - m);
+    }
+    for (int L = Lmax; L > 0; --L) S[L - 1] = S[L] + (L >= m ? t[L] : 0.0);
+}
+
+}  // namespace
+
+SiteFieldHermite::SiteFieldHermite(int n) : nmax(n) {
+    const int D = nmax + 1;
+    index.assign(D * D * D, -1);
+    for (int L = 0; L <= nmax; ++L)
+        for (const auto& c : mdintegrals::generate_am_components_cca(L)) {
+            index[(c[0] * D + c[1]) * D + c[2]] = tuv.size();
+            tuv.push_back(c);
+        }
+    const size_t ntuv = tuv.size();
+    axis.assign(ntuv, 0);
+    m1.assign(ntuv, -1);
+    m2.assign(ntuv, -1);
+    coef.assign(ntuv, 0);
+    for (size_t c = 1; c < ntuv; ++c) {
+        const auto& x = tuv[c];
+        const int a = x[0] > 0 ? 0 : (x[1] > 0 ? 1 : 2);
+        auto lower = [&](int by) {
+            std::array<int, 3> y = x;
+            y[a] -= by;
+            return index[(y[0] * D + y[1]) * D + y[2]];
+        };
+        axis[c] = a;
+        m1[c] = lower(1);
+        coef[c] = x[a] - 1;
+        if (x[a] >= 2) m2[c] = lower(2);
+    }
+    raise.assign(ntuv, {-1, -1, -1});
+    for (size_t c = 0; c < ntuv; ++c) {
+        const auto& x = tuv[c];
+        if (x[0] + x[1] + x[2] == nmax) continue;
+        for (int a = 0; a < 3; ++a) {
+            std::array<int, 3> y = x;
+            ++y[a];
+            raise[c][a] = index[(y[0] * D + y[1]) * D + y[2]];
+        }
+    }
+    // d/dx = (D+ + D-)/2, d/dy = (D+ - D-)/(2i), D+^p D-^q d/dz^v R_lm = (-1)^q R_{l-p-q-v, m+p-q}.
+    for (const auto& c : tuv) {
+        const int t = c[0], u = c[1], n = c[0] + c[1] + c[2];
+        // poly[p]: coefficient of D+^p D-^(k - p) after k factors (D+ + D-)/2 (t of them), then
+        // (D+ - D-)/(2i) = -i/2 (D+ - D-) (u of them).
+        std::vector<Complex> poly(1, 1.0);
+        for (int f = 0; f < t + u; ++f) {
+            const Complex plus = f < t ? Complex(0.5, 0.0) : Complex(0.0, -0.5);
+            const Complex minus = f < t ? Complex(0.5, 0.0) : Complex(0.0, 0.5);
+            std::vector<Complex> next(poly.size() + 1, 0.0);
+            for (size_t p = 0; p < poly.size(); ++p) {
+                next[p + 1] += poly[p] * plus;
+                next[p] += poly[p] * minus;
+            }
+            poly.swap(next);
+        }
+        std::vector<Complex> lad(2 * n + 1, 0.0);
+        const int k = t + u;
+        for (int p = 0; p <= k; ++p) {
+            const int q = k - p;
+            lad[p - q + n] += poly[p] * (q % 2 ? -1.0 : 1.0);
+        }
+        ladder.push_back(std::move(lad));
+    }
+}
+
+void SiteFieldHermite::potentials(int n, const double* PC, double* R) const {
+    const size_t stride = tuv.size();
+    const double inv = 1.0 / std::sqrt(PC[0] * PC[0] + PC[1] * PC[1] + PC[2] * PC[2]);
+    const double inv2 = inv * inv;
+    // R^(j)_000 = (-1)^j (2j - 1)!! / |PC|^(2j + 1).
+    double base = inv;
+    for (int j = 0; j <= n; ++j) {
+        R[j * stride] = base;
+        base *= -(2 * j + 1) * inv2;
+    }
+    for (int j = n - 1; j >= 0; --j) {
+        double* Rj = R + j * stride;
+        const double* Rup = R + (j + 1) * stride;
+        const int last = count(n - j);
+        for (int c = 1; c < last; ++c) {
+            const int k2 = m2[c];
+            Rj[c] = PC[axis[c]] * Rup[m1[c]] + (k2 >= 0 ? coef[c] * Rup[k2] : 0.0);
+        }
+    }
+}
+
+SiteWorkList SiteWorkList::whole(const std::vector<std::pair<int, int>>& pairs, size_t nsite) {
+    SiteWorkList work;
+    work.pairs = pairs;
+    work.offset.reserve(pairs.size() + 1);
+    if (nsite > 0) work.ranges.reserve(pairs.size());
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        if (nsite > 0) work.ranges.emplace_back(0, nsite);
+        work.offset.push_back(work.ranges.size());
+    }
+    return work;
+}
+
+SiteField::SiteField(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites, int max_derivative)
+    : basis_(basis),
+      factory_(std::make_shared<IntegralFactory>(basis, basis, basis, basis)),
+      max_derivative_(max_derivative),
+      nsite_(sites->nrow()),
+      nmax_(2 * basis->max_am() + max_derivative),
+      hermite_(2 * basis->max_am() + max_derivative) {
+    const auto start = std::chrono::steady_clock::now();
+    if (max_derivative != 0 && max_derivative != 1)
+        throw PSIEXCEPTION("SiteField: max_derivative must be 0 or 1.");
+    check_site_batch(*basis, sites, {});
+    if (basis->max_nprimitive() >= kWhole)
+        throw PSIEXCEPTION("SiteField: a shell has more primitives than the screening data can index.");
+    for (int n = 0; n <= nmax_; ++n) t0_.push_back(asymptotic_threshold(n, kAsymptotic));
+    pure_tables();
+    sort_sites(sites);
+    screen();
+    classify();
+    build_tree();
+    build_items();
+    construction_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+SiteField::~SiteField() = default;
+
+void SiteField::pure_tables() {
+    // Cartesian-to-pure coefficients of the factory's spherical transforms.
+    for (int l = 0; l <= basis_->max_am(); ++l) {
+        const SphericalTransform* transform = factory_->spherical_transform(l);
+        const int ncart = (l + 1) * (l + 2) / 2;
+        std::vector<double> C((2 * l + 1) * ncart, 0.0);
+        for (int c = 0; c < transform->n(); ++c)
+            C[transform->pureindex(c) * ncart + transform->cartindex(c)] += transform->coef(c);
+        pure_.push_back(std::move(C));
+    }
+}
+
+void SiteField::to_cartesian(size_t n, const double* Xg, size_t stride, size_t m, double* tmp, double* Xc) const {
+    const auto& sP = basis_->shell(kept_[n].first);
+    const auto& sQ = basis_->shell(kept_[n].second);
+    const int nP = sP.nfunction(), nQ = sQ.nfunction();
+    const int cP = sP.ncartesian(), cQ = sQ.ncartesian();
+    const bool pP = sP.is_pure() && sP.am() > 0;
+    const bool pQ = sQ.is_pure() && sQ.am() > 0;
+    const double* CP = pure_[sP.am()].data();
+    const double* CQ = pure_[sQ.am()].data();
+    for (size_t k = 0; k < m; ++k) {
+        const double* X = Xg + k * stride;
+        // tmp[a][c2] = sum_b X[a][b] C_Q[b][c2]
+        for (int a = 0; a < nP; ++a)
+            for (int c2 = 0; c2 < cQ; ++c2) {
+                double sum = 0.0;
+                if (pQ)
+                    for (int b = 0; b < nQ; ++b) sum += X[a * nQ + b] * CQ[b * cQ + c2];
+                else
+                    sum = X[a * nQ + c2];
+                tmp[a * cQ + c2] = sum;
+            }
+        // Xc[c1][c2] = sum_a C_P[a][c1] tmp[a][c2]
+        for (int c1 = 0; c1 < cP; ++c1)
+            for (int c2 = 0; c2 < cQ; ++c2) {
+                double sum = 0.0;
+                if (pP)
+                    for (int a = 0; a < nP; ++a) sum += CP[a * cP + c1] * tmp[a * cQ + c2];
+                else
+                    sum = tmp[c1 * cQ + c2];
+                Xc[(c1 * cQ + c2) * m + k] = sum;
+            }
+    }
+}
+
+void SiteField::to_pure(size_t n, const double* Vc, size_t m, double* tmp, double* Vg, size_t stride) const {
+    const auto& sP = basis_->shell(kept_[n].first);
+    const auto& sQ = basis_->shell(kept_[n].second);
+    const int nP = sP.nfunction(), nQ = sQ.nfunction();
+    const int cP = sP.ncartesian(), cQ = sQ.ncartesian();
+    const bool pP = sP.is_pure() && sP.am() > 0;
+    const bool pQ = sQ.is_pure() && sQ.am() > 0;
+    const double* CP = pure_[sP.am()].data();
+    const double* CQ = pure_[sQ.am()].data();
+    for (size_t k = 0; k < m; ++k) {
+        // tmp[a][c2] = sum_c1 C_P[a][c1] Vc[c1][c2]
+        for (int a = 0; a < nP; ++a)
+            for (int c2 = 0; c2 < cQ; ++c2) {
+                double sum = 0.0;
+                if (pP)
+                    for (int c1 = 0; c1 < cP; ++c1) sum += CP[a * cP + c1] * Vc[(c1 * cQ + c2) * m + k];
+                else
+                    sum = Vc[(a * cQ + c2) * m + k];
+                tmp[a * cQ + c2] = sum;
+            }
+        // V[a][b] = sum_c2 tmp[a][c2] C_Q[b][c2]
+        double* V = Vg + k * stride;
+        for (int a = 0; a < nP; ++a)
+            for (int b = 0; b < nQ; ++b) {
+                double sum = 0.0;
+                if (pQ)
+                    for (int c2 = 0; c2 < cQ; ++c2) sum += tmp[a * cQ + c2] * CQ[b * cQ + c2];
+                else
+                    sum = tmp[a * cQ + b];
+                V[a * nQ + b] = sum;
+            }
+    }
+}
+
+void SiteField::sort_sites(const SharedMatrix& sites) {
+    // Morton code of the site position quantised to 21 bits per axis in the bounding box (one scale for the
+    // three axes); a box of zero extent (one site, coincident sites) gives code 0 for every site.
+    double** xyz = sites->pointer();
+    std::array<double, 3> lo{}, hi{};
+    for (int k = 0; k < 3; ++k) {
+        lo[k] = std::numeric_limits<double>::infinity();
+        hi[k] = -std::numeric_limits<double>::infinity();
+    }
+    for (size_t s = 0; s < nsite_; ++s)
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], xyz[s][k]);
+            hi[k] = std::max(hi[k], xyz[s][k]);
+        }
+    double extent = 0.0;
+    for (int k = 0; k < 3; ++k) extent = std::max(extent, nsite_ > 0 ? hi[k] - lo[k] : 0.0);
+    const double top = static_cast<double>((1u << 21) - 1);
+    const double scale = extent > 0.0 ? top / extent : 0.0;
+    std::vector<std::uint64_t> code(nsite_);
+    for (size_t s = 0; s < nsite_; ++s) {
+        std::uint64_t c = 0;
+        for (int k = 0; k < 3; ++k)
+            c |= spread_bits(static_cast<std::uint64_t>(std::min(top, (xyz[s][k] - lo[k]) * scale))) << k;
+        code[s] = c;
+    }
+    order_.resize(nsite_);
+    std::iota(order_.begin(), order_.end(), 0);
+    std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return code[a] < code[b]; });
+    sorted_sites_ = std::make_shared<Matrix>("Sites in Morton order", nsite_, 3);
+    double** out = sorted_sites_->pointer();
+    for (size_t s = 0; s < nsite_; ++s) std::copy(xyz[order_[s]], xyz[order_[s]] + 3, out[s]);
+}
+
+void SiteField::screen() {
+    const BasisSet& basis = *basis_;
+    const int nshell = basis.nshell();
+    const bool derivative = max_derivative_ == 1;
+
+    // g_l = max over the pure functions of sum |Cartesian-to-pure coefficient|; 1 for Cartesian shells.
+    std::vector<double> g_pure(basis.max_am() + 1, 0.0);
+    for (int l = 0; l <= basis.max_am(); ++l) {
+        const SphericalTransform* transform = factory_->spherical_transform(l);
+        std::vector<double> sum(2 * l + 1, 0.0);
+        for (int c = 0; c < transform->n(); ++c) sum[transform->pureindex(c)] += std::fabs(transform->coef(c));
+        g_pure[l] = *std::max_element(sum.begin(), sum.end());
+    }
+
+    std::vector<ShellBound> shells(nshell);
+    for (int P = 0; P < nshell; ++P) {
+        const libint2::Shell& l2 = basis.l2_shell(P);
+        ShellBound& sb = shells[P];
+        sb.l = basis.shell(P).am();
+        sb.nprim = basis.shell(P).nprimitive();
+        sb.nfunction = basis.shell(P).nfunction();
+        sb.O = l2.O;
+        sb.alpha = l2.alpha.data();
+        sb.log_g = basis.shell(P).is_pure() ? std::log(g_pure[sb.l]) : 0.0;
+        sb.value_theta = sb.l == 0 ? kThetaZero : kTheta;
+        sb.nvalue = sb.l == 0 ? 1 : kNtheta;
+        sb.log_c.resize(sb.nprim);
+        sb.log_value.resize(sb.nprim * sb.nvalue);
+        sb.log_derivative.resize(sb.nprim * kNtheta);
+        sb.alpha_min = *std::min_element(l2.alpha.begin(), l2.alpha.end());
+        for (int i = 0; i < sb.nprim; ++i) {
+            const double alpha = sb.alpha[i];
+            sb.log_c[i] = std::log(std::fabs(l2.contr[0].coeff[i]));
+            for (int t = 0; t < sb.nvalue; ++t)
+                sb.log_value[i * sb.nvalue + t] = log_value_factor(sb.l, sb.value_theta[t], alpha);
+            for (int t = 0; t < kNtheta; ++t)
+                sb.log_derivative[i * kNtheta + t] = log_derivative_factor(sb.l, kTheta[t], alpha);
+            const double c = std::exp(sb.log_g + sb.log_c[i]);
+            sb.S += c * std::exp(log_value_factor(sb.l, kThetaPrefilter, alpha));
+            sb.S_derivative += c * std::exp(log_derivative_factor(sb.l, kThetaPrefilter, alpha));
+        }
+    }
+
+    auto pair_index = [](int P, int Q) { return static_cast<size_t>(P) * (P + 1) / 2 + Q; };
+    auto distance2 = [&](int P, int Q) {
+        double d2 = 0.0;
+        for (int k = 0; k < 3; ++k) d2 += (shells[P].O[k] - shells[Q].O[k]) * (shells[P].O[k] - shells[Q].O[k]);
+        return d2;
+    };
+    auto multiplicity = [&](int P, int Q) {
+        return (P == Q ? 1.0 : 2.0) * shells[P].nfunction * shells[Q].nfunction;
+    };
+    nshellpair_ = static_cast<size_t>(nshell) * (nshell + 1) / 2;
+    nprimpair_ = 0;
+    for (int P = 0; P < nshell; ++P)
+        for (int Q = 0; Q <= P; ++Q) nprimpair_ += static_cast<size_t>(shells[P].nprim) * shells[Q].nprim;
+
+    // Shell-pair prefilter: W_PQ = (2 - delta_PQ) n_P n_Q B_PQ; the shortest increasing prefix with
+    // sum <= kScreen becomes one drop candidate per shell pair.
+    std::vector<DropItem> candidates;
+    for (int P = 0; P < nshell; ++P)
+        for (int Q = 0; Q <= P; ++Q) {
+            const ShellBound& a = shells[P];
+            const ShellBound& b = shells[Q];
+            const double a1 = (1.0 - kThetaPrefilter) * a.alpha_min;
+            const double b1 = (1.0 - kThetaPrefilter) * b.alpha_min;
+            const double p = a1 + b1;
+            double S = a.S * b.S;
+            if (derivative) S += a.S_derivative * b.S + a.S * b.S_derivative;
+            const double W = multiplicity(P, Q) * S * 2.0 * M_PI / p * std::exp(-a1 * b1 / p * distance2(P, Q));
+            if (W <= kScreen) candidates.push_back({W, pair_index(P, Q), kWhole, kWhole});
+        }
+    auto by_weight = [](const DropItem& x, const DropItem& y) {
+        return std::tie(x.w, x.pair, x.i, x.j) < std::tie(y.w, y.pair, y.i, y.j);
+    };
+    std::sort(candidates.begin(), candidates.end(), by_weight);
+    {
+        double sum = 0.0;
+        size_t n = 0;
+        while (n < candidates.size() && sum + candidates[n].w <= kScreen) sum += candidates[n++].w;
+        candidates.resize(n);
+    }
+    std::vector<char> prefiltered(nshellpair_, 0);
+    for (const auto& item : candidates) prefiltered[item.pair] = 1;
+
+    // Primitive bounds w_k of the other shell pairs; a primitive pair whose lower bound (every theta at its
+    // most favourable end: the factors at theta = 1/2, the exponent at theta = 0) exceeds kScreen is kept
+    // without the theta minimisation, since it can never enter a dropped prefix.
+    const int nthreads = Process::environment.get_n_threads();
+    std::vector<std::vector<DropItem>> local(nthreads);
+#pragma omp parallel for schedule(dynamic) num_threads(nthreads)
+    for (int P = 0; P < nshell; ++P) {
+        int thread = 0;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+#endif
+        const ShellBound& a = shells[P];
+        for (int Q = 0; Q <= P; ++Q) {
+            const size_t index = pair_index(P, Q);
+            if (prefiltered[index]) continue;
+            const ShellBound& b = shells[Q];
+            const double ab2 = distance2(P, Q);
+            const double log_weight = std::log(multiplicity(P, Q)) + a.log_g + b.log_g;
+            for (int i = 0; i < a.nprim; ++i)
+                for (int j = 0; j < b.nprim; ++j) {
+                    const double alpha = a.alpha[i];
+                    const double beta = b.alpha[j];
+                    const double p = alpha + beta;
+                    const double log_pre = log_weight + a.log_c[i] + b.log_c[j];
+                    const double* va = &a.log_value[i * a.nvalue];
+                    const double* vb = &b.log_value[j * b.nvalue];
+                    const double lower = log_pre + va[a.nvalue - 1] + vb[b.nvalue - 1] + std::log(2.0 * M_PI / p) -
+                                         alpha * beta / p * ab2;
+                    if (lower > std::log(kScreen)) continue;
+                    double w = std::exp(log_pre + min_log_bound(alpha, a.value_theta, va, a.nvalue, beta,
+                                                                b.value_theta, vb, b.nvalue, ab2));
+                    if (derivative) {
+                        const double* da = &a.log_derivative[i * kNtheta];
+                        const double* db = &b.log_derivative[j * kNtheta];
+                        const double bra =
+                            min_log_bound(alpha, kTheta, da, kNtheta, beta, b.value_theta, vb, b.nvalue, ab2);
+                        const double ket =
+                            min_log_bound(alpha, a.value_theta, va, a.nvalue, beta, kTheta, db, kNtheta, ab2);
+                        w = std::max(w, std::exp(log_pre + bra) + std::exp(log_pre + ket));
+                    }
+                    if (w <= kScreen)
+                        local[thread].push_back(
+                            {w, index, static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
+                }
+        }
+    }
+    for (auto& items : local) candidates.insert(candidates.end(), items.begin(), items.end());
+
+    // Drop in increasing w while the dropped sum stays <= kScreen.
+    std::sort(candidates.begin(), candidates.end(), by_weight);
+    dropped_ = 0.0;
+    size_t ndrop = 0;
+    while (ndrop < candidates.size() && dropped_ + candidates[ndrop].w <= kScreen) dropped_ += candidates[ndrop++].w;
+    candidates.resize(ndrop);
+    std::sort(candidates.begin(), candidates.end(), [](const DropItem& x, const DropItem& y) {
+        return std::tie(x.pair, x.i, x.j) < std::tie(y.pair, y.i, y.j);
+    });
+
+    // Kept primitive pairs of every shell pair in the order P >= Q.
+    primitive_offset_.assign(1, 0);
+    size_t cursor = 0;
+    for (int P = 0; P < nshell; ++P)
+        for (int Q = 0; Q <= P; ++Q) {
+            const size_t index = pair_index(P, Q);
+            const size_t start = primitives_.size();
+            if (cursor < candidates.size() && candidates[cursor].pair == index && candidates[cursor].i == kWhole) {
+                ++cursor;
+                continue;
+            }
+            for (int i = 0; i < shells[P].nprim; ++i)
+                for (int j = 0; j < shells[Q].nprim; ++j) {
+                    if (cursor < candidates.size() && candidates[cursor].pair == index && candidates[cursor].i == i &&
+                        candidates[cursor].j == j) {
+                        ++cursor;
+                        continue;
+                    }
+                    primitives_.push_back({static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
+                }
+            if (primitives_.size() > start) {
+                kept_.emplace_back(P, Q);
+                primitive_offset_.push_back(primitives_.size());
+            }
+        }
+    primitives_.shrink_to_fit();
+}
+
+void SiteField::classify() {
+    const BasisSet& basis = *basis_;
+    const size_t nkept = kept_.size();
+    const size_t nblock = (nsite_ + kSiteBlock - 1) / kSiteBlock;
+
+    // Bounding spheres of the site blocks: centre of the bounding box, largest distance to it.
+    double** xyz = sorted_sites_->pointer();
+    blocks_.resize(nblock);
+    for (size_t b = 0; b < nblock; ++b) {
+        const size_t first = b * kSiteBlock;
+        const size_t last = std::min(nsite_, first + kSiteBlock);
+        std::array<double, 4>& sphere = blocks_[b];
+        for (int k = 0; k < 3; ++k) {
+            double lo = xyz[first][k], hi = xyz[first][k];
+            for (size_t s = first; s < last; ++s) {
+                lo = std::min(lo, xyz[s][k]);
+                hi = std::max(hi, xyz[s][k]);
+            }
+            sphere[k] = 0.5 * (lo + hi);
+        }
+        sphere[3] = 0.0;
+        for (size_t s = first; s < last; ++s) sphere[3] = std::max(sphere[3], distance(xyz[s], sphere.data()));
+    }
+
+    // Centres P_k of the kept primitive pairs; classical sphere of a kept pair: centre A and radius max_k r_k
+    // (one-centre) or C_PQ = (A + B)/2 and R_PQ = max_k (|P_k - C_PQ| + r_k) (two-centre),
+    // r_k = sqrt(T0(n_k + delta)/p_k).
+    centres_.resize(primitives_.size());
+    spheres_.resize(nkept);
+#pragma omp parallel for schedule(dynamic, 64) num_threads(Process::environment.get_n_threads())
+    for (size_t n = 0; n < nkept; ++n) {
+        const auto& s1 = basis.l2_shell(kept_[n].first);
+        const auto& s2 = basis.l2_shell(kept_[n].second);
+        const double t0 = t0_[s1.contr[0].l + s2.contr[0].l + max_derivative_];
+        const bool one_centre = basis.shell(kept_[n].first).ncenter() == basis.shell(kept_[n].second).ncenter();
+        std::array<double, 4>& sphere = spheres_[n];
+        for (int k = 0; k < 3; ++k) sphere[k] = one_centre ? s1.O[k] : 0.5 * (s1.O[k] + s2.O[k]);
+        double R = 0.0;
+        for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+            const double a = s1.alpha[primitives_[kk][0]];
+            const double b = s2.alpha[primitives_[kk][1]];
+            const double p = a + b;
+            for (int k = 0; k < 3; ++k) centres_[kk][k] = one_centre ? s1.O[k] : (a * s1.O[k] + b * s2.O[k]) / p;
+            R = std::max(R, (one_centre ? 0.0 : distance(centres_[kk].data(), sphere.data())) + std::sqrt(t0 / p));
+        }
+        sphere[3] = R;
+    }
+
+    // One-centre groups: the one-centre kept pairs of every atom by increasing radius, the prefix per block;
+    // Hermite offsets of the two-centre pairs.
+    const int natom = basis.molecule()->natom();
+    std::vector<int> group_of_atom(natom, -1);
+    hermite_offset_.assign(nkept, std::numeric_limits<size_t>::max());
+    hermite_size_ = 0;
+    for (size_t n = 0; n < nkept; ++n) {
+        const int A = basis.shell(kept_[n].first).ncenter();
+        if (A != basis.shell(kept_[n].second).ncenter()) {
+            const int order = basis.shell(kept_[n].first).am() + basis.shell(kept_[n].second).am();
+            hermite_offset_[n] = hermite_size_;
+            hermite_size_ += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(order);
+            continue;
+        }
+        if (group_of_atom[A] < 0) {
+            group_of_atom[A] = groups_.size();
+            groups_.push_back({A, {spheres_[n][0], spheres_[n][1], spheres_[n][2]}, {}, {}, {}, {}});
+        }
+        groups_[group_of_atom[A]].pairs.push_back(n);
+    }
+    for (auto& g : groups_) {
+        std::stable_sort(g.pairs.begin(), g.pairs.end(),
+                         [&](size_t x, size_t y) { return spheres_[x][3] < spheres_[y][3]; });
+        g.order.assign(1, 0);
+        for (size_t n : g.pairs) {
+            g.radius.push_back(spheres_[n][3]);
+            g.order.push_back(
+                std::max(g.order.back(), basis.shell(kept_[n].first).am() + basis.shell(kept_[n].second).am()));
+        }
+        g.prefix.resize(nblock);
+        for (size_t b = 0; b < nblock; ++b) {
+            const double d = distance(g.A.data(), blocks_[b].data()) - blocks_[b][3];
+            g.prefix[b] = std::upper_bound(g.radius.begin(), g.radius.end(), d) - g.radius.begin();
+        }
+    }
+}
+
+void SiteField::build_tree() {
+    const BasisSet& basis = *basis_;
+    // Two-centre pairs by extent class floor(log2 R_PQ); one root per class.
+    std::map<int, std::vector<size_t>> classes;
+    for (size_t n = 0; n < kept_.size(); ++n)
+        if (hermite_offset_[n] != std::numeric_limits<size_t>::max())
+            classes[static_cast<int>(std::floor(std::log2(spheres_[n][3])))].push_back(n);
+    for (const auto& item : classes) {
+        const size_t first = tree_pairs_.size();
+        tree_pairs_.insert(tree_pairs_.end(), item.second.begin(), item.second.end());
+        nodes_.push_back({{0.0, 0.0, 0.0}, 0.0, 0.0, first, tree_pairs_.size(), -1, 0, -1, 0, -1, -1});
+    }
+    // Breadth-first split at the centre of the bounding box of the pair centres: octants of a node are
+    // contiguous in tree_pairs_ and its children contiguous in nodes_. A node whose pairs all fall into one
+    // octant (extent of a few ulps, where the midpoint rounds to a bound) stays a leaf, so every child holds
+    // strictly fewer pairs than its parent and the splitting ends.
+    for (size_t N = 0; N < nodes_.size(); ++N) {
+        const size_t first = nodes_[N].first_pair, last = nodes_[N].last_pair;
+        std::array<double, 3> lo, hi;
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::numeric_limits<double>::infinity();
+            hi[k] = -std::numeric_limits<double>::infinity();
+        }
+        for (size_t i = first; i < last; ++i)
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], spheres_[tree_pairs_[i]][k]);
+                hi[k] = std::max(hi[k], spheres_[tree_pairs_[i]][k]);
+            }
+        double side = 0.0;
+        for (int k = 0; k < 3; ++k) side = std::max(side, hi[k] - lo[k]);
+        if (last - first <= kLeafPairs || side == 0.0) continue;
+        auto octant = [&](size_t n) {
+            int o = 0;
+            for (int k = 0; k < 3; ++k)
+                if (spheres_[n][k] > 0.5 * (lo[k] + hi[k])) o |= 1 << k;
+            return o;
+        };
+        std::stable_sort(tree_pairs_.begin() + first, tree_pairs_.begin() + last,
+                         [&](size_t x, size_t y) { return octant(x) < octant(y); });
+        if (octant(tree_pairs_[first]) == octant(tree_pairs_[last - 1])) continue;
+        nodes_[N].first_child = nodes_.size();
+        for (size_t i = first; i < last;) {
+            size_t j = i;
+            const int o = octant(tree_pairs_[i]);
+            while (j < last && octant(tree_pairs_[j]) == o) ++j;
+            nodes_.push_back({{0.0, 0.0, 0.0}, 0.0, 0.0, i, j, -1, 0, static_cast<int>(N), nodes_[N].level + 1, -1, -1});
+            i = j;
+        }
+        nodes_[N].nchild = nodes_.size() - nodes_[N].first_child;
+    }
+
+    // Node geometry and B_m(N) over the kept primitive pairs of its pairs: b_m(k) = a_{m - delta}(k) +
+    // delta a'_m(k), a_n(k) = (2 - delta_PQ) sum_ab sum_{|tuv| = n} |H^{ab,k}_tuv|, a'_m(k) the largest over the
+    // six derivative distributions of (2 - delta_PQ) sum_ab sum_{|tuv| = m} |G^{ab,k}_tuv|, with the pure
+    // transform of the Cartesian H and G; A_0(N) = sum_k a_0(k).
+    const size_t nnode = nodes_.size();
+    const int nB = nmax_ + 1;
+    const int delta = max_derivative_;
+    node_B_.assign(nnode * nB, 0.0);
+    node_A0_.assign(nnode, 0.0);
+    std::vector<double> prim_B(primitives_.size() * nB, 0.0), prim_A0(primitives_.size(), 0.0);
+    const int max_am = basis.max_am();
+    const auto cca = cca_components(max_am);
+    const size_t ncart = (max_am + 1) * (max_am + 2) / 2;
+    const size_t npair = ShellPairRange::max_size(basis);
+    const int D = nmax_ + 1;
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        HermiteE E(max_am + 1);
+        const size_t nt_max = SiteFieldHermite::count(nmax_);
+        std::vector<double> Hc(6 * ncart * ncart * nt_max), Hp(npair * nt_max), tmp(ncart * ncart);
+        std::vector<double> sums(6 * nB);
+#pragma omp for schedule(dynamic, 16)
+        for (size_t i = 0; i < tree_pairs_.size(); ++i) {
+            const size_t n = tree_pairs_[i];
+            const auto [P, Q] = kept_[n];
+            const auto& s1 = basis.l2_shell(P);
+            const auto& s2 = basis.l2_shell(Q);
+            const int order = s1.contr[0].l + s2.contr[0].l;
+            const size_t nt = SiteFieldHermite::count(order);
+            const size_t ntd = SiteFieldHermite::count(order + 1);
+            const size_t nab = basis.shell(P).nfunction() * basis.shell(Q).nfunction();
+            const size_t ncc = static_cast<size_t>(s1.cartesian_size()) * s2.cartesian_size();
+            const double mult = P == Q ? 1.0 : 2.0;
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                double* b = &prim_B[kk * nB];
+                std::fill(Hc.begin(), Hc.begin() + ncc * nt, 0.0);
+                for_each_hermite(s1, s2, primitives_[kk][0], primitives_[kk][1], centres_[kk], cca, hermite_.index, D,
+                                 E, [&](int cc, int c, double h) { Hc[cc * nt + c] += h; });
+                to_pure(n, Hc.data(), nt, tmp.data(), Hp.data(), nab);
+                for (size_t c = 0; c < nt; ++c) {
+                    const auto& x = hermite_.tuv[c];
+                    double sum = 0.0;
+                    for (size_t ab = 0; ab < nab; ++ab) sum += std::fabs(Hp[c * nab + ab]);
+                    b[x[0] + x[1] + x[2] + delta] += mult * sum;
+                    if (c == 0) prim_A0[kk] = mult * sum;
+                }
+                if (delta == 0) continue;
+                std::fill(Hc.begin(), Hc.begin() + 6 * ncc * ntd, 0.0);
+                for_each_hermite_derivative(
+                    s1, s2, primitives_[kk][0], primitives_[kk][1], centres_[kk], cca, hermite_.index, D, E,
+                    [&](int cc, int d, int c, double g) { Hc[(d * ncc + cc) * ntd + c] += g; });
+                std::fill(sums.begin(), sums.end(), 0.0);
+                for (int d = 0; d < 6; ++d) {
+                    to_pure(n, &Hc[d * ncc * ntd], ntd, tmp.data(), Hp.data(), nab);
+                    for (size_t c = 0; c < ntd; ++c) {
+                        const auto& x = hermite_.tuv[c];
+                        double sum = 0.0;
+                        for (size_t ab = 0; ab < nab; ++ab) sum += std::fabs(Hp[c * nab + ab]);
+                        sums[d * nB + x[0] + x[1] + x[2]] += mult * sum;
+                    }
+                }
+                for (int mo = 0; mo < nB; ++mo) {
+                    double largest = 0.0;
+                    for (int d = 0; d < 6; ++d) largest = std::max(largest, sums[d * nB + mo]);
+                    b[mo] += largest;
+                }
+            }
+        }
+    }
+#pragma omp parallel for schedule(dynamic, 4) num_threads(Process::environment.get_n_threads())
+    for (size_t N = 0; N < nnode; ++N) {
+        TreeNode& node = nodes_[N];
+        std::array<double, 3> lo, hi;
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::numeric_limits<double>::infinity();
+            hi[k] = -std::numeric_limits<double>::infinity();
+        }
+        for (size_t i = node.first_pair; i < node.last_pair; ++i) {
+            const size_t n = tree_pairs_[i];
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
+                for (int k = 0; k < 3; ++k) {
+                    lo[k] = std::min(lo[k], centres_[kk][k]);
+                    hi[k] = std::max(hi[k], centres_[kk][k]);
+                }
+        }
+        for (int k = 0; k < 3; ++k) node.C[k] = 0.5 * (lo[k] + hi[k]);
+        node.rho = node.lambda = 0.0;
+        for (size_t i = node.first_pair; i < node.last_pair; ++i) {
+            const size_t n = tree_pairs_[i];
+            const auto& s1 = basis.l2_shell(kept_[n].first);
+            const auto& s2 = basis.l2_shell(kept_[n].second);
+            const double t0 = t0_[s1.contr[0].l + s2.contr[0].l + max_derivative_];
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                const double d = distance(centres_[kk].data(), node.C.data());
+                const double p = s1.alpha[primitives_[kk][0]] + s2.alpha[primitives_[kk][1]];
+                node.rho = std::max(node.rho, d);
+                node.lambda = std::max(node.lambda, d + std::sqrt(t0 / p));
+                for (int mo = 0; mo < nB; ++mo) node_B_[N * nB + mo] += prim_B[kk * nB + mo];
+                node_A0_[N] += prim_A0[kk];
+            }
+        }
+    }
+    for (size_t N = 0; N < nnode; ++N) {
+        if (nodes_[N].nchild == 0) leaves_.push_back(N);
+        if (nodes_[N].parent < 0) roots_.push_back(N);
+    }
+}
+
+int SiteField::far_order(int N, size_t b, double cost_limit) const {
+    const TreeNode& node = nodes_[N];
+    const double R = distance(node.C.data(), blocks_[b].data()) - blocks_[b][3];
+    if (R < node.lambda) return -1;
+    // sum_m B_m m! R^(delta - m) S(L, m, rho/R) <= kFarEps A_0 for the smallest L <= kMaxOrder.
+    const int nB = nmax_ + 1;
+    const double* B = &node_B_[N * nB];
+    const double x = node.rho / R;
+    // The term m = delta alone is >= A_0 x^(L + 1 - delta) at order L (B_delta >= A_0): no order can pass
+    // unless x^(kMaxOrder + 1 - delta) <= kFarEps (this also keeps x <= 0.33 below), and an accepted L has
+    // L >= ln(kFarEps)/ln(x) - 1 + delta, so no order is cheaper than cost_limit when that bound is not.
+    if (!(std::pow(x, kMaxOrder + 1 - max_derivative_) <= kFarEps)) return -1;
+    if (x > 0.0) {
+        const int lowest =
+            std::max(0, static_cast<int>(std::ceil(std::log(kFarEps) / std::log(x) - 1.0 + max_derivative_ - 1e-9)));
+        if (!(kFarCost * packed_size(lowest) < cost_limit)) return -1;
+    }
+    std::array<double, kMaxOrder + 1> tail{}, S{};
+    double factor = max_derivative_ == 1 ? R : 1.0;
+    for (int mo = 0; mo < nB; ++mo) {
+        const double fact = std::tgamma(mo + 1.0);
+        if (B[mo] > 0.0) {
+            tail_series(kMaxOrder, mo, x, S.data());
+            for (int L = 0; L <= kMaxOrder; ++L) tail[L] += B[mo] * fact * factor * S[L];
+        }
+        factor /= R;
+    }
+    const double target = kFarEps * node_A0_[N];
+    if (!(tail[kMaxOrder] <= target)) return -1;
+    int L = kMaxOrder;
+    while (L > 0 && tail[L - 1] <= target) --L;
+    return L;
+}
+
+void SiteField::build_items() {
+    const size_t nblock = blocks_.size();
+    const size_t nnode = nodes_.size();
+    // Cost per site of a pair on the classical and near levels (cost model, see kFarCost).
+    std::vector<double> classical_cost(kept_.size()), near_cost(kept_.size());
+    for (size_t n = 0; n < kept_.size(); ++n) {
+        const auto& sP = basis_->shell(kept_[n].first);
+        const auto& sQ = basis_->shell(kept_[n].second);
+        classical_cost[n] = kClassicalCost * (primitive_offset_[n + 1] - primitive_offset_[n]) *
+                            SiteFieldHermite::count(sP.am() + sQ.am());
+        near_cost[n] = kNearCost * sP.nprimitive() * sQ.nprimitive() * sP.nfunction() * sQ.nfunction();
+    }
+    // Per block, from the roots down (each node with its far order L, -1 when not far, cost
+    // kFarCost (L + 1)^2): a leaf takes far when it is cheaper than its pairs on the classical or near level,
+    // else it is a (leaf, block) item; an internal far node is taken when its cost does not exceed the sum over
+    // its children of a leaf child's cheapest level or an internal child's far cost (infinite when not far);
+    // otherwise, and for an internal node that is not far, its children are visited.
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> far(nblock);
+    std::vector<std::vector<std::uint32_t>> leaf_items(nblock);
+    std::vector<size_t> visited(nblock, 0);
+    auto cost = [](int L) { return L >= 0 ? kFarCost * packed_size(L) : std::numeric_limits<double>::infinity(); };
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        std::vector<std::pair<int, int>> stack;
+        std::vector<int> order;
+#pragma omp for schedule(dynamic, 4)
+        for (size_t b = 0; b < nblock; ++b) {
+            auto pairs_cost = [&](int N) {
+                double below = 0.0;
+                for (size_t p = nodes_[N].first_pair; p < nodes_[N].last_pair; ++p) {
+                    const size_t n = tree_pairs_[p];
+                    const auto& sp = spheres_[n];
+                    below +=
+                        distance(sp.data(), blocks_[b].data()) - blocks_[b][3] >= sp[3] ? classical_cost[n] : near_cost[n];
+                }
+                return below;
+            };
+            stack.clear();
+            for (auto it = roots_.rbegin(); it != roots_.rend(); ++it) stack.emplace_back(*it, far_order(*it, b));
+            visited[b] += roots_.size();
+            while (!stack.empty()) {
+                const auto [N, L] = stack.back();
+                stack.pop_back();
+                const TreeNode& node = nodes_[N];
+                if (node.nchild == 0) {
+                    if (L >= 0 && cost(L) < pairs_cost(N))
+                        far[b].emplace_back(N, L);
+                    else
+                        leaf_items[b].push_back(N);
+                    continue;
+                }
+                // A leaf child takes far only below its pair cost, so its far order is searched below that cost.
+                order.resize(node.nchild);
+                double below = 0.0;
+                for (int i = 0; i < node.nchild; ++i) {
+                    const int c = node.first_child + i;
+                    if (nodes_[c].nchild == 0) {
+                        const double pc = pairs_cost(c);
+                        order[i] = far_order(c, b, pc);
+                        below += std::min(cost(order[i]), pc);
+                    } else {
+                        order[i] = far_order(c, b);
+                        below += cost(order[i]);
+                    }
+                }
+                visited[b] += node.nchild;
+                if (L >= 0 && cost(L) <= below) {
+                    far[b].emplace_back(N, L);
+                    continue;
+                }
+                for (int i = node.nchild - 1; i >= 0; --i) stack.emplace_back(node.first_child + i, order[i]);
+            }
+        }
+    }
+    visited_ = std::accumulate(visited.begin(), visited.end(), static_cast<size_t>(0));
+    far_offset_.assign(1, 0);
+    for (size_t b = 0; b < nblock; ++b) {
+        far_.insert(far_.end(), far[b].begin(), far[b].end());
+        far_offset_.push_back(far_.size());
+        for (const auto& [N, L] : far[b]) nodes_[N].lfar = std::max(nodes_[N].lfar, static_cast<int>(L));
+    }
+    // The same far items by node.
+    far_node_offset_.assign(nnode + 1, 0);
+    for (const auto& item : far_) ++far_node_offset_[item.first + 1];
+    for (size_t N = 0; N < nnode; ++N) far_node_offset_[N + 1] += far_node_offset_[N];
+    far_by_node_.resize(far_.size());
+    {
+        std::vector<size_t> fill(far_node_offset_.begin(), far_node_offset_.end() - 1);
+        for (size_t b = 0; b < nblock; ++b)
+            for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i)
+                far_by_node_[fill[far_[i].first]++] = {static_cast<std::uint32_t>(b), far_[i].second};
+    }
+    // Active block ranges of every leaf.
+    std::vector<int> leaf_index(nnode, -1);
+    for (size_t i = 0; i < leaves_.size(); ++i) leaf_index[leaves_[i]] = i;
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> ranges(leaves_.size());
+    for (size_t b = 0; b < nblock; ++b)
+        for (std::uint32_t N : leaf_items[b]) {
+            auto& r = ranges[leaf_index[N]];
+            if (!r.empty() && r.back().second == b)
+                r.back().second = b + 1;
+            else
+                r.emplace_back(b, b + 1);
+        }
+    leaf_offset_.assign(1, 0);
+    for (const auto& r : ranges) {
+        leaf_ranges_.insert(leaf_ranges_.end(), r.begin(), r.end());
+        leaf_offset_.push_back(leaf_ranges_.size());
+    }
+    // Orders the moments of the traversals are needed to: max(lfar, lreq of the parent); parents come before
+    // children. Stored per pass: (lfar + 1)^2 for the nodes with far items.
+    for (size_t N = 0; N < nnode; ++N) {
+        const int up = nodes_[N].parent >= 0 ? nodes_[nodes_[N].parent].lreq : -1;
+        nodes_[N].lreq = std::max(nodes_[N].lfar, up);
+        if (nodes_[N].lreq >= 0 && up < 0) tops_.push_back(N);
+    }
+    moment_offset_.assign(1, 0);
+    for (size_t N = 0; N < nnode; ++N)
+        moment_offset_.push_back(moment_offset_.back() + (nodes_[N].lfar >= 0 ? packed_size(nodes_[N].lfar) : 0));
+    far_.shrink_to_fit();
+    leaf_ranges_.shrink_to_fit();
+}
+
+SiteFieldStats SiteField::stats() const {
+    SiteFieldStats s{};
+    s.shell_pairs = nshellpair_;
+    s.primitive_pairs = nprimpair_;
+    s.kept_shell_pairs = kept_.size();
+    s.kept_primitive_pairs = primitives_.size();
+    s.dropped_bound = dropped_;
+    s.sites = nsite_;
+    s.blocks = blocks_.size();
+    s.nodes = nodes_.size();
+    s.leaves = leaves_.size();
+    s.bytes_sites = nsite_ * 3 * sizeof(double) + order_.capacity() * sizeof(size_t);
+    s.bytes_primitives = primitives_.capacity() * sizeof(primitives_[0]) +
+                         primitive_offset_.capacity() * sizeof(size_t) + kept_.capacity() * sizeof(kept_[0]);
+    s.bytes_work = far_.capacity() * sizeof(far_[0]) + far_by_node_.capacity() * sizeof(far_by_node_[0]) +
+                   (far_offset_.capacity() + far_node_offset_.capacity() + leaf_offset_.capacity()) * sizeof(size_t) +
+                   leaf_ranges_.capacity() * sizeof(leaf_ranges_[0]);
+    s.bytes_classical = centres_.capacity() * sizeof(centres_[0]) + blocks_.capacity() * sizeof(blocks_[0]) +
+                        spheres_.capacity() * sizeof(spheres_[0]) + hermite_offset_.capacity() * sizeof(size_t);
+    s.bytes_tree = nodes_.capacity() * sizeof(TreeNode) +
+                   (node_B_.capacity() + node_A0_.capacity()) * sizeof(double) +
+                   tree_pairs_.capacity() * sizeof(size_t) + moment_offset_.capacity() * sizeof(size_t) +
+                   (leaves_.capacity() + roots_.capacity() + tops_.capacity()) * sizeof(int);
+    s.hermite_doubles = hermite_size_;
+    for (const auto& g : groups_) {
+        s.bytes_classical += g.pairs.capacity() * sizeof(size_t) + g.radius.capacity() * sizeof(double) +
+                             g.order.capacity() * sizeof(int) + g.prefix.capacity() * sizeof(std::uint32_t);
+        const size_t count = g.prefix.empty() ? 0 : *std::max_element(g.prefix.begin(), g.prefix.end());
+        s.hermite_doubles += (count + 1) * SiteFieldHermite::count(g.order.back());
+    }
+    s.moment_doubles = moment_offset_.back();
+    // Moments held by one traversal path: every node on it with the moments of its children.
+    {
+        std::vector<size_t> path(nodes_.size(), 0);
+        for (size_t N = 0; N < nodes_.size(); ++N) {
+            const TreeNode& node = nodes_[N];
+            if (node.lreq < 0) continue;
+            size_t own = packed_size(node.lreq);
+            for (int c = node.first_child; c < node.first_child + node.nchild; ++c)
+                own += nodes_[c].lreq >= 0 ? packed_size(nodes_[c].lreq) : 0;
+            path[N] = own + (node.parent >= 0 ? path[node.parent] : 0);
+            s.moment_stack_doubles = std::max(s.moment_stack_doubles, path[N]);
+        }
+    }
+    s.visited_nodes = visited_;
+    auto block_sites = [&](size_t b) { return std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock; };
+    double order_sum = 0.0;
+    for (size_t b = 0; b < blocks_.size(); ++b)
+        for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
+            const int N = far_[i].first;
+            const TreeNode& node = nodes_[N];
+            ++s.far_items;
+            order_sum += far_[i].second;
+            s.far_node_sites += block_sites(b);
+            s.far_pair_sites += (node.last_pair - node.first_pair) * block_sites(b);
+            const double R = distance(node.C.data(), blocks_[b].data()) - blocks_[b][3];
+            s.far_gradient_scale += block_sites(b) * node_A0_[N] / std::pow(R, 1 + max_derivative_);
+        }
+    s.far_mean_order = s.far_items > 0 ? order_sum / s.far_items : 0.0;
+    for (size_t i = 0; i < leaves_.size(); ++i) {
+        const TreeNode& node = nodes_[leaves_[i]];
+        for (size_t r = leaf_offset_[i]; r < leaf_offset_[i + 1]; ++r)
+            for (size_t b = leaf_ranges_[r].first; b < leaf_ranges_[r].second; ++b)
+                for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                    const auto& sp = spheres_[tree_pairs_[p]];
+                    if (distance(sp.data(), blocks_[b].data()) - blocks_[b][3] >= sp[3])
+                        s.classical_pair_sites += block_sites(b);
+                    else
+                        s.near_pair_sites += block_sites(b);
+                }
+    }
+    for (const auto& g : groups_)
+        for (size_t b = 0; b < blocks_.size(); ++b) {
+            s.centre_pair_sites += g.prefix[b] * block_sites(b);
+            s.near_pair_sites += (g.pairs.size() - g.prefix[b]) * block_sites(b);
+            if (g.prefix[b] > 0) s.centre_group_sites += block_sites(b);
+        }
+    s.construction_seconds = construction_seconds_;
+    return s;
+}
+
+void SiteField::hermite_densities(const std::vector<SharedMatrix>& X, std::vector<double>& D2,
+                                  std::vector<std::vector<double>>& DG) const {
+    const size_t m = X.size();
+    const int max_am = basis_->max_am();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ncart = (max_am + 1) * (max_am + 2) / 2;
+    const int D = nmax_ + 1;
+    const auto cca = cca_components(max_am);
+    D2.assign(hermite_size_ * m, 0.0);
+    DG.resize(groups_.size());
+    for (size_t g = 0; g < groups_.size(); ++g) {
+        const size_t count = *std::max_element(groups_[g].prefix.begin(), groups_[g].prefix.end());
+        DG[g].assign((count + 1) * SiteFieldHermite::count(groups_[g].order.back()) * m, 0.0);
+    }
+    const size_t nleaf = leaves_.size();
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        std::vector<double> Xg(m * npair), tmp(ncart * ncart), Xc(ncart * ncart * m);
+        HermiteE E(max_am);
+        // out[(k stride + c) m + x] += D^k_c(X_x) over the kept primitive pairs of kept pair n; stride 0 adds
+        // all of them into one (one-centre pairs share P_k = A).
+        auto contract = [&](size_t n, double* out, size_t stride) {
+            const auto [P, Q] = kept_[n];
+            const ShellPairRange range(*basis_, P, Q);
+            for (size_t x = 0; x < m; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
+            to_cartesian(n, Xg.data(), npair, m, tmp.data(), Xc.data());
+            const auto& s1 = basis_->l2_shell(P);
+            const auto& s2 = basis_->l2_shell(Q);
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                double* Dk = out + (kk - primitive_offset_[n]) * stride * m;
+                for_each_hermite(s1, s2, primitives_[kk][0], primitives_[kk][1], centres_[kk], cca, hermite_.index, D,
+                                 E, [&](int cc, int c, double h) {
+                                     for (size_t x = 0; x < m; ++x) Dk[c * m + x] += h * Xc[cc * m + x];
+                                 });
+            }
+        };
+#pragma omp for schedule(dynamic)
+        for (size_t u = 0; u < nleaf + groups_.size(); ++u) {
+            if (u < nleaf) {
+                const TreeNode& node = nodes_[leaves_[u]];
+                for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                    const size_t n = tree_pairs_[p];
+                    const int order = basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am();
+                    contract(n, &D2[hermite_offset_[n] * m], SiteFieldHermite::count(order));
+                }
+            } else {
+                const size_t g = u - nleaf;
+                const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
+                const size_t count = DG[g].size() / (nt * m) - 1;
+                for (size_t j = 0; j < count; ++j) {
+                    double* slot = &DG[g][(j + 1) * nt * m];
+                    contract(groups_[g].pairs[j], slot, 0);
+                    for (size_t i = 0; i < nt * m; ++i) slot[i] += slot[i - nt * m];
+                }
+            }
+        }
+    }
+}
+
+std::vector<std::vector<size_t>> SiteField::deal_units() const {
+    const size_t nleaf = leaves_.size();
+    auto pair_cost = [&](size_t n) {
+        const auto& sP = basis_->shell(kept_[n].first);
+        const auto& sQ = basis_->shell(kept_[n].second);
+        return static_cast<double>(sP.nprimitive()) * sQ.nprimitive() * sP.nfunction() * sQ.nfunction();
+    };
+    // Unit cost = (sites of its active blocks) x sum over its pairs of primitives x functions.
+    std::vector<double> cost(nleaf + groups_.size(), 0.0);
+    for (size_t i = 0; i < nleaf; ++i) {
+        double sites = 0.0, pairs = 0.0;
+        for (size_t r = leaf_offset_[i]; r < leaf_offset_[i + 1]; ++r)
+            sites += static_cast<double>(leaf_ranges_[r].second - leaf_ranges_[r].first) * kSiteBlock;
+        for (size_t p = nodes_[leaves_[i]].first_pair; p < nodes_[leaves_[i]].last_pair; ++p)
+            pairs += pair_cost(tree_pairs_[p]);
+        cost[i] = sites * pairs;
+    }
+    for (size_t g = 0; g < groups_.size(); ++g)
+        for (size_t n : groups_[g].pairs) cost[nleaf + g] += pair_cost(n) * nsite_;
+    return deal_by_cost(cost, Process::environment.get_n_threads());
+}
+
+void SiteField::unit_potentials(const std::vector<SharedMatrix>& X, const std::vector<double>& D2,
+                                const std::vector<std::vector<double>>& DG, double** phi) const {
+    const size_t m = X.size();
+    const int nthreads = Process::environment.get_n_threads();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ntot = hermite_.tuv.size();
+    const size_t nleaf = leaves_.size();
+    auto order_of = [&](size_t n) { return basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am(); };
+    const std::vector<std::vector<size_t>> share = deal_units();
+    std::vector<size_t> cursor(leaf_offset_.begin(), leaf_offset_.end() - 1);
+    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 0);
+    double** xyz = sorted_sites_->pointer();
+
+#pragma omp parallel num_threads(nthreads)
+    {
+        int thread = 0;
+        int team = 1;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+        team = omp_get_num_threads();
+#endif
+        auto state = engines.make();
+        std::vector<double> Xg(m * npair), acc(kSiteBlock * m, 0.0), R((nmax_ + 1) * ntot);
+        auto multipole = [&](size_t s, const double* P, int order, const double* Dk) {
+            const double PC[3] = {P[0] - xyz[s][0], P[1] - xyz[s][1], P[2] - xyz[s][2]};
+            hermite_.potentials(order, PC, R.data());
+            const int nt = SiteFieldHermite::count(order);
+            double* row = &acc[(s % kSiteBlock) * m];
+            for (int c = 0; c < nt; ++c)
+                for (size_t x = 0; x < m; ++x) row[x] -= Dk[c * m + x] * R[c];
+        };
+        auto near = [&](size_t n, size_t first, size_t last) {
+            const auto [P, Q] = kept_[n];
+            const ShellPairRange range(*basis_, P, Q);
+            for (size_t x = 0; x < m; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
+            engines.set_pair(state, P, Q);
+            for (size_t s = first; s < last; ++s) {
+                const auto& buffers = engines.compute(state, s - first);
+                double* row = &acc[(s % kSiteBlock) * m];
+                for (size_t x = 0; x < m; ++x) row[x] += block_dot(range.size(), &Xg[x * npair], buffers[0]);
+            }
+        };
+        for (size_t first = 0, b = 0; first < nsite_; first += kSiteBlock, ++b) {
+            const size_t last = std::min(nsite_, first + kSiteBlock);
+            engines.set_sites(state, xyz, first, last - first);
+            for (int mine_share = thread; mine_share < nthreads; mine_share += team) {
+                for (size_t u : share[mine_share]) {
+                    if (u < nleaf) {
+                        size_t& c = cursor[u];
+                        while (c < leaf_offset_[u + 1] && leaf_ranges_[c].second <= b) ++c;
+                        if (c == leaf_offset_[u + 1] || leaf_ranges_[c].first > b) continue;
+                        const TreeNode& node = nodes_[leaves_[u]];
+                        for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                            const size_t n = tree_pairs_[p];
+                            const auto& sp = spheres_[n];
+                            if (distance(sp.data(), blocks_[b].data()) - blocks_[b][3] < sp[3]) {
+                                near(n, first, last);
+                                continue;
+                            }
+                            const int order = order_of(n);
+                            const size_t nt = SiteFieldHermite::count(order);
+                            for (size_t s = first; s < last; ++s)
+                                for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
+                                    multipole(s, centres_[kk].data(), order,
+                                              &D2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
+                        }
+                    } else {
+                        const CentreGroup& g = groups_[u - nleaf];
+                        const size_t j = g.prefix[b];
+                        if (j > 0) {
+                            const size_t nt = SiteFieldHermite::count(g.order.back());
+                            for (size_t s = first; s < last; ++s)
+                                multipole(s, g.A.data(), g.order[j], &DG[u - nleaf][j * nt * m]);
+                        }
+                        for (size_t i = j; i < g.pairs.size(); ++i) near(g.pairs[i], first, last);
+                    }
+                }
+            }
+#pragma omp critical(site_field_unit_flush)
+            for (size_t s = first; s < last; ++s)
+                for (size_t x = 0; x < m; ++x) phi[order_[s]][x] += acc[(s - first) * m + x];
+            std::fill(acc.begin(), acc.end(), 0.0);
+        }
+    }
+}
+
+std::vector<double> SiteField::node_moments(int N, size_t m, const std::vector<double>& D2,
+                                            std::vector<double>& M) const {
+    const TreeNode& node = nodes_[N];
+    const int L = node.lreq;
+    std::vector<double> out(packed_size(L) * m, 0.0);
+    std::vector<Complex> R(packed_size(L));
+    if (node.nchild == 0) {
+        // P2M of the Hermite point multipoles of the kept primitive pairs of the leaf.
+        const int nmax = 2 * basis_->max_am();
+        std::vector<Complex> q((nmax + 1) * (2 * nmax + 1) * m);
+        for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+            const size_t n = tree_pairs_[p];
+            const int order = basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am();
+            const size_t nt = SiteFieldHermite::count(order);
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                const double a[3] = {centres_[kk][0] - node.C[0], centres_[kk][1] - node.C[1],
+                                     centres_[kk][2] - node.C[2]};
+                regular_harmonics(L, a, R.data());
+                moments_from_hermite(L, order, hermite_, &D2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m],
+                                     m, R.data(), q.data(), out.data());
+            }
+        }
+    } else {
+        // The children (lreq >= L) as tasks, then M2M of each to order L.
+        std::vector<std::vector<double>> child(node.nchild);
+        for (int i = 0; i < node.nchild; ++i) {
+#pragma omp task default(shared) firstprivate(i)
+            child[i] = node_moments(node.first_child + i, m, D2, M);
+        }
+#pragma omp taskwait
+        for (int i = 0; i < node.nchild; ++i) {
+            const TreeNode& c = nodes_[node.first_child + i];
+            const double d[3] = {c.C[0] - node.C[0], c.C[1] - node.C[1], c.C[2] - node.C[2]};
+            regular_harmonics(L, d, R.data());
+            moments_up(L, child[i].data(), m, R.data(), out.data());
+            std::vector<double>().swap(child[i]);
+        }
+    }
+    if (node.lfar >= 0) std::copy(out.begin(), out.begin() + packed_size(node.lfar) * m, &M[moment_offset_[N] * m]);
+    return out;
+}
+
+std::vector<double> SiteField::far_moments(size_t m, const std::vector<double>& D2) const {
+    std::vector<double> M(moment_offset_.back() * m, 0.0);
+    if (far_.empty()) return M;
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+#pragma omp single
+    for (int N : tops_) {
+#pragma omp task default(shared) firstprivate(N)
+        node_moments(N, m, D2, M);
+    }
+    return M;
+}
+
+void SiteField::far_potentials(size_t m, const std::vector<double>& M, double** phi) const {
+    if (far_.empty()) return;
+    const int nthreads = Process::environment.get_n_threads();
+    const int Lmax = kMaxOrder;
+    // phi_s -= <M_N, I(r_s - C_N)> over the far items of every block: one product per (node, block),
+    // (sites x (L + 1)^2) times ((L + 1)^2 x m); a block is owned by one thread.
+    double** xyz = sorted_sites_->pointer();
+#pragma omp parallel num_threads(nthreads)
+    {
+        std::vector<Complex> work(packed_size(Lmax));
+        std::vector<double> rows(kSiteBlock * packed_size(Lmax)), out(kSiteBlock * m);
+#pragma omp for schedule(dynamic)
+        for (size_t b = 0; b < blocks_.size(); ++b) {
+            if (far_offset_[b] == far_offset_[b + 1]) continue;
+            const size_t first = b * kSiteBlock;
+            const size_t count = std::min(nsite_, first + kSiteBlock) - first;
+            std::fill(out.begin(), out.end(), 0.0);
+            for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
+                const int N = far_[i].first;
+                const int L = far_[i].second;
+                const int nc = packed_size(L);
+                for (size_t s = 0; s < count; ++s) {
+                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
+                                         xyz[first + s][2] - nodes_[N].C[2]};
+                    packed_irregular(L, r, work.data(), &rows[s * nc], true);
+                }
+                C_DGEMM('N', 'N', count, m, nc, -1.0, rows.data(), nc, const_cast<double*>(&M[moment_offset_[N] * m]),
+                        m, 1.0, out.data(), m);
+            }
+            for (size_t s = 0; s < count; ++s)
+                for (size_t x = 0; x < m; ++x) phi[order_[first + s]][x] += out[s * m + x];
+        }
+    }
+}
+
+SharedMatrix SiteField::potentials(const std::vector<SharedMatrix>& X) const {
+    check_site_batch(*basis_, sorted_sites_, X);
+    const size_t m = X.size();
+    auto phi = std::make_shared<Matrix>("Site potentials", nsite_, m);
+    if (nsite_ == 0 || m == 0) return phi;
+    std::vector<double> D2;
+    std::vector<std::vector<double>> DG;
+    hermite_densities(X, D2, DG);
+    unit_potentials(X, D2, DG, phi->pointer());
+    far_potentials(m, far_moments(m, D2), phi->pointer());
+    return phi;
+}
+
+void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<SharedMatrix>& V, std::vector<double>& w2,
+                              std::vector<std::vector<double>>& G) const {
+    const size_t m = Q->ncol();
+    const int nthreads = Process::environment.get_n_threads();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ntot = hermite_.tuv.size();
+    const size_t nleaf = leaves_.size();
+    auto order_of = [&](size_t n) { return basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am(); };
+    const std::vector<std::vector<size_t>> share = deal_units();
+    std::vector<size_t> cursor(leaf_offset_.begin(), leaf_offset_.end() - 1);
+    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 0);
+    double** xyz = sorted_sites_->pointer();
+    double** Qp = Q->pointer();
+
+#pragma omp parallel num_threads(nthreads)
+    {
+        int thread = 0;
+        int team = 1;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+        team = omp_get_num_threads();
+#endif
+        auto state = engines.make();
+        std::vector<double> Vg(m * npair), R((nmax_ + 1) * ntot);
+        // wk[c m + x] += q_s,x T_c(P - r_s), c < count(order).
+        auto multipole = [&](size_t s, const double* P, int order, double* wk) {
+            const double PC[3] = {P[0] - xyz[s][0], P[1] - xyz[s][1], P[2] - xyz[s][2]};
+            hermite_.potentials(order, PC, R.data());
+            const double* q = Qp[order_[s]];
+            const int nt = SiteFieldHermite::count(order);
+            for (int c = 0; c < nt; ++c)
+                for (size_t x = 0; x < m; ++x) wk[c * m + x] += q[x] * R[c];
+        };
+        auto near = [&](size_t n, size_t first, size_t last) {
+            const auto [P, Qs] = kept_[n];
+            const ShellPairRange range(*basis_, P, Qs);
+            std::fill(Vg.begin(), Vg.end(), 0.0);
+            engines.set_pair(state, P, Qs);
+            for (size_t s = first; s < last; ++s) {
+                const auto& buffers = engines.compute(state, s - first);
+                const double* q = Qp[order_[s]];
+                for (size_t x = 0; x < m; ++x) block_axpy(range.size(), q[x], buffers[0], &Vg[x * npair]);
+            }
+            for (size_t x = 0; x < m; ++x) range.scatter(&Vg[x * npair], V[x]->pointer());
+        };
+        for (size_t first = 0, b = 0; first < nsite_; first += kSiteBlock, ++b) {
+            const size_t last = std::min(nsite_, first + kSiteBlock);
+            engines.set_sites(state, xyz, first, last - first);
+            for (int mine_share = thread; mine_share < nthreads; mine_share += team) {
+                for (size_t u : share[mine_share]) {
+                    if (u < nleaf) {
+                        size_t& c = cursor[u];
+                        while (c < leaf_offset_[u + 1] && leaf_ranges_[c].second <= b) ++c;
+                        if (c == leaf_offset_[u + 1] || leaf_ranges_[c].first > b) continue;
+                        const TreeNode& node = nodes_[leaves_[u]];
+                        for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                            const size_t n = tree_pairs_[p];
+                            const auto& sp = spheres_[n];
+                            if (distance(sp.data(), blocks_[b].data()) - blocks_[b][3] < sp[3]) {
+                                near(n, first, last);
+                                continue;
+                            }
+                            const int order = order_of(n);
+                            const size_t nt = SiteFieldHermite::count(order);
+                            for (size_t s = first; s < last; ++s)
+                                for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
+                                    multipole(s, centres_[kk].data(), order,
+                                              &w2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
+                        }
+                    } else {
+                        const CentreGroup& g = groups_[u - nleaf];
+                        const size_t j = g.prefix[b];
+                        if (j > 0) {
+                            const size_t nt = SiteFieldHermite::count(g.order.back());
+                            for (size_t s = first; s < last; ++s)
+                                multipole(s, g.A.data(), g.order[j], &G[u - nleaf][j * nt * m]);
+                        }
+                        for (size_t i = j; i < g.pairs.size(); ++i) near(g.pairs[i], first, last);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void SiteField::node_locals(int N, size_t m, std::vector<double>& W, const std::vector<double>& Wfar,
+                            std::vector<double>& w, const std::vector<size_t>& offset, int raise) const {
+    const TreeNode& node = nodes_[N];
+    const int L = node.lreq;
+    std::vector<Complex> R(packed_size(L));
+    // W (order L) = inherited part + the far items of N (order lfar <= L, a prefix of the packed table).
+    if (node.lfar >= 0)
+        for (size_t i = 0; i < static_cast<size_t>(packed_size(node.lfar)) * m; ++i) W[i] += Wfar[moment_offset_[N] * m + i];
+    if (node.nchild == 0) {
+        // L2P into the Hermite potentials (order n_k + raise) of the kept primitive pairs of the leaf.
+        std::vector<Complex> g((nmax_ + 1) * (2 * nmax_ + 1) * m);
+        for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+            const size_t n = tree_pairs_[p];
+            const int order = basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am() + raise;
+            const size_t nt = SiteFieldHermite::count(order);
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                const double a[3] = {centres_[kk][0] - node.C[0], centres_[kk][1] - node.C[1],
+                                     centres_[kk][2] - node.C[2]};
+                regular_harmonics(L, a, R.data());
+                hermite_from_locals(L, order, hermite_, W.data(), m, R.data(), g.data(),
+                                    &w[(offset[n] + (kk - primitive_offset_[n]) * nt) * m]);
+            }
+        }
+        return;
+    }
+    // L2L of W to every child (order lreq(child) >= L), then the children as tasks.
+    std::vector<std::vector<double>> child(node.nchild);
+    for (int i = 0; i < node.nchild; ++i) {
+        const TreeNode& c = nodes_[node.first_child + i];
+        child[i].assign(packed_size(c.lreq) * m, 0.0);
+        const double d[3] = {c.C[0] - node.C[0], c.C[1] - node.C[1], c.C[2] - node.C[2]};
+        regular_harmonics(L, d, R.data());
+        locals_down(L, W.data(), m, R.data(), child[i].data());
+    }
+    std::vector<double>().swap(W);
+    for (int i = 0; i < node.nchild; ++i) {
+#pragma omp task default(shared) firstprivate(i)
+        node_locals(node.first_child + i, m, child[i], Wfar, w, offset, raise);
+    }
+#pragma omp taskwait
+}
+
+void SiteField::far_locals(const SharedMatrix& Q, std::vector<double>& w, const std::vector<size_t>& offset,
+                           int raise) const {
+    if (far_.empty()) return;
+    const size_t m = Q->ncol();
+    const int nthreads = Process::environment.get_n_threads();
+    const int Lmax = kMaxOrder;
+    double** xyz = sorted_sites_->pointer();
+    double** Qp = Q->pointer();
+    std::vector<double> W(moment_offset_.back() * m, 0.0);
+    // W_N += sum_s q_s I(r_s - C_N) over the far blocks of node N: (L + 1)^2 x m per (node, block).
+#pragma omp parallel num_threads(nthreads)
+    {
+        std::vector<Complex> work(packed_size(Lmax));
+        std::vector<double> rows(kSiteBlock * packed_size(Lmax)), q(kSiteBlock * m);
+#pragma omp for schedule(dynamic)
+        for (size_t N = 0; N < nodes_.size(); ++N)
+            for (size_t i = far_node_offset_[N]; i < far_node_offset_[N + 1]; ++i) {
+                const size_t b = far_by_node_[i].first;
+                const int L = far_by_node_[i].second;
+                const int nc = packed_size(L);
+                const size_t first = b * kSiteBlock;
+                const size_t count = std::min(nsite_, first + kSiteBlock) - first;
+                for (size_t s = 0; s < count; ++s) {
+                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
+                                         xyz[first + s][2] - nodes_[N].C[2]};
+                    packed_irregular(L, r, work.data(), &rows[s * nc], false);
+                    std::copy(Qp[order_[first + s]], Qp[order_[first + s]] + m, &q[s * m]);
+                }
+                C_DGEMM('T', 'N', nc, m, count, 1.0, rows.data(), nc, q.data(), m, 1.0, &W[moment_offset_[N] * m], m);
+            }
+    }
+    // L2L in pre-order from every top, L2P at the leaves.
+#pragma omp parallel num_threads(nthreads)
+#pragma omp single
+    for (int N : tops_) {
+#pragma omp task default(shared) firstprivate(N)
+        {
+            std::vector<double> top(packed_size(nodes_[N].lreq) * m, 0.0);
+            node_locals(N, m, top, W, w, offset, raise);
+        }
+    }
+}
+
+void SiteField::contract_matrices(size_t m, const std::vector<double>& w2, const std::vector<std::vector<double>>& G,
+                                  std::vector<SharedMatrix>& V) const {
+    const int max_am = basis_->max_am();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ncart = (max_am + 1) * (max_am + 2) / 2;
+    const int D = nmax_ + 1;
+    const auto cca = cca_components(max_am);
+    const size_t nleaf = leaves_.size();
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        std::vector<double> Vc(ncart * ncart * m), tmp(ncart * ncart), Vg(m * npair), running;
+        HermiteE E(max_am);
+        // V_x,ab -= sum_k sum_c H^{ab,k}_c w^k_c,x for kept pair n, w^k at wk + (k stride) m.
+        auto contract = [&](size_t n, const double* wk, size_t stride) {
+            const auto [P, Qs] = kept_[n];
+            const auto& s1 = basis_->l2_shell(P);
+            const auto& s2 = basis_->l2_shell(Qs);
+            std::fill(Vc.begin(), Vc.end(), 0.0);
+            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                const double* wkk = wk + (kk - primitive_offset_[n]) * stride * m;
+                for_each_hermite(s1, s2, primitives_[kk][0], primitives_[kk][1], centres_[kk], cca, hermite_.index, D,
+                                 E, [&](int cc, int c, double h) {
+                                     for (size_t x = 0; x < m; ++x) Vc[cc * m + x] -= h * wkk[c * m + x];
+                                 });
+            }
+            to_pure(n, Vc.data(), m, tmp.data(), Vg.data(), npair);
+            const ShellPairRange range(*basis_, P, Qs);
+            for (size_t x = 0; x < m; ++x) range.scatter(&Vg[x * npair], V[x]->pointer());
+        };
+#pragma omp for schedule(dynamic)
+        for (size_t u = 0; u < nleaf + groups_.size(); ++u) {
+            if (u < nleaf) {
+                const TreeNode& node = nodes_[leaves_[u]];
+                for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                    const size_t n = tree_pairs_[p];
+                    const int order = basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am();
+                    contract(n, &w2[hermite_offset_[n] * m], SiteFieldHermite::count(order));
+                }
+            } else {
+                // Pair i of a group takes the sum of the slots j > i (the blocks where it is inside the
+                // one-centre multipole).
+                const CentreGroup& g = groups_[u - nleaf];
+                const size_t nt = SiteFieldHermite::count(g.order.back());
+                const size_t count = G[u - nleaf].size() / (nt * m) - 1;
+                running.assign(nt * m, 0.0);
+                for (size_t i = count; i-- > 0;) {
+                    for (size_t c = 0; c < nt * m; ++c) running[c] += G[u - nleaf][(i + 1) * nt * m + c];
+                    contract(g.pairs[i], running.data(), 0);
+                }
+            }
+        }
+    }
+}
+
+std::vector<SharedMatrix> SiteField::matrices(const SharedMatrix& Q) const {
+    check_charge_sets(sorted_sites_, Q);
+    const size_t m = Q->ncol();
+    const int nbf = basis_->nbf();
+    std::vector<SharedMatrix> V;
+    for (size_t k = 0; k < m; ++k) V.push_back(std::make_shared<Matrix>("Site potential matrix", nbf, nbf));
+    if (nsite_ == 0 || m == 0) return V;
+    std::vector<double> w2(hermite_size_ * m, 0.0);
+    std::vector<std::vector<double>> G(groups_.size());
+    for (size_t g = 0; g < groups_.size(); ++g) {
+        const size_t count = *std::max_element(groups_[g].prefix.begin(), groups_[g].prefix.end());
+        G[g].assign((count + 1) * SiteFieldHermite::count(groups_[g].order.back()) * m, 0.0);
+    }
+    unit_matrices(Q, V, w2, G);
+    far_locals(Q, w2, hermite_offset_, 0);
+    contract_matrices(m, w2, G, V);
+    return V;
+}
+
+void SiteField::unit_derivatives(const std::vector<SharedMatrix>& X, const SharedMatrix& C,
+                                 const std::vector<double>& D2, const std::vector<std::vector<double>>& DG,
+                                 const std::vector<size_t>& offset, std::vector<double>& wd,
+                                 std::vector<std::vector<double>>& Ga, SitePotentialDerivatives& result) const {
+    const size_t md = X.size();
+    const size_t ntarget = md - 1;
+    const size_t mc = C->ncol();
+    const int natom = basis_->molecule()->natom();
+    const int nthreads = Process::environment.get_n_threads();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ntot = hermite_.tuv.size();
+    const size_t nleaf = leaves_.size();
+    auto order_of = [&](size_t n) { return basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am(); };
+    const std::vector<std::vector<size_t>> share = deal_units();
+    std::vector<size_t> cursor(leaf_offset_.begin(), leaf_offset_.end() - 1);
+    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 1);
+    double** xyz = sorted_sites_->pointer();
+    double** Cp = C->pointer();
+
+#pragma omp parallel num_threads(nthreads)
+    {
+        int thread = 0;
+        int team = 1;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+        team = omp_get_num_threads();
+#endif
+        auto state = engines.make();
+        std::vector<double> Xg(md * npair), Bq(6 * npair), R((nmax_ + 1) * ntot), g(3 * md);
+        std::vector<double> acc(kSiteBlock * ntarget * 3, 0.0);
+        double* ga = Ga[thread].data();
+        // g[a md + x] += tr(X_x dJ_s/dr_s,a) of point multipoles D at P of the given order,
+        //     sum_c D_c,x T_{c + e_a}(P - r_s),
+        // with R holding T(P - r_s) to order + 1.
+        auto site_terms = [&](const double* Dk, int order) {
+            const int nt = SiteFieldHermite::count(order);
+            for (int c = 0; c < nt; ++c)
+                for (int a = 0; a < 3; ++a) {
+                    const double Tc = R[hermite_.raise[c][a]];
+                    for (size_t x = 0; x < md; ++x) g[a * md + x] += Dk[c * md + x] * Tc;
+                }
+        };
+        // Site s of target t gets W_st g(D) + q_s g(P_t); an atom (one-centre multipole at it) minus that.
+        auto add_site = [&](size_t s, int atom) {
+            const double* cs = Cp[order_[s]];
+            double* row = &acc[(s % kSiteBlock) * ntarget * 3];
+            for (size_t t = 0; t < ntarget; ++t)
+                for (int a = 0; a < 3; ++a) {
+                    const double v = cs[t] * g[a * md] + cs[ntarget] * g[a * md + 1 + t];
+                    row[t * 3 + a] += v;
+                    if (atom >= 0) ga[(t * natom + atom) * 3 + a] -= v;
+                }
+        };
+        // libint derivative buffers 0-2 bra, 3-5 ket, 6-8 site: atoms from tr(D dJ) W_st and tr(P_t sum_s q_s dJ);
+        // sites from -(bra + ket) of D (translational invariance) and the site buffers of P_t.
+        auto near = [&](size_t n, size_t first, size_t last) {
+            const auto [P, Q] = kept_[n];
+            const ShellPairRange range(*basis_, P, Q);
+            const int nb = range.size();
+            for (size_t x = 0; x < md; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
+            std::fill(Bq.begin(), Bq.end(), 0.0);
+            engines.set_pair(state, P, Q);
+            for (size_t s = first; s < last; ++s) {
+                const auto& buffers = engines.compute(state, s - first);
+                const double* cs = Cp[order_[s]];
+                double* row = &acc[(s % kSiteBlock) * ntarget * 3];
+                double d_center[6];
+                for (int k = 0; k < 6; ++k) {
+                    d_center[k] = block_dot(nb, Xg.data(), buffers[k]);
+                    const int atom = k < 3 ? range.cP : range.cQ;
+                    for (size_t t = 0; t < ntarget; ++t) ga[(t * natom + atom) * 3 + k % 3] += cs[t] * d_center[k];
+                    block_axpy(nb, cs[ntarget], buffers[k], &Bq[k * npair]);
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const double d = -(d_center[k] + d_center[3 + k]);
+                    for (size_t t = 0; t < ntarget; ++t)
+                        row[t * 3 + k] += cs[t] * d + cs[ntarget] * block_dot(nb, &Xg[(1 + t) * npair], buffers[6 + k]);
+                }
+            }
+            for (int k = 0; k < 6; ++k) {
+                const int atom = k < 3 ? range.cP : range.cQ;
+                for (size_t t = 0; t < ntarget; ++t)
+                    ga[(t * natom + atom) * 3 + k % 3] += block_dot(nb, &Xg[(1 + t) * npair], &Bq[k * npair]);
+            }
+        };
+        for (size_t first = 0, b = 0; first < nsite_; first += kSiteBlock, ++b) {
+            const size_t last = std::min(nsite_, first + kSiteBlock);
+            engines.set_sites(state, xyz, first, last - first);
+            for (int mine_share = thread; mine_share < nthreads; mine_share += team) {
+                for (size_t u : share[mine_share]) {
+                    if (u < nleaf) {
+                        size_t& c = cursor[u];
+                        while (c < leaf_offset_[u + 1] && leaf_ranges_[c].second <= b) ++c;
+                        if (c == leaf_offset_[u + 1] || leaf_ranges_[c].first > b) continue;
+                        const TreeNode& node = nodes_[leaves_[u]];
+                        for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                            const size_t n = tree_pairs_[p];
+                            const auto& sp = spheres_[n];
+                            if (distance(sp.data(), blocks_[b].data()) - blocks_[b][3] < sp[3]) {
+                                near(n, first, last);
+                                continue;
+                            }
+                            // Classical: site terms from D^k, w^k_c += C_s T_c(P_k - r_s), c < count(n + 1).
+                            const int order = order_of(n);
+                            const size_t nt = SiteFieldHermite::count(order);
+                            const size_t ntd = SiteFieldHermite::count(order + 1);
+                            for (size_t s = first; s < last; ++s) {
+                                const double* cs = Cp[order_[s]];
+                                std::fill(g.begin(), g.end(), 0.0);
+                                for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                                    const size_t k = kk - primitive_offset_[n];
+                                    const double PC[3] = {centres_[kk][0] - xyz[s][0], centres_[kk][1] - xyz[s][1],
+                                                          centres_[kk][2] - xyz[s][2]};
+                                    hermite_.potentials(order + 1, PC, R.data());
+                                    site_terms(&D2[(hermite_offset_[n] + k * nt) * md], order);
+                                    double* wk = &wd[(offset[n] + k * ntd) * mc];
+                                    for (size_t cc = 0; cc < ntd; ++cc)
+                                        for (size_t j = 0; j < mc; ++j) wk[cc * mc + j] += cs[j] * R[cc];
+                                }
+                                add_site(s, -1);
+                            }
+                        }
+                    } else {
+                        const CentreGroup& gr = groups_[u - nleaf];
+                        const size_t j = gr.prefix[b];
+                        if (j > 0) {
+                            const size_t nt = SiteFieldHermite::count(gr.order.back());
+                            for (size_t s = first; s < last; ++s) {
+                                std::fill(g.begin(), g.end(), 0.0);
+                                const double PC[3] = {gr.A[0] - xyz[s][0], gr.A[1] - xyz[s][1], gr.A[2] - xyz[s][2]};
+                                hermite_.potentials(gr.order[j] + 1, PC, R.data());
+                                site_terms(&DG[u - nleaf][j * nt * md], gr.order[j]);
+                                add_site(s, gr.atom);
+                            }
+                        }
+                        for (size_t i = j; i < gr.pairs.size(); ++i) near(gr.pairs[i], first, last);
+                    }
+                }
+            }
+#pragma omp critical(site_field_unit_flush)
+            for (size_t s = first; s < last; ++s)
+                for (size_t t = 0; t < ntarget; ++t)
+                    for (int a = 0; a < 3; ++a)
+                        result.sites[t]->add(order_[s], a, acc[((s - first) * ntarget + t) * 3 + a]);
+            std::fill(acc.begin(), acc.end(), 0.0);
+        }
+    }
+}
+
+void SiteField::far_site_derivatives(size_t m, const std::vector<double>& M, const SharedMatrix& C,
+                                     SitePotentialDerivatives& result) const {
+    if (far_.empty()) return;
+    const size_t ntarget = m - 1;
+    double** xyz = sorted_sites_->pointer();
+    double** Cp = C->pointer();
+    // grad_s,a -= <M_N, d_a I(r_s - C_N)> over the far items of every block: one product per (node, block),
+    // (3 sites x (L + 1)^2) times ((L + 1)^2 x m); a block is owned by one thread.
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        std::vector<Complex> work(packed_size(kMaxOrder + 1));
+        std::vector<double> three(3 * packed_size(kMaxOrder)), rows(3 * kSiteBlock * packed_size(kMaxOrder)),
+            out(3 * kSiteBlock * m);
+#pragma omp for schedule(dynamic)
+        for (size_t b = 0; b < blocks_.size(); ++b) {
+            if (far_offset_[b] == far_offset_[b + 1]) continue;
+            const size_t first = b * kSiteBlock;
+            const size_t count = std::min(nsite_, first + kSiteBlock) - first;
+            std::fill(out.begin(), out.end(), 0.0);
+            for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
+                const int N = far_[i].first;
+                const int L = far_[i].second;
+                const int nc = packed_size(L);
+                for (size_t s = 0; s < count; ++s) {
+                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
+                                         xyz[first + s][2] - nodes_[N].C[2]};
+                    packed_irregular_gradient(L, r, work.data(), three.data());
+                    for (int a = 0; a < 3; ++a)
+                        std::copy(&three[a * nc], &three[a * nc] + nc, &rows[(a * count + s) * nc]);
+                }
+                C_DGEMM('N', 'N', 3 * count, m, nc, -1.0, rows.data(), nc, const_cast<double*>(&M[moment_offset_[N] * m]),
+                        m, 1.0, out.data(), m);
+            }
+            for (size_t s = 0; s < count; ++s) {
+                const double* cs = Cp[order_[first + s]];
+                for (size_t t = 0; t < ntarget; ++t)
+                    for (int a = 0; a < 3; ++a) {
+                        const double* o = &out[(a * count + s) * m];
+                        result.sites[t]->add(order_[first + s], a, cs[t] * o[0] + cs[ntarget] * o[1 + t]);
+                    }
+            }
+        }
+    }
+}
+
+void SiteField::contract_derivatives(const std::vector<SharedMatrix>& X, const std::vector<double>& wd,
+                                     const std::vector<size_t>& offset, std::vector<std::vector<double>>& Ga) const {
+    const size_t md = X.size();
+    const size_t ntarget = md - 1;
+    const size_t mc = md;
+    const int natom = basis_->molecule()->natom();
+    const int max_am = basis_->max_am();
+    const size_t npair = ShellPairRange::max_size(*basis_);
+    const size_t ncart = (max_am + 1) * (max_am + 2) / 2;
+    const int D = nmax_ + 1;
+    const auto cca = cca_components(max_am);
+#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    {
+        int thread = 0;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+#endif
+        double* ga = Ga[thread].data();
+        std::vector<double> Xg(md * npair), tmp(ncart * ncart), Xc(ncart * ncart * md), S(6 * ncart * ncart * mc);
+        HermiteE E(max_am + 1);
+        // S[d][cc][j] = sum_k sum_c G^{cc,k,d}_c w^k_c(C_j); atom of d -= sum_cc (Xc_D[cc] S[d][cc][t] +
+        // Xc_Pt[cc] S[d][cc][T]).
+#pragma omp for schedule(dynamic)
+        for (size_t u = 0; u < leaves_.size(); ++u) {
+            const TreeNode& node = nodes_[leaves_[u]];
+            for (size_t p = node.first_pair; p < node.last_pair; ++p) {
+                const size_t n = tree_pairs_[p];
+                const auto [P, Q] = kept_[n];
+                const ShellPairRange range(*basis_, P, Q);
+                for (size_t x = 0; x < md; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
+                to_cartesian(n, Xg.data(), npair, md, tmp.data(), Xc.data());
+                const auto& s1 = basis_->l2_shell(P);
+                const auto& s2 = basis_->l2_shell(Q);
+                const size_t ncc = static_cast<size_t>(s1.cartesian_size()) * s2.cartesian_size();
+                const size_t ntd = SiteFieldHermite::count(s1.contr[0].l + s2.contr[0].l + 1);
+                std::fill(S.begin(), S.begin() + 6 * ncc * mc, 0.0);
+                for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
+                    const double* wk = &wd[(offset[n] + (kk - primitive_offset_[n]) * ntd) * mc];
+                    for_each_hermite_derivative(s1, s2, primitives_[kk][0], primitives_[kk][1], centres_[kk], cca,
+                                                hermite_.index, D, E, [&](int cc, int d, int c, double gv) {
+                                                    double* sd = &S[(d * ncc + cc) * mc];
+                                                    for (size_t j = 0; j < mc; ++j) sd[j] += gv * wk[c * mc + j];
+                                                });
+                }
+                for (int d = 0; d < 6; ++d) {
+                    const int atom = d < 3 ? range.cP : range.cQ;
+                    for (size_t t = 0; t < ntarget; ++t) {
+                        double sum = 0.0;
+                        for (size_t cc = 0; cc < ncc; ++cc) {
+                            const double* sd = &S[(d * ncc + cc) * mc];
+                            sum += Xc[cc * md] * sd[t] + Xc[cc * md + 1 + t] * sd[ntarget];
+                        }
+                        ga[(t * natom + atom) * 3 + d % 3] -= sum;
+                    }
+                }
+            }
+        }
+    }
+}
+
+SitePotentialDerivatives SiteField::derivatives(const SharedMatrix& D, const std::vector<SharedMatrix>& P,
+                                                const SharedVector& q, const SharedMatrix& W) const {
+    if (max_derivative_ < 1) throw PSIEXCEPTION("SiteField: derivatives need a SiteField with max_derivative 1.");
+    check_site_batch(*basis_, sorted_sites_, P);
+    check_site_batch(*basis_, sorted_sites_, {D});
+    const size_t ntarget = P.size();
+    check_site_weights(sorted_sites_, q, W, ntarget);
+    const int natom = basis_->molecule()->natom();
+    SitePotentialDerivatives result;
+    for (size_t t = 0; t < ntarget; ++t) {
+        result.atoms.push_back(std::make_shared<Matrix>("Site potential gradient", natom, 3));
+        result.sites.push_back(std::make_shared<Matrix>("Site potential gradient on sites", nsite_, 3));
+    }
+    if (nsite_ == 0 || ntarget == 0) return result;
+    const int nthreads = Process::environment.get_n_threads();
+    // Densities X = {D, P_1 .. P_T}; charge sets C = [W_1 .. W_T, q] (caller's site order).
+    std::vector<SharedMatrix> X{D};
+    X.insert(X.end(), P.begin(), P.end());
+    auto C = std::make_shared<Matrix>("Site weights", nsite_, ntarget + 1);
+    for (size_t s = 0; s < nsite_; ++s) {
+        for (size_t t = 0; t < ntarget; ++t) C->set(s, t, W->get(s, t));
+        C->set(s, ntarget, q->get(s));
+    }
+    // Hermite potentials of order n_k + 1 of the kept two-centre primitive pairs.
+    std::vector<size_t> offset(kept_.size(), std::numeric_limits<size_t>::max());
+    size_t size = 0;
+    for (size_t n = 0; n < kept_.size(); ++n) {
+        if (hermite_offset_[n] == std::numeric_limits<size_t>::max()) continue;
+        offset[n] = size;
+        size += (primitive_offset_[n + 1] - primitive_offset_[n]) *
+                SiteFieldHermite::count(basis_->shell(kept_[n].first).am() + basis_->shell(kept_[n].second).am() + 1);
+    }
+    std::vector<double> wd(size * (ntarget + 1), 0.0);
+    std::vector<double> D2;
+    std::vector<std::vector<double>> DG;
+    hermite_densities(X, D2, DG);
+    std::vector<std::vector<double>> Ga(nthreads, std::vector<double>(ntarget * natom * 3, 0.0));
+    unit_derivatives(X, C, D2, DG, offset, wd, Ga, result);
+    far_site_derivatives(ntarget + 1, far_moments(ntarget + 1, D2), C, result);
+    far_locals(C, wd, offset, 1);
+    contract_derivatives(X, wd, offset, Ga);
+
+    for (int thread = 0; thread < nthreads; ++thread)
+        for (size_t t = 0; t < ntarget; ++t) {
+            double** ap = result.atoms[t]->pointer();
+            for (int A = 0; A < natom; ++A)
+                for (int k = 0; k < 3; ++k) ap[A][k] += Ga[thread][(t * natom + A) * 3 + k];
+        }
+    return result;
+}
+
+SiteFieldSelfTest site_field_selftest() {
+    SiteFieldSelfTest out{};
+    std::mt19937_64 engine(7);
+    std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+    auto random_point = [&](double radius) {
+        std::array<double, 3> v;
+        double norm = 0.0;
+        do {
+            for (int k = 0; k < 3; ++k) v[k] = uniform(engine);
+            norm = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        } while (norm > 1.0 || norm < 1e-3);
+        for (int k = 0; k < 3; ++k) v[k] *= radius / norm;
+        return v;
+    };
+    const int L = 30;
+    std::vector<Complex> R(packed_size(L)), I(packed_size(L + 1));
+    std::vector<double> row(packed_size(L)), grad(3 * packed_size(L));
+
+    // Addition theorem.
+    for (int sample = 0; sample < 200; ++sample) {
+        const auto a = random_point(0.25 * (0.2 + 0.8 * std::fabs(uniform(engine))));
+        const auto b = random_point(1.0);
+        regular_harmonics(L, a.data(), R.data());
+        std::vector<double> Ma(packed_size(L), 0.0);
+        for (int l = 0; l <= L; ++l)
+            for (int m = 0; m <= l; ++m) packed_add(Ma.data(), 1, 0, l, m, std::conj(R[full_index(l, m)]));
+        packed_irregular(L, b.data(), I.data(), row.data(), true);
+        double value = 0.0;
+        for (int p = 0; p < packed_size(L); ++p) value += Ma[p] * row[p];
+        const double d = distance(a.data(), b.data());
+        out.addition = std::max(out.addition, std::fabs(value - 1.0 / d) * d);
+    }
+
+    // <M2M(M), W> = <M, L2L(W)>.
+    {
+        std::vector<double> M(packed_size(L)), W(packed_size(L)), MW(packed_size(L), 0.0), WM(packed_size(L), 0.0);
+        for (auto& v : M) v = uniform(engine);
+        for (auto& v : W) v = uniform(engine);
+        const auto d = random_point(0.7);
+        regular_harmonics(L, d.data(), R.data());
+        moments_up(L, M.data(), 1, R.data(), MW.data());
+        locals_down(L, W.data(), 1, R.data(), WM.data());
+        auto pairing = [&](const std::vector<double>& A, const std::vector<double>& B) {
+            double sum = 0.0;
+            for (int l = 0; l <= L; ++l) {
+                sum += A[l * l] * B[l * l];
+                for (int m = 1; m <= l; ++m)
+                    sum += 2.0 * (A[l * l + 2 * m - 1] * B[l * l + 2 * m - 1] - A[l * l + 2 * m] * B[l * l + 2 * m]);
+            }
+            return sum;
+        };
+        double nM = 0.0, nW = 0.0;
+        for (int p = 0; p < packed_size(L); ++p) {
+            nM += M[p] * M[p];
+            nW += W[p] * W[p];
+        }
+        out.translation = std::fabs(pairing(MW, W) - pairing(M, WM)) / std::sqrt(nM * nW);
+    }
+
+    // Hermite point multipoles of orders 0..4 at P near a child centre, P2M, M2M to the parent, evaluated at
+    // r against the exact T_tuv(P - r); and the tail bound for n = 0..10.
+    const SiteFieldHermite H(10);
+    std::vector<double> T(11 * H.tuv.size());
+    std::vector<Complex> q(11 * 21);
+    for (int sample = 0; sample < 20; ++sample) {
+        const auto child = random_point(0.07);
+        const auto offset = random_point(0.05);
+        const std::array<double, 3> P = {child[0] + offset[0], child[1] + offset[1], child[2] + offset[2]};
+        const auto r = random_point(1.0);
+        const int nmax = 4;
+        for (int c = 0; c < SiteFieldHermite::count(nmax); ++c) {
+            const int n = H.tuv[c][0] + H.tuv[c][1] + H.tuv[c][2];
+            std::vector<double> Dc(SiteFieldHermite::count(n), 0.0);
+            Dc[c] = 1.0;
+            std::vector<double> Mc(packed_size(L), 0.0), Mp(packed_size(L), 0.0);
+            regular_harmonics(L, offset.data(), R.data());
+            moments_from_hermite(L, n, H, Dc.data(), 1, R.data(), q.data(), Mc.data());
+            regular_harmonics(L, child.data(), R.data());
+            moments_up(L, Mc.data(), 1, R.data(), Mp.data());
+            packed_irregular(L, r.data(), I.data(), row.data(), true);
+            double value = 0.0;
+            for (int p = 0; p < packed_size(L); ++p) value += Mp[p] * row[p];
+            const double PC[3] = {P[0] - r[0], P[1] - r[1], P[2] - r[2]};
+            H.potentials(n + 1, PC, T.data());
+            const double scale = std::tgamma(n + 1.0) * std::pow(std::fabs(T[0]), n + 1);
+            out.multipole = std::max(out.multipole, std::fabs(value - T[c]) / scale);
+            // d/dr_a of the same expansion = <M, d_a I> against d/dr_a T_c(P - r) = -T_{c + e_a}.
+            packed_irregular_gradient(L, r.data(), I.data(), grad.data());
+            for (int a = 0; a < 3; ++a) {
+                double g = 0.0;
+                for (int p = 0; p < packed_size(L); ++p) g += Mp[p] * grad[a * packed_size(L) + p];
+                out.gradient =
+                    std::max(out.gradient, std::fabs(g + T[H.raise[c][a]]) / (scale * (n + 1) * std::fabs(T[0])));
+            }
+        }
+    }
+    std::vector<double> S(17);
+    for (int n = 0; n <= 10; ++n)
+        for (double x : {0.2, 0.45, 0.7})
+            for (int Lt : {4, 8, 16})
+                for (int sample = 0; sample < 4; ++sample) {
+                    const auto a = random_point(x);
+                    const auto r = random_point(1.0);
+                    const double PC[3] = {a[0] - r[0], a[1] - r[1], a[2] - r[2]};
+                    H.potentials(n, PC, T.data());
+                    regular_harmonics(Lt, a.data(), R.data());
+                    packed_irregular(Lt, r.data(), I.data(), row.data(), true);
+                    tail_series(Lt, n, x, S.data());
+                    const double bound = std::tgamma(n + 1.0) * S[Lt];
+                    for (int c = SiteFieldHermite::count(n - 1); c < SiteFieldHermite::count(n); ++c) {
+                        std::vector<double> Dc(SiteFieldHermite::count(n), 0.0), M(packed_size(Lt), 0.0);
+                        Dc[c] = 1.0;
+                        moments_from_hermite(Lt, n, H, Dc.data(), 1, R.data(), q.data(), M.data());
+                        double value = 0.0;
+                        for (int p = 0; p < packed_size(Lt); ++p) value += M[p] * row[p];
+                        out.tail = std::max(out.tail, std::fabs(T[c] - value) / bound);
+                    }
+                }
+    for (int n = 0; n <= 10; ++n) out.t0.push_back(asymptotic_threshold(n, SiteField::kAsymptotic));
+    return out;
+}
+
+}  // namespace psi

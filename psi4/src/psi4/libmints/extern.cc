@@ -33,6 +33,7 @@
 #include "psi4/libmints/integral.h"
 #include "psi4/libmints/potential.h"
 #include "psi4/libmints/potentialint.h"
+#include "psi4/libmints/sitefield.h"
 #include "psi4/libciomr/libciomr.h"
 #include "psi4/libqt/qt.h"
 #include "psi4/physconst.h"
@@ -110,10 +111,60 @@ void ExternalPotential::print(const std::string& out) const {
     }
 }
 
+namespace {
+
+// Positions of the point charges (ncharge x 3).
+SharedMatrix charge_sites(const std::vector<std::tuple<double, double, double, double>>& charges) {
+    auto sites = std::make_shared<Matrix>("External charge positions", charges.size(), 3);
+    for (size_t s = 0; s < charges.size(); ++s) {
+        sites->set(s, 0, std::get<1>(charges[s]));
+        sites->set(s, 1, std::get<2>(charges[s]));
+        sites->set(s, 2, std::get<3>(charges[s]));
+    }
+    return sites;
+}
+
+// Shell-block lower-mirrored copy of D (nbf x nbf): M_pq = D_pq for shell(p) >= shell(q), M_pq = D_qp otherwise,
+// so that M_pq + M_qp = 2 D_pq on the shell pairs P > Q and tr(M J_s) = sum_{P >= Q} (2 - delta_PQ) D_PQ . J_s,PQ.
+SharedMatrix lower_mirrored(const BasisSet& basis, const SharedMatrix& D) {
+    const int nbf = basis.nbf();
+    auto M = std::make_shared<Matrix>("Lower-mirrored density", nbf, nbf);
+    double** Dp = D->pointer();
+    double** Mp = M->pointer();
+    for (int p = 0; p < nbf; ++p) {
+        const int P = basis.function_to_shell(p);
+        for (int q = 0; q < nbf; ++q) Mp[p][q] = P >= basis.function_to_shell(q) ? Dp[p][q] : Dp[q][p];
+    }
+    return M;
+}
+
+// Gradient of sum_s sum_A w_ts Z_A / |r_s - R_A| for the sets t of site weights (weights[t][s]), the sites
+// r_s in xyz (nsite x 3, row-major):
+//   atoms[t][A] += w_ts Z_A (r_s - R_A) / |r_s - R_A|^3,   sites[t][s] -= the same.
+void add_nucleus_site_gradient(const Molecule& mol, size_t nsite, const double* xyz,
+                               const std::vector<std::vector<double>>& weights, const std::vector<double**>& atoms,
+                               const std::vector<double**>& sites) {
+    for (size_t site = 0; site < nsite; ++site) {
+        for (int A = 0; A < mol.natom(); ++A) {
+            const double x = xyz[3 * site] - mol.x(A), y = xyz[3 * site + 1] - mol.y(A), z = xyz[3 * site + 2] - mol.z(A);
+            const double r2 = x * x + y * y + z * z;
+            const double factor = mol.Z(A) / (r2 * std::sqrt(r2));
+            const double g[3] = {factor * x, factor * y, factor * z};
+            for (size_t t = 0; t < weights.size(); ++t) {
+                for (int k = 0; k < 3; ++k) {
+                    atoms[t][A][k] += weights[t][site] * g[k];
+                    sites[t][site][k] -= weights[t][site] * g[k];
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
 SharedMatrix ExternalPotential::computePotentialMatrix(std::shared_ptr<BasisSet> basis) {
     auto nbf = basis->nbf();
     auto V = std::make_shared<Matrix>("External Potential", nbf, nbf);
-    auto fact = std::make_shared<IntegralFactory>(basis, basis, basis, basis);
 
     // Thread count
     int nthreads = 1;
@@ -121,52 +172,17 @@ SharedMatrix ExternalPotential::computePotentialMatrix(std::shared_ptr<BasisSet>
     nthreads = Process::environment.get_n_threads();
 #endif
 
-    // Monopoles
+    // Monopoles: V = sum_s Q_s J_s, J_s = (p| -1/|r - r_s| |q).
     if (charges_.size()) {
-        // Make a vector of charge-coordinate pairs for the point charges.
-        std::vector<std::pair<double, std::array<double, 3>>> Qxyz;
-        for (const auto& [Q, x, y, z] : charges_) {Qxyz.emplace_back(Q, std::array{x, y, z});}
-
-        std::vector<std::shared_ptr<PotentialInt> > pot;
-        for (size_t t = 0; t < nthreads; ++t) {
-            pot.push_back(std::shared_ptr<PotentialInt>(static_cast<PotentialInt *>(fact->ao_potential().release())));
-            pot[t]->set_charge_field(Qxyz);
-        }
-
-        // Monopole potential is symmetric, so generate unique pairs of shells
-        const auto& ij_pairs = pot[0]->shellpairs();
-
-        // Calculate monopole potential; every shell pair writes its own block of V and the transposed block
-        auto Vp = V->pointer();
-#pragma omp parallel for schedule(guided) num_threads(nthreads)
-        for (size_t p = 0; p < ij_pairs.size(); ++p) {
-            auto [i, j] = ij_pairs[p];
-            auto ni = basis->shell(i).nfunction();
-            auto nj = basis->shell(j).nfunction();
-            auto index_i = basis->shell(i).function_index();
-            auto index_j = basis->shell(j).function_index();
-
-            size_t rank = 0;
-#ifdef _OPENMP
-            rank = omp_get_thread_num();
-#endif
-
-            pot[rank]->compute_shell(i, j);
-            const auto* buffer = pot[rank]->buffers()[0];
-
-            size_t index = 0;
-            for (size_t ii = index_i; ii < (index_i + ni); ++ii) {
-                for (size_t jj = index_j; jj < (index_j + nj); ++jj) {
-                    Vp[ii][jj] = Vp[jj][ii] = buffer[index++];
-                }
-            }
-        } // p
+        auto sites = charge_sites(charges_);
+        auto Q = std::make_shared<Matrix>("External charges", charges_.size(), 1);
+        for (size_t s = 0; s < charges_.size(); ++s) Q->set(s, 0, std::get<0>(charges_[s]));
+        V->add(SiteField(basis, sites, 0).matrices(Q)[0]);
     }
 
     // Diffuse Bases
     auto zero = BasisSet::zero_ao_basis_set();
-    // This structured binding ranged loop does not currently pass with OpenMP on Windows and Mac.
-    //for (const auto& [aux, d] : gaussians_) {
+    // Indexed loop: structured bindings in a range-for do not pass with OpenMP on Windows and Mac.
     for (int i = 0; i < gaussians_.size(); i++) {
         const auto& aux = gaussians_[i].first;
         const auto& d = gaussians_[i].second;
@@ -233,32 +249,6 @@ SharedMatrix ExternalPotential::computePotentialMatrix(std::shared_ptr<BasisSet>
     return V;
 }
 
-namespace {
-
-// Gradient of sum_s sum_A w_ts Z_A / |r_s - R_A| for the sets t of site weights (weights[t][s]), the sites
-// r_s in xyz (nsite x 3, row-major):
-//   atoms[t][A] += w_ts Z_A (r_s - R_A) / |r_s - R_A|^3,   sites[t][s] -= the same.
-void add_nucleus_site_gradient(const Molecule& mol, size_t nsite, const double* xyz,
-                               const std::vector<std::vector<double>>& weights, const std::vector<double**>& atoms,
-                               const std::vector<double**>& sites) {
-    for (size_t site = 0; site < nsite; ++site) {
-        for (int A = 0; A < mol.natom(); ++A) {
-            const double x = xyz[3 * site] - mol.x(A), y = xyz[3 * site + 1] - mol.y(A), z = xyz[3 * site + 2] - mol.z(A);
-            const double r2 = x * x + y * y + z * z;
-            const double factor = mol.Z(A) / (r2 * std::sqrt(r2));
-            const double g[3] = {factor * x, factor * y, factor * z};
-            for (size_t t = 0; t < weights.size(); ++t) {
-                for (int k = 0; k < 3; ++k) {
-                    atoms[t][A][k] += weights[t][site] * g[k];
-                    sites[t][site][k] -= weights[t][site] * g[k];
-                }
-            }
-        }
-    }
-}
-
-}  // namespace
-
 SharedMatrix ExternalPotential::computePotentialGradients(std::shared_ptr<BasisSet> basis, std::shared_ptr<Matrix> Dt,
                                                           bool nuclear) {
     return computePotentialGradients(basis, std::vector<SharedMatrix>{Dt}, {nuclear ? 1.0 : 0.0})[0].at("GRADIENT");
@@ -291,9 +281,6 @@ std::vector<std::map<std::string, SharedMatrix>> ExternalPotential::computePoten
     auto Gap = nuclear_on_atoms->pointer();
     auto Gcp = nuclear_on_charges->pointer();
 
-    // Make a vector of charge-coordinate pairs for the embedded point charges.
-    std::vector<std::pair<double, std::array<double, 3>>> Qxyz;
-    for (const auto& [Q, x, y, z] : charges_) {Qxyz.emplace_back(Q, std::array{x, y, z});}
     // Make a vector of charge-coordinate pairs for the point nuclei.
     std::vector<std::pair<double, std::array<double, 3>>> Zxyz;
     for (int A = 0; A < natom; A++) {
@@ -311,73 +298,26 @@ std::vector<std::map<std::string, SharedMatrix>> ExternalPotential::computePoten
     std::vector<std::vector<double>> Dblocks(nthreads, std::vector<double>(ntarget * npair));
 
     if (ncharge > 0) {
-        if (nuclear) {
-            std::vector<double> xyz, charges;
-            for (const auto& [Q, Qx, Qy, Qz] : charges_) {
-                xyz.insert(xyz.end(), {Qx, Qy, Qz});
-                charges.push_back(Q);
-            }
-            add_nucleus_site_gradient(*mol, ncharge, xyz.data(), {charges}, {Gap}, {Gcp});
+        auto sites = charge_sites(charges_);
+        std::vector<double> Q(ncharge);
+        auto charges = std::make_shared<Vector>("External charges", ncharge);
+        for (size_t s = 0; s < ncharge; ++s) {
+            Q[s] = std::get<0>(charges_[s]);
+            charges->set(s, Q[s]);
         }
+        if (nuclear) add_nucleus_site_gradient(*mol, ncharge, sites->pointer()[0], {Q}, {Gap}, {Gcp});
 
-        // Electronic part.
-        auto fact = std::make_shared<IntegralFactory>(basis, basis, basis, basis);
-
-        // Potential derivatives. Per thread and target: natom x 3 on the atoms, then ncharge x 3 on the charges.
-        const size_t nsite = natom + ncharge;
-        std::vector<std::shared_ptr<PotentialInt> > Vint;
-        std::vector<std::vector<double>> G_temps(nthreads, std::vector<double>(ntarget * nsite * 3, 0.0));
-        for (int t = 0; t < nthreads; t++) {
-            Vint.push_back(std::shared_ptr<PotentialInt>(dynamic_cast<PotentialInt *>(fact->ao_potential(1).release())));
-            Vint[t]->set_charge_field(Qxyz);
-        }
-
-        // Lower Triangle
-        const auto &PQ_pairs = Vint[0]->shellpairs();
-
-#pragma omp parallel for schedule(dynamic) num_threads(nthreads)
-        for (long int PQ = 0L; PQ < PQ_pairs.size(); PQ++) {
-            auto [P, Q] = PQ_pairs[PQ];
-
-            int rank = 0;
-#ifdef _OPENMP
-            rank = omp_get_thread_num();
-#endif
-            Vint[rank]->compute_shell_deriv1(P, Q);
-            const auto& buffers = Vint[rank]->buffers();
-
-            const ShellPairRange range(*basis, P, Q);
-            const int n = range.size();
-
-            double perm = (P == Q ? 1.0 : 2.0);
-
-            double* Dblock = Dblocks[rank].data();
-            for (size_t t = 0; t < ntarget; t++) range.gather_block(Dp[t], perm, Dblock + t * npair);
-
-            // buffers: 3 of the bra center, 3 of the ket center, then 3 per charge.
-            double* G = G_temps[rank].data();
-            for (size_t t = 0; t < ntarget; t++) {
-                double* Ga = G + t * nsite * 3;
-                for (int k = 0; k < 3; k++) {
-                    Ga[range.cP * 3 + k] += block_dot(n, Dblock + t * npair, buffers[k]);
-                    Ga[range.cQ * 3 + k] += block_dot(n, Dblock + t * npair, buffers[3 + k]);
-                }
-            }
-            for (size_t ext = 0; ext < ncharge; ext++) {
-                for (int k = 0; k < 3; k++) {
-                    const double* buffer = buffers[ext * 3 + 6 + k];
-                    for (size_t t = 0; t < ntarget; t++) {
-                        G[(t * nsite + natom + ext) * 3 + k] += block_dot(n, Dblock + t * npair, buffer);
-                    }
-                }
-            }
-        }
-        for (int thread = 0; thread < nthreads; thread++) {
-            for (size_t t = 0; t < ntarget; t++) {
-                const double* G = G_temps[thread].data() + t * nsite * 3;
-                C_DAXPY(natom * 3, 1.0, G, 1, grad_on_atoms[t]->pointer()[0], 1);
-                C_DAXPY(ncharge * 3, 1.0, G + natom * 3, 1, grad_on_charges[t]->pointer()[0], 1);
-            }
+        // Electronic part E_t = sum_s Q_s tr(M_t J_s) with M_t the lower-mirrored D_t (the shell pairs P >= Q of
+        // D_t with weight 2 - delta_PQ): dE_t/dR_A on the atoms, dE_t/dr_s on the charges; no D term (D = 0,
+        // W = 0).
+        std::vector<SharedMatrix> mirrored(ntarget);
+        for (size_t t = 0; t < ntarget; t++) mirrored[t] = lower_mirrored(*basis, D[t]);
+        auto none = std::make_shared<Matrix>("No density", basis->nbf(), basis->nbf());
+        auto no_weights = std::make_shared<Matrix>("No site weights", ncharge, ntarget);
+        const auto electronic = SiteField(basis, sites, 1).derivatives(none, mirrored, charges, no_weights);
+        for (size_t t = 0; t < ntarget; t++) {
+            grad_on_atoms[t]->add(electronic.atoms[t]);
+            grad_on_charges[t]->add(electronic.sites[t]);
         }
     }
 
@@ -719,24 +659,27 @@ EnvironmentTerm ResponseSites::term(std::shared_ptr<BasisSet> basis) const {
 
     // phi0_s + sum_A Z_A / |r_s - R_A| at the geometry of the basis set.
     const SharedVector fixed = fixed_potential(*basis->molecule());
+    // One SiteField of the sites (max_derivative 1) for the potential, the kernel and the gradient, so that all
+    // three take the same level decisions.
+    const auto field = std::make_shared<const SiteField>(basis, sites_, 1);
 
-    term.potential = [self, basis, nsite, fixed](SharedMatrix D) {
-        auto phi = site_potentials(basis, self.sites_, {D});
+    term.potential = [self, field, nsite, fixed](SharedMatrix D) {
+        auto phi = field->potentials({D});
         for (int s = 0; s < nsite; ++s) phi->add(s, 0, fixed->get(s));
         auto q = self.charges(phi);
         double U = 0.0;
         for (int s = 0; s < nsite; ++s) U += 0.5 * q->get(s, 0) * phi->get(s, 0);
-        auto V = site_potential_matrices(basis, self.sites_, q)[0];
+        auto V = field->matrices(q)[0];
         V->set_name(self.name_ + " potential");
         return std::make_pair(U, V);
     };
 
-    term.kernel = [self, basis](SharedMatrix, const std::vector<SharedMatrix>& X) {
-        return site_potential_matrices(basis, self.sites_, self.charges(site_potentials(basis, self.sites_, X)));
+    term.kernel = [self, field](SharedMatrix, const std::vector<SharedMatrix>& X) {
+        return field->matrices(self.charges(field->potentials(X)));
     };
 
-    term.gradient = [self, basis, nsite, fixed](SharedMatrix D, const std::vector<SharedMatrix>& P,
-                                                const std::vector<double>& s) {
+    term.gradient = [self, basis, field, nsite, fixed](SharedMatrix D, const std::vector<SharedMatrix>& P,
+                                                       const std::vector<double>& s) {
         const int ntarget = P.size();
         if (s.size() != P.size()) throw PSIEXCEPTION("ResponseSites " + self.name_ + ": one norm per target density.");
         const Molecule& mol = *basis->molecule();
@@ -744,7 +687,7 @@ EnvironmentTerm ResponseSites::term(std::shared_ptr<BasisSet> basis) const {
         // tr(D J_s) in column 0, tr(P_t J_s) in column 1 + t.
         std::vector<SharedMatrix> densities{D};
         densities.insert(densities.end(), P.begin(), P.end());
-        auto traces = site_potentials(basis, self.sites_, densities);
+        auto traces = field->potentials(densities);
 
         // phi[D], q = -R phi[D]; tr((P_t - s_t D) J_s) and q'_t = -R tr((P_t - s_t D) J).
         auto phi = std::make_shared<Matrix>("phi[D]", nsite, 1);
@@ -757,7 +700,7 @@ EnvironmentTerm ResponseSites::term(std::shared_ptr<BasisSet> basis) const {
         auto qt = self.charges(dphi);
 
         // sum_s ( q'_ts tr(D dJ_s) + q_s tr(P_t dJ_s) ) on the atoms and on the sites.
-        auto derivatives = site_potential_derivatives(basis, self.sites_, D, P, q, qt);
+        auto derivatives = field->derivatives(D, P, q, qt);
 
         // sum_s (s_t q_s + q'_ts) d/dR sum_A Z_A / |r_s - R_A| on the atoms and on the sites.
         std::vector<std::vector<double>> weights(ntarget, std::vector<double>(nsite));

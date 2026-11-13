@@ -73,6 +73,7 @@
 #include "psi4/libmints/quadrupole.h"
 #include "psi4/libmints/dipole.h"
 #include "psi4/libmints/overlap.h"
+#include "psi4/libmints/sitefield.h"
 #include "psi4/libmints/thc_eri.h"
 #include "psi4/libpsi4util/libpsi4util.h"
 #include <string>
@@ -1810,6 +1811,69 @@ void export_mints(py::module& m) {
         .def("group", &CorrelationTable::gamma, "Returns the higher order point group");
 
     m.def("test_matrix_dpd_interface", &psi::test_matrix_dpd_interface);
+
+    m.def(
+        "site_field_stats",
+        [](std::shared_ptr<BasisSet> basis, SharedMatrix sites, int max_derivative) {
+            const SiteFieldStats s = SiteField(basis, sites, max_derivative).stats();
+            py::dict d;
+            d["shell_pairs"] = s.shell_pairs;
+            d["primitive_pairs"] = s.primitive_pairs;
+            d["kept_shell_pairs"] = s.kept_shell_pairs;
+            d["kept_primitive_pairs"] = s.kept_primitive_pairs;
+            d["dropped_bound"] = s.dropped_bound;
+            d["sites"] = s.sites;
+            d["blocks"] = s.blocks;
+            d["bytes_sites"] = s.bytes_sites;
+            d["bytes_primitives"] = s.bytes_primitives;
+            d["bytes_work"] = s.bytes_work;
+            d["bytes_classical"] = s.bytes_classical;
+            d["bytes_tree"] = s.bytes_tree;
+            d["nodes"] = s.nodes;
+            d["leaves"] = s.leaves;
+            d["near_pair_sites"] = s.near_pair_sites;
+            d["classical_pair_sites"] = s.classical_pair_sites;
+            d["centre_pair_sites"] = s.centre_pair_sites;
+            d["centre_group_sites"] = s.centre_group_sites;
+            d["far_items"] = s.far_items;
+            d["far_node_sites"] = s.far_node_sites;
+            d["far_pair_sites"] = s.far_pair_sites;
+            d["far_mean_order"] = s.far_mean_order;
+            d["hermite_doubles"] = s.hermite_doubles;
+            d["moment_doubles"] = s.moment_doubles;
+            d["moment_stack_doubles"] = s.moment_stack_doubles;
+            d["visited_nodes"] = s.visited_nodes;
+            d["far_gradient_scale"] = s.far_gradient_scale;
+            d["construction_seconds"] = s.construction_seconds;
+            return d;
+        },
+        "Builds the SiteField of the sites (N x 3, bohr) for max_derivative 0 or 1 and returns its sizes: shell "
+        "and primitive pairs (all and kept), the bound of the dropped primitive pairs, sites, site blocks, tree "
+        "nodes and leaves, bytes of the persistent structures, (pair, site) counts of the near (libint), "
+        "classical two-centre, one-centre and far levels, (atom, site) one-centre multipoles, far (node, block) "
+        "items, their (node, site) count and mean order, per-density doubles of the Hermite densities, of the "
+        "stored node moments and of the moments on one traversal path of a pass, (node, block) pairs examined by "
+        "the level selection, the far gradient scale sum over far items of (sites) A_0 / R^(1 + max_derivative), "
+        "construction time in seconds.",
+        "basis"_a, "sites"_a, "max_derivative"_a);
+
+    m.def(
+        "site_field_selftest",
+        []() {
+            const SiteFieldSelfTest t = site_field_selftest();
+            py::dict d;
+            d["addition"] = t.addition;
+            d["translation"] = t.translation;
+            d["multipole"] = t.multipole;
+            d["gradient"] = t.gradient;
+            d["tail"] = t.tail;
+            d["t0"] = t.t0;
+            return d;
+        },
+        "Errors of the solid-harmonic unit of SiteField on fixed random samples: addition theorem at L = 30, "
+        "M2M against the transpose L2L, a Hermite point multipole through P2M and M2M against the exact "
+        "potential and, through the gradient of I_lm, against its exact gradient, the largest ratio of a "
+        "truncation error to its tail bound for orders 0..10, and T0(n), n = 0..10.");
 
     m.def("_libint2_configuration", []() { return libint2::configuration_accessor(); },
         "Returns string with codes detailing the integral classes, angular momenta, and ordering \

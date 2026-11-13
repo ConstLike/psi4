@@ -244,15 +244,16 @@ SharedMatrix psi::site_multipole_matrix(std::shared_ptr<BasisSet> basis, const S
     for (size_t a = 0; a < active.size(); ++a)
         std::copy(sites->pointer()[active[a]], sites->pointer()[active[a]] + 3, active_sites->pointer()[a]);
 
-    // Per thread: the block of V for the current shell pair.
     const int nthreads = Process::environment.get_n_threads();
     IntegralFactory factory(basis, basis, basis, basis);
-    const std::vector<std::pair<int, int>> pairs = factory.ao_multipole_potential(order)->shellpairs();
+    const SiteWorkList work =
+        SiteWorkList::whole(factory.ao_multipole_potential(order)->shellpairs(), active_sites->nrow());
+    // Vg[thread]: block of V for the current shell pair, V_ab += sum_c w[s][c] * buffer_c[ab].
     std::vector<std::vector<double>> Vg(nthreads, std::vector<double>(ShellPairRange::max_size(*basis)));
     double** Vp = V->pointer();
 
     site_pass(
-        basis, active_sites, pairs, MultipoleEngines{basis, order},
+        basis, active_sites, work, MultipoleEngines{basis, order},
         [&](int thread, const ShellPairRange& range) {
             std::fill(Vg[thread].begin(), Vg[thread].begin() + range.size(), 0.0);
         },

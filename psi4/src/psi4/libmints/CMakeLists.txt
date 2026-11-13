@@ -72,6 +72,7 @@ potentialint.cc
 potential_erf.cc
 quadrupole.cc
 rel_potential.cc
+sitefield.cc
 tracelessquadrupole.cc
 3coverlap.cc
   )
