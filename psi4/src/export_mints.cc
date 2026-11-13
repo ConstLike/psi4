@@ -1842,6 +1842,10 @@ void export_mints(py::module& m) {
             d["near_work"] = s.near_work;
             d["classical_work"] = s.classical_work;
             d["far_work"] = s.far_work;
+            d["near_primitive_sites"] = s.near_primitive_sites;
+            d["near_boys_sites"] = s.near_boys_sites;
+            d["near_boys_orders"] = s.near_boys_orders;
+            d["near_primitive_work"] = s.near_primitive_work;
             d["hermite_doubles"] = s.hermite_doubles;
             d["moment_doubles"] = s.moment_doubles;
             d["moment_stack_doubles"] = s.moment_stack_doubles;
@@ -1856,7 +1860,9 @@ void export_mints(py::module& m) {
         "classical two-centre, one-centre and far levels, (atom, site) one-centre multipoles, far (node, block) "
         "items, their (node, site) count and mean order, the work of the near (primitive pairs x function pairs), "
         "classical (kept primitive pairs x Hermite components, one-centre multipole components) and far "
-        "((L + 1)^2) levels summed over their (pair or node, site), per-density doubles of the Hermite densities, of the "
+        "((L + 1)^2) levels summed over their (pair or node, site), inside the near items the (kept primitive pair, "
+        "site) count, the part of it with p |P_k - r_s|^2 < T0(n_k + max_derivative), the sum of their Boys orders "
+        "and their Hermite components, per-density doubles of the Hermite densities, of the "
         "stored node moments and of the moments on one traversal path of a pass, (node, block) pairs examined by "
         "the level selection, the far gradient scale sum over far items of (sites) A_0 / R^(1 + max_derivative), "
         "construction time in seconds.",

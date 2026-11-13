@@ -72,6 +72,10 @@ struct SiteFieldStats {
     double classical_work;         ///< sum over classical (pair, site) of kept primitive pairs x count(n) and over
                                    ///< one-centre (atom, site) multipoles of count(order)
     double far_work;               ///< sum over far (node, site) of (L + 1)^2
+    size_t near_primitive_sites;   ///< (kept primitive pair, site) inside the near (pair, block) items
+    size_t near_boys_sites;        ///< of those, p_k |P_k - r_s|^2 < T0(n_k + delta): Boys functions needed
+    double near_boys_orders;       ///< sum over the Boys (primitive pair, site) of n_k + delta + 1
+    double near_primitive_work;    ///< sum over the near (kept primitive pair, site) of count(n_k + delta)
     size_t hermite_doubles;        ///< per-pass Hermite densities per density: kept two-centre primitive
                                    ///< pairs x components + one-centre prefixes
     size_t moment_doubles;         ///< per-pass stored node moments per density: sum over the nodes with far
@@ -102,7 +106,7 @@ struct SiteFieldHermite {
     /// Number of components of order <= n.
     static int count(int n) { return (n + 1) * (n + 2) * (n + 3) / 6; }
     /// Doubles of the work array of potentials(n, ., ., S, ., .).
-    static size_t work_size(int n, size_t S) { return (n + 4) * S; }
+    static size_t work_size(int n, size_t S) { return (n + 5) * S; }
     /// T[c S + s] = T_c(P - r_s), c < count(n), for the S sites r_s = sites[3 s .. 3 s + 2]. The levels run in
     /// place in T from j = n down to j = 0: the components of order <= n - j in decreasing c (m1[c], m2[c] < c
     /// still hold level j + 1), then R^(j)_000 from the per-site products of work.
