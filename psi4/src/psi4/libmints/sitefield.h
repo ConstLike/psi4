@@ -68,6 +68,10 @@ struct SiteFieldStats {
     size_t far_node_sites;         ///< (node, site) of the accepted items
     size_t far_pair_sites;         ///< (two-centre kept shell pair, site) inside accepted nodes
     double far_mean_order;         ///< mean expansion order L of the accepted items
+    double near_work;              ///< sum over near (pair, site) of primitive pairs x function pairs
+    double classical_work;         ///< sum over classical (pair, site) of kept primitive pairs x count(n) and over
+                                   ///< one-centre (atom, site) multipoles of count(order)
+    double far_work;               ///< sum over far (node, site) of (L + 1)^2
     size_t hermite_doubles;        ///< per-pass Hermite densities per density: kept two-centre primitive
                                    ///< pairs x components + one-centre prefixes
     size_t moment_doubles;         ///< per-pass stored node moments per density: sum over the nodes with far
@@ -84,8 +88,8 @@ struct SiteFieldStats {
 /// order; index[(t (nmax + 1) + u) (nmax + 1) + v] is the position of (t, u, v). The recursion of component
 /// c > 0 on its first nonzero axis a:
 ///     R^(j)_c = coef[c] R^(j+1)_{m2[c]} + (P - r)_a R^(j+1)_{m1[c]},   R^(j)_000 = (-1)^j (2j-1)!!/|P - r|^(2j+1),
-/// so that T_c(P - r) = R^(0)_c = d^tuv_P (1/|P - r|). The ladder of c (order n) expands its derivative of a
-/// scaled regular solid harmonic, d^tuv R_lm = sum_{d=-n..n} ladder[c][d + n] R_{l-n, m+d}, from
+/// so that T_c(P - r) = R^(0)_c = d^tuv_P (1/|P - r|); m1[c], m2[c] < c. The ladder of c (order n) expands its
+/// derivative of a scaled regular solid harmonic, d^tuv R_lm = sum_{d=-n..n} ladder[c][d + n] R_{l-n, m+d}, from
 ///     d/dz R_lm = R_{l-1,m},  (d/dx + i d/dy) R_lm = R_{l-1,m+1},  (d/dx - i d/dy) R_lm = -R_{l-1,m-1}.
 /// raise[c][a] is the position of c + e_a (-1 above nmax), so that d/dP_a T_c = T_{raise[c][a]}.
 struct SiteFieldHermite {
@@ -97,8 +101,12 @@ struct SiteFieldHermite {
     explicit SiteFieldHermite(int nmax);
     /// Number of components of order <= n.
     static int count(int n) { return (n + 1) * (n + 2) * (n + 3) / 6; }
-    /// R^(j)_c(P - r) for j = 0 .. n, c < count(n - j), level j at R + j count(nmax).
-    void potentials(int n, const double* PC, double* R) const;
+    /// Doubles of the work array of potentials(n, ., ., S, ., .).
+    static size_t work_size(int n, size_t S) { return (n + 4) * S; }
+    /// T[c S + s] = T_c(P - r_s), c < count(n), for the S sites r_s = sites[3 s .. 3 s + 2]. The levels run in
+    /// place in T from j = n down to j = 0: the components of order <= n - j in decreasing c (m1[c], m2[c] < c
+    /// still hold level j + 1), then R^(j)_000 from the per-site products of work.
+    void potentials(int n, const double* P, const double* sites, size_t S, double* work, double* T) const;
 };
 
 /// Errors of the solid-harmonic unit of SiteField, computed on fixed random samples:
@@ -212,6 +220,14 @@ PSI_API SiteFieldSelfTest site_field_selftest();
  * Sites are sorted once in Morton order of their position in the bounding box; the inputs indexed by site
  * (Q, q, W) are read and the outputs indexed by site (phi, site gradients) are written through that
  * permutation, so the methods take and return the caller's order.
+ *
+ * Unit passes. The near, classical and one-centre levels run per unit (a leaf of the tree, the one-centre
+ * group of an atom) and block of sites; the units are dealt to the threads by the cost
+ *     sum over the blocks b of the unit of (sites of b) x (sum over its classical pairs of kClassicalCost x kept
+ *     primitive pairs x count(n_k + delta) + [one-centre multipole] kClassicalCost x count(order + delta)
+ *     + sum over its near pairs of kNearCost x primitive pairs x function pairs).
+ * A classical pair or one-centre multipole evaluates T_c(P_k - r_s) for all sites of the block at once
+ * (SiteFieldHermite::potentials with S = sites of the block, padded to kLane) and contracts them over the block.
  */
 class PSI_API SiteField {
    public:
@@ -231,9 +247,9 @@ class PSI_API SiteField {
     /// Cost model of the levels, ns per site and thread on one density: far kFarCost per packed harmonic
     /// component, classical kClassicalCost per Hermite component of a kept primitive pair, near kNearCost per
     /// primitive pair x function pair. It selects among exact levels only.
-    static constexpr double kFarCost = 1.2;
-    static constexpr double kClassicalCost = 1.0;
-    static constexpr double kNearCost = 1.8;
+    static constexpr double kFarCost = 1.7;
+    static constexpr double kClassicalCost = 1.4;
+    static constexpr double kNearCost = 7.4;
 
     /// phi[s][m] = tr(X_m J_s) (N x m).
     SharedMatrix potentials(const std::vector<SharedMatrix>& X) const;
@@ -260,6 +276,13 @@ class PSI_API SiteField {
         std::vector<std::uint32_t> prefix;
     };
 
+    /// Thread shares of the units for the thread count of one unit pass and the leaf cursors of the pass.
+    struct UnitDeal {
+        int nthreads;
+        std::vector<std::vector<size_t>> share;  ///< empty when share_ holds that thread count
+        std::vector<size_t> cursor;
+    };
+
     std::shared_ptr<BasisSet> basis_;
     std::shared_ptr<IntegralFactory> factory_;
     int max_derivative_;
@@ -278,6 +301,8 @@ class PSI_API SiteField {
     /// Kept shell pairs (P >= Q); kept primitive pairs (i, j) of kept pair n:
     /// primitives_[primitive_offset_[n] .. primitive_offset_[n + 1]), their centres P_k in centres_.
     std::vector<std::pair<int, int>> kept_;
+    /// Hermite order l_P + l_Q of each kept pair.
+    std::vector<int> pair_order_;
     std::vector<size_t> primitive_offset_;
     std::vector<std::array<std::uint16_t, 2>> primitives_;
     std::vector<std::array<double, 3>> centres_;
@@ -317,6 +342,10 @@ class PSI_API SiteField {
     /// Stored moments (and locals) of a pass: node N at moment_offset_[N] (per density), (lfar + 1)^2 packed
     /// reals for a node with far items, none otherwise.
     std::vector<size_t> moment_offset_;
+    /// Deal cost of each unit (leaves, then one-centre groups) and the thread shares for share_threads_ threads.
+    std::vector<double> unit_cost_;
+    std::vector<std::vector<size_t>> share_;
+    int share_threads_;
 
     size_t nshellpair_;
     size_t nprimpair_;
@@ -340,20 +369,28 @@ class PSI_API SiteField {
     /// Hermite densities of every kept two-centre primitive pair and one-centre prefixes (potentials).
     void hermite_densities(const std::vector<SharedMatrix>& X, std::vector<double>& D2,
                            std::vector<std::vector<double>>& DG) const;
-    /// Costs of the units (leaves, one-centre groups) of the unit passes, dealt to the threads.
-    std::vector<std::vector<size_t>> deal_units() const;
+    /// Kept pair n is classical for site block b: |C_PQ - c_b| - rho_b >= R_PQ.
+    bool classical(size_t n, size_t b) const;
+    /// Thread shares of the units for the current thread count (share_ when it was dealt for it).
+    UnitDeal unit_deal() const;
+    /// The units of one thread over the site blocks: begin(b, first, last) per block, then per unit of its
+    /// shares pair(n) for a classical two-centre pair, near(n, first, last) for a near pair, centre(g, j) for
+    /// the one-centre multipole of the first j pairs of group g; end(b, first, last).
+    template <typename Begin, typename Pair, typename Centre, typename Near, typename End>
+    void walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre, Near near,
+                    End end) const;
     /// Near and classical levels, block by block over the units (leaves, one-centre groups).
     void unit_potentials(const std::vector<SharedMatrix>& X, const std::vector<double>& D2,
                          const std::vector<std::vector<double>>& DG, double** phi) const;
     void unit_matrices(const SharedMatrix& Q, std::vector<SharedMatrix>& V, std::vector<double>& w2,
                        std::vector<std::vector<double>>& G) const;
     /// Near, classical and one-centre levels of the derivatives: atoms into Ga (per thread, T x natom x 3),
-    /// sites into the result, the Hermite potentials of order n_k + 1 of the charge sets C (N x (T + 1)) into
-    /// wd at the offsets `offset`.
-    void unit_derivatives(const std::vector<SharedMatrix>& X, const SharedMatrix& C, const std::vector<double>& D2,
-                          const std::vector<std::vector<double>>& DG, const std::vector<size_t>& offset,
-                          std::vector<double>& wd, std::vector<std::vector<double>>& Ga,
-                          SitePotentialDerivatives& result) const;
+    /// sites into the result, the Hermite potentials of order n_k + 1 of the charge sets C into wd at the
+    /// offsets `offset`. With dterm X = {D, P_1 .. P_T}, C = [W_1 .. W_T, q], else X = {P_1 .. P_T}, C = [q].
+    void unit_derivatives(const std::vector<SharedMatrix>& X, const SharedMatrix& C, bool dterm,
+                          const std::vector<double>& D2, const std::vector<std::vector<double>>& DG,
+                          const std::vector<size_t>& offset, std::vector<double>& wd,
+                          std::vector<std::vector<double>>& Ga, SitePotentialDerivatives& result) const;
     /// Stored moments of the nodes with far items (P2M at the leaves, M2M in post-order).
     std::vector<double> far_moments(size_t m, const std::vector<double>& D2) const;
     /// Moments of node N to order lreq (its subtree in post-order); stores the far part into M.
@@ -361,8 +398,8 @@ class PSI_API SiteField {
     /// Far level of potentials: phi_s -= <M_N, I(r_s - C_N)> over the far items.
     void far_potentials(size_t m, const std::vector<double>& M, double** phi) const;
     /// Far level of site derivatives: grad_s -= <M_N, grad I(r_s - C_N)> of the densities, combined per target
-    /// with the charge sets C.
-    void far_site_derivatives(size_t m, const std::vector<double>& M, const SharedMatrix& C,
+    /// with the charge sets C (layout of unit_derivatives).
+    void far_site_derivatives(size_t m, const std::vector<double>& M, const SharedMatrix& C, bool dterm,
                               SitePotentialDerivatives& result) const;
     /// W per node from the far items of the charge sets Q, L2L in pre-order, L2P into w at the offsets
     /// `offset` with Hermite order n_k + raise.
@@ -373,8 +410,8 @@ class PSI_API SiteField {
     /// V -= sum_k sum_tuv H w over every kept pair (two-centre from w2, one-centre from the group sums G).
     void contract_matrices(size_t m, const std::vector<double>& w2, const std::vector<std::vector<double>>& G,
                            std::vector<SharedMatrix>& V) const;
-    /// Atoms -= sum_k sum_tuv G (X w) over the kept two-centre pairs.
-    void contract_derivatives(const std::vector<SharedMatrix>& X, const std::vector<double>& wd,
+    /// Atoms -= sum_k sum_tuv G (X w) over the kept two-centre pairs (layout of unit_derivatives).
+    void contract_derivatives(const std::vector<SharedMatrix>& X, bool dterm, const std::vector<double>& wd,
                               const std::vector<size_t>& offset, std::vector<std::vector<double>>& Ga) const;
 };
 

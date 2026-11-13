@@ -1839,6 +1839,9 @@ void export_mints(py::module& m) {
             d["far_node_sites"] = s.far_node_sites;
             d["far_pair_sites"] = s.far_pair_sites;
             d["far_mean_order"] = s.far_mean_order;
+            d["near_work"] = s.near_work;
+            d["classical_work"] = s.classical_work;
+            d["far_work"] = s.far_work;
             d["hermite_doubles"] = s.hermite_doubles;
             d["moment_doubles"] = s.moment_doubles;
             d["moment_stack_doubles"] = s.moment_stack_doubles;
@@ -1851,7 +1854,9 @@ void export_mints(py::module& m) {
         "and primitive pairs (all and kept), the bound of the dropped primitive pairs, sites, site blocks, tree "
         "nodes and leaves, bytes of the persistent structures, (pair, site) counts of the near (libint), "
         "classical two-centre, one-centre and far levels, (atom, site) one-centre multipoles, far (node, block) "
-        "items, their (node, site) count and mean order, per-density doubles of the Hermite densities, of the "
+        "items, their (node, site) count and mean order, the work of the near (primitive pairs x function pairs), "
+        "classical (kept primitive pairs x Hermite components, one-centre multipole components) and far "
+        "((L + 1)^2) levels summed over their (pair or node, site), per-density doubles of the Hermite densities, of the "
         "stored node moments and of the moments on one traversal path of a pass, (node, block) pairs examined by "
         "the level selection, the far gradient scale sum over far items of (sites) A_0 / R^(1 + max_derivative), "
         "construction time in seconds.",
