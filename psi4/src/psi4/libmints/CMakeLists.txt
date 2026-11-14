@@ -77,6 +77,8 @@ tracelessquadrupole.cc
 3coverlap.cc
   )
 set_property(TARGET l2intf PROPERTY POSITION_INDEPENDENT_CODE ON)
+# sqrt without the errno branch: lets the site loops of sitefield.cc vectorise; sqrt stays correctly rounded.
+target_compile_options(l2intf PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-fno-math-errno>)
 
 # below are what l2intf files would ordinarily have gotten from psi4_add_module.
 target_link_libraries(l2intf

@@ -703,13 +703,23 @@ void SiteFieldHermite::potentials(int n, const double* P, double p, double t0, c
     double* PC = work;
     double* inv2 = work + 3 * S;
     double* base = work + 4 * S;
-    for (size_t s = 0; s < S; ++s) {
-        const double x = P[0] - sites[3 * s], y = P[1] - sites[3 * s + 1], z = P[2] - sites[3 * s + 2];
-        PC[s] = x;
-        PC[S + s] = y;
-        PC[2 * S + s] = z;
-        base[s] = 1.0 / std::sqrt(std::fma(z, z, std::fma(y, y, x * x)));
-        inv2[s] = base[s] * base[s];
+    {
+        double* __restrict px = PC;
+        double* __restrict py = PC + S;
+        double* __restrict pz = PC + 2 * S;
+        double* __restrict pb = base;
+        double* __restrict pi2 = inv2;
+        const double* __restrict r = sites;
+        const double P0 = P[0], P1 = P[1], P2 = P[2];
+        for (size_t s = 0; s < S; ++s) {
+            const double x = P0 - r[3 * s], y = P1 - r[3 * s + 1], z = P2 - r[3 * s + 2];
+            px[s] = x;
+            py[s] = y;
+            pz[s] = z;
+            const double b = 1.0 / std::sqrt(std::fma(z, z, std::fma(y, y, x * x)));
+            pb[s] = b;
+            pi2[s] = b * b;
+        }
     }
     for (int j = 0; j < n; ++j) {
         const double* b = base + j * S;
