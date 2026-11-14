@@ -208,6 +208,85 @@ void weigh_block(size_t nt, size_t m, const double* q, size_t stride, const doub
         }
 }
 
+/// Position of the Hermite component (t, u, v) of order n = t + u + v: count(n - 1) components of lower order, then
+/// CCA order inside order n (t decreasing, then v increasing), (n - t)(n - t + 1)/2 + v.
+constexpr int hermite_position(int t, int u, int v) {
+    const int n = t + u + v;
+    return SiteFieldHermite::count(n - 1) + (n - t) * (n - t + 1) / 2 + v;
+}
+
+/// Recursion of a component x = (t, u, v) of order > 0 on its first nonzero axis a (SiteFieldHermite):
+/// m1 = position of x - e_a, m2 = position of x - 2 e_a (-1 for x_a = 1), coef = x_a - 1.
+struct HermiteStep {
+    int axis, m1, m2, coef;
+};
+constexpr HermiteStep hermite_step(std::array<int, 3> x) {
+    const int a = x[0] > 0 ? 0 : (x[1] > 0 ? 1 : 2);
+    HermiteStep step{a, -1, -1, x[a] - 1};
+    --x[a];
+    step.m1 = hermite_position(x[0], x[1], x[2]);
+    if (x[a] >= 1) {
+        --x[a];
+        step.m2 = hermite_position(x[0], x[1], x[2]);
+    }
+    return step;
+}
+
+/// Highest order whose recursion potentials runs in registers, kVec sites at a time.
+constexpr int kRegisterOrder = 8;
+
+/// hermite_step of every component of order 1 .. kRegisterOrder at its position (position 0 unused).
+constexpr std::array<HermiteStep, SiteFieldHermite::count(kRegisterOrder)> register_steps() {
+    std::array<HermiteStep, SiteFieldHermite::count(kRegisterOrder)> steps{};
+    for (int n = 1; n <= kRegisterOrder; ++n)
+        for (int t = n; t >= 0; --t)
+            for (int v = 0; v <= n - t; ++v) steps[hermite_position(t, n - t - v, v)] = hermite_step({t, n - t - v, v});
+    return steps;
+}
+constexpr auto kRegisterSteps = register_steps();
+
+/// The levels of SiteFieldHermite::potentials of order N for kVec sites at a time (S a multiple of kVec), with
+/// R^(j)_c of the kVec sites held in registers: PC[a S + s] = (P - r_s)_a, base[j S + s] = R^(j)_000; T[c S + s] =
+/// R^(0)_c. Each element takes the operations of the loop over S in potentials.
+template <int N>
+void register_levels(const double* PC, const double* base, size_t S, double* T) {
+    constexpr int nt = SiteFieldHermite::count(N);
+    for (size_t s0 = 0; s0 < S; s0 += kVec) {
+        const SimdReg pc[3] = {*reinterpret_cast<const SimdRegU*>(&PC[s0]),
+                               *reinterpret_cast<const SimdRegU*>(&PC[S + s0]),
+                               *reinterpret_cast<const SimdRegU*>(&PC[2 * S + s0])};
+        SimdReg R[nt];
+#pragma GCC unroll 64
+        for (int j = N; j >= 0; --j) {
+#pragma GCC unroll 1024
+            for (int c = SiteFieldHermite::count(N - j) - 1; c >= 1; --c) {
+                const HermiteStep& step = kRegisterSteps[c];
+                const SimdReg pa = pc[step.axis];
+                if (step.m2 >= 0) {
+                    const double k = step.coef;
+                    for (size_t l = 0; l < kVec; ++l) R[c][l] = std::fma(k, R[step.m2][l], pa[l] * R[step.m1][l]);
+                } else {
+                    R[c] = pa * R[step.m1];
+                }
+            }
+            R[0] = *reinterpret_cast<const SimdRegU*>(&base[j * S + s0]);
+        }
+#pragma GCC unroll 1024
+        for (int c = 0; c < nt; ++c) *reinterpret_cast<SimdRegU*>(&T[c * S + s0]) = R[c];
+    }
+}
+
+/// register_levels<n> for n <= N.
+template <int N>
+void register_levels_upto(int n, const double* PC, const double* base, size_t S, double* T) {
+    if constexpr (N >= 0) {
+        if (n == N)
+            register_levels<N>(PC, base, S, T);
+        else
+            register_levels_upto<N - 1>(n, PC, base, S, T);
+    }
+}
+
 /// Grid of the split exponents theta of the screening bound.
 constexpr int kNtheta = 10;
 constexpr double kTheta[kNtheta] = {0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50};
@@ -657,27 +736,18 @@ SiteFieldHermite::SiteFieldHermite(int n) : nmax(n) {
     m2.assign(ntuv, -1);
     coef.assign(ntuv, 0);
     for (size_t c = 1; c < ntuv; ++c) {
-        const auto& x = tuv[c];
-        const int a = x[0] > 0 ? 0 : (x[1] > 0 ? 1 : 2);
-        auto lower = [&](int by) {
-            std::array<int, 3> y = x;
-            y[a] -= by;
-            return index[(y[0] * D + y[1]) * D + y[2]];
-        };
-        axis[c] = a;
-        m1[c] = lower(1);
-        coef[c] = x[a] - 1;
-        if (x[a] >= 2) m2[c] = lower(2);
+        const HermiteStep step = hermite_step(tuv[c]);
+        axis[c] = step.axis;
+        m1[c] = step.m1;
+        m2[c] = step.m2;
+        coef[c] = step.coef;
     }
     raise.assign(ntuv, {-1, -1, -1});
     for (size_t c = 0; c < ntuv; ++c) {
         const auto& x = tuv[c];
         if (x[0] + x[1] + x[2] == nmax) continue;
-        for (int a = 0; a < 3; ++a) {
-            std::array<int, 3> y = x;
-            ++y[a];
-            raise[c][a] = index[(y[0] * D + y[1]) * D + y[2]];
-        }
+        raise[c] = {hermite_position(x[0] + 1, x[1], x[2]), hermite_position(x[0], x[1] + 1, x[2]),
+                    hermite_position(x[0], x[1], x[2] + 1)};
     }
     // d/dx = (D+ + D-)/2, d/dy = (D+ - D-)/(2i), D+^p D-^q d/dz^v R_lm = (-1)^q R_{l-p-q-v, m+p-q}.
     for (const auto& c : tuv) {
@@ -708,6 +778,7 @@ SiteFieldHermite::SiteFieldHermite(int n) : nmax(n) {
 
 void SiteFieldHermite::potentials(int n, const double* P, double p, double t0, const double* sites, size_t S,
                                   double* work, double* T) const {
+    if (S % kVec != 0) throw PSIEXCEPTION("SiteFieldHermite::potentials: S must be a multiple of the SIMD width.");
     // work: (P - r)_a at a S + s, 1/|P - r|^2 at 3 S + s, R^(j)_000 at (4 + j) S + s, F_j at (n + 5) S + j.
     // Asymptotic R^(j)_000 = (-1)^j (2j - 1)!! / |P - r|^(2j + 1) at every site, then, where p |P - r|^2 < t0,
     // R^(j)_000 = 2 (p / pi)^(1/2) (-2p)^j F_j(p |P - r|^2) in its place.
@@ -753,6 +824,10 @@ void SiteFieldHermite::potentials(int n, const double* P, double p, double t0, c
                 factor *= step;
             }
         }
+    }
+    if (n <= kRegisterOrder) {
+        register_levels_upto<kRegisterOrder>(n, PC, base, S, T);
+        return;
     }
     for (int j = n; j >= 0; --j) {
         for (int c = count(n - j) - 1; c >= 1; --c) {
@@ -2435,9 +2510,14 @@ SiteFieldSelfTest site_field_selftest() {
     }
 
     // Hermite point multipoles of orders 0..4 at P near a child centre, P2M, M2M to the parent, evaluated at
-    // r against the exact T_tuv(P - r); and the tail bound for n = 0..10.
+    // r against the exact T_tuv(P - r); and the tail bound for n = 0..10. potentials runs on kVec copies of r,
+    // T_c(P - r) = T[c kVec].
     const SiteFieldHermite H(10);
-    std::vector<double> T(H.tuv.size()), work(SiteFieldHermite::work_size(10, 1));
+    std::vector<double> T(H.tuv.size() * kVec), work(SiteFieldHermite::work_size(10, kVec)), rk(3 * kVec);
+    auto potentials_at = [&](int n, const std::array<double, 3>& P, const std::array<double, 3>& r) {
+        for (size_t s = 0; s < kVec; ++s) std::copy(r.begin(), r.end(), &rk[3 * s]);
+        H.potentials(n, P.data(), 0.0, 0.0, rk.data(), kVec, work.data(), T.data());
+    };
     std::vector<Complex> q(11 * 21);
     for (int sample = 0; sample < 20; ++sample) {
         const auto child = random_point(0.07);
@@ -2457,16 +2537,16 @@ SiteFieldSelfTest site_field_selftest() {
             packed_irregular(L, r.data(), I.data(), row.data(), true);
             double value = 0.0;
             for (int p = 0; p < packed_size(L); ++p) value += Mp[p] * row[p];
-            H.potentials(n + 1, P.data(), 0.0, 0.0, r.data(), 1, work.data(), T.data());
+            potentials_at(n + 1, P, r);
             const double scale = std::tgamma(n + 1.0) * std::pow(std::fabs(T[0]), n + 1);
-            out.multipole = std::max(out.multipole, std::fabs(value - T[c]) / scale);
+            out.multipole = std::max(out.multipole, std::fabs(value - T[c * kVec]) / scale);
             // d/dr_a of the same expansion = <M, d_a I> against d/dr_a T_c(P - r) = -T_{c + e_a}.
             packed_irregular_gradient(L, r.data(), I.data(), grad.data(), packed_size(L));
             for (int a = 0; a < 3; ++a) {
                 double g = 0.0;
                 for (int p = 0; p < packed_size(L); ++p) g += Mp[p] * grad[a * packed_size(L) + p];
                 out.gradient =
-                    std::max(out.gradient, std::fabs(g + T[H.raise[c][a]]) / (scale * (n + 1) * std::fabs(T[0])));
+                    std::max(out.gradient, std::fabs(g + T[H.raise[c][a] * kVec]) / (scale * (n + 1) * std::fabs(T[0])));
             }
         }
     }
@@ -2477,7 +2557,7 @@ SiteFieldSelfTest site_field_selftest() {
                 for (int sample = 0; sample < 4; ++sample) {
                     const auto a = random_point(x);
                     const auto r = random_point(1.0);
-                    H.potentials(n, a.data(), 0.0, 0.0, r.data(), 1, work.data(), T.data());
+                    potentials_at(n, a, r);
                     regular_harmonics(Lt, a.data(), R.data());
                     packed_irregular(Lt, r.data(), I.data(), row.data(), true);
                     tail_series(Lt, n, x, S.data());
@@ -2488,7 +2568,7 @@ SiteFieldSelfTest site_field_selftest() {
                         moments_from_hermite(Lt, n, H, Dc.data(), 1, R.data(), q.data(), M.data());
                         double value = 0.0;
                         for (int p = 0; p < packed_size(Lt); ++p) value += M[p] * row[p];
-                        out.tail = std::max(out.tail, std::fabs(T[c] - value) / bound);
+                        out.tail = std::max(out.tail, std::fabs(T[c * kVec] - value) / bound);
                     }
                 }
     for (int n = 0; n <= 10; ++n) out.t0.push_back(asymptotic_threshold(n, SiteField::kAsymptotic));

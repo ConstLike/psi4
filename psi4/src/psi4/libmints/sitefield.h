@@ -118,13 +118,14 @@ struct SiteFieldHermite {
     std::shared_ptr<const libint2::FmEval_Chebyshev7<double>> boys;
     explicit SiteFieldHermite(int nmax);
     /// Number of components of order <= n.
-    static int count(int n) { return (n + 1) * (n + 2) * (n + 3) / 6; }
+    static constexpr int count(int n) { return (n + 1) * (n + 2) * (n + 3) / 6; }
     /// Doubles of the work array of potentials(n, ., ., ., ., S, ., .).
     static size_t work_size(int n, size_t S) { return (n + 5) * S + n + 1; }
-    /// T[c S + s] = T_c(P - r_s), c < count(n), for the S sites r_s = sites[3 s .. 3 s + 2], with the Boys
-    /// initialiser of exponent p at the sites with p |P - r_s|^2 < t0 and the asymptotic one elsewhere (t0 = 0:
-    /// a point multipole at every site). The levels run in place in T from j = n down to j = 0: the components of
-    /// order <= n - j in decreasing c (m1[c], m2[c] < c still hold level j + 1), then R^(j)_000 from work.
+    /// T[c S + s] = T_c(P - r_s), c < count(n), for the S sites r_s = sites[3 s .. 3 s + 2]; precondition: S is a
+    /// multiple of the SIMD width of sitefield.cc, else PSIEXCEPTION. The Boys initialiser of exponent p is used at
+    /// the sites with p |P - r_s|^2 < t0, the asymptotic one elsewhere (t0 = 0: a point multipole at every site).
+    /// The levels run in place in T from j = n down to j = 0: the components of order <= n - j in decreasing c
+    /// (m1[c], m2[c] < c still hold level j + 1), then R^(j)_000 from work.
     void potentials(int n, const double* P, double p, double t0, const double* sites, size_t S, double* work,
                     double* T) const;
 };
