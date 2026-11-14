@@ -36,7 +36,7 @@
 #include "psi4/libmints/integral.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/molecule.h"
-#include "psi4/libmints/potentialint.h"
+#include "psi4/libmints/sitefield.h"
 #include "psi4/libmints/vector.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 
@@ -158,6 +158,7 @@ PCM::PCM(const std::string &pcmsolver_parsed_fname, int print_level, std::shared
     double **ptess_xyz = tess_xyz_->pointer();
     // pcmsolver_get_center is 1-based
     for (int tess = 1; tess <= ntess_; ++tess) pcmsolver_get_center(context_.get(), tess, ptess_xyz[tess - 1]);
+    field_ = std::make_shared<const SiteField>(basisset_, tess_xyz_, 0);
 
     int natom = molecule->natom();
     std::vector<double> charges(natom), coordinates(3 * natom);
@@ -199,18 +200,19 @@ PCM::PCM(const PCM *other) {
     ntessirr_ = other->ntessirr_;
     tesspi_ = other->tesspi_;
     tess_xyz_ = other->tess_xyz_->clone();
+    field_ = other->field_;
     MEP_n_ = std::make_shared<Vector>(std::move(other->MEP_n_->clone()));
     basisset_ = other->basisset_;
-    context_ = detail::init_PCMSolver(other->pcmsolver_parsed_fname_, basisset_->molecule());
+    pcmsolver_parsed_fname_ = other->pcmsolver_parsed_fname_;
+    context_ = detail::init_PCMSolver(pcmsolver_parsed_fname_, basisset_->molecule());
     pcm_print_ = other->pcm_print_;
 }
 
 SharedVector PCM::compute_electronic_MEP(const SharedMatrix &D) const {
-    auto potentials = site_potentials(basisset_, tess_xyz_, {D});
+    auto potentials = field_->potentials({D});
     auto MEP = std::make_shared<Vector>(tesspi_);
     for (int tess = 0; tess < ntess_; ++tess) MEP->set(0, tess, potentials->get(tess, 0));
 
-    // A little debug info
     if (pcm_print_ > 2) {
         outfile->Printf("Electronic MEP at each tessera:\n");
         outfile->Printf("-------------------------------\n");
@@ -250,7 +252,7 @@ SharedMatrix PCM::compute_V(const SharedMatrix &D) {
 
 std::vector<SharedMatrix> PCM::compute_response(const std::vector<SharedMatrix> &X, bool vertical) const {
     // Electronic MEP of every density change at the tesserae, one integral pass
-    auto MEP = site_potentials(basisset_, tess_xyz_, X);
+    auto MEP = field_->potentials(X);
     if (pcm_print_ > 2) {
         for (size_t k = 0; k < X.size(); ++k) {
             outfile->Printf("Electronic MEP at each tessera:\n");
@@ -275,7 +277,7 @@ std::vector<SharedMatrix> PCM::compute_response(const std::vector<SharedMatrix> 
         for (int tess = 0; tess < ntess_; ++tess) ASC->set(tess, k, column[tess]);
     }
     // Charge-attraction integrals contracted with every set of surface charges, one integral pass
-    return site_potential_matrices(basisset_, tess_xyz_, ASC);
+    return field_->matrices(ASC);
 }
 
 double PCM::compute_E_total(const SharedVector &MEP_e) const {
@@ -376,7 +378,7 @@ double PCM::compute_E_electronic(const SharedVector &MEP_e) const {
 SharedMatrix PCM::compute_Vpcm(const SharedVector &ASC) const {
     auto charges = std::make_shared<Matrix>("ASC", ntess_, 1);
     for (int tess = 0; tess < ntess_; ++tess) charges->set(tess, 0, ASC->get(0, tess));
-    auto V_pcm = site_potential_matrices(basisset_, tess_xyz_, charges)[0];
+    auto V_pcm = field_->matrices(charges)[0];
     V_pcm->set_name("PCM potential cart");
     return V_pcm;
 }

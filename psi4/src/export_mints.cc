@@ -1812,6 +1812,21 @@ void export_mints(py::module& m) {
 
     m.def("test_matrix_dpd_interface", &psi::test_matrix_dpd_interface);
 
+    py::class_<SiteField, std::shared_ptr<SiteField>>(
+        m, "SiteField",
+        "Site integrals of a basis at fixed sites (N x 3, bohr), built once and evaluated for many densities or "
+        "charge sets.")
+        .def(py::init<std::shared_ptr<BasisSet>, const SharedMatrix&, int>(), "basis"_a, "sites"_a,
+             "max_derivative"_a = 0)
+        .def("potentials", &SiteField::potentials,
+             "Electronic electrostatic potential of several densities at the sites as an (n_sites, n_densities) "
+             "matrix.",
+             "D"_a)
+        .def("matrices", &SiteField::matrices,
+             "Potential matrices (nbf x nbf, one per charge set) of the charge sets given as the columns of an "
+             "(n_sites, n_sets) matrix.",
+             "charges"_a);
+
     m.def(
         "site_field_stats",
         [](std::shared_ptr<BasisSet> basis, SharedMatrix sites, int max_derivative) {

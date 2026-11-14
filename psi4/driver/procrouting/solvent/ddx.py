@@ -179,6 +179,7 @@ class DdxInterface:
         except ValidationError as e:
             raise ValidationError(str(e))
         self.cavity = core.Matrix.from_array(self.model.cavity.T)
+        self.site_field = core.SiteField(self.basisset, self.cavity, 0)
         self.sphere_charges = np.array([molecule.Z(i) for i in range(molecule.natom())])
 
         # Print summary of options
@@ -259,7 +260,7 @@ class DdxInterface:
 
         # Compute electronic contributions
         psis = [psi.np.T for psi in self.numints.dd_density_integrals(self.scaled_ylms, Ds)]
-        phis = self.mints.electrostatic_potential_values(self.cavity, Ds).np
+        phis = self.site_field.potentials(Ds).np
 
         elec_fields = [None] * len(Ds)
         derivative_order = self.model.required_phi_derivative_order(compute_forces=False)
@@ -321,7 +322,7 @@ class DdxInterface:
                 V.add(V_k)
 
         xi = core.Matrix.from_array(np.column_stack([state.xi for state in states]))
-        for V, V_k in zip(V_ddx, self.mints.potential_operators(self.cavity, xi)):
+        for V, V_k in zip(V_ddx, self.site_field.matrices(xi)):
             V.add(V_k)
             V.scale(-0.5 * fepsilon)  # Scale total potential
         return E_ddx, V_ddx, states

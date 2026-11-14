@@ -43,6 +43,7 @@
 namespace psi {
 class BasisSet;
 class Options;
+class SiteField;
 
 class PCM final {
    public:
@@ -72,7 +73,9 @@ class PCM final {
     Dimension tesspi_;
     /// {x,y,z} coordinates of the cavity points
     SharedMatrix tess_xyz_;
-    /// Nucler MEP at cavity points
+    /// Site integrals of the basis at the cavity points (max_derivative 0), built once for the object
+    std::shared_ptr<const SiteField> field_;
+    /// Nuclear MEP at cavity points
     SharedVector MEP_n_;
     /// Computes electronic MEP at cavity points
     SharedVector compute_electronic_MEP(const SharedMatrix &D) const;
