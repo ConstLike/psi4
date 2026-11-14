@@ -1839,7 +1839,6 @@ void export_mints(py::module& m) {
             d["far_node_sites"] = s.far_node_sites;
             d["far_pair_sites"] = s.far_pair_sites;
             d["far_mean_order"] = s.far_mean_order;
-            d["near_work"] = s.near_work;
             d["classical_work"] = s.classical_work;
             d["far_work"] = s.far_work;
             d["near_primitive_sites"] = s.near_primitive_sites;
@@ -1854,18 +1853,24 @@ void export_mints(py::module& m) {
             d["construction_seconds"] = s.construction_seconds;
             return d;
         },
-        "Builds the SiteField of the sites (N x 3, bohr) for max_derivative 0 or 1 and returns its sizes: shell "
-        "and primitive pairs (all and kept), the bound of the dropped primitive pairs, sites, site blocks, tree "
-        "nodes and leaves, bytes of the persistent structures, (pair, site) counts of the near (libint), "
-        "classical two-centre, one-centre and far levels, (atom, site) one-centre multipoles, far (node, block) "
-        "items, their (node, site) count and mean order, the work of the near (primitive pairs x function pairs), "
-        "classical (kept primitive pairs x Hermite components, one-centre multipole components) and far "
-        "((L + 1)^2) levels summed over their (pair or node, site), inside the near items the (kept primitive pair, "
-        "site) count, the part of it with p |P_k - r_s|^2 < T0(n_k + max_derivative), the sum of their Boys orders "
-        "and their Hermite components, per-density doubles of the Hermite densities, of the "
-        "stored node moments and of the moments on one traversal path of a pass, (node, block) pairs examined by "
-        "the level selection, the far gradient scale sum over far items of (sites) A_0 / R^(1 + max_derivative), "
-        "construction time in seconds.",
+        "Builds the SiteField of the sites (N x 3, bohr) for max_derivative 0 or 1 and returns a dict of its "
+        "sizes, in key order: shell_pairs, primitive_pairs (all), kept_shell_pairs, kept_primitive_pairs, "
+        "dropped_bound (sum of the bounds of the dropped primitive pairs), sites, blocks (site blocks), "
+        "bytes_sites, bytes_primitives, bytes_work, bytes_classical, bytes_tree (bytes of the persistent "
+        "structures), nodes and leaves (tree), near_pair_sites (kept shell pair, site) on the near level, "
+        "classical_pair_sites (two-centre pair, site) as point multipoles, centre_pair_sites (one-centre pair, "
+        "site) inside one-centre multipoles, centre_group_sites (atom, site) one-centre multipoles, far_items "
+        "(accepted (node, site block) items), far_node_sites (node, site) of those items, far_pair_sites "
+        "(two-centre pair, site) inside accepted nodes, far_mean_order (mean expansion order L), "
+        "classical_work (sum over classical (pair, site) of kept primitive pairs x Hermite components, plus "
+        "one-centre multipole components), far_work (sum over far (node, site) of (L + 1)^2), "
+        "near_primitive_sites (kept primitive pair, site) in the near items, near_boys_sites (of those, "
+        "p |P - r|^2 < T0(n + max_derivative): Boys functions needed), near_boys_orders (sum of Boys orders "
+        "n + max_derivative + 1), near_primitive_work (sum of Hermite components over the near items), "
+        "hermite_doubles (per-pass Hermite densities, per density), moment_doubles (per-pass stored node "
+        "moments, per density), moment_stack_doubles (moments held by one root-to-leaf path, per density), "
+        "visited_nodes ((node, block) pairs examined by the level selection), far_gradient_scale (sum over far "
+        "items of (sites in the block) A_0 / R^(1 + max_derivative)), construction_seconds (wall time).",
         "basis"_a, "sites"_a, "max_derivative"_a);
 
     m.def(

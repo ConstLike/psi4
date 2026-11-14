@@ -36,7 +36,7 @@
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libpsi4util/process.h"
 #include "psi4/libqt/qt.h"
-#include "libint2/engine.h"
+#include "libint2/boys.h"
 
 #include <algorithm>
 #include <chrono>
@@ -56,40 +56,6 @@ namespace psi {
 namespace {
 
 using Complex = std::complex<double>;
-
-/// Engines of the unit point charge integrals: inside a block of sites a thread holds one single-charge libint
-/// engine per site; the buffers come in libint order.
-struct NuclearEngines {
-    std::shared_ptr<BasisSet> basis;
-    libint2::Engine engine;
-    size_t block;
-
-    struct State {
-        std::vector<libint2::Engine> engines;
-        const libint2::Shell* sP;
-        const libint2::Shell* sQ;
-    };
-    State make() const { return {std::vector<libint2::Engine>(block, engine), nullptr, nullptr}; }
-    void set_sites(State& state, double** xyz, size_t first, size_t count) const {
-        for (size_t b = 0; b < count; ++b) {
-            const double* r = xyz[first + b];
-            state.engines[b].set_params(
-                std::vector<std::pair<double, std::array<double, 3>>>{{1.0, {r[0], r[1], r[2]}}});
-        }
-    }
-    void set_pair(State& state, int P, int Q) const {
-        state.sP = &basis->l2_shell(P);
-        state.sQ = &basis->l2_shell(Q);
-    }
-    const libint2::Engine::target_ptr_vec& compute(State& state, size_t b) const {
-        return state.engines[b].compute1(*state.sP, *state.sQ);
-    }
-};
-
-NuclearEngines nuclear_engines(const std::shared_ptr<BasisSet>& basis, size_t nsite, int deriv) {
-    return {basis, libint2::Engine(libint2::Operator::nuclear, basis->max_nprimitive(), basis->max_am(), deriv),
-            std::min(kSiteBlock, nsite)};
-}
 
 /// (thread index, team size) of the calling thread; (0, 1) without OpenMP.
 std::pair<int, int> thread_team() {
@@ -135,12 +101,12 @@ size_t block_setup(double** xyz, double** C, const std::vector<size_t>& order, s
 /// f(s0, S) for the sub-blocks of sub_block(order) sites of the padded block, with T[c S + s] =
 /// T_c(P - r_{s0 + s}), c < count(order), s < S.
 template <typename F>
-void for_sub_blocks(const SiteFieldHermite& H, int order, const double* P, const double* rows, size_t padded,
-                    double* work, double* T, F f) {
+void for_sub_blocks(const SiteFieldHermite& H, int order, const double* P, double p, double t0, const double* rows,
+                    size_t padded, double* work, double* T, F f) {
     const size_t width = sub_block(order);
     for (size_t s0 = 0; s0 < padded; s0 += width) {
         const size_t S = std::min(width, padded - s0);
-        H.potentials(order, P, &rows[3 * s0], S, work, T);
+        H.potentials(order, P, p, t0, &rows[3 * s0], S, work, T);
         f(s0, S);
     }
 }
@@ -726,12 +692,14 @@ SiteFieldHermite::SiteFieldHermite(int n) : nmax(n) {
         }
         ladder.push_back(std::move(lad));
     }
+    boys = libint2::FmEval_Chebyshev7<double>::instance(nmax);
 }
 
-void SiteFieldHermite::potentials(int n, const double* P, const double* sites, size_t S, double* work,
-                                  double* T) const {
-    // work: (P - r)_a at a S + s, 1/|P - r|^2 at 3 S + s, R^(j)_000 = (-1)^j (2j - 1)!! / |P - r|^(2j + 1) at
-    // (4 + j) S + s.
+void SiteFieldHermite::potentials(int n, const double* P, double p, double t0, const double* sites, size_t S,
+                                  double* work, double* T) const {
+    // work: (P - r)_a at a S + s, 1/|P - r|^2 at 3 S + s, R^(j)_000 at (4 + j) S + s, F_j at (n + 5) S + j.
+    // Asymptotic R^(j)_000 = (-1)^j (2j - 1)!! / |P - r|^(2j + 1) at every site, then, where p |P - r|^2 < t0,
+    // R^(j)_000 = 2 (p / pi)^(1/2) (-2p)^j F_j(p |P - r|^2) in its place.
     double* PC = work;
     double* inv2 = work + 3 * S;
     double* base = work + 4 * S;
@@ -748,6 +716,22 @@ void SiteFieldHermite::potentials(int n, const double* P, const double* sites, s
         double* up = base + (j + 1) * S;
         const double f = -(2 * j + 1);
         for (size_t s = 0; s < S; ++s) up[s] = b[s] * (f * inv2[s]);
+    }
+    if (t0 > 0.0) {
+        double* F = work + (n + 5) * S;
+        const double scale = 2.0 * std::sqrt(p / M_PI);
+        const double step = -2.0 * p;
+        for (size_t s = 0; s < S; ++s) {
+            const double x = PC[s], y = PC[S + s], z = PC[2 * S + s];
+            const double arg = p * std::fma(z, z, std::fma(y, y, x * x));
+            if (arg >= t0) continue;
+            boys->eval(F, arg, n);
+            double factor = scale;
+            for (int j = 0; j <= n; ++j) {
+                base[j * S + s] = factor * F[j];
+                factor *= step;
+            }
+        }
     }
     for (int j = n; j >= 0; --j) {
         for (int c = count(n - j) - 1; c >= 1; --c) {
@@ -1116,6 +1100,8 @@ void SiteField::classify() {
     // (one-centre) or C_PQ = (A + B)/2 and R_PQ = max_k (|P_k - C_PQ| + r_k) (two-centre),
     // r_k = sqrt(T0(n_k + delta)/p_k).
     centres_.resize(primitives_.size());
+    exponents_.resize(primitives_.size());
+    radii_.resize(primitives_.size());
     spheres_.resize(nkept);
 #pragma omp parallel for schedule(dynamic, 64) num_threads(Process::environment.get_n_threads())
     for (size_t n = 0; n < nkept; ++n) {
@@ -1130,25 +1116,27 @@ void SiteField::classify() {
             const double a = s1.alpha[primitives_[kk][0]];
             const double b = s2.alpha[primitives_[kk][1]];
             const double p = a + b;
+            exponents_[kk] = p;
+            radii_[kk] = std::sqrt(t0 / p);
             for (int k = 0; k < 3; ++k) centres_[kk][k] = one_centre ? s1.O[k] : (a * s1.O[k] + b * s2.O[k]) / p;
-            R = std::max(R, (one_centre ? 0.0 : distance(centres_[kk].data(), sphere.data())) + std::sqrt(t0 / p));
+            R = std::max(R, (one_centre ? 0.0 : distance(centres_[kk].data(), sphere.data())) + radii_[kk]);
         }
         sphere[3] = R;
     }
 
-    // One-centre groups: the one-centre kept pairs of every atom by increasing radius, the prefix per block;
-    // Hermite offsets of the two-centre pairs.
+    // Hermite offsets of the kept pairs; one-centre groups: the one-centre kept pairs of every atom by increasing
+    // radius, the prefix per block.
     const int natom = basis.molecule()->natom();
     std::vector<int> group_of_atom(natom, -1);
-    hermite_offset_.assign(nkept, std::numeric_limits<size_t>::max());
+    hermite_offset_.resize(nkept);
+    centre_atom_.assign(nkept, -1);
     hermite_size_ = 0;
     for (size_t n = 0; n < nkept; ++n) {
+        hermite_offset_[n] = hermite_size_;
+        hermite_size_ += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n]);
         const int A = basis.shell(kept_[n].first).ncenter();
-        if (A != basis.shell(kept_[n].second).ncenter()) {
-            hermite_offset_[n] = hermite_size_;
-            hermite_size_ += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n]);
-            continue;
-        }
+        if (A != basis.shell(kept_[n].second).ncenter()) continue;
+        centre_atom_[n] = A;
         if (group_of_atom[A] < 0) {
             group_of_atom[A] = groups_.size();
             groups_.push_back({A, {spheres_[n][0], spheres_[n][1], spheres_[n][2]}, {}, {}, {}, {}});
@@ -1176,8 +1164,7 @@ void SiteField::build_tree() {
     // Two-centre pairs by extent class floor(log2 R_PQ); one root per class.
     std::map<int, std::vector<size_t>> classes;
     for (size_t n = 0; n < kept_.size(); ++n)
-        if (hermite_offset_[n] != std::numeric_limits<size_t>::max())
-            classes[static_cast<int>(std::floor(std::log2(spheres_[n][3])))].push_back(n);
+        if (centre_atom_[n] < 0) classes[static_cast<int>(std::floor(std::log2(spheres_[n][3])))].push_back(n);
     for (const auto& item : classes) {
         const size_t first = tree_pairs_.size();
         tree_pairs_.insert(tree_pairs_.end(), item.second.begin(), item.second.end());
@@ -1310,14 +1297,10 @@ void SiteField::build_tree() {
         node.rho = node.lambda = 0.0;
         for (size_t i = node.first_pair; i < node.last_pair; ++i) {
             const size_t n = tree_pairs_[i];
-            const auto& s1 = basis.l2_shell(kept_[n].first);
-            const auto& s2 = basis.l2_shell(kept_[n].second);
-            const double t0 = t0_[pair_order_[n] + max_derivative_];
             for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
                 const double d = distance(centres_[kk].data(), node.C.data());
-                const double p = s1.alpha[primitives_[kk][0]] + s2.alpha[primitives_[kk][1]];
                 node.rho = std::max(node.rho, d);
-                node.lambda = std::max(node.lambda, d + std::sqrt(t0 / p));
+                node.lambda = std::max(node.lambda, d + radii_[kk]);
                 for (int mo = 0; mo < nB; ++mo) node_B_[N * nB + mo] += prim_B[kk * nB + mo];
                 node_A0_[N] += prim_A0[kk];
             }
@@ -1367,17 +1350,17 @@ void SiteField::build_items() {
     const size_t nblock = blocks_.size();
     const size_t nnode = nodes_.size();
     const int delta = max_derivative_;
-    // Cost per site of a pair on the classical and near levels (cost model, see kFarCost); the deal cost of a
-    // classical pair counts the components of order n_k + delta.
-    std::vector<double> classical_cost(kept_.size()), deal_cost(kept_.size()), near_cost(kept_.size());
+    // Cost per site of a pair (cost model, see kFarCost): classical_cost for the level choice, deal_cost (the
+    // components of order n_k + delta) for the deal; a near pair adds boys_cost(n, b) to both.
+    std::vector<double> classical_cost(kept_.size()), deal_cost(kept_.size());
     for (size_t n = 0; n < kept_.size(); ++n) {
-        const auto& sP = basis_->shell(kept_[n].first);
-        const auto& sQ = basis_->shell(kept_[n].second);
         const double kept = primitive_offset_[n + 1] - primitive_offset_[n];
         classical_cost[n] = kClassicalCost * kept * SiteFieldHermite::count(pair_order_[n]);
         deal_cost[n] = kClassicalCost * kept * SiteFieldHermite::count(pair_order_[n] + delta);
-        near_cost[n] = kNearCost * sP.nprimitive() * sQ.nprimitive() * sP.nfunction() * sQ.nfunction();
     }
+    auto boys_cost = [&](size_t n, size_t b) {
+        return kBoysCost * (pair_order_[n] + delta + 1) * static_cast<double>(boys_primitives(n, b));
+    };
     // Per block, from the roots down (each node with its far order L, -1 when not far, cost
     // kFarCost (L + 1)^2): a leaf takes far when it is cheaper than its pairs on the classical or near level,
     // else it is a (leaf, block) item; an internal far node is taken when its cost does not exceed the sum over
@@ -1401,9 +1384,9 @@ void SiteField::build_items() {
                 Visit v{N, -1, 0.0, 0.0};
                 for (size_t p = nodes_[N].first_pair; p < nodes_[N].last_pair; ++p) {
                     const size_t n = tree_pairs_[p];
-                    const bool near = !classical(n, b);
-                    v.pairs += near ? near_cost[n] : classical_cost[n];
-                    v.deal += near ? near_cost[n] : deal_cost[n];
+                    const double boys = classical(n, b) ? 0.0 : boys_cost(n, b);
+                    v.pairs += classical_cost[n] + boys;
+                    v.deal += deal_cost[n] + boys;
                 }
                 return v;
             };
@@ -1469,7 +1452,7 @@ void SiteField::build_items() {
     }
     // Active block ranges of every leaf; deal costs of the units: a leaf sums (sites of b) x its deal cost per
     // site over its blocks b, a one-centre group (sites of b) x (kClassicalCost count(order[j] + delta) for its
-    // multipole, j = prefix[b] > 0, + the near costs of its pairs from j on).
+    // multipole, j = prefix[b] > 0, + the near deal costs of its pairs from j on).
     auto block_sites = [&](size_t b) { return static_cast<double>(std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock); };
     std::vector<int> leaf_index(nnode, -1);
     for (size_t i = 0; i < leaves_.size(); ++i) leaf_index[leaves_[i]] = i;
@@ -1489,15 +1472,17 @@ void SiteField::build_items() {
         leaf_ranges_.insert(leaf_ranges_.end(), r.begin(), r.end());
         leaf_offset_.push_back(leaf_ranges_.size());
     }
+#pragma omp parallel for schedule(dynamic) num_threads(Process::environment.get_n_threads())
     for (size_t gi = 0; gi < groups_.size(); ++gi) {
         const CentreGroup& g = groups_[gi];
-        std::vector<double> suffix(g.pairs.size() + 1, 0.0);
-        for (size_t i = g.pairs.size(); i-- > 0;) suffix[i] = suffix[i + 1] + near_cost[g.pairs[i]];
+        double cost = 0.0;
         for (size_t b = 0; b < nblock; ++b) {
             const size_t j = g.prefix[b];
-            const double centre = j > 0 ? kClassicalCost * SiteFieldHermite::count(g.order[j] + delta) : 0.0;
-            unit_cost_[leaves_.size() + gi] += block_sites(b) * (centre + suffix[j]);
+            double block = j > 0 ? kClassicalCost * SiteFieldHermite::count(g.order[j] + delta) : 0.0;
+            for (size_t i = j; i < g.pairs.size(); ++i) block += deal_cost[g.pairs[i]] + boys_cost(g.pairs[i], b);
+            cost += block_sites(b) * block;
         }
+        unit_cost_[leaves_.size() + gi] = cost;
     }
     // Orders the moments of the traversals are needed to: max(lfar, lreq of the parent); parents come before
     // children. Stored per pass: (lfar + 1)^2 for the nodes with far items.
@@ -1530,8 +1515,10 @@ SiteFieldStats SiteField::stats() const {
     s.bytes_work = far_.capacity() * sizeof(far_[0]) + far_by_node_.capacity() * sizeof(far_by_node_[0]) +
                    (far_offset_.capacity() + far_node_offset_.capacity() + leaf_offset_.capacity()) * sizeof(size_t) +
                    leaf_ranges_.capacity() * sizeof(leaf_ranges_[0]);
-    s.bytes_classical = centres_.capacity() * sizeof(centres_[0]) + blocks_.capacity() * sizeof(blocks_[0]) +
-                        spheres_.capacity() * sizeof(spheres_[0]) + hermite_offset_.capacity() * sizeof(size_t);
+    s.bytes_classical = centres_.capacity() * sizeof(centres_[0]) +
+                        (exponents_.capacity() + radii_.capacity()) * sizeof(double) +
+                        blocks_.capacity() * sizeof(blocks_[0]) + spheres_.capacity() * sizeof(spheres_[0]) +
+                        hermite_offset_.capacity() * sizeof(size_t) + centre_atom_.capacity() * sizeof(int);
     s.bytes_tree = nodes_.capacity() * sizeof(TreeNode) +
                    (node_B_.capacity() + node_A0_.capacity()) * sizeof(double) +
                    tree_pairs_.capacity() * sizeof(size_t) + moment_offset_.capacity() * sizeof(size_t) +
@@ -1559,11 +1546,6 @@ SiteFieldStats SiteField::stats() const {
     }
     s.visited_nodes = visited_;
     auto block_sites = [&](size_t b) { return std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock; };
-    auto near_units = [&](size_t n) {
-        const auto& sP = basis_->shell(kept_[n].first);
-        const auto& sQ = basis_->shell(kept_[n].second);
-        return static_cast<double>(sP.nprimitive()) * sQ.nprimitive() * sP.nfunction() * sQ.nfunction();
-    };
     double order_sum = 0.0;
     for (size_t b = 0; b < blocks_.size(); ++b)
         for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
@@ -1591,7 +1573,6 @@ SiteFieldStats SiteField::stats() const {
                                             SiteFieldHermite::count(pair_order_[n]);
                     } else {
                         s.near_pair_sites += block_sites(b);
-                        s.near_work += static_cast<double>(block_sites(b)) * near_units(n);
                     }
                 }
     }
@@ -1599,8 +1580,6 @@ SiteFieldStats SiteField::stats() const {
         for (size_t b = 0; b < blocks_.size(); ++b) {
             s.centre_pair_sites += g.prefix[b] * block_sites(b);
             s.near_pair_sites += (g.pairs.size() - g.prefix[b]) * block_sites(b);
-            for (size_t i = g.prefix[b]; i < g.pairs.size(); ++i)
-                s.near_work += static_cast<double>(block_sites(b)) * near_units(g.pairs[i]);
             if (g.prefix[b] > 0) {
                 s.centre_group_sites += block_sites(b);
                 s.classical_work += static_cast<double>(block_sites(b)) * SiteFieldHermite::count(g.order[g.prefix[b]]);
@@ -1613,13 +1592,11 @@ SiteFieldStats SiteField::stats() const {
         size_t prim_sites = 0, boys_sites = 0;
         double boys_orders = 0.0, prim_work = 0.0;
         auto near_item = [&](size_t n, size_t b, size_t& ps, size_t& bs, double& bo, double& pw) {
-            const auto& s1 = basis_->l2_shell(kept_[n].first);
-            const auto& s2 = basis_->l2_shell(kept_[n].second);
             const int order = pair_order_[n] + max_derivative_;
             const double t0 = t0_[order];
             const size_t first = b * kSiteBlock, last = std::min(nsite_, first + kSiteBlock);
             for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
-                const double p = s1.alpha[primitives_[kk][0]] + s2.alpha[primitives_[kk][1]];
+                const double p = exponents_[kk];
                 for (size_t i = first; i < last; ++i) {
                     const double d = distance(centres_[kk].data(), xyz[i]);
                     ++ps;
@@ -1676,8 +1653,7 @@ void SiteField::hermite_densities(const std::vector<SharedMatrix>& X, std::vecto
     {
         std::vector<double> Xg(m * npair), tmp(ncart * ncart), Xc(ncart * ncart * m);
         HermiteE E(max_am);
-        // out[(k stride + c) m + x] += D^k_c(X_x) over the kept primitive pairs of kept pair n; stride 0 adds
-        // all of them into one (one-centre pairs share P_k = A).
+        // out[(k stride + c) m + x] += D^k_c(X_x) over the kept primitive pairs k of kept pair n.
         auto contract = [&](size_t n, double* out, size_t stride) {
             const auto [P, Q] = kept_[n];
             const ShellPairRange range(*basis_, P, Q);
@@ -1702,13 +1678,21 @@ void SiteField::hermite_densities(const std::vector<SharedMatrix>& X, std::vecto
                     contract(n, &D2[hermite_offset_[n] * m], SiteFieldHermite::count(pair_order_[n]));
                 }
             } else {
+                // Every pair of the group by its primitive pairs; slot j + 1 = slot j + sum_k D^k of pair j (all
+                // P_k = A) for j < count.
                 const size_t g = u - nleaf;
                 const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
                 const size_t count = DG[g].size() / (nt * m) - 1;
-                for (size_t j = 0; j < count; ++j) {
+                for (size_t j = 0; j < groups_[g].pairs.size(); ++j) {
+                    const size_t n = groups_[g].pairs[j];
+                    const size_t ntj = SiteFieldHermite::count(pair_order_[n]);
+                    const double* Dn = &D2[hermite_offset_[n] * m];
+                    contract(n, &D2[hermite_offset_[n] * m], ntj);
+                    if (j >= count) continue;
                     double* slot = &DG[g][(j + 1) * nt * m];
-                    contract(groups_[g].pairs[j], slot, 0);
-                    for (size_t i = 0; i < nt * m; ++i) slot[i] += slot[i - nt * m];
+                    std::copy(slot - nt * m, slot, slot);
+                    for (size_t k = 0; k < primitive_offset_[n + 1] - primitive_offset_[n]; ++k)
+                        for (size_t i = 0; i < ntj * m; ++i) slot[i] += Dn[k * ntj * m + i];
                 }
             }
         }
@@ -1720,17 +1704,25 @@ bool SiteField::classical(size_t n, size_t b) const {
     return distance(sp.data(), blocks_[b].data()) - blocks_[b][3] >= sp[3];
 }
 
+size_t SiteField::boys_primitives(size_t n, size_t b) const {
+    size_t count = 0;
+    for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
+        count += distance(centres_[kk].data(), blocks_[b].data()) - blocks_[b][3] < radii_[kk];
+    return count;
+}
+
 SiteField::UnitDeal SiteField::unit_deal() const {
     UnitDeal deal{Process::environment.get_n_threads(), {}, {leaf_offset_.begin(), leaf_offset_.end() - 1}};
     if (deal.nthreads != share_threads_) deal.share = deal_by_cost(unit_cost_, deal.nthreads);
     return deal;
 }
 
-template <typename Begin, typename Pair, typename Centre, typename Near, typename End>
-void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre, Near near,
+template <typename Begin, typename Pair, typename Centre, typename End>
+void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre,
                            End end) const {
     const auto& share = deal.share.empty() ? share_ : deal.share;
     const size_t nleaf = leaves_.size();
+    auto near = [&](size_t n) { pair(n, t0_[pair_order_[n] + max_derivative_]); };
     for (size_t first = 0, b = 0; first < nsite_; first += kSiteBlock, ++b) {
         const size_t last = std::min(nsite_, first + kSiteBlock);
         begin(b, first, last);
@@ -1745,68 +1737,52 @@ void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pa
                     for (size_t p = node.first_pair; p < node.last_pair; ++p) {
                         const size_t n = tree_pairs_[p];
                         if (classical(n, b))
-                            pair(n);
+                            pair(n, 0.0);
                         else
-                            near(n, first, last);
+                            near(n);
                     }
                 } else {
                     const CentreGroup& g = groups_[u - nleaf];
                     const size_t j = g.prefix[b];
                     if (j > 0) centre(u - nleaf, j);
-                    for (size_t i = j; i < g.pairs.size(); ++i) near(g.pairs[i], first, last);
+                    for (size_t i = j; i < g.pairs.size(); ++i) near(g.pairs[i]);
                 }
             }
         end(b, first, last);
     }
 }
 
-void SiteField::unit_potentials(const std::vector<SharedMatrix>& X, const std::vector<double>& D2,
-                                const std::vector<std::vector<double>>& DG, double** phi) const {
-    const size_t m = X.size();
-    const size_t npair = ShellPairRange::max_size(*basis_);
+void SiteField::unit_potentials(size_t m, const std::vector<double>& D2, const std::vector<std::vector<double>>& DG,
+                                double** phi) const {
     const size_t ntot = hermite_.tuv.size();
     UnitDeal deal = unit_deal();
-    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 0);
     double** xyz = sorted_sites_->pointer();
 
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
-        auto state = engines.make();
-        std::vector<double> Xg(m * npair), acc(kSiteBlock * m, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
+        std::vector<double> acc(kSiteBlock * m, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
             work(SiteFieldHermite::work_size(nmax_, kSiteBlock));
         size_t padded = 0;
-        // acc[x kSiteBlock + s] -= sum_c Dk[c m + x] T_c(P - r_s) over the sites of the block.
-        auto multipole = [&](const double* P, int order, const double* Dk) {
+        // acc[x kSiteBlock + s] -= sum_c Dk[c m + x] T_c(P - r_s) over the sites of the block (exponent p,
+        // threshold t0 of the initialiser).
+        auto multipole = [&](const double* P, double p, double t0, int order, const double* Dk) {
             const size_t nt = SiteFieldHermite::count(order);
-            for_sub_blocks(hermite_, order, P, rows.data(), padded, work.data(), T.data(), [&](size_t s0, size_t S) {
-                contract_block(nt, m, Dk, T.data(), S, &acc[s0], kSiteBlock);
-            });
+            for_sub_blocks(hermite_, order, P, p, t0, rows.data(), padded, work.data(), T.data(),
+                           [&](size_t s0, size_t S) { contract_block(nt, m, Dk, T.data(), S, &acc[s0], kSiteBlock); });
         };
         auto begin = [&](size_t, size_t first, size_t last) {
-            engines.set_sites(state, xyz, first, last - first);
             padded = block_setup(xyz, nullptr, order_, first, last, 0, rows.data(), nullptr);
         };
-        auto pair = [&](size_t n) {
+        auto pair = [&](size_t n, double t0) {
             const size_t nt = SiteFieldHermite::count(pair_order_[n]);
             for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
-                multipole(centres_[kk].data(), pair_order_[n],
+                multipole(centres_[kk].data(), exponents_[kk], t0, pair_order_[n],
                           &D2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
         };
         auto centre = [&](size_t g, size_t j) {
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
-            multipole(groups_[g].A.data(), groups_[g].order[j], &DG[g][j * nt * m]);
-        };
-        auto near = [&](size_t n, size_t first, size_t last) {
-            const auto [P, Q] = kept_[n];
-            const ShellPairRange range(*basis_, P, Q);
-            for (size_t x = 0; x < m; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
-            engines.set_pair(state, P, Q);
-            for (size_t s = first; s < last; ++s) {
-                const auto& buffers = engines.compute(state, s - first);
-                for (size_t x = 0; x < m; ++x)
-                    acc[x * kSiteBlock + s - first] += block_dot(range.size(), &Xg[x * npair], buffers[0]);
-            }
+            multipole(groups_[g].A.data(), 0.0, 0.0, groups_[g].order[j], &DG[g][j * nt * m]);
         };
         auto end = [&](size_t, size_t first, size_t last) {
 #pragma omp critical(site_field_unit_flush)
@@ -1814,7 +1790,7 @@ void SiteField::unit_potentials(const std::vector<SharedMatrix>& X, const std::v
                 for (size_t x = 0; x < m; ++x) phi[order_[s]][x] += acc[x * kSiteBlock + s - first];
             std::fill(acc.begin(), acc.end(), 0.0);
         };
-        walk_units(deal, thread, team, begin, pair, centre, near, end);
+        walk_units(deal, thread, team, begin, pair, centre, end);
     }
 }
 
@@ -1915,62 +1891,44 @@ SharedMatrix SiteField::potentials(const std::vector<SharedMatrix>& X) const {
     std::vector<double> D2;
     std::vector<std::vector<double>> DG;
     hermite_densities(X, D2, DG);
-    unit_potentials(X, D2, DG, phi->pointer());
+    unit_potentials(m, D2, DG, phi->pointer());
     far_potentials(m, far_moments(m, D2), phi->pointer());
     return phi;
 }
 
-void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<SharedMatrix>& V, std::vector<double>& w2,
-                              std::vector<std::vector<double>>& G) const {
+void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<double>& w2, std::vector<std::vector<double>>& G) const {
     const size_t m = Q->ncol();
-    const size_t npair = ShellPairRange::max_size(*basis_);
     const size_t ntot = hermite_.tuv.size();
     UnitDeal deal = unit_deal();
-    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 0);
     double** xyz = sorted_sites_->pointer();
     double** Qp = Q->pointer();
 
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
-        auto state = engines.make();
-        std::vector<double> Vg(m * npair), q(m * kSiteBlock, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
+        std::vector<double> q(m * kSiteBlock, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
             work(SiteFieldHermite::work_size(nmax_, kSiteBlock));
         size_t padded = 0;
         // wk[c m + x] += sum_s q_s,x T_c(P - r_s) over the sites of the block, c < count(order).
-        auto multipole = [&](const double* P, int order, double* wk) {
+        auto multipole = [&](const double* P, double p, double t0, int order, double* wk) {
             const size_t nt = SiteFieldHermite::count(order);
-            for_sub_blocks(hermite_, order, P, rows.data(), padded, work.data(), T.data(), [&](size_t s0, size_t S) {
-                weigh_block(nt, m, &q[s0], kSiteBlock, T.data(), S, wk);
-            });
+            for_sub_blocks(hermite_, order, P, p, t0, rows.data(), padded, work.data(), T.data(),
+                           [&](size_t s0, size_t S) { weigh_block(nt, m, &q[s0], kSiteBlock, T.data(), S, wk); });
         };
         auto begin = [&](size_t, size_t first, size_t last) {
-            engines.set_sites(state, xyz, first, last - first);
             padded = block_setup(xyz, Qp, order_, first, last, m, rows.data(), q.data());
         };
-        auto pair = [&](size_t n) {
+        auto pair = [&](size_t n, double t0) {
             const size_t nt = SiteFieldHermite::count(pair_order_[n]);
             for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
-                multipole(centres_[kk].data(), pair_order_[n],
+                multipole(centres_[kk].data(), exponents_[kk], t0, pair_order_[n],
                           &w2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
         };
         auto centre = [&](size_t g, size_t j) {
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
-            multipole(groups_[g].A.data(), groups_[g].order[j], &G[g][j * nt * m]);
+            multipole(groups_[g].A.data(), 0.0, 0.0, groups_[g].order[j], &G[g][j * nt * m]);
         };
-        auto near = [&](size_t n, size_t first, size_t last) {
-            const auto [P, Qs] = kept_[n];
-            const ShellPairRange range(*basis_, P, Qs);
-            std::fill(Vg.begin(), Vg.end(), 0.0);
-            engines.set_pair(state, P, Qs);
-            for (size_t s = first; s < last; ++s) {
-                const auto& buffers = engines.compute(state, s - first);
-                const double* qs = Qp[order_[s]];
-                for (size_t x = 0; x < m; ++x) block_axpy(range.size(), qs[x], buffers[0], &Vg[x * npair]);
-            }
-            for (size_t x = 0; x < m; ++x) range.scatter(&Vg[x * npair], V[x]->pointer());
-        };
-        walk_units(deal, thread, team, begin, pair, centre, near, [](size_t, size_t, size_t) {});
+        walk_units(deal, thread, team, begin, pair, centre, [](size_t, size_t, size_t) {});
     }
 }
 
@@ -2069,7 +2027,7 @@ void SiteField::contract_matrices(size_t m, const std::vector<double>& w2, const
     const size_t nleaf = leaves_.size();
 #pragma omp parallel num_threads(Process::environment.get_n_threads())
     {
-        std::vector<double> Vc(ncart * ncart * m), tmp(ncart * ncart), Vg(m * npair), running;
+        std::vector<double> Vc(ncart * ncart * m), tmp(ncart * ncart), Vg(m * npair), running, own;
         HermiteE E(max_am);
         // V_x,ab -= sum_k sum_c H^{ab,k}_c w^k_c,x for kept pair n, w^k at wk + (k stride) m.
         auto contract = [&](size_t n, const double* wk, size_t stride) {
@@ -2097,15 +2055,23 @@ void SiteField::contract_matrices(size_t m, const std::vector<double>& w2, const
                     contract(n, &w2[hermite_offset_[n] * m], SiteFieldHermite::count(pair_order_[n]));
                 }
             } else {
-                // Pair i of a group takes the sum of the slots j > i (the blocks where it is inside the
-                // one-centre multipole).
+                // Primitive pair k of pair i of a group takes the sum of the slots j > i (the blocks where pair i
+                // is inside the one-centre multipole) plus its own w^k (the blocks where it is near).
                 const CentreGroup& g = groups_[u - nleaf];
                 const size_t nt = SiteFieldHermite::count(g.order.back());
                 const size_t count = G[u - nleaf].size() / (nt * m) - 1;
                 running.assign(nt * m, 0.0);
-                for (size_t i = count; i-- > 0;) {
-                    for (size_t c = 0; c < nt * m; ++c) running[c] += G[u - nleaf][(i + 1) * nt * m + c];
-                    contract(g.pairs[i], running.data(), 0);
+                for (size_t i = g.pairs.size(); i-- > 0;) {
+                    if (i < count)
+                        for (size_t c = 0; c < nt * m; ++c) running[c] += G[u - nleaf][(i + 1) * nt * m + c];
+                    const size_t n = g.pairs[i];
+                    const size_t nti = SiteFieldHermite::count(pair_order_[n]);
+                    const size_t nk = primitive_offset_[n + 1] - primitive_offset_[n];
+                    const double* wn = &w2[hermite_offset_[n] * m];
+                    own.resize(nk * nti * m);
+                    for (size_t k = 0; k < nk; ++k)
+                        for (size_t c = 0; c < nti * m; ++c) own[k * nti * m + c] = running[c] + wn[k * nti * m + c];
+                    contract(n, own.data(), nti);
                 }
             }
         }
@@ -2125,49 +2091,46 @@ std::vector<SharedMatrix> SiteField::matrices(const SharedMatrix& Q) const {
         const size_t count = *std::max_element(groups_[g].prefix.begin(), groups_[g].prefix.end());
         G[g].assign((count + 1) * SiteFieldHermite::count(groups_[g].order.back()) * m, 0.0);
     }
-    unit_matrices(Q, V, w2, G);
+    unit_matrices(Q, w2, G);
     far_locals(Q, w2, hermite_offset_, 0);
     contract_matrices(m, w2, G, V);
     return V;
 }
 
-void SiteField::unit_derivatives(const std::vector<SharedMatrix>& X, const SharedMatrix& C, bool dterm,
-                                 const std::vector<double>& D2, const std::vector<std::vector<double>>& DG,
-                                 const std::vector<size_t>& offset, std::vector<double>& wd,
-                                 std::vector<std::vector<double>>& Ga, SitePotentialDerivatives& result) const {
-    const size_t md = X.size();
+void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, const std::vector<double>& D2,
+                                 const std::vector<std::vector<double>>& DG, const std::vector<size_t>& offset,
+                                 std::vector<double>& wd, std::vector<std::vector<double>>& Ga,
+                                 SitePotentialDerivatives& result) const {
     const size_t mc = C->ncol();
     // Target t: density X[d0 + t], weights W_t in column t of C (dterm); q in column cq.
     const size_t d0 = dterm ? 1 : 0;
     const size_t ntarget = md - d0;
     const size_t cq = mc - 1;
     const int natom = basis_->molecule()->natom();
-    const size_t npair = ShellPairRange::max_size(*basis_);
     const size_t ntot = hermite_.tuv.size();
     UnitDeal deal = unit_deal();
-    const NuclearEngines engines = nuclear_engines(basis_, nsite_, 1);
     double** xyz = sorted_sites_->pointer();
     double** Cp = C->pointer();
 
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
-        auto state = engines.make();
-        std::vector<double> Xg(md * npair), Bq(6 * npair), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
-            work(SiteFieldHermite::work_size(nmax_, kSiteBlock)), g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0);
+        std::vector<double> rows(3 * kSiteBlock), T(ntot * kSiteBlock), work(SiteFieldHermite::work_size(nmax_, kSiteBlock)),
+            g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0);
         std::vector<double> acc(kSiteBlock * ntarget * 3, 0.0);
         double* ga = Ga[thread].data();
         size_t nreal = 0, padded = 0;
-        // Over the sites of the block, with T to order + 1:
+        // Over the sites of the block, with T to order + 1 (exponent p, threshold t0 of the initialiser):
         //     g[(a md + x) kSiteBlock + s] += tr(X_x dJ_s/dr_s,a) = sum_c Dk[c md + x] T_{c + e_a}(P - r_s),
         //     wk[c mc + j] += sum_s C_s,j T_c(P - r_s), c < count(order + 1) (when wk is given).
-        auto multipole = [&](const double* P, int order, const double* Dk, double* wk) {
+        auto multipole = [&](const double* P, double p, double t0, int order, const double* Dk, double* wk) {
             const size_t nt = SiteFieldHermite::count(order);
             const size_t ntd = SiteFieldHermite::count(order + 1);
-            for_sub_blocks(hermite_, order + 1, P, rows.data(), padded, work.data(), T.data(), [&](size_t s0, size_t S) {
-                raise_block(nt, md, Dk, hermite_.raise, T.data(), S, &g[s0], kSiteBlock);
-                if (wk) weigh_block(ntd, mc, &cb[s0], kSiteBlock, T.data(), S, wk);
-            });
+            for_sub_blocks(hermite_, order + 1, P, p, t0, rows.data(), padded, work.data(), T.data(),
+                           [&](size_t s0, size_t S) {
+                               raise_block(nt, md, Dk, hermite_.raise, T.data(), S, &g[s0], kSiteBlock);
+                               if (wk) weigh_block(ntd, mc, &cb[s0], kSiteBlock, T.data(), S, wk);
+                           });
         };
         // Site s of target t gets W_st g(D) + q_s g(P_t); an atom (one-centre multipole at it) minus that.
         auto add_sites = [&](int atom) {
@@ -2185,64 +2148,30 @@ void SiteField::unit_derivatives(const std::vector<SharedMatrix>& X, const Share
             }
         };
         auto begin = [&](size_t, size_t first, size_t last) {
-            engines.set_sites(state, xyz, first, last - first);
             nreal = last - first;
             padded = block_setup(xyz, Cp, order_, first, last, mc, rows.data(), cb.data());
         };
-        // Classical: site terms from D^k, w^k_c += C_s T_c(P_k - r_s), c < count(n + 1).
-        auto pair = [&](size_t n) {
+        // Site terms from D^k; a two-centre pair accumulates w^k_c += C_s T_c(P_k - r_s), c < count(n + 1), for
+        // its atoms, a one-centre pair moves with its atom.
+        auto pair = [&](size_t n, double t0) {
             const int order = pair_order_[n];
             const size_t nt = SiteFieldHermite::count(order);
             const size_t ntd = SiteFieldHermite::count(order + 1);
+            const int atom = centre_atom_[n];
             std::fill(g.begin(), g.end(), 0.0);
             for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
                 const size_t k = kk - primitive_offset_[n];
-                multipole(centres_[kk].data(), order, &D2[(hermite_offset_[n] + k * nt) * md],
-                          &wd[(offset[n] + k * ntd) * mc]);
+                multipole(centres_[kk].data(), exponents_[kk], t0, order, &D2[(hermite_offset_[n] + k * nt) * md],
+                          atom < 0 ? &wd[(offset[n] + k * ntd) * mc] : nullptr);
             }
-            add_sites(-1);
+            add_sites(atom);
         };
         auto centre = [&](size_t gi, size_t j) {
             const CentreGroup& gr = groups_[gi];
             const size_t nt = SiteFieldHermite::count(gr.order.back());
             std::fill(g.begin(), g.end(), 0.0);
-            multipole(gr.A.data(), gr.order[j], &DG[gi][j * nt * md], nullptr);
+            multipole(gr.A.data(), 0.0, 0.0, gr.order[j], &DG[gi][j * nt * md], nullptr);
             add_sites(gr.atom);
-        };
-        // libint derivative buffers 0-2 bra, 3-5 ket, 6-8 site: atoms from tr(D dJ) W_st and tr(P_t sum_s q_s dJ);
-        // sites from -(bra + ket) of D (translational invariance) and the site buffers of P_t.
-        auto near = [&](size_t n, size_t first, size_t last) {
-            const auto [P, Q] = kept_[n];
-            const ShellPairRange range(*basis_, P, Q);
-            const int nb = range.size();
-            for (size_t x = 0; x < md; ++x) range.gather(X[x]->pointer(), &Xg[x * npair]);
-            std::fill(Bq.begin(), Bq.end(), 0.0);
-            engines.set_pair(state, P, Q);
-            for (size_t s = first; s < last; ++s) {
-                const auto& buffers = engines.compute(state, s - first);
-                const double* cs = Cp[order_[s]];
-                double* row = &acc[(s - first) * ntarget * 3];
-                double d_center[6];
-                for (int k = 0; k < 6; ++k) {
-                    if (dterm) {
-                        d_center[k] = block_dot(nb, Xg.data(), buffers[k]);
-                        const int atom = k < 3 ? range.cP : range.cQ;
-                        for (size_t t = 0; t < ntarget; ++t)
-                            ga[(t * natom + atom) * 3 + k % 3] += cs[t] * d_center[k];
-                    }
-                    block_axpy(nb, cs[cq], buffers[k], &Bq[k * npair]);
-                }
-                for (int k = 0; k < 3; ++k)
-                    for (size_t t = 0; t < ntarget; ++t) {
-                        const double site = cs[cq] * block_dot(nb, &Xg[(d0 + t) * npair], buffers[6 + k]);
-                        row[t * 3 + k] += dterm ? cs[t] * -(d_center[k] + d_center[3 + k]) + site : site;
-                    }
-            }
-            for (int k = 0; k < 6; ++k) {
-                const int atom = k < 3 ? range.cP : range.cQ;
-                for (size_t t = 0; t < ntarget; ++t)
-                    ga[(t * natom + atom) * 3 + k % 3] += block_dot(nb, &Xg[(d0 + t) * npair], &Bq[k * npair]);
-            }
         };
         auto end = [&](size_t, size_t first, size_t last) {
 #pragma omp critical(site_field_unit_flush)
@@ -2252,7 +2181,7 @@ void SiteField::unit_derivatives(const std::vector<SharedMatrix>& X, const Share
                         result.sites[t]->add(order_[s], a, acc[((s - first) * ntarget + t) * 3 + a]);
             std::fill(acc.begin(), acc.end(), 0.0);
         };
-        walk_units(deal, thread, team, begin, pair, centre, near, end);
+        walk_units(deal, thread, team, begin, pair, centre, end);
     }
 }
 
@@ -2393,7 +2322,7 @@ SitePotentialDerivatives SiteField::derivatives(const SharedMatrix& D, const std
     std::vector<size_t> offset(kept_.size(), std::numeric_limits<size_t>::max());
     size_t size = 0;
     for (size_t n = 0; n < kept_.size(); ++n) {
-        if (hermite_offset_[n] == std::numeric_limits<size_t>::max()) continue;
+        if (centre_atom_[n] >= 0) continue;
         offset[n] = size;
         size += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n] + 1);
     }
@@ -2402,7 +2331,7 @@ SitePotentialDerivatives SiteField::derivatives(const SharedMatrix& D, const std
     std::vector<std::vector<double>> DG;
     hermite_densities(X, D2, DG);
     std::vector<std::vector<double>> Ga(nthreads, std::vector<double>(ntarget * natom * 3, 0.0));
-    unit_derivatives(X, C, dterm, D2, DG, offset, wd, Ga, result);
+    unit_derivatives(X.size(), C, dterm, D2, DG, offset, wd, Ga, result);
     far_site_derivatives(X.size(), far_moments(X.size(), D2), C, dterm, result);
     far_locals(C, wd, offset, 1);
     contract_derivatives(X, dterm, wd, offset, Ga);
@@ -2498,7 +2427,7 @@ SiteFieldSelfTest site_field_selftest() {
             packed_irregular(L, r.data(), I.data(), row.data(), true);
             double value = 0.0;
             for (int p = 0; p < packed_size(L); ++p) value += Mp[p] * row[p];
-            H.potentials(n + 1, P.data(), r.data(), 1, work.data(), T.data());
+            H.potentials(n + 1, P.data(), 0.0, 0.0, r.data(), 1, work.data(), T.data());
             const double scale = std::tgamma(n + 1.0) * std::pow(std::fabs(T[0]), n + 1);
             out.multipole = std::max(out.multipole, std::fabs(value - T[c]) / scale);
             // d/dr_a of the same expansion = <M, d_a I> against d/dr_a T_c(P - r) = -T_{c + e_a}.
@@ -2518,7 +2447,7 @@ SiteFieldSelfTest site_field_selftest() {
                 for (int sample = 0; sample < 4; ++sample) {
                     const auto a = random_point(x);
                     const auto r = random_point(1.0);
-                    H.potentials(n, a.data(), r.data(), 1, work.data(), T.data());
+                    H.potentials(n, a.data(), 0.0, 0.0, r.data(), 1, work.data(), T.data());
                     regular_harmonics(Lt, a.data(), R.data());
                     packed_irregular(Lt, r.data(), I.data(), row.data(), true);
                     tail_series(Lt, n, x, S.data());
