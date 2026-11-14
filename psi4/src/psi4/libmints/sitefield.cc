@@ -111,74 +111,85 @@ void for_sub_blocks(const SiteFieldHermite& H, int order, const double* P, doubl
     }
 }
 
-/// Density columns per register tile (kTile x kLane accumulators).
-constexpr size_t kTile = 4;
+/// Doubles per SIMD register (kVec) and density columns per register tile (kTile); the tile holds kTile x kLane /
+/// kVec register accumulators: 8 on AVX-512 (32 zmm) and AVX (16 ymm), 16 on NEON (32 q), 8 on SSE2 (16 xmm).
+#if defined(__AVX512F__)
+constexpr size_t kVec = 8, kTile = 8;
+#elif defined(__AVX__)
+constexpr size_t kVec = 4, kTile = 4;
+#elif defined(__ARM_NEON)
+constexpr size_t kVec = 2, kTile = 4;
+#else
+constexpr size_t kVec = 2, kTile = 2;
+#endif
+static_assert(kLane % kVec == 0, "a register chunk holds whole SIMD registers");
 
-/// acc[(x0 + i) stride + s0 + l] -= sum_c D[c m + x0 + i] T[c S + s0 + l], i < W, l < kLane, c < nt.
-template <size_t W>
-void contract_tile(size_t nt, size_t m, size_t x0, const double* D, const double* T, size_t S, size_t s0, double* acc,
-                   size_t stride) {
-    double a[W][kLane];
+/// One SIMD register of kVec doubles; SimdRegU loads and stores it at any double-aligned address, straight from and
+/// to memory.
+typedef double SimdReg __attribute__((vector_size(kVec * sizeof(double))));
+typedef double SimdRegU __attribute__((vector_size(kVec * sizeof(double)), aligned(alignof(double)), may_alias));
+
+/// out[i stride + l] += sign sum_c D[c m + x0 + i] row(c)[l], i < W, l < kLane, c < nt in increasing order, sign = +1
+/// or -1; one register accumulator per (i, kVec sites), each term one fused multiply-add fma(d, sign t, a).
+template <size_t W, int sign, typename Row>
+void tile(size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
+    constexpr size_t J = kLane / kVec;
+    SimdReg a[W][J];
     for (size_t i = 0; i < W; ++i)
-        for (size_t l = 0; l < kLane; ++l) a[i][l] = acc[(x0 + i) * stride + s0 + l];
+        for (size_t j = 0; j < J; ++j) a[i][j] = *reinterpret_cast<const SimdRegU*>(&out[i * stride + j * kVec]);
     for (size_t c = 0; c < nt; ++c) {
-        const double* t = &T[c * S + s0];
-        const double* d = &D[c * m + x0];
+        const double* r = row(c);
+        SimdReg t[J];
+        for (size_t j = 0; j < J; ++j) {
+            t[j] = *reinterpret_cast<const SimdRegU*>(&r[j * kVec]);
+            if constexpr (sign < 0) t[j] = -t[j];
+        }
+        const double* dc = &D[c * m + x0];
+        double d[W];
+        for (size_t i = 0; i < W; ++i) d[i] = dc[i];
         for (size_t i = 0; i < W; ++i)
-            for (size_t l = 0; l < kLane; ++l) a[i][l] = std::fma(-d[i], t[l], a[i][l]);
+            for (size_t j = 0; j < J; ++j)
+                for (size_t k = 0; k < kVec; ++k) a[i][j][k] = std::fma(d[i], t[j][k], a[i][j][k]);
     }
     for (size_t i = 0; i < W; ++i)
-        for (size_t l = 0; l < kLane; ++l) acc[(x0 + i) * stride + s0 + l] = a[i][l];
+        for (size_t j = 0; j < J; ++j) *reinterpret_cast<SimdRegU*>(&out[i * stride + j * kVec]) = a[i][j];
+}
+
+/// tile<r> for the last r < kTile density columns.
+template <size_t W, int sign, typename Row>
+void tile_rest(size_t r, size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
+    if constexpr (W > 0) {
+        if (r == W)
+            tile<W, sign>(nt, m, x0, D, row, out, stride);
+        else
+            tile_rest<W - 1, sign>(r, nt, m, x0, D, row, out, stride);
+    }
+}
+
+/// out[x stride + l] += sign sum_c D[c m + x] row(c)[l] for x < m, l < kLane, kTile densities per pass over the rows.
+template <int sign, typename Row>
+void tile_columns(size_t nt, size_t m, const double* D, const Row& row, double* out, size_t stride) {
+    size_t x0 = 0;
+    for (; x0 + kTile <= m; x0 += kTile) tile<kTile, sign>(nt, m, x0, D, row, &out[x0 * stride], stride);
+    if (x0 < m) tile_rest<kTile - 1, sign>(m - x0, nt, m, x0, D, row, &out[x0 * stride], stride);
 }
 
 /// acc[x stride + s] -= sum_c D[c m + x] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt; per (x, s)
-/// the sum runs over c in increasing order, kTile densities per pass over T.
+/// the sum runs over c in increasing order.
 void contract_block(size_t nt, size_t m, const double* D, const double* T, size_t S, double* acc, size_t stride) {
-    for (size_t s0 = 0; s0 < S; s0 += kLane) {
-        size_t x0 = 0;
-        for (; x0 + kTile <= m; x0 += kTile) contract_tile<kTile>(nt, m, x0, D, T, S, s0, acc, stride);
-        switch (m - x0) {
-            case 3: contract_tile<3>(nt, m, x0, D, T, S, s0, acc, stride); break;
-            case 2: contract_tile<2>(nt, m, x0, D, T, S, s0, acc, stride); break;
-            case 1: contract_tile<1>(nt, m, x0, D, T, S, s0, acc, stride); break;
-            default: break;
-        }
-    }
-}
-
-/// g[(a m + x0 + i) stride + s0 + l] += sum_c D[c m + x0 + i] T[raise[c][a] S + s0 + l], i < W, l < kLane, c < nt.
-template <size_t W>
-void raise_tile(size_t nt, size_t m, int a, size_t x0, const double* D, const std::vector<std::array<int, 3>>& raise,
-                const double* T, size_t S, size_t s0, double* g, size_t stride) {
-    double v[W][kLane];
-    double* out = &g[(a * m + x0) * stride + s0];
-    for (size_t i = 0; i < W; ++i)
-        for (size_t l = 0; l < kLane; ++l) v[i][l] = out[i * stride + l];
-    for (size_t c = 0; c < nt; ++c) {
-        const double* t = &T[raise[c][a] * S + s0];
-        const double* d = &D[c * m + x0];
-        for (size_t i = 0; i < W; ++i)
-            for (size_t l = 0; l < kLane; ++l) v[i][l] = std::fma(d[i], t[l], v[i][l]);
-    }
-    for (size_t i = 0; i < W; ++i)
-        for (size_t l = 0; l < kLane; ++l) out[i * stride + l] = v[i][l];
+    for (size_t s0 = 0; s0 < S; s0 += kLane)
+        tile_columns<-1>(nt, m, D, [T, S, s0](size_t c) { return &T[c * S + s0]; }, &acc[s0], stride);
 }
 
 /// g[(a m + x) stride + s] += sum_c D[c m + x] T[raise[c][a] S + s] for s < S (S a multiple of kLane), a < 3,
-/// x < m, c < nt; per (a, x, s) the sum runs over c in increasing order, kTile densities per pass over T.
+/// x < m, c < nt; per (a, x, s) the sum runs over c in increasing order.
 void raise_block(size_t nt, size_t m, const double* D, const std::vector<std::array<int, 3>>& raise, const double* T,
                  size_t S, double* g, size_t stride) {
+    const std::array<int, 3>* up = raise.data();
     for (size_t s0 = 0; s0 < S; s0 += kLane)
-        for (int a = 0; a < 3; ++a) {
-            size_t x0 = 0;
-            for (; x0 + kTile <= m; x0 += kTile) raise_tile<kTile>(nt, m, a, x0, D, raise, T, S, s0, g, stride);
-            switch (m - x0) {
-                case 3: raise_tile<3>(nt, m, a, x0, D, raise, T, S, s0, g, stride); break;
-                case 2: raise_tile<2>(nt, m, a, x0, D, raise, T, S, s0, g, stride); break;
-                case 1: raise_tile<1>(nt, m, a, x0, D, raise, T, S, s0, g, stride); break;
-                default: break;
-            }
-        }
+        for (int a = 0; a < 3; ++a)
+            tile_columns<1>(nt, m, D, [up, a, T, S, s0](size_t c) { return &T[up[c][a] * S + s0]; },
+                            &g[a * m * stride + s0], stride);
 }
 
 /// w[c m + x] += sum_s q[x stride + s] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt; the sum over
