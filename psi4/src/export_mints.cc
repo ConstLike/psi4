@@ -1860,6 +1860,9 @@ void export_mints(py::module& m) {
             d["near_boys_sites"] = s.near_boys_sites;
             d["near_boys_orders"] = s.near_boys_orders;
             d["near_primitive_work"] = s.near_primitive_work;
+            d["classical_order_work"] = s.classical_order_work;
+            d["near_order_work"] = s.near_order_work;
+            d["centre_order_work"] = s.centre_order_work;
             d["hermite_doubles"] = s.hermite_doubles;
             d["moment_doubles"] = s.moment_doubles;
             d["moment_stack_doubles"] = s.moment_stack_doubles;
@@ -1882,6 +1885,9 @@ void export_mints(py::module& m) {
         "near_primitive_sites (kept primitive pair, site) in the near items, near_boys_sites (of those, "
         "p |P - r|^2 < T0(n + max_derivative): Boys functions needed), near_boys_orders (sum of Boys orders "
         "n + max_derivative + 1), near_primitive_work (sum of Hermite components over the near items), "
+        "classical_order_work, near_order_work, centre_order_work (lists indexed by the Hermite order "
+        "n = n_k + max_derivative of the unit work of the classical (pair, site), near (primitive pair, site) and "
+        "one-centre (atom, site) levels: kept primitive pairs x count(n), count(n), count(n)), "
         "hermite_doubles (per-pass Hermite densities, per density), moment_doubles (per-pass stored node "
         "moments, per density), moment_stack_doubles (moments held by one root-to-leaf path, per density), "
         "visited_nodes ((node, block) pairs examined by the level selection), far_gradient_scale (sum over far "

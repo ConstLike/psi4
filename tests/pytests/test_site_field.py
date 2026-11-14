@@ -58,6 +58,8 @@ def test_site_field_levels():
     sites = np.concatenate([c + 0.3 * rng.uniform(-1.0, 1.0, size=(32, 3)) / np.sqrt(3.0) for c in centres])
     stats = core.site_field_stats(basis, core.Matrix.from_array(sites), 0)
     assert stats["far_items"] > 0 and stats["classical_pair_sites"] > 0 and stats["near_pair_sites"] > 0
+    # delta = 0: the per-order work count(n_k + delta) sums to classical_work, which counts count(n_k)
+    assert np.isclose(sum(stats["classical_order_work"]) + sum(stats["centre_order_work"]), stats["classical_work"])
     nbf = basis.nbf()
     X = rng.normal(size=(nbf, nbf))
     q = rng.normal(size=(len(sites), 2))

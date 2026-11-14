@@ -80,6 +80,10 @@ struct SiteFieldStats {
     size_t near_boys_sites;        ///< of those, p_k |P_k - r_s|^2 < T0(n_k + delta): Boys functions needed
     double near_boys_orders;       ///< sum over the Boys (primitive pair, site) of n_k + delta + 1
     double near_primitive_work;    ///< sum over the near (kept primitive pair, site) of count(n_k + delta)
+    /// Unit work of the cost model by Hermite order n = n_k + delta (index n <= 2 max_am + delta):
+    std::vector<double> classical_order_work;  ///< classical (two-centre pair, site): kept primitive pairs x count(n)
+    std::vector<double> near_order_work;       ///< near (kept primitive pair, site): count(n)
+    std::vector<double> centre_order_work;     ///< one-centre (atom, site) multipoles of order + delta = n: count(n)
     size_t hermite_doubles;        ///< per-pass Hermite densities per density: kept primitive pairs x
                                    ///< components + one-centre prefixes
     size_t moment_doubles;         ///< per-pass stored node moments per density: sum over the nodes with far
@@ -386,6 +390,7 @@ class PSI_API SiteField {
     void classify();
     void build_tree();
     void build_items();
+    size_t block_sites(size_t b) const;
     /// Smallest far order L of node N for site block b with far cost kFarCost (L + 1)^2 below cost_limit;
     /// -1 when (N, b) is not far or no such order exists.
     int far_order(int N, size_t b, double cost_limit = std::numeric_limits<double>::infinity()) const;

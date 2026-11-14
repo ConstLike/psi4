@@ -1346,6 +1346,8 @@ int SiteField::far_order(int N, size_t b, double cost_limit) const {
     return L;
 }
 
+size_t SiteField::block_sites(size_t b) const { return std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock; }
+
 void SiteField::build_items() {
     const size_t nblock = blocks_.size();
     const size_t nnode = nodes_.size();
@@ -1453,7 +1455,6 @@ void SiteField::build_items() {
     // Active block ranges of every leaf; deal costs of the units: a leaf sums (sites of b) x its deal cost per
     // site over its blocks b, a one-centre group (sites of b) x (kClassicalCost count(order[j] + delta) for its
     // multipole, j = prefix[b] > 0, + the near deal costs of its pairs from j on).
-    auto block_sites = [&](size_t b) { return static_cast<double>(std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock); };
     std::vector<int> leaf_index(nnode, -1);
     for (size_t i = 0; i < leaves_.size(); ++i) leaf_index[leaves_[i]] = i;
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> ranges(leaves_.size());
@@ -1500,6 +1501,9 @@ void SiteField::build_items() {
 
 SiteFieldStats SiteField::stats() const {
     SiteFieldStats s{};
+    s.classical_order_work.assign(nmax_ + 1, 0.0);
+    s.near_order_work.assign(nmax_ + 1, 0.0);
+    s.centre_order_work.assign(nmax_ + 1, 0.0);
     s.shell_pairs = nshellpair_;
     s.primitive_pairs = nprimpair_;
     s.kept_shell_pairs = kept_.size();
@@ -1545,7 +1549,6 @@ SiteFieldStats SiteField::stats() const {
         }
     }
     s.visited_nodes = visited_;
-    auto block_sites = [&](size_t b) { return std::min(nsite_, (b + 1) * kSiteBlock) - b * kSiteBlock; };
     double order_sum = 0.0;
     for (size_t b = 0; b < blocks_.size(); ++b)
         for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
@@ -1567,10 +1570,12 @@ SiteFieldStats SiteField::stats() const {
                 for (size_t p = node.first_pair; p < node.last_pair; ++p) {
                     const size_t n = tree_pairs_[p];
                     if (classical(n, b)) {
+                        const double kept_sites =
+                            static_cast<double>(block_sites(b)) * (primitive_offset_[n + 1] - primitive_offset_[n]);
+                        const int order = pair_order_[n] + max_derivative_;
                         s.classical_pair_sites += block_sites(b);
-                        s.classical_work += static_cast<double>(block_sites(b)) *
-                                            (primitive_offset_[n + 1] - primitive_offset_[n]) *
-                                            SiteFieldHermite::count(pair_order_[n]);
+                        s.classical_work += kept_sites * SiteFieldHermite::count(pair_order_[n]);
+                        s.classical_order_work[order] += kept_sites * SiteFieldHermite::count(order);
                     } else {
                         s.near_pair_sites += block_sites(b);
                     }
@@ -1582,7 +1587,9 @@ SiteFieldStats SiteField::stats() const {
             s.near_pair_sites += (g.pairs.size() - g.prefix[b]) * block_sites(b);
             if (g.prefix[b] > 0) {
                 s.centre_group_sites += block_sites(b);
+                const int order = g.order[g.prefix[b]] + max_derivative_;
                 s.classical_work += static_cast<double>(block_sites(b)) * SiteFieldHermite::count(g.order[g.prefix[b]]);
+                s.centre_order_work[order] += static_cast<double>(block_sites(b)) * SiteFieldHermite::count(order);
             }
         }
     // (kept primitive pair, site) of the near items: Boys where p_k |P_k - r_s|^2 < T0(n_k + delta).
@@ -1590,8 +1597,9 @@ SiteFieldStats SiteField::stats() const {
         double** xyz = sorted_sites_->pointer();
         const size_t nleaf = leaves_.size();
         size_t prim_sites = 0, boys_sites = 0;
-        double boys_orders = 0.0, prim_work = 0.0;
-        auto near_item = [&](size_t n, size_t b, size_t& ps, size_t& bs, double& bo, double& pw) {
+        double boys_orders = 0.0;
+        double* ow = s.near_order_work.data();
+        auto near_item = [&](size_t n, size_t b, size_t& ps, size_t& bs, double& bo, double* w) {
             const int order = pair_order_[n] + max_derivative_;
             const double t0 = t0_[order];
             const size_t first = b * kSiteBlock, last = std::min(nsite_, first + kSiteBlock);
@@ -1600,15 +1608,16 @@ SiteFieldStats SiteField::stats() const {
                 for (size_t i = first; i < last; ++i) {
                     const double d = distance(centres_[kk].data(), xyz[i]);
                     ++ps;
-                    pw += SiteFieldHermite::count(order);
                     if (p * d * d < t0) {
                         ++bs;
                         bo += order + 1;
                     }
                 }
             }
+            w[order] += static_cast<double>(primitive_offset_[n + 1] - primitive_offset_[n]) * (last - first) *
+                        SiteFieldHermite::count(order);
         };
-#pragma omp parallel for schedule(dynamic) reduction(+ : prim_sites, boys_sites, boys_orders, prim_work) \
+#pragma omp parallel for schedule(dynamic) reduction(+ : prim_sites, boys_sites, boys_orders, ow[:nmax_ + 1]) \
     num_threads(Process::environment.get_n_threads())
         for (size_t u = 0; u < nleaf + groups_.size(); ++u) {
             if (u < nleaf) {
@@ -1617,18 +1626,18 @@ SiteFieldStats SiteField::stats() const {
                     for (size_t b = leaf_ranges_[r].first; b < leaf_ranges_[r].second; ++b)
                         for (size_t p = node.first_pair; p < node.last_pair; ++p)
                             if (!classical(tree_pairs_[p], b))
-                                near_item(tree_pairs_[p], b, prim_sites, boys_sites, boys_orders, prim_work);
+                                near_item(tree_pairs_[p], b, prim_sites, boys_sites, boys_orders, ow);
             } else {
                 const CentreGroup& g = groups_[u - nleaf];
                 for (size_t b = 0; b < blocks_.size(); ++b)
                     for (size_t i = g.prefix[b]; i < g.pairs.size(); ++i)
-                        near_item(g.pairs[i], b, prim_sites, boys_sites, boys_orders, prim_work);
+                        near_item(g.pairs[i], b, prim_sites, boys_sites, boys_orders, ow);
             }
         }
         s.near_primitive_sites = prim_sites;
         s.near_boys_sites = boys_sites;
         s.near_boys_orders = boys_orders;
-        s.near_primitive_work = prim_work;
+        s.near_primitive_work = std::accumulate(s.near_order_work.begin(), s.near_order_work.end(), 0.0);
     }
     s.construction_seconds = construction_seconds_;
     return s;
