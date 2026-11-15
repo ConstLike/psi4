@@ -88,6 +88,13 @@ size_t sub_block(int n) {
     return static_cast<size_t>(SiteFieldHermite::count(n)) * kSiteBlock > kBlockDoubles ? kSiteBlock / 2 : kSiteBlock;
 }
 
+/// Primitives K per stacked evaluation of order n: the largest K with K count(n) <= ntot (the rows of T) and
+/// K count(n) sub_block(n) <= kBlockDoubles, at least 1.
+size_t stack_size(int n, size_t ntot) {
+    const size_t rows = std::min(ntot, kBlockDoubles / sub_block(n));
+    return std::max<size_t>(1, rows / SiteFieldHermite::count(n));
+}
+
 /// Sites of the block [first, last): rows[3 s + a] = xyz[first + s][a], the last site repeated up to the padded
 /// count; for m > 0 the charges q[x kSiteBlock + s] = C[order[first + s]][x], x < m (zero on the padding).
 /// Returns the padded count.
@@ -107,15 +114,17 @@ size_t block_setup(double** xyz, double** C, const std::vector<size_t>& order, s
     return padded;
 }
 
-/// f(s0, S) for the sub-blocks of sub_block(order) sites of the padded block, with T[c S + s] =
-/// T_c(P - r_{s0 + s}), c < count(order), s < S.
+/// f(s0, S) for the sub-blocks of sub_block(order) sites of the padded block, with T[(k nt + c) S + s] =
+/// T_c(P_k - r_{s0 + s}) for the K primitives k (centre P[k], exponent p[k]), nt = count(order), c < nt, s < S.
 template <typename F>
-void for_sub_blocks(const SiteFieldHermite& H, int order, const double* P, double p, double t0, const double* rows,
-                    size_t padded, double* work, double* T, F f) {
+void for_sub_blocks(const SiteFieldHermite& H, int order, size_t K, const std::array<double, 3>* P, const double* p,
+                    double t0, const double* rows, size_t padded, double* work, double* T, F f) {
     const size_t width = sub_block(order);
+    const size_t nt = SiteFieldHermite::count(order);
     for (size_t s0 = 0; s0 < padded; s0 += width) {
         const size_t S = std::min(width, padded - s0);
-        H.potentials(order, P, p, t0, &rows[3 * s0], S, work, T);
+        for (size_t k = 0; k < K; ++k)
+            H.potentials(order, P[k].data(), p[k], t0, &rows[3 * s0], S, work, &T[k * nt * S]);
         f(s0, S);
     }
 }
@@ -185,32 +194,34 @@ inline double hsum(SimdReg v) {
 #endif
 }
 
-/// out[i stride + l] += sign sum_c D[c m + x0 + i] row(c)[l], i < W, l < kLane, c < nt in increasing order, sign = +1
-/// or -1; one register accumulator per (i, kVec sites), each term one fused multiply-add fma(d, sign t, a).
+/// out[i stride + l] += sign sum_{k, c} D[(k nt + c) m + x0 + i] row(k, c)[l], i < W, l < kLane, k < K, c < nt in
+/// increasing order of k nt + c, sign = +1 or -1; one register accumulator per (i, kVec sites), each term one fused
+/// multiply-add fma(d, sign t, a).
 template <size_t W, int sign, typename Row>
-void tile(size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
+void tile(size_t K, size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
     constexpr size_t J = kLane / kVec;
     SimdReg a[W][J];
 #pragma GCC unroll 16
     for (size_t i = 0; i < W; ++i)
 #pragma GCC unroll 16
         for (size_t j = 0; j < J; ++j) a[i][j] = *reinterpret_cast<const SimdRegU*>(&out[i * stride + j * kVec]);
-    for (size_t c = 0; c < nt; ++c) {
-        const double* r = row(c);
-        SimdReg t[J];
+    const double* dc = &D[x0];
+    for (size_t k = 0; k < K; ++k)
+        for (size_t c = 0; c < nt; ++c, dc += m) {
+            const double* r = row(k, c);
+            SimdReg t[J];
 #pragma GCC unroll 16
-        for (size_t j = 0; j < J; ++j) {
-            t[j] = *reinterpret_cast<const SimdRegU*>(&r[j * kVec]);
-            if constexpr (sign < 0) t[j] = -t[j];
+            for (size_t j = 0; j < J; ++j) {
+                t[j] = *reinterpret_cast<const SimdRegU*>(&r[j * kVec]);
+                if constexpr (sign < 0) t[j] = -t[j];
+            }
+#pragma GCC unroll 16
+            for (size_t i = 0; i < W; ++i) {
+                const SimdReg d = broadcast(dc[i]);
+#pragma GCC unroll 16
+                for (size_t j = 0; j < J; ++j) a[i][j] = fma_reg(d, t[j], a[i][j]);
+            }
         }
-        const double* dc = &D[c * m + x0];
-#pragma GCC unroll 16
-        for (size_t i = 0; i < W; ++i) {
-            const SimdReg d = broadcast(dc[i]);
-#pragma GCC unroll 16
-            for (size_t j = 0; j < J; ++j) a[i][j] = fma_reg(d, t[j], a[i][j]);
-        }
-    }
 #pragma GCC unroll 16
     for (size_t i = 0; i < W; ++i)
 #pragma GCC unroll 16
@@ -219,39 +230,42 @@ void tile(size_t nt, size_t m, size_t x0, const double* D, const Row& row, doubl
 
 /// tile<r> for the last r < kTile density columns.
 template <size_t W, int sign, typename Row>
-void tile_rest(size_t r, size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
+void tile_rest(size_t r, size_t K, size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out,
+               size_t stride) {
     if constexpr (W > 0) {
         if (r == W)
-            tile<W, sign>(nt, m, x0, D, row, out, stride);
+            tile<W, sign>(K, nt, m, x0, D, row, out, stride);
         else
-            tile_rest<W - 1, sign>(r, nt, m, x0, D, row, out, stride);
+            tile_rest<W - 1, sign>(r, K, nt, m, x0, D, row, out, stride);
     }
 }
 
-/// out[x stride + l] += sign sum_c D[c m + x] row(c)[l] for x < m, l < kLane, kTile densities per pass over the rows.
+/// out[x stride + l] += sign sum_{k, c} D[(k nt + c) m + x] row(k, c)[l] for x < m, l < kLane, kTile densities per
+/// pass over the rows.
 template <int sign, typename Row>
-void tile_columns(size_t nt, size_t m, const double* D, const Row& row, double* out, size_t stride) {
+void tile_columns(size_t K, size_t nt, size_t m, const double* D, const Row& row, double* out, size_t stride) {
     size_t x0 = 0;
-    for (; x0 + kTile <= m; x0 += kTile) tile<kTile, sign>(nt, m, x0, D, row, &out[x0 * stride], stride);
-    if (x0 < m) tile_rest<kTile - 1, sign>(m - x0, nt, m, x0, D, row, &out[x0 * stride], stride);
+    for (; x0 + kTile <= m; x0 += kTile) tile<kTile, sign>(K, nt, m, x0, D, row, &out[x0 * stride], stride);
+    if (x0 < m) tile_rest<kTile - 1, sign>(m - x0, K, nt, m, x0, D, row, &out[x0 * stride], stride);
 }
 
 /// acc[x stride + s] -= sum_c D[c m + x] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt; per (x, s)
 /// the sum runs over c in increasing order.
 void contract_block(size_t nt, size_t m, const double* D, const double* T, size_t S, double* acc, size_t stride) {
     for (size_t s0 = 0; s0 < S; s0 += kLane)
-        tile_columns<-1>(nt, m, D, [T, S, s0](size_t c) { return &T[c * S + s0]; }, &acc[s0], stride);
+        tile_columns<-1>(1, nt, m, D, [T, S, s0](size_t, size_t c) { return &T[c * S + s0]; }, &acc[s0], stride);
 }
 
-/// g[(a m + x) stride + s] += sum_c D[c m + x] T[raise[c][a] S + s] for s < S (S a multiple of kLane), a < 3,
-/// x < m, c < nt; per (a, x, s) the sum runs over c in increasing order.
-void raise_block(size_t nt, size_t m, const double* D, const std::vector<std::array<int, 3>>& raise, const double* T,
-                 size_t S, double* g, size_t stride) {
+/// g[(a m + x) stride + s] += sum_{k, c} D[(k nt + c) m + x] T[(k ntd + raise[c][a]) S + s] for s < S (S a multiple
+/// of kLane), a < 3, x < m, k < K, c < nt; per (a, x, s) the sum runs over k nt + c in increasing order.
+void raise_block(size_t K, size_t nt, size_t ntd, size_t m, const double* D,
+                 const std::vector<std::array<int, 3>>& raise, const double* T, size_t S, double* g, size_t stride) {
     const std::array<int, 3>* up = raise.data();
     for (size_t s0 = 0; s0 < S; s0 += kLane)
         for (int a = 0; a < 3; ++a)
-            tile_columns<1>(nt, m, D, [up, a, T, S, s0](size_t c) { return &T[up[c][a] * S + s0]; },
-                            &g[a * m * stride + s0], stride);
+            tile_columns<1>(
+                K, nt, m, D, [up, a, T, S, s0, ntd](size_t k, size_t c) { return &T[(k * ntd + up[c][a]) * S + s0]; },
+                &g[a * m * stride + s0], stride);
 }
 
 /// Target count of independent register accumulators of a weigh_block tile (see weigh_registers).
@@ -2196,25 +2210,32 @@ void SiteField::unit_potentials(size_t m, const std::vector<double>& D2, const s
         std::vector<double> acc(kSiteBlock * m, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
             work(SiteFieldHermite::work_size(nmax_, kSiteBlock));
         size_t padded = 0;
-        // acc[x kSiteBlock + s] -= sum_c Dk[c m + x] T_c(P - r_s) over the sites of the block (exponent p,
-        // threshold t0 of the initialiser).
-        auto multipole = [&](const double* P, double p, double t0, int order, const double* Dk) {
+        // acc[x kSiteBlock + s] -= sum_{k, c} Dk[(k nt + c) m + x] T_c(P_k - r_s) over the sites of the block for
+        // K primitives k (centre P[k], exponent p[k], threshold t0 of the initialiser), K nt <= ntot.
+        auto multipole = [&](size_t K, const std::array<double, 3>* P, const double* p, double t0, int order,
+                             const double* Dk) {
             const size_t nt = SiteFieldHermite::count(order);
-            for_sub_blocks(hermite_, order, P, p, t0, rows.data(), padded, work.data(), T.data(),
-                           [&](size_t s0, size_t S) { contract_block(nt, m, Dk, T.data(), S, &acc[s0], kSiteBlock); });
+            for_sub_blocks(hermite_, order, K, P, p, t0, rows.data(), padded, work.data(), T.data(),
+                           [&](size_t s0, size_t S) {
+                               contract_block(K * nt, m, Dk, T.data(), S, &acc[s0], kSiteBlock);
+                           });
         };
         auto begin = [&](size_t, size_t first, size_t last) {
             padded = block_setup(xyz, nullptr, order_, first, last, 0, rows.data(), nullptr);
         };
+        // The primitives of the class in stacks of at most stack_size(n_k).
         auto pair = [&](size_t n, double t0) {
             const size_t nt = SiteFieldHermite::count(pair_order_[n]);
-            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
-                multipole(centres_[kk].data(), exponents_[kk], t0, pair_order_[n],
-                          &D2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
+            const size_t cap = stack_size(pair_order_[n], ntot);
+            const size_t first = primitive_offset_[n], last = primitive_offset_[n + 1];
+            for (size_t kk = first; kk < last; kk += cap)
+                multipole(std::min(cap, last - kk), &centres_[kk], &exponents_[kk], t0, pair_order_[n],
+                          &D2[(hermite_offset_[n] + (kk - first) * nt) * m]);
         };
+        const double zero = 0.0;
         auto centre = [&](size_t g, size_t j) {
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
-            multipole(groups_[g].A.data(), 0.0, 0.0, groups_[g].order[j], &DG[g][j * nt * m]);
+            multipole(1, &groups_[g].A, &zero, 0.0, groups_[g].order[j], &DG[g][j * nt * m]);
         };
         auto end = [&](size_t, size_t first, size_t last) {
 #pragma omp critical(site_field_unit_flush)
@@ -2341,24 +2362,30 @@ void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<double>& w2, st
         std::vector<double> q(m * kSiteBlock, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
             work(SiteFieldHermite::work_size(nmax_, kSiteBlock));
         size_t padded = 0;
-        // wk[c m + x] += sum_s q_s,x T_c(P - r_s) over the sites of the block, c < count(order).
-        auto multipole = [&](const double* P, double p, double t0, int order, double* wk) {
+        // wk[(k nt + c) m + x] += sum_s q_s,x T_c(P_k - r_s) over the sites of the block for K primitives k,
+        // c < nt = count(order), K nt <= ntot.
+        auto multipole = [&](size_t K, const std::array<double, 3>* P, const double* p, double t0, int order,
+                             double* wk) {
             const size_t nt = SiteFieldHermite::count(order);
-            for_sub_blocks(hermite_, order, P, p, t0, rows.data(), padded, work.data(), T.data(),
-                           [&](size_t s0, size_t S) { weigh_block(nt, m, &q[s0], kSiteBlock, T.data(), S, wk); });
+            for_sub_blocks(hermite_, order, K, P, p, t0, rows.data(), padded, work.data(), T.data(),
+                           [&](size_t s0, size_t S) { weigh_block(K * nt, m, &q[s0], kSiteBlock, T.data(), S, wk); });
         };
         auto begin = [&](size_t, size_t first, size_t last) {
             padded = block_setup(xyz, Qp, order_, first, last, m, rows.data(), q.data());
         };
+        // The primitives of the class in stacks of at most stack_size(n_k).
         auto pair = [&](size_t n, double t0) {
             const size_t nt = SiteFieldHermite::count(pair_order_[n]);
-            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk)
-                multipole(centres_[kk].data(), exponents_[kk], t0, pair_order_[n],
-                          &w2[(hermite_offset_[n] + (kk - primitive_offset_[n]) * nt) * m]);
+            const size_t cap = stack_size(pair_order_[n], ntot);
+            const size_t first = primitive_offset_[n], last = primitive_offset_[n + 1];
+            for (size_t kk = first; kk < last; kk += cap)
+                multipole(std::min(cap, last - kk), &centres_[kk], &exponents_[kk], t0, pair_order_[n],
+                          &w2[(hermite_offset_[n] + (kk - first) * nt) * m]);
         };
+        const double zero = 0.0;
         auto centre = [&](size_t g, size_t j) {
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
-            multipole(groups_[g].A.data(), 0.0, 0.0, groups_[g].order[j], &G[g][j * nt * m]);
+            multipole(1, &groups_[g].A, &zero, 0.0, groups_[g].order[j], &G[g][j * nt * m]);
         };
         walk_units(deal, thread, team, begin, pair, centre, [](size_t, size_t, size_t) {});
     }
@@ -2549,21 +2576,24 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
-        std::vector<double> rows(3 * kSiteBlock), T(ntot * kSiteBlock), work(SiteFieldHermite::work_size(nmax_, kSiteBlock)),
-            g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0);
+        std::vector<double> rows(3 * kSiteBlock), T(ntot * kSiteBlock),
+            work(SiteFieldHermite::work_size(nmax_, kSiteBlock)), g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0);
         std::vector<double> acc(kSiteBlock * ntarget * 3, 0.0);
         double* ga = Ga[thread].data();
         size_t nreal = 0, padded = 0;
-        // Over the sites of the block, with T to order + 1 (exponent p, threshold t0 of the initialiser):
-        //     g[(a md + x) kSiteBlock + s] += tr(X_x dJ_s/dr_s,a) = sum_c Dk[c md + x] T_{c + e_a}(P - r_s),
-        //     wk[c mc + j] += sum_s C_s,j T_c(P - r_s), c < count(order + 1) (when wk is given).
-        auto multipole = [&](const double* P, double p, double t0, int order, const double* Dk, double* wk) {
+        // Over the sites of the block for K primitives k (centre P[k], exponent p[k], threshold t0 of the
+        // initialiser), with T to order + 1, nt = count(order), ntd = count(order + 1), K ntd <= ntot:
+        //     g[(a md + x) kSiteBlock + s] += tr(X_x dJ_s/dr_s,a)
+        //                                   = sum_{k, c} Dk[(k nt + c) md + x] T_{c + e_a}(P_k - r_s),
+        //     wk[(k ntd + c) mc + j] += sum_s C_s,j T_c(P_k - r_s), c < ntd (when wk is given).
+        auto multipole = [&](size_t K, const std::array<double, 3>* P, const double* p, double t0, int order,
+                             const double* Dk, double* wk) {
             const size_t nt = SiteFieldHermite::count(order);
             const size_t ntd = SiteFieldHermite::count(order + 1);
-            for_sub_blocks(hermite_, order + 1, P, p, t0, rows.data(), padded, work.data(), T.data(),
+            for_sub_blocks(hermite_, order + 1, K, P, p, t0, rows.data(), padded, work.data(), T.data(),
                            [&](size_t s0, size_t S) {
-                               raise_block(nt, md, Dk, hermite_.raise, T.data(), S, &g[s0], kSiteBlock);
-                               if (wk) weigh_block(ntd, mc, &cb[s0], kSiteBlock, T.data(), S, wk);
+                               raise_block(K, nt, ntd, md, Dk, hermite_.raise, T.data(), S, &g[s0], kSiteBlock);
+                               if (wk) weigh_block(K * ntd, mc, &cb[s0], kSiteBlock, T.data(), S, wk);
                            });
         };
         // Site s of target t gets W_st g(D) + q_s g(P_t); an atom (one-centre multipole at it) minus that.
@@ -2585,26 +2615,31 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
             nreal = last - first;
             padded = block_setup(xyz, Cp, order_, first, last, mc, rows.data(), cb.data());
         };
-        // Site terms from D^k; a two-centre pair accumulates w^k_c += C_s T_c(P_k - r_s), c < count(n + 1), for
-        // its atoms, a one-centre pair moves with its atom.
+        // Site terms from D^k, the primitives of the class in stacks of at most stack_size(n_k + 1); a two-centre pair
+        // accumulates w^k_c += C_s T_c(P_k - r_s), c < count(n + 1), for its atoms, a one-centre pair moves with its
+        // atom.
         auto pair = [&](size_t n, double t0) {
             const int order = pair_order_[n];
             const size_t nt = SiteFieldHermite::count(order);
             const size_t ntd = SiteFieldHermite::count(order + 1);
             const int atom = centre_atom_[n];
+            const size_t cap = stack_size(order + 1, ntot);
+            const size_t first = primitive_offset_[n], last = primitive_offset_[n + 1];
             std::fill(g.begin(), g.end(), 0.0);
-            for (size_t kk = primitive_offset_[n]; kk < primitive_offset_[n + 1]; ++kk) {
-                const size_t k = kk - primitive_offset_[n];
-                multipole(centres_[kk].data(), exponents_[kk], t0, order, &D2[(hermite_offset_[n] + k * nt) * md],
+            for (size_t kk = first; kk < last; kk += cap) {
+                const size_t k = kk - first;
+                multipole(std::min(cap, last - kk), &centres_[kk], &exponents_[kk], t0, order,
+                          &D2[(hermite_offset_[n] + k * nt) * md],
                           atom < 0 ? &wd[(offset[n] + k * ntd) * mc] : nullptr);
             }
             add_sites(atom);
         };
+        const double zero = 0.0;
         auto centre = [&](size_t gi, size_t j) {
             const CentreGroup& gr = groups_[gi];
             const size_t nt = SiteFieldHermite::count(gr.order.back());
             std::fill(g.begin(), g.end(), 0.0);
-            multipole(gr.A.data(), 0.0, 0.0, gr.order[j], &DG[gi][j * nt * md], nullptr);
+            multipole(1, &gr.A, &zero, 0.0, gr.order[j], &DG[gi][j * nt * md], nullptr);
             add_sites(gr.atom);
         };
         auto end = [&](size_t, size_t first, size_t last) {
