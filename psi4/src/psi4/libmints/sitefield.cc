@@ -1055,6 +1055,7 @@ SiteField::SiteField(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
     build_items();
     share_threads_ = Process::environment.get_n_threads();
     share_ = deal_by_cost(unit_cost_, share_threads_);
+    hermite_size_ = walk_offsets(0, false, hermite_offset_);
     construction_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
@@ -1434,16 +1435,11 @@ void SiteField::classify() {
         sphere[3] = R;
     }
 
-    // Hermite offsets of the kept pairs; one-centre groups: the one-centre kept pairs of every atom by increasing
-    // radius, the prefix per block.
+    // One-centre groups: the one-centre kept pairs of every atom by increasing radius, the prefix per block.
     const int natom = basis.molecule()->natom();
     std::vector<int> group_of_atom(natom, -1);
-    hermite_offset_.resize(nkept);
     centre_atom_.assign(nkept, -1);
-    hermite_size_ = 0;
     for (size_t n = 0; n < nkept; ++n) {
-        hermite_offset_[n] = hermite_size_;
-        hermite_size_ += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n]);
         const int A = basis.shell(members_[member_offset_[n]].first).ncenter();
         if (A != basis.shell(members_[member_offset_[n]].second).ncenter()) continue;
         centre_atom_[n] = A;
@@ -2116,6 +2112,26 @@ SiteField::UnitDeal SiteField::unit_deal() const {
     return deal;
 }
 
+size_t SiteField::walk_offsets(int raise, bool two_centre, std::vector<size_t>& offset) const {
+    offset.assign(pair_order_.size(), std::numeric_limits<size_t>::max());
+    size_t size = 0;
+    auto place = [&](size_t n) {
+        offset[n] = size;
+        size += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n] + raise);
+    };
+    const size_t nleaf = leaves_.size();
+    for (const auto& units : share_)
+        for (size_t u : units) {
+            if (u < nleaf) {
+                const TreeNode& node = nodes_[leaves_[u]];
+                for (size_t p = node.first_pair; p < node.last_pair; ++p) place(tree_pairs_[p]);
+            } else if (!two_centre) {
+                for (size_t n : groups_[u - nleaf].pairs) place(n);
+            }
+        }
+    return size;
+}
+
 template <typename Begin, typename Pair, typename Centre, typename End>
 void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre,
                            End end) const {
@@ -2722,13 +2738,8 @@ SitePotentialDerivatives SiteField::derivatives(const SharedMatrix& D, const std
         C->set(s, mc - 1, q->get(s));
     }
     // Hermite potentials of order n_k + 1 of the kept two-centre primitive pairs.
-    std::vector<size_t> offset(pair_order_.size(), std::numeric_limits<size_t>::max());
-    size_t size = 0;
-    for (size_t n = 0; n < pair_order_.size(); ++n) {
-        if (centre_atom_[n] >= 0) continue;
-        offset[n] = size;
-        size += (primitive_offset_[n + 1] - primitive_offset_[n]) * SiteFieldHermite::count(pair_order_[n] + 1);
-    }
+    std::vector<size_t> offset;
+    const size_t size = walk_offsets(1, true, offset);
     std::vector<double> wd(size * mc, 0.0);
     std::vector<double> D2;
     std::vector<std::vector<double>> DG;

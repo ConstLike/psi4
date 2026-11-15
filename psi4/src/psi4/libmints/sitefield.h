@@ -353,8 +353,8 @@ class PSI_API SiteField {
     std::vector<double> radii_;
     /// Classical sphere of a kept pair: centre C_PQ (A for one-centre pairs) and radius R_PQ.
     std::vector<std::array<double, 4>> spheres_;
-    /// Kept index -> first Hermite component (per density) of its primitive pairs in the per-pass densities of
-    /// the kept primitive pairs.
+    /// Kept index -> first Hermite component (per density) of its primitive pairs; slabs in walk order
+    /// (walk_offsets).
     std::vector<size_t> hermite_offset_;
     size_t hermite_size_;
     /// Kept index -> atom of a one-centre pair, -1 for a two-centre pair.
@@ -423,6 +423,10 @@ class PSI_API SiteField {
     size_t boys_primitives(size_t n, size_t b) const;
     /// Thread shares of the units for the current thread count (share_ when it was dealt for it).
     UnitDeal unit_deal() const;
+    /// Slab offsets of the kept pairs in walk order: the units of share_ thread by thread, the pairs of a leaf in
+    /// tree order, those of a one-centre group by radius; slab of pair n = kept primitives x count(n_k + raise).
+    /// two_centre: one-centre pairs get no slab (offset max). Returns the total size.
+    size_t walk_offsets(int raise, bool two_centre, std::vector<size_t>& offset) const;
     /// The units of one thread over the site blocks: begin(b, first, last) per block, then per unit of its
     /// shares pair(n, 0) for a classical two-centre pair, pair(n, T0(n_k + delta)) for a near pair (two- or
     /// one-centre), centre(g, j) for the one-centre multipole of the first j pairs of group g; end(b, first, last).
