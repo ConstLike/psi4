@@ -54,7 +54,8 @@ struct SiteFieldStats {
     size_t shell_pairs;            ///< shell pairs P >= Q of the basis
     size_t primitive_pairs;        ///< primitive pairs of those shell pairs
     size_t kept_shell_pairs;       ///< shell pairs with at least one kept primitive pair
-    size_t kept_primitive_pairs;   ///< kept primitive pairs
+    size_t pair_classes;           ///< classes of the kept shell pairs ("kept pairs" below)
+    size_t kept_primitive_pairs;   ///< kept primitive pairs of the classes
     double dropped_bound;          ///< sum of the bounds w_k of the dropped primitive pairs
     size_t sites;                  ///< number of sites
     size_t blocks;                 ///< blocks of kSiteBlock sites
@@ -65,13 +66,13 @@ struct SiteFieldStats {
     size_t bytes_tree;             ///< tree nodes, their A_n and pair order
     size_t nodes;                  ///< tree nodes
     size_t leaves;                 ///< tree leaves
-    size_t near_pair_sites;        ///< (kept shell pair, site) on the near level
-    size_t classical_pair_sites;   ///< (two-centre kept shell pair, site) evaluated as point multipoles
-    size_t centre_pair_sites;      ///< (one-centre kept shell pair, site) inside a one-centre multipole
+    size_t near_pair_sites;        ///< (kept pair, site) on the near level
+    size_t classical_pair_sites;   ///< (two-centre kept pair, site) evaluated as point multipoles
+    size_t centre_pair_sites;      ///< (one-centre kept pair, site) inside a one-centre multipole
     size_t centre_group_sites;     ///< (atom, site) one-centre multipoles evaluated
     size_t far_items;              ///< accepted (node, site block) items
     size_t far_node_sites;         ///< (node, site) of the accepted items
-    size_t far_pair_sites;         ///< (two-centre kept shell pair, site) inside accepted nodes
+    size_t far_pair_sites;         ///< (two-centre kept pair, site) inside accepted nodes
     double far_mean_order;         ///< mean expansion order L of the accepted items
     double classical_work;         ///< sum over classical (pair, site) of kept primitive pairs x count(n) and over
                                    ///< one-centre (atom, site) multipoles of count(order)
@@ -183,7 +184,15 @@ PSI_API SiteFieldSelfTest site_field_selftest();
  * order as one item per shell pair (a prefiltered pair that is not dropped is kept whole). A shell pair with
  * no kept primitive pair is dropped.
  *
- * Levels of a kept (shell pair, site). With the Hermite expansion of a primitive pair k (exponent p_k,
+ * Pair classes. The kept shell pairs of one atom pair whose shells P and Q have identical exponent lists
+ * (general contractions, Pople SP shells) share P_k and p_k of every primitive pair and form one class: the
+ * union of the kept primitive pairs of its members (a member's dropped primitive pair inside the union is kept
+ * and its w_k leaves the dropped sum), order n_k = max over the members of l_P + l_Q, and per primitive pair
+ * one Hermite expansion H^k = sum over the members of their H^{ab,k} (a member of lower order fills the
+ * components of its order, which come first). Below a "kept pair" is a class: the levels, the tree, the far
+ * field and the unit passes run over classes; densities, matrices and atom derivatives contract per member.
+ *
+ * Levels of a (kept pair, site). With the Hermite expansion of a primitive pair k (exponent p_k,
  * centre P_k, order n_k = l_P + l_Q), H^{ab,k}_tuv = (pi/p_k)^(3/2) c_i c_j E^{ab}_t E^{ab}_u E^{ab}_v and
  * T^k_tuv(P - r) from the recursion of SiteFieldHermite,
  *     R^(j)_{t,u,v} = (t - 1) R^(j+1)_{t-2,u,v} + (P - r)_x R^(j+1)_{t-1,u,v}   (likewise u, v),
@@ -290,7 +299,7 @@ class PSI_API SiteField {
     SiteFieldStats stats() const;
 
    private:
-    /// One-centre kept shell pairs of an atom at A, by increasing classical radius; for site block b the
+    /// One-centre kept pairs of an atom at A, by increasing classical radius; for site block b the
     /// first prefix[b] of them form the one-centre multipole; order[j] is the highest Hermite order of the
     /// first j pairs (order[0] = 0).
     struct CentreGroup {
@@ -328,10 +337,12 @@ class PSI_API SiteField {
     std::vector<size_t> order_;
     /// Bounding spheres (centre, radius) of the blocks of kSiteBlock sorted sites.
     std::vector<std::array<double, 4>> blocks_;
-    /// Kept shell pairs (P >= Q); kept primitive pairs (i, j) of kept pair n:
-    /// primitives_[primitive_offset_[n] .. primitive_offset_[n + 1]), their centres P_k in centres_.
-    std::vector<std::pair<int, int>> kept_;
-    /// Hermite order l_P + l_Q of each kept pair.
+    /// Kept pair n (a class): member shell pairs (P >= Q) members_[member_offset_[n] .. member_offset_[n + 1]),
+    /// kept primitive pairs (i, j) primitives_[primitive_offset_[n] .. primitive_offset_[n + 1]), centres P_k in
+    /// centres_.
+    std::vector<std::pair<int, int>> members_;
+    std::vector<size_t> member_offset_;
+    /// Hermite order n_k of each kept pair.
     std::vector<int> pair_order_;
     std::vector<size_t> primitive_offset_;
     std::vector<std::array<std::uint16_t, 2>> primitives_;
@@ -399,10 +410,10 @@ class PSI_API SiteField {
     /// Smallest far order L of node N for site block b with far cost kFarCost (L + 1)^2 below cost_limit;
     /// -1 when (N, b) is not far or no such order exists.
     int far_order(int N, size_t b, double cost_limit = std::numeric_limits<double>::infinity()) const;
-    /// Xc[c1 c2][k] = sum_ab C_P[a][c1] X_k[a][b] C_Q[b][c2] of the gathered blocks of kept pair n.
-    void to_cartesian(size_t n, const double* Xg, size_t stride, size_t m, double* tmp, double* Xc) const;
-    /// V_k[a][b] = sum_c1c2 C_P[a][c1] Vc[c1 c2][k] C_Q[b][c2] into blocks of stride `stride`.
-    void to_pure(size_t n, const double* Vc, size_t m, double* tmp, double* Vg, size_t stride) const;
+    /// Xc[c1 c2][k] = sum_ab C_P[a][c1] X_k[a][b] C_Q[b][c2] of the gathered blocks of shell pair (P, Q).
+    void to_cartesian(int P, int Q, const double* Xg, size_t stride, size_t m, double* tmp, double* Xc) const;
+    /// V_k[a][b] = sum_c1c2 C_P[a][c1] Vc[c1 c2][k] C_Q[b][c2] of shell pair (P, Q) into blocks of stride `stride`.
+    void to_pure(int P, int Q, const double* Vc, size_t m, double* tmp, double* Vg, size_t stride) const;
     /// Hermite densities of every kept primitive pair and one-centre prefixes (potentials).
     void hermite_densities(const std::vector<SharedMatrix>& X, std::vector<double>& D2,
                            std::vector<std::vector<double>>& DG) const;

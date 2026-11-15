@@ -1835,6 +1835,7 @@ void export_mints(py::module& m) {
             d["shell_pairs"] = s.shell_pairs;
             d["primitive_pairs"] = s.primitive_pairs;
             d["kept_shell_pairs"] = s.kept_shell_pairs;
+            d["pair_classes"] = s.pair_classes;
             d["kept_primitive_pairs"] = s.kept_primitive_pairs;
             d["dropped_bound"] = s.dropped_bound;
             d["sites"] = s.sites;
@@ -1872,10 +1873,11 @@ void export_mints(py::module& m) {
             return d;
         },
         "Builds the SiteField of the sites (N x 3, bohr) for max_derivative 0 or 1 and returns a dict of its "
-        "sizes, in key order: shell_pairs, primitive_pairs (all), kept_shell_pairs, kept_primitive_pairs, "
-        "dropped_bound (sum of the bounds of the dropped primitive pairs), sites, blocks (site blocks), "
+        "sizes, in key order: shell_pairs, primitive_pairs (all), kept_shell_pairs, pair_classes (classes of the "
+        "kept shell pairs with one atom pair and identical exponent lists: the kept pairs below), "
+        "kept_primitive_pairs (of the classes), dropped_bound (sum of the bounds of the dropped primitive pairs), sites, blocks (site blocks), "
         "bytes_sites, bytes_primitives, bytes_work, bytes_classical, bytes_tree (bytes of the persistent "
-        "structures), nodes and leaves (tree), near_pair_sites (kept shell pair, site) on the near level, "
+        "structures), nodes and leaves (tree), near_pair_sites (kept pair, site) on the near level, "
         "classical_pair_sites (two-centre pair, site) as point multipoles, centre_pair_sites (one-centre pair, "
         "site) inside one-centre multipoles, centre_group_sites (atom, site) one-centre multipoles, far_items "
         "(accepted (node, site block) items), far_node_sites (node, site) of those items, far_pair_sites "
