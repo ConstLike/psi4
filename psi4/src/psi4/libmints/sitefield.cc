@@ -39,6 +39,7 @@
 #include "libint2/boys.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -74,6 +75,8 @@ std::pair<int, int> thread_team() {
 
 /// Sites of one register chunk of the block contractions; blocks are padded to a multiple of it.
 constexpr size_t kLane = 8;
+/// Adjacent site blocks whose level selection shares one descent of the tree (<= 32: a 32-bit mask of blocks).
+constexpr size_t kItemBundle = 16;
 /// Largest Hermite table of one (sub-)block, doubles (64 KB).
 constexpr size_t kBlockDoubles = 8192;
 
@@ -620,6 +623,48 @@ double distance(const double* x, const double* y) {
     return std::sqrt((x[0] - y[0]) * (x[0] - y[0]) + (x[1] - y[1]) * (x[1] - y[1]) + (x[2] - y[2]) * (x[2] - y[2]));
 }
 
+/// A block sphere (centre, radius) lies outside the bounding sphere of a pair: |C_pair - C_block| - r_block >= r_pair.
+bool outside(const std::array<double, 4>& pair, const std::array<double, 4>& block) {
+    return distance(pair.data(), block.data()) - block[3] >= pair[3];
+}
+
+/// Regroups items given block by block by their key: for_items(b, f) calls f(key, value) for each item of block b;
+/// on return out[offset[k] .. offset[k + 1]) = (b, value) of key k in increasing b. The blocks are split into one
+/// contiguous chunk per thread; at[c nkey + k] counts the items of key k in chunk c, then becomes their position
+/// within key k (the items of the chunks before c), so every chunk fills its own places in block order, without
+/// shared counters. A key occurs at most once per block (positions within a key fit 32 bits as block indices do).
+template <class Value, class ForItems>
+void group_by_key(size_t nblock, size_t nkey, int nthreads, ForItems for_items, std::vector<size_t>& offset,
+                  std::vector<std::pair<std::uint32_t, Value>>& out) {
+    const size_t nchunk = std::max<size_t>(1, std::min<size_t>(nthreads, nblock));
+    auto first = [&](size_t c) { return c * nblock / nchunk; };
+    std::vector<std::uint32_t> at(nchunk * nkey, 0);
+#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
+    for (size_t c = 0; c < nchunk; ++c) {
+        std::uint32_t* count = &at[c * nkey];
+        for (size_t b = first(c); b < first(c + 1); ++b) for_items(b, [&](size_t k, Value) { ++count[k]; });
+    }
+    offset.assign(nkey + 1, 0);
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (size_t k = 0; k < nkey; ++k) {
+        std::uint32_t total = 0;
+        for (size_t c = 0; c < nchunk; ++c) {
+            const std::uint32_t n = at[c * nkey + k];
+            at[c * nkey + k] = total;
+            total += n;
+        }
+        offset[k + 1] = total;
+    }
+    for (size_t k = 0; k < nkey; ++k) offset[k + 1] += offset[k];
+    out.resize(offset[nkey]);
+#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
+    for (size_t c = 0; c < nchunk; ++c) {
+        std::uint32_t* place = &at[c * nkey];
+        for (size_t b = first(c); b < first(c + 1); ++b)
+            for_items(b, [&](size_t k, Value v) { out[offset[k] + place[k]++] = {static_cast<std::uint32_t>(b), v}; });
+    }
+}
+
 // Scaled solid harmonics. Full tables hold m = -l .. l at l^2 + l + m; packed real tables hold m >= 0 at
 // l^2 (m = 0, real part) and l^2 + 2m - 1, l^2 + 2m (real and imaginary parts of m > 0): (L + 1)^2 reals.
 // Every table of this file satisfies X_{l,-m} = (-1)^m conj(X_lm); the pairing of two of them is
@@ -806,18 +851,24 @@ void hermite_from_locals(int L, int n, const SiteFieldHermite& H, const double* 
             }
 }
 
+/// ln binom(l0, m), l0 = max(Lmax + 1, m): the first term of tail_series without x. Not for parallel loops:
+/// std::lgamma also stores the sign of Gamma in the global signgam, one cache line written by every calling thread.
+double tail_log_binomial(int Lmax, int m) {
+    const int l0 = std::max(Lmax + 1, m);
+    return std::lgamma(l0 + 1.0) - std::lgamma(m + 1.0) - std::lgamma(l0 - m + 1.0);
+}
+
 /// S(L, m, x) = sum_{l > L} binom(l, m) x^(l-m) for L = 0 .. Lmax into S[L], 0 <= x < 1: the terms from
 /// l = max(Lmax + 1, m) are summed forward until they fall below the machine epsilon of the sum, the rest bounded
 /// by the geometric series of the current ratio (l + 1) x / (l + 1 - m), which decreases with l; then
-/// S(L - 1) = S(L) + binom(L, m) x^(L-m).
-void tail_series(int Lmax, int m, double x, double* S) {
+/// S(L - 1) = S(L) + binom(L, m) x^(L-m). log_binomial = tail_log_binomial(Lmax, m).
+void tail_series(int Lmax, int m, double x, double log_binomial, double* S) {
     if (x == 0.0) {
         for (int L = 0; L <= Lmax; ++L) S[L] = L < m ? 1.0 : 0.0;
         return;
     }
     const int l0 = std::max(Lmax + 1, m);
-    const double first =
-        std::exp(std::lgamma(l0 + 1.0) - std::lgamma(m + 1.0) - std::lgamma(l0 - m + 1.0) + (l0 - m) * std::log(x));
+    const double first = std::exp(log_binomial + (l0 - m) * std::log(x));
     double term = first;
     double sum = 0.0;
     for (int l = l0;; ++l) {
@@ -992,6 +1043,10 @@ SiteField::SiteField(std::shared_ptr<BasisSet> basis, const SharedMatrix& sites,
     if (basis->max_nprimitive() >= kWhole)
         throw PSIEXCEPTION("SiteField: a shell has more primitives than the screening data can index.");
     for (int n = 0; n <= nmax_; ++n) t0_.push_back(asymptotic_threshold(n, kAsymptotic));
+    for (int m = 0; m <= nmax_; ++m) {
+        far_log_binomial_.push_back(tail_log_binomial(kMaxOrder, m));
+        far_factorial_.push_back(std::tgamma(m + 1.0));
+    }
     pure_tables();
     sort_sites(sites);
     screen();
@@ -1528,6 +1583,7 @@ void SiteField::build_tree() {
     }
 }
 
+/// Smallest far order L <= kMaxOrder of node N for block b, -1 if none passes or none costs less than cost_limit.
 int SiteField::far_order(int N, size_t b, double cost_limit) const {
     const TreeNode& node = nodes_[N];
     const double R = distance(node.C.data(), blocks_[b].data()) - blocks_[b][3];
@@ -1548,9 +1604,9 @@ int SiteField::far_order(int N, size_t b, double cost_limit) const {
     std::array<double, kMaxOrder + 1> tail{}, S{};
     double factor = max_derivative_ == 1 ? R : 1.0;
     for (int mo = 0; mo < nB; ++mo) {
-        const double fact = std::tgamma(mo + 1.0);
         if (B[mo] > 0.0) {
-            tail_series(kMaxOrder, mo, x, S.data());
+            tail_series(kMaxOrder, mo, x, far_log_binomial_[mo], S.data());
+            const double fact = far_factorial_[mo];
             for (int L = 0; L <= kMaxOrder; ++L) tail[L] += B[mo] * fact * factor * S[L];
         }
         factor /= R;
@@ -1585,111 +1641,188 @@ void SiteField::build_items() {
     // its children of a leaf child's cheapest level or an internal child's far cost (infinite when not far);
     // otherwise, and for an internal node that is not far, its children are visited. A leaf carries the
     // selection and deal costs per site of its pairs for the block.
+    // One descent serves a bundle of up to kItemBundle adjacent (Morton order) blocks: a stack entry is a node with
+    // the mask of the bundle blocks open at it and their visit data, so the node and pair data are read once per
+    // bundle; each block takes the decisions, sums and item order of its own descent (preorder of its subtree).
     struct Visit {
-        int N, L;
+        int L;
         double pairs, deal;
     };
+    // Pair data in tree order: sphere, classical_cost, deal_cost and kept index of tree_pairs_[p].
+    struct TreePair {
+        std::array<double, 4> sphere;
+        double classical, deal;
+        size_t n;
+    };
+    const int nthreads = Process::environment.get_n_threads();
+    std::vector<TreePair> tree_pair(tree_pairs_.size());
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (size_t p = 0; p < tree_pairs_.size(); ++p) {
+        const size_t n = tree_pairs_[p];
+        tree_pair[p] = {spheres_[n], classical_cost[n], deal_cost[n], n};
+    }
+    // Bundles of nblock / (2 threads) blocks (1 .. kItemBundle): two bundles per thread at least.
+    const size_t bundle = std::clamp<size_t>(nblock / (2 * nthreads), 1, kItemBundle);
+    const size_t nbundle = (nblock + bundle - 1) / bundle;
+    // Items per block, filled by the descent threads; freed on the calling thread on return, since a free on a worker
+    // thread moves the chunk into that thread's allocator cache.
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> far(nblock);
     std::vector<std::vector<std::pair<std::uint32_t, double>>> leaf_items(nblock);
     std::vector<size_t> visited(nblock, 0);
-    auto cost = [](int L) { return L >= 0 ? kFarCost * packed_size(L) : std::numeric_limits<double>::infinity(); };
-#pragma omp parallel num_threads(Process::environment.get_n_threads())
+    // far_cost[L + 1] = kFarCost packed_size(L), infinite at L = -1. Stored so that the sums below add table values,
+    // with no product contractible into an fma (an exact tie cost(L) == below is decided by the rounded sum).
+    std::array<double, kMaxOrder + 2> far_cost;
+    far_cost[0] = std::numeric_limits<double>::infinity();
+    for (int L = 0; L <= kMaxOrder; ++L) far_cost[L + 1] = kFarCost * packed_size(L);
+    auto cost = [&](int L) { return far_cost[L + 1]; };
+#pragma omp parallel num_threads(nthreads)
     {
-        std::vector<Visit> stack, children;
-#pragma omp for schedule(dynamic, 4)
-        for (size_t b = 0; b < nblock; ++b) {
-            auto leaf_visit = [&](int N) {
-                Visit v{N, -1, 0.0, 0.0};
+        // Entry i of the stack: (node, open mask), its visit data at slots[i bundle + j] for bundle block j.
+        std::vector<std::pair<int, std::uint32_t>> stack;
+        std::vector<Visit> slots, kids, cur(bundle);
+        std::vector<double> below(bundle);
+#pragma omp for schedule(dynamic)
+        for (size_t u = 0; u < nbundle; ++u) {
+            const size_t b0 = u * bundle;
+            const std::uint32_t all = (std::uint32_t{1} << std::min(bundle, nblock - b0)) - 1;
+            // Visit data of leaf N for the blocks of mask: its pairs' selection and deal costs per site.
+            auto leaf_visit = [&](int N, std::uint32_t mask, Visit* v) {
+                for (std::uint32_t m = mask; m; m &= m - 1) v[std::countr_zero(m)] = {-1, 0.0, 0.0};
                 for (size_t p = nodes_[N].first_pair; p < nodes_[N].last_pair; ++p) {
-                    const size_t n = tree_pairs_[p];
-                    const double boys = classical(n, b) ? 0.0 : boys_cost(n, b);
-                    v.pairs += classical_cost[n] + boys;
-                    v.deal += deal_cost[n] + boys;
+                    const TreePair& t = tree_pair[p];
+                    for (std::uint32_t m = mask; m; m &= m - 1) {
+                        const int j = std::countr_zero(m);
+                        const double boys = outside(t.sphere, blocks_[b0 + j]) ? 0.0 : boys_cost(t.n, b0 + j);
+                        v[j].pairs += t.classical + boys;
+                        v[j].deal += t.deal + boys;
+                    }
                 }
-                return v;
             };
             stack.clear();
+            slots.clear();
             for (auto it = roots_.rbegin(); it != roots_.rend(); ++it) {
-                Visit v = nodes_[*it].nchild == 0 ? leaf_visit(*it) : Visit{*it, -1, 0.0, 0.0};
-                v.L = far_order(*it, b);
-                stack.push_back(v);
+                stack.emplace_back(*it, all);
+                slots.resize(slots.size() + bundle);
+                Visit* v = &slots[slots.size() - bundle];
+                if (nodes_[*it].nchild == 0) leaf_visit(*it, all, v);
+                for (std::uint32_t m = all; m; m &= m - 1) {
+                    const int j = std::countr_zero(m);
+                    if (nodes_[*it].nchild != 0) v[j] = {-1, 0.0, 0.0};
+                    v[j].L = far_order(*it, b0 + j);
+                }
             }
-            visited[b] += roots_.size();
+            for (std::uint32_t m = all; m; m &= m - 1) visited[b0 + std::countr_zero(m)] += roots_.size();
             while (!stack.empty()) {
-                const Visit v = stack.back();
+                const auto [N, mask] = stack.back();
                 stack.pop_back();
-                const TreeNode& node = nodes_[v.N];
+                std::copy(slots.end() - bundle, slots.end(), cur.begin());
+                slots.resize(slots.size() - bundle);
+                const TreeNode& node = nodes_[N];
                 if (node.nchild == 0) {
-                    if (v.L >= 0 && cost(v.L) < v.pairs)
-                        far[b].emplace_back(v.N, v.L);
-                    else
-                        leaf_items[b].emplace_back(v.N, v.deal);
+                    for (std::uint32_t m = mask; m; m &= m - 1) {
+                        const int j = std::countr_zero(m);
+                        if (cur[j].L >= 0 && cost(cur[j].L) < cur[j].pairs)
+                            far[b0 + j].emplace_back(N, cur[j].L);
+                        else
+                            leaf_items[b0 + j].emplace_back(N, cur[j].deal);
+                    }
                     continue;
                 }
                 // A leaf child takes far only below its pair cost, so its far order is searched below that cost.
-                children.clear();
-                double below = 0.0;
+                kids.resize(node.nchild * bundle);
+                for (std::uint32_t m = mask; m; m &= m - 1) below[std::countr_zero(m)] = 0.0;
                 for (int i = 0; i < node.nchild; ++i) {
                     const int c = node.first_child + i;
-                    if (nodes_[c].nchild == 0) {
-                        Visit child = leaf_visit(c);
-                        child.L = far_order(c, b, child.pairs);
-                        below += std::min(cost(child.L), child.pairs);
-                        children.push_back(child);
-                    } else {
-                        children.push_back({c, far_order(c, b), 0.0, 0.0});
-                        below += cost(children.back().L);
+                    Visit* k = &kids[i * bundle];
+                    const bool leaf = nodes_[c].nchild == 0;
+                    if (leaf) leaf_visit(c, mask, k);
+                    for (std::uint32_t m = mask; m; m &= m - 1) {
+                        const int j = std::countr_zero(m);
+                        if (leaf) {
+                            k[j].L = far_order(c, b0 + j, k[j].pairs);
+                            below[j] += std::min(cost(k[j].L), k[j].pairs);
+                        } else {
+                            k[j] = {far_order(c, b0 + j), 0.0, 0.0};
+                            below[j] += cost(k[j].L);
+                        }
                     }
                 }
-                visited[b] += node.nchild;
-                if (v.L >= 0 && cost(v.L) <= below) {
-                    far[b].emplace_back(v.N, v.L);
-                    continue;
+                std::uint32_t open = 0;
+                for (std::uint32_t m = mask; m; m &= m - 1) {
+                    const int j = std::countr_zero(m);
+                    visited[b0 + j] += node.nchild;
+                    if (cur[j].L >= 0 && cost(cur[j].L) <= below[j])
+                        far[b0 + j].emplace_back(N, cur[j].L);
+                    else
+                        open |= std::uint32_t{1} << j;
                 }
-                for (int i = node.nchild - 1; i >= 0; --i) stack.push_back(children[i]);
+                if (open == 0) continue;
+                for (int i = node.nchild - 1; i >= 0; --i) {
+                    stack.emplace_back(node.first_child + i, open);
+                    slots.insert(slots.end(), kids.begin() + i * bundle, kids.begin() + (i + 1) * bundle);
+                }
             }
         }
     }
     visited_ = std::accumulate(visited.begin(), visited.end(), static_cast<size_t>(0));
-    far_offset_.assign(1, 0);
-    for (size_t b = 0; b < nblock; ++b) {
-        far_.insert(far_.end(), far[b].begin(), far[b].end());
-        far_offset_.push_back(far_.size());
-        for (const auto& [N, L] : far[b]) nodes_[N].lfar = std::max(nodes_[N].lfar, static_cast<int>(L));
-    }
-    // The same far items by node.
-    far_node_offset_.assign(nnode + 1, 0);
-    for (const auto& item : far_) ++far_node_offset_[item.first + 1];
-    for (size_t N = 0; N < nnode; ++N) far_node_offset_[N + 1] += far_node_offset_[N];
-    far_by_node_.resize(far_.size());
-    {
-        std::vector<size_t> fill(far_node_offset_.begin(), far_node_offset_.end() - 1);
-        for (size_t b = 0; b < nblock; ++b)
-            for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i)
-                far_by_node_[fill[far_[i].first]++] = {static_cast<std::uint32_t>(b), far_[i].second};
-    }
+    far_offset_.assign(nblock + 1, 0);
+    for (size_t b = 0; b < nblock; ++b) far_offset_[b + 1] = far_offset_[b] + far[b].size();
+    far_.resize(far_offset_[nblock]);
+#pragma omp parallel for schedule(dynamic, 16) num_threads(nthreads)
+    for (size_t b = 0; b < nblock; ++b) std::copy(far[b].begin(), far[b].end(), far_.begin() + far_offset_[b]);
+    // The same far items by node; lfar of a node = the highest order of its far items.
+    group_by_key<std::uint32_t>(
+        nblock, nnode, nthreads,
+        [&](size_t b, auto&& f) {
+            for (const auto& [N, L] : far[b]) f(N, L);
+        },
+        far_node_offset_, far_by_node_);
+#pragma omp parallel for schedule(dynamic, 256) num_threads(nthreads)
+    for (size_t N = 0; N < nnode; ++N)
+        for (size_t i = far_node_offset_[N]; i < far_node_offset_[N + 1]; ++i)
+            nodes_[N].lfar = std::max(nodes_[N].lfar, static_cast<int>(far_by_node_[i].second));
     // Active block ranges of every leaf; deal costs of the units: a leaf sums (sites of b) x its deal cost per
     // site over its blocks b, a one-centre group (sites of b) x (kClassicalCost count(order[j] + delta) for its
     // multipole, j = prefix[b] > 0, + the near deal costs of its pairs from j on).
+    const size_t nleaf = leaves_.size();
     std::vector<int> leaf_index(nnode, -1);
-    for (size_t i = 0; i < leaves_.size(); ++i) leaf_index[leaves_[i]] = i;
-    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> ranges(leaves_.size());
-    unit_cost_.assign(leaves_.size() + groups_.size(), 0.0);
-    for (size_t b = 0; b < nblock; ++b)
-        for (const auto& [N, deal] : leaf_items[b]) {
-            auto& r = ranges[leaf_index[N]];
-            if (!r.empty() && r.back().second == b)
-                r.back().second = b + 1;
-            else
-                r.emplace_back(b, b + 1);
-            unit_cost_[leaf_index[N]] += block_sites(b) * deal;
+    for (size_t i = 0; i < nleaf; ++i) leaf_index[leaves_[i]] = i;
+    std::vector<size_t> item_offset;
+    std::vector<std::pair<std::uint32_t, double>> leaf_blocks;
+    group_by_key<double>(
+        nblock, nleaf, nthreads,
+        [&](size_t b, auto&& f) {
+            for (const auto& [N, deal] : leaf_items[b]) f(leaf_index[N], deal);
+        },
+        item_offset, leaf_blocks);
+    unit_cost_.assign(nleaf + groups_.size(), 0.0);
+    leaf_offset_.assign(nleaf + 1, 0);
+#pragma omp parallel for schedule(dynamic, 64) num_threads(nthreads)
+    for (size_t i = 0; i < nleaf; ++i) {
+        size_t nrange = 0;
+        double unit = 0.0;
+        for (size_t r = item_offset[i]; r < item_offset[i + 1]; ++r) {
+            const size_t b = leaf_blocks[r].first;
+            if (r == item_offset[i] || leaf_blocks[r - 1].first + 1 != b) ++nrange;
+            unit += block_sites(b) * leaf_blocks[r].second;
         }
-    leaf_offset_.assign(1, 0);
-    for (const auto& r : ranges) {
-        leaf_ranges_.insert(leaf_ranges_.end(), r.begin(), r.end());
-        leaf_offset_.push_back(leaf_ranges_.size());
+        leaf_offset_[i + 1] = nrange;
+        unit_cost_[i] = unit;
     }
-#pragma omp parallel for schedule(dynamic) num_threads(Process::environment.get_n_threads())
+    for (size_t i = 0; i < nleaf; ++i) leaf_offset_[i + 1] += leaf_offset_[i];
+    leaf_ranges_.resize(leaf_offset_[nleaf]);
+#pragma omp parallel for schedule(dynamic, 64) num_threads(nthreads)
+    for (size_t i = 0; i < nleaf; ++i) {
+        size_t c = leaf_offset_[i];
+        for (size_t r = item_offset[i]; r < item_offset[i + 1]; ++r) {
+            const std::uint32_t b = leaf_blocks[r].first;
+            if (r == item_offset[i] || leaf_blocks[r - 1].first + 1 != b)
+                leaf_ranges_[c++] = {b, b + 1};
+            else
+                leaf_ranges_[c - 1].second = b + 1;
+        }
+    }
+#pragma omp parallel for schedule(dynamic) num_threads(nthreads)
     for (size_t gi = 0; gi < groups_.size(); ++gi) {
         const CentreGroup& g = groups_[gi];
         double cost = 0.0;
@@ -1711,8 +1844,6 @@ void SiteField::build_items() {
     moment_offset_.assign(1, 0);
     for (size_t N = 0; N < nnode; ++N)
         moment_offset_.push_back(moment_offset_.back() + (nodes_[N].lfar >= 0 ? packed_size(nodes_[N].lfar) : 0));
-    far_.shrink_to_fit();
-    leaf_ranges_.shrink_to_fit();
 }
 
 SiteFieldStats SiteField::stats() const {
@@ -1924,10 +2055,7 @@ void SiteField::hermite_densities(const std::vector<SharedMatrix>& X, std::vecto
     }
 }
 
-bool SiteField::classical(size_t n, size_t b) const {
-    const auto& sp = spheres_[n];
-    return distance(sp.data(), blocks_[b].data()) - blocks_[b][3] >= sp[3];
-}
+bool SiteField::classical(size_t n, size_t b) const { return outside(spheres_[n], blocks_[b]); }
 
 size_t SiteField::boys_primitives(size_t n, size_t b) const {
     size_t count = 0;
@@ -2680,7 +2808,7 @@ SiteFieldSelfTest site_field_selftest() {
                     potentials_at(n, a, r);
                     regular_harmonics(Lt, a.data(), R.data());
                     packed_irregular(Lt, r.data(), I.data(), row.data(), true);
-                    tail_series(Lt, n, x, S.data());
+                    tail_series(Lt, n, x, tail_log_binomial(Lt, n), S.data());
                     const double bound = std::tgamma(n + 1.0) * S[Lt];
                     for (int c = SiteFieldHermite::count(n - 1); c < SiteFieldHermite::count(n); ++c) {
                         std::vector<double> Dc(SiteFieldHermite::count(n), 0.0), M(packed_size(Lt), 0.0);

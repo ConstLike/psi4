@@ -313,9 +313,13 @@ class PSI_API SiteField {
     std::shared_ptr<IntegralFactory> factory_;
     int max_derivative_;
     size_t nsite_;
-    /// Highest Hermite order 2 max_am + max_derivative, T0(n) for n = 0 .. nmax_, the Hermite tables.
+    /// nmax_ = 2 max_am + max_derivative (highest Hermite order); t0_[n] = T0(n), n = 0 .. nmax_.
     int nmax_;
     std::vector<double> t0_;
+    /// far_log_binomial_[m] = ln binom(l0, m), l0 = max(kMaxOrder + 1, m): first far tail term at Lmax = kMaxOrder.
+    std::vector<double> far_log_binomial_;
+    /// far_factorial_[m] = m!, m = 0 .. nmax_.
+    std::vector<double> far_factorial_;
     SiteFieldHermite hermite_;
     /// Cartesian-to-pure coefficients C[a][c] (npure x ncart) per angular momentum.
     std::vector<std::vector<double>> pure_;
