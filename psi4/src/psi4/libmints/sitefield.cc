@@ -51,6 +51,12 @@
 #include <omp.h>
 #endif
 
+#if defined(__AVX__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace psi {
 
 namespace {
@@ -113,14 +119,15 @@ void for_sub_blocks(const SiteFieldHermite& H, int order, const double* P, doubl
 
 /// Doubles per SIMD register (kVec) and density columns per register tile (kTile); the tile holds kTile x kLane /
 /// kVec register accumulators: 8 on AVX-512 (32 zmm) and AVX (16 ymm), 16 on NEON (32 q), 8 on SSE2 (16 xmm).
+/// weigh_block register tile: kWeighC orders c by kWeighX columns x, 16 accumulators with 32 registers, 8 with 16.
 #if defined(__AVX512F__)
-constexpr size_t kVec = 8, kTile = 8;
+constexpr size_t kVec = 8, kTile = 8, kWeighC = 4, kWeighX = 4;
 #elif defined(__AVX__)
-constexpr size_t kVec = 4, kTile = 4;
+constexpr size_t kVec = 4, kTile = 4, kWeighC = 2, kWeighX = 4;
 #elif defined(__ARM_NEON)
-constexpr size_t kVec = 2, kTile = 4;
+constexpr size_t kVec = 2, kTile = 4, kWeighC = 4, kWeighX = 4;
 #else
-constexpr size_t kVec = 2, kTile = 2;
+constexpr size_t kVec = 2, kTile = 2, kWeighC = 4, kWeighX = 2;
 #endif
 static_assert(kLane % kVec == 0, "a register chunk holds whole SIMD registers");
 
@@ -129,29 +136,65 @@ static_assert(kLane % kVec == 0, "a register chunk holds whole SIMD registers");
 typedef double SimdReg __attribute__((vector_size(kVec * sizeof(double))));
 typedef double SimdRegU __attribute__((vector_size(kVec * sizeof(double)), aligned(alignof(double)), may_alias));
 
+/// Lane-wise fma(x, y, z) of SIMD registers: one vector fused multiply-add instruction where the target has one.
+inline SimdReg fma_reg(SimdReg x, SimdReg y, SimdReg z) {
+#if defined(__AVX512F__)
+    return (SimdReg)_mm512_fmadd_pd((__m512d)x, (__m512d)y, (__m512d)z);
+#elif defined(__AVX__) && defined(__FMA__)
+    return (SimdReg)_mm256_fmadd_pd((__m256d)x, (__m256d)y, (__m256d)z);
+#elif defined(__ARM_NEON)
+    return (SimdReg)vfmaq_f64((float64x2_t)z, (float64x2_t)x, (float64x2_t)y);
+#else
+    SimdReg r;
+    for (size_t l = 0; l < kVec; ++l) r[l] = std::fma(x[l], y[l], z[l]);
+    return r;
+#endif
+}
+
+/// SIMD register with every lane d: one broadcast instruction where the target has one.
+inline SimdReg broadcast(double d) {
+#if defined(__AVX512F__)
+    return (SimdReg)_mm512_set1_pd(d);
+#elif defined(__AVX__)
+    return (SimdReg)_mm256_set1_pd(d);
+#elif defined(__ARM_NEON)
+    return (SimdReg)vdupq_n_f64(d);
+#else
+    SimdReg r;
+    for (size_t l = 0; l < kVec; ++l) r[l] = d;
+    return r;
+#endif
+}
+
 /// out[i stride + l] += sign sum_c D[c m + x0 + i] row(c)[l], i < W, l < kLane, c < nt in increasing order, sign = +1
 /// or -1; one register accumulator per (i, kVec sites), each term one fused multiply-add fma(d, sign t, a).
 template <size_t W, int sign, typename Row>
 void tile(size_t nt, size_t m, size_t x0, const double* D, const Row& row, double* out, size_t stride) {
     constexpr size_t J = kLane / kVec;
     SimdReg a[W][J];
+#pragma GCC unroll 16
     for (size_t i = 0; i < W; ++i)
+#pragma GCC unroll 16
         for (size_t j = 0; j < J; ++j) a[i][j] = *reinterpret_cast<const SimdRegU*>(&out[i * stride + j * kVec]);
     for (size_t c = 0; c < nt; ++c) {
         const double* r = row(c);
         SimdReg t[J];
+#pragma GCC unroll 16
         for (size_t j = 0; j < J; ++j) {
             t[j] = *reinterpret_cast<const SimdRegU*>(&r[j * kVec]);
             if constexpr (sign < 0) t[j] = -t[j];
         }
         const double* dc = &D[c * m + x0];
-        double d[W];
-        for (size_t i = 0; i < W; ++i) d[i] = dc[i];
-        for (size_t i = 0; i < W; ++i)
-            for (size_t j = 0; j < J; ++j)
-                for (size_t k = 0; k < kVec; ++k) a[i][j][k] = std::fma(d[i], t[j][k], a[i][j][k]);
+#pragma GCC unroll 16
+        for (size_t i = 0; i < W; ++i) {
+            const SimdReg d = broadcast(dc[i]);
+#pragma GCC unroll 16
+            for (size_t j = 0; j < J; ++j) a[i][j] = fma_reg(d, t[j], a[i][j]);
+        }
     }
+#pragma GCC unroll 16
     for (size_t i = 0; i < W; ++i)
+#pragma GCC unroll 16
         for (size_t j = 0; j < J; ++j) *reinterpret_cast<SimdRegU*>(&out[i * stride + j * kVec]) = a[i][j];
 }
 
@@ -192,20 +235,97 @@ void raise_block(size_t nt, size_t m, const double* D, const std::vector<std::ar
                             &g[a * m * stride + s0], stride);
 }
 
-/// w[c m + x] += sum_s q[x stride + s] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt; the sum over
-/// the sites in kLane partial sums.
-void weigh_block(size_t nt, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
-    for (size_t c = 0; c < nt; ++c)
-        for (size_t x = 0; x < m; ++x) {
-            double p[kLane] = {};
-            const double* qx = &q[x * stride];
-            const double* t = &T[c * S];
-            for (size_t s0 = 0; s0 < S; s0 += kLane)
-                for (size_t l = 0; l < kLane; ++l) p[l] = std::fma(qx[s0 + l], t[s0 + l], p[l]);
+/// Target count of independent register accumulators of a weigh_block tile (see weigh_registers).
+constexpr size_t kWeighChains = 8;
+
+/// Registers per (c, x) of a Wc x Wx tile: the largest power of two J <= kLane / kVec with J Wc Wx <= kWeighChains,
+/// at least 1.
+constexpr size_t weigh_registers(size_t Wc, size_t Wx) {
+    size_t J = 1;
+    while (2 * J <= kLane / kVec && 2 * J * Wc * Wx <= kWeighChains) J *= 2;
+    return J;
+}
+
+/// w[(c0 + i) m + x0 + k] += sum_s q[(x0 + k) stride + s] T[(c0 + i) S + s] for i < Wc, k < Wx, s < S (S a multiple
+/// of kLane); per (i, k) the sites in J kVec register partial sums a[j][l] += q_s T_s, s = J kVec r + kVec j + l (one
+/// fma per term), then sum_j sum_l a[j][l].
+template <size_t Wc, size_t Wx>
+void weigh_tile(size_t c0, size_t x0, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
+    constexpr size_t J = weigh_registers(Wc, Wx);
+    SimdReg a[Wc][Wx][J];
+#pragma GCC unroll 16
+    for (size_t i = 0; i < Wc; ++i)
+#pragma GCC unroll 16
+        for (size_t k = 0; k < Wx; ++k)
+#pragma GCC unroll 16
+            for (size_t j = 0; j < J; ++j) a[i][k][j] = SimdReg{};
+    for (size_t s = 0; s < S; s += J * kVec) {
+        SimdReg t[Wc][J], u[Wx][J];
+#pragma GCC unroll 16
+        for (size_t i = 0; i < Wc; ++i)
+#pragma GCC unroll 16
+            for (size_t j = 0; j < J; ++j) t[i][j] = *reinterpret_cast<const SimdRegU*>(&T[(c0 + i) * S + s + j * kVec]);
+#pragma GCC unroll 16
+        for (size_t k = 0; k < Wx; ++k)
+#pragma GCC unroll 16
+            for (size_t j = 0; j < J; ++j)
+                u[k][j] = *reinterpret_cast<const SimdRegU*>(&q[(x0 + k) * stride + s + j * kVec]);
+#pragma GCC unroll 16
+        for (size_t i = 0; i < Wc; ++i)
+#pragma GCC unroll 16
+            for (size_t k = 0; k < Wx; ++k)
+#pragma GCC unroll 16
+                for (size_t j = 0; j < J; ++j) a[i][k][j] = fma_reg(u[k][j], t[i][j], a[i][k][j]);
+    }
+#pragma GCC unroll 16
+    for (size_t i = 0; i < Wc; ++i)
+#pragma GCC unroll 16
+        for (size_t k = 0; k < Wx; ++k) {
             double sum = 0.0;
-            for (size_t l = 0; l < kLane; ++l) sum += p[l];
-            w[c * m + x] += sum;
+            for (size_t j = 0; j < J; ++j)
+                for (size_t l = 0; l < kVec; ++l) sum += a[i][k][j][l];
+            w[(c0 + i) * m + x0 + k] += sum;
         }
+}
+
+/// weigh_tile<Wc, r> for the last r < kWeighX columns.
+template <size_t Wc, size_t Wx>
+void weigh_tile_rest(size_t r, size_t c0, size_t x0, size_t m, const double* q, size_t stride, const double* T,
+                     size_t S, double* w) {
+    if constexpr (Wx > 0) {
+        if (r == Wx)
+            weigh_tile<Wc, Wx>(c0, x0, m, q, stride, T, S, w);
+        else
+            weigh_tile_rest<Wc, Wx - 1>(r, c0, x0, m, q, stride, T, S, w);
+    }
+}
+
+/// Orders c0 .. c0 + Wc - 1 over all m columns, kWeighX columns per tile.
+template <size_t Wc>
+void weigh_rows(size_t c0, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
+    size_t x0 = 0;
+    for (; x0 + kWeighX <= m; x0 += kWeighX) weigh_tile<Wc, kWeighX>(c0, x0, m, q, stride, T, S, w);
+    if (x0 < m) weigh_tile_rest<Wc, kWeighX - 1>(m - x0, c0, x0, m, q, stride, T, S, w);
+}
+
+/// weigh_rows<r> for the last r < kWeighC orders.
+template <size_t Wc>
+void weigh_rows_rest(size_t r, size_t c0, size_t m, const double* q, size_t stride, const double* T, size_t S,
+                     double* w) {
+    if constexpr (Wc > 0) {
+        if (r == Wc)
+            weigh_rows<Wc>(c0, m, q, stride, T, S, w);
+        else
+            weigh_rows_rest<Wc - 1>(r, c0, m, q, stride, T, S, w);
+    }
+}
+
+/// w[c m + x] += sum_s q[x stride + s] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt, in register
+/// tiles of kWeighC x kWeighX (c, x).
+void weigh_block(size_t nt, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
+    size_t c0 = 0;
+    for (; c0 + kWeighC <= nt; c0 += kWeighC) weigh_rows<kWeighC>(c0, m, q, stride, T, S, w);
+    if (c0 < nt) weigh_rows_rest<kWeighC - 1>(nt - c0, c0, m, q, stride, T, S, w);
 }
 
 /// Position of the Hermite component (t, u, v) of order n = t + u + v: count(n - 1) components of lower order, then
