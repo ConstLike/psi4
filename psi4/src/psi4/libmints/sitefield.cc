@@ -169,6 +169,22 @@ inline SimdReg broadcast(double d) {
 #endif
 }
 
+/// Sum of the kVec lanes of v.
+inline double hsum(SimdReg v) {
+#if defined(__AVX512F__)
+    return _mm512_reduce_add_pd((__m512d)v);
+#elif defined(__AVX__)
+    __m128d h = _mm_add_pd(_mm256_castpd256_pd128((__m256d)v), _mm256_extractf128_pd((__m256d)v, 1));
+    return _mm_cvtsd_f64(_mm_add_sd(h, _mm_unpackhi_pd(h, h)));
+#elif defined(__ARM_NEON)
+    return vaddvq_f64((float64x2_t)v);
+#else
+    double s = v[0];
+    for (size_t l = 1; l < kVec; ++l) s += v[l];
+    return s;
+#endif
+}
+
 /// out[i stride + l] += sign sum_c D[c m + x0 + i] row(c)[l], i < W, l < kLane, c < nt in increasing order, sign = +1
 /// or -1; one register accumulator per (i, kVec sites), each term one fused multiply-add fma(d, sign t, a).
 template <size_t W, int sign, typename Row>
@@ -251,7 +267,7 @@ constexpr size_t weigh_registers(size_t Wc, size_t Wx) {
 
 /// w[(c0 + i) m + x0 + k] += sum_s q[(x0 + k) stride + s] T[(c0 + i) S + s] for i < Wc, k < Wx, s < S (S a multiple
 /// of kLane); per (i, k) the sites in J kVec register partial sums a[j][l] += q_s T_s, s = J kVec r + kVec j + l (one
-/// fma per term), then sum_j sum_l a[j][l].
+/// fma per term), then a pairwise register sum a[j] += a[j + h], h = J/2, J/4, ..., 1, and hsum(a[0]).
 template <size_t Wc, size_t Wx>
 void weigh_tile(size_t c0, size_t x0, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
     constexpr size_t J = weigh_registers(Wc, Wx);
@@ -284,10 +300,11 @@ void weigh_tile(size_t c0, size_t x0, size_t m, const double* q, size_t stride, 
     for (size_t i = 0; i < Wc; ++i)
 #pragma GCC unroll 16
         for (size_t k = 0; k < Wx; ++k) {
-            double sum = 0.0;
-            for (size_t j = 0; j < J; ++j)
-                for (size_t l = 0; l < kVec; ++l) sum += a[i][k][j][l];
-            w[(c0 + i) * m + x0 + k] += sum;
+#pragma GCC unroll 16
+            for (size_t h = J / 2; h > 0; h /= 2)
+#pragma GCC unroll 16
+                for (size_t j = 0; j < h; ++j) a[i][k][j] += a[i][k][j + h];
+            w[(c0 + i) * m + x0 + k] += hsum(a[i][k][0]);
         }
 }
 
