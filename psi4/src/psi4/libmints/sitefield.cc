@@ -334,32 +334,91 @@ void weigh_tile_rest(size_t r, size_t c0, size_t x0, size_t m, const double* q, 
     }
 }
 
-/// Orders c0 .. c0 + Wc - 1 over all m columns, kWeighX columns per tile.
+/// Orders c0 .. c0 + Wc - 1 over the columns x0 .. m - 1, kWeighX columns per tile.
 template <size_t Wc>
-void weigh_rows(size_t c0, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
-    size_t x0 = 0;
+void weigh_rows(size_t c0, size_t x0, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
     for (; x0 + kWeighX <= m; x0 += kWeighX) weigh_tile<Wc, kWeighX>(c0, x0, m, q, stride, T, S, w);
     if (x0 < m) weigh_tile_rest<Wc, kWeighX - 1>(m - x0, c0, x0, m, q, stride, T, S, w);
 }
 
 /// weigh_rows<r> for the last r < kWeighC orders.
 template <size_t Wc>
-void weigh_rows_rest(size_t r, size_t c0, size_t m, const double* q, size_t stride, const double* T, size_t S,
-                     double* w) {
+void weigh_rows_rest(size_t r, size_t c0, size_t x0, size_t m, const double* q, size_t stride, const double* T,
+                     size_t S, double* w) {
     if constexpr (Wc > 0) {
         if (r == Wc)
-            weigh_rows<Wc>(c0, m, q, stride, T, S, w);
+            weigh_rows<Wc>(c0, x0, m, q, stride, T, S, w);
         else
-            weigh_rows_rest<Wc - 1>(r, c0, m, q, stride, T, S, w);
+            weigh_rows_rest<Wc - 1>(r, c0, x0, m, q, stride, T, S, w);
     }
 }
 
-/// w[c m + x] += sum_s q[x stride + s] T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt, in register
-/// tiles of kWeighC x kWeighX (c, x).
-void weigh_block(size_t nt, size_t m, const double* q, size_t stride, const double* T, size_t S, double* w) {
+/// Columns of weigh_block with x in the register: m rounded down to a multiple of kVec on AVX-512, none elsewhere.
+size_t register_columns(size_t m) { return kVec == 8 ? m / kVec * kVec : 0; }
+
+/// w[(c0 + i) m + x0 + l] += sum_s T[(c0 + i) S + s] qs[s mv + x0 + l] for i < Wc, l < kVec, s < S (S a multiple of
+/// kLane): P = bit_floor(kWeighChains / Wc) register partial sums per row, a[i][p] += T_s qs_s over s = P r + p (one
+/// broadcast fma per term), then a pairwise register sum a[i][p] += a[i][p + h], h = P/2, ..., 1, added to w.
+template <size_t Wc>
+void weigh_xtile(size_t c0, size_t x0, size_t m, const double* qs, size_t mv, const double* T, size_t S, double* w) {
+    constexpr size_t P = std::bit_floor(kWeighChains / Wc);
+    SimdReg a[Wc][P];
+#pragma GCC unroll 16
+    for (size_t i = 0; i < Wc; ++i)
+#pragma GCC unroll 16
+        for (size_t p = 0; p < P; ++p) a[i][p] = SimdReg{};
+    for (size_t s = 0; s < S; s += P) {
+#pragma GCC unroll 16
+        for (size_t p = 0; p < P; ++p) {
+            const SimdReg u = *reinterpret_cast<const SimdRegU*>(&qs[(s + p) * mv + x0]);
+#pragma GCC unroll 16
+            for (size_t i = 0; i < Wc; ++i) a[i][p] = fma_reg(broadcast(T[(c0 + i) * S + s + p]), u, a[i][p]);
+        }
+    }
+#pragma GCC unroll 16
+    for (size_t i = 0; i < Wc; ++i) {
+#pragma GCC unroll 16
+        for (size_t h = P / 2; h > 0; h /= 2)
+#pragma GCC unroll 16
+            for (size_t p = 0; p < h; ++p) a[i][p] += a[i][p + h];
+        SimdRegU* out = reinterpret_cast<SimdRegU*>(&w[(c0 + i) * m + x0]);
+        *out = *out + a[i][0];
+    }
+}
+
+/// weigh_xtile<r> for the last r < kWeighChains orders.
+template <size_t Wc>
+void weigh_xtile_rest(size_t r, size_t c0, size_t x0, size_t m, const double* qs, size_t mv, const double* T, size_t S,
+                      double* w) {
+    if constexpr (Wc > 0) {
+        if (r == Wc)
+            weigh_xtile<Wc>(c0, x0, m, qs, mv, T, S, w);
+        else
+            weigh_xtile_rest<Wc - 1>(r, c0, x0, m, qs, mv, T, S, w);
+    }
+}
+
+/// w[c m + x] += sum_s q_s,x T[c S + s] for s < S (S a multiple of kLane), x < m, c < nt. The columns x < mv =
+/// register_columns(m) from qs[s mv + x] (site-major) in tiles of kWeighChains orders c by one register of kVec
+/// columns; the columns x >= mv from q[x stride + s] in register tiles of kWeighC x kWeighX (c, x).
+void weigh_block(size_t nt, size_t m, const double* q, size_t stride, const double* qs, const double* T, size_t S,
+                 double* w) {
+    const size_t mv = register_columns(m);
+    for (size_t x0 = 0; x0 < mv; x0 += kVec) {
+        size_t c0 = 0;
+        for (; c0 + kWeighChains <= nt; c0 += kWeighChains) weigh_xtile<kWeighChains>(c0, x0, m, qs, mv, T, S, w);
+        if (c0 < nt) weigh_xtile_rest<kWeighChains - 1>(nt - c0, c0, x0, m, qs, mv, T, S, w);
+    }
+    if (mv == m) return;
     size_t c0 = 0;
-    for (; c0 + kWeighC <= nt; c0 += kWeighC) weigh_rows<kWeighC>(c0, m, q, stride, T, S, w);
-    if (c0 < nt) weigh_rows_rest<kWeighC - 1>(nt - c0, c0, m, q, stride, T, S, w);
+    for (; c0 + kWeighC <= nt; c0 += kWeighC) weigh_rows<kWeighC>(c0, mv, m, q, stride, T, S, w);
+    if (c0 < nt) weigh_rows_rest<kWeighC - 1>(nt - c0, c0, mv, m, q, stride, T, S, w);
+}
+
+/// qs[s mv + x] = q[x kSiteBlock + s] for s < kSiteBlock, x < mv: the first mv charge columns of a block site-major.
+void site_major(const double* q, size_t mv, double* qs) {
+    for (size_t s = 0; s < kSiteBlock; ++s)
+        for (size_t x = 0; x < mv; ++x) qs[s * mv + x] = q[x * kSiteBlock + s];
 }
 
 /// Position of the Hermite component (t, u, v) of order n = t + u + v: count(n - 1) components of lower order, then
@@ -2359,7 +2418,8 @@ void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<double>& w2, st
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
-        std::vector<double> q(m * kSiteBlock, 0.0), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
+        const size_t mv = register_columns(m);
+        std::vector<double> q(m * kSiteBlock, 0.0), qs(mv * kSiteBlock), rows(3 * kSiteBlock), T(ntot * kSiteBlock),
             work(SiteFieldHermite::work_size(nmax_, kSiteBlock));
         size_t padded = 0;
         // wk[(k nt + c) m + x] += sum_s q_s,x T_c(P_k - r_s) over the sites of the block for K primitives k,
@@ -2368,10 +2428,13 @@ void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<double>& w2, st
                              double* wk) {
             const size_t nt = SiteFieldHermite::count(order);
             for_sub_blocks(hermite_, order, K, P, p, t0, rows.data(), padded, work.data(), T.data(),
-                           [&](size_t s0, size_t S) { weigh_block(K * nt, m, &q[s0], kSiteBlock, T.data(), S, wk); });
+                           [&](size_t s0, size_t S) {
+                               weigh_block(K * nt, m, &q[s0], kSiteBlock, qs.data() + s0 * mv, T.data(), S, wk);
+                           });
         };
         auto begin = [&](size_t, size_t first, size_t last) {
             padded = block_setup(xyz, Qp, order_, first, last, m, rows.data(), q.data());
+            site_major(q.data(), mv, qs.data());
         };
         // The primitives of the class in stacks of at most stack_size(n_k).
         auto pair = [&](size_t n, double t0) {
@@ -2576,8 +2639,10 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
 #pragma omp parallel num_threads(deal.nthreads)
     {
         const auto [thread, team] = thread_team();
+        const size_t mv = register_columns(mc);
         std::vector<double> rows(3 * kSiteBlock), T(ntot * kSiteBlock),
-            work(SiteFieldHermite::work_size(nmax_, kSiteBlock)), g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0);
+            work(SiteFieldHermite::work_size(nmax_, kSiteBlock)), g(3 * md * kSiteBlock), cb(mc * kSiteBlock, 0.0),
+            cs(mv * kSiteBlock);
         std::vector<double> acc(kSiteBlock * ntarget * 3, 0.0);
         double* ga = Ga[thread].data();
         size_t nreal = 0, padded = 0;
@@ -2593,7 +2658,8 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
             for_sub_blocks(hermite_, order + 1, K, P, p, t0, rows.data(), padded, work.data(), T.data(),
                            [&](size_t s0, size_t S) {
                                raise_block(K, nt, ntd, md, Dk, hermite_.raise, T.data(), S, &g[s0], kSiteBlock);
-                               if (wk) weigh_block(K * ntd, mc, &cb[s0], kSiteBlock, T.data(), S, wk);
+                               if (wk)
+                                   weigh_block(K * ntd, mc, &cb[s0], kSiteBlock, cs.data() + s0 * mv, T.data(), S, wk);
                            });
         };
         // Site s of target t gets W_st g(D) + q_s g(P_t); an atom (one-centre multipole at it) minus that.
@@ -2614,6 +2680,7 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
         auto begin = [&](size_t, size_t first, size_t last) {
             nreal = last - first;
             padded = block_setup(xyz, Cp, order_, first, last, mc, rows.data(), cb.data());
+            site_major(cb.data(), mv, cs.data());
         };
         // Site terms from D^k, the primitives of the class in stacks of at most stack_size(n_k + 1); a two-centre pair
         // accumulates w^k_c += C_s T_c(P_k - r_s), c < count(n + 1), for its atoms, a one-centre pair moves with its
