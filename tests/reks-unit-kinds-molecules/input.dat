@@ -165,12 +165,20 @@ def active(wfn, values):
 def seed(mol, tag, reference="rohf"):
     core.clean_options()
     set_options({**base, "reference": reference})
-    energy("hf", molecule=mol, return_wfn=True)[1].to_file(tag)
+    if np.abs(mol.geometry().np[:, :2]).max() > 0.0:
+        energy("hf", molecule=mol, return_wfn=True)[1].to_file(tag)
+        return tag + ".npy"
+    # Linear molecule on z: the seed is computed in C2v, which puts the pi pair on x and y; in C1 the orientation of the
+    # pi pair in the xy plane is set by rounding and moves the BHHLYP result (grid).
+    sym = mol.clone()
+    sym.reset_point_group("c2v")
+    _, wfn = energy("hf", molecule=sym, return_wfn=True)
+    wfn.c1_deep_copy(core.BasisSet.build(mol, "ORBITAL", base["basis"])).to_file(tag)
     return tag + ".npy"
 
 
 # Digits: HF E_SA 9, SI roots 8. BHHLYP E_SA 8, SI roots 7: the grid fixes the pi_x/pi_y rotation only weakly, the
-# converged point (d_convergence 1e-8) moves with the thread count by up to 7.5e-9 in E_SA and 3.3e-8 in the roots.
+# converged point (d_convergence 1e-8) moves by up to 7.5e-9 in E_SA and 3.3e-8 in the roots.
 def digits(method):
     return (9, 8) if method == "hf" else (8, 7)
 

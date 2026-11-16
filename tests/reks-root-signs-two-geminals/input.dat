@@ -41,9 +41,12 @@ def arr(wfn, name):
 
 
 single = {}
+# RHF seed of the square: the RHF of the 89.9 deg rhombus fixes the broken-symmetry branch (the SAD Fock of the
+# square has a degenerate e pair).
+run(mol(rhombus(89.9, 0.0)), {"reference": "rhf"})[1].to_file("rhombus_89.9_rhf")
 for deg in (90.0, 85.0):
     m = mol(rhombus(deg, 0.0))
-    run(m, {"reference": "rhf"})[1].to_file(f"rhombus_{deg:.0f}_rhf")
+    run(m, {"reference": "rhf"}, "rhombus_89.9_rhf.npy" if deg == 90.0 else None)[1].to_file(f"rhombus_{deg:.0f}_rhf")
     e, wfn = run(m, {**gvb, "reks": [4, 3], "reks_geminal_widths": ["h3"], **pps_sqrt}, f"rhombus_{deg:.0f}_rhf.npy")
     single[deg] = (e, wfn.Ca().clone().np, arr(wfn, "REKS FON").ravel())
     compare_values([1.0, -1.0, 1.0], arr(wfn, "REKS ROOT SIGNS").ravel(), 12, f"{deg:.0f} deg rhombus: root signs (+-+)")  #TEST

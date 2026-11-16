@@ -71,9 +71,23 @@ X0 = h4.geometry().np.copy()
 v = np.random.default_rng(7).standard_normal(X0.shape)
 v /= np.linalg.norm(v)
 
+# RHF seed: at the square the SAD Fock has a degenerate e pair, and rounding picks one of several broken-symmetry RHF
+# solutions; the RHF of the 89.9 deg rhombus (H1, H2 on the longer diagonal) fixes the branch.
+t = np.radians(89.9 / 2)
+h4r = geometry(f"""
+0 1
+H  {2.0 * np.cos(t)} 0 0
+H {-2.0 * np.cos(t)} 0 0
+H 0  {2.0 * np.sin(t)} 0
+H 0 {-2.0 * np.sin(t)} 0
+symmetry c1
+no_com
+no_reorient
+""", name="h4r")
 core.clean_options()
 set_options({**base, "reference": "rhf"})
-energy("hf", molecule=h4, return_wfn=True)[1].to_file("h4_rhf")
+energy("hf", molecule=h4r, return_wfn=True)[1].to_file("h4r_rhf")
+energy("hf", molecule=h4, return_wfn=True, restart_file="h4r_rhf.npy")[1].to_file("h4_rhf")
 
 # h3, GVB-DIIS: the chosen pattern (+-+) replaces the default (--+); slot order h ascending, anchor = slot 2.
 _, wfn = run({**uh3, **gvb, **si, **grad}, "h4_rhf.npy", gradient)
