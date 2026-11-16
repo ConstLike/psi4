@@ -781,62 +781,128 @@ void regular_harmonics(int L, const double* r, Complex* R) {
     }
 }
 
-/// I_lm(r), l <= L, m >= 0, at l (l + 1)/2 + m:
+/// Packed plain I_lm(r_s), l <= L, of the kSiteBlock sites r_s = (X[s], Y[s], Z[s]) of a block, site index
+/// innermost: rows[p kSiteBlock + s]. Every (l, m) is one step over the sites, kVec at a time:
 ///     I_00 = 1/r, I_ll = -(2l - 1)(x + i y) I_{l-1,l-1} / r^2,
 ///     I_lm = ((2l - 1) z I_{l-1,m} - ((l - 1)^2 - m^2) I_{l-2,m}) / r^2 (m < l).
-void irregular_harmonics(int L, const double* r, Complex* I) {
-    const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-    const double inv2 = 1.0 / r2;
-    const Complex xy(r[0], r[1]);
-    auto at = [](int l, int m) { return l * (l + 1) / 2 + m; };
-    I[0] = std::sqrt(inv2);
+void irregular_rows(int L, const double* X, const double* Y, const double* Z, double* rows) {
+    constexpr size_t S = kSiteBlock;
+    static_assert(S % kVec == 0, "a block holds whole SIMD registers");
+    auto load = [](const double* p) { return *reinterpret_cast<const SimdRegU*>(p); };
+    auto store = [](double* p, SimdReg v) { *reinterpret_cast<SimdRegU*>(p) = v; };
+    alignas(64) double inv2[S];
+    for (size_t s = 0; s < S; ++s) {
+        inv2[s] = 1.0 / (X[s] * X[s] + Y[s] * Y[s] + Z[s] * Z[s]);
+        rows[s] = std::sqrt(inv2[s]);
+    }
     for (int l = 1; l <= L; ++l) {
-        I[at(l, l)] = -(2.0 * l - 1.0) * xy * I[at(l - 1, l - 1)] * inv2;
+        // Diagonal: (re, im) of I_ll = (c x, c y) (re, im) of I_{l-1,l-1} / r^2, c = -(2l - 1); I_00 is real.
+        const SimdReg c = broadcast(-(2.0 * l - 1.0));
+        const double* pre = &rows[(l == 1 ? 0 : l * l - 2) * S];
+        const double* pim = &rows[(l * l - 1) * S];
+        double* dre = &rows[(l * l + 2 * l - 1) * S];
+        double* dim = &rows[(l * l + 2 * l) * S];
+        for (size_t s = 0; s < S; s += kVec) {
+            const SimdReg cx = c * load(&X[s]), cy = c * load(&Y[s]), a = load(&pre[s]), i2 = load(&inv2[s]);
+            if (l == 1) {
+                store(&dre[s], cx * a * i2);
+                store(&dim[s], cy * a * i2);
+            } else {
+                const SimdReg b = load(&pim[s]);
+                store(&dre[s], (cx * a - cy * b) * i2);
+                store(&dim[s], (cx * b + cy * a) * i2);
+            }
+        }
+        // m < l: the real (m = 0) or real and imaginary (m > 0) components, each by the same real recurrence.
+        const SimdReg t = broadcast(2.0 * l - 1.0);
         for (int m = 0; m < l; ++m) {
-            const Complex prev2 = (m <= l - 2) ? I[at(l - 2, m)] : Complex(0.0);
-            I[at(l, m)] = ((2 * l - 1) * r[2] * I[at(l - 1, m)] - static_cast<double>((l - 1) * (l - 1) - m * m) * prev2) * inv2;
-        }
-    }
-}
-
-/// Row of packed I_lm(r), l <= L: plain (Re, Im) or weighted for the pairing (I_l0, 2 Re I_lm, -2 Im I_lm),
-/// so that <M, I> = sum_p M_p row_p for a packed plain M.
-void packed_irregular(int L, const double* r, Complex* work, double* row, bool weighted) {
-    irregular_harmonics(L, r, work);
-    for (int l = 0; l <= L; ++l) {
-        row[l * l] = work[l * (l + 1) / 2].real();
-        for (int m = 1; m <= l; ++m) {
-            const Complex v = work[l * (l + 1) / 2 + m];
-            row[l * l + 2 * m - 1] = weighted ? 2.0 * v.real() : v.real();
-            row[l * l + 2 * m] = weighted ? -2.0 * v.imag() : v.imag();
-        }
-    }
-}
-
-/// Weighted packed rows (as packed_irregular) of d_a I_lm(r), a = x, y, z at rows + a stride, l <= L, from I_{l+1}:
-///     d_z I_lm = -I_{l+1,m},  d_x I_lm = (I_{l+1,m+1} - I_{l+1,m-1}) / 2,  d_y I_lm = (I_{l+1,m+1} + I_{l+1,m-1}) / (2i),
-/// I_{l,-m} = (-1)^m conj(I_lm); work holds (L + 2)(L + 3)/2 values.
-void packed_irregular_gradient(int L, const double* r, Complex* work, double* rows, size_t stride) {
-    irregular_harmonics(L + 1, r, work);
-    auto I = [&](int l, int m) {
-        const Complex v = work[l * (l + 1) / 2 + std::abs(m)];
-        return m >= 0 ? v : ((-m) % 2 ? -1.0 : 1.0) * std::conj(v);
-    };
-    for (int l = 0; l <= L; ++l)
-        for (int m = 0; m <= l; ++m) {
-            const Complex plus = I(l + 1, m + 1);
-            const Complex minus = I(l + 1, m - 1);
-            const Complex g[3] = {0.5 * (plus - minus), Complex(0.0, -0.5) * (plus + minus), -I(l + 1, m)};
-            for (int a = 0; a < 3; ++a) {
-                double* out = rows + a * stride;
-                if (m == 0) {
-                    out[l * l] = g[a].real();
+            const int off = m == 0 ? 0 : 2 * m - 1;
+            const int ncomp = m == 0 ? 1 : 2;
+            for (int comp = 0; comp < ncomp; ++comp) {
+                const double* a1 = &rows[((l - 1) * (l - 1) + off + comp) * S];
+                double* o = &rows[(l * l + off + comp) * S];
+                if (m <= l - 2) {
+                    const SimdReg k = broadcast(static_cast<double>((l - 1) * (l - 1) - m * m));
+                    const double* a2 = &rows[((l - 2) * (l - 2) + off + comp) * S];
+                    for (size_t s = 0; s < S; s += kVec)
+                        store(&o[s], (t * load(&Z[s]) * load(&a1[s]) - k * load(&a2[s])) * load(&inv2[s]));
                 } else {
-                    out[l * l + 2 * m - 1] = 2.0 * g[a].real();
-                    out[l * l + 2 * m] = -2.0 * g[a].imag();
+                    for (size_t s = 0; s < S; s += kVec)
+                        store(&o[s], t * load(&Z[s]) * load(&a1[s]) * load(&inv2[s]));
                 }
             }
         }
+    }
+}
+
+/// Pairing-weighted packed table: Y[p nd + x] = w_p X[p nd + x], w = 1 (m = 0), 2 (Re, m > 0), -2 (Im, m > 0),
+/// so that <X, B> = sum_p Y_p B_p for a packed plain B. Y holds 2 conj(X_lm) in the slots of m > 0.
+void weigh_packed(int L, const double* X, size_t nd, double* Y) {
+    for (int l = 0; l <= L; ++l) {
+        for (size_t x = 0; x < nd; ++x) Y[l * l * nd + x] = X[l * l * nd + x];
+        for (int m = 1; m <= l; ++m) {
+            const size_t re = (l * l + 2 * m - 1) * nd, im = re + nd;
+            for (size_t x = 0; x < nd; ++x) {
+                Y[re + x] = 2.0 * X[re + x];
+                Y[im + x] = -2.0 * X[im + x];
+            }
+        }
+    }
+}
+
+/// Pairing-weighted G^a, a = x, y, z, of order L + 1 from the pairing-weighted packed moments Mw of order L with
+/// nd densities, G[p 3 nd + a nd + x]: sum_lm M_lm d_a I_lm(r) = <G^a, I(r)>, by
+///     d_x I_lm = (I_{l+1,m+1} - I_{l+1,m-1}) / 2,  d_y I_lm = (I_{l+1,m+1} + I_{l+1,m-1}) / (2i),
+///     d_z I_lm = -I_{l+1,m}:
+///     G^x_lm = (M_{l-1,m-1} - M_{l-1,m+1}) / 2,  G^y_lm = (M_{l-1,m-1} + M_{l-1,m+1}) / (2i),
+///     G^z_lm = -M_{l-1,m},
+/// M_{l,-m} = (-1)^m conj(M_lm), M_lm = 0 for |m| > l. In weighted slots, with c_m = conj(M_{l-1,m}) (zero above
+/// l - 1; c_0 = Mw_{l-1,0}, c_m = Mw_{l-1,m} / 2 for m > 0):
+///     m = 0:  G^x = -Re c_1,  G^y = -Im c_1,  G^z = -Mw_{l-1,0};
+///     m > 0:  2 conj G^x = c_{m-1} - c_{m+1},  2 conj G^y = i (c_{m-1} + c_{m+1}),
+///             2 conj G^z = -Mw_{l-1,m}.
+void gradient_moments(int L, const double* Mw, size_t nd, double* G) {
+    const size_t nd3 = 3 * nd;
+    std::fill(G, G + nd3, 0.0);
+    for (int l = 1; l <= L + 1; ++l) {
+        const int j = l - 1;
+        auto slot = [&](int m, int comp) { return &Mw[(j * j + (m == 0 ? 0 : 2 * m - 1 + comp)) * nd]; };
+        const double* m0 = slot(0, 0);
+        double* g = &G[l * l * nd3];
+        for (size_t x = 0; x < nd; ++x) {
+            g[x] = j >= 1 ? -0.5 * slot(1, 0)[x] : 0.0;
+            g[nd + x] = j >= 1 ? -0.5 * slot(1, 1)[x] : 0.0;
+            g[2 * nd + x] = -m0[x];
+        }
+        for (int m = 1; m <= l; ++m) {
+            double* gr = &G[(l * l + 2 * m - 1) * nd3];
+            double* gi = gr + nd3;
+            const double* lo_r = m == 1 ? m0 : slot(m - 1, 0);
+            const double* lo_i = m == 1 ? nullptr : slot(m - 1, 1);
+            const double lo_scale = m == 1 ? 1.0 : 0.5;
+            const bool hi = m + 1 <= j;
+            const bool own = m <= j;
+            for (size_t x = 0; x < nd; ++x) {
+                const double cr = lo_scale * lo_r[x], ci = lo_i ? 0.5 * lo_i[x] : 0.0;
+                const double hr = hi ? 0.5 * slot(m + 1, 0)[x] : 0.0, hm = hi ? 0.5 * slot(m + 1, 1)[x] : 0.0;
+                gr[x] = cr - hr;
+                gi[x] = ci - hm;
+                gr[nd + x] = -(ci + hm);
+                gi[nd + x] = cr + hr;
+                gr[2 * nd + x] = own ? -slot(m, 0)[x] : 0.0;
+                gi[2 * nd + x] = own ? -slot(m, 1)[x] : 0.0;
+            }
+        }
+    }
+}
+
+/// Offsets r_s - C of the sites of the block [first, first + count) from the centre C, SoA: X[a kSiteBlock + s],
+/// the last site repeated up to kSiteBlock.
+void block_offsets(double** xyz, size_t first, size_t count, const double* C, double* X) {
+    for (size_t s = 0; s < kSiteBlock; ++s) {
+        const double* r = xyz[first + std::min(s, count - 1)];
+        for (int a = 0; a < 3; ++a) X[a * kSiteBlock + s] = r[a] - C[a];
+    }
 }
 
 /// X_lm of a packed table with nd densities (X[p nd + x]), any m.
@@ -2344,7 +2410,7 @@ std::vector<double> SiteField::node_moments(int N, size_t m, const std::vector<d
             std::vector<double>().swap(child[i]);
         }
     }
-    if (node.lfar >= 0) std::copy(out.begin(), out.begin() + packed_size(node.lfar) * m, &M[moment_offset_[N] * m]);
+    if (node.lfar >= 0) weigh_packed(node.lfar, out.data(), m, &M[moment_offset_[N] * m]);
     return out;
 }
 
@@ -2363,14 +2429,12 @@ std::vector<double> SiteField::far_moments(size_t m, const std::vector<double>& 
 void SiteField::far_potentials(size_t m, const std::vector<double>& M, double** phi) const {
     if (far_.empty()) return;
     const int nthreads = Process::environment.get_n_threads();
-    const int Lmax = kMaxOrder;
-    // phi_s -= <M_N, I(r_s - C_N)> over the far items of every block: one product per (node, block),
-    // (sites x (L + 1)^2) times ((L + 1)^2 x m); a block is owned by one thread.
+    // phi_s -= <M_N, I(r_s - C_N)> = -sum_p Mw_p I_p(r_s - C_N) over the far items of every block (M weighted):
+    // one product per (node, block), (sites x (L + 1)^2) times ((L + 1)^2 x m); a block is owned by one thread.
     double** xyz = sorted_sites_->pointer();
 #pragma omp parallel num_threads(nthreads)
     {
-        std::vector<Complex> work(packed_size(Lmax));
-        std::vector<double> rows(kSiteBlock * packed_size(Lmax)), out(kSiteBlock * m);
+        std::vector<double> rows(kSiteBlock * packed_size(kMaxOrder)), r(3 * kSiteBlock), out(kSiteBlock * m);
 #pragma omp for schedule(dynamic)
         for (size_t b = 0; b < blocks_.size(); ++b) {
             if (far_offset_[b] == far_offset_[b + 1]) continue;
@@ -2380,14 +2444,10 @@ void SiteField::far_potentials(size_t m, const std::vector<double>& M, double** 
             for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
                 const int N = far_[i].first;
                 const int L = far_[i].second;
-                const int nc = packed_size(L);
-                for (size_t s = 0; s < count; ++s) {
-                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
-                                         xyz[first + s][2] - nodes_[N].C[2]};
-                    packed_irregular(L, r, work.data(), &rows[s * nc], true);
-                }
-                C_DGEMM('N', 'N', count, m, nc, -1.0, rows.data(), nc, const_cast<double*>(&M[moment_offset_[N] * m]),
-                        m, 1.0, out.data(), m);
+                block_offsets(xyz, first, count, nodes_[N].C.data(), r.data());
+                irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows.data());
+                C_DGEMM('T', 'N', count, m, packed_size(L), -1.0, rows.data(), kSiteBlock,
+                        const_cast<double*>(&M[moment_offset_[N] * m]), m, 1.0, out.data(), m);
             }
             for (size_t s = 0; s < count; ++s)
                 for (size_t x = 0; x < m; ++x) phi[order_[first + s]][x] += out[s * m + x];
@@ -2501,30 +2561,26 @@ void SiteField::far_locals(const SharedMatrix& Q, std::vector<double>& w, const 
     if (far_.empty()) return;
     const size_t m = Q->ncol();
     const int nthreads = Process::environment.get_n_threads();
-    const int Lmax = kMaxOrder;
     double** xyz = sorted_sites_->pointer();
     double** Qp = Q->pointer();
     std::vector<double> W(moment_offset_.back() * m, 0.0);
     // W_N += sum_s q_s I(r_s - C_N) over the far blocks of node N: (L + 1)^2 x m per (node, block).
 #pragma omp parallel num_threads(nthreads)
     {
-        std::vector<Complex> work(packed_size(Lmax));
-        std::vector<double> rows(kSiteBlock * packed_size(Lmax)), q(kSiteBlock * m);
+        std::vector<double> rows(kSiteBlock * packed_size(kMaxOrder)), r(3 * kSiteBlock), q(kSiteBlock * m);
 #pragma omp for schedule(dynamic)
         for (size_t N = 0; N < nodes_.size(); ++N)
             for (size_t i = far_node_offset_[N]; i < far_node_offset_[N + 1]; ++i) {
                 const size_t b = far_by_node_[i].first;
                 const int L = far_by_node_[i].second;
-                const int nc = packed_size(L);
                 const size_t first = b * kSiteBlock;
                 const size_t count = std::min(nsite_, first + kSiteBlock) - first;
-                for (size_t s = 0; s < count; ++s) {
-                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
-                                         xyz[first + s][2] - nodes_[N].C[2]};
-                    packed_irregular(L, r, work.data(), &rows[s * nc], false);
+                block_offsets(xyz, first, count, nodes_[N].C.data(), r.data());
+                irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows.data());
+                for (size_t s = 0; s < count; ++s)
                     std::copy(Qp[order_[first + s]], Qp[order_[first + s]] + m, &q[s * m]);
-                }
-                C_DGEMM('T', 'N', nc, m, count, 1.0, rows.data(), nc, q.data(), m, 1.0, &W[moment_offset_[N] * m], m);
+                C_DGEMM('N', 'N', packed_size(L), m, count, 1.0, rows.data(), kSiteBlock, q.data(), m, 1.0,
+                        &W[moment_offset_[N] * m], m);
             }
     }
     // L2L in pre-order from every top, L2P at the leaves.
@@ -2729,12 +2785,14 @@ void SiteField::far_site_derivatives(size_t m, const std::vector<double>& M, con
     const size_t cq = C->ncol() - 1;
     double** xyz = sorted_sites_->pointer();
     double** Cp = C->pointer();
-    // grad_s,a -= <M_N, d_a I(r_s - C_N)> over the far items of every block: one product per (node, block),
-    // (3 sites x (L + 1)^2) times ((L + 1)^2 x m); a block is owned by one thread.
+    // grad_s,a -= <M_N, d_a I(r_s - C_N)> = -<G^a_N, I(r_s - C_N)> over the far items of every block, G^a of
+    // order L + 1 from the weighted moments (gradient_moments): one product per (node, block),
+    // (sites x (L + 2)^2) times ((L + 2)^2 x 3m); a block is owned by one thread.
+    const size_t m3 = 3 * m;
 #pragma omp parallel num_threads(Process::environment.get_n_threads())
     {
-        std::vector<Complex> work(packed_size(kMaxOrder + 1));
-        std::vector<double> rows(3 * kSiteBlock * packed_size(kMaxOrder)), out(3 * kSiteBlock * m);
+        std::vector<double> rows(kSiteBlock * packed_size(kMaxOrder + 1)), r(3 * kSiteBlock),
+            G(packed_size(kMaxOrder + 1) * m3), out(kSiteBlock * m3);
 #pragma omp for schedule(dynamic)
         for (size_t b = 0; b < blocks_.size(); ++b) {
             if (far_offset_[b] == far_offset_[b + 1]) continue;
@@ -2744,20 +2802,17 @@ void SiteField::far_site_derivatives(size_t m, const std::vector<double>& M, con
             for (size_t i = far_offset_[b]; i < far_offset_[b + 1]; ++i) {
                 const int N = far_[i].first;
                 const int L = far_[i].second;
-                const int nc = packed_size(L);
-                for (size_t s = 0; s < count; ++s) {
-                    const double r[3] = {xyz[first + s][0] - nodes_[N].C[0], xyz[first + s][1] - nodes_[N].C[1],
-                                         xyz[first + s][2] - nodes_[N].C[2]};
-                    packed_irregular_gradient(L, r, work.data(), &rows[s * nc], count * nc);
-                }
-                C_DGEMM('N', 'N', 3 * count, m, nc, -1.0, rows.data(), nc, const_cast<double*>(&M[moment_offset_[N] * m]),
-                        m, 1.0, out.data(), m);
+                gradient_moments(L, &M[moment_offset_[N] * m], m, G.data());
+                block_offsets(xyz, first, count, nodes_[N].C.data(), r.data());
+                irregular_rows(L + 1, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows.data());
+                C_DGEMM('T', 'N', count, m3, packed_size(L + 1), -1.0, rows.data(), kSiteBlock, G.data(), m3, 1.0,
+                        out.data(), m3);
             }
             for (size_t s = 0; s < count; ++s) {
                 const double* cs = Cp[order_[first + s]];
                 for (size_t t = 0; t < ntarget; ++t)
                     for (int a = 0; a < 3; ++a) {
-                        const double* o = &out[(a * count + s) * m];
+                        const double* o = &out[s * m3 + a * m];
                         result.sites[t]->add(order_[first + s], a,
                                              dterm ? cs[t] * o[0] + cs[cq] * o[1 + t] : cs[cq] * o[t]);
                     }
@@ -2893,22 +2948,39 @@ SiteFieldSelfTest site_field_selftest() {
         return v;
     };
     const int L = 30;
-    std::vector<Complex> R(packed_size(L)), I(packed_size(L + 1));
-    std::vector<double> row(packed_size(L)), grad(3 * packed_size(L));
-
-    // Addition theorem.
-    for (int sample = 0; sample < 200; ++sample) {
-        const auto a = random_point(0.25 * (0.2 + 0.8 * std::fabs(uniform(engine))));
-        const auto b = random_point(1.0);
-        regular_harmonics(L, a.data(), R.data());
-        std::vector<double> Ma(packed_size(L), 0.0);
-        for (int l = 0; l <= L; ++l)
-            for (int m = 0; m <= l; ++m) packed_add(Ma.data(), 1, 0, l, m, std::conj(R[full_index(l, m)]));
-        packed_irregular(L, b.data(), I.data(), row.data(), true);
+    constexpr size_t S = kSiteBlock;
+    std::vector<Complex> R(packed_size(L));
+    std::vector<double> rows(packed_size(L + 1) * S), xyz(3 * S), Mw(packed_size(L)), G(3 * packed_size(L + 1));
+    // irregular_rows of order Lr with every site at r; lane 0 is read.
+    auto rows_at = [&](int Lr, const std::array<double, 3>& r) {
+        for (int a = 0; a < 3; ++a) std::fill(&xyz[a * S], &xyz[(a + 1) * S], r[a]);
+        irregular_rows(Lr, &xyz[0], &xyz[S], &xyz[2 * S], rows.data());
+    };
+    // <X, I(r_s)> = sum_p Xw_p rows[p S + s] of a packed plain table X of order Lr.
+    auto pairing_at = [&](int Lr, const std::vector<double>& X, size_t s) {
+        weigh_packed(Lr, X.data(), 1, Mw.data());
         double value = 0.0;
-        for (int p = 0; p < packed_size(L); ++p) value += Ma[p] * row[p];
-        const double d = distance(a.data(), b.data());
-        out.addition = std::max(out.addition, std::fabs(value - 1.0 / d) * d);
+        for (int p = 0; p < packed_size(Lr); ++p) value += Mw[p] * rows[p * S + s];
+        return value;
+    };
+
+    // Addition theorem, S sites b of one block per evaluation.
+    for (int batch = 0; batch < 7; ++batch) {
+        std::vector<std::array<double, 3>> a(S), b(S);
+        for (size_t s = 0; s < S; ++s) {
+            a[s] = random_point(0.25 * (0.2 + 0.8 * std::fabs(uniform(engine))));
+            b[s] = random_point(1.0);
+            for (int k = 0; k < 3; ++k) xyz[k * S + s] = b[s][k];
+        }
+        irregular_rows(L, &xyz[0], &xyz[S], &xyz[2 * S], rows.data());
+        for (size_t s = 0; s < S; ++s) {
+            regular_harmonics(L, a[s].data(), R.data());
+            std::vector<double> Ma(packed_size(L), 0.0);
+            for (int l = 0; l <= L; ++l)
+                for (int m = 0; m <= l; ++m) packed_add(Ma.data(), 1, 0, l, m, std::conj(R[full_index(l, m)]));
+            const double d = distance(a[s].data(), b[s].data());
+            out.addition = std::max(out.addition, std::fabs(pairing_at(L, Ma, s) - 1.0 / d) * d);
+        }
     }
 
     // <M2M(M), W> = <M, L2L(W)>.
@@ -2952,6 +3024,8 @@ SiteFieldSelfTest site_field_selftest() {
         const auto offset = random_point(0.05);
         const std::array<double, 3> P = {child[0] + offset[0], child[1] + offset[1], child[2] + offset[2]};
         const auto r = random_point(1.0);
+        // Rows of order L + 1: those of order L are their prefix.
+        rows_at(L + 1, r);
         const int nmax = 4;
         for (int c = 0; c < SiteFieldHermite::count(nmax); ++c) {
             const int n = H.tuv[c][0] + H.tuv[c][1] + H.tuv[c][2];
@@ -2962,23 +3036,22 @@ SiteFieldSelfTest site_field_selftest() {
             moments_from_hermite(L, n, H, Dc.data(), 1, R.data(), q.data(), Mc.data());
             regular_harmonics(L, child.data(), R.data());
             moments_up(L, Mc.data(), 1, R.data(), Mp.data());
-            packed_irregular(L, r.data(), I.data(), row.data(), true);
-            double value = 0.0;
-            for (int p = 0; p < packed_size(L); ++p) value += Mp[p] * row[p];
+            const double value = pairing_at(L, Mp, 0);
             potentials_at(n + 1, P, r);
             const double scale = std::tgamma(n + 1.0) * std::pow(std::fabs(T[0]), n + 1);
             out.multipole = std::max(out.multipole, std::fabs(value - T[c * kVec]) / scale);
-            // d/dr_a of the same expansion = <M, d_a I> against d/dr_a T_c(P - r) = -T_{c + e_a}.
-            packed_irregular_gradient(L, r.data(), I.data(), grad.data(), packed_size(L));
+            // d/dr_a of the same expansion = <M, d_a I> = <G^a, I> (order L + 1) against d/dr_a T_c(P - r) =
+            // -T_{c + e_a}; Mw holds the weighted Mp.
+            gradient_moments(L, Mw.data(), 1, G.data());
             for (int a = 0; a < 3; ++a) {
                 double g = 0.0;
-                for (int p = 0; p < packed_size(L); ++p) g += Mp[p] * grad[a * packed_size(L) + p];
+                for (int p = 0; p < packed_size(L + 1); ++p) g += G[p * 3 + a] * rows[p * S];
                 out.gradient =
                     std::max(out.gradient, std::fabs(g + T[H.raise[c][a] * kVec]) / (scale * (n + 1) * std::fabs(T[0])));
             }
         }
     }
-    std::vector<double> S(17);
+    std::vector<double> tail(17);
     for (int n = 0; n <= 10; ++n)
         for (double x : {0.2, 0.45, 0.7})
             for (int Lt : {4, 8, 16})
@@ -2987,16 +3060,14 @@ SiteFieldSelfTest site_field_selftest() {
                     const auto r = random_point(1.0);
                     potentials_at(n, a, r);
                     regular_harmonics(Lt, a.data(), R.data());
-                    packed_irregular(Lt, r.data(), I.data(), row.data(), true);
-                    tail_series(Lt, n, x, tail_log_binomial(Lt, n), S.data());
-                    const double bound = std::tgamma(n + 1.0) * S[Lt];
+                    rows_at(Lt, r);
+                    tail_series(Lt, n, x, tail_log_binomial(Lt, n), tail.data());
+                    const double bound = std::tgamma(n + 1.0) * tail[Lt];
                     for (int c = SiteFieldHermite::count(n - 1); c < SiteFieldHermite::count(n); ++c) {
                         std::vector<double> Dc(SiteFieldHermite::count(n), 0.0), M(packed_size(Lt), 0.0);
                         Dc[c] = 1.0;
                         moments_from_hermite(Lt, n, H, Dc.data(), 1, R.data(), q.data(), M.data());
-                        double value = 0.0;
-                        for (int p = 0; p < packed_size(Lt); ++p) value += M[p] * row[p];
-                        out.tail = std::max(out.tail, std::fabs(T[c * kVec] - value) / bound);
+                        out.tail = std::max(out.tail, std::fabs(T[c * kVec] - pairing_at(Lt, M, 0)) / bound);
                     }
                 }
     for (int n = 0; n <= 10; ++n) out.t0.push_back(asymptotic_threshold(n, SiteField::kAsymptotic));

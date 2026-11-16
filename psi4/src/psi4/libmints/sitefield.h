@@ -443,9 +443,10 @@ class PSI_API SiteField {
                           const std::vector<std::vector<double>>& DG,
                           const std::vector<size_t>& offset, std::vector<double>& wd,
                           std::vector<std::vector<double>>& Ga, SitePotentialDerivatives& result) const;
-    /// Stored moments of the nodes with far items (P2M at the leaves, M2M in post-order).
+    /// Stored moments of the nodes with far items (P2M at the leaves, M2M in post-order), pairing-weighted
+    /// (M_l0, 2 Re M_lm, -2 Im M_lm).
     std::vector<double> far_moments(size_t m, const std::vector<double>& D2) const;
-    /// Moments of node N to order lreq (its subtree in post-order); stores the far part into M.
+    /// Moments of node N to order lreq (its subtree in post-order); stores the far part into M, pairing-weighted.
     std::vector<double> node_moments(int N, size_t m, const std::vector<double>& D2, std::vector<double>& M) const;
     /// Far level of potentials: phi_s -= <M_N, I(r_s - C_N)> over the far items.
     void far_potentials(size_t m, const std::vector<double>& M, double** phi) const;
