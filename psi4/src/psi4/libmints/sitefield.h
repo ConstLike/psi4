@@ -448,6 +448,13 @@ class PSI_API SiteField {
     std::vector<double> far_moments(size_t m, const std::vector<double>& D2) const;
     /// Moments of node N to order lreq (its subtree in post-order); stores the far part into M, pairing-weighted.
     std::vector<double> node_moments(int N, size_t m, const std::vector<double>& D2, std::vector<double>& M) const;
+    /// The far items block by block (blocks with no far item skipped), a block owned by one thread. Per block:
+    /// out (kSiteBlock x width, row s at out[s width]) is zeroed; per far item (N, L) eval(N, L, count, r, work, out)
+    /// accumulates into out with r[a kSiteBlock + s] = r_s - C_N the offsets of the block sites (the last site
+    /// repeated past count) and work a per-thread array of `scratch` doubles; then scatter(first, count, out) with
+    /// first the sorted index of the block's first site and count its number of sites.
+    template <typename Eval, typename Scatter>
+    void far_blocks(size_t width, size_t scratch, Eval eval, Scatter scatter) const;
     /// Far level of potentials: phi_s -= <M_N, I(r_s - C_N)> over the far items.
     void far_potentials(size_t m, const std::vector<double>& M, double** phi) const;
     /// Far level of site derivatives: grad_s -= <M_N, grad I(r_s - C_N)> of the densities, combined per target
