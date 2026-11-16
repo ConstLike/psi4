@@ -613,8 +613,8 @@ void DFHelper::prepare_AO_wK_core() {
     std::vector<std::pair<size_t, size_t>> psteps;
     std::pair<size_t, size_t> plargest = pshell_blocks_for_AO_build(memory_, 1, psteps);
 
-    wPpq_ = std::make_unique<double[]>(big_skips_[nbf_]);
-    Ppq_ = std::make_unique<double[]>(big_skips_[nbf_]);
+    wPpq_ = std::unique_ptr<double[]>(new double[big_skips_[nbf_]]);
+    Ppq_ = std::unique_ptr<double[]>(new double[big_skips_[nbf_]]);
 
     double* wppq = wPpq_.get();
     double* ppq = Ppq_.get();
@@ -772,12 +772,13 @@ std::tuple<size_t, size_t> DFHelper::Qshell_blocks_for_JK_build(std::vector<std:
     // it can just be used as a Jtmp.
     // 2. T3 is always used, includes C_buffers
 
-    // K tmps
-    size_t T1 = nbf_ * max_nocc;
-    size_t T2 = (lr_symmetric ? nbf_ * nbf_ : nbf_ * max_nocc);
+    // K tmps as compute_JK allocates them for a block of tmpbs auxiliary functions:
+    //   T1 = max(nbf nocc tmpbs, Tmin), T2 = Tmin (lr_symmetric) or T1, Tmin = max(nbf^2, nthreads naux)
+    const size_t nocc = std::max<size_t>(max_nocc, 1);
+    const size_t Tmin = std::max(nbf_ * nbf_, nthreads_ * naux_);
 
     // C_buffers
-    size_t T3 = std::max(nthreads_ * nbf_ * nbf_, nthreads_ * nbf_ * max_nocc);
+    size_t T3 = nthreads_ * nbf_ * nocc;
 
     // total AO buffer size is max if core alg is used, otherwise init to 0
     size_t total_AO_buffer = (AO_core_ ? big_skips_[nbf_] : 0);
@@ -794,8 +795,8 @@ std::tuple<size_t, size_t> DFHelper::Qshell_blocks_for_JK_build(std::vector<std:
         tmpbs += end - begin + 1;
 
         // compute total memory used by aggregate block
-        size_t constraint = total_AO_buffer + T1 * tmpbs + T3;
-        constraint += (lr_symmetric ? T2 : T2 * tmpbs);
+        const size_t T1 = std::max(nbf_ * nocc * tmpbs, Tmin);
+        size_t constraint = total_AO_buffer + T1 + T3 + (lr_symmetric ? Tmin : T1);
 
         if (constraint > memory_ || i == Qshells_ - 1) {
             if (count == 1 && i != Qshells_ - 1) {
@@ -1790,8 +1791,7 @@ void DFHelper::transform() {
 #ifdef _OPENMP
         rank = omp_get_thread_num();
 #endif
-        std::vector<double> Cp(nbf_ * wtmp);
-        C_buffers[rank] = Cp;
+        C_buffers[rank].resize(nbf_ * wtmp);
         if (rank && compute_AO) {
             eri[rank] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
         }
@@ -3101,7 +3101,7 @@ void DFHelper::compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMat
 #ifdef _OPENMP
         rank = omp_get_thread_num();
 #endif
-        C_buffers[rank] = std::vector<double>(nbf_ * std::max(max_nocc, nbf_));
+        C_buffers[rank] = std::vector<double>(nbf_ * std::max<size_t>(max_nocc, 1));
     }
 
     // declare bufs
@@ -3113,7 +3113,7 @@ void DFHelper::compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMat
     size_t Ktmp_size = (!max_nocc ? totsb * 1 : totsb * max_nocc);
     Ktmp_size = std::max(Ktmp_size * nbf_, nthreads_ * naux_);  // max necessary
     Ktmp_size = std::max(Ktmp_size, nbf_ * nbf_); 
-    T1 = std::make_unique<double[]>(Ktmp_size);
+    T1 = std::unique_ptr<double[]>(new double[Ktmp_size]);
     double* T1p = T1.get();
 
     // if lr_symmetric, we can be more clever with mem usage. T2 is used for both the
@@ -3129,12 +3129,12 @@ void DFHelper::compute_JK(std::vector<SharedMatrix> Cleft, std::vector<SharedMat
     Ktmp_size = std::max(Ktmp_size, nbf_ * nbf_); 
     Ktmp_size = std::max(Ktmp_size, nthreads_ * naux_);
 
-    T2 = std::make_unique<double[]>(Ktmp_size);
+    T2 = std::unique_ptr<double[]>(new double[Ktmp_size]);
     double* T2p = T2.get();
 
     double* Mp;
     if (!AO_core_) {
-        M = std::make_unique<double[]>(tots);
+        M = std::unique_ptr<double[]>(new double[tots]);
         Mp = M.get();
     } else
         Mp = Ppq_.get();
@@ -3234,7 +3234,8 @@ void DFHelper::compute_J_symm(std::vector<SharedMatrix> D, std::vector<SharedMat
                 }
             }
         }
-        for (size_t k = 0; k < nbf_; k++) Jp[k * nbf_ + k] += T2p[k * nbf_];
+        for (size_t k = 0; k < nbf_; k++)
+            if (symm_small_skips_[k]) Jp[k * nbf_ + k] += T2p[k * nbf_];
     }
 }
 void DFHelper::fill(double* b, size_t count, double value) {
