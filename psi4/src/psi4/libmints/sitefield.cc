@@ -47,6 +47,7 @@
 #include <map>
 #include <numeric>
 #include <random>
+#include <span>
 #include <tuple>
 #include <utility>
 
@@ -580,6 +581,52 @@ struct DropItem {
     std::uint16_t i, j;
 };
 constexpr std::uint16_t kWhole = std::numeric_limits<std::uint16_t>::max();
+
+/// Sorts v by the strict weak order less: nchunk contiguous chunks sorted in parallel, then ceil(log2 nchunk) rounds
+/// of pairwise std::merge (parallel over the pairs) between v and one buffer; std::sort without OpenMP. Under a total
+/// order of distinct keys the result does not depend on nchunk.
+template <class Item, class Less>
+void parallel_sort(std::vector<Item>& v, Less less, int nthreads) {
+#ifdef _OPENMP
+    const size_t nchunk = std::max<size_t>(1, std::min<size_t>(nthreads, v.size() / 16384));
+#else
+    const size_t nchunk = 1;
+#endif
+    if (nchunk == 1) {
+        std::sort(v.begin(), v.end(), less);
+        return;
+    }
+    std::vector<size_t> bound(nchunk + 1);
+    for (size_t c = 0; c <= nchunk; ++c) bound[c] = v.size() * c / nchunk;
+#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
+    for (size_t c = 0; c < nchunk; ++c) std::sort(v.begin() + bound[c], v.begin() + bound[c + 1], less);
+    std::vector<Item> buffer(v.size());
+    Item* from = v.data();
+    Item* to = buffer.data();
+    for (size_t width = 1; width < nchunk; width *= 2) {
+        const size_t npair = (nchunk + 2 * width - 1) / (2 * width);
+#pragma omp parallel for schedule(static, 1) num_threads(nthreads)
+        for (size_t k = 0; k < npair; ++k) {
+            const size_t lo = bound[2 * k * width];
+            const size_t mid = bound[std::min(nchunk, (2 * k + 1) * width)];
+            const size_t hi = bound[std::min(nchunk, (2 * k + 2) * width)];
+            std::merge(from + lo, from + mid, from + mid, from + hi, to + lo, less);
+        }
+        std::swap(from, to);
+    }
+    if (from != v.data()) v.swap(buffer);
+}
+
+/// Concatenation of rows[0], rows[1], ... (parallel copy at the row offsets).
+template <class Item>
+std::vector<Item> concatenate(const std::vector<std::vector<Item>>& rows, int nthreads) {
+    std::vector<size_t> offset(rows.size() + 1, 0);
+    for (size_t r = 0; r < rows.size(); ++r) offset[r + 1] = offset[r] + rows[r].size();
+    std::vector<Item> out(offset.back());
+#pragma omp parallel for schedule(dynamic, 16) num_threads(nthreads)
+    for (size_t r = 0; r < rows.size(); ++r) std::copy(rows[r].begin(), rows[r].end(), out.begin() + offset[r]);
+    return out;
+}
 
 /// Q(n + 1/2, T) = erfc(sqrt T) + exp(-T) sum_{j<n} T^(j+1/2) / Gamma(j + 3/2), the relative error of the
 /// asymptotic F_n(T) = Gamma(n + 1/2) / (2 T^(n+1/2)).
@@ -1568,9 +1615,18 @@ void SiteField::screen() {
     for (int P = 0; P < nshell; ++P)
         for (int Q = 0; Q <= P; ++Q) nprimpair_ += static_cast<size_t>(shells[P].nprim) * shells[Q].nprim;
 
+    // Row P holds items of the shell pairs (P, Q <= P) in (pair, i, j) order. Every key (w, pair, i, j) is unique
+    // (whole items only for prefiltered pairs, which have no primitive items), so the sorted order is the same
+    // whatever the sort algorithm or chunking.
+    const int nthreads = Process::environment.get_n_threads();
+    auto by_weight = [](const DropItem& x, const DropItem& y) {
+        return std::tie(x.w, x.pair, x.i, x.j) < std::tie(y.w, y.pair, y.i, y.j);
+    };
+
     // Shell-pair prefilter: W_PQ = (2 - delta_PQ) n_P n_Q B_PQ; the shortest increasing prefix with
     // sum <= kScreen becomes one drop candidate per shell pair.
-    std::vector<DropItem> candidates;
+    std::vector<std::vector<DropItem>> whole(nshell);
+#pragma omp parallel for schedule(dynamic, 16) num_threads(nthreads)
     for (int P = 0; P < nshell; ++P)
         for (int Q = 0; Q <= P; ++Q) {
             const ShellBound& a = shells[P];
@@ -1581,12 +1637,10 @@ void SiteField::screen() {
             double S = a.S * b.S;
             if (derivative) S += a.S_derivative * b.S + a.S * b.S_derivative;
             const double W = multiplicity(P, Q) * S * 2.0 * M_PI / p * std::exp(-a1 * b1 / p * distance2(P, Q));
-            if (W <= kScreen) candidates.push_back({W, pair_index(P, Q), kWhole, kWhole});
+            if (W <= kScreen) whole[P].push_back({W, pair_index(P, Q), kWhole, kWhole});
         }
-    auto by_weight = [](const DropItem& x, const DropItem& y) {
-        return std::tie(x.w, x.pair, x.i, x.j) < std::tie(y.w, y.pair, y.i, y.j);
-    };
-    std::sort(candidates.begin(), candidates.end(), by_weight);
+    std::vector<DropItem> candidates = concatenate(whole, nthreads);
+    parallel_sort(candidates, by_weight, nthreads);
     {
         double sum = 0.0;
         size_t n = 0;
@@ -1598,17 +1652,22 @@ void SiteField::screen() {
 
     // Primitive bounds w_k of the other shell pairs; a primitive pair whose lower bound (every theta at its
     // most favourable end: the factors at theta = 1/2, the exponent at theta = 0) exceeds kScreen is kept
-    // without the theta minimisation, since it can never enter a dropped prefix.
-    const int nthreads = Process::environment.get_n_threads();
+    // without the theta minimisation, since it can never enter a dropped prefix. A prefiltered pair contributes its
+    // whole item at its place in the row.
     const double log_screen = std::log(kScreen);
-    std::vector<std::vector<DropItem>> local(nthreads);
+    std::vector<std::vector<DropItem>> rows(nshell);
 #pragma omp parallel for schedule(dynamic) num_threads(nthreads)
     for (int P = 0; P < nshell; ++P) {
-        const int thread = thread_team().first;
         const ShellBound& a = shells[P];
+        std::vector<DropItem>& row = rows[P];
+        auto whole_item = whole[P].begin();
         for (int Q = 0; Q <= P; ++Q) {
             const size_t index = pair_index(P, Q);
-            if (prefiltered[index]) continue;
+            if (prefiltered[index]) {
+                while (whole_item->pair != index) ++whole_item;
+                row.push_back(*whole_item);
+                continue;
+            }
             const ShellBound& b = shells[Q];
             const double ab2 = distance2(P, Q);
             const double log_weight = std::log(multiplicity(P, Q)) + a.log_g + b.log_g;
@@ -1635,22 +1694,33 @@ void SiteField::screen() {
                         w = std::max(w, std::exp(log_pre + bra) + std::exp(log_pre + ket));
                     }
                     if (w <= kScreen)
-                        local[thread].push_back(
-                            {w, index, static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
+                        row.push_back({w, index, static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(j)});
                 }
         }
     }
-    for (auto& items : local) candidates.insert(candidates.end(), items.begin(), items.end());
+    std::vector<std::vector<DropItem>>().swap(whole);
 
-    // Drop in increasing w while the dropped sum stays <= kScreen.
-    std::sort(candidates.begin(), candidates.end(), by_weight);
+    // Drop in increasing w while the dropped sum stays <= kScreen: with K the first item that does not fit, the
+    // dropped set is {x : x < K} in the weight order; each row keeps only its dropped items, concatenated in
+    // (pair, i, j) order.
+    candidates = concatenate(rows, nthreads);
+    parallel_sort(candidates, by_weight, nthreads);
     dropped_ = 0.0;
     size_t ndrop = 0;
     while (ndrop < candidates.size() && dropped_ + candidates[ndrop].w <= kScreen) dropped_ += candidates[ndrop++].w;
-    candidates.resize(ndrop);
-    std::sort(candidates.begin(), candidates.end(), [](const DropItem& x, const DropItem& y) {
-        return std::tie(x.pair, x.i, x.j) < std::tie(y.pair, y.i, y.j);
-    });
+    const bool cut = ndrop < candidates.size();
+    const DropItem K = cut ? candidates[ndrop] : DropItem{};
+    std::vector<DropItem>().swap(candidates);
+    if (cut) {
+#pragma omp parallel for schedule(dynamic, 16) num_threads(nthreads)
+        for (int P = 0; P < nshell; ++P) {
+            std::vector<DropItem>& row = rows[P];
+            row.erase(std::remove_if(row.begin(), row.end(), [&](const DropItem& x) { return !by_weight(x, K); }),
+                      row.end());
+        }
+    }
+    candidates = concatenate(rows, nthreads);
+    std::vector<std::vector<DropItem>>().swap(rows);
 
     // same[P]: the first shell of the atom of P with the exponent list of P.
     std::vector<int> same(nshell);
@@ -1667,16 +1737,31 @@ void SiteField::screen() {
     }
 
     // Kept shell pairs in the order P >= Q with their dropped items candidates[first .. last), grouped into
-    // classes of key (same[P], same[Q]) in the order of their first member.
+    // classes of key (same[P], same[Q]) in the order of their first member. same[P] lies on the atom of P and the
+    // shells of an atom are contiguous, so the keys of the rows of one atom live in slot[(same[P] - first shell of
+    // the atom) nshell + same[Q]], cleared when the next atom starts.
     struct KeptPair {
         int P, Q;
         size_t first, last;
     };
+    constexpr size_t kNoClass = std::numeric_limits<size_t>::max();
+    int atom_shells = 0;
+    for (int A = 0; A < basis.molecule()->natom(); ++A) atom_shells = std::max(atom_shells, basis.nshell_on_center(A));
+    std::vector<size_t> slot(static_cast<size_t>(atom_shells) * nshell, kNoClass);
+    std::vector<size_t> touched;
     std::vector<KeptPair> kept;
-    std::vector<std::vector<size_t>> classes;
-    std::map<std::pair<int, int>, size_t> class_of;
+    std::vector<size_t> class_of;
+    size_t nclass = 0;
     size_t cursor = 0;
-    for (int P = 0; P < nshell; ++P)
+    int atom = -1;
+    int atom_first = 0;
+    for (int P = 0; P < nshell; ++P) {
+        if (basis.shell(P).ncenter() != atom) {
+            atom = basis.shell(P).ncenter();
+            atom_first = basis.shell_on_center(atom, 0);
+            for (size_t s : touched) slot[s] = kNoClass;
+            touched.clear();
+        }
         for (int Q = 0; Q <= P; ++Q) {
             const size_t index = pair_index(P, Q);
             if (cursor < candidates.size() && candidates[cursor].pair == index && candidates[cursor].i == kWhole) {
@@ -1686,18 +1771,34 @@ void SiteField::screen() {
             const size_t first = cursor;
             while (cursor < candidates.size() && candidates[cursor].pair == index) ++cursor;
             if (cursor - first == static_cast<size_t>(shells[P].nprim) * shells[Q].nprim) continue;
-            const auto [it, fresh] = class_of.emplace(std::make_pair(same[P], same[Q]), classes.size());
-            if (fresh) classes.emplace_back();
-            classes[it->second].push_back(kept.size());
+            const size_t s = static_cast<size_t>(same[P] - atom_first) * nshell + same[Q];
+            if (slot[s] == kNoClass) {
+                slot[s] = nclass++;
+                touched.push_back(s);
+            }
+            class_of.push_back(slot[s]);
             kept.push_back({P, Q, first, cursor});
         }
+    }
+    std::vector<size_t>().swap(slot);
+
+    // Members of class n: member[class_start[n] .. class_start[n + 1]), kept order (stable counting sort).
+    std::vector<size_t> class_start(nclass + 1, 0);
+    for (size_t n : class_of) ++class_start[n + 1];
+    for (size_t n = 0; n < nclass; ++n) class_start[n + 1] += class_start[n];
+    std::vector<size_t> member(kept.size());
+    {
+        std::vector<size_t> fill(class_start.begin(), class_start.end() - 1);
+        for (size_t r = 0; r < kept.size(); ++r) member[fill[class_of[r]]++] = r;
+    }
 
     // A class keeps the union of the kept primitive pairs of its members; a member's dropped item inside the
     // union is kept and leaves dropped_.
     primitive_offset_.assign(1, 0);
     member_offset_.assign(1, 0);
     std::vector<size_t> drops;
-    for (const auto& members : classes) {
+    for (size_t n = 0; n < nclass; ++n) {
+        const std::span<const size_t> members(member.data() + class_start[n], class_start[n + 1] - class_start[n]);
         const int nq = shells[kept[members[0]].Q].nprim;
         drops.assign(static_cast<size_t>(shells[kept[members[0]].P].nprim) * nq, 0);
         int order = 0;
