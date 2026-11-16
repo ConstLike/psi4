@@ -39,6 +39,7 @@
 #include "libint2/boys.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -47,6 +48,7 @@
 #include <numeric>
 #include <random>
 #include <tuple>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -781,20 +783,24 @@ void regular_harmonics(int L, const double* r, Complex* R) {
     }
 }
 
-/// Register groups of kVec sites per irregular_sweep.
+/// Register groups of kVec sites per sweep of irregular_rows and far_charge_block.
 constexpr size_t kSweep = 4;
 static_assert(kSiteBlock % (kSweep * kVec) == 0, "a block holds whole sweeps");
 
-/// Packed plain I_lm(r_s), l <= L, of the kSweep kVec sites r_s = (X[s], Y[s], Z[s]), by (r^2 = x^2 + y^2 + z^2)
+/// Far kernels, kFarFused = kVec >= 4 (AVX-512, AVX2): the harmonics are contracted from the registers for every
+/// density / charge column count. kVec = 2 (NEON, SSE2): from the registers only for one density / one charge column;
+/// more columns go through stored rows (irregular_rows) and C_DGEMM.
+constexpr bool kFarFused = kVec >= 4;
+
+/// Packed plain I_lm(r_s), l <= L, of the G kVec sites r_s = (X[s], Y[s], Z[s]), by (r^2 = x^2 + y^2 + z^2)
 ///     I_00 = 1/r, I_mm = -(2m - 1)(x + i y) I_{m-1,m-1} / r^2,
 ///     I_lm = ((2l - 1) z I_{l-1,m} - ((l - 1)^2 - m^2) I_{l-2,m}) / r^2 (l > m, I_{m-1,m} = 0),
 /// the real (m = 0) or real and imaginary (m > 0) components each by the same real recurrence; m outer, l inner,
 /// in registers. Each packed slot p (l^2 for m = 0; l^2 + 2m - 1 real, l^2 + 2m imaginary for m > 0) is formed
-/// once, in that order, and handed to use(p, I) with I[g], g < kSweep, the register of the sites
+/// once, in that order, and handed to use(p, I) with I[g], g < G, the register of the sites
 /// g kVec .. g kVec + kVec - 1 of the sweep; I is valid only during the call.
-template <typename Use>
+template <size_t G, typename Use>
 inline void irregular_sweep(int L, const double* X, const double* Y, const double* Z, Use use) {
-    constexpr size_t G = kSweep;
     auto load = [](const double* p) { return *reinterpret_cast<const SimdRegU*>(p); };
     alignas(64) double inv2[G * kVec], inv[G * kVec];
     for (size_t s = 0; s < G * kVec; ++s) {
@@ -861,45 +867,138 @@ inline void irregular_sweep(int L, const double* X, const double* Y, const doubl
 void irregular_rows(int L, const double* X, const double* Y, const double* Z, double* rows) {
     constexpr size_t S = kSiteBlock;
     for (size_t s0 = 0; s0 < S; s0 += kSweep * kVec)
-        irregular_sweep(L, &X[s0], &Y[s0], &Z[s0], [&](int p, const SimdReg* v) {
+        irregular_sweep<kSweep>(L, &X[s0], &Y[s0], &Z[s0], [&](int p, const SimdReg* v) {
 #pragma GCC unroll 8
             for (size_t g = 0; g < kSweep; ++g) *reinterpret_cast<SimdRegU*>(&rows[p * S + s0 + g * kVec]) = v[g];
         });
 }
 
-/// out[s] -= <M, I(r_s)> = sum_p Mw_p I_p(r_s) for the kSiteBlock sites of a block, Mw the pairing-weighted packed
-/// moments of order L of one density; per sweep acc[g] += Mw_p I_p(g) over the slots p, then out -= acc.
-void far_potential_block(int L, const double* X, const double* Y, const double* Z, const double* Mw, double* out) {
-    for (size_t s0 = 0; s0 < kSiteBlock; s0 += kSweep * kVec) {
-        SimdReg acc[kSweep] = {};
-        irregular_sweep(L, &X[s0], &Y[s0], &Z[s0], [&](int p, const SimdReg* v) {
-            const SimdReg w = broadcast(Mw[p]);
+/// Register groups of far_potential_chunk for C densities: C x G accumulators next to the 10 G registers of the
+/// recurrence.
+constexpr size_t potential_groups(size_t C) { return C == 1 ? kSweep : C <= 3 ? 2 : 1; }
+
+/// out[s ldo + c] -= sum_p Mw[p nd + c] I_p(r_s), c < C, for the kSiteBlock sites r_s = r[a kSiteBlock + s] of a
+/// block, Mw pairing-weighted packed moments of order L with nd columns; per sweep of G kVec sites the register
+/// accumulators acc[c][g] += Mw_p,c I_p(g) over the slots p, then out -= acc.
+template <size_t C>
+void far_potential_chunk(int L, const double* r, const double* Mw, size_t nd, double* out, size_t ldo) {
+    constexpr size_t G = potential_groups(C);
+    for (size_t s0 = 0; s0 < kSiteBlock; s0 += G * kVec) {
+        SimdReg acc[C][G] = {};
+        irregular_sweep<G>(L, &r[s0], &r[kSiteBlock + s0], &r[2 * kSiteBlock + s0], [&](int p, const SimdReg* v) {
+            const double* w = &Mw[p * nd];
+#pragma GCC unroll 16
+            for (size_t c = 0; c < C; ++c) {
+                const SimdReg b = broadcast(w[c]);
 #pragma GCC unroll 8
-            for (size_t g = 0; g < kSweep; ++g) acc[g] = fma_reg(v[g], w, acc[g]);
+                for (size_t g = 0; g < G; ++g) acc[c][g] = fma_reg(v[g], b, acc[c][g]);
+            }
         });
-#pragma GCC unroll 8
-        for (size_t g = 0; g < kSweep; ++g) {
-            SimdRegU* o = reinterpret_cast<SimdRegU*>(&out[s0 + g * kVec]);
-            *o = *o - acc[g];
-        }
+        for (size_t g = 0; g < G; ++g)
+            for (size_t c = 0; c < C; ++c)
+                for (size_t l = 0; l < kVec; ++l) out[(s0 + g * kVec + l) * ldo + c] -= acc[c][g][l];
     }
 }
 
-/// Lane partials of W_p = sum_s q_s I_p(r_s) over the kSiteBlock sites of a block (one charge column):
-/// lanes[p kVec + v] += sum_{s = v mod kVec} q_s I_p(r_s), p < (L + 1)^2 (q[s] the charge of block site s, zero on
-/// padding); W_p = sum_v lanes[p kVec + v] (hsum).
-void far_charge_block(int L, const double* X, const double* Y, const double* Z, const double* q, double* lanes) {
-    for (size_t s0 = 0; s0 < kSiteBlock; s0 += kSweep * kVec) {
-        SimdReg qg[kSweep];
+/// Densities per far_potential_chunk call at most.
+constexpr size_t kFarChunk = 16;
+
+template <size_t... C>
+constexpr auto potential_chunks(std::index_sequence<C...>) {
+    using Chunk = void (*)(int, const double*, const double*, size_t, double*, size_t);
+    return std::array<Chunk, sizeof...(C)>{&far_potential_chunk<C + 1>...};
+}
+
+/// out[s nd + x] -= <Mw_x, I(r_s)> for the kSiteBlock sites r_s = r[a kSiteBlock + s] of a block (count of them
+/// valid) and the nd columns of the pairing-weighted packed moments Mw of order L. kFarFused or nd = 1: register
+/// chunks, nd split into ceil(nd / kFarChunk) chunks of balanced width; otherwise one product (sites x (L + 1)^2)
+/// times ((L + 1)^2 x nd) through rows (kSiteBlock packed_size(L) doubles).
+void far_potential_block(int L, const double* r, const double* Mw, size_t nd, size_t count, double* rows,
+                         double* out) {
+    if constexpr (kFarFused) {
+        static constexpr auto chunk = potential_chunks(std::make_index_sequence<kFarChunk>());
+        const size_t n = (nd + kFarChunk - 1) / kFarChunk;
+        for (size_t k = 0; k < n; ++k) {
+            const size_t x0 = k * nd / n, x1 = (k + 1) * nd / n;
+            chunk[x1 - x0 - 1](L, r, Mw + x0, nd, out + x0, nd);
+        }
+    } else if (nd == 1) {
+        far_potential_chunk<1>(L, r, Mw, 1, out, 1);
+    } else {
+        irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows);
+        C_DGEMM('T', 'N', count, nd, packed_size(L), -1.0, rows, kSiteBlock, const_cast<double*>(Mw), nd, 1.0, out,
+                nd);
+    }
+}
+
+/// Packed slots per contraction of the charge buffer of far_charge_block.
+constexpr size_t kChargeRows = 8;
+
+/// W[p nq + x] += sum_s q[s nq + x] I_p(r_s), p < (L + 1)^2, x < nq, over the kSiteBlock sites r_s = r[a kSiteBlock
+/// + s] of a block (count of them valid), q the block's charges site-major, zero on the padding sites. nq = 1: W
+/// holds kVec lane partials per slot, W[p kVec + v] += sum_{s = v mod kVec} q_s I_p(r_s), W_p = sum_v W[p kVec + v]
+/// (registers on every ISA). nq > 1, kFarFused (nq padded with zero columns to a multiple of kVec): the slots of a
+/// sweep pass through a buffer of kChargeRows slots x the sweep sites, each buffer (zero-padded rows when partly
+/// filled) contracted by a kChargeRows x kVec register tile per kVec columns. Otherwise one product
+/// ((L + 1)^2 x sites) times (sites x nq) through rows (kSiteBlock packed_size(L) doubles).
+void far_charge_block(int L, const double* r, const double* q, size_t nq, size_t count, double* rows, double* W) {
+    constexpr size_t S = kSweep * kVec;
+    auto load = [](const double* p) { return *reinterpret_cast<const SimdRegU*>(p); };
+    if (nq == 1) {
+        for (size_t s0 = 0; s0 < kSiteBlock; s0 += S) {
+            SimdReg qg[kSweep];
 #pragma GCC unroll 8
-        for (size_t g = 0; g < kSweep; ++g) qg[g] = *reinterpret_cast<const SimdRegU*>(&q[s0 + g * kVec]);
-        irregular_sweep(L, &X[s0], &Y[s0], &Z[s0], [&](int p, const SimdReg* v) {
-            SimdRegU* w = reinterpret_cast<SimdRegU*>(&lanes[p * kVec]);
-            SimdReg a = *w;
+            for (size_t g = 0; g < kSweep; ++g) qg[g] = load(&q[s0 + g * kVec]);
+            irregular_sweep<kSweep>(L, &r[s0], &r[kSiteBlock + s0], &r[2 * kSiteBlock + s0],
+                                    [&](int p, const SimdReg* v) {
+                                        SimdRegU* w = reinterpret_cast<SimdRegU*>(&W[p * kVec]);
+                                        SimdReg a = *w;
 #pragma GCC unroll 8
-            for (size_t g = 0; g < kSweep; ++g) a = fma_reg(qg[g], v[g], a);
-            *w = a;
-        });
+                                        for (size_t g = 0; g < kSweep; ++g) a = fma_reg(qg[g], v[g], a);
+                                        *w = a;
+                                    });
+        }
+    } else if constexpr (kFarFused) {
+        for (size_t s0 = 0; s0 < kSiteBlock; s0 += S) {
+            alignas(64) double buf[kChargeRows * S];
+            int slot[kChargeRows];
+            size_t used = 0;
+            const double* qb = &q[s0 * nq];
+            // W[slot_j nq + x] += sum_s buf[j S + s] qb[s nq + x], j < used.
+            auto flush = [&]() {
+                for (size_t x = 0; x < nq; x += kVec) {
+                    SimdReg a[kChargeRows] = {};
+#pragma GCC unroll 4
+                    for (size_t s = 0; s < S; ++s) {
+                        const SimdReg u = load(&qb[s * nq + x]);
+#pragma GCC unroll 8
+                        for (size_t j = 0; j < kChargeRows; ++j) a[j] = fma_reg(broadcast(buf[j * S + s]), u, a[j]);
+                    }
+                    for (size_t j = 0; j < used; ++j) {
+                        SimdRegU* w = reinterpret_cast<SimdRegU*>(&W[slot[j] * nq + x]);
+                        *w = *w + a[j];
+                    }
+                }
+            };
+            irregular_sweep<kSweep>(L, &r[s0], &r[kSiteBlock + s0], &r[2 * kSiteBlock + s0],
+                                    [&](int p, const SimdReg* v) {
+#pragma GCC unroll 8
+                                        for (size_t g = 0; g < kSweep; ++g)
+                                            *reinterpret_cast<SimdRegU*>(&buf[used * S + g * kVec]) = v[g];
+                                        slot[used++] = p;
+                                        if (used == kChargeRows) {
+                                            flush();
+                                            used = 0;
+                                        }
+                                    });
+            if (used > 0) {
+                std::fill(&buf[used * S], &buf[kChargeRows * S], 0.0);
+                flush();
+            }
+        }
+    } else {
+        irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows);
+        C_DGEMM('N', 'N', packed_size(L), nq, count, 1.0, rows, kSiteBlock, const_cast<double*>(q), nq, 1.0, W, nq);
     }
 }
 
@@ -976,6 +1075,15 @@ void gather_block(double** xyz, size_t first, size_t count, double* A) {
 void shift_block(const double* A, const double* C, double* X) {
     for (int a = 0; a < 3; ++a)
         for (size_t s = 0; s < kSiteBlock; ++s) X[a * kSiteBlock + s] = A[a * kSiteBlock + s] - C[a];
+}
+
+/// Offsets X[a kSiteBlock + s] = r_{first + s, a} - C[a] of the sites of the block [first, first + count) from the
+/// centre C, the last site repeated up to kSiteBlock.
+void gather_shift(double** xyz, size_t first, size_t count, const double* C, double* X) {
+    for (size_t s = 0; s < kSiteBlock; ++s) {
+        const double* r = xyz[first + std::min(s, count - 1)];
+        for (int a = 0; a < 3; ++a) X[a * kSiteBlock + s] = r[a] - C[a];
+    }
 }
 
 /// X_lm of a packed table with nd densities (X[p nd + x]), any m.
@@ -2499,6 +2607,9 @@ std::vector<double> SiteField::far_moments(size_t m, const std::vector<double>& 
     return M;
 }
 
+/// For every site block with far items: out (kSiteBlock x width) zeroed, then for each item (N, L) the sites shifted
+/// to the node centre, r = A - C_N (SoA, kSiteBlock), and eval(N, L, count, r, work, out); then
+/// scatter(first, count, out). work is a per-thread buffer of `scratch` doubles.
 template <typename Eval, typename Scatter>
 void SiteField::far_blocks(size_t width, size_t scratch, Eval eval, Scatter scatter) const {
     double** xyz = sorted_sites_->pointer();
@@ -2524,19 +2635,11 @@ void SiteField::far_blocks(size_t width, size_t scratch, Eval eval, Scatter scat
 
 void SiteField::far_potentials(size_t m, const std::vector<double>& M, double** phi) const {
     if (far_.empty()) return;
-    // phi_s -= sum_p Mw_p I_p(r_s - C_N) over the far items (M = Mw, weighted): m = 1 by far_potential_block,
-    // otherwise one product per (node, block), (sites x (L + 1)^2) times ((L + 1)^2 x m).
+    // phi_s -= sum_p Mw_p I_p(r_s - C_N) over the far items (M = Mw, weighted), far_potential_block per item.
     far_blocks(
-        m, m == 1 ? 0 : kSiteBlock * packed_size(kMaxOrder),
+        m, kFarFused || m == 1 ? 0 : kSiteBlock * packed_size(kMaxOrder),
         [&](int N, int L, size_t count, const double* r, double* rows, double* out) {
-            const double* MN = &M[moment_offset_[N] * m];
-            if (m == 1) {
-                far_potential_block(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], MN, out);
-                return;
-            }
-            irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows);
-            C_DGEMM('T', 'N', count, m, packed_size(L), -1.0, rows, kSiteBlock, const_cast<double*>(MN), m, 1.0,
-                    out, m);
+            far_potential_block(L, r, &M[moment_offset_[N] * m], m, count, rows, out);
         },
         [&](size_t first, size_t count, const double* out) {
             for (size_t s = 0; s < count; ++s)
@@ -2653,40 +2756,38 @@ void SiteField::far_locals(const SharedMatrix& Q, std::vector<double>& w, const 
     double** xyz = sorted_sites_->pointer();
     double** Qp = Q->pointer();
     std::vector<double> W(moment_offset_.back() * m, 0.0);
-    // Site-ordered charge copy: qs[k m + x] = Q[order_[k]][x], k the sorted site index; the block b starts at
-    // b kSiteBlock m, zero on the padding of the last block.
-    std::vector<double> qs(blocks_.size() * kSiteBlock * m, 0.0);
+    // Site-ordered charge copy of nq columns (m, rounded up to kVec when kFarFused and m > 1): qs[k nq + x] =
+    // Q[order_[k]][x], k the sorted site index; the block b starts at b kSiteBlock nq, zero on the padding.
+    const size_t nq = kFarFused && m > 1 ? (m + kVec - 1) / kVec * kVec : m;
+    std::vector<double> qs(blocks_.size() * kSiteBlock * nq, 0.0);
 #pragma omp parallel for num_threads(nthreads)
-    for (size_t k = 0; k < nsite_; ++k) std::copy(Qp[order_[k]], Qp[order_[k]] + m, &qs[k * m]);
-    // W_N = sum_s q_s I(r_s - C_N) over the far blocks of node N: m = 1 by the lane partials of far_charge_block,
-    // W_N,p = sum_v lanes[p kVec + v]; otherwise one product (L + 1)^2 x m per (node, block).
+    for (size_t k = 0; k < nsite_; ++k) std::copy(Qp[order_[k]], Qp[order_[k]] + m, &qs[k * nq]);
+    // W_N = sum_s q_s I(r_s - C_N) over the far blocks of node N by far_charge_block into the per-thread acc (nq
+    // columns per slot, kVec lane partials for m = 1), then W_N,p,x = acc[p nq + x] (m = 1: sum_v acc[p kVec + v]).
+    const size_t width = m == 1 ? kVec : nq;
 #pragma omp parallel num_threads(nthreads)
     {
-        std::vector<double> sites(3 * kSiteBlock), r(3 * kSiteBlock),
-            rows(m == 1 ? 0 : kSiteBlock * packed_size(kMaxOrder)), lanes(m == 1 ? packed_size(kMaxOrder) * kVec : 0);
+        std::vector<double> r(3 * kSiteBlock), rows(kFarFused || m == 1 ? 0 : kSiteBlock * packed_size(kMaxOrder)),
+            acc(packed_size(kMaxOrder) * width);
 #pragma omp for schedule(dynamic)
         for (size_t N = 0; N < nodes_.size(); ++N) {
             if (far_node_offset_[N] == far_node_offset_[N + 1]) continue;
             double* WN = &W[moment_offset_[N] * m];
             const size_t nc = packed_size(nodes_[N].lfar);
-            if (m == 1) std::fill(lanes.begin(), lanes.begin() + nc * kVec, 0.0);
+            std::fill(acc.begin(), acc.begin() + nc * width, 0.0);
             for (size_t i = far_node_offset_[N]; i < far_node_offset_[N + 1]; ++i) {
-                const size_t b = far_by_node_[i].first;
-                const int L = far_by_node_[i].second;
-                const size_t first = b * kSiteBlock;
+                const size_t first = far_by_node_[i].first * kSiteBlock;
                 const size_t count = std::min(nsite_, first + kSiteBlock) - first;
-                gather_block(xyz, first, count, sites.data());
-                shift_block(sites.data(), nodes_[N].C.data(), r.data());
-                if (m == 1) {
-                    far_charge_block(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], &qs[first], lanes.data());
-                } else {
-                    irregular_rows(L, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], rows.data());
-                    C_DGEMM('N', 'N', packed_size(L), m, count, 1.0, rows.data(), kSiteBlock, &qs[first * m], m, 1.0,
-                            WN, m);
-                }
+                gather_shift(xyz, first, count, nodes_[N].C.data(), r.data());
+                far_charge_block(far_by_node_[i].second, r.data(), &qs[first * nq], nq, count, rows.data(),
+                                 acc.data());
             }
-            if (m == 1)
-                for (size_t p = 0; p < nc; ++p) WN[p] = hsum(*reinterpret_cast<const SimdRegU*>(&lanes[p * kVec]));
+            for (size_t p = 0; p < nc; ++p) {
+                if (m == 1)
+                    WN[p] = hsum(*reinterpret_cast<const SimdRegU*>(&acc[p * kVec]));
+                else
+                    std::copy(&acc[p * nq], &acc[p * nq] + m, &WN[p * m]);
+            }
         }
     }
     // L2L in pre-order from every top, L2P at the leaves.
@@ -2891,17 +2992,16 @@ void SiteField::far_site_derivatives(size_t m, const std::vector<double>& M, con
     const size_t cq = C->ncol() - 1;
     double** Cp = C->pointer();
     // grad_s,a -= <M_N, d_a I(r_s - C_N)> = -<G^a_N, I(r_s - C_N)> over the far items of every block, G^a of
-    // order L + 1 from the weighted moments (gradient_moments): one product per (node, block),
-    // (sites x (L + 2)^2) times ((L + 2)^2 x 3m); work = [rows | G].
+    // order L + 1 from the weighted moments (gradient_moments), far_potential_block of the 3m columns of G^a at
+    // order L + 1 per item; work = [rows | G].
     const size_t m3 = 3 * m;
-    const size_t nrows = kSiteBlock * packed_size(kMaxOrder + 1);
+    const size_t nrows = kFarFused ? 0 : kSiteBlock * packed_size(kMaxOrder + 1);
     far_blocks(
         m3, nrows + packed_size(kMaxOrder + 1) * m3,
         [&](int N, int L, size_t count, const double* r, double* work, double* out) {
             double* G = work + nrows;
             gradient_moments(L, &M[moment_offset_[N] * m], m, G);
-            irregular_rows(L + 1, &r[0], &r[kSiteBlock], &r[2 * kSiteBlock], work);
-            C_DGEMM('T', 'N', count, m3, packed_size(L + 1), -1.0, work, kSiteBlock, G, m3, 1.0, out, m3);
+            far_potential_block(L + 1, r, G, m3, count, work, out);
         },
         [&](size_t first, size_t count, const double* out) {
             for (size_t s = 0; s < count; ++s) {
@@ -3114,8 +3214,14 @@ SiteFieldSelfTest site_field_selftest() {
         H.potentials(n, P.data(), 0.0, 0.0, rk.data(), kVec, work.data(), T.data());
     };
     std::vector<Complex> q(11 * 21);
-    std::vector<double> out1(S), lanes(packed_size(L) * kVec), unit(S, 0.0);
+    // Charge 1 at site 0 in one column (lane partials) and in every one of nq columns (nq = 2 kVec: two register
+    // tiles on the fused path); potentials of nd = 1, 2, 17 equal columns (17 > kFarChunk: two chunks on the fused path).
+    const size_t nq = kFarFused ? 2 * kVec : 2;
+    const size_t ndmax = 17;
+    std::vector<double> out1(ndmax * S), Mw2(ndmax * packed_size(L)), lanes(packed_size(L) * kVec),
+        W2(packed_size(L) * nq), unit(S, 0.0), unit2(S * nq, 0.0), scratch(packed_size(L + 1) * S);
     unit[0] = 1.0;
+    std::fill(unit2.begin(), unit2.begin() + nq, 1.0);
     for (int sample = 0; sample < 20; ++sample) {
         const auto child = random_point(0.07);
         const auto offset = random_point(0.05);
@@ -3134,27 +3240,41 @@ SiteFieldSelfTest site_field_selftest() {
             regular_harmonics(L, child.data(), R.data());
             moments_up(L, Mc.data(), 1, R.data(), Mp.data());
             const double value = pairing_at(L, Mp, 0);
-            // The same value through the register kernels: -far_potential_block, and <Mw, W> with W the lane
-            // partials of far_charge_block for the charge 1 at lane 0.
-            std::fill(out1.begin(), out1.end(), 0.0);
-            far_potential_block(L, &xyz[0], &xyz[S], &xyz[2 * S], Mw.data(), out1.data());
+            // The same value through the far kernels: -far_potential_block of 1, 2 and 17 equal columns, and
+            // <Mw, W> with W from far_charge_block for the charge 1 at site 0 (lane partials, and nq columns).
+            std::vector<double> values{value};
+            for (size_t nd : {size_t(1), size_t(2), ndmax}) {
+                for (int p = 0; p < packed_size(L); ++p) std::fill(&Mw2[nd * p], &Mw2[nd * p] + nd, Mw[p]);
+                std::fill(out1.begin(), out1.end(), 0.0);
+                far_potential_block(L, xyz.data(), Mw2.data(), nd, S, scratch.data(), out1.data());
+                for (size_t x = 0; x < nd; ++x) values.push_back(-out1[x]);
+            }
             std::fill(lanes.begin(), lanes.end(), 0.0);
-            far_charge_block(L, &xyz[0], &xyz[S], &xyz[2 * S], unit.data(), lanes.data());
+            far_charge_block(L, xyz.data(), unit.data(), 1, S, scratch.data(), lanes.data());
+            std::fill(W2.begin(), W2.end(), 0.0);
+            far_charge_block(L, xyz.data(), unit2.data(), nq, S, scratch.data(), W2.data());
             double charge = 0.0;
-            for (int p = 0; p < packed_size(L); ++p)
+            std::vector<double> charges(nq, 0.0);
+            for (int p = 0; p < packed_size(L); ++p) {
                 for (size_t v = 0; v < kVec; ++v) charge += Mw[p] * lanes[p * kVec + v];
+                for (size_t x = 0; x < nq; ++x) charges[x] += Mw[p] * W2[p * nq + x];
+            }
+            values.push_back(charge);
+            values.insert(values.end(), charges.begin(), charges.end());
             potentials_at(n + 1, P, r);
             const double scale = std::tgamma(n + 1.0) * std::pow(std::fabs(T[0]), n + 1);
-            for (double e : {value, -out1[0], charge})
-                out.multipole = std::max(out.multipole, std::fabs(e - T[c * kVec]) / scale);
+            for (double e : values) out.multipole = std::max(out.multipole, std::fabs(e - T[c * kVec]) / scale);
             // d/dr_a of the same expansion = <M, d_a I> = <G^a, I> (order L + 1) against d/dr_a T_c(P - r) =
-            // -T_{c + e_a}; Mw holds the weighted Mp.
+            // -T_{c + e_a}, by the rows and by far_potential_block of the 3 columns of G; Mw holds the weighted Mp.
             gradient_moments(L, Mw.data(), 1, G.data());
+            std::fill(out1.begin(), out1.end(), 0.0);
+            far_potential_block(L + 1, xyz.data(), G.data(), 3, S, scratch.data(), out1.data());
             for (int a = 0; a < 3; ++a) {
                 double g = 0.0;
                 for (int p = 0; p < packed_size(L + 1); ++p) g += G[p * 3 + a] * rows[p * S];
-                out.gradient = std::max(out.gradient,
-                                        std::fabs(g + T[H.raise[c][a] * kVec]) / (scale * (n + 1) * std::fabs(T[0])));
+                for (double e : {g, -out1[a]})
+                    out.gradient = std::max(
+                        out.gradient, std::fabs(e + T[H.raise[c][a] * kVec]) / (scale * (n + 1) * std::fabs(T[0])));
             }
         }
     }
