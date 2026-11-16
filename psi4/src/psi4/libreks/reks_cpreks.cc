@@ -2084,7 +2084,7 @@ class DfRowJK final : public RowJK {
                 if (c.tensor == PassTensor::Right) combine_window(Hc, W_P.base, c.cols * nQ);
                 if (hold_W_) {
                     // The block's columns into the cache, one window row per iteration.
-                    std::vector<double>& cache_W = (c.tensor == PassTensor::Right) ? W_x_ : W_;
+                    Doubles& cache_W = (c.tensor == PassTensor::Right) ? W_x_ : W_;
 #pragma omp parallel for
                     for (int o = 0; o < n_p_; ++o)
                         for (int n = 0; n < nso_; ++n)
@@ -2095,7 +2095,7 @@ class DfRowJK final : public RowJK {
                 // holds it, else the active rows into this piece's fold segment.
                 Operand Tw;
                 if (c.fold_rows == 0) {
-                    std::vector<double>& cache_Tw = (c.tensor == PassTensor::Right) ? Tw_x_ : Tw_;
+                    Doubles& cache_Tw = (c.tensor == PassTensor::Right) ? Tw_x_ : Tw_;
                     Tw = Operand{cache_Tw.data() + Q0 * n_p_, 0, static_cast<size_t>(naux_) * n_p_, n_p_};
                     for (int o = 0; o < n_p_; ++o)
                         C_DGEMM('T', 'N', inQ, n_p_, nso_, 1.0, W.row(o), W.ld, Cocc, n_p_, 0.0, Tw.row(o), Tw.ld);
@@ -2135,7 +2135,7 @@ class DfRowJK final : public RowJK {
         }
         timer_off("DfRowJK: fold");
         // Without exchange the rounds on the cache make no pass: the buffer goes.
-        if (hold_W_ && !any_X_) std::vector<double>().swap(buf_);
+        if (hold_W_ && !any_X_) Doubles().swap(buf_);
         std::string tensors;
         for (const Chunk& c : chunks) {
             if (!tensors.empty()) tensors += "+";
@@ -2282,6 +2282,8 @@ class DfRowJK final : public RowJK {
     }
 
    private:
+    // Vector of doubles whose resize leaves the elements uninitialized; zeroed() fills them.
+    using Doubles = std::vector<double, studio::DefaultInitAllocator<double>>;
     // A block operand addressed by the window row o, at base + (o - first) o_stride: W as
     // the (nso x nQ) matrix of the column o, H[n][o][q] of the block (ld n_o nQ, stride nQ)
     // or W_[o][n][Q] of the cache (ld naux, stride nso naux, base at column Q0); Tw as
@@ -2333,13 +2335,24 @@ class DfRowJK final : public RowJK {
                                static_cast<int64_t>(n_p_) * ((hold_Tw ? 1 : 0) + (do_wK_ ? 1 : 0)));
         hold_W_ = debug_ < 2 && cache <= free_doubles() / 2;
         if (hold_W_) {
-            W_.assign(static_cast<size_t>(n_p_) * naux_ * nso_, 0.0);
-            if (hold_Tw) Tw_.assign(static_cast<size_t>(n_p_) * naux_ * n_p_, 0.0);
+            zeroed(W_, static_cast<size_t>(n_p_) * naux_ * nso_);
+            if (hold_Tw) zeroed(Tw_, static_cast<size_t>(n_p_) * naux_ * n_p_);
             if (do_wK_) {
-                W_x_.assign(static_cast<size_t>(n_p_) * naux_ * nso_, 0.0);
-                Tw_x_.assign(static_cast<size_t>(n_p_) * naux_ * n_p_, 0.0);
+                zeroed(W_x_, static_cast<size_t>(n_p_) * naux_ * nso_);
+                zeroed(Tw_x_, static_cast<size_t>(n_p_) * naux_ * n_p_);
             }
         }
+    }
+
+    // v <- n zeros written by the threads in static shares of the range: the pages are
+    // resident and first touched on the NUMA nodes of the threads that run the passes.
+    static void zeroed(Doubles& v, size_t n) {
+        Doubles().swap(v);
+        v.resize(n);
+        double* p = v.data();
+        const int64_t m = static_cast<int64_t>(n);
+#pragma omp parallel for schedule(static)
+        for (int64_t i = 0; i < m; ++i) p[i] = 0.0;
     }
 
     // The pieces of the pass, in the order they lie in the block's buffer and in the fold
@@ -2441,7 +2454,7 @@ class DfRowJK final : public RowJK {
     // stack still fit beside it, a fresh one nQ_new with that much again in reserve for
     // the solver's drift between reallocations. The buffer stays while nQ_keep is at
     // least one auxiliary shell and half of nQ_new; else it is freed first and allocated
-    // anew, value-initialized so that its pages are resident and counted. When not even one
+    // anew, zeroed so that its pages are resident and counted. When not even one
     // shell fits, the source moves its in-core tensors to its files and frees them (once:
     // after that it frees nothing), the constructor's pass decides the cache again and drops
     // it if the pass still does not fit, and the buffer is sized anew by what is free then,
@@ -2485,10 +2498,10 @@ class DfRowJK final : public RowJK {
                 bool yielded = false;
                 if (nY_ == 0 && hold_W_ && nQ_new < min_rows) {
                     hold_W_ = false;
-                    std::vector<double>().swap(W_);
-                    std::vector<double>().swap(Tw_);
-                    std::vector<double>().swap(W_x_);
-                    std::vector<double>().swap(Tw_x_);
+                    Doubles().swap(W_);
+                    Doubles().swap(Tw_);
+                    Doubles().swap(W_x_);
+                    Doubles().swap(Tw_x_);
                     size_pass();
                     yielded = true;
                 }
@@ -2518,8 +2531,7 @@ class DfRowJK final : public RowJK {
                     nQ_new = min_rows;
                 }
             }
-            std::vector<double>().swap(buf_);
-            buf_.assign(segments(static_cast<size_t>(nQ_new)).total(), 0.0);
+            zeroed(buf_, segments(static_cast<size_t>(nQ_new)).total());
             nQ_ = static_cast<size_t>(nQ_new);
         }
         const Segments s = segments(nQ_);
@@ -2673,10 +2685,10 @@ class DfRowJK final : public RowJK {
     bool one_shell_told_ = false;  ///< the one-shell fallback of reserve_pass was reported
     std::vector<std::pair<int, int>> pairs_;  ///< (p, q) of pair pq
     bool hold_W_ = false;
-    std::vector<double> W_;     ///< the cache (Q|o n) as [o][n][Q], n_p x nso x naux
-    std::vector<double> Tw_;    ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exchange)
-    std::vector<double> W_x_;   ///< the cache W_V as [o][n][Q] (range-separated exchange)
-    std::vector<double> Tw_x_;  ///< the cache Tw_V as [o][Q][o'] (range-separated exchange)
+    Doubles W_;     ///< the cache (Q|o n) as [o][n][Q], n_p x nso x naux
+    Doubles Tw_;    ///< the cache (Q|o o') as [o][Q][o'], n_p x naux x n_p (exchange)
+    Doubles W_x_;   ///< the cache W_V as [o][n][Q] (range-separated exchange)
+    Doubles Tw_x_;  ///< the cache Tw_V as [o][Q][o'] (range-separated exchange)
     std::vector<SharedMatrix> pair_J_;  ///< the pair rows Cocc^T J[E_pq] Ca
     std::vector<SharedMatrix> pair_K_;  ///< the pair rows Cocc^T X[E_pq] Ca (exchange)
     int nY_ = 0;  ///< directions of the pass, 0 in the constructor's pass
@@ -2685,7 +2697,7 @@ class DfRowJK final : public RowJK {
     std::vector<int> slot0_;
     std::vector<Item> items_;
     size_t nQ_ = 0;             ///< rows of the auxiliary index per block
-    std::vector<double> buf_;   ///< the pass buffer, segments in the order of Segments
+    Doubles buf_;               ///< the pass buffer, segments in the order of Segments
     double* fold_ = nullptr;
     double* t_ = nullptr;
     double* acc_ = nullptr;
