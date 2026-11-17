@@ -1,0 +1,90 @@
+#! RHF energy and gradient of H2O with a ccECP on O, whose local channel changes sign; reference values from PySCF
+
+molecule h2o {
+0 1
+O    0.000000000000    0.000000000000    0.000000000000
+H    0.000000000000    1.430429000000    1.107157000000
+H    0.000000000000   -1.430429000000    1.107157000000
+units bohr
+symmetry c1
+no_com
+no_reorient
+}
+
+basis {
+assign ccecp-dz
+[ccecp-dz]
+spherical
+****
+H     0
+S   3   1.00
+     13.0100000              0.0196850
+      1.9620000              0.1379770
+      0.4446000              0.4781480
+S   1   1.00
+      0.1220000              1.0000000
+P   1   1.00
+      0.7270000              1.0000000
+****
+O     0
+S   9   1.00
+     54.7752160             -0.0012444
+     25.6168010              0.0107330
+     11.9802450              0.0018889
+      6.9923170             -0.1742537
+      2.6202770              0.0017622
+      1.2254290              0.3161846
+      0.5777970              0.4512023
+      0.2680220              0.3121534
+      0.1253460              0.0511167
+S   1   1.00
+      0.2585510              1.0000000
+P   9   1.00
+     22.2172660              0.0104866
+     10.7475500              0.0366435
+      5.3157850              0.0803674
+      2.6607610              0.1627010
+      1.3318160              0.2377791
+      0.6786260              0.2811422
+      0.3336730              0.2643189
+      0.1670170              0.1466014
+      0.0835980              0.0458145
+P   1   1.00
+      0.2678650              1.0000000
+D   1   1.00
+      1.2327530              1.0000000
+****
+O     0
+O-ECP     1      2
+p-ul potential
+  3
+1     12.30997     6.000000
+3     14.76962     73.85984
+2     13.71419    -47.87600
+s-ul potential
+  1
+2     13.65512     85.86406
+}
+
+set {
+scf_type      pk
+guess         core
+e_convergence 12
+d_convergence 10
+}
+
+# PySCF 2.14, same basis, ECP and geometry
+ref_energy = -16.932037625930
+ref_gradient = psi4.Matrix.from_list([
+    [ 0.000000000000,  0.000000000000, -0.013431214390],
+    [ 0.000000000000,  0.008444632021,  0.006715607195],
+    [ 0.000000000000, -0.008444632021,  0.006715607195]])
+
+grad, wfn = gradient('scf', return_wfn=True)
+compare_values(ref_energy, wfn.energy(), 9, "RHF energy with sign-changing ECP vs PySCF")       #TEST
+compare_matrices(ref_gradient, grad, 8, "RHF gradient with sign-changing ECP vs PySCF")       #TEST
+
+# 5-point finite differences of energies agree with the analytic gradient to 6e-11:
+# set points 5
+# fd = gradient('scf', dertype=0)
+# compare_matrices(grad, fd, 9, "RHF gradient: analytic vs finite differences")

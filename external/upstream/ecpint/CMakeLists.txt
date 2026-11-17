@@ -1,5 +1,6 @@
 if(${ENABLE_ecpint})
-    find_package(ecpint 1.0.7 CONFIG QUIET)  # edit in codedeps
+    # libecpint <= 1.0.7 truncates type-1 radial integrals of sign-changing local ECP channels (libecpint #71)
+    find_package(ecpint 1.0.8 CONFIG QUIET)
 
     if(${ecpint_FOUND})
         get_property(_loc TARGET ECPINT::ecpint PROPERTY LOCATION)
@@ -18,7 +19,8 @@ if(${ENABLE_ecpint})
         include(ExternalProject)
         message(STATUS "Suitable ecpint could not be located, ${Magenta}Building ecpint${ColourReset} instead.")
         ExternalProject_Add(ecpint_external
-            URL https://github.com/robashaw/libecpint/archive/v1.0.7.tar.gz  # edit in codedeps
+            URL https://github.com/robashaw/libecpint/archive/436d9c4877aecbbe27e730b5aeec2b0ce4dc53dd.tar.gz  # edit in codedeps
+            URL_HASH SHA256=8a1e413622d3df6480aaf4959c0651b5d88ef45980132b8a2cbdab6f0ecee160
             UPDATE_COMMAND ""
             CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${STAGED_INSTALL_PREFIX}
                        -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}

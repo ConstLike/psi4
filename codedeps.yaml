@@ -1259,7 +1259,7 @@ data:
       host: github
       account: robashaw
       name: libecpint
-      commit: v1.0.7
+      commit: 436d9c4877aecbbe27e730b5aeec2b0ce4dc53dd
     cmake:
       name: ecpint
       constraint: "1.0.7"
