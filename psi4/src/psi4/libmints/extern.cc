@@ -141,23 +141,61 @@ SharedMatrix lower_mirrored(const BasisSet& basis, const SharedMatrix& D) {
 // Gradient of sum_s sum_A w_ts Z_A / |r_s - R_A| for the sets t of site weights (weights[t][s]), the sites
 // r_s in xyz (nsite x 3, row-major):
 //   atoms[t][A] += w_ts Z_A (r_s - R_A) / |r_s - R_A|^3,   sites[t][s] -= the same.
+// Sites are split into contiguous static blocks over the threads; thread 0 adds into atoms, thread p > 0 into its
+// partial (ntarget x natom x 3), and the partials are added to atoms in the order p = 1 .. T - 1.
 void add_nucleus_site_gradient(const Molecule& mol, size_t nsite, const double* xyz,
                                const std::vector<std::vector<double>>& weights, const std::vector<double**>& atoms,
                                const std::vector<double**>& sites) {
-    for (size_t site = 0; site < nsite; ++site) {
-        for (int A = 0; A < mol.natom(); ++A) {
-            const double x = xyz[3 * site] - mol.x(A), y = xyz[3 * site + 1] - mol.y(A), z = xyz[3 * site + 2] - mol.z(A);
-            const double r2 = x * x + y * y + z * z;
-            const double factor = mol.Z(A) / (r2 * std::sqrt(r2));
-            const double g[3] = {factor * x, factor * y, factor * z};
-            for (size_t t = 0; t < weights.size(); ++t) {
-                for (int k = 0; k < 3; ++k) {
-                    atoms[t][A][k] += weights[t][site] * g[k];
-                    sites[t][site][k] -= weights[t][site] * g[k];
+    const int natom = mol.natom();
+    const size_t ntarget = weights.size();
+    std::vector<double> R(3 * natom), Z(natom);
+    for (int A = 0; A < natom; ++A) {
+        R[3 * A] = mol.x(A);
+        R[3 * A + 1] = mol.y(A);
+        R[3 * A + 2] = mol.z(A);
+        Z[A] = mol.Z(A);
+    }
+
+    int nthreads = 1;
+#ifdef _OPENMP
+    nthreads = Process::environment.get_n_threads();
+#endif
+    std::vector<std::vector<double>> partial(nthreads - 1, std::vector<double>(3 * natom * ntarget, 0.0));
+
+#pragma omp parallel num_threads(nthreads)
+    {
+        int thread = 0;
+#ifdef _OPENMP
+        thread = omp_get_thread_num();
+#endif
+        std::vector<double*> acc(ntarget);
+        for (size_t t = 0; t < ntarget; ++t)
+            acc[t] = thread == 0 ? atoms[t][0] : partial[thread - 1].data() + 3 * natom * t;
+
+#pragma omp for schedule(static)
+        for (size_t site = 0; site < nsite; ++site) {
+            const double* r = xyz + 3 * site;
+            for (int A = 0; A < natom; ++A) {
+                const double x = r[0] - R[3 * A], y = r[1] - R[3 * A + 1], z = r[2] - R[3 * A + 2];
+                const double r2 = x * x + y * y + z * z;
+                const double factor = Z[A] / (r2 * std::sqrt(r2));
+                const double g[3] = {factor * x, factor * y, factor * z};
+                for (size_t t = 0; t < ntarget; ++t) {
+                    const double w = weights[t][site];
+                    double* a = acc[t] + 3 * A;
+                    double* s = sites[t][site];
+                    for (int k = 0; k < 3; ++k) {
+                        a[k] += w * g[k];
+                        s[k] -= w * g[k];
+                    }
                 }
             }
         }
     }
+
+    for (const auto& p : partial)
+        for (size_t t = 0; t < ntarget; ++t)
+            for (int i = 0; i < 3 * natom; ++i) atoms[t][0][i] += p[3 * natom * t + i];
 }
 
 }  // namespace
