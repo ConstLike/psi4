@@ -45,6 +45,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <span>
@@ -2571,14 +2572,21 @@ size_t SiteField::walk_offsets(int raise, bool two_centre, std::vector<size_t>& 
 }
 
 template <typename Begin, typename Pair, typename Centre, typename End>
-void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre,
-                           End end) const {
+void SiteField::walk_units(UnitDeal& deal, int thread, int team, size_t start, Begin begin, Pair pair,
+                           Centre centre, End end) const {
     const auto& share = deal.share.empty() ? share_ : deal.share;
     const size_t nleaf = leaves_.size();
     auto near = [&](size_t n) { pair(n, t0_[pair_order_[n] + max_derivative_]); };
-    for (size_t first = 0, b = 0; first < nsite_; first += kSiteBlock, ++b) {
-        const size_t last = std::min(nsite_, first + kSiteBlock);
-        begin(b, first, last);
+    const size_t nb = blocks_.size();
+    for (size_t k = 0; k < nb; ++k) {
+        const size_t b = start + k < nb ? start + k : start + k - nb;
+        // Wrap to block 0: the leaf cursors of this thread's units restart at their first range.
+        if (b == 0 && k > 0)
+            for (int mine = thread; mine < deal.nthreads; mine += team)
+                for (size_t u : share[mine])
+                    if (u < nleaf) deal.cursor[u] = leaf_offset_[u];
+        const size_t first = b * kSiteBlock, last = std::min(nsite_, first + kSiteBlock);
+        bool open = false;
         for (int mine = thread; mine < deal.nthreads; mine += team)
             for (size_t u : share[mine]) {
                 if (u < nleaf) {
@@ -2586,6 +2594,12 @@ void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pa
                     size_t& c = deal.cursor[u];
                     while (c < leaf_offset_[u + 1] && leaf_ranges_[c].second <= b) ++c;
                     if (c == leaf_offset_[u + 1] || leaf_ranges_[c].first > b) continue;
+                } else if (groups_[u - nleaf].prefix[b] == 0 && groups_[u - nleaf].pairs.empty()) {
+                    continue;
+                }
+                if (!open) begin(b, first, last);
+                open = true;
+                if (u < nleaf) {
                     const TreeNode& node = nodes_[leaves_[u]];
                     for (size_t p = node.first_pair; p < node.last_pair; ++p) {
                         const size_t n = tree_pairs_[p];
@@ -2601,7 +2615,7 @@ void SiteField::walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pa
                     for (size_t i = j; i < g.pairs.size(); ++i) near(g.pairs[i]);
                 }
             }
-        end(b, first, last);
+        if (open) end(b, first, last);
     }
 }
 
@@ -2610,6 +2624,9 @@ void SiteField::unit_potentials(size_t m, const std::vector<double>& D2, const s
     const size_t ntot = hermite_.tuv.size();
     UnitDeal deal = unit_deal();
     double** xyz = sorted_sites_->pointer();
+    // Thread t of the team walks the blocks from t nb / team (cyclically); block b is flushed under locks[b].
+    const size_t nb = blocks_.size();
+    std::vector<std::mutex> locks(nb);
 
 #pragma omp parallel num_threads(deal.nthreads)
     {
@@ -2644,13 +2661,15 @@ void SiteField::unit_potentials(size_t m, const std::vector<double>& D2, const s
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
             multipole(1, &groups_[g].A, &zero, 0.0, groups_[g].order[j], &DG[g][j * nt * m]);
         };
-        auto end = [&](size_t, size_t first, size_t last) {
-#pragma omp critical(site_field_unit_flush)
-            for (size_t s = first; s < last; ++s)
-                for (size_t x = 0; x < m; ++x) phi[order_[s]][x] += acc[x * kSiteBlock + s - first];
+        auto end = [&](size_t b, size_t first, size_t last) {
+            {
+                std::lock_guard<std::mutex> hold(locks[b]);
+                for (size_t s = first; s < last; ++s)
+                    for (size_t x = 0; x < m; ++x) phi[order_[s]][x] += acc[x * kSiteBlock + s - first];
+            }
             std::fill(acc.begin(), acc.end(), 0.0);
         };
-        walk_units(deal, thread, team, begin, pair, centre, end);
+        walk_units(deal, thread, team, thread * nb / team, begin, pair, centre, end);
     }
 }
 
@@ -2803,7 +2822,7 @@ void SiteField::unit_matrices(const SharedMatrix& Q, std::vector<double>& w2, st
             const size_t nt = SiteFieldHermite::count(groups_[g].order.back());
             multipole(1, &groups_[g].A, &zero, 0.0, groups_[g].order[j], &G[g][j * nt * m]);
         };
-        walk_units(deal, thread, team, begin, pair, centre, [](size_t, size_t, size_t) {});
+        walk_units(deal, thread, team, 0, begin, pair, centre, [](size_t, size_t, size_t) {});
     }
 }
 
@@ -2999,6 +3018,9 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
     UnitDeal deal = unit_deal();
     double** xyz = sorted_sites_->pointer();
     double** Cp = C->pointer();
+    // Thread t of the team walks the blocks from t nb / team (cyclically); block b is flushed under locks[b].
+    const size_t nb = blocks_.size();
+    std::vector<std::mutex> locks(nb);
 
 #pragma omp parallel num_threads(deal.nthreads)
     {
@@ -3073,15 +3095,17 @@ void SiteField::unit_derivatives(size_t md, const SharedMatrix& C, bool dterm, c
             multipole(1, &gr.A, &zero, 0.0, gr.order[j], &DG[gi][j * nt * md], nullptr);
             add_sites(gr.atom);
         };
-        auto end = [&](size_t, size_t first, size_t last) {
-#pragma omp critical(site_field_unit_flush)
-            for (size_t s = first; s < last; ++s)
-                for (size_t t = 0; t < ntarget; ++t)
-                    for (int a = 0; a < 3; ++a)
-                        result.sites[t]->add(order_[s], a, acc[((s - first) * ntarget + t) * 3 + a]);
+        auto end = [&](size_t b, size_t first, size_t last) {
+            {
+                std::lock_guard<std::mutex> hold(locks[b]);
+                for (size_t s = first; s < last; ++s)
+                    for (size_t t = 0; t < ntarget; ++t)
+                        for (int a = 0; a < 3; ++a)
+                            result.sites[t]->add(order_[s], a, acc[((s - first) * ntarget + t) * 3 + a]);
+            }
             std::fill(acc.begin(), acc.end(), 0.0);
         };
-        walk_units(deal, thread, team, begin, pair, centre, end);
+        walk_units(deal, thread, team, thread * nb / team, begin, pair, centre, end);
     }
 }
 

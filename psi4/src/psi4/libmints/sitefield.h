@@ -427,11 +427,13 @@ class PSI_API SiteField {
     /// tree order, those of a one-centre group by radius; slab of pair n = kept primitives x count(n_k + raise).
     /// two_centre: one-centre pairs get no slab (offset max). Returns the total size.
     size_t walk_offsets(int raise, bool two_centre, std::vector<size_t>& offset) const;
-    /// The units of one thread over the site blocks: begin(b, first, last) per block, then per unit of its
+    /// The units of one thread over the site blocks b = start .. nb - 1, then 0 .. start - 1: per unit of its
     /// shares pair(n, 0) for a classical two-centre pair, pair(n, T0(n_k + delta)) for a near pair (two- or
-    /// one-centre), centre(g, j) for the one-centre multipole of the first j pairs of group g; end(b, first, last).
+    /// one-centre), centre(g, j) for the one-centre multipole of the first j pairs of group g; begin(b, first, last)
+    /// before the first active unit of block b, end(b, first, last) after its last one (neither for an idle block).
     template <typename Begin, typename Pair, typename Centre, typename End>
-    void walk_units(UnitDeal& deal, int thread, int team, Begin begin, Pair pair, Centre centre, End end) const;
+    void walk_units(UnitDeal& deal, int thread, int team, size_t start, Begin begin, Pair pair, Centre centre,
+                    End end) const;
     /// Near and classical levels, block by block over the units (leaves, one-centre groups).
     void unit_potentials(size_t m, const std::vector<double>& D2, const std::vector<std::vector<double>>& DG,
                          double** phi) const;
