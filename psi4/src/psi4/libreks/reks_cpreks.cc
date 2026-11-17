@@ -766,7 +766,6 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         throw PSIEXCEPTION("REKS cpreks::assemble_Y: the SI result does not carry the "
                                  "cassette's Hamiltonian and overlap at its dimension.");
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p1 = si::kDampScale;
     constexpr double p2 = si::kDampExponent;
 
     // Pair rows are read per config K_i; a pair is stored once, under the lower
@@ -820,23 +819,32 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         studio::grad::eval_pair_dS_dn_all(win.overlap_ref, cp, fon_cache.data(), fon_deriv, acc);
     };
 
-    // Diagonal values once (damping arguments) and the diagonal derivatives of
-    // every variable, config-major: dHdiag[i * n_var + v], with the variables
-    // each config's diagonal actually responds to.
-    const std::vector<double> Hdiag =
-        config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
+    // Diagonal derivatives of every variable, config-major: dHdiag[i * n_var + v],
+    // dSdiag[i * n_var + v] = dS_KK/dn_v (K = K_i), and the variables each config's
+    // diagonal or norm actually responds to.
+    const std::vector<double> dSdiag =
+        diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
     std::vector<double> dHdiag(static_cast<size_t>(n) * n_var, 0.0);
     std::vector<std::vector<int>> diag_vars(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         double* dHd = dHdiag.data() + static_cast<size_t>(i) * n_var;
+        const double* dSd = dSdiag.data() + static_cast<size_t>(i) * n_var;
         studio::grad::diag_dH_all(si_cassette, si_cassette.K_indices[i], fons, E_L, index,
                                   dC, d2C, dHd);
         for (int v = 0; v < n_var; ++v)
-            if (dHd[v] != 0.0) diag_vars[i].push_back(v);
+            if (dHd[v] != 0.0 || dSd[v] != 0.0) diag_vars[i].push_back(v);
     }
-    // Diagonal overlap derivatives dSdiag[i * n_var + v] = dS_KK/dn_v (K = K_i).
-    const std::vector<double> dSdiag =
-        diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+    // Damping arguments' derivatives once per config: de_cfg[i * n_var + v] = de_i/dn_v =
+    // (dH_ii/dn_v - e_i dS_ii/dn_v) / S_ii.
+    std::vector<double> de_cfg;
+    if (damping_live) {
+        de_cfg.assign(static_cast<size_t>(n) * n_var, 0.0);
+        for (int i = 0; i < n; ++i) {
+            const size_t row = static_cast<size_t>(i) * n_var;
+            for (int v = 0; v < n_var; ++v)
+                de_cfg[row + v] = H_si.inv_S[i] * (dHdiag[row + v] - H_si.e_cfg[i] * dSdiag[row + v]);
+        }
+    }
 
     // Report level 4: the differentiated diagonal against the SI Hamiltonian's, and
     // every dH_KK/dn_v, dS_KK/dn_v against (X_KK(n_v + h) - X_KK(n_v - h)) / 2h.
@@ -848,6 +856,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                     si_cassette.config_overlap_rows(si_cassette.K_indices[i]), cp, at, nullptr);
             return S;
         };
+        const std::vector<double> Hdiag = config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
         for (int i = 0; i < n; ++i) {
             const double h_si = H_si.diag[i];
             if (std::abs(Hdiag[i] - h_si) > 1e-10)
@@ -998,7 +1007,6 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<double> corr_ij(static_cast<size_t>(nT), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
-            const double* dHd_i = dHdiag.data() + static_cast<size_t>(i) * n_var;
             const size_t slot0 = H_si.row_ptr[i], row_len = H_si.row_ptr[i + 1] - slot0;
             size_t k = 0;
             cur.seek_row(si_cassette.K_indices[i]);
@@ -1031,21 +1039,22 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 collect(dH.touched);
                 collect(dS.touched);
                 // Damping chain d(D H)/dn = D dH + H dD with dD = -4 p2 dE^3 D dE',
-                // dE = H_ii - H_jj: the damped element D H is the stored H_ij, so
-                // H dD = H_ij (-4 p2 dE^3 dE').
+                // dE = e_i - e_j, e = H_KK / S_KK, de/dn = (dH_KK - e dS_KK) / S_KK: the
+                // damped element D H is the stored H_ij, so H dD = H_ij (-4 p2 dE^3 dE').
                 double HD = 0.0, dE = 0.0, D = 1.0;
+                const double* de_i = damped ? de_cfg.data() + static_cast<size_t>(i) * n_var : nullptr;
+                const double* de_j = damped ? de_cfg.data() + static_cast<size_t>(j) * n_var : nullptr;
                 if (damped && k <= row_len) {
                     collect(diag_vars[i]);
                     collect(diag_vars[j]);
                     HD = H_si.val[slot];
-                    dE = Hdiag[i] - Hdiag[j];
-                    D = p1 * std::exp(-p2 * dE * dE * dE * dE);
+                    dE = H_si.e_cfg[i] - H_si.e_cfg[j];
+                    D = si::b50_factor(dE);
                 }
-                const double* dHd_j = dHdiag.data() + static_cast<size_t>(j) * n_var;
                 for (int v : pair_vars) {
                     double dH_v = dH.out[v];
                     if (damped)
-                        dH_v = D * dH_v + HD * (-4.0 * p2 * dE * dE * dE * (dHd_i[v] - dHd_j[v]));
+                        dH_v = D * dH_v + HD * (-4.0 * p2 * dE * dE * dE * (de_i[v] - de_j[v]));
                     const double dS_v = dS.out[v];
                     for (int t = 0; t < nT; ++t)
                         Y_t[static_cast<size_t>(t) * y_stride + v] +=
@@ -1426,7 +1435,6 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const int n_active = si_cassette.n_active_orbitals();
     const int nmo = reel.Ca_fock_transform->colspi()[0];
     const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p1 = si::kDampScale;
     constexpr double p2 = si::kDampExponent;
 
     // The cassette's configs read the snapshot of its run sector.
@@ -1456,10 +1464,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                    off, nf, fons, &f_interp, fon_cache.data());
     };
 
-    // Config weights and diagonal energies once; the damping chain of every
-    // damped pair reads its two configs' windows.
+    // Config weights once; the damping chain of every damped pair reads its two
+    // configs' windows.
     const ConfigWeights cw = config_weights(si_cassette, fons, reel.E_L, fon_cache.data());
-    const std::vector<double>& Hdiag = cw.Hdiag;
 
     // Every accumulator of the pair loop is a small dense table with the target
     // innermost (slot * nT + t): a term's nT weights land in one cache line.
@@ -1510,17 +1517,19 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 
                 double D = 1.0;
                 if (damping_live && cur.shape().damped && k_pair <= row_len) {
-                    const double dE = Hdiag[i] - Hdiag[j];
-                    D = p1 * std::exp(-p2 * dE * dE * dE * dE);
-                    // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii - dH_jj)/dtheta --
-                    // diagonal occupation-difference channels of K_i and K_j; the
-                    // damped element D H_KL is the stored H_ij.
+                    const double dE = H_si.e_cfg[i] - H_si.e_cfg[j];
+                    D = si::b50_factor(dE);
+                    // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii / S_ii - dH_jj / S_jj)/dtheta
+                    // (S depends on FONs only) -- diagonal occupation-difference channels of
+                    // K_i and K_j; the damped element D H_KL is the stored H_ij.
                     const double chain = H_si.val[slot] * (-4.0 * p2 * dE * dE * dE);
+                    const double ci = chain * H_si.inv_S[i];
+                    const double cj = chain * H_si.inv_S[j];
                     double* wi = wcfg_t.data() + static_cast<size_t>(i) * nT;
                     double* wj = wcfg_t.data() + static_cast<size_t>(j) * nT;
                     for (int t = 0; t < nT; ++t) {
-                        wi[t] += cc[t] * chain;
-                        wj[t] -= cc[t] * chain;
+                        wi[t] += cc[t] * ci;
+                        wj[t] -= cc[t] * cj;
                     }
                 }
 

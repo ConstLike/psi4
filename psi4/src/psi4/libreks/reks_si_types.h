@@ -147,6 +147,8 @@ struct SIHamiltonian {
 
     int n = 0;
     std::vector<double> diag;
+    std::vector<double> inv_S;   ///< 1 / S_ii, 0 for a configuration of zero norm
+    std::vector<double> e_cfg;   ///< e_i = H_ii / S_ii
     std::vector<size_t> row_ptr;
     std::vector<int, studio::DefaultInitAllocator<int>>       col;
     std::vector<double, studio::DefaultInitAllocator<double>> val;

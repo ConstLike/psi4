@@ -128,6 +128,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     const int n = static_cast<int>(si_cassette.K_indices.size());
     H.n = n;
     H.diag.assign(n, 0.0);
+    H.inv_S.assign(n, 0.0);
+    H.e_cfg.assign(n, 0.0);
     S.reset(n, overlap_blocks(si_cassette, H.row_ptr));
     H.blocks.reset(n, S.blocks);
     H.allocate_pairs();
@@ -145,7 +147,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
 
-    // Diagonal: H[i,i] = sum_L C_L(K_i) E_L, S[i,i] = the config's diagonal overlap rows.
+    // Diagonal: H[i,i] = sum_L C_L(K_i) E_L, S[i,i] = the config's diagonal overlap rows,
+    // e_i = H[i,i] / S[i,i] (0 at S[i,i] = 0).
     // At report level 4, norm_err = max_i |sum_L C_L(K_i) - S[i,i]| (H[i,i] at E_L = 1).
     const bool check_norm = reports(4);
     double norm_err = 0.0;
@@ -162,6 +165,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
         H_diag[i] = E_K;
         const double S_ii = studio::coupling::eval_pair_S(si_cassette.config_overlap_rows(K_i), cp,
                                                           fons, fon_cache.data());
+        H.inv_S[i] = S_ii != 0.0 ? 1.0 / S_ii : 0.0;
+        H.e_cfg[i] = E_K * H.inv_S[i];
         const int c = S.block_of[i];
         const size_t ii = static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i];
         S.tile(c)[ii] = S_ii;
@@ -172,8 +177,8 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
         outfile->Printf("\n  SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = %.3e over %d configs\n",
                         norm_err, n);
 
-    // Off-diagonals: one slot per in-cassette pair; B50 damping uses the diagonal filled
-    // above and the pair's damped flag.
+    // Off-diagonals: one slot per in-cassette pair; damped pairs scale H_ij by
+    // b50_factor(e_i - e_j), e_i = H.e_cfg[i].
     const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
 
     // The pair windows name microstates in the file's ids.
@@ -207,12 +212,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                 double H_ij = studio::coupling::eval_pair_H(
                     win, cp, packs, fons, E_file.data(), x3.data(), *active_eri, fon_cache.data());
 
-                // H_ii, H_jj: written by the earlier loop, already final here.
-                if (b50_active && sh.damped) {
-                    const double dE = H_diag[i] - H_diag[j];
-                    const double dE4 = dE * dE * dE * dE;
-                    H_ij *= kDampScale * std::exp(-kDampExponent * dE4);
-                }
+                if (b50_active && sh.damped) H_ij *= b50_factor(H.e_cfg[i] - H.e_cfg[j]);
 
                 if (k < H.row_ptr[i + 1] - slot0) {
                     H.col[slot0 + k] = j;

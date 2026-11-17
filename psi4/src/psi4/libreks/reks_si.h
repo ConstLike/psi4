@@ -34,6 +34,7 @@
 #include "reks_reel.h"
 #include "psi4/libmints/typedefs.h"
 
+#include <cmath>
 #include <vector>
 
 namespace psi {
@@ -44,9 +45,15 @@ class ActiveEriTiles;
 namespace si {
 
 /// B50 damping of a DFT coupling carried by (pq|rs) alone:
-///   H_ij *= kDampScale * exp(-kDampExponent * (H_ii - H_jj)^4).
+///   H_ij *= b50_factor(e_i - e_j) = kDampScale * exp(-kDampExponent * (e_i - e_j)^4),
+///   e_i = H_ii / S_ii (SIHamiltonian::e_cfg), the energy of configuration i per unit norm.
 inline constexpr double kDampScale = 0.619;
 inline constexpr double kDampExponent = 3.27;
+
+inline double b50_factor(double dE) {
+    const double dE4 = dE * dE * dE * dE;
+    return kDampScale * std::exp(-kDampExponent * dE4);
+}
 
 /// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
 /// coupling window is decoded once and feeds both channels.
