@@ -69,6 +69,28 @@ constexpr double SI_SENTINEL_ENERGY = 1e11;
 constexpr double SI_GHOST_WINDOW = 100.0;
 }  // namespace constants
 
+/// Index of the symmetric pair (p, q), p <= q, of nact orbitals in the row-major upper
+/// triangle: p nact - p (p - 1) / 2 + (q - p).
+inline int pair_index(int p, int q, int nact) { return p * nact - p * (p - 1) / 2 + (q - p); }
+
+/// Symmetric n x n block A (row-major) of the span coordinates v: A_pq = A_qp = v[pair_index(p, q, n) * stride].
+inline void span_to_block(const double* v, int stride, int n, double* A) {
+    size_t b = 0;
+    for (int p = 0; p < n; ++p)
+        for (int q = p; q < n; ++q, ++b) {
+            const double x = v[b * stride];
+            A[static_cast<size_t>(p) * n + q] = x;
+            A[static_cast<size_t>(q) * n + p] = x;
+        }
+}
+
+/// Span coordinates of a symmetric n x n block A (row-major): v[pair_index(p, q, n) * stride] = A_pq, p <= q.
+inline void block_to_span(const double* A, int n, double* v, int stride) {
+    size_t b = 0;
+    for (int p = 0; p < n; ++p)
+        for (int q = p; q < n; ++q, ++b) v[b * stride] = A[static_cast<size_t>(p) * n + q];
+}
+
 /// f(x) = x^e(x), e = 1 - c (x + delta), c = 1/(2(1+delta)), x = n_p*n_q in [0,1].
 /// f = 0 for x <= 0, f = 1 for x >= 1.
 inline double f_interp(double x) {
@@ -125,43 +147,50 @@ inline void lapack_diagonalize(const double* A, int n,
                                std::vector<double>& eigenvalues,
                                std::vector<double>& eigenvectors);
 
-/// Orthonormal basis of range(B^T) for the occupied-virtual block B = M[0:no, no:no+nv]
-/// of a row-major matrix with row pointers Mp: column-pivoted Householder QR of B^T
-/// (nv x no), the rank m read off |R_kk| against a relative tolerance. Q is column-major
-/// nv x no (ld = nv) holding the basis in its leading m columns.
+/// Orthonormal basis Q (column-major, ld = number of rows) in its leading m columns.
 struct OvRangeBasis {
     std::vector<double> Q;
     int m = 0;
 };
 
-inline OvRangeBasis ov_range_basis(const double* const* Mp, int no, int nv) {
+/// Orthonormal basis of the column range of A (column-major nr x nc, ld = nr): column-pivoted
+/// Householder QR, rank m = count of leading |R_kk| above tol(|R_00|). A is overwritten (moved into out.Q).
+template <typename Tol>
+inline OvRangeBasis range_basis(std::vector<double> A, int nr, int nc, Tol&& tol) {
     OvRangeBasis out;
-    out.Q.resize(static_cast<size_t>(nv) * no);
-    for (int o = 0; o < no; ++o)
-        for (int v = 0; v < nv; ++v) out.Q[static_cast<size_t>(o) * nv + v] = Mp[o][no + v];
-    const int kmax = std::min(nv, no);
+    out.Q = std::move(A);
+    const int kmax = std::min(nr, nc);
     if (kmax == 0) return out;
 
-    std::vector<int> jpvt(no, 0);
+    std::vector<int> jpvt(nc, 0);
     std::vector<double> tau(kmax);
     double wkopt = 0.0;
-    C_DGEQP3(nv, no, out.Q.data(), nv, jpvt.data(), tau.data(), &wkopt, -1);
+    C_DGEQP3(nr, nc, out.Q.data(), nr, jpvt.data(), tau.data(), &wkopt, -1);
     int lwork = std::max(1, static_cast<int>(wkopt));
     std::vector<double> work(lwork);
-    C_DGEQP3(nv, no, out.Q.data(), nv, jpvt.data(), tau.data(), work.data(), lwork);
+    C_DGEQP3(nr, nc, out.Q.data(), nr, jpvt.data(), tau.data(), work.data(), lwork);
 
-    const double r00 = std::abs(out.Q[0]);
-    const double tol = std::max(1e-12, 1e-12 * r00 * std::sqrt(static_cast<double>(nv)));
-    while (out.m < kmax && std::abs(out.Q[static_cast<size_t>(out.m) * nv + out.m]) > tol)
-        ++out.m;
+    const double t = tol(std::abs(out.Q[0]));
+    while (out.m < kmax && std::abs(out.Q[static_cast<size_t>(out.m) * nr + out.m]) > t) ++out.m;
 
     if (out.m > 0) {
-        C_DORGQR(nv, out.m, out.m, out.Q.data(), nv, tau.data(), &wkopt, -1);
+        C_DORGQR(nr, out.m, out.m, out.Q.data(), nr, tau.data(), &wkopt, -1);
         lwork = std::max(1, static_cast<int>(wkopt));
         work.resize(lwork);
-        C_DORGQR(nv, out.m, out.m, out.Q.data(), nv, tau.data(), work.data(), lwork);
+        C_DORGQR(nr, out.m, out.m, out.Q.data(), nr, tau.data(), work.data(), lwork);
     }
     return out;
+}
+
+/// range_basis of B^T (nv x no), B = M[0:no, no:no+nv] the occupied-virtual block of a
+/// row-major matrix with row pointers Mp; tolerance max(1e-12, 1e-12 |R_00| sqrt(nv)).
+inline OvRangeBasis ov_range_basis(const double* const* Mp, int no, int nv) {
+    std::vector<double> Bt(static_cast<size_t>(nv) * no);
+    for (int o = 0; o < no; ++o)
+        for (int v = 0; v < nv; ++v) Bt[static_cast<size_t>(o) * nv + v] = Mp[o][no + v];
+    return range_basis(std::move(Bt), nv, no, [nv](double r00) {
+        return std::max(1e-12, 1e-12 * r00 * std::sqrt(static_cast<double>(nv)));
+    });
 }
 
 /// Diagonalize a real symmetric matrix stored by its blocks. Each block's eigenvectors,
@@ -798,6 +827,25 @@ inline void generalized_diagonalize(std::vector<double>&& H_in, int n,
             eigenvectors[static_cast<size_t>(idx[r]) * n_out + na + kn] =
                 s_evecs.block_row(c, r, b)[lc];
     }
+}
+
+/// In-place LU of the n x n matrix A (DGETRF, pivots ipiv) and rcond = reciprocal 1-norm
+/// condition number of A (DGECON); rcond = 0 when A is exactly singular (info > 0).
+/// Returns the DGETRF info.
+inline int lu_rcond(int n, double* A, int* ipiv, double& rcond) {
+    double anorm = 0.0;
+    for (int j = 0; j < n; ++j) {
+        double s = 0.0;
+        for (int i = 0; i < n; ++i) s += std::abs(A[static_cast<size_t>(j) * n + i]);
+        anorm = std::max(anorm, s);
+    }
+    rcond = 0.0;
+    const int info = C_DGETRF(n, n, A, n, ipiv);
+    if (info > 0) return info;
+    std::vector<int> iwork(static_cast<size_t>(n));
+    std::vector<double> work(4 * static_cast<size_t>(n));
+    C_DGECON('1', n, A, n, anorm, &rcond, work.data(), iwork.data());
+    return info;
 }
 
 }  // namespace reks

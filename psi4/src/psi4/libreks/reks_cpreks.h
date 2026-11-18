@@ -34,13 +34,17 @@
 #include "reks_grad_arch.h"
 #include "reks_reel.h"
 #include "reks_scf.h"
+#include "reks_si.h"
 #include "reks_stage.h"
 #include "reks_xc.h"
+#include "psi4/libmints/matrix.h"
+#include "psi4/libqt/qt.h"
 
 #include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -51,6 +55,7 @@ class JK;
 namespace reks {
 
 class ActiveEriTiles;
+struct LowdinFactor;
 
 /// CP-REKS coupled-perturbed response: FON and orbital-rotation Lagrange
 /// multipliers for state and residual-NAC targets (Y/X assembly, batched
@@ -76,6 +81,12 @@ void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, i
                              double scale, std::vector<double>& out, std::vector<double>& dC,
                              std::vector<double>& d2C);
 
+/// The relax fold of a target: W[L] += sum_r y1[r] dC^{K_prim(r)}_L/dn_r over the relax variables vars[r]
+/// (primary[r] = K_prim(r)), relax_weight_derivs_add per r with y1[r] != 0.
+void add_relax_fold(const std::vector<studio::Cassette>& relax_pools, const std::vector<int>& primary,
+                    const std::vector<FonVar>& vars, const std::vector<studio::FONSnapshot>& fon_state,
+                    const std::vector<double>& y1, std::vector<double>& W);
+
 /// Response of the environment terms to the SA FON variables of one CP-REKS run, over the
 /// deck's SA variables (deck.sa_vars order: gen-major, then the order within a gen), pinned
 /// ones included:
@@ -89,12 +100,16 @@ struct EnvKernel {
     int n() const { return static_cast<int>(rows.size()); }
 };
 
-/// EnvKernel of the deck's SA variables at the SA weights of fon_state: ONE kernel call of each
-/// term for all variables. frame arrives without the FON channel (df, n_fon), which is set here.
+/// EnvKernel of the deck's SA variables at the SA weights of fon_state (KernelBasis::diagonal of df):
+/// ONE kernel call of each term for all variables. frame arrives without the FON channel (df, n_fon), which is set here.
 EnvKernel build_env_kernel(EnvFrame frame,
                            const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::FONSnapshot>& fon_state);
+
+/// df[k * n_active + i] = df_i/dn_k = sum_L (dC^SA_L/dn_k) (n^a_{L,i} + n^b_{L,i}) of each SA variable k.
+std::vector<double> sa_occupation_derivs(const studio::Cassette& sa_cassette, const std::vector<FonVar>& vars,
+                                         const std::vector<studio::FONSnapshot>& fon_state);
 
 /// The FON block of the CP-REKS response: the run's variable lists with the
 /// SA-side Hessian H_nn (dense over the free SA variables) and the fon_relax
@@ -183,6 +198,10 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// cassette's run sector s; the pair derivatives reach the SA and relax variables
 /// of sector s (sa_cassette supplies the geminal widths of the variable index).
 /// fock_act_row/fock_act: the active blocks of each microstate's MO Fock of both spins.
+/// n_y: Y_m is formed for the first n_y listed targets; the rest return zero Y_m (their dS_rows only).
+/// dS_rows (optional): per target its dES channel alone over the same flat range,
+/// sum_K w_KK dS_KK/dn_v + sum_{K<L} w_KL dS_KL/dn_v (= c^T (dS/dn_v) c for bra = ket = c).
+/// retained (optional): the Lowdin factor of the retained range of sir's overlap, built from sir when null.
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
@@ -194,13 +213,21 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& fock_act_row,
                                             const std::vector<double>& fock_act,
                                             const ActiveEriTiles& active_eri,
-                                            double hf_exchange_fraction);
+                                            double hf_exchange_fraction,
+                                            int n_y,
+                                            std::vector<std::vector<double>>* dS_rows = nullptr,
+                                            const LowdinFactor* retained = nullptr);
 
 /// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA
 /// coupling): y1 = -J^{-T} Y[relax]. Y is the flat assemble_Y vector; returns
 /// y1 of length n_relax (empty when the run has no relax variables).
 std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
                                             const std::vector<double>& Y);
+
+/// dG_r/dn_sa: the relax Jacobian rows of every relax variable over the SA variables of its own sector,
+/// row-major n_relax x n_sa (relax_pools[s] the pool fon_relax used in sector s).
+std::vector<double> relax_sa_rows(const FonSystem& fsys, const std::vector<studio::Cassette>& relax_pools,
+                                  const studio::Reel& reel);
 
 /// The FON side of one target's response RHS: Y (assemble_Y with the relax
 /// forcing y1 . dG/dn_sa folded into its SA block) and the relax multipliers y1.
@@ -214,13 +241,13 @@ struct FonRhs {
 /// order; for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
 /// relax Jacobian rows over the SA variables of the relax variable's sector, same
 /// policy as J). Each target indexes its own entry of si_cassettes; si_results is
-/// in the same order; relax_pools[s] is the pool fon_relax used in sector s.
+/// in the same order; dG_sa = relax_sa_rows of the run.
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
                                      const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
-                                     const std::vector<studio::Cassette>& relax_pools,
+                                     const std::vector<double>& dG_sa,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
@@ -333,6 +360,32 @@ struct CarrierAggregates {
     }
 };
 
+/// Row layout of a crew-row Lagrangian Fock: an n_p x nmo matrix (n_p = Ncore + n_active) whose row r
+/// holds MO row u, r = u for a core orbital and Ncore + i for active orbital i = active_mo_indices[i];
+/// virtual rows are zero and not stored.
+struct CrewRows {
+    int n_p = 0;
+    std::vector<int> row_of;  ///< MO -> stored row, -1 for a virtual orbital (length nmo)
+
+    CrewRows(int nmo, int Ncore, const std::vector<int>& active_mo_indices)
+        : n_p(Ncore + static_cast<int>(active_mo_indices.size())), row_of(static_cast<size_t>(nmo), -1) {
+        for (int u = 0; u < Ncore; ++u) row_of[u] = u;
+        for (size_t i = 0; i < active_mo_indices.size(); ++i) row_of[active_mo_indices[i]] = Ncore + static_cast<int>(i);
+    }
+    /// Zero n_p x nmo matrix.
+    SharedMatrix make(const std::string& name) const {
+        return std::make_shared<Matrix>(name, n_p, static_cast<int>(row_of.size()));
+    }
+    /// Element (u, w) of the full MO matrix the crew rows M stand for.
+    double at(const Matrix& M, int u, int w) const { return row_of[u] >= 0 ? M.get(0, row_of[u], w) : 0.0; }
+    /// full[u][:] += M[row_of[u]][:] over the stored rows.
+    void add_to(const Matrix& M, Matrix& full) const {
+        const int nmo = static_cast<int>(row_of.size());
+        for (int u = 0; u < nmo; ++u)
+            if (row_of[u] >= 0) C_DAXPY(nmo, 1.0, M.pointer(0)[row_of[u]], 1, full.pointer(0)[u], 1);
+    }
+};
+
 /// X_m of one target over the rotation space, without the potential-response
 /// (kernel) channel. X holds the occupation-difference channel (diagonal +
 /// off-diagonal E + damping chain) and the carrier rotation entries of the
@@ -341,8 +394,8 @@ struct XResult {
     std::vector<double> X;                ///< X_m[pq] = d(c^T H c)/dtheta_pq
                                           ///< (transition column:
                                           ///< d(c_bra^T H c)/dtheta_pq), absolute
-    SharedMatrix M_value;                 ///< value-channel Lagrangian Fock (MO),
-                                          ///< crew rows (1/2) M_Delta^T; X = -2 x antisym.
+    SharedMatrix M_value;                 ///< value-channel Lagrangian Fock, CrewRows layout
+                                          ///< (n_p x nmo), (1/2) M_Delta^T; X = -2 x antisym.
     CarrierAggregates carriers;
     /// Per-microstate weights of the occupation-difference channel over the
     /// global L space (n_total of the SA cassette; zero beyond the SI pool).
@@ -352,10 +405,10 @@ struct XResult {
 /// Orbital source of a residual-NAC column as a response target: M_active is the
 /// N_act x N_act antisymmetric block M of the ordered adiabatic transition 1-RDM.
 ///   X = -vec(M) over the active p < q rotations,
-///   M_value = M / 4 at the active MO block (crew rows, X = -2 antisym(M_value)),
+///   M_value = M / 4 at the active MO block (CrewRows layout, X = -2 antisym(M_value)),
 ///   W_L = 0 over the n_total global microstates, no carriers.
 /// With the FON RHS Y = -w the column solves A z = vec(M) - Omega H_nn^{-1} w[sa].
-XResult residual_source(const RotationSpace& rot, int nmo,
+XResult residual_source(const RotationSpace& rot, int nmo, int Ncore,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<double>& M_active, int n_total);
 
@@ -368,23 +421,28 @@ XResult residual_source(const RotationSpace& rot, int nmo,
 /// rows[p] are the XC class rows (n_p x nmo) of pattern p (MicrostateXC::compute_patterns;
 /// null at sa_full; a target's rows carry its XC carrier rows, XResult::carriers) and
 /// ao_xc the (1 + Na) full AO XC class matrices of sa_full; both empty for HF content.
+/// [fold[l]] = XResult::W_L of fold column l of the SI-state polarizer (PolarizerFold).
 struct FockPatternBook {
     std::vector<std::vector<double>> W;
     int sa_full = -1;
     std::vector<int> omega;
     std::vector<int> targets;
+    std::vector<int> fold;
     std::vector<SharedMatrix> rows;
     std::vector<SharedMatrix> ao_xc;
 };
 
 /// The weights of every pattern (rows/ao_xc left empty). xrs / rhs are the
-/// solve-deck targets' XResults and FON RHS, in deck order.
+/// solve-deck targets' XResults and FON RHS, in deck order; fold the fold columns', each with its relax
+/// fold sum_r fold_y1[f][r] dC^{K_prim(r)}_L/dn_r (fold_y1 empty or one n_relax vector per fold column).
 FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const studio::Cassette& sa_cassette,
                                     const std::vector<studio::Cassette>& relax_pools,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
-                                    const std::vector<FonRhs>& rhs);
+                                    const std::vector<FonRhs>& rhs,
+                                    const std::vector<XResult>& fold = {},
+                                    const std::vector<std::vector<double>>& fold_y1 = {});
 
 /// The Reel JK cache elements the exchange policy uses, each transformed to the full
 /// MO basis once (nmo x nmo): every weighted Fock of the response is a scalar
@@ -428,6 +486,18 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 /// element from sir (the cassette's SI result). The Fock channel reads the JK part
 /// of the microstate Focks through the MO cache under the exchange policy pol; its
 /// XC part is a carrier row of the target's pattern (FockPatternBook::rows).
+///
+/// damping (non-null, B50 live): Na results appended after the targets, the orbital derivative of the damping
+/// chain of the SI-state polarizer's density along the span direction b(p, p): with
+/// g_b = sum_damped 2 c_i c_j H_ij l(Delta_ij) dA_ij,b (polarizer_walk), l = d ln b50 / dDelta,
+///   dg_b/dtheta|_connection-free = sum_i Dr[i][p] de_i/dtheta + sum_damped 2 c_i c_j l dA_ij,p D_ij du_ij/dtheta,
+/// i.e. config weights inv_S_i Dr[i][p] on H_ii and pair weights 2 c_i c_j l dA_ij,p on the damped value at fixed
+/// factor D_ij (no chain of its own); dA_ij,p = inv_S_i Rd[i][p] - inv_S_j Rd[j][p].
+struct DampingChainInput {
+    const double* c = nullptr;   ///< c_P (n)
+    const double* Rd = nullptr;  ///< n x Na, config-diagonal span rows (polarizer_walk)
+    const double* Dr = nullptr;  ///< n x Na, damping rows dg/de_i (polarizer_walk)
+};
 std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const std::vector<int>& target_idx,
                                 const RotationSpace& rot,
@@ -439,7 +509,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const scf::FockExchangePolicy& pol,
                                 int Ncore,
                                 const std::vector<int>& active_mo_indices,
-                                double hf_exchange_fraction);
+                                double hf_exchange_fraction,
+                                const DampingChainInput* damping = nullptr);
 
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
 /// (core block then the active orbitals). Every consumer reads n_p x nmo rows
@@ -489,6 +560,118 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const std::vector<int>& active_mo_indices,
                                    const scf::FockExchangePolicy& pol);
 
+/// What the SI-state polarizer P adds to the response, shared by every column.
+/// The environment change of a column is kappa = Delta_theta(Z) + E . beta' over the span E_b (b < n_b),
+///   beta' = d_n(y) + sigma + Pi r,   r = g(K kappa) = w + M beta',   lambda = Lambda0 r,
+///   w = g(K Delta_theta(Z)),  d_n(y) = Dn y (span coordinates of dD_SA/dn . y),
+///   Pi = 2 Q^T Lambda0 + X + D_m Y_m,  B = (1 - Pi M)^-1:  beta' = B (d_n(y) + sigma + Pi w).
+/// Relax multipliers (relax rows): y1 = y1_0 + Y_m r,  Y_m = -J^-T U^r_m,
+///   U^r_m[:, b] = 2 Phi_m^T Lambda0 e_b + dQ_m[:, b] - s_m G_P[b],  D_m[:, r] = span coordinates of the relax
+///   constraint density d rho^(K_prim(r))/dm_r - (dS_KK/dm_r) rho_pol.
+/// The normalization term (d rho_P/dp)^T K kappa - <rho_P, K kappa> s_p reads only the span: the core parts
+/// 2 s_p <D_core, K kappa> of both cancel, leaving dQ_p . r - s_p G_P . r (G_P the span coordinates of rho_P).
+/// Fold column f carries the coefficient (T r)_f: sum_f T[f, b] (fold column f) = 2 Gamma[Lambda0 e_b, c_P]
+/// + sum_r Y_m[r, b] (relax pattern r); column f = transition columns (bra V e_l, ket c_P, E_P) of the range
+/// basis V of Lambda0 combined with the relax patterns dC^(K_prim(r))/dm_r (weights y1[f]), compressed to the
+/// rank of [2 V^T Lambda0; Y_m].
+/// Its rows in the (theta | SA FON) equations, per span direction b:
+///   U^r[:, b]    = sum_f T[f, b] (fold column f: theta rows | SA FON rows) + [0 | dQ[:, b] - s G_P[b]],
+///   U^beta[:, b] = [R_theta(K E_b) | 0];
+///   Ueff = U^r (1 + M B Pi) + U^beta B Pi  (acts on w),  Usig = U^r M B + U^beta B  (acts on sigma and Dn y).
+/// The FON Schur fold reads Omega_L = Omega + Usig_theta Dn and B_ss = H_nn + Usig_n Dn (nonsymmetric).
+struct PolarizerFold {
+    int n_b = 0;
+    int n_l = 0;
+    int n_sa = 0;
+    std::vector<XResult> columns;         ///< fold columns: W_L, carriers, M_value (X released into Ueff_th)
+    std::vector<std::vector<double>> y1;   ///< relax weights of each fold column (n_relax each; empty: none)
+    std::vector<SharedMatrix> M_kernel;    ///< carrier-kernel crew rows per fold column (null without carriers)
+    std::vector<double> T;                 ///< n_l x n_b
+    std::vector<SharedMatrix> span_rows;   ///< rows of K E_b on the polarizer window, G_P-scaled (CrewRows layout)
+    std::vector<double> M, Pi, B;          ///< n_b x n_b
+    std::vector<double> Dn;                ///< n_b x n_sa
+    std::vector<std::vector<double>> sigma;    ///< span coordinates of each solve column's source (n_b each)
+    std::vector<double> Ueff_th;           ///< n_b x n_rot (row c: the theta part of column c)
+    std::vector<double> Ueff_n;            ///< n_sa x n_b
+    std::vector<std::vector<double>> omega_L;  ///< n_sa x n_rot
+    std::vector<double> Bss_lu;            ///< LU (row-major DGETRF) of B_ss on the SA sum-facet tangents
+    std::vector<int> Bss_piv;
+    double rcond = -1.0;                   ///< 1-norm reciprocal condition number of 1 - Pi M (DGECON)
+};
+
+/// The inputs of build_polarizer_fold at the SI-state polarizer P (cassette of P, root P, vector c_P).
+///   Q, Lambda0: n_SI x n_b (polarizer walk, si::polarizer_response); X: n_b x n_b; dQ: n_sa x n_b, the rows
+///   c_P^T (dR_b/dn_v) c_P of the free SA variables; span: kernel_images of the span (rows, act = M); s: SA rows
+///   of the dES channel at bra = ket = c_P; gP: span coordinates of G_P; Dn: n_b x n_sa; Pi_m = D_m Y_m (n_b x n_b);
+///   columns / Y / y1 / T: the fold columns (theta rows, SA FON rows, relax weights) and their coefficients.
+struct PolarizerFoldInput {
+    int n_b = 0;
+    std::vector<double> Q, Lambda0, X, dQ, T, s, gP, Dn, Pi_m;
+    std::vector<double> M;  ///< n_b x n_b span kernel, M[a][b] = <E_a, K E_b> = span.act[b][a]
+    EnvRows span;
+    std::vector<XResult> columns;
+    std::vector<std::vector<double>> Y, y1;
+    si::PolarizerResponse response;  ///< Lambda0 with its near partners and conditioning
+};
+
+/// The PolarizerFoldInput of root `root` of SI cassette `cassette` (si_cassette, its SI result sir with pair
+/// slots and every retained root; Davidson path: the computed roots) at the polarizer of frame: one final
+/// polarizer walk over the response variables of the cassette's sector (relax FONs included); one env_response
+/// over the n_b span densities (kernel_images); si::polarizer_response (tol: complement solve, degen_tol: near
+/// partners); the range basis of Lambda0 (DGEQP3, rank at roundoff); the fold deck -- the column bra = ket = c_P
+/// for the dES channel s and the transition columns (bra V e_l, ket c_P, E_P) -- through assemble_Y (reads
+/// reel.fock_act) and assemble_X; with relax variables of the sector the relax correction Y_m, Pi_m and the merged
+/// fold columns (PolarizerFold). relax_pools[s]: the pool fon_relax used in sector s; dG_sa: relax_sa_rows.
+PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
+                                   int cassette,
+                                   int root,
+                                   const FonSystem& fsys,
+                                   const RotationSpace& rot,
+                                   const studio::Cassette& si_cassette,
+                                   const studio::Cassette& sa_cassette,
+                                   const std::vector<studio::Cassette>& relax_pools,
+                                   const std::vector<double>& dG_sa,
+                                   const reks::SIResult& sir,
+                                   const studio::Reel& reel,
+                                   const EnvFrame& frame,
+                                   const FockCacheMO& cache,
+                                   const scf::FockExchangePolicy& pol,
+                                   int Ncore,
+                                   const std::vector<int>& active_mo_indices,
+                                   const ActiveEriTiles& active_eri,
+                                   double hf_exchange_fraction,
+                                   double tol,
+                                   double degen_tol);
+
+class AEffEngine;
+
+/// Completes the fold columns (class rows of book.fold, carrier kernel through A) and forms every matrix of
+/// PolarizerFold; one DGETRF + DGECON of 1 - Pi M and one DGETRF of B_ss. cache: the MO Fock cache of the run.
+/// sigma (env_source_coords of the solve columns) is kept; the RHS correction Usig sigma_t is applied to every
+/// solve column here (xrs[t].X, rhs[t].Y[sa]), Usig formed per rotation block and not stored.
+PolarizerFold build_polarizer_fold(PolarizerFoldInput in,
+                                   const AEffEngine& A,
+                                   const FonSystem& fsys,
+                                   const FockPatternBook& book,
+                                   const FockCacheMO& cache,
+                                   const studio::Cassette& sa_cassette,
+                                   const scf::FockExchangePolicy& pol,
+                                   int Ncore,
+                                   const std::vector<int>& active_mo_indices,
+                                   std::vector<std::vector<double>> sigma,
+                                   std::vector<XResult>& xrs,
+                                   std::vector<FonRhs>& rhs);
+
+/// Active block (row-major Na x Na) of dGamma = Gamma[W] - s D_pol + (1/2) sum of the carriers' A of a pattern W
+/// (global L space), s = sum_L W_L: diag(g_i) - s G_pol (+ carriers); the core parts cancel.
+std::vector<double> env_source_block(const studio::Cassette& sa_cassette, const std::vector<double>& W,
+                                     const CarrierAggregates* carriers, const EnvFrame& frame);
+
+/// Span coordinates sigma_t of the source dGamma_t of every solve column t (pattern book.W[book.targets[t]],
+/// carriers xrs[t].carriers).
+std::vector<std::vector<double>> env_source_coords(const FockPatternBook& book, const std::vector<XResult>& xrs,
+                                                   const studio::Cassette& sa_cassette, const EnvFrame& frame);
+
 /// Matrix-free SA response operator A_eff = A - Omega H_nn^{-1} Omega^T
 /// over the full rotation space, absolute convention, plus the
 /// carrier-kernel RHS channel. Precomputes every target-independent piece
@@ -523,6 +706,8 @@ class AEffEngine {
     /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
     /// RowJK round serves every column. Bs receives the B(Y) matrices the
     /// fold read (one per column); applied to a converged Z it is B(Z).
+    /// With a polarizer fold: A_eff Y = A Y + Ueff_th w - Omega_L B_ss^{-1} Omega_R(Y),
+    /// Omega_R(Y) = Omega^T Y + Ueff_n w, w the span image of the column's kernel call.
     std::vector<std::vector<double>> apply_block(
         const std::vector<std::vector<double>>& Ys,
         std::vector<SharedMatrix>& Bs) const;
@@ -531,9 +716,30 @@ class AEffEngine {
     /// along each antisymmetric Y: row-class rows of the 1e commutators
     /// [G, Yt] + the 2e trial-density kernel rows. One RowJK round for all
     /// Ys (the per-(L,spin) trial slots are Y-independent; only the left
-    /// factors differ per column).
+    /// factors differ per column). span (non-null, environment terms): per
+    /// column the span image w (EnvRows::act) of the same kernel call.
     std::vector<SharedMatrix> lagrangian_fock_B_block(
-        const std::vector<std::vector<double>>& Ys) const;
+        const std::vector<std::vector<double>>& Ys,
+        std::vector<std::vector<double>>* span = nullptr) const;
+
+    /// SI-state polarizer (null: the SA polarizer).
+    void set_polarizer_fold(std::shared_ptr<PolarizerFold> fold) { fold_ = std::move(fold); }
+    const PolarizerFold* polarizer_fold() const { return fold_.get(); }
+    /// Frees the operator rows of the polarizer fold (Ueff_th, Omega_L, kernel rows of the span, fold columns)
+    /// once the solve has merged them into its columns; the sizes and matrices of n_b stay.
+    void release_polarizer_rows();
+    /// Span image w (n_b values) of the column whose B(Y) the last apply_block returned; zeros for any other
+    /// matrix.
+    std::vector<double> span_image(const SharedMatrix& B) const;
+    /// (FON block)^{-1} b over the free SA variables: H_nn, or B_ss with a polarizer fold.
+    std::vector<double> fon_solve(const std::vector<double>& b) const;
+    /// Theta row of FON variable v in the Schur fold: Omega_v, Omega_L[v] with a polarizer fold.
+    const std::vector<double>& omega_left(int v) const { return fold_ ? fold_->omega_L[v] : omega_[v]; }
+    /// FON rows of the operator on Y: Omega^T Y, plus Ueff_n w of the span image w with a polarizer fold.
+    std::vector<double> fon_rows(const std::vector<double>& Y, const std::vector<double>& span) const;
+    /// Environment kernel use of lagrangian_fock_B_block: densities and env_response calls.
+    long long env_densities() const { return env_densities_; }
+    int env_calls() const { return env_calls_; }
 
     /// Pulay correction of the Z channel: delta = [Zt, B0] with
     /// B0 the class-row crew matrix at C^SA weights (core rows of G_tot,
@@ -556,7 +762,7 @@ class AEffEngine {
     std::vector<double> omega_dot(const std::vector<double>& Y) const;
 
     /// Omega_v[t] = d2E_SA/dn_v dtheta_t, absolute.
-    double omega_at(int v, int t) const { return omega_[v][t]; }
+    const std::vector<double>& omega_row(int v) const { return omega_[v]; }
 
     /// Preconditioner diagonal: |exact 1e + Schur-fold diagonal of A_eff|
     /// per rotation pair, floored (the 2e channel is left out; never used
@@ -598,6 +804,11 @@ class AEffEngine {
     bool kernel_xc_ = false;               ///< the book carries XC pattern rows
     const EnvKernel* env_ = nullptr;       ///< environment terms; null = none
     SharedMatrix env_window_;              ///< f_u C_occ[:, u] of the environment frame (nso x n_p)
+    std::shared_ptr<PolarizerFold> fold_;  ///< SI-state polarizer; null = the SA polarizer
+    /// Span images of the columns of the last apply_block, keyed by their B(Y).
+    mutable std::vector<std::pair<const Matrix*, std::vector<double>>> last_span_;
+    mutable long long env_densities_ = 0;
+    mutable int env_calls_ = 0;
 
     /// Every global microstate L (catalog + extras) as occupation strings over
     /// the active window: the f_xc base densities, indexed by L.
@@ -675,7 +886,7 @@ struct TargetSolution {
     std::vector<double> y1;
     CarrierAggregates carriers;
     std::vector<double> W_L; ///< value-channel microstate weights (XResult::W_L)
-    SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows
+    SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows, CrewRows layout (n_p x nmo)
     SharedMatrix M_kernel;   ///< carrier-kernel crew rows; null without carriers
     SharedMatrix B;          ///< B(Z): Lagrangian-Fock Jacobian rows along Z (Jacobian form)
     int solve_applies = 0;   ///< this target's columns in the A_eff applies
@@ -704,7 +915,11 @@ struct TargetSolution {
 /// With environment terms (env not null) one kernel call per term serves every target:
 /// the density dGamma_t = Gamma_t - s_t D of target t (Gamma_t: the occupations of its
 /// pattern plus the active pair densities of its Fock carriers, s_t = sum_L W^t_L) gives
-/// rows folded like the class rows and a FON channel added to Y[sa].
+/// rows folded like the class rows and a FON channel added to Y[sa]. With a polarizer fold on A
+/// (SI-state polarizer) no kernel call is made here: the span coordinates sigma_t of dGamma_t entered
+/// X and Y[sa] at build_polarizer_fold, the FON Schur fold reads Omega_L and B_ss, and after the solve each
+/// column gains its fold-column combination (lambda pattern, relax weights, damping-chain rows with the Xi part
+/// of its density) and its state-P rows (PolarizerFold).
 std::vector<TargetSolution> solve_targets(
     const RotationSpace& rot,
     const FonSystem& fsys,

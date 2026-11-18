@@ -29,7 +29,9 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -388,6 +390,36 @@ inline void eval_weight_mixed_deriv(const BlockPools& bp, int64_t cell_off, int 
 
 // Off-diagonal SI coupling evaluators (H_ij, S_ij).
 namespace coupling {
+
+/// The Hamiltonian terms of one SI coupling pair in window order, each with its weight
+/// w = c_t * prod(FONs_t): on_e(w, L, term) per microstate-energy term (L a file microstate id),
+/// on_3(w, term) per three-orbital term (term.index = threeorb_index row), on_4(w, term) per
+/// four-orbital term; term carries the coefficient and the FON window. on_4 = nullptr skips the
+/// four-orbital channel.
+template <class OnE, class On3, class On4>
+inline void for_each_pair_H_term(const PairValues& win, const CouplingPools& cp, const SelectorPacks& packs,
+                                 const FONSnapshot& fons, const double* fon_cache, OnE&& on_e, On3&& on_3,
+                                 On4&& on_4) {
+    auto fonp = [&](int64_t off, int n) {
+        return fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, off, n, fons, &f_interp,
+                           fon_cache);
+    };
+    const int n_e = win.msenergy_ref.n / 2;  // (L, value id) per element
+    for (int t = 0; t < n_e; ++t) {
+        const ValTerm e = cp.val(cp.msenergy_value, win.msenergy_ref[2 * t + 1]);
+        on_e(e.coeff * fonp(e.fon_off, e.fon_n), win.msenergy_ref[2 * t], e);
+    }
+    for (int t = 0; t < win.threeorb_ref.n; ++t) {
+        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb, win.threeorb_ref[t]);
+        on_3(f.coeff * fonp(f.fon_off, f.fon_n), f);
+    }
+    if constexpr (!std::is_same_v<std::decay_t<On4>, std::nullptr_t>) {
+        for (int t = 0; t < win.fourorb_ref.n; ++t) {
+            const FourOrbTerm g = gather_fourorb(cp, packs.fourorb, win.fourorb_ref[t]);
+            on_4(g.coeff * fonp(g.fon_off, g.fon_n), g);
+        }
+    }
+}
 
 /// H_ij = <K_i|H|K_j> off-diagonal SI-Hamiltonian element. `win` carries the pair's
 /// three Hamiltonian value channels (msenergy, threeorb, fourorb), read through the

@@ -1735,6 +1735,8 @@ void export_mints(py::module& m) {
              }),
              "name"_a, "potential"_a, "kernel"_a = nullptr, "vertical_kernel"_a = nullptr, "gradient"_a = nullptr)
         .def_readonly("name", &EnvironmentTerm::name, "Name of the term")
+        .def_readonly("bytes_per_density", &EnvironmentTerm::bytes_per_density,
+                      "Working memory per density of a kernel batch beyond X and (dV/dD) X, in bytes")
         .def_readonly("potential", &EnvironmentTerm::potential, "potential(D) -> (U[D], V[D])")
         .def_readonly("kernel", &EnvironmentTerm::kernel,
                       "kernel(D, [X]) -> [(dV/dD) X] at the density D for a batch of density changes; None if absent")

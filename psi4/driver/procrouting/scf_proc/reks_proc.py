@@ -323,6 +323,7 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
             "was written with the other PUREAM setting. Use the PUREAM of the source calculation.")
 
     window = core.get_option('SCF', 'GUESS_ACTIVE_WINDOW')
+    swaps = []
     if window:
         dest = scf_wfn.get_active_mo_indices()
         swaps = _window_to_swaps(window, dest, old_wfn.nalpha(), Ca_in.coldim()[0])
@@ -465,6 +466,55 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
             core.print_out(
                 "  REKS READ: saved wavefunction has no FON slot; "
                 "falling back to default (cold-start convergence expected)\n")
+        _transport_env_state(scf_wfn, old_wfn, pCa, swaps)
+
+
+_ENV_STATE_ARRAYS = ("REKS ENV STATE ACTIVE DENSITY", "REKS ENV STATE VECTOR", "REKS ENV STATE META")
+
+
+_ENV_STATE_SPAN_MIN = 0.9
+
+
+def _transport_env_state(scf_wfn, old_wfn, Ca_guess, swaps):
+    """Hand the SI-state polarizer of a saved REKS run to scf_wfn.guess_env_state.
+
+    G_P is the active block of rho_P on the saved active orbitals C_old,act, c_P the SI vector of the polarizer
+    over the configurations of its cassette. M = C_old,act^T S(old, new) C_guess,act. The guess active orbitals
+    continue the saved ones when no GUESS_ACTIVE_WINDOW swap was applied and every column i has its largest
+    |M_ij| at j = i with M_ii > 0: G_P and c_P are passed as they are. Otherwise the configurations no longer
+    continue (c_P dropped) and G_P is projected onto the guess active orbitals, G = M^T G_P M (the active block
+    of C_old,act G_P C_old,act^T); G is the first polarizer when the two active spans coincide (smallest
+    singular value of M >= _ENV_STATE_SPAN_MIN), else only the reference of the density selection of P.
+    """
+    arrays = old_wfn.array_variables()
+    if not all(name in arrays for name in _ENV_STATE_ARRAYS):
+        return
+    G = np.asarray(arrays[_ENV_STATE_ARRAYS[0]].np)
+    vec = arrays[_ENV_STATE_ARRAYS[1]]
+    meta = arrays[_ENV_STATE_ARRAYS[2]]
+    act = list(scf_wfn.get_active_mo_indices())
+    n_e = int(round(old_wfn.scalar_variable("REKS N ACTIVE ELECTRONS")))
+    old_ncore = (old_wfn.nalpha() + old_wfn.nbeta() - n_e) // 2
+    old_act = list(range(old_ncore, old_ncore + int(round(old_wfn.scalar_variable("REKS N ACTIVE ORBITALS")))))
+    if len(old_act) != len(act) or G.shape != (len(act), len(act)):
+        core.print_out("  REKS READ: SI-state polarizer not transported (another active space)\n")
+        return
+
+    S12 = np.asarray(core.MintsHelper(old_wfn.basisset()).ao_overlap(old_wfn.basisset(), scf_wfn.basisset()).np)
+    C_old = np.asarray(old_wfn.Ca_subset("SO", "ALL").np)[:, old_act]
+    M = C_old.T @ S12 @ np.asarray(Ca_guess.np)[:, act]
+    if not swaps and all(int(np.argmax(np.abs(M[i]))) == i and M[i, i] > 0.0 for i in range(len(act))):
+        scf_wfn.guess_env_state(core.Matrix.from_array(G), vec, meta, True)
+        core.print_out("  REKS READ: SI-state polarizer transported (active density, SI vector)\n")
+        return
+
+    span = float(np.linalg.svd(M, compute_uv=False).min())
+    first = span >= _ENV_STATE_SPAN_MIN
+    scf_wfn.guess_env_state(core.Matrix.from_array(M.T @ G @ M), None, meta, first)
+    reason = "GUESS_ACTIVE_WINDOW" if swaps else "the guess active orbitals do not continue the saved ones"
+    core.print_out(f"  REKS READ: SI-state polarizer transported as its density projected on the guess active "
+                   f"orbitals ({reason}; smallest active overlap singular value {span:.6f}: "
+                   f"{'first polarizer' if first else 'reference of the selection only'}); SI vector dropped\n")
 
 
 def missing_restart_error(name, read_filename):

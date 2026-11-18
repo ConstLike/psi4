@@ -62,6 +62,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 
 namespace psi {
 namespace reks {
@@ -189,15 +190,20 @@ class REKS : public HF {
     /// Occupations of the window [core | active] of the current C_L times scale: scale for a core
     /// orbital, scale times the per-spin ensemble occupation for an active one.
     std::vector<double> window_occupations(double scale) const;
+    /// Active block of the SA polarizer, diag(f_i) of window_occupations(2), row-major n_active x n_active.
+    std::vector<double> sa_polarizer_block() const;
 
     /// One-electron Hamiltonian of the microstate Focks and energies: H_ + V[D] of the
     /// environment terms at the SA density of the last frame; H_ without terms and before
     /// the first frame.
     const SharedMatrix& h_eff() const { return H_env_ ? H_env_ : H_; }
 
-    /// Environment terms at the SA density D = sum_L C_L D_L of the live (Ca_, C_L):
+    /// Environment terms at the polarizer density D:
     /// H_env_ = H_ + sum_t V_t[D], E_env_const_ = sum_t U_t[D] - tr(D sum_t V_t[D]).
-    void build_environment();
+    void build_environment(const SharedMatrix& D);
+
+    /// The SA density D = sum_L C_L D_L of the live (Ca_, C_L); refuses an unnormalized ensemble.
+    SharedMatrix environment_sa_density() const;
 
     /// E_nuc + E_-D + E_env_const_: the part of a microstate energy common to all microstates.
     double microstate_energy_constant();
@@ -232,6 +238,97 @@ class REKS : public HF {
     /// states; a self-contained record (eigenvector copies).
     reks::studio::grad::GradDeck grad_deck_;
     bool grad_deck_built_ = false;
+
+    /// The SI state polarizing the environment terms (SI_REKS_ENV_STATE): its canonical SI
+    /// cassette, the root as given in the input, and the energy index of the followed state at
+    /// the current step; cassette -1 = the SA polarizer.
+    struct EnvPolarizer {
+        int cassette = -1;
+        int input_root = -1;
+        int root = -1;
+    };
+    EnvPolarizer env_pol_;
+    /// Frozen polarizer of the SI-state mode: the density rho_P the potentials of the last
+    /// environment pass were built from, on the record orbitals. Unused by the SA polarizer.
+    reks::EnvPolarizerDensity env_state_density_;
+
+    /// Macro-iteration of the SI-state polarizer: an SCF pass in the frozen V[D_pol], then one
+    /// env_state_step (SI of P's cassette, rho_P, outer DIIS, new D_pol).
+    struct EnvStateLoop {
+        int steps = 0;                ///< env_state_step calls that ran the SI of P
+        int passes = 1;               ///< SCF passes run (the first one before any step)
+        int iter_mark = 0;            ///< iteration_ at the end of the previous pass
+        bool current = false;         ///< P's sector FONs and P's SI result are those of the state of record
+        bool labels_changed = false;  ///< configurations relabelled during the pass
+        bool hot = false;             ///< c_P holds the transported SI vector of P (hot start, first step)
+        bool hot_density = false;     ///< rho_P holds the transported polarizer, no c_P (hot start, first step)
+        std::string start_rule;       ///< how P is selected at the first step, printed with that step
+        double e_conv = 0.0;          ///< inner E threshold of the running pass
+        double d_conv = 0.0;          ///< inner D threshold of the running pass
+        double E_P = 0.0;             ///< E_P of the last step
+        double residual = 0.0;        ///< outer residual max|rho_P - D_pol| of the last step
+        int rows = 0;                 ///< Davidson path: roots of P's cassette, P + its cluster + the root above
+        double si_tol = 0.0;          ///< Davidson path: residual tolerance floor of the running step
+        std::vector<double> guess;    ///< Davidson path: the computed SI vectors of P's cassette, last solve
+        std::vector<double> c_P;      ///< S-normalized SI vector of P of the last step
+        reks::FactoredDensity rho_P;  ///< rho_P of the last step (hot start: the transported one)
+        std::shared_ptr<reks::PolarizerDiis> diis;
+        reks::SIResult si;              ///< P's cassette of the last step
+        reks::fon_relax::Result relax;  ///< P's sector FONs of the last step
+    };
+    EnvStateLoop env_loop_;
+
+    /// Polarizer data of a saved SI-state run (guess_env_state): G_P on the guess orbitals' active
+    /// window, c_P over the configurations K of its cassette, and the identity of that polarizer.
+    struct EnvHotStart {
+        std::vector<double> G;        ///< n_active x n_active, row-major; empty = not transported
+        bool G_first = true;          ///< G is also the first polarizer (else D_SA, G for the selection only)
+        std::vector<double> c;        ///< c_P; empty = not transported
+        std::vector<int> K;           ///< global configuration ids of c
+        double catalog_id = -1.0;     ///< env_state_catalog_id() of the saved run
+        int spin2 = -1;
+        int cassette = -1;
+        int input_root = -1;
+        int root = -1;                ///< energy index of P at the end of the saved run
+    };
+    EnvHotStart env_hot_;
+
+    /// Identity of the bound catalog as a double: FNV-1a of its file stem, low 52 bits.
+    [[nodiscard]] double env_state_catalog_id() const;
+    /// First frame of an SI-state run: the frozen polarizer of the first pass. With transported data of
+    /// the same catalog, cassette (configurations), 2S and input root: rho_P,old = 2 D_core + C_act G_P
+    /// C_act^T on the guess orbitals is the first polarizer (D_SA when G_first is false), and P is followed
+    /// at the first step from c_P by overlap, or without c_P by density, min |rho_J - rho_P,old|. No
+    /// transported data or a changed request (catalog, cassette, 2S, input root): D_SA, P by energy index.
+    /// Returns the active block of the first polarizer and whether it is diagonal (D_SA).
+    std::pair<std::vector<double>, bool> env_state_first_polarizer();
+    /// Publishes the polarizer of record: "REKS ENV STATE ACTIVE DENSITY" (G_P on the active orbitals of
+    /// Ca_), "REKS ENV STATE VECTOR" (row 0 c_P, row 1 the global configuration ids), "REKS ENV STATE
+    /// META" [catalog id, 2S, cassette, n_SI, input root, energy index], and the input root and the
+    /// energy index as scalars.
+    void publish_env_state();
+    /// Scalars "REKS ENV STATE INPUT ROOT" and "REKS ENV STATE ROOT" (energy index of the followed state).
+    void publish_env_state_roots();
+
+    /// Inner E threshold of the running SCF pass: E_CONVERGENCE, or that of an SI-state pass after
+    /// the first.
+    [[nodiscard]] double inner_e_convergence() const;
+
+    /// si_pools_[s]: the SI pool of run sector s, its one SI cassette or the union of its cassettes.
+    void build_si_pools();
+
+    /// active_eri_pool_ over the SI coupling pairs and, after an SA run with two or more active
+    /// orbitals, every off-diagonal active pair; returns the pair count.
+    size_t build_active_eri_pool();
+
+    /// SI_REKS_ENV_STATE -> env_pol_ (cassette, input root = current root). Refuses a request
+    /// without SI cassettes, more lists than SI cassettes, more than one root in total, a
+    /// negative root and a root at or above the configuration count of its cassette.
+    void parse_env_state();
+
+    /// The gradient catalog of this REKS variant exists for the spin manifold of the SA run
+    /// sector.
+    [[nodiscard]] bool si_grad_catalog_available() const;
 
    public:
     /// What a nuclear-sweep target is; the electronic contraction is the same
@@ -283,20 +380,69 @@ class REKS : public HF {
         SharedMatrix W_anti_ao;
     };
 
-    /// Total SA density D = sum_L C_L D_L on the Fock-snapshot orbitals: the density the potential
-    /// of the environment terms of the last frame was built from.
+    /// The polarizer density the environment terms are evaluated at: the SA density
+    /// D = sum_L C_L D_L on the Fock-snapshot orbitals (SA polarizer), or the frozen rho_P
+    /// (SI-state polarizer).
     [[nodiscard]] SharedMatrix environment_density() const;
+
+    /// One polarizer walk over the SI pair rows of `cassette` for its root `root` (S-normalized
+    /// eigenvector of the finished SI; pair slots kept): the one-electron response density
+    /// rho = dE_root/dh = 2 D_core + C_act G C_act^T on the Fock-snapshot orbitals.
+    /// Returns (G, G_b50, rho): G n_active x n_active, G_b50 the part of G carried by the B50
+    /// damping law, rho in the AO basis.
+    [[nodiscard]] std::tuple<SharedMatrix, SharedMatrix, SharedMatrix> polarizer_walk_density(int cassette,
+                                                                                            int root) const;
+
+    /// Diagnostic: the active block of the relax fold the response adds to the pattern of the state
+    /// target (cassette, root), W_fold = sum_r y1[r] dC^{K_prim(r)}_L/dn_r over global L:
+    ///   G_fold = diag(sum_L W_fold[L] (n^a_{L,i} + n^b_{L,i})) - (sum_L W_fold[L]) diag(f),
+    /// n_active x n_active; zero without relax variables. Needs a response run with that target.
+    [[nodiscard]] SharedMatrix relax_fold_density(int cassette, int root) const;
+
+    /// Diagnostic: the final form of the polarizer walk (reks::si::PolarizerTables) over the SI pair rows of
+    /// `cassette` for the vector c (None: the root's S-normalized eigenvector), the FON variables = every DOF
+    /// (gen, g, comp) the cassette's configurations read, the snapshot displaced along variable `var` by h
+    /// (n_comp += h, n_{width-1} -= h; var < 0: none). Keys: Q (n x n_b), dQ (n_var x n_b), Rd (n x Na),
+    /// X (n_b x n_b), Dr (n x Na), g, g_b50 (1 x n_b), inv_S, e_cfg (1 x n), vars (n_var x 5: gen, g, comp,
+    /// n_comp, n_{width-1} at the walk's snapshot), C_act (nso x Na, the active orbitals of the span).
+    /// With B50 live the damped couplings need the active ERIs, built from the kept JK (SAVE_JK true).
+    [[nodiscard]] std::map<std::string, SharedMatrix> polarizer_tables(int cassette, int root, SharedVector c, int var,
+                                                                       double h);
+
+    /// Diagnostic: the SI-vector response of root `root` of SI cassette `cassette` (reks::si::polarizer_response)
+    /// at the finished run, Q from polarizer_tables, the span kernel M when every environment term has a kernel;
+    /// prints the path, the nearest partner gap, the near partners with the capacitance rcond and the complement
+    /// solve. Keys: Lambda0 (n x n_b, full response), Lambda0_far (near partners excluded), near (|N| x (2 + n_b):
+    /// root, E_J - E_P, Gt_J), H, S (n x n dense), scalars nearest, gap, rcond, n_spectral, n_ghost, complement,
+    /// pcg_iterations, pcg_matvecs, pcg_restarts, pcg_residual, pcg_floor, pcg_unconverged, pcg_breakdown,
+    /// pcg_deflated, max_projected.
+    [[nodiscard]] std::map<std::string, SharedMatrix> polarizer_response(int cassette, int root);
+
+    /// Diagnostic: the SI-state instance of the kernel basis (KernelBasis::span) at the environment frame of the
+    /// finished run: M (n_b x n_b), M[a][b] = <E_a, K E_b>, and m (1 x n_b), m[b] = <D_pol, K E_b>.
+    [[nodiscard]] std::map<std::string, SharedMatrix> env_span_kernel() const;
+    /// Diagnostic: the relaxed one-electron densities (AO) of the finished response's sweep targets, keys
+    /// "STATE <cassette> <root>", "NAC MODEL <cassette> <I> <J>", "NAC RESIDUAL <cassette> <I> <J>" (a NAC model
+    /// density is that of the numerator N_IJ, before the 1 / (E_J - E_I) scale).
+    [[nodiscard]] std::map<std::string, SharedMatrix> response_densities() const;
 
     /// Input check of the environment terms against the ordered REKS paths (no frame evaluated);
     /// each refusal names the terms: an ordered first derivative with a term without gradient;
-    /// REKS_USE_TRAH (environment block of the TRAH Hessian) or a CP-REKS response
-    /// (SI_REKS_PROPERTY_FOR, or an ordered first derivative with SI_REKS_GRAD or SI_REKS_NAC
-    /// targets) with a term without kernel.
+    /// REKS_USE_TRAH (environment block of the TRAH Hessian, SA polarizer only) or a CP-REKS
+    /// response (SI_REKS_PROPERTY_FOR, or an ordered first derivative with SI_REKS_GRAD or
+    /// SI_REKS_NAC targets, or with an SI polarizer) with a term without kernel. With an SI
+    /// polarizer also: no environment term, REKS_GEMINAL_DELOC, and an ordered first derivative
+    /// without a gradient catalog (the SA-REKS gradient is no state's gradient there).
     void check_environment() const;
 
+    /// True when SI_REKS_ENV_STATE names an SI state: every environment term is polarized by
+    /// that state's density instead of the SA density.
+    [[nodiscard]] bool env_state_mode() const { return env_pol_.cassette >= 0; }
+
     /// The SA-REKS solution as the response of the environment terms reads it: the terms, the
-    /// total SA density on the Fock-snapshot orbitals, the occupied window and its occupations
-    /// (EnvFrame::df left empty).
+    /// polarizer (environment_density() and its active block: diag(f) of the SA polarizer, G_P of
+    /// the SI-state polarizer), the occupied window of the Fock-snapshot orbitals and the SA trial
+    /// window (occupations f_u, scaled window) (EnvFrame::df left empty).
     [[nodiscard]] reks::EnvFrame environment_frame() const;
 
     /// True once compute_si() has built a deck with gradient or NAC targets.
@@ -305,21 +451,23 @@ class REKS : public HF {
     }
 
     /// True when the input asks for an analytic SI gradient, a nonadiabatic
-    /// coupling or relaxed properties. A necessary condition for the deck,
-    /// readable before it is built: the post-SCF Fock fill needs it to decide
-    /// whether the SI-only microstates' full-MO rows must be retained for the
-    /// rotation channel.
+    /// coupling or relaxed properties, or orders a first derivative with an SI
+    /// polarizer (its gradient). A necessary condition for the deck, readable
+    /// before the deck is built.
     [[nodiscard]] bool si_response_requested() const;
 
     /// SI_REKS_GRAD roots, SI_REKS_PROPERTY_FOR states (labels resolved against each
     /// cassette's spin) and SI_REKS_NAC pairs, one list per SI cassette, indexed by the
     /// canonical cassette index; the option element t (typed order) lands on cassette
-    /// order[t] = si_print_order_[t].
+    /// order[t] = si_print_order_[t]. polarizer = (cassette, current root) of the SI
+    /// polarizer, {-1, -1} for the SA polarizer; under DERTYPE FIRST its root is in
+    /// grad_orders of its cassette.
     struct ResponseRequest {
         std::vector<std::vector<int>> grad_orders;
         std::vector<std::vector<int>> prop_orders;
         std::vector<reks::studio::grad::NacOrder> nac_orders;
         std::vector<int> order;
+        std::array<int, 2> polarizer{-1, -1};
         [[nodiscard]] bool any_properties() const {
             for (const auto& r : prop_orders)
                 if (!r.empty()) return true;
@@ -337,9 +485,10 @@ class REKS : public HF {
             return false;
         }
         /// Eigenvector rows cassette e needs: 1 + its highest ordered root (gradient,
-        /// property or NAC pair), -1 when a list orders every root, 0 when none.
+        /// property or NAC pair; the polarizer root + 1, the root above it), -1 when a
+        /// list orders every root, 0 when none.
         [[nodiscard]] int rows(size_t e) const {
-            int top = -1;
+            int top = static_cast<int>(e) == polarizer[0] ? polarizer[1] + 1 : -1;
             for (const auto* lists : {&grad_orders, &prop_orders}) {
                 if (e >= lists->size()) continue;
                 for (int m : (*lists)[e]) {
@@ -354,11 +503,12 @@ class REKS : public HF {
     };
     [[nodiscard]] ResponseRequest parse_response_request() const;
 
-    /// The followed SI state (cassette, root) of SI_REKS_GRAD / SI_REKS_NAC;
-    /// {-1, -1} = the SA ensemble.
+    /// The followed SI state (cassette, root): the SI polarizer of SI_REKS_ENV_STATE, else
+    /// that of SI_REKS_GRAD / SI_REKS_NAC; {-1, -1} = the SA ensemble.
     [[nodiscard]] std::array<int, 2> followed_state() const {
         const ResponseRequest req = parse_response_request();
-        return reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order);
+        return reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order,
+                                                  req.polarizer);
     }
 
     /// "State analysis" (SI_REKS_ANALYSIS tasks, SI_REKS_PROPERTY_FOR, REKS_EKT, the property
@@ -366,15 +516,13 @@ class REKS : public HF {
     void print_requests(const ResponseRequest& req) const;
 
     /// True when the driver ordered a first derivative (global DERTYPE FIRST,
-    /// set by run_scf_gradient): finalize() then runs the CP-REKS response
-    /// while the SCF engines are alive. SI_REKS_GRAD alone selects roots and
-    /// the followed surface; it does not order the response.
+    /// set by the driver). SI_REKS_GRAD alone selects roots and the followed
+    /// surface; it does not order the response.
     [[nodiscard]] bool response_ordered() const;
 
-    /// Nuclear-sweep targets of the SI deck, packed by the response run inside
-    /// finalize(): the ordered state targets, then each NAC pair's residual,
-    /// then each pair's model column. Throws when no response was run (no
-    /// deck, or the derivative was not ordered at energy time).
+    /// Nuclear-sweep targets of the SI deck: the ordered state targets, then each
+    /// NAC pair's residual, then each pair's model column. Throws when no
+    /// response was run (no deck, or no derivative ordered).
     const std::vector<SweepTarget>& sweep_targets() const;
     /// Iterations of the Z-vector solve behind sweep_targets(); 0 before it runs.
     int zvector_rounds() const { return zvector_rounds_; }
@@ -388,7 +536,26 @@ class REKS : public HF {
     /// [TIME]/[MEM] summary of the post-SCF stages recorded so far.
     void log_post_scf_summary(const char* phase_label) const;
 
+    /// One macro step of the SI-state polarizer after an SCF pass in the frozen V[D_pol]
+    /// (inner_converged: the pass met its thresholds). At the state of record: the SI of P's
+    /// cassette (its sector's FONs relaxed from the previous step), P followed by overlap,
+    /// rho_P = dE_P/dh by the polarizer walk. Stops when the pass did not converge, or from the
+    /// second step on when max|rho_P - D_pol| < D_CONVERGENCE and |dE_P| < E_CONVERGENCE;
+    /// otherwise freezes the next D_pol (outer DIIS), rebuilds the environment once and re-arms
+    /// the orbital solvers. Returns (continue, inner E threshold, inner D threshold) of the next
+    /// pass, below E/D_CONVERGENCE.
+    std::tuple<bool, double, double> env_state_step(bool inner_converged);
+
    protected:
+
+    /// H/S build and eigensolve of SI cassette k at the state of record (diagonalize_si_cassette).
+    reks::SIResult solve_si_cassette(size_t k, const ResponseRequest& req);
+
+    /// Eigensolve of SI cassette k for `rows` ordered roots (StateRequest::rows). The SI polarizer's
+    /// cassette keeps every root on the direct path; on the Davidson path it asks for
+    /// max(rows, env_loop_.rows) roots (rows = -1 kept), keeps the vectors of every computed physical root,
+    /// starts from env_loop_.guess and converges to max(SI_REKS_DAVIDSON_R_CONVERGENCE, env_loop_.si_tol).
+    reks::SIResult diagonalize_si_cassette(size_t k, reks::SIHamiltonian H, reks::BlockedMatrix S, int rows);
 
     /// Run the CP-REKS response in one batched solve and publish the relaxed
     /// properties of the property targets. With gradient_follows every deck
@@ -408,6 +575,15 @@ class REKS : public HF {
     /// swept target, so empty means "no gradient response was run".
     std::vector<SweepTarget> sweep_targets_;
     int zvector_rounds_ = 0;
+    /// Relax multipliers of the state targets of the last response: the relax variables
+    /// (s, gen, g, comp), their primary configs, and per target (cassette, root) its y1.
+    struct RelaxMultipliers {
+        std::vector<std::array<int, 4>> vars;
+        std::vector<int> primary;
+        std::vector<std::array<int, 2>> targets;
+        std::vector<std::vector<double>> y1;
+    };
+    RelaxMultipliers relax_y1_;
 
     /// Primary (first) cassette result; empty while compute_si() has not run.
     [[nodiscard]] const reks::SIResult& primary_si_result() const;
@@ -782,6 +958,12 @@ class REKS : public HF {
         if (s >= static_cast<int>(guess_fon_upper_.size())) guess_fon_upper_.resize(s + 1);
         guess_fon_upper_[s][gen] = fon;
     }
+
+    /// Seed the SI-state polarizer from a saved wavefunction (READ-guess path): G = the active block of the
+    /// saved rho_P on the guess orbitals (null: not transported), vec = "REKS ENV STATE VECTOR" (null: not
+    /// transported), meta = "REKS ENV STATE META", G_first = G is also the first polarizer. Read at the
+    /// first frame of an SI-state run.
+    void guess_env_state(SharedMatrix G, SharedMatrix vec, SharedMatrix meta, bool G_first = true);
 
     /// REKS_GEMINAL_DELOC, after the SCF converged: rotates every intra-geminal orbital pair whose
     /// Loewdin frame lies past the midpoint of its IPR rotation curve (x > 1/2) to the IPR minimum and

@@ -76,6 +76,7 @@
 #include <chrono>
 #include <tuple>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
@@ -117,6 +118,23 @@ void print_orbital_list(const std::string& header,
     buf.push_back('\n');
     outfile->Printf(buf);
 }
+
+// SI-state polarizer macro-iteration: a role-block rotation with max|V - I| above kLabelRotationTol
+// relabels the SI configurations; the SCF passes after the first run at kInnerFactor x the thresholds, so
+// that their orbital error stays below the outer stop max|rho_P - D_pol| < D_CONVERGENCE; after a
+// relabelling the polarizer is chosen by density among the kLabelCandidates roots nearest in energy to the
+// last E_P.
+constexpr double kLabelRotationTol = 1.0e-10;
+constexpr double kInnerFactor = 0.1;
+// Outer DIIS of the polarizer: rho_P depends on D_pol through the SI vector of P as well, so an
+// extrapolation far outside the stored densities (|c|^2 above kPolarizerCoeffNormMax) can change the
+// character of P; the oldest pairs leave the window until |c|^2 <= kPolarizerCoeffNormMax.
+constexpr double kPolarizerCoeffNormMax = 10.0;
+constexpr int kLabelCandidates = 6;
+// Following P on the Davidson path (P's degeneracy cluster: REKS_GRAD_DEGEN_TOL): a computed root with
+// |c_old^T S c_J| > sqrt(1/2) holds more than half of the S-norm of c_old, so no root outside the computed
+// ones can overlap more; below it the computed root count is extended.
+constexpr double kFollowOverlapMin = 0.70710678118654752;
 
 // Main configurations of a State summary row: the kSummaryLeadCount of largest |w_j| with
 // |w_j| >= kSummaryLeadFloor %, then every further one of |w_j| > kSummaryLeadMin %.
@@ -569,12 +587,13 @@ int entry_depth(Data& d) {
     return 1 + mx;
 }
 
-// Roots named by one inner list of SI_REKS_PROPERTY_FOR for a cassette of spin 2S.
+// Roots named by one inner list of the state-list option `option` (SI_REKS_PROPERTY_FOR,
+// SI_REKS_ENV_STATE) for a cassette of spin 2S.
 // Entries are root indices or strings of comma-separated items, each a root or an
 // inclusive range a..b; a root is a 0-based index or a state label
 // (report::state_label: S{k}, or X{k+1} for 2S > 0) whose letter must be the cassette's.
-std::vector<int> parse_state_list(Data& list, int spin2, int cassette) {
-    const std::string where = "SI_REKS_PROPERTY_FOR (cassette " + std::to_string(cassette) + ")";
+std::vector<int> parse_state_list(Data& list, int spin2, int cassette, const std::string& option) {
+    const std::string where = option + " (cassette " + std::to_string(cassette) + ")";
     const std::string letter = reks::report::state_letter(spin2);
     auto upper = [](std::string s) {
         for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -1155,6 +1174,8 @@ void REKS::finalize() {
             outfile->Printf(")\n");
         }
     }
+
+    publish_env_state();
 
     if (!si_cassettes_.empty()) {
         {
@@ -1874,6 +1895,8 @@ void REKS::canonicalize_same_role_frame() {
     for (int i = 0; i < n_act; ++i)
         for (int j = 0; j < n_act; ++j)
             dev_max = std::max(dev_max, std::abs(Vp[i][j] - (i == j ? 1.0 : 0.0)));
+    // A rotation inside a role block redefines the SI configurations on those orbitals.
+    if (dev_max > kLabelRotationTol) env_loop_.labels_changed = true;
 
     reks::rotate_active_columns(*Ca_, Ncore_, n_act, *V, reel_.trah_Ca_act_rot);
 
@@ -3214,6 +3237,7 @@ void REKS::reks_common_init() {
     reks::report::print_pairing_schemes(sa_cassette_, show_triplet);
     reks::report::print_sa_pool(sa_cassette_);
     reks::report::print_si_pool(si_cassettes_, si_print_order_, sa_cassette_, declared_2S);
+    parse_env_state();
     print_requests(parse_response_request());
 
     if (reports(4)) {
@@ -3298,6 +3322,14 @@ std::vector<double> REKS::window_occupations(double scale) const {
     return window;
 }
 
+std::vector<double> REKS::sa_polarizer_block() const {
+    const std::vector<double> occ = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
+    const size_t na = occ.size();
+    std::vector<double> G(na * na, 0.0);
+    for (size_t i = 0; i < na; ++i) G[i * na + i] = 2.0 * occ[i];
+    return G;
+}
+
 // Da_ <- half the SA-ensemble density on Ca_; Db_ aliases Da_.
 void REKS::form_sa_densities() { sa_half_density(Ca_, Da_); }
 
@@ -3309,21 +3341,23 @@ SharedMatrix REKS::sa_density(const SharedMatrix& C) const {
     return D;
 }
 
-// Environment of the frame at the SA density of the live orbitals and weights:
-//   D = sum_L C_L D_L,  U = sum_t U_t[D],  V = sum_t V_t[D],
-//   H_env_ = H_ + V,  E_env_const_ = U - tr(D V),
-// so that sum_L C_L (E_L[H_env_] + E_env_const_) = sum_L C_L E_L[H_] + U[D] for sum_L C_L = 1.
-void REKS::build_environment() {
-    timer_on("REKS: environment");
-    ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr, "environment");
-
+// SA density of the live orbitals and weights, D = sum_L C_L D_L, for sum_L C_L = 1.
+SharedMatrix REKS::environment_sa_density() const {
     double sum_C = 0.0;
     for (int L : sa_cassette_.microstates()) sum_C += reel_.C_L[L];
     if (std::fabs(sum_C - 1.0) > 1.0e-10)
         throw PSIEXCEPTION("REKS: the environment terms need a normalized SA ensemble, sum_L C_L = " +
                            std::to_string(sum_C) + ".");
+    return sa_density(Ca_);
+}
 
-    const SharedMatrix D = sa_density(Ca_);
+// Environment at the polarizer density D:
+//   U = sum_t U_t[D],  V = sum_t V_t[D],  H_env_ = H_ + V,  E_env_const_ = U - tr(D V),
+// so that a microstate energy E_L[H_env_] + E_env_const_ = E_L[H_] + <D_L - D, V> + U[D]; for the SA
+// polarizer sum_L C_L (E_L[H_env_] + E_env_const_) = sum_L C_L E_L[H_] + U[D].
+void REKS::build_environment(const SharedMatrix& D) {
+    timer_on("REKS: environment");
+    ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr, "environment");
 
     if (!H_env_) H_env_ = std::make_shared<Matrix>("H + V[D]", nsopi_, nsopi_);
     H_env_->copy(H_);
@@ -3543,7 +3577,54 @@ void REKS::build_sa_focks() {
 
 bool REKS::si_response_requested() const {
     return options_["SI_REKS_GRAD"].has_changed() || options_["SI_REKS_NAC"].has_changed() ||
-           options_["SI_REKS_PROPERTY_FOR"].has_changed();
+           options_["SI_REKS_PROPERTY_FOR"].has_changed() || (env_state_mode() && response_ordered());
+}
+
+bool REKS::si_grad_catalog_available() const {
+    return reks::studio::grad::grad_catalog_available(catalog_.n_electrons(), catalog_.n_active_orbitals(),
+                                                      catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
+                                                      reks_units_);
+}
+
+void REKS::parse_env_state() {
+    Data& src = options_["SI_REKS_ENV_STATE"];
+    const int n = static_cast<int>(src.size());
+    const std::string form = "; SI_REKS_ENV_STATE names one SI state in the list of its cassette, "
+                             "[[\"S1\"]] or [[], [\"T1\"]].";
+    bool any = false;
+    for (int e = 0; e < n; ++e) {
+        if (src[e].type() != "array")
+            reks::report::input_error("SI_REKS_ENV_STATE: element " + std::to_string(e) + " is not a list" +
+                                      form);
+        any = any || src[e].size() > 0;
+    }
+    if (!any) return;
+    const size_t n_cass = si_cassettes_.size();
+    if (n_cass == 0)
+        reks::report::input_error("SI_REKS_ENV_STATE: the run has no SI cassette (SI_REKS_CONFIGS empty); "
+                                  "the environment is polarized by an SI state of an SI cassette.");
+    if (n > static_cast<int>(n_cass))
+        reks::report::input_error("SI_REKS_ENV_STATE: " + std::to_string(n) + " list(s) for " +
+                                  std::to_string(n_cass) + " SI cassette(s)" + form);
+    std::vector<std::array<int, 2>> named;
+    for (int t = 0; t < n; ++t) {
+        const int c = si_print_order_[t];
+        for (int k : parse_state_list(src[t], cassette_spin2(si_cassettes_[c]), t, "SI_REKS_ENV_STATE"))
+            named.push_back({c, k});
+    }
+    if (named.size() > 1)
+        reks::report::input_error("SI_REKS_ENV_STATE: " + std::to_string(named.size()) +
+                                  " states named; the environment is polarized by exactly one SI state" + form);
+    const auto [c, k] = named.front();
+    const int dim = static_cast<int>(si_cassettes_[c].K_indices.size());
+    if (k < 0)
+        reks::report::input_error("SI_REKS_ENV_STATE: root " + std::to_string(k) +
+                                  " is not a state; -1 (all roots) is not a polarizer" + form);
+    if (k >= dim)
+        reks::report::input_error("SI_REKS_ENV_STATE: root " + std::to_string(k) + " of SI cassette " +
+                                  std::to_string(c) + ", which has " + std::to_string(dim) +
+                                  " configuration(s), roots 0.." + std::to_string(dim - 1) + ".");
+    env_pol_ = {c, k, k};
 }
 
 bool REKS::response_ordered() const {
@@ -3551,6 +3632,21 @@ bool REKS::response_ordered() const {
 }
 
 void REKS::check_environment() const {
+    if (env_state_mode()) {
+        if (environment_.empty())
+            reks::report::input_error(
+                "SI_REKS_ENV_STATE names the SI state polarizing the environment, but the run has no "
+                "environment term (environment=, PCM, ddX, PE).", false);
+        if (options_.get_bool("REKS_GEMINAL_DELOC"))
+            reks::report::input_error(
+                "SI_REKS_ENV_STATE is not available with REKS_GEMINAL_DELOC: the delocalization passes "
+                "compare SA-REKS energies, which are not defined under a state-polarized environment.", false);
+        if (response_ordered() && !si_grad_catalog_available())
+            reks::report::input_error(
+                "SI_REKS_ENV_STATE: the gradient of a state-polarized run is the gradient of the polarizing "
+                "SI state, and no gradient catalog is registered for this REKS variant; the SA-REKS gradient "
+                "is not the gradient of any state here. Use finite differences (dertype=0).", false);
+    }
     if (environment_.empty()) return;
     std::string no_gradient, no_kernel;
     for (const auto& term : environment_) {
@@ -3558,7 +3654,8 @@ void REKS::check_environment() const {
         if (!term.kernel) no_kernel += (no_kernel.empty() ? "" : ", ") + term.name;
     }
 
-    if (!no_kernel.empty() && options_.get_bool("REKS_USE_TRAH"))
+    // With an SI polarizer TRAH converges in the frozen potential, without an environment Hessian.
+    if (!no_kernel.empty() && options_.get_bool("REKS_USE_TRAH") && !env_state_mode())
         reks::report::input_error(
             "REKS_USE_TRAH is not available with the environment term(s) " + no_kernel +
             ": no response kernel of the term for the TRAH Hessian. Converge with GVB-DIIS "
@@ -3571,6 +3668,12 @@ void REKS::check_environment() const {
             if (lists[e].type() == "array" && lists[e].size() > 0) return true;
         return false;
     };
+    if (env_state_mode() && !no_kernel.empty() && (response_ordered() || orders("SI_REKS_PROPERTY_FOR")))
+        reks::report::input_error(
+            "SI_REKS_ENV_STATE: gradients, couplings and relaxed properties of a state-polarized run are "
+            "not available with the environment term(s) " + no_kernel +
+            ": no response kernel of the term for the CP-REKS response. Use finite differences "
+            "(dertype=0).", false);
     if (response_ordered()) {
         if (!no_gradient.empty())
             reks::report::input_error(
@@ -3588,7 +3691,9 @@ void REKS::check_environment() const {
             ": no response kernel of the term for the CP-REKS response.", false);
 }
 
-SharedMatrix REKS::environment_density() const { return sa_density(reel_.Ca_fock_transform); }
+SharedMatrix REKS::environment_density() const {
+    return env_state_mode() ? env_state_density_.D : sa_density(reel_.Ca_fock_transform);
+}
 
 reks::EnvFrame REKS::environment_frame() const {
     reks::EnvFrame frame;
@@ -3598,13 +3703,296 @@ reks::EnvFrame REKS::environment_frame() const {
     frame.n_active = static_cast<int>(active_mo_indices_.size());
     const int n_p = frame.Ncore + frame.n_active;
 
-    // Window [core | active] = the leading n_p columns of C; D = sum_u f_u c_u c_u^T.
+    // Window [core | active] = the leading n_p columns of C; SA trial window D_SA = sum_u f_u c_u c_u^T.
     frame.C_occ = reks::pop::column_block(*frame.C, 0, n_p);
     frame.f_occ = window_occupations(2.0);
     frame.C_scaled = reks::scf::scaled_window(frame.C, frame.f_occ);
-    frame.D = std::make_shared<Matrix>("SA density", frame.C->rowspi()[0], frame.C->rowspi()[0]);
-    reks::scf::window_density(frame.C_scaled, frame.C, frame.D);
+    if (env_state_mode()) {
+        frame.pol = env_state_density_;
+        return frame;
+    }
+    // SA polarizer: D_SA, G = diag(f_i).
+    frame.pol.D = std::make_shared<Matrix>("SA density", frame.C->rowspi()[0], frame.C->rowspi()[0]);
+    reks::scf::window_density(frame.C_scaled, frame.C, frame.pol.D);
+    const int na = frame.n_active;
+    frame.pol.G.assign(static_cast<size_t>(na) * na, 0.0);
+    for (int i = 0; i < na; ++i) frame.pol.G[static_cast<size_t>(i) * na + i] = frame.f_occ[frame.Ncore + i];
+    frame.pol.diagonal = true;
     return frame;
+}
+
+std::tuple<SharedMatrix, SharedMatrix, SharedMatrix> REKS::polarizer_walk_density(int cassette, int root) const {
+    if (!si_computed_ || cassette < 0 || cassette >= static_cast<int>(si_results_.size()))
+        throw PSIEXCEPTION("REKS::polarizer_walk_density: no finished SI cassette " + std::to_string(cassette) + ".");
+    const reks::SIResult& sir = si_results_[cassette];
+    if (root < 0 || root >= sir.n_vec)
+        throw PSIEXCEPTION("REKS::polarizer_walk_density: root " + std::to_string(root) + " of cassette " +
+                           std::to_string(cassette) + " has no kept eigenvector (" + std::to_string(sir.n_vec) +
+                           " kept).");
+    if (!sir.hamiltonian.has_pairs())
+        throw PSIEXCEPTION("REKS::polarizer_walk_density: the SI pair slots of cassette " + std::to_string(cassette) +
+                           " were released.");
+    const reks::studio::Cassette& cas = si_cassettes_[cassette];
+    const reks::studio::SelectorPacks packs =
+        reks::studio::decode_selector_packs(catalog_sector_view(cas.sector()));
+    const reks::si::PolarizerTables tab =
+        reks::si::polarizer_walk(reel_, cas, packs, sa_cassette_, sir.hamiltonian, functional_->x_alpha(),
+                                 sir.coeffs.data() + static_cast<size_t>(root) * sir.n_states);
+    const int na = tab.n_active;
+    auto to_matrix = [na](const std::vector<double>& G, const char* name) {
+        auto M = std::make_shared<Matrix>(name, na, na);
+        if (na > 0) C_DCOPY(G.size(), const_cast<double*>(G.data()), 1, M->pointer(0)[0], 1);
+        return M;
+    };
+    const std::vector<double> G = tab.active_block(tab.g);
+    return {to_matrix(G, "G"), to_matrix(tab.active_block(tab.g_b50), "G_b50"),
+            reks::polarizer_density(reel_.Ca_fock_transform, Ncore_, na, G)};
+}
+
+SharedMatrix REKS::relax_fold_density(int cassette, int root) const {
+    const auto& rec = relax_y1_;
+    const auto it = std::find(rec.targets.begin(), rec.targets.end(), std::array<int, 2>{cassette, root});
+    if (it == rec.targets.end())
+        throw PSIEXCEPTION("REKS::relax_fold_density: no response target (cassette " + std::to_string(cassette) +
+                           ", root " + std::to_string(root) + ").");
+    const std::vector<double>& y1 = rec.y1[static_cast<size_t>(it - rec.targets.begin())];
+    // W_fold[L] = sum_r y1[r] dC^{K_prim(r)}_L/dn_r (the relax fold of build_fock_patterns); its active block
+    // at the SA polarizer diag(f) is env_source_block: G_fold = diag(sum_L W_L n_L) - (sum_L W_L) diag(f).
+    std::vector<reks::cpreks::FonVar> vars;
+    for (const auto& v : rec.vars) vars.push_back({v[0], v[1], v[2], v[3]});
+    std::vector<double> W(static_cast<size_t>(sa_cassette_.n_total_microstates()), 0.0);
+    reks::cpreks::add_relax_fold(si_pools_, rec.primary, vars, reel_.fon_state, y1, W);
+    reks::EnvFrame frame;
+    frame.pol.G = sa_polarizer_block();
+    const std::vector<double> block = reks::cpreks::env_source_block(sa_cassette_, W, nullptr, frame);
+    const int na = static_cast<int>(active_mo_indices_.size());
+    auto G = std::make_shared<Matrix>("G_fold", na, na);
+    if (na > 0) C_DCOPY(block.size(), const_cast<double*>(block.data()), 1, G->pointer(0)[0], 1);
+    return G;
+}
+
+std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int root, SharedVector c, int var, double h) {
+    if (!si_computed_ || cassette < 0 || cassette >= static_cast<int>(si_results_.size()))
+        throw PSIEXCEPTION("REKS::polarizer_tables: no finished SI cassette " + std::to_string(cassette) + ".");
+    const reks::SIResult& sir = si_results_[cassette];
+    if (!sir.hamiltonian.has_pairs())
+        throw PSIEXCEPTION("REKS::polarizer_tables: the SI pair slots of cassette " + std::to_string(cassette) +
+                           " were released.");
+    const int n = sir.n_states;
+    std::vector<double> cv(static_cast<size_t>(n));
+    if (c) {
+        if (c->dim() != n)
+            throw PSIEXCEPTION("REKS::polarizer_tables: c has " + std::to_string(c->dim()) + " entries, cassette " +
+                               std::to_string(cassette) + " has " + std::to_string(n) + " configurations.");
+        for (int i = 0; i < n; ++i) cv[i] = c->get(i);
+    } else {
+        if (root < 0 || root >= sir.n_vec)
+            throw PSIEXCEPTION("REKS::polarizer_tables: root " + std::to_string(root) + " of cassette " +
+                               std::to_string(cassette) + " has no kept eigenvector.");
+        std::copy_n(sir.coeffs.data() + static_cast<size_t>(root) * n, n, cv.begin());
+    }
+    const reks::studio::Cassette& cas = si_cassettes_[cassette];
+    const int na = cas.n_active_orbitals();
+
+    // Every DOF (gen, g, comp) of the geminals the cassette's configurations read.
+    std::array<std::vector<char>, reks::studio::kMaxGen> read;
+    for (auto& r : read) r.assign(cas.geminal_widths.size(), 0);
+    for (int K : cas.K_indices) {
+        const reks::studio::ConfigDepView dep = cas.config_dep(K);
+        for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
+            for (int g : dep.geminal_reads[gen]) read[gen][g] = 1;
+    }
+    reks::studio::grad::FonVarIndex index(cas.geminal_widths);
+    for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
+        for (size_t g = 0; g < cas.geminal_widths.size(); ++g)
+            if (read[gen][g])
+                for (int comp = 0; comp < cas.geminal_widths[g] - 1; ++comp) index.add(gen, static_cast<int>(g), comp);
+
+    reks::studio::FONSnapshot fons = reel_.fon_state[cas.sector()];
+    if (var >= 0) {
+        if (var >= index.n_var())
+            throw PSIEXCEPTION("REKS::polarizer_tables: variable " + std::to_string(var) + " of " +
+                               std::to_string(index.n_var()) + ".");
+        const auto& x = index.var[var];
+        auto& cell = fons.layers[x.gen][x.g];
+        cell.n[x.comp] += h;
+        cell.n[x.width - 1] -= h;
+    }
+
+    // The damped couplings u_ij read the active ERIs; every canonical pair (k <= l).
+    reks::ActiveEriTiles eri;
+    const bool b50 = reks::si::b50_live(functional_->x_alpha());
+    if (b50) {
+        if (!jk_)
+            throw PSIEXCEPTION("REKS::polarizer_tables: a functional with B50 damping needs the active ERIs of the "
+                               "damped couplings; set SAVE_JK true so the JK object outlives the run.");
+        std::vector<std::pair<int, int>> pairs;
+        for (int k = 0; k < na; ++k)
+            for (int l = k; l < na; ++l) pairs.emplace_back(k, l);
+        eri = compute_active_mo_eri(active_mo_indices_, pairs, nullptr);
+    }
+    reks::si::PolarizerFinalInputs fin;
+    fin.index = &index;
+    fin.fons = &fons;
+    fin.active_eri = b50 ? &eri : nullptr;
+    const reks::studio::SelectorPacks packs = reks::studio::decode_selector_packs(catalog_sector_view(cas.sector()));
+    const reks::si::PolarizerTables tab = reks::si::polarizer_walk(reel_, cas, packs, sa_cassette_, sir.hamiltonian,
+                                                                   functional_->x_alpha(), cv.data(), &fin);
+
+    auto to_matrix = [](const std::vector<double>& v, int rows, int cols, const char* name) {
+        auto M = std::make_shared<Matrix>(name, rows, cols);
+        if (rows > 0 && cols > 0) C_DCOPY(v.size(), const_cast<double*>(v.data()), 1, M->pointer(0)[0], 1);
+        return M;
+    };
+    const int n_b = na * (na + 1) / 2;
+    const int n_var = tab.n_var;
+    // Per variable: gen, g, comp, n_comp and the dependent occupation n_{width-1} of the walk's snapshot.
+    auto vars = std::make_shared<Matrix>("vars", n_var, 5);
+    for (int v = 0; v < n_var; ++v) {
+        const auto& x = index.var[v];
+        const auto& cell = fons.layers[x.gen][x.g];
+        vars->set(v, 0, x.gen);
+        vars->set(v, 1, x.g);
+        vars->set(v, 2, x.comp);
+        vars->set(v, 3, cell.n[x.comp]);
+        vars->set(v, 4, cell.n[x.width - 1]);
+    }
+    // Active columns of the walk's orbitals (the E_b of the span).
+    const SharedMatrix C_act = reks::pop::column_block(*reel_.Ca_fock_transform, Ncore_, na);
+    return {{"Q", to_matrix(tab.Q, n, n_b, "Q")},
+            {"dQ", to_matrix(tab.dQ, n_var, n_b, "dQ")},
+            {"Rd", to_matrix(tab.Rd, n, na, "Rd")},
+            {"X", to_matrix(tab.X, n_b, n_b, "X")},
+            {"Dr", to_matrix(tab.Dr, n, na, "Dr")},
+            {"g", to_matrix(tab.g, 1, n_b, "g")},
+            {"g_b50", to_matrix(tab.g_b50, 1, n_b, "g_b50")},
+            {"inv_S", to_matrix(tab.inv_S, 1, n, "inv_S")},
+            {"e_cfg", to_matrix(tab.e_cfg, 1, n, "e_cfg")},
+            {"vars", vars},
+            {"C_act", C_act}};
+}
+
+std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int root) {
+    const SharedMatrix Qm = polarizer_tables(cassette, root, nullptr, -1, 0.0).at("Q");
+    const reks::SIResult& sir = si_results_[cassette];
+    const int n = sir.n_states;
+    const int n_b = Qm->colspi()[0];
+    std::vector<double> Q(static_cast<size_t>(n) * n_b);
+    if (!Q.empty()) C_DCOPY(Q.size(), Qm->pointer(0)[0], 1, Q.data(), 1);
+    // Span kernel M when every environment term has one.
+    std::vector<double> M;
+    bool kernel = !environment_.empty();
+    for (const auto& term : environment_) kernel = kernel && static_cast<bool>(term.kernel);
+    if (kernel) {
+        const SharedMatrix Mm = env_span_kernel().at("M");
+        M.assign(Mm->pointer(0)[0], Mm->pointer(0)[0] + static_cast<size_t>(n_b) * n_b);
+    }
+    const reks::si::PolarizerResponse pr =
+        reks::si::polarizer_response(sir, root, Q, n_b, kernel ? M.data() : nullptr,
+                                     options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"),
+                                     options_.get_double("REKS_GRAD_DEGEN_TOL"));
+
+    outfile->Printf("\n  ==> Polarizer response: cassette %d, root %d <==\n\n", cassette, root);
+    if (pr.complement)
+        outfile->Printf("      Path                 Davidson: %d computed roots + complement solve\n", sir.n_vec);
+    else
+        outfile->Printf("      Path                 direct: %d retained roots (%d ghost)\n", sir.n_vec + pr.n_ghost,
+                        pr.n_ghost);
+    if (pr.nearest >= 0)
+        outfile->Printf("      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest, pr.gap);
+    if (pr.near.empty()) {
+        outfile->Printf("      Near partners        none\n");
+    } else {
+        std::string roots;
+        for (size_t a = 0; a < pr.near.size(); ++a)
+            reks::report::append_printf(roots, " %d (%.3e Eh)", pr.near[a], pr.near_gap[a]);
+        outfile->Printf("      Near partners        %zu:%s\n", pr.near.size(), roots.c_str());
+    }
+    if (kernel)
+        outfile->Printf("      Capacitance          rcond = %.3e (dimension %d)\n", pr.rcond,
+                        n_b + static_cast<int>(pr.near.size()));
+    else
+        outfile->Printf("      Capacitance          none (no environment kernel)\n");
+    if (pr.complement)
+        outfile->Printf("      Complement solve     %d iterations, %lld operator applications, %d restarts, "
+                        "max |r| = %.3e (floor %.3e), %d unconverged, %d breakdowns\n",
+                        pr.pcg.iterations, pr.pcg.matvecs, pr.pcg.restarts, pr.pcg.max_residual, pr.pcg.max_floor,
+                        pr.pcg.n_unconverged, pr.pcg.n_breakdown);
+    outfile->Printf("      S-orthogonality      max |c_P^T S Lambda0| before the projection = %.3e\n",
+                    pr.max_projected);
+    outfile->Printf("\n      Lambda0 = d c_P / d h_b on the S-complement of c_P; near partners (gap within the "
+                    "degeneracy tolerance or below the kernel coupling 2 G M G^T) border the capacitance "
+                    "I + 2 M G^T D^-1 G of the other roots.\n");
+
+    auto to_matrix = [](const std::vector<double>& v, int rows, int cols, const char* name) {
+        auto A = std::make_shared<Matrix>(name, rows, cols);
+        if (rows > 0 && cols > 0) C_DCOPY(v.size(), const_cast<double*>(v.data()), 1, A->pointer(0)[0], 1);
+        return A;
+    };
+    auto scalar = [](double x, const char* name) {
+        auto A = std::make_shared<Matrix>(name, 1, 1);
+        A->set(0, 0, x);
+        return A;
+    };
+    const int nn = static_cast<int>(pr.near.size());
+    auto near = std::make_shared<Matrix>("near", nn, 2 + n_b);
+    for (int a = 0; a < nn; ++a) {
+        near->set(a, 0, pr.near[a]);
+        near->set(a, 1, pr.near_gap[a]);
+        for (int b = 0; b < n_b; ++b) near->set(a, 2 + b, pr.near_G[static_cast<size_t>(a) * n_b + b]);
+    }
+    std::vector<double> Ss(static_cast<size_t>(n) * n, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) Ss[static_cast<size_t>(i) * n + j] = sir.overlap.empty() ? (i == j) : sir.overlap.at(i, j);
+    return {{"Lambda0", to_matrix(pr.full(), n, n_b, "Lambda0")},
+            {"Lambda0_far", to_matrix(pr.lambda0, n, n_b, "Lambda0_far")},
+            {"near", near},
+            {"H", to_matrix(sir.hamiltonian.dense(), n, n, "H")},
+            {"S", to_matrix(Ss, n, n, "S")},
+            {"nearest", scalar(pr.nearest, "nearest")},
+            {"gap", scalar(pr.gap, "gap")},
+            {"rcond", scalar(pr.rcond, "rcond")},
+            {"n_spectral", scalar(pr.n_spectral, "n_spectral")},
+            {"n_ghost", scalar(pr.n_ghost, "n_ghost")},
+            {"complement", scalar(pr.complement, "complement")},
+            {"pcg_iterations", scalar(pr.pcg.iterations, "pcg_iterations")},
+            {"pcg_matvecs", scalar(static_cast<double>(pr.pcg.matvecs), "pcg_matvecs")},
+            {"pcg_restarts", scalar(pr.pcg.restarts, "pcg_restarts")},
+            {"pcg_residual", scalar(pr.pcg.max_residual, "pcg_residual")},
+            {"pcg_floor", scalar(pr.pcg.max_floor, "pcg_floor")},
+            {"pcg_unconverged", scalar(pr.pcg.n_unconverged, "pcg_unconverged")},
+            {"pcg_breakdown", scalar(pr.pcg.n_breakdown, "pcg_breakdown")},
+            {"pcg_deflated", scalar(pr.pcg.n_deflated, "pcg_deflated")},
+            {"max_projected", scalar(pr.max_projected, "max_projected")}};
+}
+
+std::map<std::string, SharedMatrix> REKS::env_span_kernel() const {
+    if (environment_.empty()) throw PSIEXCEPTION("REKS::env_span_kernel: the run has no environment term.");
+    const reks::EnvFrame frame = environment_frame();
+    const reks::KernelBasis basis = reks::KernelBasis::span(frame.n_active);
+    const reks::EnvRows r = reks::kernel_images(frame, basis, true, true);
+    const int n_b = basis.n;
+    auto M = std::make_shared<Matrix>("M", n_b, n_b);
+    auto m = std::make_shared<Matrix>("m", 1, n_b);
+    for (int b = 0; b < n_b; ++b) {
+        for (int a = 0; a < n_b; ++a) M->set(a, b, r.act[b][a]);
+        m->set(0, b, r.pol[b]);
+    }
+    return {{"M", M}, {"m", m}};
+}
+
+std::map<std::string, SharedMatrix> REKS::response_densities() const {
+    std::map<std::string, SharedMatrix> out;
+    for (const SweepTarget& t : sweep_targets()) {
+        const std::string c = std::to_string(t.cassette);
+        if (t.kind == SweepKind::State)
+            out["STATE " + c + " " + std::to_string(t.root)] = t.P_ao;
+        else if (t.kind == SweepKind::NacModel)
+            out["NAC MODEL " + c + " " + std::to_string(t.I) + " " + std::to_string(t.J)] = t.P_ao;
+        else if (t.kind == SweepKind::NacResidual)
+            out["NAC RESIDUAL " + c + " " + std::to_string(t.I) + " " + std::to_string(t.J)] = t.P_ao;
+    }
+    return out;
 }
 
 const std::vector<REKS::SweepTarget>& REKS::sweep_targets() const {
@@ -3713,7 +4101,8 @@ REKS::ResponseRequest REKS::parse_response_request() const {
         if (n > 0) req.prop_orders.resize(n_cass);
         for (int t = 0; t < n; ++t) {
             const int c = si_print_order_[t];
-            req.prop_orders[c] = parse_state_list(src[t], cassette_spin2(si_cassettes_[c]), t);
+            req.prop_orders[c] =
+                parse_state_list(src[t], cassette_spin2(si_cassettes_[c]), t, "SI_REKS_PROPERTY_FOR");
         }
     }
     // SI_REKS_NAC: element t = the coupling pairs of the t-th typed SI cassette, a list of
@@ -3763,6 +4152,18 @@ REKS::ResponseRequest REKS::parse_response_request() const {
             for (const auto& p : req.nac_orders[e].pairs) roots.insert(roots.end(), p.begin(), p.end());
             std::sort(roots.begin(), roots.end());
             roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+        }
+    }
+    // SI polarizer: followed; under DERTYPE FIRST its current root joins the gradient roots of
+    // its cassette.
+    if (env_state_mode()) {
+        req.polarizer = {env_pol_.cassette, env_pol_.root};
+        if (response_ordered()) {
+            if (req.grad_orders.size() < n_cass) req.grad_orders.resize(n_cass);
+            std::vector<int>& roots = req.grad_orders[env_pol_.cassette];
+            const bool all = roots.size() == 1 && roots[0] == -1;
+            if (!all && std::find(roots.begin(), roots.end(), env_pol_.root) == roots.end())
+                roots.push_back(env_pol_.root);
         }
     }
     return req;
@@ -3864,9 +4265,13 @@ void REKS::print_requests(const ResponseRequest& req) const {
     }
 
     const bool nac = req.any_nac();
+    // The table is printed when the lists order a gradient or a pair; * marks the followed
+    // state, the SI polarizer when there is one.
+    const bool listed =
+        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order, {-1, -1})[0] >= 0;
     const std::array<int, 2> follow =
-        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order);
-    if (follow[0] >= 0) {
+        reks::studio::grad::followed_state(req.grad_orders, req.nac_orders, req.order, req.polarizer);
+    if (listed) {
         auto roots_of = [&](int e) {
             return e < static_cast<int>(req.grad_orders.size()) ? req.grad_orders[e]
                                                                  : std::vector<int>{};
@@ -3942,6 +4347,12 @@ void REKS::compute_si() {
     begin_post_scf_();
     ScopedStage _ss_csi(reports(4) ? &post_scf_times_ : nullptr, "compute_si");
 
+    // SI-state polarizer converged at this state of record: P's sector FONs, the active ERIs and P's
+    // cassette come from the last env_state_step.
+    const bool reuse_P = env_state_mode() && env_loop_.current;
+    const int sector_P = reuse_P ? si_cassettes_[env_pol_.cassette].sector() : -1;
+    reks::SIResult si_P;
+    if (reuse_P) si_P = std::move(env_loop_.si);
     si_results_.assign(si_cassettes_.size(), reks::SIResult{});
     const bool needs_xc = functional_->needs_xc();
 
@@ -3990,8 +4401,10 @@ void REKS::compute_si() {
     // and the Ca snapshot in Ca_fock_transform.
     {
         ScopedStage _ss_xsi(reports(4) ? &post_scf_times_ : nullptr, "xc_compute_si");
+        std::vector<const reks::studio::Cassette*> all_si;
+        for (const reks::studio::Cassette& c : si_cassettes_) all_si.push_back(&c);
         reks::scf::fill_missing_si_focks(
-            reel_, sa_cassette_, si_cassettes_, Ncore_, *functional_,
+            reel_, sa_cassette_, all_si, Ncore_, *functional_,
             ms_xc_.get(), reel_.Ca_fock_transform, active_mo_indices_, *jk_, h_eff());
     }
     if (reports(4)) log_mo_sweep_split(ms_xc_.get(), "compute_si");
@@ -4019,39 +4432,16 @@ void REKS::compute_si() {
         // relaxed_occ[g] = (row of relax_rows, "n_p/n_q") of geminal slot g per relaxed set,
         // the SA geminals of that set marked "*".
         std::map<int, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
-        // Sector SI pool: a single cassette is its own union; several are merged, since
-        // cross-cassette pairs reach geminals no member does. K order is unobservable
-        // (the primary K of a geminal is the minimum reader).
-        si_pools_.assign(n_run_sectors, reks::studio::Cassette{});
-        for (int s = 0; s < n_run_sectors; ++s) {
-            std::vector<const reks::studio::Cassette*> in_sector;
-            for (const reks::studio::Cassette& cassette : si_cassettes_)
-                if (cassette.sector() == s) in_sector.push_back(&cassette);
-            if (in_sector.size() == 1) {
-                si_pools_[s] = *in_sector.front();
-            } else if (in_sector.size() > 1) {
-                std::vector<int> union_K;
-                for (const reks::studio::Cassette* c : in_sector)
-                    union_K.insert(union_K.end(),
-                                   c->K_indices.begin(), c->K_indices.end());
-                std::sort(union_K.begin(), union_K.end());
-                union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
-                timer_on("REKS: make_cassette");
-                si_pools_[s] = reks::studio::make_cassette(
-                    catalog_sector_view(s), std::move(union_K), {},
-                    reks::studio::CassetteRole::SI);
-                timer_off("REKS: make_cassette");
-                si_pools_[s].run_sector = s;
-            }
-        }
+        build_si_pools();
         for (int s = 0; s < n_run_sectors; ++s) {
             const reks::studio::Cassette& pool = si_pools_[s];
             if (pool.K_indices.empty()) continue;
 
             // Seed from the sector's SA-converged FON, relax the sector's SI-only
             // geminals, write back into its snapshot; SA geminals keep their value.
-            auto post = reks::fon_relax::optimize(
-                pool, sa_cassette_, s, reel_.fon_state[s], reel_.E_L, si_fon_bound_margin_);
+            auto post = s == sector_P ? std::move(env_loop_.relax)
+                                      : reks::fon_relax::optimize(pool, sa_cassette_, s, reel_.fon_state[s],
+                                                                  reel_.E_L, si_fon_bound_margin_);
             reel_.fon_state[s].layers = std::move(post.layers);
             for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
                 const auto& cv = post.convergence[gen];
@@ -4134,29 +4524,16 @@ void REKS::compute_si() {
         }
     }
 
-    // Sorted, deduplicated union of call_sheet_.eri_pairs and, when sa_ran
-    // and n_act >= 2, every canonical (p < q) active-MO pair; std::set
-    // enforces the (k <= l) order compute_active_mo_eri requires. Empty
-    // union -> empty pool, no JK pass.
     {
-        std::set<std::pair<int,int>> pair_set(call_sheet_.eri_pairs.begin(),
-                                              call_sheet_.eri_pairs.end());
-        const auto& sa_micro = sa_cassette_.microstates();
-        const bool sa_ran = !sa_micro.empty() &&
-            std::abs(reel_.E_L[sa_micro.front()]) >= reks::constants::ENERGY_THRESHOLD;
-        const int n_act = static_cast<int>(active_mo_indices_.size());
-        if (sa_ran && n_act >= 2)
-            for (int p = 0; p < n_act; ++p)
-                for (int q = p + 1; q < n_act; ++q) pair_set.emplace(p, q);
-        active_eri_pool_ = compute_active_mo_eri(
-            active_mo_indices_,
-            std::vector<std::pair<int,int>>(pair_set.begin(), pair_set.end()),
-            &post_scf_times_);
-        setup_line("Active-MO ERIs (pq|rs)", std::to_string(pair_set.size()) + " active MO pairs pq");
+        const size_t n_pairs = reuse_P && !active_eri_pool_.empty()
+                                   ? static_cast<size_t>(active_eri_pool_.n_pairs())
+                                   : build_active_eri_pool();
+        setup_line("Active-MO ERIs (pq|rs)", std::to_string(n_pairs) + " active MO pairs pq");
     }
     // Releases the SCF JK engine (and its DF integrals) unless SAVE_JK is set, an SI response is
-    // requested or a first derivative is ordered.
-    if (!options_.get_bool("SAVE_JK") && !si_response_requested() && !response_ordered()) jk_.reset();
+    // requested, a first derivative is ordered or an SI state polarizes the environment.
+    if (!options_.get_bool("SAVE_JK") && !si_response_requested() && !response_ordered() && !env_state_mode())
+        jk_.reset();
     if (reports(2)) {
         reks::report::append_legend(
             setup_buf, "Spin-string densities = densities of the microstate occupation bitmasks.");
@@ -4167,64 +4544,10 @@ void REKS::compute_si() {
 
     const ResponseRequest response_req = parse_response_request();
 
-    // SI H/S built from the catalog's coupling tables via the cassette's pair rows.
-    for (size_t k = 0; k < si_cassettes_.size(); ++k) {
-        const reks::studio::Cassette& cassette = si_cassettes_[k];
-
-        reks::SIHamiltonian H_si;
-        reks::BlockedMatrix S_si;
-        reks::HamiltonianStats h_stats;
-        {
-            timer_on("REKS: compute_SI_energies");
-            ScopedStage _ss_cse(reports(4) ? &post_scf_times_ : nullptr, "compute_SI_energies");
-            {
-                // selector_packs holds the cassette's sector band of the selector
-                // columns, decoded here and released with this scope; serial, timed
-                // apart from the parallel H/S build pass below.
-                ScopedStage _ss_sp(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_selector_packs");
-                timer_on("REKS: si_selector_packs");
-                const reks::studio::SelectorPacks selector_packs =
-                    reks::studio::decode_selector_packs(
-                        catalog_sector_view(cassette.sector()));
-                timer_off("REKS: si_selector_packs");
-                _ss_sp.release();
-                ScopedStage _ss_bh(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_build_hamiltonian_overlap");
-                timer_on("REKS: si_build_hamiltonian_overlap");
-                reks::si::build_hamiltonian_overlap(
-                    reel_, cassette, selector_packs, reel_.E_L,
-                    functional_->x_alpha(), H_si, S_si, &active_eri_pool_);
-                timer_off("REKS: si_build_hamiltonian_overlap");
-                if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
-            }
-            {
-                ScopedStage _ss_dg(reports(4) ? &post_scf_times_ : nullptr,
-                                   "si_diagonalize");
-                const reks::StateRequest states{cassette.store_states, si_print_states_,
-                                                response_req.rows(k)};
-                reks::si::SolverChoice solver;
-                const std::string mode = options_.get_str("SI_REKS_SOLVER");
-                solver.mode = mode == "DIRECT"     ? reks::si::SolverChoice::Mode::Direct
-                              : mode == "DAVIDSON" ? reks::si::SolverChoice::Mode::Davidson
-                                                   : reks::si::SolverChoice::Mode::Auto;
-                solver.tol = options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE");
-                solver.degen_tol = options_.get_double("REKS_GRAD_DEGEN_TOL");
-                solver.cassette = static_cast<int>(k);
-                si_results_[k] =
-                    reks::si::diagonalize(std::move(H_si), std::move(S_si),
-                                          options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states,
-                                          solver);
-                si_results_[k].stats = h_stats;
-                // Above kSIMatrixMaxActive active orbitals the pair slots are kept only
-                // for cassettes with ordered response roots.
-                if (cassette.n_active_orbitals() > reks::kSIMatrixMaxActive &&
-                    (!si_response_requested() || response_req.rows(k) == 0))
-                    si_results_[k].hamiltonian.release_pairs();
-            }
-            timer_off("REKS: compute_SI_energies");
-        }
-    }
+    for (size_t k = 0; k < si_cassettes_.size(); ++k)
+        si_results_[k] = reuse_P && static_cast<int>(k) == env_pol_.cassette ? std::move(si_P)
+                                                                              : solve_si_cassette(k, response_req);
+    env_loop_.current = false;
 
     si_computed_ = true;
 
@@ -4237,10 +4560,7 @@ void REKS::compute_si() {
         bool any = req.any();
         // The deck is built against the SA cassette, so the gradient catalog is
         // probed for the spin manifold that cassette's run sector is bound to.
-        if (any && !reks::studio::grad::grad_catalog_available(
-                       catalog_.n_electrons(), catalog_.n_active_orbitals(),
-                       catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
-                       reks_units_)) {
+        if (any && !si_grad_catalog_available()) {
             // Couplings and relaxed properties have no dertype=0 fallback:
             // refuse rather than silently drop the request.
             if (any_nac || any_prop)
@@ -4256,7 +4576,8 @@ void REKS::compute_si() {
         if (any) {
             grad_deck_ = reks::studio::grad::make_grad_deck(
                 catalog_, sa_cassette_, si_cassettes_, si_pools_, si_results_, req.grad_orders,
-                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders, req.order);
+                req.prop_orders, options_.get_double("REKS_GRAD_DEGEN_TOL"), req.nac_orders, req.order,
+                req.polarizer);
             grad_deck_built_ = true;
         }
     }
@@ -4265,22 +4586,528 @@ void REKS::compute_si() {
     if (reports(4)) log_post_scf_summary("compute_si");
 }
 
+// Sector SI pool: a single cassette is its own union; several are merged, since cross-cassette pairs
+// reach geminals no member does. K order is unobservable (the primary K of a geminal is the minimum
+// reader).
+void REKS::build_si_pools() {
+    const int n_run_sectors = static_cast<int>(reel_.fon_state.size());
+    si_pools_.assign(n_run_sectors, reks::studio::Cassette{});
+    for (int s = 0; s < n_run_sectors; ++s) {
+        std::vector<const reks::studio::Cassette*> in_sector;
+        for (const reks::studio::Cassette& cassette : si_cassettes_)
+            if (cassette.sector() == s) in_sector.push_back(&cassette);
+        if (in_sector.size() == 1) {
+            si_pools_[s] = *in_sector.front();
+        } else if (in_sector.size() > 1) {
+            std::vector<int> union_K;
+            for (const reks::studio::Cassette* c : in_sector)
+                union_K.insert(union_K.end(), c->K_indices.begin(), c->K_indices.end());
+            std::sort(union_K.begin(), union_K.end());
+            union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
+            timer_on("REKS: make_cassette");
+            si_pools_[s] = reks::studio::make_cassette(catalog_sector_view(s), std::move(union_K), {},
+                                                       reks::studio::CassetteRole::SI);
+            timer_off("REKS: make_cassette");
+            si_pools_[s].run_sector = s;
+        }
+    }
+}
+
+// Sorted, deduplicated union of call_sheet_.eri_pairs and, when the SA ran and n_act >= 2, every
+// canonical (p < q) active-MO pair; std::set enforces the (k <= l) order compute_active_mo_eri requires.
+// Empty union -> empty pool, no JK pass.
+size_t REKS::build_active_eri_pool() {
+    std::set<std::pair<int, int>> pair_set(call_sheet_.eri_pairs.begin(), call_sheet_.eri_pairs.end());
+    const auto& sa_micro = sa_cassette_.microstates();
+    const bool sa_ran =
+        !sa_micro.empty() && std::abs(reel_.E_L[sa_micro.front()]) >= reks::constants::ENERGY_THRESHOLD;
+    const int n_act = static_cast<int>(active_mo_indices_.size());
+    if (sa_ran && n_act >= 2)
+        for (int p = 0; p < n_act; ++p)
+            for (int q = p + 1; q < n_act; ++q) pair_set.emplace(p, q);
+    active_eri_pool_ = compute_active_mo_eri(
+        active_mo_indices_, std::vector<std::pair<int, int>>(pair_set.begin(), pair_set.end()), &post_scf_times_);
+    return pair_set.size();
+}
+
+// SI H/S built from the catalog's coupling tables via the cassette's pair rows, then the eigensolve.
+reks::SIResult REKS::solve_si_cassette(size_t k, const ResponseRequest& req) {
+    const reks::studio::Cassette& cassette = si_cassettes_[k];
+    ScopedTimer _st_cse("REKS: compute_SI_energies");
+    ScopedStage _ss_cse(reports(4) ? &post_scf_times_ : nullptr, "compute_SI_energies");
+    reks::SIHamiltonian H_si;
+    reks::BlockedMatrix S_si;
+    reks::HamiltonianStats h_stats;
+    {
+        // selector_packs holds the cassette's sector band of the selector columns, decoded here and
+        // released with this scope; serial, timed apart from the parallel H/S build pass below.
+        ScopedStage _ss_sp(reports(4) ? &post_scf_times_ : nullptr, "si_selector_packs");
+        timer_on("REKS: si_selector_packs");
+        const reks::studio::SelectorPacks selector_packs =
+            reks::studio::decode_selector_packs(catalog_sector_view(cassette.sector()));
+        timer_off("REKS: si_selector_packs");
+        _ss_sp.release();
+        ScopedStage _ss_bh(reports(4) ? &post_scf_times_ : nullptr, "si_build_hamiltonian_overlap");
+        timer_on("REKS: si_build_hamiltonian_overlap");
+        reks::si::build_hamiltonian_overlap(reel_, cassette, selector_packs, reel_.E_L, functional_->x_alpha(), H_si,
+                                            S_si, &active_eri_pool_);
+        timer_off("REKS: si_build_hamiltonian_overlap");
+        if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
+    }
+    reks::SIResult result = diagonalize_si_cassette(k, std::move(H_si), std::move(S_si), req.rows(k));
+    result.stats = h_stats;
+    // Above kSIMatrixMaxActive active orbitals the pair slots are kept only for cassettes with ordered
+    // response roots and for the SI polarizer's cassette, whose pair loop runs the polarizer walk.
+    if (cassette.n_active_orbitals() > reks::kSIMatrixMaxActive && static_cast<int>(k) != env_pol_.cassette &&
+        (!si_response_requested() || req.rows(k) == 0))
+        result.hamiltonian.release_pairs();
+    return result;
+}
+
+reks::SIResult REKS::diagonalize_si_cassette(size_t k, reks::SIHamiltonian H, reks::BlockedMatrix S, int rows) {
+    ScopedStage _ss_dg(reports(4) ? &post_scf_times_ : nullptr, "si_diagonalize");
+    reks::si::SolverChoice solver;
+    const std::string mode = options_.get_str("SI_REKS_SOLVER");
+    solver.mode = mode == "DIRECT"     ? reks::si::SolverChoice::Mode::Direct
+                  : mode == "DAVIDSON" ? reks::si::SolverChoice::Mode::Davidson
+                                       : reks::si::SolverChoice::Mode::Auto;
+    solver.tol = options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE");
+    solver.degen_tol = options_.get_double("REKS_GRAD_DEGEN_TOL");
+    solver.cassette = static_cast<int>(k);
+    if (static_cast<int>(k) == env_pol_.cassette) {
+        // The SI polarizer's cassette: every root on the direct path, ghost roots kept with their vectors (the
+        // spectral sum of the polarizer response); on the Davidson path P, its degeneracy cluster and the root
+        // above, every computed vector, warm start.
+        if (!solver.iterative(H.n)) {
+            rows = -1;
+            solver.keep_ghosts = true;
+        } else {
+            if (rows != -1) rows = std::max(rows, env_loop_.rows);
+            solver.all_vectors = true;
+            solver.guess = env_loop_.guess;
+            solver.tol = std::max(solver.tol, env_loop_.si_tol);
+        }
+    }
+    const reks::StateRequest states{si_cassettes_[k].store_states, si_print_states_, rows};
+    return reks::si::diagonalize(std::move(H), std::move(S), options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states,
+                                 solver);
+}
+
+double REKS::inner_e_convergence() const {
+    return env_state_mode() && env_loop_.steps > 0 ? env_loop_.e_conv : options_.get_double("E_CONVERGENCE");
+}
+
+double REKS::env_state_catalog_id() const {
+    const std::string stem =
+        reks::studio::catalog_stem(catalog_.n_electrons(), catalog_.n_active_orbitals(), reks_units_);
+    std::uint64_t h = 14695981039346656037ull;
+    for (const unsigned char ch : stem) {
+        h ^= ch;
+        h *= 1099511628211ull;
+    }
+    return static_cast<double>(h & ((std::uint64_t{1} << 52) - 1));
+}
+
+void REKS::guess_env_state(SharedMatrix G, SharedMatrix vec, SharedMatrix meta, bool G_first) {
+    env_hot_ = EnvHotStart{};
+    env_hot_.G_first = G_first;
+    if (!meta || meta->rowspi()[0] * meta->colspi()[0] < 6) return;
+    const double* m = meta->pointer(0)[0];
+    env_hot_.catalog_id = m[0];
+    env_hot_.spin2 = static_cast<int>(std::lround(m[1]));
+    env_hot_.cassette = static_cast<int>(std::lround(m[2]));
+    env_hot_.input_root = static_cast<int>(std::lround(m[4]));
+    env_hot_.root = static_cast<int>(std::lround(m[5]));
+    if (G && G->rowspi()[0] == G->colspi()[0] && G->rowspi()[0] > 0) {
+        const size_t n2 = static_cast<size_t>(G->rowspi()[0]) * G->colspi()[0];
+        env_hot_.G.assign(G->pointer(0)[0], G->pointer(0)[0] + n2);
+    }
+    if (vec && vec->rowspi()[0] == 2 && vec->colspi()[0] > 0) {
+        const int n = vec->colspi()[0];
+        env_hot_.c.assign(vec->pointer(0)[0], vec->pointer(0)[0] + n);
+        env_hot_.K.resize(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) env_hot_.K[i] = static_cast<int>(std::lround(vec->get(0, 1, i)));
+    }
+}
+
+std::pair<std::vector<double>, bool> REKS::env_state_first_polarizer() {
+    const int na = static_cast<int>(active_mo_indices_.size());
+    const EnvHotStart hot = std::move(env_hot_);
+    env_hot_ = EnvHotStart{};
+    const int c = env_pol_.cassette;
+    const reks::studio::Cassette& cas = si_cassettes_[c];
+    const int spin2 = cassette_spin2(cas);
+
+    // A transported polarizer is used only for the same catalog, SI cassette (2S, configurations) and input
+    // root; c_P comes with its configuration ids, G_P alone selects P by density.
+    std::string why;
+    if (hot.G.empty())
+        why = hot.c.empty() ? "" : "no active density";
+    else if (hot.catalog_id != env_state_catalog_id())
+        why = "another catalog";
+    else if (hot.cassette != c || hot.spin2 != spin2)
+        why = "another SI cassette";
+    else if (!hot.c.empty() && hot.K != cas.K_indices)
+        why = "other configurations in the SI cassette";
+    else if (hot.input_root != env_pol_.input_root)
+        why = "another input root (" + reks::report::state_label(spin2, hot.input_root) + " saved, " +
+              reks::report::state_label(spin2, env_pol_.input_root) + " now)";
+    else if (hot.G.size() != static_cast<size_t>(na) * na)
+        why = "another active space";
+    if (hot.G.empty() || !why.empty()) {
+        env_loop_.start_rule = "P selected by energy index (cold start: " +
+                               (why.empty() ? std::string("no transported polarizer") : why) + ")";
+        if (reports(1) && !why.empty())
+            outfile->Printf("  REKS environment: transported SI-state polarizer not used (%s); first polarizer "
+                            "D_SA, P selected by energy index.\n",
+                            why.c_str());
+        return {sa_polarizer_block(), true};
+    }
+    env_loop_.rho_P = reks::factored_polarizer(Ca_, Ncore_, na, hot.G);
+    env_pol_.root = hot.root;
+    if (!hot.c.empty()) {
+        env_loop_.hot = true;
+        env_loop_.c_P = hot.c;
+        env_loop_.start_rule = "P selected by overlap with the transported SI vector";
+    } else {
+        env_loop_.hot_density = true;
+        env_loop_.start_rule = "P selected by density, min |rho_J - rho_P,old| (SI vector not transported)";
+    }
+    if (reports(1))
+        outfile->Printf("  REKS environment: hot start (saved energy index %s), first polarizer %s; %s.\n",
+                        reks::report::state_label(spin2, hot.root).c_str(),
+                        hot.G_first ? "2 D_core + C_act G_P C_act^T from the transported G_P" : "D_SA",
+                        env_loop_.start_rule.c_str());
+    if (!hot.G_first) return {sa_polarizer_block(), true};
+    return {hot.G, false};
+}
+
+void REKS::publish_env_state() {
+    if (!env_state_mode() || env_loop_.steps == 0 || env_loop_.c_P.empty()) return;
+    const int c = env_pol_.cassette;
+    const reks::studio::Cassette& cas = si_cassettes_[c];
+    const int na = static_cast<int>(active_mo_indices_.size());
+    const int n = static_cast<int>(env_loop_.c_P.size());
+
+    // G_P on the active orbitals of Ca_: C_act^T S rho_P S C_act, rho_P = C_p W C_p^T of the last step;
+    // A = C_p^T S C_act, G = A^T W A.
+    const reks::FactoredDensity& rho = env_loop_.rho_P;
+    const int np = rho.C_p->colspi()[0];
+    auto SC = linalg::doublet(S_, reks::pop::column_block(*Ca_, Ncore_, na), false, false);
+    auto A = linalg::doublet(rho.C_p, SC, true, false);
+    auto Wm = std::make_shared<Matrix>("W", np, np);
+    std::copy(rho.W.begin(), rho.W.end(), Wm->pointer(0)[0]);
+    auto G = linalg::triplet(A, Wm, A, true, false, false);
+    G->set_name("REKS ENV STATE ACTIVE DENSITY");
+    set_array_variable("REKS ENV STATE ACTIVE DENSITY", G);
+
+    auto vec = std::make_shared<Matrix>("REKS ENV STATE VECTOR", 2, n);
+    for (int i = 0; i < n; ++i) {
+        vec->set(0, 0, i, env_loop_.c_P[i]);
+        vec->set(0, 1, i, static_cast<double>(cas.K_indices[i]));
+    }
+    set_array_variable("REKS ENV STATE VECTOR", vec);
+
+    auto meta = std::make_shared<Matrix>("REKS ENV STATE META", 1, 6);
+    const double fields[6] = {env_state_catalog_id(), static_cast<double>(cassette_spin2(cas)),
+                              static_cast<double>(c), static_cast<double>(n),
+                              static_cast<double>(env_pol_.input_root), static_cast<double>(env_pol_.root)};
+    for (int k = 0; k < 6; ++k) meta->set(0, 0, k, fields[k]);
+    set_array_variable("REKS ENV STATE META", meta);
+    publish_env_state_roots();
+}
+
+void REKS::publish_env_state_roots() {
+    set_scalar_variable("REKS ENV STATE INPUT ROOT", static_cast<double>(env_pol_.input_root));
+    set_scalar_variable("REKS ENV STATE ROOT", static_cast<double>(env_pol_.root));
+}
+
+std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
+    const double e_full = options_.get_double("E_CONVERGENCE");
+    const double d_full = options_.get_double("D_CONVERGENCE");
+    if (!env_state_mode()) return {false, e_full, d_full};
+    const int c = env_pol_.cassette;
+    const reks::studio::Cassette& cas = si_cassettes_[c];
+    const int spin2 = cassette_spin2(cas);
+    const int pass_iters = iteration_ - env_loop_.iter_mark;
+    env_loop_.iter_mark = iteration_;
+    auto publish = [&]() {
+        set_scalar_variable("REKS ENV STATE MACRO ITERATIONS", static_cast<double>(env_loop_.passes));
+        publish_env_state_roots();
+    };
+    if (reports(1) && env_loop_.steps == 0)
+        outfile->Printf("\n  ==> REKS environment polarized by SI state %s (cassette %d) <==\n\n",
+                        reks::report::state_label(spin2, env_pol_.input_root).c_str(), c);
+    if (!inner_converged) {
+        if (reports(1))
+            outfile->Printf("  @REKS-ENV pass %2d: %d inner iterations, not converged; the macro-iteration ends "
+                            "at the frozen polarizer of that pass.\n\n",
+                            env_loop_.passes, pass_iters);
+        env_loop_.si_tol = 0.0;
+        publish();
+        return {false, e_full, d_full};
+    }
+    ScopedTimer _st("REKS: env_state_step");
+
+    // State of record: the Fock-snapshot orbitals of the last frame, as finalize re-anchors them.
+    const SharedMatrix& C_rec = reel_.Ca_fock_transform;
+    if (!call_sheet_.sa_referenced_bitmask.empty())
+        reks::scf::build_base_densities(sa_cassette_, call_sheet_.sa_referenced_bitmask, reel_, Ncore_,
+                                        active_mo_indices_, C_rec, h_eff());
+
+    // P's sector at the record: SI-only microstates, their Focks and energies, the sector's FONs relaxed
+    // from the layers of the previous step, the active ERIs, the SI of P's cassette.
+    const int s = cas.sector();
+    if (si_pools_.empty()) build_si_pools();
+    if (!call_sheet_.si_only_bitmask.empty())
+        reks::scf::build_base_densities(sa_cassette_, call_sheet_.si_only_bitmask, reel_, Ncore_, active_mo_indices_,
+                                        C_rec, h_eff());
+    std::vector<const reks::studio::Cassette*> sector_cassettes;
+    for (const reks::studio::Cassette& cc : si_cassettes_)
+        if (cc.sector() == s) sector_cassettes.push_back(&cc);
+    reks::scf::fill_missing_si_focks(reel_, sa_cassette_, sector_cassettes, Ncore_, *functional_, ms_xc_.get(), C_rec,
+                                     active_mo_indices_, *jk_, h_eff());
+    for (const reks::studio::Cassette* cc : sector_cassettes)
+        reks::scf::build_si_microstate_focks(reel_, *cc, sa_cassette_, microstate_energy_constant(),
+                                             functional_->needs_xc(), reel_.E_L);
+    env_loop_.relax = reks::fon_relax::optimize(si_pools_[s], sa_cassette_, s, reel_.fon_state[s], reel_.E_L,
+                                                si_fon_bound_margin_);
+    reel_.fon_state[s].layers = env_loop_.relax.layers;
+    // The relaxed SI-only geminals survive the swap of the staged FONs at the head of the next pass.
+    if (staged_ && s < static_cast<int>(stage_fons_.size()))
+        for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
+            for (int g : env_loop_.relax.convergence[gen].geminals)
+                stage_fons_[s].layers[gen][g] = reel_.fon_state[s].layers[gen][g];
+    build_active_eri_pool();
+    const ResponseRequest req = parse_response_request();
+    const reks::SIResult& sir = env_loop_.si;
+    auto vec = [&](int K) { return sir.coeffs.data() + static_cast<size_t>(K) * sir.n_states; };
+    // Candidates of P: the physical roots with a vector.
+    auto n_cand = [&]() { return std::min(sir.n_physical, sir.n_vec); };
+
+    // Polarizer walk of root K: G_K (active block of rho_K = dE_K/dh).
+    const reks::studio::SelectorPacks packs = reks::studio::decode_selector_packs(catalog_sector_view(s));
+    const int na = static_cast<int>(active_mo_indices_.size());
+    auto walk = [&](int K) {
+        const reks::si::PolarizerTables tab =
+            reks::si::polarizer_walk(reel_, cas, packs, sa_cassette_, sir.hamiltonian, functional_->x_alpha(), vec(K));
+        return tab.active_block(tab.g);
+    };
+    // max_K |c_old^T S c_K| over the candidates; K_best = its root.
+    auto max_overlap = [&](int& K_best) {
+        const int n = sir.n_states;
+        std::vector<double> Sc(static_cast<size_t>(n), 0.0);
+        sir.overlap.multiply(env_loop_.c_P.data(), Sc.data(), n);
+        double best = -1.0;
+        for (int K = 0; K < n_cand(); ++K) {
+            const double ov = std::fabs(C_DDOT(n, Sc.data(), 1, const_cast<double*>(vec(K)), 1));
+            if (ov > best) {
+                best = ov;
+                K_best = K;
+            }
+        }
+        return best;
+    };
+    // Eigensolve of P's cassette again from its H and S (Davidson path: env_loop_.rows roots from the
+    // current vectors).
+    auto resolve = [&]() {
+        env_loop_.guess = sir.coeffs;
+        const reks::HamiltonianStats stats = sir.stats;
+        env_loop_.si = diagonalize_si_cassette(static_cast<size_t>(c), std::move(env_loop_.si.hamiltonian),
+                                               std::move(env_loop_.si.overlap), req.rows(static_cast<size_t>(c)));
+        env_loop_.si.stats = stats;
+    };
+
+    // Root of P: the input root by energy at the cold step; afterwards, and at the first step of a hot start
+    // (c_old, rho_P the transported ones), the root of maximum |c_old^T S c_J| over the physical roots
+    // (Davidson path: while that maximum is below kFollowOverlapMin and roots above the computed ones exist,
+    // the computed root count doubles); after a relabelling of the configurations, and at the first step of a
+    // hot start without c_P, the root whose rho_J is nearest to the last (transported) rho_P among the roots
+    // nearest in energy to the last E_P (all physical roots at the first step).
+    // residual = max|rho_P - D_pol| (AO) of the frozen polarizer of the pass.
+    int J = env_pol_.input_root;
+    double overlap = -1.0;
+    double residual = 0.0;
+    std::string event;
+    std::vector<double> G_P;
+    auto evaluate = [&]() {
+        J = env_pol_.input_root;
+        overlap = -1.0;
+        event.clear();
+        G_P.clear();
+        if (env_loop_.steps == 0 && !env_loop_.hot && !env_loop_.hot_density) {
+            if (J >= n_cand())
+                throw PSIEXCEPTION("SI_REKS_ENV_STATE: root " + std::to_string(J) + " of SI cassette " +
+                                   std::to_string(c) + " is not a physical state of this run: " +
+                                   std::to_string(sir.n_physical) + " physical roots (rank of S " +
+                                   std::to_string(sir.s_rank) + ", " + std::to_string(sir.n_ghost) + " ghost roots).");
+        } else if (!env_loop_.labels_changed && !env_loop_.hot_density) {
+            overlap = max_overlap(J);
+            int n_ext = 0;
+            while (sir.iterative && overlap < kFollowOverlapMin &&
+                   sir.n_physical == static_cast<int>(sir.energies.size()) &&
+                   static_cast<int>(sir.energies.size()) < sir.s_rank) {
+                env_loop_.rows = std::min(sir.s_rank, 2 * static_cast<int>(sir.energies.size()));
+                resolve();
+                overlap = max_overlap(J);
+                ++n_ext;
+            }
+            if (n_ext > 0)
+                reks::report::append_printf(event, "Davidson roots of P's cassette extended %d time(s) to %d: "
+                                            "max overlap %.6f",
+                                            n_ext, static_cast<int>(sir.energies.size()), overlap);
+        } else {
+            std::vector<int> cand(static_cast<size_t>(n_cand()));
+            std::iota(cand.begin(), cand.end(), 0);
+            if (env_loop_.steps > 0) {
+                std::sort(cand.begin(), cand.end(), [&](int x, int y) {
+                    return std::fabs(sir.energies[x] - env_loop_.E_P) < std::fabs(sir.energies[y] - env_loop_.E_P);
+                });
+                cand.resize(std::min<size_t>(cand.size(), kLabelCandidates));
+            }
+            const double old2 = env_loop_.rho_P.dot(env_loop_.rho_P);
+            double best = std::numeric_limits<double>::max();
+            for (int K : cand) {
+                std::vector<double> G = walk(K);
+                const reks::FactoredDensity X = reks::factored_polarizer(C_rec, Ncore_, na, G);
+                const double d2 = X.dot(X) - 2.0 * X.dot(env_loop_.rho_P) + old2;
+                if (d2 < best) {
+                    best = d2;
+                    J = K;
+                    G_P = std::move(G);
+                }
+            }
+            reks::report::append_printf(event, "%s: root chosen by |rho_J - rho_P| = %.2e",
+                                        env_loop_.labels_changed ? "configurations relabelled"
+                                                                 : "transported polarizer without SI vector",
+                                        std::sqrt(std::max(best, 0.0)));
+        }
+        if (G_P.empty()) G_P = walk(J);
+        const SharedMatrix rho_P = reks::polarizer_density(C_rec, Ncore_, na, G_P);
+        rho_P->subtract(env_state_density_.D);
+        residual = rho_P->absmax();
+    };
+    // Davidson path: the cold step asks for the input root and the root above; P's cassette converges to
+    // kInnerFactor x the last outer residual (never below SI_REKS_DAVIDSON_R_CONVERGENCE), and a step that
+    // meets the outer stop at a looser tolerance is evaluated again at SI_REKS_DAVIDSON_R_CONVERGENCE.
+    if (env_loop_.steps == 0) env_loop_.rows = std::max(env_pol_.input_root, env_pol_.root) + 2;
+    env_loop_.si_tol = env_loop_.steps > 0 ? kInnerFactor * env_loop_.residual : 0.0;
+    env_loop_.si = solve_si_cassette(static_cast<size_t>(c), req);
+    evaluate();
+    const bool have_dE = env_loop_.steps > 0;
+    auto outer_converged = [&]() {
+        return have_dE && residual < d_full && std::fabs(sir.energies[J] - env_loop_.E_P) < e_full;
+    };
+    if (sir.iterative && outer_converged() &&
+        env_loop_.si_tol > options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE")) {
+        env_loop_.si_tol = 0.0;
+        resolve();
+        evaluate();
+    }
+    const double E_P = sir.energies[J];
+    const double dE = have_dE ? E_P - env_loop_.E_P : 0.0;
+    if (env_loop_.steps == 0)
+        reks::report::append_printf(event, "%s%s; energy index %d (saved %d), input root %d",
+                                    event.empty() ? "" : "; ", env_loop_.start_rule.c_str(), J, env_pol_.root,
+                                    env_pol_.input_root);
+    else if (J != env_pol_.root && env_loop_.steps > 0)
+        reks::report::append_printf(event, "%senergy index of the polarizer %d -> %d", event.empty() ? "" : "; ",
+                                    env_pol_.root, J);
+    env_pol_.root = J;
+    double gap = std::numeric_limits<double>::infinity();
+    if (J > 0) gap = std::min(gap, E_P - sir.energies[J - 1]);
+    if (J + 1 < n_cand()) gap = std::min(gap, sir.energies[J + 1] - E_P);
+
+    // Davidson rows of the next step: P, the roots above P within REKS_GRAD_DEGEN_TOL of their neighbour
+    // (P's cluster) and the root above the cluster.
+    if (sir.iterative) {
+        const double degen_tol = options_.get_double("REKS_GRAD_DEGEN_TOL");
+        int top = J;
+        while (top + 1 < n_cand() && sir.energies[top + 1] - sir.energies[top] <= degen_tol) ++top;
+        env_loop_.rows = top + 2;
+        env_loop_.guess = sir.coeffs;
+    }
+    ++env_loop_.steps;
+    env_loop_.E_P = E_P;
+    env_loop_.residual = residual;
+    env_loop_.c_P.assign(vec(J), vec(J) + sir.n_states);
+    env_loop_.rho_P = reks::factored_polarizer(C_rec, Ncore_, na, G_P);
+    env_loop_.labels_changed = false;
+    env_loop_.hot = false;
+    env_loop_.hot_density = false;
+    // Every pass after the first runs at kInnerFactor E_CONVERGENCE and kInnerFactor min(D_CONVERGENCE,
+    // E_CONVERGENCE): E_P is not variational in the orbitals, its error is linear in the orbital error.
+    const bool stop = have_dE && residual < d_full && std::fabs(dE) < e_full;
+    const double e_in = kInnerFactor * e_full;
+    const double d_in = kInnerFactor * std::min(d_full, e_full);
+    if (reports(1)) {
+        std::string row;
+        reks::report::append_printf(row, "  @REKS-ENV pass %2d: %4d inner iterations at %.0e/%.0e   E(%s) = %20.12f",
+                                    env_loop_.passes, pass_iters, env_loop_.e_conv, env_loop_.d_conv,
+                                    reks::report::state_label(spin2, J).c_str(), E_P);
+        if (have_dE)
+            reks::report::append_printf(row, "   dE = %10.3e", dE);
+        else
+            row += "   dE = ----------";
+        reks::report::append_printf(row, "   max|rho_P - D_pol| = %9.3e", residual);
+        if (overlap >= 0.0) reks::report::append_printf(row, "   overlap %.6f", overlap);
+        if (std::isfinite(gap)) reks::report::append_printf(row, "   gap %.3e", gap);
+        outfile->Printf("%s\n", row.c_str());
+        if (!event.empty()) outfile->Printf("      %s\n", event.c_str());
+    }
+
+    if (stop) {
+        // P's SI result and P's sector FONs are those of the state of record; the frozen D_pol stays
+        // the polarizer of H_env_ and the SI energies; G_P is its active block on the record orbitals.
+        env_state_density_.G = std::move(G_P);
+        env_state_density_.diagonal = false;
+        env_loop_.current = true;
+        if (reports(1))
+            outfile->Printf("\n  REKS environment polarized by %s: converged in %d macro iterations (%d inner "
+                            "iterations).\n\n",
+                            reks::report::state_label(spin2, J).c_str(), env_loop_.passes, iteration_);
+        publish();
+        return {false, e_full, d_full};
+    }
+
+    // Next polarizer: the outer DIIS of D = rho_P(D), frozen over the next pass.
+    env_loop_.si = reks::SIResult{};
+    env_state_density_.D = env_loop_.diis->push(env_loop_.rho_P);
+    if (reports(2))
+        outfile->Printf("      next polarizer: outer DIIS over %d pair(s), |c|^2 = %.3e; next pass at %.0e/%.0e\n",
+                        env_loop_.diis->n_pairs(), env_loop_.diis->coeff_norm_sq(), e_in, d_in);
+    env_state_density_.G = std::move(G_P);
+    env_state_density_.diagonal = false;
+    build_environment(env_state_density_.D);
+    fock_definition_changed();
+    if (trah_) trah_->reset_history();
+    root_sign_change_iter_ = -1;
+    if (gvb_) gvb_->set_gate_convergence(e_in, d_in);
+    env_loop_.e_conv = e_in;
+    env_loop_.d_conv = d_in;
+    env_loop_.current = false;
+    ++env_loop_.passes;
+    return {true, e_in, d_in};
+}
+
 namespace {
 
-// Two-electron nuclear-sweep entries of one response column Z over the
-// rotation space (a state Z, a transition column, or a NAC residual z_M).
+// Two-electron nuclear-sweep entries of one response column (Z, carriers)
+// over the rotation space (a state column, a transition column, or a NAC
+// residual column), times the column's sign `scale`.
 // Channels (D)+(E), factored per (microstate L, spin): with Zt the
 // antisymmetric MO matrix of Z and N^s_L the occupation vector of L (core 1,
 // active from the microstate, virtual 0), the bilinear density is
-//   R^s_L = Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
-//         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = Ca Zt,
+//   R^s_L = scale Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
+//         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = scale Ca Zt,
 // carried as one ResponseColumn {w = C^SA, CY_occ = CZ over the occupied
-// window, carriers A}. Channel (F): the K2c cross-Coulomb pair-density
-// bilinears of the ERI weight tensor as one tile over the active window.
+// window, carriers A = scale x aggregate}. Channel (F): the K2c cross-Coulomb
+// pair-density bilinears of scale x the ERI weight tensor as one tile over the
+// active window.
 void pack_two_electron_entries(
     const SharedMatrix& Ca, const std::vector<double>& C_sa,
     const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
-    const reks::cpreks::CarrierAggregates& carriers,
+    const reks::cpreks::CarrierAggregates& carriers, double scale,
     const reks::studio::Cassette& sa_cassette, int Ncore,
     const std::vector<int>& active_mo_indices, const char* rt_name,
     reks::xc::ResponseColumn& resp, SharedMatrix& tile_W) {
@@ -4305,8 +5132,8 @@ void pack_two_electron_entries(
         Zp[pq.second][pq.first] = -Z[r];
     }
 
-    // w[L] = C^SA_L; CY_occ = CZ = Ca Zt over the occupied window (dropped if all w = 0);
-    // carriers: the aggregates scaled by 0.5.
+    // w[L] = C^SA_L; CY_occ = CZ = scale Ca Zt over the occupied window (dropped if all w = 0);
+    // carriers: the aggregates scaled by 0.5 scale.
     resp.w.assign(C_sa.size(), 0.0);
     bool any_w = false;
     for (int L : sa_cassette.microstates()) {
@@ -4315,7 +5142,7 @@ void pack_two_electron_entries(
     }
     if (any_w) {
         resp.CY_occ = std::make_shared<Matrix>(std::string(rt_name) + " CZ_occ", nso, n_p);
-        C_DGEMM('N', 'N', nso, n_p, nmo, 1.0, Ca->pointer(0)[0], nmo, Zp[0], nmo, 0.0,
+        C_DGEMM('N', 'N', nso, n_p, nmo, scale, Ca->pointer(0)[0], nmo, Zp[0], nmo, 0.0,
                 resp.CY_occ->pointer(0)[0], n_p);
     } else {
         resp.w.clear();
@@ -4324,7 +5151,7 @@ void pack_two_electron_entries(
     resp.carriers.clear();
     for (const auto& fc : carriers.fock) {
         reks::xc::ResponseColumn::Carrier car = fc;
-        for (size_t k = 0; k < na2; ++k) car.A[k] *= 0.5;
+        for (size_t k = 0; k < na2; ++k) car.A[k] *= 0.5 * scale;
         resp.carriers.push_back(std::move(car));
     }
 
@@ -4334,6 +5161,7 @@ void pack_two_electron_entries(
         tile_W = std::make_shared<Matrix>(std::string(rt_name) + " K2c W", static_cast<int>(na2),
                                           static_cast<int>(na2));
         std::copy(carriers.eri_W.begin(), carriers.eri_W.end(), tile_W->pointer(0)[0]);
+        tile_W->scale(scale);
     }
 }
 
@@ -4545,19 +5373,25 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     const size_t n_state_targets = deck.targets.size();
 
     // Environment terms: the kernel of every SA FON variable of the deck, before the FON block
-    // (its curvature K_nn enters the classification of the variables and H_nn).
+    // (its curvature K_nn enters the classification of the variables and H_nn). SI-state polarizer:
+    // the frame alone; the FON curvatures are those at frozen V, the kernel enters through the
+    // polarizer fold.
     std::unique_ptr<reks::cpreks::EnvKernel> env_kernel;
+    const bool state_pol = env_state_mode();
     if (!environment_.empty()) {
         ScopedStage _ss_gek(stage_bucket(), "grad_env_kernel");
-        env_kernel = std::make_unique<reks::cpreks::EnvKernel>(
-            reks::cpreks::build_env_kernel(environment_frame(), deck, sa_cassette_, reel_.fon_state));
+        env_kernel = std::make_unique<reks::cpreks::EnvKernel>();
+        if (state_pol)
+            env_kernel->frame = environment_frame();
+        else
+            *env_kernel = reks::cpreks::build_env_kernel(environment_frame(), deck, sa_cassette_, reel_.fon_state);
     }
 
     ScopedStage _ss_gfs(stage_bucket(), "grad_fon_system");
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
         deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
-        fon_bound_margin_, si_fon_bound_margin_, env_kernel.get());
+        fon_bound_margin_, si_fon_bound_margin_, state_pol ? nullptr : env_kernel.get());
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;
@@ -4623,11 +5457,25 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
     for (auto& w : pair_w)
         for (double& y : w) y = -y;
+    const std::vector<double> dG_sa = reks::cpreks::relax_sa_rows(fsys, si_pools_, reel_);
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
-        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, si_pools_, reel_,
+        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, dG_sa, reel_,
         eri_pool, functional_->x_alpha(), std::move(pair_w));
-    reks::studio::release_fock_act(reel_);
     _ss_gay.release();
+
+    // SI-state polarizer P: the final walk, the span kernel images, Lambda0 and the fold deck (its FON rows read
+    // the microstate Focks, its X assembly the SI pair slots of P's cassette, both released below).
+    reks::cpreks::PolarizerFoldInput fold_in;
+    if (state_pol) {
+        ScopedStage _ss_gpf(stage_bucket(), "grad_polarizer_setup");
+        const int cP = env_pol_.cassette;
+        fold_in = reks::cpreks::polarizer_setup(
+            solve_deck, cP, env_pol_.root, fsys, rot, si_cassettes_[cP], sa_cassette_, si_pools_, dG_sa, si_results_[cP],
+            reel_,
+            env_kernel->frame, cache, pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha(),
+            options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"), options_.get_double("REKS_GRAD_DEGEN_TOL"));
+    }
+    reks::studio::release_fock_act(reel_);
 
     // Every weighted Fock of the response is a class-row pattern over the global
     // L space; the target patterns come from the solve-deck X assemblies (y1
@@ -4650,7 +5498,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         }
         for (size_t p = 0; p < pair_M_active.size(); ++p)
             xrs[solve_deck.targets.size() + p] = reks::cpreks::residual_source(
-                rot, nmo, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
+                rot, nmo, Ncore_, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
     }
     // Frees the SI pair slots.
     for (size_t k = 0; k < si_results_.size(); ++k)
@@ -4659,7 +5507,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     _ss_gxd.release();
     ScopedStage _ss_gfb(stage_bucket(), "grad_fock_book");
     reks::cpreks::FockPatternBook book = reks::cpreks::build_fock_patterns(
-        fsys, sa_cassette_, si_pools_, reel_, xrs, fon_rhs);
+        fsys, sa_cassette_, si_pools_, reel_, xrs, fon_rhs, fold_in.columns, fold_in.y1);
     _ss_gfb.release();
 
     // XC part: one pattern sweep over every microstate a pattern weights or a target's
@@ -4693,6 +5541,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         patterns[book.sa_full].ao = true;
         for (size_t t = 0; t < book.targets.size(); ++t)
             patterns[book.targets[t]].carriers = &xrs[t].carriers.fock;
+        for (size_t l = 0; l < book.fold.size(); ++l)
+            patterns[book.fold[l]].carriers = &fold_in.columns[l].carriers.fock;
         std::vector<char> memo_key(n_total, 0);
         for (int L : sa_cassette_.microstates())
             if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 1;
@@ -4741,6 +5591,42 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
     }
 
+    // SI-state polarizer: the rank-n_b correction of the operator and its FON Schur fold, once per run.
+    if (state_pol) {
+        ScopedStage _ss_gpb(stage_bucket(), "grad_polarizer_fold");
+        const reks::si::PolarizerResponse pr = std::move(fold_in.response);
+        auto fold = std::make_shared<reks::cpreks::PolarizerFold>(reks::cpreks::build_polarizer_fold(
+            std::move(fold_in), aeff, fsys, book, cache, sa_cassette_, pol, Ncore_, active_mo_indices_,
+            reks::cpreks::env_source_coords(book, xrs, sa_cassette_, env_kernel->frame), xrs, fon_rhs));
+        if (reports(2)) {
+            const int spin2 = cassette_spin2(si_cassettes_[env_pol_.cassette]);
+            std::string buf;
+            reks::report::append_printf(buf, "\n  ==> Polarizer response: %s (cassette %d) <==\n\n",
+                                        reks::report::state_label(spin2, env_pol_.root).c_str(), env_pol_.cassette);
+            if (pr.complement)
+                reks::report::append_printf(buf, "      Lambda0              Davidson roots + complement solve (%d "
+                                                 "iterations, max |r| = %.3e)\n",
+                                            pr.pcg.iterations, pr.pcg.max_residual);
+            else
+                reks::report::append_printf(buf, "      Lambda0              direct: %d retained roots (%d ghost)\n",
+                                            pr.n_spectral + 1, pr.n_ghost);
+            if (pr.nearest >= 0)
+                reks::report::append_printf(buf, "      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest,
+                                            pr.gap);
+            reks::report::append_printf(buf, "      Near partners        %zu\n", pr.near.size());
+            reks::report::append_printf(buf, "      Capacitance          rcond = %.3e\n", pr.rcond);
+            reks::report::append_printf(buf, "      1 - Pi M             rcond = %.3e (n_b = %d)\n", fold->rcond,
+                                        fold->n_b);
+            reks::report::append_printf(buf, "      Fold columns         %d (rank of Lambda0 with the relax correction)\n",
+                                        fold->n_l);
+            reks::report::append_legend(buf, "The polarizing state's SI vector responds to the environment through "
+                                             "Lambda0 = d c_P / d h over the active pair densities; a small rcond "
+                                             "marks a near-degenerate polarizer.");
+            print_text(buf);
+        }
+        aeff.set_polarizer_fold(std::move(fold));
+    }
+
     // SA-ensemble weights C_sa[L] over the global L space (extras included).
     const std::vector<double>& C_sa = book.W[book.sa_full];
 
@@ -4767,6 +5653,25 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         reports(4) ? 1 : 0, zvector_header, target_labels, env_kernel.get());
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
+    aeff.release_polarizer_rows();
+    if (state_pol && reports(2)) {
+        long long applies = 0;
+        for (const auto& s : sols) applies += s.solve_applies;
+        const auto* fold = aeff.polarizer_fold();
+        outfile->Printf("      Environment kernel   setup: %d span densities in one call; solve: %d calls, %lld "
+                        "densities for %lld column applies in %d rounds\n",
+                        fold->n_b, aeff.env_calls(), aeff.env_densities(), applies, zvector_rounds_);
+        outfile->Printf("      Catalog walks        setup: one polarizer walk, one fold assembly of %d column(s); "
+                        "none per round\n",
+                        fold->n_l);
+    }
+    relax_y1_ = RelaxMultipliers{};
+    for (const auto& v : fsys.relax) relax_y1_.vars.push_back({v.s, v.gen, v.g, v.comp});
+    relax_y1_.primary = fsys.relax_primary;
+    for (size_t t = 0; t < deck.targets.size(); ++t) {
+        relax_y1_.targets.push_back({deck.targets[t].cassette, deck.targets[t].root});
+        relax_y1_.y1.push_back(sols[t].y1);
+    }
     if (reports(4) && ms_xc_) {
         const auto& s = ms_xc_->response_split();
         outfile->Printf(
@@ -4820,12 +5725,11 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 linalg::triplet(C_active, M_anti, C_active, false, false, true);
             rd.W_anti_ao->set_name("SI NAC residual W_anti AO");
 
-            // Two-electron (Coulomb/exchange/XC) response of the orbital multiplier
-            // -Z: channel (D) only (no carriers, so no (E)/(F) terms).
-            std::vector<double> z_neg = sol.Z;
-            for (double& z : z_neg) z = -z;
+            // Two-electron (Coulomb/exchange/XC) response of the column with the
+            // residual's sign: -Z and minus its carriers (the merged polarizer
+            // transition pattern of an SI-state polarizer; none otherwise).
             pack_two_electron_entries(
-                Ca, C_sa, rot, z_neg, {}, sa_cassette_, Ncore_,
+                Ca, C_sa, rot, sol.Z, sol.carriers, -1.0, sa_cassette_, Ncore_,
                 active_mo_indices_, "SI NAC residual", rd.resp, rd.tile_W);
 
             residuals.push_back(std::move(rd));
@@ -4944,7 +5848,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ao->set_name("SI W_ew AO");
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
+            Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
             Ncore_, active_mo_indices_, "SI", d.resp, d.tile_W);
 
         out.push_back(std::move(d));
@@ -5069,7 +5973,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         m.W_ao->set_name("SI NAC model W_ew AO");
 
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
+            Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
             Ncore_, active_mo_indices_, "SI NAC model", m.resp, m.tile_W);
 
         out.push_back(std::move(m));
@@ -5509,7 +6413,28 @@ void REKS::evaluate_frame() {
         reks::scf::compute_weights(reel_, sa_cassette_, reel_.C_L);
         timer_off("REKS: compute_weighting_factors");
     }
-    if (!environment_.empty()) build_environment();
+    // SA polarizer: the environment at D_SA of every frame. SI-state polarizer: the potential is frozen
+    // over a pass (env_state_step rebuilds it); the first frame freezes env_state_first_polarizer on the
+    // guess orbitals (D_SA, or 2 D_core + C_act G_P C_act^T of a transported polarizer).
+    if (!environment_.empty()) {
+        if (!env_state_mode()) {
+            build_environment(environment_sa_density());
+        } else if (!env_state_density_.D) {
+            const int na = static_cast<int>(active_mo_indices_.size());
+            std::tie(env_state_density_.G, env_state_density_.diagonal) = env_state_first_polarizer();
+            env_state_density_.D = env_state_density_.diagonal
+                                       ? environment_sa_density()
+                                       : reks::polarizer_density(Ca_, Ncore_, na, env_state_density_.G);
+            build_environment(env_state_density_.D);
+            env_loop_.diis =
+                std::make_shared<reks::PolarizerDiis>(options_.get_int("DIIS_MAX_VECS"), kPolarizerCoeffNormMax);
+            env_loop_.diis->seed(reks::factored_polarizer(Ca_, Ncore_, na, env_state_density_.G));
+            env_loop_.e_conv = options_.get_double("E_CONVERGENCE");
+            env_loop_.d_conv = options_.get_double("D_CONVERGENCE");
+        } else if (!H_env_) {
+            throw PSIEXCEPTION("REKS: the SI-state polarizer is frozen but its potential was never built.");
+        }
+    }
 
     form_frame_densities();
 
@@ -5603,9 +6528,11 @@ void REKS::form_G() {
         if (ctx.swapped) evaluate_frame();
         if (relaxed) compute_weighting_factors();
         if (ctx.swapped && gvb_) gvb_->note_swaps();
+        if (ctx.swapped) env_loop_.labels_changed = true;
         timer_off("REKS: gvb_fon_step");
     }
     if (pattern_changed) {
+        env_loop_.labels_changed = true;
         root_sign_change_iter_ = iteration_;
         fock_definition_changed();
     }
@@ -6102,14 +7029,17 @@ void REKS::form_C_step(double shift) {
                                   gvb_ && gvb_->active(),
                                   n_sa_microstates(),
                                   reports(4) ? &scf_iter_times_ : nullptr};
-        ctx.e_convergence = options_.get_double("E_CONVERGENCE");
+        ctx.e_convergence = inner_e_convergence();
         ctx.build_F_gen = [this]() { return build_generalized_fock(); };
         ctx.active_eri = [this](const std::vector<std::pair<int, int>>& pairs) {
             return compute_active_mo_eri(active_mo_indices_, pairs, &scf_iter_times_);
         };
         ctx.xc_hessian = [this]() { return compute_active_xc_hessian(&scf_iter_times_); };
         ctx.aa_frozen = [this]() { return same_role_aa_frozen(); };
-        ctx.env_frame = [this]() { return environment_.empty() ? reks::EnvFrame() : environment_frame(); };
+        // The SI-state polarizer is frozen over the inner iterations: no environment Hessian.
+        ctx.env_frame = [this]() {
+            return environment_.empty() || env_state_mode() ? reks::EnvFrame() : environment_frame();
+        };
         trah_->step(ctx);
     }
 

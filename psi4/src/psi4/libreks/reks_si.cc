@@ -32,6 +32,7 @@
 #include "reks_math.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
+#include "reks_stage.h"
 #include "reks_studio_eval.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
@@ -116,6 +117,55 @@ std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette
 
 }  // namespace
 
+std::vector<double> damping_arg_derivs(int n, int n_var, const double* inv_S, const double* e_cfg,
+                                       const std::vector<double>& dH, const std::vector<double>& dS) {
+    std::vector<double> de(static_cast<size_t>(n) * n_var, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int v = 0; v < n_var; ++v) {
+            const size_t iv = static_cast<size_t>(i) * n_var + v;
+            de[iv] = inv_S[i] * (dH[iv] - e_cfg[i] * dS[iv]);
+        }
+    return de;
+}
+
+ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FONSnapshot& fons,
+                             const std::vector<double>& E_L, const double* fon_cache,
+                             const studio::coupling::CouplingPools* cp) {
+    const int n = static_cast<int>(cassette.K_indices.size());
+    ConfigWeights cw;
+    cw.off.assign(static_cast<size_t>(n) + 1, 0);
+    for (int i = 0; i < n; ++i)
+        cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).n;
+    cw.C.assign(static_cast<size_t>(cw.off[n]), 0.0);
+    cw.Hdiag.assign(static_cast<size_t>(n), 0.0);
+    if (cp) {
+        cw.S.assign(static_cast<size_t>(n), 0.0);
+        cw.inv_S.assign(static_cast<size_t>(n), 0.0);
+        cw.e_cfg.assign(static_cast<size_t>(n), 0.0);
+    }
+    // C_K holds C_L(K_i); compute_C_L sizes it on first touch per thread.
+    thread_local std::vector<double> C_K;
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        const int K = cassette.K_indices[i];
+        cassette.compute_C_L(K, fons, C_K, fon_cache);
+        const studio::IntSpan Ls = cassette.config_microstate_writes(K);
+        double* Ci = cw.C.data() + cw.off[i];
+        double E = 0.0;
+        for (int k = 0; k < Ls.n; ++k) {
+            Ci[k] = C_K[Ls[k]];
+            E += Ci[k] * E_L[Ls[k]];
+        }
+        cw.Hdiag[i] = E;
+        if (!cp) continue;
+        const double S_ii = studio::coupling::eval_pair_S(cassette.config_overlap_rows(K), *cp, fons, fon_cache);
+        cw.S[i] = S_ii;
+        cw.inv_S[i] = S_ii != 0.0 ? 1.0 / S_ii : 0.0;
+        cw.e_cfg[i] = E * cw.inv_S[i];
+    }
+    return cw;
+}
+
 void build_hamiltonian_overlap(const studio::Reel&             reel,
                             const studio::Cassette&             si_cassette,
                             const studio::SelectorPacks&      packs,
@@ -136,9 +186,6 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
 
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
 
-    // C_K holds C_L(K_i); compute_C_L sizes it on first touch per thread.
-    thread_local std::vector<double> C_K;
-
     // FON factors depend only on the snapshot, not on the config or pair.
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
@@ -150,36 +197,31 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // Diagonal: H[i,i] = sum_L C_L(K_i) E_L, S[i,i] = the config's diagonal overlap rows,
     // e_i = H[i,i] / S[i,i] (0 at S[i,i] = 0).
     // At report level 4, norm_err = max_i |sum_L C_L(K_i) - S[i,i]| (H[i,i] at E_L = 1).
+    ConfigWeights cw = config_weights(si_cassette, fons, E_L, fon_cache.data(), &cp);
+    H.diag = std::move(cw.Hdiag);
+    H.inv_S = std::move(cw.inv_S);
+    H.e_cfg = std::move(cw.e_cfg);
     const bool check_norm = reports(4);
     double norm_err = 0.0;
-    double* const H_diag = H.diag.data();
-#pragma omp parallel for schedule(static) reduction(max : norm_err)
     for (int i = 0; i < n; ++i) {
-        const int K_i = si_cassette.K_indices[i];
-        si_cassette.compute_C_L(K_i, fons, C_K, fon_cache.data());
-        double E_K = 0.0, C_sum = 0.0;
-        for (int L : si_cassette.config_microstate_writes(K_i)) {
-            E_K += C_K[L] * E_L[L];
-            C_sum += C_K[L];
-        }
-        H_diag[i] = E_K;
-        const double S_ii = studio::coupling::eval_pair_S(si_cassette.config_overlap_rows(K_i), cp,
-                                                          fons, fon_cache.data());
-        H.inv_S[i] = S_ii != 0.0 ? 1.0 / S_ii : 0.0;
-        H.e_cfg[i] = E_K * H.inv_S[i];
         const int c = S.block_of[i];
         const size_t ii = static_cast<size_t>(S.pos_of[i]) * S.dim(c) + S.pos_of[i];
-        S.tile(c)[ii] = S_ii;
-        H.blocks.tile(c)[ii] = E_K;
-        if (check_norm) norm_err = std::max(norm_err, std::abs(C_sum - S_ii));
+        S.tile(c)[ii] = cw.S[i];
+        H.blocks.tile(c)[ii] = H.diag[i];
+        if (!check_norm) continue;
+        double C_sum = 0.0;
+        for (int k = cw.off[i]; k < cw.off[i + 1]; ++k) C_sum += cw.C[k];
+        norm_err = std::max(norm_err, std::abs(C_sum - cw.S[i]));
     }
     if (check_norm)
         outfile->Printf("\n  SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = %.3e over %d configs\n",
                         norm_err, n);
+    H.cfg_off = std::move(cw.off);
+    H.cfg_C = std::move(cw.C);
 
     // Off-diagonals: one slot per in-cassette pair; damped pairs scale H_ij by
     // b50_factor(e_i - e_j), e_i = H.e_cfg[i].
-    const bool b50_active = hf_exchange_fraction < 1.0 - 1e-10;
+    const bool b50_active = b50_live(hf_exchange_fraction);
 
     // The pair windows name microstates in the file's ids.
     const studio::FileLView<double> E_file(si_cassette, E_L);
@@ -244,6 +286,379 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     H.n_intra = n_intra;
 }
 
+std::vector<double> PolarizerTables::active_block(const std::vector<double>& v) const {
+    std::vector<double> G(static_cast<size_t>(n_active) * n_active, 0.0);
+    span_to_block(v.data(), 1, n_active, G.data());
+    return G;
+}
+
+PolarizerTables polarizer_walk(const studio::Reel&          reel,
+                               const studio::Cassette&       si_cassette,
+                               const studio::SelectorPacks&  packs,
+                               const studio::Cassette&       occ_cassette,
+                               const SIHamiltonian&          H,
+                               double                        hf_exchange_fraction,
+                               const double*                 c,
+                               const PolarizerFinalInputs*   fin) {
+    const int n = H.n;
+    const int na = si_cassette.n_active_orbitals();
+    const int n_b = na * (na + 1) / 2;
+    const bool final_form = fin != nullptr;
+    const int n_var = final_form && fin->index ? fin->index->n_var() : 0;
+    PolarizerTables tab;
+    tab.n_active = na;
+    tab.n_var = n_var;
+    tab.g.assign(static_cast<size_t>(n_b), 0.0);
+    tab.g_b50.assign(static_cast<size_t>(n_b), 0.0);
+    if (final_form) {
+        tab.Q.assign(static_cast<size_t>(n) * n_b, 0.0);
+        tab.dQ.assign(static_cast<size_t>(n_var) * n_b, 0.0);
+        tab.X.assign(static_cast<size_t>(n_b) * n_b, 0.0);
+        tab.Dr.assign(static_cast<size_t>(n) * na, 0.0);
+    }
+    if (n == 0 || na == 0) return tab;
+    if (static_cast<int>(si_cassette.K_indices.size()) != n || !H.has_pairs() ||
+        H.cfg_off.size() != static_cast<size_t>(n) + 1)
+        throw PSIEXCEPTION("reks::si::polarizer_walk: H is not the SI Hamiltonian of the cassette with its pair "
+                           "slots.");
+    si_cassette.prefetch(studio::CatalogFile::Need::couplings);
+
+    // H holds C_L(K_i), e_cfg, inv_S and the damped H_ij at reel.fon_state of the sector; a snapshot that is that same
+    // object reads them from H, any other one evaluates them here.
+    const studio::FONSnapshot& fons_H = reel.fon_state[si_cassette.sector()];
+    const studio::FONSnapshot& fons = final_form && fin->fons ? *fin->fons : fons_H;
+    const bool own_diag = &fons != &fons_H;
+    std::vector<double> fon_cache;
+    studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(), si_cassette.fon_value(),
+                            si_cassette.fon_value_ref(), fons, &f_interp, fon_cache);
+    const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+
+    // Span index of E_pp.
+    std::vector<int> b_diag(static_cast<size_t>(na));
+    for (int p = 0; p < na; ++p) b_diag[p] = pair_index(p, p, na);
+
+    // File microstate id -> run L.
+    const int n_run = si_cassette.n_total_microstates();
+    std::vector<int> run_ids(static_cast<size_t>(n_run));
+    for (int L = 0; L < n_run; ++L) run_ids[L] = L;
+    const studio::FileLView<int> run_of(si_cassette, run_ids);
+    const int* const run = run_of.data();
+
+    // Three-orbital rows at fock_act = 1 in both spin blocks (one Fock row for every microstate);
+    // along Y_b the row (p, q) reads x3_b = x3[1] (Y_b)_pq, (Y_b)_pq = 1 (p = q) or 1/2.
+    const std::vector<int> zero_rows(static_cast<size_t>(n_run), 0);
+    const studio::FileLView<int> row_file(si_cassette, zero_rows);
+    const std::vector<double> ones(2 * static_cast<size_t>(na) * na, 1.0);
+    const std::vector<double> x3_one = studio::threeorb_values(cp, packs, row_file.data(), ones, na);
+    std::vector<int> x3_b(x3_one.size());
+    std::vector<double> x3_v(x3_one.size());
+    for (size_t r = 0; r < x3_one.size(); ++r) {
+        const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
+        x3_b[r] = pair_index(std::min(ip.p, ip.q), std::max(ip.p, ip.q), na);
+        x3_v[r] = x3_one[r] * (ip.p == ip.q ? 1.0 : 0.5);
+    }
+
+    // Diagonal along E_pp: Rd[i Na + p] = sum_L C_L(K_i) n_{L,p}; C_L(K_i) from H at its snapshot, at a
+    // snapshot of its own from config_weights with S_ii, inv_S_i, e_i = H_ii / S_ii (as build_hamiltonian_overlap).
+    const ConfigWeights cw =
+        own_diag ? config_weights(si_cassette, fons, reel.E_L, fon_cache.data(), &cp) : ConfigWeights{};
+    const int* const cfg_off = own_diag ? cw.off.data() : H.cfg_off.data();
+    const double* const cfg_C = own_diag ? cw.C.data() : H.cfg_C.data();
+    std::vector<double> Rd(static_cast<size_t>(n) * na, 0.0);
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        const studio::IntSpan Ls = si_cassette.config_microstate_writes(si_cassette.K_indices[i]);
+        const double* const Ci = cfg_C + cfg_off[i];
+        double* r = Rd.data() + static_cast<size_t>(i) * na;
+        for (int k = 0; k < Ls.n; ++k) {
+            const double w = Ci[k];
+            if (w == 0.0) continue;
+            const studio::Microstate& m = occ_cassette.microstate(Ls[k]);
+            for (int p = 0; p < na; ++p) r[p] += w * (m.alpha[p] + m.beta[p]);
+        }
+    }
+    const double* const e_cfg = own_diag ? cw.e_cfg.data() : H.e_cfg.data();
+    const double* const inv_S = own_diag ? cw.inv_S.data() : H.inv_S.data();
+    if (final_form) {
+        tab.inv_S.assign(inv_S, inv_S + n);
+        tab.e_cfg.assign(e_cfg, e_cfg + n);
+    }
+    const bool b50 = b50_live(hf_exchange_fraction);
+
+    // FON derivatives of the final form over the variables of fin->index, config-major:
+    //   dRd[(i Na + p) n_var + v] = dRd_i,p/dn_v;  with B50 live dS[i n_var + v] = dS_ii/dn_v and
+    //   de[i n_var + v] = de_i/dn_v = inv_S_i (dH_ii/dn_v - e_i dS_ii/dn_v).
+    studio::grad::FonDerivCache fon_deriv;
+    std::vector<double> dRd, dS, de;
+    if (n_var > 0) {
+        const studio::grad::FonVarIndex& index = *fin->index;
+        studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
+                                            index, fons, &f_interp, &f_interp_jet, fon_deriv);
+        // Payloads: n_{L,p} for p < Na, then E_L.
+        std::vector<double> occ(static_cast<size_t>(na) * n_run);
+        for (int L = 0; L < n_run; ++L) {
+            const studio::Microstate& m = occ_cassette.microstate(L);
+            for (int p = 0; p < na; ++p) occ[static_cast<size_t>(p) * n_run + L] = m.alpha[p] + m.beta[p];
+        }
+        std::vector<const double*> E(static_cast<size_t>(na) + 1);
+        for (int p = 0; p < na; ++p) E[p] = occ.data() + static_cast<size_t>(p) * n_run;
+        E[na] = reel.E_L.data();
+        const int n_E = b50 ? na + 1 : na;
+        dRd.assign(static_cast<size_t>(n) * na * n_var, 0.0);
+        std::vector<double> dH(b50 ? static_cast<size_t>(n) * n_var : 0);
+#pragma omp parallel
+        {
+            std::vector<double> dC(static_cast<size_t>(si_cassette.n_catalog_microstates()), 0.0);
+            std::vector<double> d2C(dC.size(), 0.0);
+            std::vector<double> out(static_cast<size_t>(n_E) * n_var);
+#pragma omp for schedule(dynamic, 8)
+            for (int i = 0; i < n; ++i) {
+                studio::grad::diag_dH_all(si_cassette, si_cassette.K_indices[i], fons, E.data(), n_E, index, dC,
+                                          d2C, out.data());
+                std::copy(out.begin(), out.begin() + static_cast<size_t>(na) * n_var,
+                          dRd.begin() + static_cast<size_t>(i) * na * n_var);
+                if (b50)
+                    std::copy(out.begin() + static_cast<size_t>(na) * n_var, out.end(),
+                              dH.begin() + static_cast<size_t>(i) * n_var);
+            }
+        }
+        if (b50) {
+            dS = studio::grad::diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+            de = damping_arg_derivs(n, n_var, inv_S, e_cfg, dH, dS);
+        }
+    }
+
+    // Per thread the rows [first[t], first[t+1]) of H.row_partition. Pair (i, j), coefficient cc = 2 c_i c_j,
+    // its span vector r = R_ij (touched entries listed):
+    //   g += c_i^2 R_ii + cc r,  Q[i] += c_i R_ii + c_j r,  Q[j] += c_i r (scatter buffer of the chunk),
+    //   dQ[v] += c_i^2 dR_ii/dn_v + cc dr/dn_v.
+    // Damped pair, D = e_i - e_j, l = d ln(b50)/dD, l' = dl/dD, dA_p = A_i,p - A_j,p:
+    //   r_p = H_ij l dA_p,  X += w dA dA^T,  Dr[i] += w dA,  Dr[j] -= w dA,  w = cc H_ij (l^2 + l'),
+    //   dr_p/dn_v = (d du_v + H_ij l dD_v) l dA_p + H_ij l' dD_v dA_p + H_ij l d(dA_p)/dn_v,
+    //   d = b50(D), du_v = du_ij/dn_v, dD_v = de_i,v - de_j,v, dA_i,p/dn_v = inv_S_i (dRd_i,p,v - A_i,p dS_ii,v).
+    int n_thr = 1;
+#ifdef _OPENMP
+    n_thr = omp_get_max_threads();
+#endif
+    const std::vector<int> first = H.row_partition(n_thr);
+    // Q columns per walk: the n x w_chunk scatter buffers of all threads within the memory free now.
+    const int w_chunk =
+        final_form ? static_cast<int>(std::clamp(static_cast<double>(free_doubles()) / (static_cast<double>(n) * n_thr),
+                                                 1.0, static_cast<double>(n_b)))
+                   : 0;
+    const int n_walk = final_form ? (n_b + w_chunk - 1) / w_chunk : 1;
+    const studio::FileLView<double> E_file(si_cassette, reel.E_L);
+    std::vector<double> acc(2 * static_cast<size_t>(n_b) * n_thr, 0.0);
+    std::vector<double> dQ_t(final_form ? static_cast<size_t>(n_var) * n_b * n_thr : 0, 0.0);
+    std::vector<double> X_t(final_form ? static_cast<size_t>(na) * na * n_thr : 0, 0.0);
+    struct CrossRow {
+        int j, i;
+        double w;
+    };
+    std::vector<std::vector<CrossRow>> cross(static_cast<size_t>(n_thr));
+    std::vector<std::vector<double>> buf(final_form ? static_cast<size_t>(n_thr) : 0);
+    int missing_eri = 0;
+    for (int k = 0; k < n_walk; ++k) {
+        const int b0 = k * w_chunk;
+        const int w = final_form ? std::min(w_chunk, n_b - b0) : 0;
+        const bool first_walk = k == 0;
+        const bool dq_on = first_walk && n_var > 0;
+#pragma omp parallel num_threads(n_thr)
+        {
+            int t = 0;
+#ifdef _OPENMP
+            t = omp_get_thread_num();
+#endif
+            double* const g = acc.data() + 2 * static_cast<size_t>(n_b) * t;
+            double* const g50 = g + n_b;
+            double* const dQ = final_form ? dQ_t.data() + static_cast<size_t>(n_var) * n_b * t : nullptr;
+            double* const Xt = final_form ? X_t.data() + static_cast<size_t>(na) * na * t : nullptr;
+            double* sc = nullptr;
+            if (final_form) {
+                buf[t].assign(static_cast<size_t>(n) * w, 0.0);
+                sc = buf[t].data();
+            }
+            std::vector<double> r(static_cast<size_t>(n_b), 0.0);
+            std::vector<int> touched;
+            std::vector<char> is_touched(static_cast<size_t>(n_b), 0);
+            auto add = [&](int b, double x) {
+                r[b] += x;
+                if (!is_touched[b]) {
+                    is_touched[b] = 1;
+                    touched.push_back(b);
+                }
+            };
+            std::vector<double> dA(static_cast<size_t>(na));
+            studio::grad::FonDerivAcc term_acc(n_var), du(n_var);
+            studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
+            for (int i = first[t]; i < first[t + 1]; ++i) {
+                const double ci = c[i];
+                const double* const Ri = Rd.data() + static_cast<size_t>(i) * na;
+                if (first_walk) {
+                    for (int p = 0; p < na; ++p) g[b_diag[p]] += ci * ci * Ri[p];
+                    if (dq_on) {
+                        const double* dRi = dRd.data() + static_cast<size_t>(i) * na * n_var;
+                        for (int p = 0; p < na; ++p)
+                            for (int v = 0; v < n_var; ++v)
+                                dQ[static_cast<size_t>(v) * n_b + b_diag[p]] +=
+                                    ci * ci * dRi[static_cast<size_t>(p) * n_var + v];
+                    }
+                }
+                if (final_form) {
+                    for (int p = 0; p < na; ++p) {
+                        const int b = b_diag[p];
+                        if (b >= b0 && b < b0 + w) tab.Q[static_cast<size_t>(i) * n_b + b] += ci * Ri[p];
+                    }
+                } else if (ci == 0.0) {
+                    continue;
+                }
+                size_t slot = H.row_ptr[i];
+                cur.seek_row(si_cassette.K_indices[i]);
+                while (cur.next()) {
+                    const int j = si_cassette.local_index(cur.key_j());
+                    if (j < 0) continue;
+                    const size_t s = slot++;
+                    const double cj = c[j];
+                    const double cc = 2.0 * ci * cj;
+                    if (final_form ? (ci == 0.0 && cj == 0.0) : cc == 0.0) continue;
+                    const studio::coupling::PairValues& win = cur.values();
+                    const bool damped = b50 && cur.shape().damped;
+                    if (!damped) {
+                        studio::coupling::for_each_pair_H_term(
+                            win, cp, packs, fons, fon_cache.data(),
+                            [&](double wt, int64_t l, const studio::coupling::ValTerm& e) {
+                                const studio::Microstate& m = occ_cassette.microstate(run[l]);
+                                for (int p = 0; p < na; ++p)
+                                    if (const int occ = m.alpha[p] + m.beta[p]) add(b_diag[p], wt * occ);
+                                if (!dq_on) return;
+                                studio::grad::grad_fon_product_deriv_terms(
+                                    cp.factor_ref, e.fon_off, e.fon_n, fon_cache.data(), fon_deriv, term_acc,
+                                    [&](int v, double d) {
+                                        const double x = cc * e.coeff * d;
+                                        for (int p = 0; p < na; ++p)
+                                            if (const int occ = m.alpha[p] + m.beta[p])
+                                                dQ[static_cast<size_t>(v) * n_b + b_diag[p]] += x * occ;
+                                    });
+                            },
+                            [&](double wt, const studio::coupling::ThreeOrbTerm& f) {
+                                add(x3_b[f.index], wt * x3_v[f.index]);
+                                if (!dq_on) return;
+                                studio::grad::grad_fon_product_deriv_terms(
+                                    cp.factor_ref, f.fon_off, f.fon_n, fon_cache.data(), fon_deriv, term_acc,
+                                    [&](int v, double d) {
+                                        dQ[static_cast<size_t>(v) * n_b + x3_b[f.index]] +=
+                                            cc * f.coeff * d * x3_v[f.index];
+                                    });
+                            },
+                            nullptr);
+                    } else {
+                        if (final_form && !fin->active_eri) {
+#pragma omp atomic write
+                            missing_eri = 1;
+                            continue;
+                        }
+                        const double D = e_cfg[i] - e_cfg[j];
+                        const double d = b50_factor(D);
+                        const double l = b50_log_derivative(D);
+                        const double lp = b50_log_derivative2(D);
+                        // The SI builder's damped element: eval_pair_H times the B50 factor (the window carries
+                        // the four-orbital channel alone, so x3 is not read); H's slot at its own snapshot.
+                        const double H_ij = own_diag ? studio::coupling::eval_pair_H(win, cp, packs, fons,
+                                                                                   E_file.data(), nullptr,
+                                                                                   *fin->active_eri,
+                                                                                   fon_cache.data()) * d
+                                                     : H.val[s];
+                        const double* const Rj = Rd.data() + static_cast<size_t>(j) * na;
+                        for (int p = 0; p < na; ++p) {
+                            dA[p] = inv_S[i] * Ri[p] - inv_S[j] * Rj[p];
+                            add(b_diag[p], H_ij * l * dA[p]);
+                        }
+                        if (final_form && first_walk) {
+                            const double wx = cc * H_ij * (l * l + lp);
+                            for (int p = 0; p < na; ++p) {
+                                for (int q = 0; q < na; ++q) Xt[static_cast<size_t>(p) * na + q] += wx * dA[p] * dA[q];
+                                tab.Dr[static_cast<size_t>(i) * na + p] += wx * dA[p];
+                            }
+                            cross[t].push_back({j, i, wx});
+                        }
+                        if (dq_on) {
+                            studio::grad::eval_pair_dH_dn_all(win, cp, packs, E_file.data(), nullptr,
+                                                              *fin->active_eri, fon_cache.data(), fon_deriv, du);
+                            const double* dRi = dRd.data() + static_cast<size_t>(i) * na * n_var;
+                            const double* dRj = dRd.data() + static_cast<size_t>(j) * na * n_var;
+                            for (int v = 0; v < n_var; ++v) {
+                                const size_t iv = static_cast<size_t>(i) * n_var + v;
+                                const size_t jv = static_cast<size_t>(j) * n_var + v;
+                                const double dD = de[iv] - de[jv];
+                                const double dHd = d * du.out[v] + H_ij * l * dD;
+                                for (int p = 0; p < na; ++p) {
+                                    const double ddA =
+                                        inv_S[i] * (dRi[static_cast<size_t>(p) * n_var + v] -
+                                                    inv_S[i] * Ri[p] * dS[iv]) -
+                                        inv_S[j] * (dRj[static_cast<size_t>(p) * n_var + v] -
+                                                    inv_S[j] * Rj[p] * dS[jv]);
+                                    dQ[static_cast<size_t>(v) * n_b + b_diag[p]] +=
+                                        cc * (dHd * l * dA[p] + H_ij * lp * dD * dA[p] + H_ij * l * ddA);
+                                }
+                            }
+                            du.clear();
+                        }
+                    }
+                    for (int b : touched) {
+                        const double x = r[b];
+                        if (first_walk) {
+                            g[b] += cc * x;
+                            if (damped) g50[b] += cc * x;
+                        }
+                        if (final_form && b >= b0 && b < b0 + w) {
+                            tab.Q[static_cast<size_t>(i) * n_b + b] += cj * x;
+                            sc[static_cast<size_t>(j) * w + (b - b0)] += ci * x;
+                        }
+                        r[b] = 0.0;
+                        is_touched[b] = 0;
+                    }
+                    touched.clear();
+                }
+            }
+        }
+        if (missing_eri)
+            throw PSIEXCEPTION("reks::si::polarizer_walk: the final form visits a B50-damped pair and needs the "
+                               "active ERIs of its coupling.");
+        if (!final_form) continue;
+        // Partner rows of the chunk: Q[j, b0 + x] += sum_t buf_t[j w + x], threads in order.
+#pragma omp parallel for schedule(static)
+        for (int j = 0; j < n; ++j)
+            for (int t = 0; t < n_thr; ++t)
+                for (int x = 0; x < w; ++x)
+                    tab.Q[static_cast<size_t>(j) * n_b + b0 + x] += buf[t][static_cast<size_t>(j) * w + x];
+    }
+    for (int t = 0; t < n_thr; ++t) {
+        const double* const a = acc.data() + 2 * static_cast<size_t>(n_b) * t;
+        for (int b = 0; b < n_b; ++b) {
+            tab.g[b] += a[b];
+            tab.g_b50[b] += a[n_b + b];
+        }
+    }
+    if (!final_form) return tab;
+    for (int t = 0; t < n_thr; ++t) {
+        const double* const d = dQ_t.data() + static_cast<size_t>(n_var) * n_b * t;
+        for (size_t x = 0; x < tab.dQ.size(); ++x) tab.dQ[x] += d[x];
+        const double* const xt = X_t.data() + static_cast<size_t>(na) * na * t;
+        for (int p = 0; p < na; ++p)
+            for (int q = 0; q < na; ++q)
+                tab.X[static_cast<size_t>(b_diag[p]) * n_b + b_diag[q]] += xt[static_cast<size_t>(p) * na + q];
+        // Partner rows of the damping rows: Dr[j] -= w (A_i - A_j).
+        for (const CrossRow& cr : cross[t]) {
+            const double* const Ri = Rd.data() + static_cast<size_t>(cr.i) * na;
+            const double* const Rj = Rd.data() + static_cast<size_t>(cr.j) * na;
+            for (int p = 0; p < na; ++p)
+                tab.Dr[static_cast<size_t>(cr.j) * na + p] -= cr.w * (inv_S[cr.i] * Ri[p] - inv_S[cr.j] * Rj[p]);
+        }
+    }
+    tab.Rd = std::move(Rd);
+    return tab;
+}
+
 namespace {
 // State-axis counts of `req` over `cap` available roots; -1 = all_roots(iterative, cap).
 void resolve_counts(const StateRequest& req, int cap, bool iterative, SIResult& r) {
@@ -261,8 +676,7 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
     reks::SIResult result;
     const int n = H.n;
     result.n_states    = n;
-    result.iterative   = solver.mode == SolverChoice::Mode::Davidson ||
-                       (solver.mode == SolverChoice::Mode::Auto && n > kDirectMaxDim);
+    result.iterative   = solver.iterative(n);
     if (n == 0) {
         resolve_counts(states, 0, result.iterative, result);
         result.hamiltonian = std::move(H);
@@ -359,6 +773,8 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
         ds.s_identity = s_identity;
         ds.sigma      = sigma;
         ds.cassette   = solver.cassette;
+        ds.guess      = solver.guess;
+        ds.all_vectors = solver.all_vectors;
         timer_on("REKS: si_diagonalize");
         DavidsonResult dr = davidson(H, S, result.s_evals, result.s_evecs, ds);
         timer_off("REKS: si_diagonalize");
@@ -398,6 +814,7 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
             outfile->Printf("  Ghost state %d: E = %.6f Eh, %.1f Eh above the lowest state "
                             "(nearly dependent configurations), removed from the states\n",
                             i, evals[i], evals[i] - evals[0]);
+        if (solver.keep_ghosts && !result.iterative) result.ghost_energies.insert(result.ghost_energies.begin(), evals[i]);
         evals[i] = constants::SI_SENTINEL_ENERGY;
         --result.n_physical;
         ++result.n_ghost;
@@ -422,17 +839,28 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
     // coeffs holds the first n_vec states as rows.
     resolve_counts(states, result.n_physical, result.iterative, result);
     if (result.iterative) {
+        if (solver.all_vectors)
+            result.n_vec = std::max(result.n_vec,
+                                    std::min(result.n_physical, static_cast<int>(evec_rows.size() / static_cast<size_t>(n))));
         if (evec_rows.size() < static_cast<size_t>(result.n_vec) * n)
             throw PSIEXCEPTION("reks::si::diagonalize: the Davidson solver returned fewer eigenvectors "
                                "than the resolved state count");
         evec_rows.resize(static_cast<size_t>(result.n_vec) * n);
         result.coeffs = std::move(evec_rows);
     } else {
+        // Rows: the n_vec kept states, then the ghost roots when kept (columns n_physical.. of evecs).
+        const int n_ghost_rows = static_cast<int>(result.ghost_energies.size());
+        if (n_ghost_rows > 0 && result.n_physical + n_ghost_rows > evec_stride)
+            throw PSIEXCEPTION("reks::si::diagonalize: the ghost roots kept for the polarizer response have no "
+                               "computed eigenvectors (the direct path needs every root requested).");
         result.coeffs.resize(static_cast<size_t>(result.n_vec) * n);
+        result.ghost_coeffs.resize(static_cast<size_t>(n_ghost_rows) * n);
 #pragma omp parallel for schedule(static)
-        for (int i = 0; i < result.n_vec; ++i) {
-            double* const c_row_i = result.coeffs.data() + static_cast<size_t>(i) * n;
-            const double* const ev = evecs.data() + i;
+        for (int i = 0; i < result.n_vec + n_ghost_rows; ++i) {
+            const int col = i < result.n_vec ? i : result.n_physical + (i - result.n_vec);
+            double* const c_row_i = i < result.n_vec ? result.coeffs.data() + static_cast<size_t>(i) * n
+                                                     : result.ghost_coeffs.data() + static_cast<size_t>(i - result.n_vec) * n;
+            const double* const ev = evecs.data() + col;
             for (int j = 0; j < n; ++j) c_row_i[j] = ev[static_cast<size_t>(j) * evec_stride];
         }
     }
@@ -541,6 +969,151 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     for (int c = 0; c < kC; ++c)
         st.distinct[c] = static_cast<int>(std::count(all[c].begin(), all[c].end(), uint8_t{1}));
     return st;
+}
+
+std::vector<double> PolarizerResponse::full() const {
+    std::vector<double> L = lambda0;
+    // L -= c_a G_a^T / gap_a per near partner a.
+    for (size_t a = 0; a < near.size(); ++a)
+        C_DGER(n, n_b, -1.0 / near_gap[a], const_cast<double*>(near_c.data() + a * static_cast<size_t>(n)), 1,
+               const_cast<double*>(near_G.data() + a * static_cast<size_t>(n_b)), 1, L.data(), n_b);
+    return L;
+}
+
+PolarizerResponse polarizer_response(const reks::SIResult& sir, int root, const std::vector<double>& Q, int n_b,
+                                     const double* M, double tol, double degen_tol) {
+    PolarizerResponse out;
+    const int n = sir.n_states;
+    out.n = n;
+    out.n_b = n_b;
+    if (root < 0 || root >= sir.n_vec)
+        throw PSIEXCEPTION("reks::si::polarizer_response: root " + std::to_string(root) + " has no kept eigenvector.");
+    if (Q.size() != static_cast<size_t>(n) * n_b)
+        throw PSIEXCEPTION("reks::si::polarizer_response: Q is not n x n_b.");
+    const double E_P = sir.energies[root];
+    const double* const c_P = sir.coeffs.data() + static_cast<size_t>(root) * n;
+    const int n_ghost = static_cast<int>(sir.ghost_energies.size());
+    if (sir.iterative) {
+        // Every root at or below E_P and P's degeneracy cluster among the kept rows (or every retained root
+        // computed).
+        const bool every_root = static_cast<int>(sir.energies.size()) >= sir.s_rank;
+        if (!every_root && (root + 1 >= sir.n_vec || sir.energies[sir.n_vec - 1] - E_P <= degen_tol))
+            throw PSIEXCEPTION("reks::si::polarizer_response: the Davidson rows end inside the degeneracy cluster "
+                               "of root " + std::to_string(root) + ".");
+    } else if (sir.n_vec != sir.n_physical || n_ghost != sir.n_ghost) {
+        throw PSIEXCEPTION("reks::si::polarizer_response: the direct path needs every retained root (" +
+                           std::to_string(sir.n_physical) + " physical + " + std::to_string(sir.n_ghost) +
+                           " ghost); kept " + std::to_string(sir.n_vec) + " + " + std::to_string(n_ghost) + ".");
+    }
+
+    // Partners J != P: the kept rows C_k = sir.coeffs (n_vec x n, P's row included and skipped), then the
+    // ghost rows C_g = sir.ghost_coeffs (n_ghost x n). Gt = C Q (rows c_J^T Q of n_b); with the kernel M,
+    // kappa_J = Gt_J M Gt_J^T from GM = Gt_k M.
+    const int n_vec = sir.n_vec;
+    std::vector<double> Gk(static_cast<size_t>(n_vec) * n_b, 0.0), Gg(static_cast<size_t>(n_ghost) * n_b, 0.0);
+    if (n_b > 0) {
+        C_DGEMM('N', 'N', n_vec, n_b, n, 1.0, const_cast<double*>(sir.coeffs.data()), n, const_cast<double*>(Q.data()),
+                n_b, 0.0, Gk.data(), n_b);
+        if (n_ghost > 0)
+            C_DGEMM('N', 'N', n_ghost, n_b, n, 1.0, const_cast<double*>(sir.ghost_coeffs.data()), n,
+                    const_cast<double*>(Q.data()), n_b, 0.0, Gg.data(), n_b);
+    }
+    std::vector<double> GM(M && n_b > 0 ? Gk.size() : 0);
+    if (!GM.empty())
+        C_DGEMM('N', 'N', n_vec, n_b, n_b, 1.0, Gk.data(), n_b, const_cast<double*>(M), n_b, 0.0, GM.data(), n_b);
+
+    // Gs = Gt / gap_J on the spectral partners, 0 on P and the near partners; lambda0 = -C^T Gs.
+    std::vector<double> Gs_k(Gk.size(), 0.0), Gs_g(Gg.size(), 0.0);
+    for (int J = 0; J < n_vec; ++J) {
+        if (J == root) continue;
+        const double gap = sir.energies[J] - E_P;
+        const double* const G = Gk.data() + static_cast<size_t>(J) * n_b;
+        if (out.nearest < 0 || std::abs(gap) < std::abs(out.gap)) {
+            out.nearest = J;
+            out.gap = gap;
+        }
+        const double kappa = GM.empty() ? 0.0 : C_DDOT(n_b, GM.data() + static_cast<size_t>(J) * n_b, 1,
+                                                        const_cast<double*>(G), 1);
+        if (std::abs(gap) <= degen_tol || (M && std::abs(gap) <= 2.0 * std::abs(kappa))) {
+            out.near.push_back(J);
+            out.near_gap.push_back(gap);
+            out.near_c.insert(out.near_c.end(), sir.coeffs.begin() + static_cast<size_t>(J) * n,
+                              sir.coeffs.begin() + static_cast<size_t>(J + 1) * n);
+            out.near_G.insert(out.near_G.end(), G, G + n_b);
+            continue;
+        }
+        ++out.n_spectral;
+        for (int b = 0; b < n_b; ++b) Gs_k[static_cast<size_t>(J) * n_b + b] = G[b] / gap;
+    }
+    for (int g = 0; g < n_ghost; ++g) {
+        const double gap = sir.ghost_energies[g] - E_P;
+        ++out.n_spectral;
+        ++out.n_ghost;
+        for (int b = 0; b < n_b; ++b) Gs_g[static_cast<size_t>(g) * n_b + b] = Gg[static_cast<size_t>(g) * n_b + b] / gap;
+    }
+    out.lambda0.assign(static_cast<size_t>(n) * n_b, 0.0);
+    if (n_b > 0) {
+        C_DGEMM('T', 'N', n, n_b, n_vec, -1.0, const_cast<double*>(sir.coeffs.data()), n, Gs_k.data(), n_b, 0.0,
+                out.lambda0.data(), n_b);
+        if (n_ghost > 0)
+            C_DGEMM('T', 'N', n, n_b, n_ghost, -1.0, const_cast<double*>(sir.ghost_coeffs.data()), n, Gs_g.data(),
+                    n_b, 1.0, out.lambda0.data(), n_b);
+    }
+
+    if (sir.iterative) {
+        // Complement: lambda0[:, b] -= x_b, x_b = (H - E_P S)^+ Q[:, b] above the kept rows.
+        DavidsonSettings set;
+        set.s_identity = sir.overlap_sigma == 0.0;
+        set.sigma = sir.overlap_sigma;
+        set.tol = tol;
+        std::vector<double> rhs(static_cast<size_t>(n_b) * n);
+        for (int i = 0; i < n; ++i)
+            for (int b = 0; b < n_b; ++b) rhs[static_cast<size_t>(b) * n + i] = Q[static_cast<size_t>(i) * n_b + b];
+        const std::vector<double> computed(sir.coeffs.begin(), sir.coeffs.begin() + static_cast<size_t>(sir.n_vec) * n);
+        out.pcg = complement_solve(sir.hamiltonian, sir.overlap, sir.s_evals, sir.s_evecs, set, E_P, computed, rhs);
+        out.complement = true;
+        for (int i = 0; i < n; ++i)
+            for (int b = 0; b < n_b; ++b)
+                out.lambda0[static_cast<size_t>(i) * n_b + b] -= out.pcg.x[static_cast<size_t>(b) * n + i];
+    }
+
+    // S-orthogonalization against c_P: lambda0[:, b] -= c_P (c_P^T S lambda0[:, b]) / (c_P^T S c_P).
+    std::vector<double> Sc(n), t(n_b);
+    sir.overlap.multiply(c_P, Sc.data(), n);
+    const double cSc = C_DDOT(n, const_cast<double*>(c_P), 1, Sc.data(), 1);
+    C_DGEMV('T', n, n_b, 1.0, out.lambda0.data(), n_b, Sc.data(), 1, 0.0, t.data(), 1);
+    for (int b = 0; b < n_b; ++b) out.max_projected = std::max(out.max_projected, std::abs(t[b]));
+    C_DGER(n, n_b, -1.0 / cSc, const_cast<double*>(c_P), 1, t.data(), 1, out.lambda0.data(), n_b);
+
+    // Capacitance of the kernel coupling, far roots through lambda0 (Gt_f^T D_f^-1 Gt_f = -Q^T lambda0), bordered
+    // by the near partners:
+    //   Cap = [ I - 2 M Q^T lambda0   -2 M Gt_N^T ]
+    //         [ Gt_N                   D_N        ],   N empty: Cap = I + 2 M Gt^T D^-1 Gt;
+    // rcond by LU + DGECON (1-norm, column-major).
+    if (M) {
+        const int nn = static_cast<int>(out.near.size());
+        const int nc = n_b + nn;
+        std::vector<double> QL(static_cast<size_t>(n_b) * n_b), MQL(QL.size());
+        C_DGEMM('T', 'N', n_b, n_b, n, 1.0, const_cast<double*>(Q.data()), n_b, out.lambda0.data(), n_b, 0.0,
+                QL.data(), n_b);
+        C_DGEMM('N', 'N', n_b, n_b, n_b, 1.0, const_cast<double*>(M), n_b, QL.data(), n_b, 0.0, MQL.data(), n_b);
+        std::vector<double> cap(static_cast<size_t>(nc) * nc, 0.0), MG(static_cast<size_t>(n_b));
+        auto at = [&](int i, int j) -> double& { return cap[static_cast<size_t>(j) * nc + i]; };
+        for (int a = 0; a < n_b; ++a)
+            for (int b = 0; b < n_b; ++b) at(a, b) = (a == b ? 1.0 : 0.0) - 2.0 * MQL[static_cast<size_t>(a) * n_b + b];
+        for (int j = 0; j < nn; ++j) {
+            const double* const G = out.near_G.data() + static_cast<size_t>(j) * n_b;
+            C_DGEMV('N', n_b, n_b, 1.0, const_cast<double*>(M), n_b, const_cast<double*>(G), 1, 0.0, MG.data(), 1);
+            for (int a = 0; a < n_b; ++a) {
+                at(a, n_b + j) = -2.0 * MG[a];
+                at(n_b + j, a) = G[a];
+            }
+            at(n_b + j, n_b + j) = out.near_gap[j];
+        }
+        std::vector<int> ipiv(nc);
+        lu_rcond(nc, cap.data(), ipiv.data(), out.rcond);
+    }
+    return out;
 }
 
 /// w[i*n + j] = c_ij (S c_i)_j for the first n_vec states, n = n_states.

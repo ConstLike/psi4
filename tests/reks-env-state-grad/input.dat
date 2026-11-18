@@ -1,0 +1,140 @@
+#! REKS(4,4) with an environment polarized by the SI state S1 (SI_REKS_ENV_STATE), ResponseSites term with a symmetric response matrix: one DERTYPE FIRST run gives the SI gradients of S0 and S1 and the coupling d01 on the QM atoms and on the environment sites (production shape of dynamics).
+
+import json
+import numpy as np
+import psi4
+
+psi4.set_num_threads(1)
+
+# Bent H4, REKS(4,4)/6-31G HF; SA PPS1, OSS1, OSS2; SI cassette 0 = PPS1, OSS1, OSS2 (roots S0, S1, S2),
+# cassette 1 = 2S=2 full pool; REKS_FON_INTERP_DELTA 1e9 (FONs interior, f(n) = sqrt(n): the coupling is the exact
+# derivative coupling of the SI states); hot seed of tests/reks-spin-sectors.
+H4 = """0 1
+H 0.000000000000 0.000000000000 0.000000000000
+H 0.100000000000 0.850000000000 1.250000000000
+H 0.000000000000 0.050000000000 2.650000000000
+H 0.150000000000 0.950000000000 3.950000000000
+symmetry c1
+no_com
+no_reorient"""
+OPTS = {'basis': '6-31g', 'scf_type': 'pk', 'reference': 'reks', 'reks': [4, 4], 'guess': 'read',
+        'reks_use_trah': False, 'reks_gvb_diis': True, 'e_convergence': 1e-11, 'd_convergence': 1e-10,
+        'maxiter': 500, 'df_scf_guess': False, 'reks_cpreks_conv': 1e-12, 'reks_fon_interp_delta': 1e9,
+        'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'], 'si_reks_2spin': [0, 2],
+        'si_reks_configs': [[['PPS1', 'OSS1', 'OSS2']], [['full']]], 'si_reks_env_state': [['S1']]}
+DECK = {'si_reks_grad': [[0, 1], []], 'si_reks_nac': [[[0, 1]], []]}
+
+# Six sites (bohr) 3.6 .. 11.5 a0 from the molecule with a symmetric response matrix R and a static potential phi0:
+# phi_s[D] = phi0_s + sum_A Z_A / |r_s - R_A| + tr(D J_s), q = -R phi, U = q.phi / 2, V = sum_s q_s J_s.
+IDX = np.arange(6)
+SITES = np.array([[3.5, 0.4, 1.0], [-3.2, 1.0, 3.0], [0.5, 5.0, 2.2], [0.3, -3.6, 5.0], [0.9, 0.4, -3.6],
+                  [-0.6, 0.7, 11.5]])
+RESPONSE = 0.5 * np.eye(6) + 0.2 * np.cos(IDX[:, None] - IDX[None, :])
+PHI0 = 0.05 * np.sin(1.0 + IDX)
+
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def environment(mol, sites):
+    term = psi4.core.ResponseSites("RESPONSE SITES", psi4.core.Matrix.from_array(sites),
+                                   psi4.core.Matrix.from_array(RESPONSE),
+                                   psi4.core.Vector.from_array(PHI0)).term(
+                                       psi4.core.BasisSet.build(mol, "ORBITAL", "6-31g"))
+    return [{'name': "SITES", 'potential': term.potential, 'kernel': term.kernel, 'gradient': term.gradient}]
+
+
+mol = psi4.geometry(H4, name="h4")
+psi4.set_options(dict(OPTS, **DECK))
+grad, wfn = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file=seed("h4_bent"),
+                          return_wfn=True)
+
+E = np.asarray(wfn.array_variable("SSR ENERGIES K=0").np).ravel()
+G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np),
+         np.asarray(wfn.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)) for r in (0, 1)}
+D01 = (np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np),
+       np.asarray(wfn.array_variable("SSR NAC 0 1 SITE GRADIENT SITES CASSETTE 0").np))
+
+# References agree with Richardson FD from one hot seed (atoms h 5e-3, sites h 1e-2; energies for the
+# gradients, SI-state overlaps for the coupling): max |analytic - FD| on atoms / sites g S0 2.9e-11 / 2.2e-11,
+# g S1 1.5e-10 / 1.3e-10, d01 3.8e-10 / 4.7e-10.
+E_REF = [-2.010978626573, -1.735587102654]  #TEST
+G_REF = {  #TEST
+    0: ([[-0.004402126048, -0.037404800717, -0.055961069133], [0.005937736668, 0.048007569660, 0.036883429270],  #TEST
+         [-0.007439089019, -0.048399017407, -0.035310388173], [0.006185557687, 0.037669079576, 0.054399765128]],  #TEST
+        [[-0.000130195830, 0.000017333330, 0.000013633888], [-0.000078007380, -0.000039713190, -0.000083986434],  #TEST
+         [0.000006748210, 0.000082334726, -0.000025100838], [-0.000027131738, 0.000127857242, -0.000038431534],  #TEST
+         [-0.000064194272, -0.000087339705, 0.000136104363], [0.000010701722, 0.000026696485, -0.000013956536]]),  #TEST
+    1: ([[-0.002989886916, -0.024268070415, -0.022516558219], [0.005642993843, 0.043117505801, 0.017234312570],  #TEST
+         [-0.006808421758, -0.047528659803, -0.023096554999], [0.004402585398, 0.028416756665, 0.028681166566]],  #TEST
+        [[0.000108903664, -0.000081957189, -0.000164203151], [-0.000368919104, -0.000025152656, -0.000036762675],  #TEST
+         [0.000012842684, 0.000146420897, -0.000012663412], [-0.000024254941, 0.000200913996, -0.000039944720],  #TEST
+         [0.000029840387, 0.000027928795, -0.000071301197], [-0.000005683257, -0.000005686091, 0.000022509237]]),  #TEST
+}  #TEST
+D01_REF = ([[-0.007542615221, -0.061002224942, -0.142175113833], [-0.004861769315, -0.041041130648, -0.123527483562],  #TEST
+            [-0.005642634286, -0.034375647728, -0.089014168082], [-0.010852013015, -0.056821205107, -0.132087314630]],  #TEST
+           [[0.003244397968, 0.001361564979, 0.002628650904], [-0.000339914075, 0.001938810269, 0.002728739887],  #TEST
+            [-0.000004388970, -0.000208268061, 0.000645839863], [-0.000169284861, 0.000330035229, -0.001533389437],  #TEST
+            [-0.001441778003, -0.001036862875, 0.004858834099], [-0.000313644018, -0.000477599586, 0.001168857727]])  #TEST
+
+compare_integers(1, int(tuple(wfn.followed_state()) == (0, 1)), "followed state: S1 of cassette 0")  #TEST
+compare_integers(1, int(wfn.variable("REKS ENV STATE ROOT")), "polarizer energy index S1")  #TEST
+compare_arrays(np.asarray(E_REF), E[:2], 1.0e-9, "E(S0), E(S1) in the environment polarized by S1")  #TEST
+compare_values(E[1], psi4.variable("CURRENT ENERGY"), 10, "CURRENT ENERGY = E(S1), the polarizing state")  #TEST
+compare_arrays(G[1][0], np.asarray(grad), 1.0e-12, "returned gradient = S1 gradient on the QM atoms")  #TEST
+for r in (0, 1):  #TEST
+    compare_arrays(np.asarray(G_REF[r][0]), G[r][0], 1.0e-8, f"S{r} gradient: QM atoms")  #TEST
+    compare_arrays(np.asarray(G_REF[r][1]), G[r][1], 1.0e-8, f"S{r} gradient: environment sites")  #TEST
+    compare_values(0.0, float(np.abs(G[r][0].sum(axis=0) + G[r][1].sum(axis=0)).max()), 1.0e-10,  #TEST
+                   f"S{r} gradient: translational sum over atoms and sites")  #TEST
+
+# The SI vectors carry a free phase per run: d01 is compared up to one overall sign, fixed on the atoms.
+sign = np.sign(np.vdot(np.asarray(D01_REF[0]), D01[0]))
+compare_arrays(np.asarray(D01_REF[0]), sign * D01[0], 1.0e-8, "d01: QM atoms")  #TEST
+compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment sites")  #TEST
+
+# Finite-difference check of the references (not run by the test). Gradients: state-mode energy runs at
+# X + s h e_i, s in (-2, -1, -1/2, 1/2, 1, 2), every run from the converged reference (one hot seed),
+# D(h) = [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / 12h, Richardson FD = (16 D(h/2) - D(h)) / 15; h 5e-3 bohr on the
+# atoms, 1e-2 bohr on the sites. Coupling: d01(h) = [<S0(-h)|S1(+h)> - <S1(-h)|S0(+h)>] / 4h over the determinant
+# expansions of PPS1, OSS1, OSS2 at each point's FONs (signed FON atoms s_p sqrt(n_p), s = REKS ROOT SIGNS K=0),
+# state signs aligned to the reference by <S_I(ref)|S_I(point)> > 0, Richardson (4 d(h/2) - d(h)) / 3; the
+# expansions come from the ssr2 catalog generator.
+#
+# BOHR = psi4.constants.bohr2angstroms
+# wfn.to_file("h4_env_state_ref")
+# X0 = np.asarray(mol.geometry().np)
+# NAT3 = X0.size
+#
+# def energies(X, sites):
+#     body = "\n".join(f"H {x:.15f} {y:.15f} {z:.15f}" for x, y, z in X)
+#     m = psi4.geometry(f"0 1\nunits bohr\n{body}\nsymmetry c1\nno_com\nno_reorient", name="h4_fd")
+#     psi4.core.clean()
+#     psi4.core.clean_options()
+#     psi4.set_options(OPTS)
+#     _, w = psi4.energy('hf', molecule=m, environment=environment(m, sites), restart_file="h4_env_state_ref.npy",
+#                        return_wfn=True)
+#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#
+# def stencil(i, h):
+#     def at(d):
+#         X, S = X0.copy(), SITES.copy()
+#         if i < NAT3:
+#             X[i // 3, i % 3] += d
+#         else:
+#             S[(i - NAT3) // 3, (i - NAT3) % 3] += d
+#         return energies(X, S)
+#     return (at(-2 * h) - 8 * at(-h) + 8 * at(h) - at(2 * h)) / (12 * h)
+#
+# for i in range(NAT3 + SITES.size):
+#     h = 5e-3 if i < NAT3 else 1e-2
+#     fd = (16 * stencil(i, h / 2) - stencil(i, h)) / 15
+#     j = i if i < NAT3 else i - NAT3
+#     ana = [G[r][0 if i < NAT3 else 1][j // 3, j % 3] for r in (0, 1)]
+#     print(i, "S0, S1: |analytic - FD|", np.abs(np.asarray(ana) - fd))

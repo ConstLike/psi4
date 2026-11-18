@@ -1975,6 +1975,23 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             shares one solve with the gradient and NAC columns. Top-level
             empty (default) = no relaxed properties. -*/
         options.add("SI_REKS_PROPERTY_FOR", new ArrayType());
+        /*- The SI state whose density polarizes every environment term (external
+            sites with response, PCM, ddX, PE, Python terms) in place of the SA
+            density: list-of-lists mirroring SI_REKS_CONFIGS, inner list t = the
+            t-th typed SI cassette, exactly one state in total, given as a root
+            index or a label as in SI_REKS_PROPERTY_FOR, e.g. [["S1"]] or
+            [[], ["T1"]]. The SA-REKS orbitals and FONs are optimized in the
+            potential of that state's density, and every SI state is an
+            eigenstate of the same SI Hamiltonian. The state is selected by
+            energy index at a cold start and followed by overlap. It is the
+            followed state (CURRENT ENERGY) and, in gradient(), a gradient
+            target of its cassette.
+            Refused: more lists than SI cassettes, more than one state, -1, a root
+            beyond the cassette's configurations, a run without SI cassettes or
+            environment terms, REKS_GEMINAL_DELOC, a term without response kernel
+            when a gradient, coupling or relaxed property is ordered. Empty
+            (default) = the SA density polarizes the environment. -*/
+        options.add("SI_REKS_ENV_STATE", new ArrayType());
         /*- Quasi-degeneracy warning threshold of the SI response deck (Hartree):
             a root of SI_REKS_GRAD or SI_REKS_PROPERTY_FOR whose gap to any other
             physical root of its cassette is below this value is computed with a

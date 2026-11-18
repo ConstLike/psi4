@@ -121,7 +121,18 @@ void diag_dH_all(const Cassette& cassette, int K,
                  const FonVarIndex& index,
                  std::vector<double>& dC, std::vector<double>& d2C,
                  double* out) {
-    std::fill(out, out + index.n_var(), 0.0);
+    const double* E = E_L.data();
+    diag_dH_all(cassette, K, fons, &E, 1, index, dC, d2C, out);
+}
+
+void diag_dH_all(const Cassette& cassette, int K,
+                 const FONSnapshot& fons,
+                 const double* const* E, int n_E,
+                 const FonVarIndex& index,
+                 std::vector<double>& dC, std::vector<double>& d2C,
+                 double* out) {
+    const int n_var = index.n_var();
+    std::fill(out, out + static_cast<size_t>(n_E) * n_var, 0.0);
     const ConfigDepView dep = cassette.config_dep(K);
     const IntSpan Ls = cassette.config_microstate_writes(K);
     for (int gen = 0; gen < kMaxGen; ++gen) {
@@ -130,17 +141,37 @@ void diag_dH_all(const Cassette& cassette, int K,
                 const int v = index.at(gen, g, comp);
                 if (v < 0) continue;
                 cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
-                double dE = 0.0;
-                for (int L : Ls) dE += dC[L] * E_L[L];
-                out[v] = dE;
+                for (int e = 0; e < n_E; ++e) {
+                    double dE = 0.0;
+                    for (int L : Ls) dE += dC[L] * E[e][L];
+                    out[static_cast<size_t>(e) * n_var + v] = dE;
+                }
             }
         }
     }
 }
 
+std::vector<double> diag_dS_all(const Cassette& cassette,
+                                const coupling::CouplingPools& cp,
+                                const double* fon_cache,
+                                const FonDerivCache& fon_deriv, int n_var) {
+    const int n = static_cast<int>(cassette.K_indices.size());
+    std::vector<double> out(static_cast<size_t>(n) * n_var, 0.0);
+    FonDerivAcc acc(n_var);
+    for (int i = 0; i < n; ++i) {
+        eval_pair_dS_dn_all(cassette.config_overlap_rows(cassette.K_indices[i]), cp, fon_cache, fon_deriv, acc);
+        double* row = out.data() + static_cast<size_t>(i) * n_var;
+        for (int v : acc.touched) row[v] = acc.out[v];
+        acc.clear();
+    }
+    return out;
+}
+
 std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
                                   const std::vector<NacOrder>& nac_orders,
-                                  const std::vector<int>& order) {
+                                  const std::vector<int>& order,
+                                  const std::array<int, 2>& polarizer) {
+    if (polarizer[0] >= 0) return polarizer;
     for (int e : order)
         if (e < static_cast<int>(orders.size()) && !orders[e].empty())
             return {e, orders[e][0] == -1 ? 0 : orders[e][0]};
@@ -172,7 +203,8 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
                         const std::vector<NacOrder>& nac_orders,
-                        const std::vector<int>& order) {
+                        const std::vector<int>& order,
+                        const std::array<int, 2>& polarizer) {
     if (si_cassettes.size() != si_results.size()) {
         throw PSIEXCEPTION(
             "REKS grad::make_grad_deck: " + std::to_string(si_cassettes.size()) +
@@ -350,7 +382,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
                   return a.root < b.root;
               });
 
-    const std::array<int, 2> follow = followed_state(orders, nac_orders, order);
+    const std::array<int, 2> follow = followed_state(orders, nac_orders, order, polarizer);
     deck.followed = -1;
     for (size_t t = 0; t < deck.targets.size(); ++t)
         if (deck.targets[t].cassette == follow[0] && deck.targets[t].root == follow[1])

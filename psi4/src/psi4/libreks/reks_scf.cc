@@ -881,7 +881,7 @@ void build_sa_focks_MO(
 void fill_missing_si_focks(
     studio::Reel&                          reel,
     const studio::Cassette&                sa_cassette,
-    const std::vector<studio::Cassette>&   si_cassettes,
+    const std::vector<const studio::Cassette*>& si_cassettes,
     int                                Ncore,
     psi::SuperFunctional&              functional,
     xc::MicrostateXC*                  xc,
@@ -892,8 +892,8 @@ void fill_missing_si_focks(
     // L_to_build: union of the SI cassettes' missing L; per-L outputs are independent.
     std::set<int> built;
     std::vector<int> L_to_build;
-    for (const studio::Cassette& si_cassette : si_cassettes) {
-        for (int L : si_cassette.microstates()) {
+    for (const studio::Cassette* si_cassette : si_cassettes) {
+        for (int L : si_cassette->microstates()) {
             if (sa_cassette.active(L)) continue;       // built during SCF
             if (!built.insert(L).second) continue;     // built for an earlier SI cassette
             L_to_build.push_back(L);

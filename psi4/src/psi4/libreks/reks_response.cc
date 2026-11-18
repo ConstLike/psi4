@@ -151,7 +151,7 @@ TargetDensities build_target_densities(
     // W = (M + M^T)/2 equals the absolute (M_Delta + M_Delta^T)/4.
     {
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
-        M_tot->add(sol.M_value);
+        cpreks::CrewRows(nmo, Ncore, active_mo_indices).add_to(*sol.M_value, *M_tot);
         if (sol.M_kernel) M_tot->add(sol.M_kernel);
         M_tot->add(BZ);
         M_tot->add(aeff.sa_fold_fock(sol.y));

@@ -80,68 +80,12 @@ double diag_d2H(const studio::Cassette& cassette, int K, const std::vector<doubl
     return d2E;
 }
 
-// Every config's microstate weights C_L(K_i) over its write window, evaluated
-// once at the snapshot: config i's entries sit at C[off[i], off[i+1]) in the
-// order of config_microstate_writes(K_i), and Hdiag[i] = sum_L C_L(K_i) E_L.
-struct ConfigWeights {
-    std::vector<int> off;
-    std::vector<double> C;
-    std::vector<double> Hdiag;
-};
-
-ConfigWeights config_weights(const studio::Cassette& cassette,
-                             const studio::FONSnapshot& fons,
-                             const std::vector<double>& E_L,
-                             const double* fon_cache) {
-    const int n = static_cast<int>(cassette.K_indices.size());
-    ConfigWeights cw;
-    cw.off.assign(static_cast<size_t>(n) + 1, 0);
-    for (int i = 0; i < n; ++i)
-        cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).n;
-    cw.C.assign(static_cast<size_t>(cw.off[n]), 0.0);
-    cw.Hdiag.assign(static_cast<size_t>(n), 0.0);
-    std::vector<double> C_K(static_cast<size_t>(cassette.n_catalog_microstates()), 0.0);
-    for (int i = 0; i < n; ++i) {
-        const int K = cassette.K_indices[i];
-        cassette.compute_C_L(K, fons, C_K, fon_cache);
-        const studio::IntSpan Ls = cassette.config_microstate_writes(K);
-        double* Ci = cw.C.data() + cw.off[i];
-        double E = 0.0;
-        for (int k = 0; k < Ls.n; ++k) {
-            Ci[k] = C_K[Ls[k]];
-            E += Ci[k] * E_L[Ls[k]];
-        }
-        cw.Hdiag[i] = E;
-    }
-    return cw;
-}
-
-// W_L += scale * C_L(K_i) over config i's write window.
-inline void add_config_weights(const studio::Cassette& cassette, const ConfigWeights& cw,
+// W_L += scale * C_L(K_i) over config i's write window (H.cfg_C at the snapshot of H).
+inline void add_config_weights(const studio::Cassette& cassette, const SIHamiltonian& H,
                                int i, double scale, std::vector<double>& W_L) {
     const studio::IntSpan Ls = cassette.config_microstate_writes(cassette.K_indices[i]);
-    const double* Ci = cw.C.data() + cw.off[i];
+    const double* Ci = H.cfg_C.data() + H.cfg_off[i];
     for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
-}
-
-// dS_KK/dn_v of every config of the cassette, config-major out[i * n_var + v], from
-// the config's diagonal overlap rows S_KK = sum_rows coeff prod(factor window); the
-// variables are those of the index fon_deriv was built over.
-std::vector<double> diag_dS_all(const studio::Cassette& cassette,
-                                const studio::coupling::CouplingPools& cp,
-                                const double* fon_cache,
-                                const studio::grad::FonDerivCache& fon_deriv, int n_var) {
-    const int n = static_cast<int>(cassette.K_indices.size());
-    std::vector<double> out(static_cast<size_t>(n) * n_var, 0.0);
-    studio::grad::FonDerivAcc acc(n_var);
-    for (int i = 0; i < n; ++i) {
-        studio::grad::eval_pair_dS_dn_all(cassette.config_overlap_rows(cassette.K_indices[i]), cp,
-                                          fon_cache, fon_deriv, acc);
-        double* row = out.data() + static_cast<size_t>(i) * n_var;
-        for (int v : acc.touched) row[v] = acc.out[v];
-        acc.clear();
-    }
-    return out;
 }
 
 // Catalog bound to the sector this cassette's configs live in. The coupling value
@@ -255,45 +199,59 @@ void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, i
     for (int L : pool.config_microstate_writes(K)) out[L] += scale * dC[L];
 }
 
+void add_relax_fold(const std::vector<studio::Cassette>& relax_pools, const std::vector<int>& primary,
+                    const std::vector<FonVar>& vars, const std::vector<studio::FONSnapshot>& fon_state,
+                    const std::vector<double>& y1, std::vector<double>& W) {
+    int n_pool = 0;
+    for (const studio::Cassette& pool : relax_pools)
+        if (!pool.K_indices.empty()) n_pool = std::max(n_pool, pool.n_catalog_microstates());
+    std::vector<double> dC(static_cast<size_t>(n_pool), 0.0), d2C(static_cast<size_t>(n_pool), 0.0);
+    for (size_t r = 0; r < y1.size(); ++r) {
+        if (y1[r] == 0.0) continue;
+        relax_weight_derivs_add(relax_pools, primary[r], vars[r], fon_state, y1[r], W, dC, d2C);
+    }
+}
+
+std::vector<double> sa_occupation_derivs(const studio::Cassette& sa_cassette, const std::vector<FonVar>& vars,
+                                         const std::vector<studio::FONSnapshot>& fon_state) {
+    const int n_active = sa_cassette.n_active_orbitals();
+    const int n_total = sa_cassette.n_total_microstates();
+    const int n_cat = sa_cassette.n_catalog_microstates();
+    std::vector<double> dC_sa(static_cast<size_t>(n_total));
+    std::vector<double> dC(static_cast<size_t>(n_cat), 0.0);
+    std::vector<double> d2C(static_cast<size_t>(n_cat), 0.0);
+    std::vector<double> df(vars.size() * static_cast<size_t>(n_active), 0.0);
+    for (size_t k = 0; k < vars.size(); ++k) {
+        const FonVar& v = vars[k];
+        std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
+        studio::grad::sa_weight_derivs_add(sa_cassette, v.s, v.gen, v.g, v.comp, fon_state, 1.0, dC_sa, dC, d2C);
+        const size_t row = k * static_cast<size_t>(n_active);
+        for (int L = 0; L < n_total; ++L) {
+            if (dC_sa[L] == 0.0) continue;
+            const auto& m = sa_cassette.microstate(L);
+            for (int i = 0; i < n_active; ++i) df[row + i] += dC_sa[L] * (m.alpha[i] + m.beta[i]);
+        }
+    }
+    return df;
+}
+
 EnvKernel build_env_kernel(EnvFrame frame,
                            const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::FONSnapshot>& fon_state) {
     EnvKernel env;
     const int n_active = frame.n_active;
-    const int n_total = sa_cassette.n_total_microstates();
-    const int n_cat = sa_cassette.n_catalog_microstates();
 
-    // df_i/dn_v = sum_L (dC^SA_L/dn_v) (n^a_{L,i} + n^b_{L,i}) of every SA variable of the deck.
-    std::vector<double> dC_sa(static_cast<size_t>(n_total));
-    std::vector<double> dC(static_cast<size_t>(n_cat), 0.0);
-    std::vector<double> d2C(static_cast<size_t>(n_cat), 0.0);
-    frame.df.clear();
+    // df_i/dn_v of every SA variable of the deck.
+    std::vector<FonVar> vars;
     for (int gen = 0; gen < studio::kMaxGen; ++gen)
-        for (const studio::grad::SaVar& v : deck.sa_vars[gen]) {
-            std::fill(dC_sa.begin(), dC_sa.end(), 0.0);
-            studio::grad::sa_weight_derivs_add(sa_cassette, v.s, gen, v.g, v.comp, fon_state, 1.0, dC_sa, dC, d2C);
-            const size_t row = frame.df.size();
-            frame.df.resize(row + n_active, 0.0);
-            for (int L = 0; L < n_total; ++L) {
-                if (dC_sa[L] == 0.0) continue;
-                const auto& m = sa_cassette.microstate(L);
-                for (int i = 0; i < n_active; ++i) frame.df[row + i] += dC_sa[L] * (m.alpha[i] + m.beta[i]);
-            }
-        }
+        for (const studio::grad::SaVar& v : deck.sa_vars[gen]) vars.push_back({v.s, gen, v.g, v.comp});
+    frame.df = sa_occupation_derivs(sa_cassette, vars, fon_state);
     const int n = n_active > 0 ? static_cast<int>(frame.df.size()) / n_active : 0;
     frame.n_fon = n;
 
     // X_v = dD/dn_v = C_act diag(df_v) C_act^T.
-    std::vector<double> A(static_cast<size_t>(n_active) * n_active, 0.0);
-    EnvRows resp = env_response(
-        frame, n,
-        [&](int v) {
-            for (int i = 0; i < n_active; ++i)
-                A[static_cast<size_t>(i) * n_active + i] = frame.df[static_cast<size_t>(v) * n_active + i];
-            return frame.active_density(A);
-        },
-        0, frame.C->colspi()[0]);
+    EnvRows resp = kernel_images(frame, KernelBasis::diagonal(n_active, frame.df), false);
 
     // K_nn[a, b] = tr((dD/dn_b) K dD/dn_a), symmetrized.
     env.K_nn.assign(static_cast<size_t>(n) * n, 0.0);
@@ -720,6 +678,54 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     return fsys;
 }
 
+namespace {
+
+// Lowdin factor X = [u_k / sqrt(s_k)] of the retained range of the SI overlap S = sum_k s_k u_k u_k^T
+// (eigenvectors by block, s_k > overlap_sigma retained); empty without S eigenvectors.
+LowdinFactor retained_factor(const reks::SIResult& sir) {
+    if (sir.s_evals.empty()) return {};
+    return lowdin_factor(sir.s_evals, sir.s_evecs, sir.overlap.blocks, sir.overlap_sigma);
+}
+
+// Retained range of S through L = retained_factor(sir), for the nv rows x of x_rows (rows of n):
+//   pinv += S^+ x = X X^T x,   proj += P x = X diag(s) X^T x   (each when set);
+// per block c one DGEMM Y = x_c X_c (nv x p_c), then Y X_c^T resp. (Y diag(s)) X_c^T. No-op without S
+// eigenvectors (S without a block of size > 1).
+void retained_apply(const reks::SIResult& sir, const LowdinFactor& L, int nv, const double* x_rows, double* pinv,
+                    double* proj) {
+    if (sir.s_evals.empty() || nv == 0) return;
+    const int n = sir.n_states;
+    const BlockedMatrix& S = sir.overlap;
+    std::vector<double> xb, Y, Ys, Ob;
+    for (int c = 0; c < S.n_blocks(); ++c) {
+        const std::vector<int>& idx = S.blocks[c];
+        const int b = static_cast<int>(idx.size());
+        const int p = L.col_off[c + 1] - L.col_off[c];
+        if (p == 0) continue;
+        double* const Xc = const_cast<double*>(L.X.data() + L.x_off[c]);
+        xb.resize(static_cast<size_t>(nv) * b);
+        Y.resize(static_cast<size_t>(nv) * p);
+        Ob.resize(xb.size());
+        for (int v = 0; v < nv; ++v)
+            for (int r = 0; r < b; ++r) xb[static_cast<size_t>(v) * b + r] = x_rows[static_cast<size_t>(v) * n + idx[r]];
+        C_DGEMM('N', 'N', nv, p, b, 1.0, xb.data(), b, Xc, p, 0.0, Y.data(), p);
+        auto add = [&](const double* Z, double* out) {
+            C_DGEMM('N', 'T', nv, b, p, 1.0, const_cast<double*>(Z), p, Xc, p, 0.0, Ob.data(), b);
+            for (int v = 0; v < nv; ++v)
+                for (int r = 0; r < b; ++r) out[static_cast<size_t>(v) * n + idx[r]] += Ob[static_cast<size_t>(v) * b + r];
+        };
+        if (pinv) add(Y.data(), pinv);
+        if (proj) {
+            Ys = Y;
+            for (int v = 0; v < nv; ++v)
+                for (int q = 0; q < p; ++q) Ys[static_cast<size_t>(v) * p + q] *= sir.s_evals[L.active_idx[L.col_off[c] + q]];
+            add(Ys.data(), proj);
+        }
+    }
+}
+
+}  // namespace
+
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
@@ -731,8 +737,12 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& fock_act_row,
                                             const std::vector<double>& fock_act,
                                             const ActiveEriTiles& active_eri,
-                                            double hf_exchange_fraction) {
+                                            double hf_exchange_fraction,
+                                            int n_y,
+                                            std::vector<std::vector<double>>* dS_rows,
+                                            const LowdinFactor* retained) {
     const int nT = static_cast<int>(target_idx.size());
+    if (n_y < 0 || n_y > nT) throw PSIEXCEPTION("REKS cpreks::assemble_Y: n_y is outside [0, number of targets].");
     const int n = static_cast<int>(si_cassette.K_indices.size());
     // The cassette's configs read the snapshot of its run sector.
     const int s_c = si_cassette.sector();
@@ -765,8 +775,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     if (sir.n_states != n || H_si.n != n || !H_si.has_pairs() || sir.overlap.n != n)
         throw PSIEXCEPTION("REKS cpreks::assemble_Y: the SI result does not carry the "
                                  "cassette's Hamiltonian and overlap at its dimension.");
-    const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p2 = si::kDampExponent;
+    const bool damping_live = si::b50_live(hf_exchange_fraction);
 
     // Pair rows are read per config K_i; a pair is stored once, under the lower
     // key, and a partner absent from the pool is skipped.
@@ -823,7 +832,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // dSdiag[i * n_var + v] = dS_KK/dn_v (K = K_i), and the variables each config's
     // diagonal or norm actually responds to.
     const std::vector<double> dSdiag =
-        diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+        studio::grad::diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
     std::vector<double> dHdiag(static_cast<size_t>(n) * n_var, 0.0);
     std::vector<std::vector<int>> diag_vars(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
@@ -836,15 +845,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     }
     // Damping arguments' derivatives once per config: de_cfg[i * n_var + v] = de_i/dn_v =
     // (dH_ii/dn_v - e_i dS_ii/dn_v) / S_ii.
-    std::vector<double> de_cfg;
-    if (damping_live) {
-        de_cfg.assign(static_cast<size_t>(n) * n_var, 0.0);
-        for (int i = 0; i < n; ++i) {
-            const size_t row = static_cast<size_t>(i) * n_var;
-            for (int v = 0; v < n_var; ++v)
-                de_cfg[row + v] = H_si.inv_S[i] * (dHdiag[row + v] - H_si.e_cfg[i] * dSdiag[row + v]);
-        }
-    }
+    const std::vector<double> de_cfg =
+        damping_live ? si::damping_arg_derivs(n, n_var, H_si.inv_S.data(), H_si.e_cfg.data(), dHdiag, dSdiag)
+                     : std::vector<double>();
 
     // Report level 4: the differentiated diagonal against the SI Hamiltonian's, and
     // every dH_KK/dn_v, dS_KK/dn_v against (X_KK(n_v + h) - X_KK(n_v - h)) / 2h.
@@ -856,7 +859,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                     si_cassette.config_overlap_rows(si_cassette.K_indices[i]), cp, at, nullptr);
             return S;
         };
-        const std::vector<double> Hdiag = config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
+        const std::vector<double> Hdiag = si::config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
         for (int i = 0; i < n; ++i) {
             const double h_si = H_si.diag[i];
             if (std::abs(Hdiag[i] - h_si) > 1e-10)
@@ -870,11 +873,11 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             auto& cell = work.layers[x.gen][x.g];
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
-            const std::vector<double> Hp = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            const std::vector<double> Hp = si::config_weights(si_cassette, work, E_L, nullptr).Hdiag;
             const std::vector<double> Sp = S_diag(work);
             cell.n[x.comp] -= 2.0 * h;
             cell.n[x.width - 1] += 2.0 * h;
-            const std::vector<double> Hm = config_weights(si_cassette, work, E_L, nullptr).Hdiag;
+            const std::vector<double> Hm = si::config_weights(si_cassette, work, E_L, nullptr).Hdiag;
             const std::vector<double> Sm = S_diag(work);
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
@@ -897,26 +900,20 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                         s_c, n, n_var);
     }
 
-    // Y[t * n_var + v]: every target's flat Y, target-major.
-    std::vector<double> Y(static_cast<size_t>(nT) * n_var, 0.0);
+    // Y[t * n_var + v]: the flat Y of targets t < n_y, target-major; YS the dES channel alone of every target
+    // (dS_rows).
+    std::vector<double> Y(static_cast<size_t>(n_y) * n_var, 0.0);
+    std::vector<double> YS(dS_rows ? static_cast<size_t>(nT) * n_var : 0, 0.0);
     const size_t y_stride = static_cast<size_t>(n_var);
 
-    // Rank-deficient-S correction. The standard generalized-Hellmann-Feynman
-    // dE_m/dn = c^T(dH/dn - E_m dS/dn)c is exact only for a full-space eigenpair.
-    // When the microstate overlap S is rank-deficient (over-complete config
-    // basis), dE_m/dn carries an extra term 2 r_null^T (dS/dn) p with
-    // r_null = (H - E_m S)c (the S-null leakage of Hc) and p = S^+ c. dS/dn is
-    // the only S-derivative channel (S depends on FONs alone), so the whole
-    // correction folds into Y. r_null == 0 for non-singular S -> inert for
-    // orthonormal bases.
-    // State targets only: a transition column differentiates the frozen-
-    // coefficient bilinear a_I^T (H - E_J S) a_J, which is not an eigenvalue;
-    // the S-metric annihilates the null components without correction.
-    // H and S are the SI result's; the targets own only the contractions Hc,
-    // Sc and the projection p = S^+ c. With every overlap block 1 x 1 the
-    // correction is an identical zero and is skipped: no pair carries dS, and on
-    // the diagonal r_K p_K = 0 (S_KK > sigma puts e_K in the range, r_K = 0;
-    // S_KK <= sigma drops it from S^+, p_K = 0).
+    // Rank-deficient-S correction: for a rank-deficient microstate overlap S,
+    //   dE_m/dn = c^T (dH/dn - E_m dS/dn) c + 2 r_null^T (dS/dn) p,
+    //   r_null = (H - E_m S) c,  p = S^+ c,
+    // with dS/dn the only S-derivative channel (S depends on FONs alone); r_null = 0
+    // for non-singular S. State targets only: a transition column is the frozen-
+    // coefficient bilinear a_I^T (H - E_J S) a_J, not an eigenvalue, and takes no
+    // correction. Skipped when every overlap block is 1 x 1 (no pair carries dS and
+    // r_K p_K = 0 on the diagonal).
     std::vector<int> state_t;
     for (int t = 0; t < nT; ++t)
         if (!is_pair[t]) state_t.push_back(t);
@@ -931,44 +928,22 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         for (int i = 0; i < n; ++i)
             for (int s = 0; s < nS; ++s) C_blk[static_cast<size_t>(i) * nS + s] = c[state_t[s]][i];
         H_si.multiply(nS, nS, C_blk.data(), HC_blk.data(), work);
-        std::vector<double> x_blk, y_blk;
+        std::vector<double> Sc(static_cast<size_t>(n));
         for (int s = 0; s < nS; ++s) {
             const int t = state_t[s];
             double* rn = r_null.data() + static_cast<size_t>(t) * n;
             // r_null = H c - E_m S c: H c from the pair slots, S by its tiles.
             for (int i = 0; i < n; ++i) rn[i] = HC_blk[static_cast<size_t>(i) * nS + s];
-            for (int b = 0; b < S_si.n_blocks(); ++b) {
-                const std::vector<int>& idx = S_si.blocks[b];
-                const int bd = static_cast<int>(idx.size());
-                x_blk.resize(bd);
-                y_blk.resize(bd);
-                for (int r = 0; r < bd; ++r) x_blk[r] = c[t][idx[r]];
-                C_DGEMV('N', bd, bd, 1.0, const_cast<double*>(S_si.tile(b)), bd, x_blk.data(), 1,
-                        0.0, y_blk.data(), 1);
-                for (int r = 0; r < bd; ++r) rn[idx[r]] -= E_m[t] * y_blk[r];
-            }
+            S_si.multiply(c[t], Sc.data(), n);
+            C_DAXPY(n, -E_m[t], Sc.data(), 1, rn, 1);
         }
         // p = S^+ c (pseudoinverse drops the null space the SI eigensolver truncated,
         // same threshold); the eigenvectors of S live inside its blocks and come from
         // the SI eigensolve.
-        const std::vector<double>& s_evals = sir.s_evals;
-        const BlockedEigenvectors& s_evecs = sir.s_evecs;
-        const double sigma = sir.overlap_sigma;
-        for (int k = 0; k < n; ++k) {
-            if (s_evals[k] <= sigma) continue;
-            const int b = s_evecs.block_of[k];
-            const int col = s_evecs.local_col[k];
-            const std::vector<int>& idx = S_si.blocks[b];
-            const int bd = static_cast<int>(idx.size());
-            for (int s = 0; s < nS; ++s) {
-                const int t = state_t[s];
-                double uc = 0.0;
-                for (int r = 0; r < bd; ++r) uc += s_evecs.block_row(b, r, bd)[col] * c[t][idx[r]];
-                const double w = uc / s_evals[k];
-                double* pv = p_vec.data() + static_cast<size_t>(t) * n;
-                for (int r = 0; r < bd; ++r) pv[idx[r]] += w * s_evecs.block_row(b, r, bd)[col];
-            }
-        }
+        const LowdinFactor L_own = retained ? LowdinFactor{} : retained_factor(sir);
+        const LowdinFactor& L = retained ? *retained : L_own;
+        for (int s = 0; s < nS; ++s)
+            retained_apply(sir, L, 1, c[state_t[s]], p_vec.data() + static_cast<size_t>(state_t[s]) * n, nullptr);
     }
 
     // Diagonal: Y_v += w_KK (dH_KK/dn_v - E_m dS_KK/dn_v) + 2 r_K p_K dS_KK/dn_v,
@@ -978,10 +953,13 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         const double* dSd = dSdiag.data() + static_cast<size_t>(i) * n_var;
         for (int t = 0; t < nT; ++t) {
             const double w_ii = cb[t][i] * c[t][i];
-            const double s_ii = -E_m[t] * w_ii + 2.0 * r_null[static_cast<size_t>(t) * n + i] *
-                                                     p_vec[static_cast<size_t>(t) * n + i];
-            double* Yt = Y.data() + static_cast<size_t>(t) * y_stride;
-            for (int v = 0; v < n_var; ++v) Yt[v] += w_ii * dHd[v] + s_ii * dSd[v];
+            if (t < n_y) {
+                const double s_ii = -E_m[t] * w_ii + 2.0 * r_null[static_cast<size_t>(t) * n + i] *
+                                                         p_vec[static_cast<size_t>(t) * n + i];
+                double* Yt = Y.data() + static_cast<size_t>(t) * y_stride;
+                for (int v = 0; v < n_var; ++v) Yt[v] += w_ii * dHd[v] + s_ii * dSd[v];
+            }
+            if (dS_rows) C_DAXPY(n_var, w_ii, const_cast<double*>(dSd), 1, YS.data() + static_cast<size_t>(t) * y_stride, 1);
         }
     }
 
@@ -1003,6 +981,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<int> pair_seen(static_cast<size_t>(n_var), 0);
         int pair_stamp = 0;
         std::vector<double> Y_t(Y.size(), 0.0);
+        std::vector<double> YS_t(YS.size(), 0.0);
         std::vector<double> w_ij(static_cast<size_t>(nT), 0.0);
         std::vector<double> corr_ij(static_cast<size_t>(nT), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
@@ -1038,9 +1017,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 };
                 collect(dH.touched);
                 collect(dS.touched);
-                // Damping chain d(D H)/dn = D dH + H dD with dD = -4 p2 dE^3 D dE',
+                // Damping chain d(D H)/dn = D dH + H dD with dD = l D dE', l = b50_log_derivative(dE),
                 // dE = e_i - e_j, e = H_KK / S_KK, de/dn = (dH_KK - e dS_KK) / S_KK: the
-                // damped element D H is the stored H_ij, so H dD = H_ij (-4 p2 dE^3 dE').
+                // damped element D H is the stored H_ij, so H dD = H_ij l dE'.
                 double HD = 0.0, dE = 0.0, D = 1.0;
                 const double* de_i = damped ? de_cfg.data() + static_cast<size_t>(i) * n_var : nullptr;
                 const double* de_j = damped ? de_cfg.data() + static_cast<size_t>(j) * n_var : nullptr;
@@ -1054,11 +1033,13 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 for (int v : pair_vars) {
                     double dH_v = dH.out[v];
                     if (damped)
-                        dH_v = D * dH_v + HD * (-4.0 * p2 * dE * dE * dE * (de_i[v] - de_j[v]));
+                        dH_v = D * dH_v + HD * (si::b50_log_derivative(dE) * (de_i[v] - de_j[v]));
                     const double dS_v = dS.out[v];
-                    for (int t = 0; t < nT; ++t)
+                    for (int t = 0; t < n_y; ++t)
                         Y_t[static_cast<size_t>(t) * y_stride + v] +=
                             w_ij[t] * (dH_v - E_m[t] * dS_v) + corr_ij[t] * dS_v;
+                    if (dS_rows)
+                        for (int t = 0; t < nT; ++t) YS_t[static_cast<size_t>(t) * y_stride + v] += w_ij[t] * dS_v;
                 }
                 dH.clear();
                 dS.clear();
@@ -1066,16 +1047,22 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             if (k != row_len) row_mismatch = 1;
         }
 #pragma omp critical
-        C_DAXPY(Y.size(), 1.0, Y_t.data(), 1, Y.data(), 1);
+        {
+            C_DAXPY(Y.size(), 1.0, Y_t.data(), 1, Y.data(), 1);
+            if (dS_rows) C_DAXPY(YS.size(), 1.0, YS_t.data(), 1, YS.data(), 1);
+        }
     }
     if (row_mismatch)
         throw PSIEXCEPTION("REKS cpreks::assemble_Y: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
     const size_t n_flat = static_cast<size_t>(fsys.n_sa() + fsys.n_relax());
+    if (dS_rows) dS_rows->assign(static_cast<size_t>(nT), std::vector<double>(n_flat, 0.0));
     for (int t = 0; t < nT; ++t) {
         Ys[t].assign(n_flat, 0.0);
-        const double* Yt = Y.data() + static_cast<size_t>(t) * y_stride;
-        for (int v = 0; v < n_var; ++v) Ys[t][to_flat[v]] = Yt[v];
+        if (t < n_y)
+            for (int v = 0; v < n_var; ++v) Ys[t][to_flat[v]] = Y[static_cast<size_t>(t) * y_stride + v];
+        if (dS_rows)
+            for (int v = 0; v < n_var; ++v) (*dS_rows)[t][to_flat[v]] = YS[static_cast<size_t>(t) * y_stride + v];
     }
     return Ys;
 }
@@ -1101,12 +1088,36 @@ std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
     return y1;
 }
 
+std::vector<double> relax_sa_rows(const FonSystem& fsys, const std::vector<studio::Cassette>& relax_pools,
+                                  const studio::Reel& reel) {
+    const int n_sa = fsys.n_sa();
+    const int n_rx = fsys.n_relax();
+    std::vector<double> dG_sa(static_cast<size_t>(n_rx) * n_sa, 0.0);
+    std::vector<int> to_flat;
+    std::vector<double> dC_u, d2C_u, d2Cm_u;
+    for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
+        const studio::Cassette& pool = relax_pools[s];
+        if (pool.K_indices.empty()) continue;
+        const studio::grad::FonVarIndex sa_index = sector_index(fsys.sa, s, pool.geminal_widths, 0, to_flat);
+        const size_t n_micro_u = static_cast<size_t>(pool.n_catalog_microstates());
+        dC_u.assign(n_micro_u, 0.0);
+        d2C_u.assign(n_micro_u, 0.0);
+        d2Cm_u.assign(n_micro_u, 0.0);
+        for (int rr = 0; rr < n_rx; ++rr) {
+            if (fsys.relax[rr].s != s) continue;
+            relax_jacobian_row(pool, fsys.relax_primary[rr], fsys.relax[rr], sa_index, to_flat, reel.fon_state[s],
+                               reel.E_L, dC_u, d2C_u, d2Cm_u, dG_sa.data() + static_cast<size_t>(rr) * n_sa);
+        }
+    }
+    return dG_sa;
+}
+
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
                                      const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
-                                     const std::vector<studio::Cassette>& relax_pools,
+                                     const std::vector<double>& dG_sa,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
@@ -1125,7 +1136,7 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
         std::vector<std::vector<double>> Ys = assemble_Y(
             deck, targets_of[ce], fsys, si_cassettes[ce], sa_cassette, si_results[ce],
             reel.fon_state, reel.E_L, reel.fock_act_row, reel.fock_act, active_eri,
-            hf_exchange_fraction);
+            hf_exchange_fraction, static_cast<int>(targets_of[ce].size()));
         for (size_t k = 0; k < targets_of[ce].size(); ++k)
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
     }
@@ -1133,29 +1144,6 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
 
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
-    // dG_r/dn_sa: Jacobian rows of the relax variables over the SA variables of
-    // their own sector, row-major n_rx x n_sa.
-    std::vector<double> dG_sa(static_cast<size_t>(n_rx) * n_sa, 0.0);
-    if (!rhs.empty()) {
-        std::vector<int> to_flat;
-        std::vector<double> dC_u, d2C_u, d2Cm_u;
-        for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
-            const studio::Cassette& pool = relax_pools[s];
-            if (pool.K_indices.empty()) continue;
-            const studio::grad::FonVarIndex sa_index =
-                sector_index(fsys.sa, s, pool.geminal_widths, 0, to_flat);
-            const size_t n_micro_u = static_cast<size_t>(pool.n_catalog_microstates());
-            dC_u.assign(n_micro_u, 0.0);
-            d2C_u.assign(n_micro_u, 0.0);
-            d2Cm_u.assign(n_micro_u, 0.0);
-            for (int rr = 0; rr < n_rx; ++rr) {
-                if (fsys.relax[rr].s != s) continue;
-                relax_jacobian_row(pool, fsys.relax_primary[rr], fsys.relax[rr], sa_index,
-                                   to_flat, reel.fon_state[s], reel.E_L, dC_u, d2C_u, d2Cm_u,
-                                   dG_sa.data() + static_cast<size_t>(rr) * n_sa);
-            }
-        }
-    }
     // Relax forcing of the SA block: Y[sa] += y1 . dG/dn_sa.
     for (size_t t = 0; t < rhs.size(); ++t) {
         FonRhs& r = rhs[t];
@@ -1206,7 +1194,7 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
         studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value,
                                             cp.fon_value_ref, index, fons, &f_interp, &f_interp_jet,
                                             fon_deriv);
-        table.dS_diag = diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+        table.dS_diag = studio::grad::diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
     }
 
     const studio::SharedDets dets = si_cassette.shared_dets();
@@ -1375,13 +1363,13 @@ void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int N
 
 }  // namespace
 
-XResult residual_source(const RotationSpace& rot, int nmo,
+XResult residual_source(const RotationSpace& rot, int nmo, int Ncore,
                         const std::vector<int>& active_mo_indices,
                         const std::vector<double>& M_active, int n_total) {
     const int N_act = static_cast<int>(active_mo_indices.size());
     XResult res;
     res.X.assign(static_cast<size_t>(rot.n()), 0.0);
-    res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
+    res.M_value = CrewRows(nmo, Ncore, active_mo_indices).make("M_value");
     res.W_L.assign(static_cast<size_t>(n_total), 0.0);
     double** Mv = res.M_value->pointer(0);
     for (int ap = 0; ap < N_act; ++ap) {
@@ -1390,8 +1378,8 @@ XResult residual_source(const RotationSpace& rot, int nmo,
             const int p = active_mo_indices[ap];
             const int q = active_mo_indices[aq];
             add_rot(res.X, rot, nmo, p, q, -m);
-            Mv[p][q] += 0.25 * m;
-            Mv[q][p] -= 0.25 * m;
+            Mv[Ncore + ap][q] += 0.25 * m;
+            Mv[Ncore + aq][p] -= 0.25 * m;
         }
     }
     return res;
@@ -1408,19 +1396,22 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const scf::FockExchangePolicy& pol,
                                 int Ncore,
                                 const std::vector<int>& active_mo_indices,
-                                double hf_exchange_fraction) {
-    const int nT = static_cast<int>(target_idx.size());
+                                double hf_exchange_fraction,
+                                const DampingChainInput* damping) {
+    const int nD = static_cast<int>(target_idx.size());
     const int n = static_cast<int>(si_cassette.K_indices.size());
+    const int n_chain = damping ? si_cassette.n_active_orbitals() : 0;
+    const int nT = nD + n_chain;
     const SIHamiltonian& H_si = sir.hamiltonian;
-    if (sir.n_states != n || H_si.n != n || !H_si.has_pairs())
+    if (sir.n_states != n || H_si.n != n || !H_si.has_pairs() || H_si.cfg_off.size() != static_cast<size_t>(n) + 1)
         throw PSIEXCEPTION("REKS cpreks::assemble_X: the SI result does not carry the "
                                  "cassette's Hamiltonian at its dimension.");
     // Per target: ket row c and bra row cb (the ket itself for a state target,
     // quadratic form; a_I for a transition column, bilinear form). A pair's
     // term values are the cassette's; the targets differ only in the pair
     // weight cc = cb_i c_j + cb_j c_i, so one pass over the pairs serves all.
-    std::vector<const double*> c(nT), cb(nT);
-    for (int t = 0; t < nT; ++t) {
+    std::vector<const double*> c(nD), cb(nD);
+    for (int t = 0; t < nD; ++t) {
         const studio::grad::GradTarget& tg = deck.targets[target_idx[t]];
         if (static_cast<int>(tg.c.size()) != n)
             throw PSIEXCEPTION("REKS cpreks::assemble_X: target coefficient row is not "
@@ -1434,8 +1425,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     si_cassette.prefetch(studio::CatalogFile::Need::couplings);
     const int n_active = si_cassette.n_active_orbitals();
     const int nmo = reel.Ca_fock_transform->colspi()[0];
-    const bool damping_live = hf_exchange_fraction < 1.0 - 1e-10;
-    constexpr double p2 = si::kDampExponent;
+    const bool damping_live = si::b50_live(hf_exchange_fraction);
 
     // The cassette's configs read the snapshot of its run sector.
     const auto& fons = reel.fon_state[si_cassette.sector()];
@@ -1445,9 +1435,10 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const int* l_run   = si_cassette.file_l_run();
     auto run_L = [l_run](int l) { return l_run != nullptr ? l_run[l] : l; };
 
+    const CrewRows crew(nmo, Ncore, active_mo_indices);
     for (XResult& res : results) {
         res.X.assign(static_cast<size_t>(rot.n()), 0.0);
-        res.M_value = std::make_shared<Matrix>("M_value", nmo, nmo);
+        res.M_value = crew.make("M_value");
     }
 
     // Bind the coupling tables once; the three- and four-orbital selector columns are
@@ -1464,10 +1455,6 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                    off, nf, fons, &f_interp, fon_cache.data());
     };
 
-    // Config weights once; the damping chain of every damped pair reads its two
-    // configs' windows.
-    const ConfigWeights cw = config_weights(si_cassette, fons, reel.E_L, fon_cache.data());
-
     // Every accumulator of the pair loop is a small dense table with the target
     // innermost (slot * nT + t): a term's nT weights land in one cache line.
     // Per-microstate weights of the occupation-difference channel: diagonal +
@@ -1477,8 +1464,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // damping chain of every damped pair the config sits on; each config's
     // C_L(K_i) window is scattered into W_L once with the summed weight.
     std::vector<double> wcfg(static_cast<size_t>(n) * nT, 0.0);
-    for (int i = 0; i < n; ++i)
-        for (int t = 0; t < nT; ++t) wcfg[static_cast<size_t>(i) * nT + t] = cb[t][i] * c[t][i];
+    for (int i = 0; i < n; ++i) {
+        for (int t = 0; t < nD; ++t) wcfg[static_cast<size_t>(i) * nT + t] = cb[t][i] * c[t][i];
+        for (int p = 0; p < n_chain; ++p)
+            wcfg[static_cast<size_t>(i) * nT + nD + p] = H_si.inv_S[i] * damping->Dr[static_cast<size_t>(i) * n_chain + p];
+    }
     // The three- and four-orbital channels address their carrier slots through
     // the catalog's interned index rows -- a few hundred (L, p, q) and
     // (p, q, r, s) rows behind tens of millions of term references -- so the
@@ -1495,14 +1485,27 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // sums into its own tables, folded after the region. The k-th in-cassette
     // pair of row i is pair slot row_ptr[i] + k of the SI Hamiltonian.
     int row_mismatch = 0;
-#pragma omp parallel reduction(max : row_mismatch)
+    int n_thr = 1;
+#ifdef _OPENMP
+    n_thr = omp_get_max_threads();
+#endif
+    std::vector<std::vector<double>> part_W(n_thr), part_cfg(n_thr), part_3(n_thr), part_4(n_thr);
+#pragma omp parallel num_threads(n_thr) reduction(max : row_mismatch)
     {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
         studio::PairRowCursor cur(cat, studio::PairRowCursor::kValues);
         std::vector<double> cc(static_cast<size_t>(nT), 0.0);
-        std::vector<double> W_L_t(W_L.size(), 0.0);
-        std::vector<double> wcfg_t(wcfg.size(), 0.0);
-        std::vector<double> w3_t(w3.size(), 0.0);
-        std::vector<double> w4_t(w4.size(), 0.0);
+        std::vector<double>& W_L_t = part_W[tid];
+        std::vector<double>& wcfg_t = part_cfg[tid];
+        std::vector<double>& w3_t = part_3[tid];
+        std::vector<double>& w4_t = part_4[tid];
+        W_L_t.assign(W_L.size(), 0.0);
+        wcfg_t.assign(wcfg.size(), 0.0);
+        w3_t.assign(w3.size(), 0.0);
+        w4_t.assign(w4.size(), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
             const size_t slot0 = H_si.row_ptr[i], row_len = H_si.row_ptr[i + 1] - slot0;
@@ -1513,23 +1516,32 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 if (j < 0) continue;
                 const size_t slot = slot0 + k_pair++;
                 const studio::coupling::PairValues& win = cur.values();
-                for (int t = 0; t < nT; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
+                for (int t = 0; t < nD; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
+                for (int p = 0; p < n_chain; ++p) cc[nD + p] = 0.0;
 
                 double D = 1.0;
                 if (damping_live && cur.shape().damped && k_pair <= row_len) {
                     const double dE = H_si.e_cfg[i] - H_si.e_cfg[j];
                     D = si::b50_factor(dE);
-                    // H_KL dD/dtheta: dD = -4 p2 dE^3 D (dH_ii / S_ii - dH_jj / S_jj)/dtheta
+                    // H_KL dD/dtheta: dD = l D (dH_ii / S_ii - dH_jj / S_jj)/dtheta, l = b50_log_derivative(dE)
                     // (S depends on FONs only) -- diagonal occupation-difference channels of
                     // K_i and K_j; the damped element D H_KL is the stored H_ij.
-                    const double chain = H_si.val[slot] * (-4.0 * p2 * dE * dE * dE);
+                    const double chain = H_si.val[slot] * si::b50_log_derivative(dE);
                     const double ci = chain * H_si.inv_S[i];
                     const double cj = chain * H_si.inv_S[j];
                     double* wi = wcfg_t.data() + static_cast<size_t>(i) * nT;
                     double* wj = wcfg_t.data() + static_cast<size_t>(j) * nT;
-                    for (int t = 0; t < nT; ++t) {
+                    for (int t = 0; t < nD; ++t) {
                         wi[t] += cc[t] * ci;
                         wj[t] -= cc[t] * cj;
+                    }
+                    // Polarizer damping chain: 2 c_i c_j l dA_ij,p on the value at fixed factor.
+                    if (n_chain > 0) {
+                        const double cl = 2.0 * damping->c[i] * damping->c[j] * si::b50_log_derivative(dE);
+                        const double* Ri = damping->Rd + static_cast<size_t>(i) * n_chain;
+                        const double* Rj = damping->Rd + static_cast<size_t>(j) * n_chain;
+                        for (int p = 0; p < n_chain; ++p)
+                            cc[nD + p] = cl * (H_si.inv_S[i] * Ri[p] - H_si.inv_S[j] * Rj[p]);
                     }
                 }
 
@@ -1564,14 +1576,23 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             }
             if (k_pair != row_len) row_mismatch = 1;
         }
-#pragma omp critical
-        {
-            C_DAXPY(W_L.size(), 1.0, W_L_t.data(), 1, W_L.data(), 1);
-            C_DAXPY(wcfg.size(), 1.0, wcfg_t.data(), 1, wcfg.data(), 1);
-            C_DAXPY(w3.size(), 1.0, w3_t.data(), 1, w3.data(), 1);
-            C_DAXPY(w4.size(), 1.0, w4_t.data(), 1, w4.data(), 1);
-        }
     }
+    // Per-thread tables summed in thread order, one parallel loop over the table index each.
+    auto reduce = [](std::vector<double>& dst, std::vector<std::vector<double>>& parts) {
+        const int64_t m = static_cast<int64_t>(dst.size());
+#pragma omp parallel for schedule(static)
+        for (int64_t k = 0; k < m; ++k) {
+            double x = dst[k];
+            for (const std::vector<double>& p : parts)
+                if (!p.empty()) x += p[k];
+            dst[k] = x;
+        }
+        parts.clear();
+    };
+    reduce(W_L, part_W);
+    reduce(wcfg, part_cfg);
+    reduce(w3, part_3);
+    reduce(w4, part_4);
     if (row_mismatch)
         throw PSIEXCEPTION("REKS cpreks::assemble_X: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
@@ -1604,7 +1625,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         res.W_L.assign(static_cast<size_t>(n_total), 0.0);
         for (int l = 0; l < n_micro; ++l) res.W_L[run_L(l)] = W_L[static_cast<size_t>(l) * nT + t];
         for (int i = 0; i < n; ++i)
-            add_config_weights(si_cassette, cw, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
+            add_config_weights(si_cassette, H_si, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
 
         // Three-orbital rows: a term of weight w on (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q)
         // puts kSpinSign[s] * w/2 on (F^a, F^b) of each half. The carrier blocks are the
@@ -1649,7 +1670,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         // M[a(q)][:] += 0.5 w F^s_L[p][:] (M = (1/2) M_Delta^T); the aggregate holds
         // A[p][q] = A[q][p] = w (2w on the diagonal, where the two writes coincide),
         // so M[a(:)][:] += 0.5 A F^s_L[:][:nmo] over the blocks reproduces every
-        // term (active rows contiguous from a(0)). With
+        // term (the active crew rows are contiguous from row Ncore). With
         //   F^s_L[act] = F0[act] + sum_i [(n^a_{L,i} + n^b_{L,i}) J_i - x n^s_{L,i} K_i
         //                - b n^s_{L,i} wK_i][act] + V^s_{xc,L}[act]
         // (x = pol.k_scale under pol.apply_K, b = pol.wk_scale under pol.apply_wK) the
@@ -1682,7 +1703,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 C_DGEMM('T', 'N', n_k, static_cast<int>(na2), nc, 1.0, occ.data(), n_k, astack.data(),
                         static_cast<int>(na2), 1.0, agg.data(), static_cast<int>(na2));
             }
-            double* Ma = Mp[a0];
+            double* Ma = Mp[Ncore];
             auto add_rows = [&](int k, double scale, double* rows) {
                 C_DGEMM('N', 'N', n_active, nmo, n_active, 0.5 * scale, agg.data() + static_cast<size_t>(k) * na2,
                         n_active, rows, nmo, 1.0, Ma, nmo);
@@ -1701,7 +1722,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         // rows, M_stored = (1/2) M_Delta^T, so the antisym projection carries -2.
         for (int r = 0; r < rot.n(); ++r) {
             const auto& pq = rot.pairs[r];
-            res.X[r] = -2.0 * (Mp[pq.first][pq.second] - Mp[pq.second][pq.first]);
+            res.X[r] = -2.0 * (crew.at(*res.M_value, pq.first, pq.second) - crew.at(*res.M_value, pq.second, pq.first));
         }
     }
 
@@ -1727,7 +1748,9 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
                                     const std::vector<studio::Cassette>& relax_pools,
                                     const studio::Reel& reel,
                                     const std::vector<XResult>& xrs,
-                                    const std::vector<FonRhs>& rhs) {
+                                    const std::vector<FonRhs>& rhs,
+                                    const std::vector<XResult>& fold,
+                                    const std::vector<std::vector<double>>& fold_y1) {
     if (rhs.size() != xrs.size())
         throw PSIEXCEPTION("REKS cpreks::build_fock_patterns: one FON RHS per solve-deck target.");
     const int n_total = sa_cassette.n_total_microstates();
@@ -1757,21 +1780,13 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
 
     // The solve-deck targets' occupation-difference weights with the relax fold
     // y1_t[r] dC^{K_prim(r)}_L/dn_r over the SI pool of r's sector.
-    int n_pool = 0;
-    for (const studio::Cassette& pool : relax_pools)
-        if (!pool.K_indices.empty()) n_pool = std::max(n_pool, pool.n_catalog_microstates());
-    std::vector<double> dCu(static_cast<size_t>(n_pool), 0.0);
-    std::vector<double> d2Cu(static_cast<size_t>(n_pool), 0.0);
-    for (size_t t = 0; t < xrs.size(); ++t) {
-        std::vector<double> W = xrs[t].W_L;
-        for (int r = 0; r < fsys.n_relax(); ++r) {
-            const double y1 = rhs[t].y1[r];
-            if (y1 == 0.0) continue;
-            relax_weight_derivs_add(relax_pools, fsys.relax_primary[r], fsys.relax[r],
-                                    reel.fon_state, y1, W, dCu, d2Cu);
-        }
-        book.targets.push_back(add(std::move(W)));
-    }
+    auto with_relax = [&](std::vector<double> W, const std::vector<double>& y1) {
+        add_relax_fold(relax_pools, fsys.relax_primary, fsys.relax, reel.fon_state, y1, W);
+        return W;
+    };
+    for (size_t t = 0; t < xrs.size(); ++t) book.targets.push_back(add(with_relax(xrs[t].W_L, rhs[t].y1)));
+    for (size_t f = 0; f < fold.size(); ++f)
+        book.fold.push_back(add(fold_y1.empty() ? fold[f].W_L : with_relax(fold[f].W_L, fold_y1[f])));
     return book;
 }
 
@@ -2822,8 +2837,9 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         const int p = book.omega[v];
         omega_rows_[v] = class_rows(cache, pol_, sa_cassette, Ncore_, book.W[p],
                                     kernel_xc_ ? book.rows[p] : SharedMatrix{});
-        // Environment: the rows of the SA Fock change K dD/dn_v.
-        if (env_) omega_rows_[v]->add(env_->rows[fsys_.sa_deck[v]]);
+        // Environment, SA polarizer: the rows of the SA Fock change K dD/dn_v (an SI-state polarizer
+        // carries no FON kernel rows here; its FON coupling is the PolarizerFold).
+        if (env_ && !env_->rows.empty()) omega_rows_[v]->add(env_->rows[fsys_.sa_deck[v]]);
         double** R = omega_rows_[v]->pointer(0);
         auto A_at = [&](int u, int w) -> double {
             if (cls_[u] == 0) return R[u][w];
@@ -2897,7 +2913,12 @@ std::vector<double> AEffEngine::diagonal() const {
 std::vector<std::vector<double>> AEffEngine::apply_block(
     const std::vector<std::vector<double>>& Ys,
     std::vector<SharedMatrix>& Bs) const {
-    Bs = lagrangian_fock_B_block(Ys);
+    std::vector<std::vector<double>> span;
+    Bs = lagrangian_fock_B_block(Ys, fold_ ? &span : nullptr);
+    if (fold_) {
+        last_span_.clear();
+        for (size_t c = 0; c < Ys.size(); ++c) last_span_.emplace_back(Bs[c].get(), span[c]);
+    }
     std::vector<std::vector<double>> out(Ys.size());
     for (size_t c = 0; c < Ys.size(); ++c) {
         double** Bp = Bs[c]->pointer(0);
@@ -2907,20 +2928,64 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
             const auto& pq = rot_.pairs[t];
             AY[t] = -2.0 * (Bp[pq.first][pq.second] - Bp[pq.second][pq.first]);
         }
+        // Polarizer fold: + Ueff_th^T w.
+        if (fold_ && fold_->n_b > 0)
+            C_DGEMV('T', fold_->n_b, rot_.n(), 1.0, const_cast<double*>(fold_->Ueff_th.data()), rot_.n(),
+                    span[c].data(), 1, 1.0, AY.data(), 1);
 
-        // Schur fold: A_eff Y = A Y - Omega H_nn^{-1} Omega^T Y.
+        // Schur fold: A_eff Y = A Y - Omega_L (FON block)^{-1} Omega_R(Y).
         if (!fsys_.sa.empty()) {
-            const std::vector<double> hy = hnn_solve(fsys_, omega_dot(Ys[c]));
+            const std::vector<double> hy =
+                fon_solve(fold_ ? fon_rows(Ys[c], span[c]) : omega_dot(Ys[c]));
             for (int v = 0; v < fsys_.n_sa(); ++v)
-                C_DAXPY(rot_.n(), -hy[v], omega_[v].data(), 1, AY.data(), 1);
+                C_DAXPY(rot_.n(), -hy[v], const_cast<double*>(omega_left(v).data()), 1, AY.data(), 1);
         }
         out[c] = std::move(AY);
     }
     return out;
 }
 
+std::vector<double> AEffEngine::span_image(const SharedMatrix& B) const {
+    for (const auto& e : last_span_)
+        if (e.first == B.get()) return e.second;
+    return std::vector<double>(static_cast<size_t>(fold_ ? fold_->n_b : 0), 0.0);
+}
+
+void AEffEngine::release_polarizer_rows() {
+    if (!fold_) return;
+    std::vector<double>().swap(fold_->Ueff_th);
+    std::vector<std::vector<double>>().swap(fold_->omega_L);
+    std::vector<SharedMatrix>().swap(fold_->span_rows);
+    std::vector<XResult>().swap(fold_->columns);
+    std::vector<SharedMatrix>().swap(fold_->M_kernel);
+    last_span_.clear();
+}
+
+std::vector<double> AEffEngine::fon_solve(const std::vector<double>& b) const {
+    if (!fold_) return hnn_solve(fsys_, b);
+    // B_ss x = b on the facet tangents; the row-major LU is that of B_ss^T, hence 'T'.
+    const int n = fsys_.n_sa();
+    std::vector<double> x(b.begin(), b.begin() + n);
+    if (n == 0) return x;
+    for (const std::vector<int>& F : fsys_.sa_facets) project_sum_facet_vector(x, F);
+    C_DGETRS('T', n, 1, const_cast<double*>(fold_->Bss_lu.data()), n, const_cast<int*>(fold_->Bss_piv.data()),
+             x.data(), n);
+    return x;
+}
+
+std::vector<double> AEffEngine::fon_rows(const std::vector<double>& Y, const std::vector<double>& span) const {
+    std::vector<double> out = omega_dot(Y);
+    if (!fold_) return out;
+    // + Ueff_n w.
+    const int n_b = fold_->n_b;
+    if (n_b > 0 && !out.empty())
+        C_DGEMV('N', fold_->n_sa, n_b, 1.0, const_cast<double*>(fold_->Ueff_n.data()), n_b,
+                const_cast<double*>(span.data()), 1, 1.0, out.data(), 1);
+    return out;
+}
+
 std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
-    const std::vector<std::vector<double>>& Ys) const {
+    const std::vector<std::vector<double>>& Ys, std::vector<std::vector<double>>* span) const {
     const int nmo = nmo_;
     const int nY = static_cast<int>(Ys.size());
     std::vector<SharedMatrix> Bs(static_cast<size_t>(nY));
@@ -3022,24 +3087,31 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
         // Environment rows per column: the SA density change of the rotation is
         //   X = CY F C_occ^T + transpose,  F = diag(f_u)  (2 B_core + sum_i f_i B_i, symmetrized),
         // and its rows are f_u (C_occ^T (K X) C)[u, :]; one kernel call per term for all columns.
+        // With span, also the span image g(K X) of each column from the same call.
         std::vector<SharedMatrix> rows_env;
         if (env_) {
             ScopedStage stage_env(stages_, "grad_cg_env");
-            rows_env = env_response(
-                           env_->frame, nY,
-                           [&](int c) {
-                               auto X = std::make_shared<Matrix>("X", nso_, nso_);
-                               double** Xp = X->pointer(0);
-                               C_DGEMM('N', 'T', nso_, nso_, n_p, 1.0, CYs[c]->pointer(0)[0], n_p,
-                                       env_window_->pointer(0)[0], n_p, 0.0, Xp[0], nso_);
-                               for (int mu = 0; mu < nso_; ++mu) {
-                                   Xp[mu][mu] *= 2.0;
-                                   for (int nu = 0; nu < mu; ++nu) Xp[mu][nu] = Xp[nu][mu] = Xp[mu][nu] + Xp[nu][mu];
-                               }
-                               return X;
-                           },
-                           0, nmo)
-                           .rows;
+            EnvRows er = env_response(
+                env_->frame, nY,
+                [&](int c) {
+                    auto X = std::make_shared<Matrix>("X", nso_, nso_);
+                    double** Xp = X->pointer(0);
+                    C_DGEMM('N', 'T', nso_, nso_, n_p, 1.0, CYs[c]->pointer(0)[0], n_p,
+                            env_window_->pointer(0)[0], n_p, 0.0, Xp[0], nso_);
+                    for (int mu = 0; mu < nso_; ++mu) {
+                        Xp[mu][mu] *= 2.0;
+                        for (int nu = 0; nu < mu; ++nu) Xp[mu][nu] = Xp[nu][mu] = Xp[mu][nu] + Xp[nu][mu];
+                    }
+                    return X;
+                },
+                0, nmo, span != nullptr);
+            ++env_calls_;
+            env_densities_ += nY;
+            rows_env = std::move(er.rows);
+            if (span) {
+                span->resize(static_cast<size_t>(nY));
+                for (int c = 0; c < nY; ++c) (*span)[c] = std::move(er.act[c]);
+            }
         }
 
         // Class fold on the occupied rows per column: rows [0, Ncore) of I_tot,
@@ -3163,10 +3235,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
     // term the exact response to E_pq + E_qp, whose fitted kernel need not be
     // symmetric under bra/ket exchange).
     const int P = n_active_ * (n_active_ + 1) / 2;
-    auto pair_index = [&](int p, int q) {
-        if (p > q) std::swap(p, q);
-        return p * n_active_ - p * (p - 1) / 2 + (q - p);
-    };
+    auto pair_of = [&](int p, int q) { return pair_index(std::min(p, q), std::max(p, q), n_active_); };
     std::vector<SharedMatrix> Jrows;
     std::vector<SharedMatrix> Krows;
     {
@@ -3222,7 +3291,7 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
                         const double a = car.A[static_cast<size_t>(p) * n_active_ + q];
                         if (a == 0.0) continue;
                         const double w = (p == q) ? 0.5 * a : a;
-                        const int k = pair_index(p, q);
+                        const int k = pair_index(p, q, n_active_);
                         wJ_core[k] += 4.0 * w;
                         wK_core[k] += w;
                         for (int i = 0; i < n_active_; ++i) {
@@ -3291,13 +3360,13 @@ void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
             for (size_t pq = 0; pq < na2; ++pq) {
                 const int p = static_cast<int>(pq) / n_active_;
                 const int q = static_cast<int>(pq) % n_active_;
-                double** Jpq = Jrows[pair_index(p, q)]->pointer(0);
+                double** Jpq = Jrows[pair_of(p, q)]->pointer(0);
                 for (size_t rs = 0; rs < na2; ++rs) {
                     const double w = W[pq * na2 + rs];
                     if (w == 0.0) continue;
                     const int r = static_cast<int>(rs) / n_active_;
                     const int s = static_cast<int>(rs) % n_active_;
-                    double** Jrs = Jrows[pair_index(r, s)]->pointer(0);
+                    double** Jrs = Jrows[pair_of(r, s)]->pointer(0);
                     C_DAXPY(nmo_, w, Jrs[Ncore_ + q], 1, eri_rows[p].data(), 1);
                     C_DAXPY(nmo_, w, Jrs[Ncore_ + p], 1, eri_rows[q].data(), 1);
                     C_DAXPY(nmo_, w, Jpq[Ncore_ + s], 1, eri_rows[r].data(), 1);
@@ -3690,6 +3759,536 @@ std::vector<std::vector<double>> solve_gcr_block(
     return Z;
 }
 
+namespace {
+
+// Class rows R (n_p x nmo, CrewRows layout) folded into a column's crew rows and absolute X:
+// M += R, X[pq] += -2 (R[p][q] - R[q][p]) (virtual rows zero).
+void fold_crew_rows(XResult& xr, const SharedMatrix& R, const RotationSpace& rot, const CrewRows& crew) {
+    xr.M_value->add(R);
+    for (int t = 0; t < rot.n(); ++t) {
+        const auto& pq = rot.pairs[t];
+        xr.X[t] += -2.0 * (crew.at(*R, pq.first, pq.second) - crew.at(*R, pq.second, pq.first));
+    }
+}
+
+// dst += a src over the union of their (L, spin) Fock blocks and the ERI weights.
+void add_carriers(CarrierAggregates& dst, const CarrierAggregates& src, double a) {
+    if (src.fock.empty() && !src.any_eri()) return;
+    const int na = src.n_active;
+    const size_t na2 = static_cast<size_t>(na) * na;
+    if (dst.n_active == 0) dst.allocate(na, {});
+    for (const auto& car : src.fock) {
+        auto it = std::lower_bound(dst.fock.begin(), dst.fock.end(), std::make_pair(car.L, car.spin),
+                                   [](const xc::ResponseColumn::Carrier& c, const std::pair<int, int>& k) {
+                                       return std::make_pair(c.L, c.spin) < k;
+                                   });
+        if (it == dst.fock.end() || it->L != car.L || it->spin != car.spin) {
+            xc::ResponseColumn::Carrier blk;
+            blk.L = car.L;
+            blk.spin = car.spin;
+            blk.A.assign(na2, 0.0);
+            it = dst.fock.insert(it, std::move(blk));
+        }
+        C_DAXPY(na2, a, const_cast<double*>(car.A.data()), 1, it->A.data(), 1);
+    }
+    if (src.any_eri()) C_DAXPY(dst.eri_W.size(), a, const_cast<double*>(src.eri_W.data()), 1, dst.eri_W.data(), 1);
+}
+
+// Span coordinates of a symmetric active block: v[b(p, q)] = G_pq.
+std::vector<double> span_coords(const std::vector<double>& G, int na) {
+    std::vector<double> v(static_cast<size_t>(na) * (na + 1) / 2);
+    block_to_span(G.data(), na, v.data(), 1);
+    return v;
+}
+
+}  // namespace
+
+std::vector<double> env_source_block(const studio::Cassette& sa_cassette, const std::vector<double>& W,
+                                     const CarrierAggregates* carriers, const EnvFrame& frame) {
+    // pattern_weights(W, W): sumV = 2 s, wJ[i] = 2 g_i.
+    const int na = sa_cassette.n_active_orbitals();
+    const size_t na2 = static_cast<size_t>(na) * na;
+    const PatternWeights w = pattern_weights(sa_cassette, na, W, W);
+    const double s = 0.5 * w.sumV;
+    std::vector<double> G(na2, 0.0);
+    for (int i = 0; i < na; ++i) G[static_cast<size_t>(i) * na + i] = 0.5 * w.wJ[i];
+    if (frame.pol.diagonal) {
+        for (int i = 0; i < na; ++i) G[static_cast<size_t>(i) * na + i] -= s * frame.pol.G[static_cast<size_t>(i) * na + i];
+    } else {
+        C_DAXPY(na2, -s, const_cast<double*>(frame.pol.G.data()), 1, G.data(), 1);
+    }
+    if (carriers)
+        for (const auto& car : carriers->fock) C_DAXPY(na2, 0.5, const_cast<double*>(car.A.data()), 1, G.data(), 1);
+    return G;
+}
+
+std::vector<std::vector<double>> env_source_coords(const FockPatternBook& book, const std::vector<XResult>& xrs,
+                                                   const studio::Cassette& sa_cassette, const EnvFrame& frame) {
+    const int na = sa_cassette.n_active_orbitals();
+    std::vector<std::vector<double>> sigma(xrs.size());
+    for (size_t t = 0; t < xrs.size(); ++t)
+        sigma[t] = span_coords(env_source_block(sa_cassette, book.W[book.targets[t]], &xrs[t].carriers, frame), na);
+    return sigma;
+}
+
+PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
+                                   int cassette,
+                                   int root,
+                                   const FonSystem& fsys,
+                                   const RotationSpace& rot,
+                                   const studio::Cassette& si_cassette,
+                                   const studio::Cassette& sa_cassette,
+                                   const std::vector<studio::Cassette>& relax_pools,
+                                   const std::vector<double>& dG_sa,
+                                   const reks::SIResult& sir,
+                                   const studio::Reel& reel,
+                                   const EnvFrame& frame,
+                                   const FockCacheMO& cache,
+                                   const scf::FockExchangePolicy& pol,
+                                   int Ncore,
+                                   const std::vector<int>& active_mo_indices,
+                                   const ActiveEriTiles& active_eri,
+                                   double hf_exchange_fraction,
+                                   double tol,
+                                   double degen_tol) {
+    const int n = sir.n_states;
+    const int na = si_cassette.n_active_orbitals();
+    const int n_b = na * (na + 1) / 2;
+    const int n_sa = fsys.n_sa();
+    const int s_c = si_cassette.sector();
+    if (root < 0 || root >= sir.n_vec)
+        throw PSIEXCEPTION("REKS cpreks::polarizer_setup: root " + std::to_string(root) + " of SI cassette " +
+                           std::to_string(cassette) + " has no kept eigenvector.");
+    const double* c = sir.coeffs.data() + static_cast<size_t>(root) * n;
+    const double E_P = sir.energies[root];
+    PolarizerFoldInput in;
+    in.n_b = n_b;
+
+    // Response variables of the cassette's sector in the flat order of assemble_Y: free SA, then relax.
+    std::vector<int> to_flat;
+    studio::grad::FonVarIndex index = sector_index(fsys.sa, s_c, sa_cassette.geminal_widths, 0, to_flat);
+    for (int r = 0; r < fsys.n_relax(); ++r) {
+        const FonVar& var = fsys.relax[r];
+        if (var.s != s_c) continue;
+        index.add(var.gen, var.g, var.comp);
+        to_flat.push_back(n_sa + r);
+    }
+
+    // The final polarizer walk at c_P: Q, dQ over those variables, X.
+    si::PolarizerFinalInputs fin;
+    fin.index = &index;
+    // The snapshot of sir.hamiltonian: the walk reads its e_cfg, inv_S and damped H_ij, as assemble_Y does.
+    fin.fons = &reel.fon_state[s_c];
+    fin.active_eri = si::b50_live(hf_exchange_fraction) ? &active_eri : nullptr;
+    const studio::SelectorPacks packs = studio::decode_selector_packs(cassette_view(si_cassette));
+    const si::PolarizerTables tab =
+        si::polarizer_walk(reel, si_cassette, packs, sa_cassette, sir.hamiltonian, hf_exchange_fraction, c, &fin);
+    in.Q = tab.Q;
+    in.X = tab.X;
+    const int n_rx = fsys.n_relax();
+    in.dQ.assign(static_cast<size_t>(n_sa) * n_b, 0.0);
+    std::vector<double> dQm(static_cast<size_t>(n_rx) * n_b, 0.0);
+    for (int v = 0; v < tab.n_var; ++v) {
+        const double* row = tab.dQ.data() + static_cast<size_t>(v) * n_b;
+        double* dst = to_flat[v] < n_sa ? in.dQ.data() + static_cast<size_t>(to_flat[v]) * n_b
+                                        : dQm.data() + static_cast<size_t>(to_flat[v] - n_sa) * n_b;
+        std::copy(row, row + n_b, dst);
+    }
+
+    // Kernel images of the span (one env_response): rows, M, m.
+    in.span = kernel_images(frame, KernelBasis::span(na), true);
+    in.M.resize(static_cast<size_t>(n_b) * n_b);
+    for (int b = 0; b < n_b; ++b)
+        for (int a = 0; a < n_b; ++a) in.M[static_cast<size_t>(a) * n_b + b] = in.span.act[b][a];
+
+    // Lambda0 = d c_P / d h_b and its range basis V (n x n_l, orthonormal; column-major = the row-major
+    // V^T), T = V^T Lambda0.
+    in.response = si::polarizer_response(sir, root, tab.Q, n_b, in.M.data(), tol, degen_tol);
+    in.Lambda0 = in.response.full();
+    std::vector<double>().swap(in.response.lambda0);
+    std::vector<double>().swap(in.response.pcg.x);
+    std::vector<double> L0cm(static_cast<size_t>(n) * n_b);
+    for (int i = 0; i < n; ++i)
+        for (int b = 0; b < n_b; ++b) L0cm[static_cast<size_t>(b) * n + i] = in.Lambda0[static_cast<size_t>(i) * n_b + b];
+    const OvRangeBasis V = range_basis(std::move(L0cm), n, n_b, [&](double r00) {
+        return static_cast<double>(std::max(n, n_b)) * std::numeric_limits<double>::epsilon() * r00;
+    });
+    const int n_l = V.m;
+    in.T.assign(static_cast<size_t>(n_l) * n_b, 0.0);
+    if (n_l > 0)
+        C_DGEMM('N', 'N', n_l, n_b, n, 1.0, const_cast<double*>(V.Q.data()), n, in.Lambda0.data(), n_b, 0.0,
+                in.T.data(), n_b);
+
+    // Fold deck: [bra = ket = c_P] for the dES channel, then the transition columns of the range basis.
+    studio::grad::GradDeck fold_deck;
+    fold_deck.catalog = deck.catalog;
+    fold_deck.sa_vars = deck.sa_vars;
+    fold_deck.relax_vars = deck.relax_vars;
+    studio::grad::GradTarget tg;
+    tg.cassette = cassette;
+    tg.root = root;
+    tg.c.assign(c, c + n);
+    tg.E_m = E_P;
+    tg.c_bra = tg.c;
+    fold_deck.targets.push_back(tg);
+    for (int l = 0; l < n_l; ++l) {
+        // V is column-major (ld n): its column l is contiguous.
+        tg.c_bra.assign(V.Q.begin() + static_cast<size_t>(l) * n, V.Q.begin() + static_cast<size_t>(l + 1) * n);
+        fold_deck.targets.push_back(tg);
+    }
+
+    // Rank-deficient S: the SI eigenproblem is the retained pencil (P H P, S), P the projector on the retained S
+    // eigenvectors, and the FON derivatives of the polarizer read dP = (I - P) dS S^+ + S^+ dS (I - P):
+    //   dQ[v][b] += 2 p^T dS_v (I - P) Q_b,   Y_l[v] += (S^+ V_l)^T dS_v r_P + r_l^T dS_v p,
+    //   p = S^+ c_P, r_x = (I - P) H x (r_P = (H - E_P S) c_P). Each term is the dES channel (dS_rows) of one
+    //   bilinear column of the fold deck: (bra p, ket (I - P) Q_b), (bra S^+ V_l, ket r_P), (bra r_l, ket p).
+    const bool truncated = sir.s_rank < n && !sir.s_evals.empty();
+    LowdinFactor L;
+    if (truncated) {
+        L = retained_factor(sir);
+        const int nx = n_l + 1;
+        std::vector<double> Xin(static_cast<size_t>(n) * nx), HX(Xin.size());
+        for (int i = 0; i < n; ++i) {
+            Xin[static_cast<size_t>(i) * nx] = c[i];
+            for (int l = 0; l < n_l; ++l) Xin[static_cast<size_t>(i) * nx + 1 + l] = V.Q[static_cast<size_t>(l) * n + i];
+        }
+        SIHamiltonian::ScatterBuffers work;
+        sir.hamiltonian.multiply(nx, nx, Xin.data(), HX.data(), work);
+        // Rows: x_k of Xin (x_0 = c_P, x_{1+l} = V_l); then R = [H x_k (nx rows); Q_b (n_b rows)].
+        // sp_k = S^+ x_k; rn_k = (I - P) H x_k, the rows nx + b of R - P R are (I - P) Q_b.
+        const size_t nn = static_cast<size_t>(n);
+        std::vector<double> xr(static_cast<size_t>(nx) * nn), R(static_cast<size_t>(nx + n_b) * nn);
+        for (int i = 0; i < n; ++i) {
+            for (int k = 0; k < nx; ++k) {
+                xr[k * nn + i] = Xin[static_cast<size_t>(i) * nx + k];
+                R[k * nn + i] = HX[static_cast<size_t>(i) * nx + k];
+            }
+            for (int b = 0; b < n_b; ++b) R[(nx + b) * nn + i] = in.Q[static_cast<size_t>(i) * n_b + b];
+        }
+        std::vector<double> sp(xr.size(), 0.0), proj(R.size(), 0.0);
+        retained_apply(sir, L, nx, xr.data(), sp.data(), nullptr);
+        retained_apply(sir, L, nx + n_b, R.data(), nullptr, proj.data());
+        for (size_t e = 0; e < R.size(); ++e) R[e] -= proj[e];
+        auto row = [nn](const std::vector<double>& M, int k) {
+            return std::vector<double>(M.begin() + k * nn, M.begin() + (k + 1) * nn);
+        };
+        tg.c_bra = row(sp, 0);
+        for (int b = 0; b < n_b; ++b) {
+            tg.c = row(R, nx + b);
+            fold_deck.targets.push_back(tg);
+        }
+        for (int l = 0; l < n_l; ++l) {
+            tg.c_bra = row(sp, 1 + l);
+            tg.c = row(R, 0);
+            fold_deck.targets.push_back(tg);
+        }
+        for (int l = 0; l < n_l; ++l) {
+            tg.c_bra = row(R, 1 + l);
+            tg.c = row(sp, 0);
+            fold_deck.targets.push_back(tg);
+        }
+    }
+    std::vector<int> all(fold_deck.targets.size()), cols(static_cast<size_t>(n_l));
+    for (size_t k = 0; k < all.size(); ++k) all[k] = static_cast<int>(k);
+    for (int l = 0; l < n_l; ++l) cols[l] = l + 1;
+    // Y of the dES channel and the transition columns; the bilinear columns of the truncated-S terms add dS only.
+    std::vector<std::vector<double>> dS;
+    std::vector<std::vector<double>> Y =
+        assemble_Y(fold_deck, all, fsys, si_cassette, sa_cassette, sir, reel.fon_state, reel.E_L, reel.fock_act_row,
+                   reel.fock_act, active_eri, hf_exchange_fraction, 1 + n_l, &dS, truncated ? &L : nullptr);
+    if (truncated) {
+        const size_t n_flat = dS[0].size();
+        for (int b = 0; b < n_b; ++b) {
+            const std::vector<double>& d = dS[static_cast<size_t>(1 + n_l + b)];
+            for (size_t v = 0; v < n_flat; ++v) {
+                double* dst = static_cast<int>(v) < n_sa ? &in.dQ[v * n_b + b] : &dQm[(v - n_sa) * n_b + b];
+                *dst += 2.0 * d[v];
+            }
+        }
+        for (int l = 0; l < n_l; ++l) {
+            const std::vector<double>& da = dS[static_cast<size_t>(1 + n_l + n_b + l)];
+            const std::vector<double>& dr = dS[static_cast<size_t>(1 + 2 * n_l + n_b + l)];
+            for (size_t v = 0; v < n_flat; ++v) Y[1 + l][v] += da[v] + dr[v];
+        }
+    }
+    const std::vector<double>& s_all = dS[0];
+    in.s.assign(s_all.begin(), s_all.begin() + n_sa);
+    // Transition columns, then (B50 damping live) the Na orbital rows of the damping chain of rho_P.
+    const bool damped = si::b50_live(hf_exchange_fraction) &&
+                        std::any_of(tab.Dr.begin(), tab.Dr.end(), [](double x) { return x != 0.0; });
+    const int n_d = damped ? na : 0;
+    DampingChainInput chain;
+    chain.c = c;
+    chain.Rd = tab.Rd.data();
+    chain.Dr = tab.Dr.data();
+    std::vector<XResult> trans;
+    if (n_l + n_d > 0)
+        trans = assemble_X(fold_deck, cols, rot, si_cassette, sa_cassette, sir, reel, cache, pol, Ncore,
+                           active_mo_indices, hf_exchange_fraction, damped ? &chain : nullptr);
+    in.gP = span_coords(frame.pol.G, na);
+
+    // Relax rows of the sector's relax variables rx: U^r_m = sum_l 2 T[l] Y_l[m] + dQ_m - s_m G_P,
+    // Y_m = -J^-T U^r_m (solve_relax_multipliers per span direction), D_m[:, k] the span coordinates of the relax
+    // constraint density of rx[k] (env_source_block of its pattern dC^(K_prim)/dm), Pi_m = D_m Y_m.
+    std::vector<int> rx;
+    for (int r = 0; r < n_rx; ++r)
+        if (fsys.relax[r].s == s_c) rx.push_back(r);
+    const int n_m = static_cast<int>(rx.size());
+    std::vector<double> Ym(static_cast<size_t>(n_m) * n_b, 0.0);
+    in.Pi_m.assign(static_cast<size_t>(n_b) * n_b, 0.0);
+    if (n_m > 0) {
+        std::vector<double> flat(static_cast<size_t>(n_sa + n_rx), 0.0);
+        for (int b = 0; b < n_b; ++b) {
+            for (int r : rx) {
+                double u = dQm[static_cast<size_t>(r) * n_b + b] - s_all[n_sa + r] * in.gP[b];
+                for (int l = 0; l < n_l; ++l) u += 2.0 * in.T[static_cast<size_t>(l) * n_b + b] * Y[1 + l][n_sa + r];
+                flat[n_sa + r] = u;
+            }
+            const std::vector<double> y = solve_relax_multipliers(fsys, flat);
+            for (int k = 0; k < n_m; ++k) Ym[static_cast<size_t>(k) * n_b + b] = y[rx[k]];
+        }
+        const int n_total = sa_cassette.n_total_microstates();
+        std::vector<double> W(static_cast<size_t>(n_total)), dCu, d2Cu;
+        for (int k = 0; k < n_m; ++k) {
+            const int r = rx[k];
+            const studio::Cassette& pool = relax_pools[fsys.relax[r].s];
+            dCu.assign(static_cast<size_t>(pool.n_catalog_microstates()), 0.0);
+            d2Cu.assign(dCu.size(), 0.0);
+            std::fill(W.begin(), W.end(), 0.0);
+            relax_weight_derivs_add(relax_pools, fsys.relax_primary[r], fsys.relax[r], reel.fon_state, 1.0, W, dCu,
+                                    d2Cu);
+            const std::vector<double> dm = span_coords(env_source_block(sa_cassette, W, nullptr, frame), na);
+            for (int b = 0; b < n_b; ++b)
+                for (int c2 = 0; c2 < n_b; ++c2)
+                    in.Pi_m[static_cast<size_t>(b) * n_b + c2] += dm[b] * Ym[static_cast<size_t>(k) * n_b + c2];
+        }
+    }
+
+    // Fold columns over the generators g = (transition column l | relax pattern rx[k] | damping chain row p) with
+    // the coefficient matrix G = [2 T; Y_m; e_b(p,p)^T] (n_g x n_b): range basis Wg (n_g x n_f) of G, T_f = Wg^T G,
+    // column f = sum_g Wg[g, f] generator g (pattern, theta rows, carriers, crew rows; SA FON rows Y_l[sa] resp.
+    // dG_m/dn_sa resp. none -- the FON rows of the damping chain are in dQ; relax weights). The pattern of the
+    // damping row p carries the density sum_b X[b][b(p, p)] E_b, the Xi part of the column's relaxed density.
+    const int n_g = n_l + n_m + n_d;
+    std::vector<double> Gcm(static_cast<size_t>(n_g) * n_b, 0.0);
+    for (int b = 0; b < n_b; ++b) {
+        for (int l = 0; l < n_l; ++l) Gcm[static_cast<size_t>(b) * n_g + l] = 2.0 * in.T[static_cast<size_t>(l) * n_b + b];
+        for (int k = 0; k < n_m; ++k) Gcm[static_cast<size_t>(b) * n_g + n_l + k] = Ym[static_cast<size_t>(k) * n_b + b];
+    }
+    for (int p = 0; p < n_d; ++p) Gcm[static_cast<size_t>(pair_index(p, p, na)) * n_g + n_l + n_m + p] = 1.0;
+    if (n_m + n_d == 0) {
+        in.T.assign(Gcm.size(), 0.0);
+        for (int l = 0; l < n_l; ++l)
+            for (int b = 0; b < n_b; ++b) in.T[static_cast<size_t>(l) * n_b + b] = Gcm[static_cast<size_t>(b) * n_g + l];
+        in.columns = std::move(trans);
+        for (int l = 0; l < n_l; ++l) in.Y.emplace_back(Y[1 + l].begin(), Y[1 + l].begin() + n_sa);
+    } else {
+        const OvRangeBasis Wg = range_basis(Gcm, n_g, n_b, [&](double r00) {
+            return static_cast<double>(std::max(n_g, n_b)) * std::numeric_limits<double>::epsilon() * r00;
+        });
+        const int n_f = Wg.m;
+        const double* Wq = Wg.Q.data();
+        in.T.assign(static_cast<size_t>(n_f) * n_b, 0.0);
+        if (n_f > 0)
+            C_DGEMM('N', 'T', n_f, n_b, n_g, 1.0, const_cast<double*>(Wq), n_g, Gcm.data(), n_g, 0.0, in.T.data(),
+                    n_b);
+        const CrewRows crew(reel.Ca_fock_transform->colspi()[0], Ncore, active_mo_indices);
+        const int n_total = sa_cassette.n_total_microstates();
+        for (int f = 0; f < n_f; ++f) {
+            const double* wf = Wq + static_cast<size_t>(f) * n_g;
+            XResult col;
+            col.X.assign(static_cast<size_t>(rot.n()), 0.0);
+            col.W_L.assign(static_cast<size_t>(n_total), 0.0);
+            col.M_value = crew.make("M_value");
+            std::vector<double> yf(static_cast<size_t>(n_sa), 0.0), y1f(static_cast<size_t>(n_rx), 0.0);
+            auto add_x = [&](const XResult& x, double a) {
+                C_DAXPY(col.X.size(), a, const_cast<double*>(x.X.data()), 1, col.X.data(), 1);
+                C_DAXPY(col.W_L.size(), a, const_cast<double*>(x.W_L.data()), 1, col.W_L.data(), 1);
+                col.M_value->axpy(a, x.M_value);
+                add_carriers(col.carriers, x.carriers, a);
+            };
+            for (int l = 0; l < n_l; ++l) {
+                add_x(trans[l], wf[l]);
+                for (int v = 0; v < n_sa; ++v) yf[v] += wf[l] * Y[1 + l][v];
+            }
+            for (int p = 0; p < n_d; ++p) add_x(trans[n_l + p], wf[n_l + n_m + p]);
+            for (int k = 0; k < n_m; ++k) {
+                const double a = wf[n_l + k];
+                y1f[rx[k]] = a;
+                for (int v = 0; v < n_sa; ++v) yf[v] += a * dG_sa[static_cast<size_t>(rx[k]) * n_sa + v];
+            }
+            in.columns.push_back(std::move(col));
+            in.Y.push_back(std::move(yf));
+            in.y1.push_back(std::move(y1f));
+        }
+    }
+
+    // Dn[b(p, p)][v] = df_p/dn_v of the free SA variables.
+    const std::vector<double> df = sa_occupation_derivs(sa_cassette, fsys.sa, reel.fon_state);
+    in.Dn.assign(static_cast<size_t>(n_b) * n_sa, 0.0);
+    for (int v = 0; v < n_sa; ++v)
+        for (int p = 0; p < na; ++p)
+            in.Dn[static_cast<size_t>(pair_index(p, p, na)) * n_sa + v] = df[static_cast<size_t>(v) * na + p];
+    return in;
+}
+
+PolarizerFold build_polarizer_fold(PolarizerFoldInput in,
+                                   const AEffEngine& A,
+                                   const FonSystem& fsys,
+                                   const FockPatternBook& book,
+                                   const FockCacheMO& cache,
+                                   const studio::Cassette& sa_cassette,
+                                   const scf::FockExchangePolicy& pol,
+                                   int Ncore,
+                                   const std::vector<int>& active_mo_indices,
+                                   std::vector<std::vector<double>> sigma,
+                                   std::vector<XResult>& xrs,
+                                   std::vector<FonRhs>& rhs) {
+    const RotationSpace& rot = A.rot();
+    const int nmo = A.nmo();
+    const int n_b = in.n_b;
+    const int n_sa = fsys.n_sa();
+    const int n_rot = rot.n();
+    const int n_l = static_cast<int>(in.columns.size());
+    const int n = n_b > 0 ? static_cast<int>(in.Q.size()) / n_b : 0;
+    const int nT = static_cast<int>(xrs.size());
+    if (static_cast<int>(book.fold.size()) != n_l || static_cast<int>(in.Y.size()) != n_l ||
+        static_cast<int>(in.T.size()) != n_l * n_b)
+        throw PSIEXCEPTION("REKS cpreks::build_polarizer_fold: one pattern, one FON row set and one T row per "
+                           "fold column.");
+    if (static_cast<int>(sigma.size()) != nT || static_cast<int>(rhs.size()) != nT)
+        throw PSIEXCEPTION("REKS cpreks::build_polarizer_fold: one source and one FON RHS per solve column.");
+    PolarizerFold f;
+    f.n_b = n_b;
+    f.n_l = n_l;
+    f.n_sa = n_sa;
+    f.T = std::move(in.T);
+    f.Pi = std::move(in.X);
+    f.y1 = std::move(in.y1);
+    f.Dn = std::move(in.Dn);
+    f.span_rows = std::move(in.span.rows);
+    f.sigma = std::move(sigma);
+
+    // Fold columns: the class rows of their patterns, then one carrier-kernel JK for all of them.
+    const CrewRows crew(nmo, Ncore, active_mo_indices);
+    const bool xc_rows = !book.rows.empty();
+    f.M_kernel.resize(static_cast<size_t>(n_l));
+    for (int l = 0; l < n_l; ++l) {
+        const int p = book.fold[l];
+        fold_crew_rows(in.columns[l], class_rows(cache, pol, sa_cassette, Ncore, book.W[p],
+                                                 xc_rows ? book.rows[p] : SharedMatrix{}),
+                       rot, crew);
+        if (!in.columns[l].carriers.fock.empty() || in.columns[l].carriers.any_eri())
+            f.M_kernel[l] = std::make_shared<Matrix>("M_kernel", nmo, nmo);
+    }
+    if (n_l > 0) A.add_carrier_kernel_block(in.columns, f.M_kernel);
+    f.columns = std::move(in.columns);
+
+    // M[a][b] = <E_a, K E_b>.
+    const size_t nb2 = static_cast<size_t>(n_b) * n_b;
+    f.M = std::move(in.M);
+
+    // Pi = 2 Q^T Lambda0 + X + Pi_m; B = (1 - Pi M)^-1 (DGETRF of the row-major array = LU of its transpose,
+    // so DGETRS 'N' on the identity returns the row-major inverse).
+    if (!in.Pi_m.empty()) C_DAXPY(nb2, 1.0, in.Pi_m.data(), 1, f.Pi.data(), 1);
+    f.B.assign(nb2, 0.0);
+    std::vector<double> MB(nb2, 0.0), BPi(nb2, 0.0), MBPi(nb2, 0.0);
+    if (n_b > 0) {
+        if (n > 0)
+            C_DGEMM('T', 'N', n_b, n_b, n, 2.0, in.Q.data(), n_b, in.Lambda0.data(), n_b, 1.0, f.Pi.data(), n_b);
+        std::vector<double> IPM(nb2, 0.0);
+        C_DGEMM('N', 'N', n_b, n_b, n_b, -1.0, f.Pi.data(), n_b, f.M.data(), n_b, 0.0, IPM.data(), n_b);
+        for (int a = 0; a < n_b; ++a) IPM[static_cast<size_t>(a) * n_b + a] += 1.0;
+        std::vector<int> ipiv(static_cast<size_t>(n_b));
+        if (lu_rcond(n_b, IPM.data(), ipiv.data(), f.rcond) > 0)
+            throw PSIEXCEPTION("REKS cpreks::build_polarizer_fold: 1 - Pi M is singular; the polarizer response "
+                               "has no solution.");
+        for (int a = 0; a < n_b; ++a) f.B[static_cast<size_t>(a) * n_b + a] = 1.0;
+        C_DGETRS('N', n_b, n_b, IPM.data(), n_b, ipiv.data(), f.B.data(), n_b);
+        C_DGEMM('N', 'N', n_b, n_b, n_b, 1.0, f.M.data(), n_b, f.B.data(), n_b, 0.0, MB.data(), n_b);
+        C_DGEMM('N', 'N', n_b, n_b, n_b, 1.0, f.B.data(), n_b, f.Pi.data(), n_b, 0.0, BPi.data(), n_b);
+        C_DGEMM('N', 'N', n_b, n_b, n_b, 1.0, f.M.data(), n_b, BPi.data(), n_b, 0.0, MBPi.data(), n_b);
+    }
+    // R = 1 + M B Pi acts on w through U^r.
+    std::vector<double> R = MBPi;
+    for (int a = 0; a < n_b; ++a) R[static_cast<size_t>(a) * n_b + a] += 1.0;
+
+    // SA FON rows: U^r_n = sum_f Y_f T[f] + dQ - s G_P^T;  Ueff_n = U^r_n R,  Usig_n = U^r_n M B.
+    std::vector<double> Urn = in.dQ;
+    Urn.resize(static_cast<size_t>(n_sa) * n_b, 0.0);
+    for (int v = 0; v < n_sa; ++v)
+        for (int b = 0; b < n_b; ++b) {
+            double x = -in.s[v] * in.gP[b];
+            for (int l = 0; l < n_l; ++l) x += in.Y[l][v] * f.T[static_cast<size_t>(l) * n_b + b];
+            Urn[static_cast<size_t>(v) * n_b + b] += x;
+        }
+    f.Ueff_n.assign(static_cast<size_t>(n_sa) * n_b, 0.0);
+    std::vector<double> Usig_n(static_cast<size_t>(n_sa) * n_b, 0.0);
+    if (n_sa > 0 && n_b > 0) {
+        C_DGEMM('N', 'N', n_sa, n_b, n_b, 1.0, Urn.data(), n_b, R.data(), n_b, 0.0, f.Ueff_n.data(), n_b);
+        C_DGEMM('N', 'N', n_sa, n_b, n_b, 1.0, Urn.data(), n_b, MB.data(), n_b, 0.0, Usig_n.data(), n_b);
+        for (int t = 0; t < nT; ++t)
+            C_DGEMV('N', n_sa, n_b, 1.0, Usig_n.data(), n_b, f.sigma[t].data(), 1, 1.0, rhs[t].Y.data(), 1);
+    }
+
+    // Theta rows per rotation block [t0, t0 + nt) (row b = column b over the rotations):
+    //   U^r_th[b] = sum_f T[f][b] X_f,  U^beta_th[b] = R_theta(K E_b) = -2 antisym of the span rows b;
+    //   Ueff_th = R^T U^r_th + (B Pi)^T U^beta_th, kept;
+    //   Usig_th = (M B)^T U^r_th + B^T U^beta_th, contracted in the block:
+    //   Omega_L[v] = Omega_v + sum_b Dn[b][v] Usig_th[b] (Schur fold of the SA FON block), X_t += Usig_th^T sigma_t.
+    f.Ueff_th.assign(static_cast<size_t>(n_b) * n_rot, 0.0);
+    f.omega_L.resize(static_cast<size_t>(n_sa));
+    for (int v = 0; v < n_sa; ++v) f.omega_L[v] = A.omega_row(v);
+    constexpr int kRotBlock = 2048;
+    const int blk = std::min(n_rot, kRotBlock);
+    std::vector<double> Ur(static_cast<size_t>(n_b) * blk), Ub(Ur.size()), Us(Ur.size());
+    std::vector<double> Xb(static_cast<size_t>(n_l) * blk);
+    for (int t0 = 0; n_b > 0 && t0 < n_rot; t0 += blk) {
+        const int nt = std::min(blk, n_rot - t0);
+        // Ur = T^T Xb, Xb[l] = X_l[t0, t0 + nt).
+        if (n_l > 0) {
+            for (int l = 0; l < n_l; ++l)
+                std::copy_n(f.columns[l].X.data() + t0, nt, Xb.data() + static_cast<size_t>(l) * nt);
+            C_DGEMM('T', 'N', n_b, nt, n_l, 1.0, f.T.data(), n_b, Xb.data(), nt, 0.0, Ur.data(), nt);
+        } else {
+            std::fill(Ur.begin(), Ur.end(), 0.0);
+        }
+        for (int b = 0; b < n_b; ++b) {
+            const Matrix& Rb = *f.span_rows[b];
+            double* u = Ub.data() + static_cast<size_t>(b) * nt;
+            for (int j = 0; j < nt; ++j) {
+                const auto& pq = rot.pairs[t0 + j];
+                u[j] = -2.0 * (crew.at(Rb, pq.first, pq.second) - crew.at(Rb, pq.second, pq.first));
+            }
+        }
+        double* Ue = f.Ueff_th.data() + t0;
+        C_DGEMM('T', 'N', n_b, nt, n_b, 1.0, R.data(), n_b, Ur.data(), nt, 0.0, Ue, n_rot);
+        C_DGEMM('T', 'N', n_b, nt, n_b, 1.0, BPi.data(), n_b, Ub.data(), nt, 1.0, Ue, n_rot);
+        C_DGEMM('T', 'N', n_b, nt, n_b, 1.0, MB.data(), n_b, Ur.data(), nt, 0.0, Us.data(), nt);
+        C_DGEMM('T', 'N', n_b, nt, n_b, 1.0, f.B.data(), n_b, Ub.data(), nt, 1.0, Us.data(), nt);
+        for (int v = 0; v < n_sa; ++v)
+            for (int b = 0; b < n_b; ++b) {
+                const double d = f.Dn[static_cast<size_t>(b) * n_sa + v];
+                if (d != 0.0) C_DAXPY(nt, d, Us.data() + static_cast<size_t>(b) * nt, 1, f.omega_L[v].data() + t0, 1);
+            }
+        for (int t = 0; t < nT; ++t)
+            C_DGEMV('T', n_b, nt, 1.0, Us.data(), nt, f.sigma[t].data(), 1, 1.0, xrs[t].X.data() + t0, 1);
+    }
+    // The fold columns' theta rows live on in Ueff_th.
+    for (XResult& col : f.columns) std::vector<double>().swap(col.X);
+
+    // B_ss = H_nn + Usig_n Dn, factored on the facet tangents.
+    f.Bss_lu = fsys.H_nn;
+    if (n_sa > 0 && n_b > 0)
+        C_DGEMM('N', 'N', n_sa, n_sa, n_b, 1.0, Usig_n.data(), n_b, f.Dn.data(), n_sa, 1.0, f.Bss_lu.data(), n_sa);
+    f.Bss_piv.assign(static_cast<size_t>(n_sa), 0);
+    for (const std::vector<int>& F : fsys.sa_facets) restrict_matrix_to_sum_facet(f.Bss_lu, n_sa, F);
+    if (n_sa > 0 && C_DGETRF(n_sa, n_sa, f.Bss_lu.data(), n_sa, f.Bss_piv.data()) != 0)
+        throw PSIEXCEPTION("REKS cpreks::build_polarizer_fold: the FON block B_ss of the state-polarized response "
+                           "is singular.");
+    return f;
+}
+
 std::vector<TargetSolution> solve_targets(
     const RotationSpace& rot,
     const FonSystem& fsys,
@@ -3721,26 +4320,11 @@ std::vector<TargetSolution> solve_targets(
             "per deck target.");
     const bool xc_rows = !book.rows.empty();
 
-    // Class rows R (n_p x nmo, core rows then the active rows) folded into a
-    // target's crew rows and absolute X: M += R at the core/active MO rows
-    // (virtual rows zero), X[pq] += -2 (R[p][q] - R[q][p]). The y1 . dG/dtheta
-    // relax forcing rides in the target pattern (FockPatternBook), so the fold
-    // carries the relax theta rows as well: crew rows into M_value (Pulay
-    // weights read the symmetric part), the absolute dG_r/dtheta into X.
-    std::vector<int> row_of(static_cast<size_t>(nmo), -1);
-    for (int u = 0; u < Ncore; ++u) row_of[u] = u;
-    for (int i = 0; i < n_active; ++i) row_of[active_mo_indices[i]] = Ncore + i;
-    auto fold_rows = [&](XResult& xr, const SharedMatrix& R) {
-        double** Mp = xr.M_value->pointer(0);
-        double** Rp = R->pointer(0);
-        for (int u = 0; u < nmo; ++u)
-            if (row_of[u] >= 0) C_DAXPY(nmo, 1.0, Rp[row_of[u]], 1, Mp[u], 1);
-        auto R_at = [&](int u, int w) { return row_of[u] >= 0 ? Rp[row_of[u]][w] : 0.0; };
-        for (int t = 0; t < rot.n(); ++t) {
-            const auto& pq = rot.pairs[t];
-            xr.X[t] += -2.0 * (R_at(pq.first, pq.second) - R_at(pq.second, pq.first));
-        }
-    };
+    // The y1 . dG/dtheta relax forcing rides in the target pattern (FockPatternBook), so
+    // fold_crew_rows carries the relax theta rows as well.
+    const CrewRows crew(nmo, Ncore, active_mo_indices);
+    auto fold_rows = [&](XResult& xr, const SharedMatrix& R) { fold_crew_rows(xr, R, rot, crew); };
+    const PolarizerFold* fold = A.polarizer_fold();
 
     std::vector<TargetSolution> sols(static_cast<size_t>(nT));
 
@@ -3764,26 +4348,20 @@ std::vector<TargetSolution> solve_targets(
         A.add_carrier_kernel_block(xrs, Ms);
     }
 
-    // Environment: dQ_t = tr(dGamma_t K dD), dGamma_t = Gamma_t - s_t D, Gamma_t = dQ_t/dH. With
+    // Environment: dQ_t = tr(dGamma_t K dD), dGamma_t = Gamma_t - s_t D, Gamma_t = dQ_t/dH, D the
+    // polarizer (core 2, active block G_pol). With
     //   g_i = sum_L W_L (n^a_{L,i} + n^b_{L,i}),  s_t = sum_L W_L  (W the target's pattern),
-    // the core parts cancel and dGamma_t = C_act G C_act^T,
-    //   G = diag(g_i - s_t f_i) + (1/2) sum_carriers A.
-    // One kernel call per term for all targets.
-    if (env) {
+    // the core parts cancel and dGamma_t = C_act G C_act^T (env_source_block),
+    //   G = diag(g_i) - s_t G_pol + (1/2) sum_carriers A.
+    // One kernel call per term for all targets. SI-state polarizer: no kernel call; the span
+    // coordinates sigma_t of dGamma_t entered X and Y[sa] at the fold build (build_polarizer_fold).
+    if (env && !fold) {
         ScopedStage stage_env(A.stage_bucket(), "grad_rhs_env");
         const EnvFrame& frame = env->frame;
-        const size_t na2 = static_cast<size_t>(n_active) * n_active;
         std::vector<int> with_density;
         std::vector<std::vector<double>> Gs;
         for (int t = 0; t < nT; ++t) {
-            // pattern_weights(W, W): sumV = 2 s_t, wJ[i] = 2 g_i.
-            const std::vector<double>& W = book.W[book.targets[t]];
-            const PatternWeights w = pattern_weights(sa_cassette, n_active, W, W);
-            const double s_t = 0.5 * w.sumV;
-            std::vector<double> G(na2, 0.0);
-            for (int i = 0; i < n_active; ++i)
-                G[static_cast<size_t>(i) * n_active + i] = 0.5 * w.wJ[i] - s_t * frame.f_occ[Ncore + i];
-            for (const auto& car : xrs[t].carriers.fock) C_DAXPY(na2, 0.5, car.A.data(), 1, G.data(), 1);
+            std::vector<double> G = env_source_block(sa_cassette, book.W[book.targets[t]], &xrs[t].carriers, frame);
             if (std::all_of(G.begin(), G.end(), [](double g) { return g == 0.0; })) continue;
             with_density.push_back(t);
             Gs.push_back(std::move(G));
@@ -3807,10 +4385,9 @@ std::vector<TargetSolution> solve_targets(
     // H_nn^{-1} Y'[sa]. The block solver negates, so RHS = X' - Omega
     // H_nn^{-1} Y'.
     std::vector<double> RHS = xr.X;
-    const std::vector<double> hinv_Y = hnn_solve(fsys, rhs[ti].Y);
+    const std::vector<double> hinv_Y = A.fon_solve(rhs[ti].Y);
     for (int v = 0; v < n_sa; ++v)
-        for (int t = 0; t < rot.n(); ++t)
-            RHS[t] -= A.omega_at(v, t) * hinv_Y[v];
+        C_DAXPY(rot.n(), -hinv_Y[v], const_cast<double*>(A.omega_left(v).data()), 1, RHS.data(), 1);
 
     double rn = 0.0;
     for (double x : RHS) rn += x * x;
@@ -3857,16 +4434,58 @@ std::vector<TargetSolution> solve_targets(
         }
     }
 
-    // y back-substitution: y = -H_nn^{-1} (Y'[sa] + Omega^T Z).
+    // y back-substitution: y = -(FON block)^{-1} (Y'[sa] + Omega_R(Z)), Omega_R(Z) = Omega^T Z (+ Ueff_n w with
+    // the span image w of the solution's kernel call).
     for (int ti = 0; ti < nT; ++ti) {
         TargetSolution& sol = sols[ti];
         sol.y.assign(static_cast<size_t>(n_sa), 0.0);
         if (n_sa == 0) continue;
-        const std::vector<double> oZ = A.omega_dot(sol.Z);
+        const std::vector<double> oZ = A.fon_rows(sol.Z, A.span_image(sol.B));
         std::vector<double> b(static_cast<size_t>(n_sa), 0.0);
         for (int v = 0; v < n_sa; ++v) b[v] = rhs[ti].Y[v] + oZ[v];
-        const std::vector<double> hy = hnn_solve(fsys, b);
+        const std::vector<double> hy = A.fon_solve(b);
         for (int v = 0; v < n_sa; ++v) sol.y[v] = -hy[v];
+    }
+
+    // SI-state polarizer, per column: beta' = B (Dn y + sigma + Pi w), r = w + M beta'. The
+    // lambda pattern 2 Gamma[Lambda0 r, c_P], the relax correction Y_m r and the damping-chain rows (sum_f (T r)_f
+    // fold column f: pattern, carriers, crew rows, relax weights into y1; the damping rows' patterns carry the Xi
+    // part E . (X r) of the relaxed density) and the state-P rows sum_b beta'_b (rows of K E_b) join the column.
+    if (fold) {
+        const int n_b = fold->n_b;
+        for (int ti = 0; ti < nT; ++ti) {
+            TargetSolution& sol = sols[ti];
+            const std::vector<double> w = A.span_image(sol.B);
+            std::vector<double> u(fold->sigma[ti]);
+            for (int b = 0; b < n_b; ++b)
+                for (int v = 0; v < n_sa; ++v) u[b] += fold->Dn[static_cast<size_t>(b) * n_sa + v] * sol.y[v];
+            for (int b = 0; b < n_b; ++b)
+                for (int c = 0; c < n_b; ++c) u[b] += fold->Pi[static_cast<size_t>(b) * n_b + c] * w[c];
+            std::vector<double> env_beta(static_cast<size_t>(n_b), 0.0);
+            std::vector<double> env_r = w;
+            if (n_b > 0) {
+                C_DGEMV('N', n_b, n_b, 1.0, const_cast<double*>(fold->B.data()), n_b, u.data(), 1, 0.0,
+                        env_beta.data(), 1);
+                C_DGEMV('N', n_b, n_b, 1.0, const_cast<double*>(fold->M.data()), n_b, env_beta.data(), 1, 1.0,
+                        env_r.data(), 1);
+            }
+            for (int l = 0; l < fold->n_l; ++l) {
+                double a = 0.0;
+                for (int b = 0; b < n_b; ++b) a += fold->T[static_cast<size_t>(l) * n_b + b] * env_r[b];
+                if (a == 0.0) continue;
+                const XResult& col = fold->columns[l];
+                C_DAXPY(sol.W_L.size(), a, const_cast<double*>(col.W_L.data()), 1, sol.W_L.data(), 1);
+                if (!fold->y1.empty())
+                    C_DAXPY(sol.y1.size(), a, const_cast<double*>(fold->y1[l].data()), 1, sol.y1.data(), 1);
+                add_carriers(sol.carriers, col.carriers, a);
+                sol.M_value->axpy(a, col.M_value);
+                if (fold->M_kernel[l]) {
+                    if (!sol.M_kernel) sol.M_kernel = std::make_shared<Matrix>("M_kernel", nmo, nmo);
+                    sol.M_kernel->axpy(a, fold->M_kernel[l]);
+                }
+            }
+            for (int b = 0; b < n_b; ++b) sol.M_value->axpy(env_beta[b], fold->span_rows[b]);
+        }
     }
     return sols;
 }

@@ -2323,6 +2323,17 @@ void SiteField::build_items() {
         moment_offset_.push_back(moment_offset_.back() + (nodes_[N].lfar >= 0 ? packed_size(nodes_[N].lfar) : 0));
 }
 
+size_t SiteField::hermite_doubles() const {
+    size_t n = hermite_size_;
+    for (const auto& g : groups_) {
+        const size_t count = g.prefix.empty() ? 0 : *std::max_element(g.prefix.begin(), g.prefix.end());
+        n += (count + 1) * SiteFieldHermite::count(g.order.back());
+    }
+    return n;
+}
+
+size_t SiteField::doubles_per_density() const { return hermite_doubles() + moment_offset_.back(); }
+
 SiteFieldStats SiteField::stats() const {
     SiteFieldStats s{};
     s.classical_order_work.assign(nmax_ + 1, 0.0);
@@ -2353,13 +2364,10 @@ SiteFieldStats SiteField::stats() const {
                    (node_B_.capacity() + node_A0_.capacity()) * sizeof(double) +
                    tree_pairs_.capacity() * sizeof(size_t) + moment_offset_.capacity() * sizeof(size_t) +
                    (leaves_.capacity() + roots_.capacity() + tops_.capacity()) * sizeof(int);
-    s.hermite_doubles = hermite_size_;
-    for (const auto& g : groups_) {
+    s.hermite_doubles = hermite_doubles();
+    for (const auto& g : groups_)
         s.bytes_classical += g.pairs.capacity() * sizeof(size_t) + g.radius.capacity() * sizeof(double) +
                              g.order.capacity() * sizeof(int) + g.prefix.capacity() * sizeof(std::uint32_t);
-        const size_t count = g.prefix.empty() ? 0 : *std::max_element(g.prefix.begin(), g.prefix.end());
-        s.hermite_doubles += (count + 1) * SiteFieldHermite::count(g.order.back());
-    }
     s.moment_doubles = moment_offset_.back();
     // Moments held by one traversal path: every node on it with the moments of its children.
     {

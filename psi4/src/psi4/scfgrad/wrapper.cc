@@ -72,6 +72,12 @@ SharedMatrix reksgrad(std::shared_ptr<scf::HF> ref_wfn, Options &options)
                 "reksgrad: SI_REKS_GRAD orders targets but the wavefunction carries "
                 "no gradient deck. Use dertype=0 (finite differences).");
     }
+    // An SI polarizer: the SA-REKS gradient is no state's gradient.
+    if (reks_wfn->env_state_mode() && !reks_wfn->has_si_gradient_deck())
+        throw PSIEXCEPTION(
+            "reksgrad: SI_REKS_ENV_STATE polarizes the environment by an SI state; the SA-REKS "
+            "gradient is not the gradient of any state there. Order SI state gradients "
+            "(SI_REKS_GRAD) or use dertype=0 (finite differences).");
     SharedMatrix G = reks_gradient(reks_wfn, options);
 
     tstop();

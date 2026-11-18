@@ -140,6 +140,9 @@ foreach(test_name aediis-1
                   reks-grad-fd
                   reks-nac
                   reks-si-davidson
+                  reks-env-state-refusals
+                  reks-env-state-energy
+                  reks-env-state-grad
                   )
     add_subdirectory(${test_name})
 endforeach()

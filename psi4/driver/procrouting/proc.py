@@ -1794,6 +1794,8 @@ def scf_helper(name, post_scf=True, **kwargs):
     # Continuum solvation needs to be run w/o symmetry
     if core.get_option("SCF", "PCM") or core.get_option("SCF", "DDX"):
         c1_molecule = scf_molecule.clone()
+        if getattr(scf_molecule, "_initial_cartesian", None) is not None:
+            c1_molecule._initial_cartesian = scf_molecule._initial_cartesian.clone()
         c1_molecule.reset_point_group('c1')
         c1_molecule.update_geometry()
 
@@ -2123,7 +2125,8 @@ def scf_helper(name, post_scf=True, **kwargs):
     # (REKS.followed_state); SCF TOTAL ENERGY stays the SA-REKS energy.
     reks_followed = None
     if isinstance(scf_wfn, core.REKS) and (core.has_option_changed('SCF', 'SI_REKS_GRAD')
-                                           or core.has_option_changed('SCF', 'SI_REKS_NAC')):
+                                           or core.has_option_changed('SCF', 'SI_REKS_NAC')
+                                           or scf_wfn.env_state_mode()):
         cassette, k = scf_wfn.followed_state()
         if cassette >= 0:
             # The cassette publishes its energies under the name of its run sector.

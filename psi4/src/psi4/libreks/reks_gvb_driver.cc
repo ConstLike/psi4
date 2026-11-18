@@ -57,6 +57,8 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
     diis_controller_.bind(&cfm_adapter_, &orb_adapter_);
     gvb_d_conv_ = cfg.d_convergence;
     gvb_e_conv_ = cfg.e_convergence;
+    gvb_gate_d_conv_ = cfg.d_convergence;
+    gvb_gate_e_conv_ = cfg.e_convergence;
     gvb_scf_maxiter_ = cfg.maxiter;
     gvb_gate_streak_req_ = cfg.gate_streak;
     cfm_activation_gorb_ = cfg.cfm_activation_gorb;
@@ -510,7 +512,8 @@ void GvbDiisDriver::advance_gate(int iteration, double gate_rms) {
     // Streak advances once per iteration; repeat calls this iteration are no-ops.
     if (gvb_gate_streak_iter_ != iteration) {
         gvb_gate_streak_iter_ = iteration;
-        const bool joint = gvb_gate_dE_valid_ && std::abs(gvb_gate_dE_) < gvb_e_conv_ && gate_rms < gvb_d_conv_;
+        const bool joint =
+            gvb_gate_dE_valid_ && std::abs(gvb_gate_dE_) < gvb_gate_e_conv_ && gate_rms < gvb_gate_d_conv_;
         ctrl_state_.set_gate_streak(joint ? ctrl_state_.gate_streak() + 1 : 0);
     }
 }

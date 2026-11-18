@@ -62,6 +62,9 @@ struct EnvironmentTerm {
     std::function<std::vector<std::map<std::string, SharedMatrix>>(
         SharedMatrix D, const std::vector<SharedMatrix>& P, const std::vector<double>& s)>
         gradient;
+    /// Working memory the term holds per density of a kernel batch beyond X and (dV/dD) X, in bytes; a caller
+    /// sizes its batches by it.
+    size_t bytes_per_density = 0;
 };
 
 }  // namespace psi

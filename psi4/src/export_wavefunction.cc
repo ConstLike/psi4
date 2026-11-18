@@ -508,9 +508,63 @@ void export_wavefunction(py::module& m) {
              "(SI_REKS_GRAD / SI_REKS_NAC): reksgrad routes to the per-state analytic SI "
              "gradient.")
         .def("followed_state", &scf::REKS::followed_state,
-             "The SI state (cassette, root) that energy / gradient / optimize follow: the first "
-             "root of the first nonempty SI_REKS_GRAD list, else the lowest pair root of the "
-             "first cassette with SI_REKS_NAC pairs; (-1, -1) = the SA-REKS ensemble.")
+             "The SI state (cassette, root) that energy / gradient / optimize follow: the SI "
+             "state of SI_REKS_ENV_STATE, else the first root of the first nonempty "
+             "SI_REKS_GRAD list, else the lowest pair root of the first cassette with "
+             "SI_REKS_NAC pairs; (-1, -1) = the SA-REKS ensemble.")
+        .def("env_state_mode", &scf::REKS::env_state_mode,
+             "True when SI_REKS_ENV_STATE names an SI state: the environment terms are polarized "
+             "by that state's density instead of the SA density.")
+        .def("env_state_step", &scf::REKS::env_state_step,
+             "One macro step of the SI-state polarizer after an SCF pass in the frozen environment "
+             "(inner_converged: the pass met its thresholds): SI of the polarizer's cassette, the "
+             "polarizer followed by overlap, rho_P = dE_P/dh, outer DIIS, the next frozen environment. "
+             "Returns (continue, inner E threshold, inner D threshold) of the next pass.",
+             "inner_converged"_a)
+        .def("guess_env_state", &scf::REKS::guess_env_state,
+             "Seed the SI-state polarizer from a saved wavefunction (READ-guess path): G = the active block of "
+             "the saved rho_P on the guess orbitals or None, vec = 'REKS ENV STATE VECTOR' or None, meta = "
+             "'REKS ENV STATE META', G_first = G is the first polarizer (else D_SA). A run whose catalog, "
+             "cassette, 2S or input root differ from meta starts cold (P by energy index); with vec P is "
+             "followed by overlap, without vec by density, min |rho_J - rho_P,old|.",
+             "G"_a, "vec"_a, "meta"_a, "G_first"_a = true)
+        .def("environment_density", &scf::REKS::environment_density,
+             "The AO density the environment terms are evaluated at: the SA density of the record "
+             "orbitals (SA polarizer) or the frozen polarizer D_pol of the last environment pass "
+             "(SI-state polarizer).")
+        .def("polarizer_walk_density", &scf::REKS::polarizer_walk_density,
+             "Diagnostic: one polarizer walk for root `root` of SI cassette `cassette` of the finished "
+             "SI (pair slots kept). Returns (G, G_b50, rho): the active MO block G of "
+             "rho = dE_root/dh = 2 D_core + C_act G C_act^T on the Fock-snapshot orbitals, the part "
+             "G_b50 of G carried by the B50 damping law, and rho in the AO basis.",
+             "cassette"_a, "root"_a)
+        .def("relax_fold_density", &scf::REKS::relax_fold_density,
+             "Diagnostic: the active block (n_active x n_active) of the relax fold the CP-REKS response "
+             "adds to the pattern of the state target (cassette, root): "
+             "diag(sum_L W_L (n^a_{L,i} + n^b_{L,i})) - (sum_L W_L) diag(f), "
+             "W_L = sum_r y1[r] dC^{K_prim(r)}_L/dn_r; zero without relax variables.",
+             "cassette"_a, "root"_a)
+        .def("polarizer_tables", &scf::REKS::polarizer_tables,
+             "Diagnostic: the final polarizer walk of SI cassette `cassette` for the vector c (None: the S-normalized "
+             "eigenvector of `root`), FON variables = every DOF (gen, g, comp) its configurations read, the FON "
+             "snapshot displaced along variable `var` by h (var < 0: none). Dict: Q (n x n_b, Q[:, b] = R_b c), dQ "
+             "(n_var x n_b, c^T dR_b/dn_v c), Rd (n x Na), X (n_b x n_b, dg_b/dh_b'), Dr (n x Na, damping rows "
+             "dg_b/de_i), g, g_b50 (1 x n_b), inv_S, e_cfg (1 x n), vars (n_var x 5: gen, g, comp, n_comp, "
+             "n_dependent), C_act (nso x Na). B50-damped runs need SAVE_JK.",
+             "cassette"_a, "root"_a, "c"_a = nullptr, "var"_a = -1, "h"_a = 0.0)
+        .def("polarizer_response", &scf::REKS::polarizer_response,
+             "Diagnostic: the SI-vector response Lambda0 = d c_P / d h_b (n x n_b, S-orthogonal to c_P) of root "
+             "`root` of SI cassette `cassette`: spectral part over the retained roots (ghosts included) or, on the "
+             "Davidson path, the computed roots plus the complement solve; near-degenerate partners kept apart "
+             "for the capacitance. Dict: Lambda0, Lambda0_far, near, H, S and scalars (see REKS::polarizer_response).",
+             "cassette"_a, "root"_a)
+        .def("env_span_kernel", &scf::REKS::env_span_kernel,
+             "Diagnostic: the span instance of the environment kernel basis at the finished run's frame: dict M "
+             "(n_b x n_b, <E_a, K E_b>) and m (1 x n_b, <D_pol, K E_b>).")
+        .def("response_densities", &scf::REKS::response_densities,
+             "Diagnostic: the relaxed AO densities of the finished response's sweep targets, dict keyed "
+             "'STATE <cassette> <root>', 'NAC MODEL <cassette> <I> <J>' (numerator N_IJ), "
+             "'NAC RESIDUAL <cassette> <I> <J>'.")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
         .def("get_microstate_label", &scf::REKS::get_microstate_label,

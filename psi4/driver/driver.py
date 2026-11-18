@@ -576,28 +576,41 @@ def energy(name, **kwargs):
         return core.variable('CURRENT ENERGY')
 
 
-def _reks_grad_orders():
-    """SI_REKS_GRAD as one list of roots per SI cassette, [[k, ...], ...]; empty
-    when unset. A scalar element is an input error."""
-    if not core.has_option_changed('SCF', 'SI_REKS_GRAD'):
+def _reks_list_option(name, usage):
+    """The SCF list option `name` as one list per SI cassette; empty when unset. A
+    scalar element is an input error, its message ending in `usage`."""
+    if not core.has_option_changed('SCF', name):
         return []
-    orders = core.get_option('SCF', 'SI_REKS_GRAD')
+    orders = core.get_option('SCF', name)
     for e, inner in enumerate(orders):
         if not isinstance(inner, list):
-            raise ValidationError(
-                f"SI_REKS_GRAD: element {e} ({inner!r}) is not a list; SI_REKS_GRAD lists the "
-                "roots of each SI cassette, [[k, ...], ...], e.g.:\n    set si_reks_grad [[1]]")
+            raise ValidationError(f"{name}: element {e} ({inner!r}) is not a list; {usage}")
     return orders
+
+
+def _reks_grad_orders():
+    """SI_REKS_GRAD as one list of roots per SI cassette, [[k, ...], ...]."""
+    return _reks_list_option(
+        'SI_REKS_GRAD', "SI_REKS_GRAD lists the roots of each SI cassette, [[k, ...], ...], e.g.:\n"
+        "    set si_reks_grad [[1]]")
+
+
+def _reks_env_state_orders():
+    """SI_REKS_ENV_STATE as one list of states per SI cassette, [[k or label], ...]."""
+    return _reks_list_option(
+        'SI_REKS_ENV_STATE', "SI_REKS_ENV_STATE names one SI state in the list of its cassette, e.g.:\n"
+        "    set si_reks_env_state [[\"S1\"]]")
 
 
 def _reks_request_is_sa(kwargs):
     """True when a REKS derivative request targets the SA ensemble (no SI
-    orders in SI_REKS_GRAD, no pairs in SI_REKS_NAC). A supplied REKS ref_wfn
-    is authoritative over the live options."""
+    orders in SI_REKS_GRAD, no pairs in SI_REKS_NAC, no SI state polarizing the
+    environment in SI_REKS_ENV_STATE). A supplied REKS ref_wfn is authoritative
+    over the live options."""
     ref = kwargs.get('ref_wfn')
     if isinstance(ref, core.REKS):
-        return not ref.has_si_gradient_deck()
-    if any(_reks_grad_orders()):
+        return not ref.has_si_gradient_deck() and not ref.env_state_mode()
+    if any(_reks_grad_orders()) or any(_reks_env_state_orders()):
         return False
     if core.has_option_changed('SCF', 'SI_REKS_NAC') and any(core.get_option('SCF', 'SI_REKS_NAC')):
         return False
@@ -1661,8 +1674,8 @@ def hessian(name, **kwargs):
                            f"running finite differences of {_reks_fd_of} (dertype={_reks_fd_dt}).\n")
         elif _reks_dt in ('1', 'gradient', 'first') and not _reks_is_sa:
             raise ValidationError(
-                "hessian: SI-REKS (SI_REKS_GRAD ordered) runs the hessian from "
-                "energy points only. Use 'dertype=0' (finite differences):\n"
+                "hessian: SI-REKS (SI_REKS_GRAD ordered or SI_REKS_ENV_STATE set) runs the "
+                "hessian from energy points only. Use 'dertype=0' (finite differences):\n"
                 "\n"
                 f"    psi4.frequencies('{lowername}', dertype=0)")
 

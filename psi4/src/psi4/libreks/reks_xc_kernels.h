@@ -40,6 +40,7 @@
 #include "psi4/libmints/vector.h"
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
+#include "reks_math.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1009,10 +1010,6 @@ inline void project_class_rows(int npoints, int nlocal, int n_p, int Ncore, int 
                        phix, phiy, phiz, phi4, wa[(size_t)p * set_rows + row0]);
 }
 
-/// Index of the symmetric pair (p, q), p <= q, of nact orbitals in the row-major upper
-/// triangle: p nact - p (p - 1) / 2 + (q - p).
-inline int pair_index(int p, int q, int nact) { return p * nact - p * (p - 1) / 2 + (q - p); }
-
 /// Point tables of the MO rows of one pattern with carriers on a block: the pattern's
 /// coefficient sets sit in acc at set stride lay.set_stride, set 0 the core class and set
 /// 1 + pair_index(p, q) the symmetric set B_pq (B_qp = B_pq). Active row Ncore + p sums
@@ -1063,7 +1060,7 @@ inline void pattern_pair_tables(int npoints, int Ncore, int nact, int ansatz, in
         for (int o = o_lo; o < Ncore; ++o) add(o, a_core, o);
         for (int p = 0; p < nact; ++p) {
             for (int q = 0; q < nact; ++q) {
-                const int k = (p <= q) ? pair_index(p, q, nact) : pair_index(q, p, nact);
+                const int k = (p <= q) ? reks::pair_index(p, q, nact) : reks::pair_index(q, p, nact);
                 add(Ncore + p, a_core + (size_t)(1 + k) * lay.set_stride, Ncore + q);
             }
         }

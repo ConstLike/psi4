@@ -44,12 +44,16 @@ struct DavidsonSettings {
     bool   s_identity = false; ///< S taken as I (the direct path's numeric S == I test)
     double sigma = 0.0;        ///< null threshold on the S eigenvalues
     int    cassette = 0;       ///< SI cassette index
+    /// Config-space start rows (n each, at most k_t used), e.g. the eigenvectors of a nearby problem;
+    /// their Lowdin coordinates x = X'^T S c join the start basis.
+    std::vector<double> guess;
+    bool   all_vectors = false;  ///< coeffs holds every computed root (k_t rows), not the n_vec lowest
 };
 
 /// Lowest roots of the SI eigenproblem from the block Davidson solver.
 struct DavidsonResult {
     std::vector<double> energies;  ///< k_t computed roots, ascending (Eh)
-    std::vector<double> coeffs;    ///< n_vec x n row-major, config-space eigenvectors
+    std::vector<double> coeffs;    ///< n_vec x n row-major, config-space eigenvectors (k_t rows with all_vectors)
     int       n_vec = 0;
     int       iterations = 0;
     long long matvecs = 0;         ///< operator applications, counted per vector
@@ -70,6 +74,30 @@ struct DavidsonResult {
 DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                         const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
                         const DavidsonSettings& settings);
+
+/// Solutions of the shifted SI systems on the complement of computed roots.
+struct ComplementSolution {
+    std::vector<double> x;          ///< nrhs x n row-major config-space solutions
+    int       iterations = 0;       ///< PCG iterations of the longest column
+    long long matvecs = 0;          ///< operator applications, counted per vector
+    int       restarts = 0;         ///< restarts from an explicit residual
+    int       n_deflated = 0;       ///< computed rows kept as the deflation space
+    int       n_unconverged = 0;    ///< columns stopped above max(tol, phi)
+    int       n_breakdown = 0;      ///< steps with p^T K p <= 0
+    double    max_residual = 0.0;   ///< largest explicit residual of the columns
+    double    max_floor = 0.0;      ///< largest rounding floor phi of the columns
+};
+
+/// x_j in range(X'), S-orthogonal to the computed rows c_k, with
+///   X'^T (H - energy S) x_j = X'^T (q_j - S C C^T q_j),   C = [c_k] (S-orthonormal computed eigenvectors),
+/// i.e. x_j = (H - energy S)^+ applied to q_j on the retained (Lowdin) subspace minus the computed roots. Requires
+/// every root at or below `energy` among the computed rows (the operator is then SPD on the complement).
+/// computed: n_c x n rows; rhs: nrhs x n rows q_j; settings: s_identity, sigma (as the eigensolve), tol (residual
+/// in the Lowdin coordinates).
+ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix& S,
+                                    const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
+                                    const DavidsonSettings& settings, double energy,
+                                    const std::vector<double>& computed, const std::vector<double>& rhs);
 
 }  // namespace si
 }  // namespace reks

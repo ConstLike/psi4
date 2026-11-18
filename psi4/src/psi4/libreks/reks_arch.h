@@ -1352,6 +1352,10 @@ std::string unit_token_of_number(double w);
 /// (plus the implicit SOMO) != M. Empty tokens give the empty spec.
 UnitSpec parse_units(const std::vector<std::string>& tokens, int N, int M);
 
+/// File stem of the catalog of the variant: reks{N}{M}, then "_u" and the unit tokens in unit
+/// order when some token is not "2".
+std::string catalog_stem(int N, int M, const UnitSpec& units);
+
 /// Loads (or returns the cached) catalog shelf of the variant and binds it to the spin
 /// manifold 2S = spin. The stem is reks{N}{M}, followed by "_u" and the unit tokens in
 /// unit order when some token is not "2"; it is installed as stem.bin or as per-manifold

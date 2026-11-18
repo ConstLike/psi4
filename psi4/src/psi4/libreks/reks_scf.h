@@ -322,7 +322,7 @@ void build_sa_focks_MO(
 void fill_missing_si_focks(
     studio::Reel&                          reel,
     const studio::Cassette&                sa_cassette,
-    const std::vector<studio::Cassette>&   si_cassettes,
+    const std::vector<const studio::Cassette*>& si_cassettes,
     int                                Ncore,
     psi::SuperFunctional&              functional,
     xc::MicrostateXC*                  xc,

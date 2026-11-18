@@ -29,7 +29,9 @@
 #pragma once
 
 #include "reks_si_types.h"
+#include "reks_davidson.h"
 #include "reks_arch.h"
+#include "reks_grad_arch.h"
 #include "reks_cassette.h"
 #include "reks_reel.h"
 #include "psi4/libmints/typedefs.h"
@@ -55,6 +57,36 @@ inline double b50_factor(double dE) {
     return kDampScale * std::exp(-kDampExponent * dE4);
 }
 
+/// d ln(b50_factor)/d(dE) = -4 kDampExponent dE^3.
+inline double b50_log_derivative(double dE) { return -4.0 * kDampExponent * dE * dE * dE; }
+
+/// d^2 ln(b50_factor)/d(dE)^2 = -12 kDampExponent dE^2.
+inline double b50_log_derivative2(double dE) { return -12.0 * kDampExponent * dE * dE; }
+
+/// B50 damping applies to functionals with less than full exact exchange.
+inline bool b50_live(double hf_exchange_fraction) { return hf_exchange_fraction < 1.0 - 1e-10; }
+
+/// Derivatives of the damping arguments e_i = H_ii / S_ii over n_var variables, config-major:
+///   de[i n_var + v] = inv_S_i (dH_ii/dn_v - e_i dS_ii/dn_v)   (dH, dS config-major n x n_var).
+std::vector<double> damping_arg_derivs(int n, int n_var, const double* inv_S, const double* e_cfg,
+                                       const std::vector<double>& dH, const std::vector<double>& dS);
+
+/// Every config's microstate weights C_L(K_i) over its write window at the snapshot fons: config i's entries
+/// at C[off[i], off[i+1]) in the order of config_microstate_writes(K_i), Hdiag[i] = sum_L C_L(K_i) E_L[L].
+/// With cp also the diagonal overlap S[i] = S_ii (config_overlap_rows), inv_S[i] = 1 / S_ii (0 at S_ii = 0)
+/// and e_cfg[i] = Hdiag[i] inv_S[i]. fon_cache: studio::build_fon_cache of fons, or nullptr.
+struct ConfigWeights {
+    std::vector<int> off;
+    std::vector<double> C;
+    std::vector<double> Hdiag;
+    std::vector<double> S;
+    std::vector<double> inv_S;
+    std::vector<double> e_cfg;
+};
+ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FONSnapshot& fons,
+                             const std::vector<double>& E_L, const double* fon_cache,
+                             const studio::coupling::CouplingPools* cp = nullptr);
+
 /// H and S over si_cassette.K_indices in one walk of the pair rows; each pair's
 /// coupling window is decoded once and feeds both channels.
 ///   H[i,i] = sum_L C_L(K_i) * E_L[L]
@@ -76,6 +108,73 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             BlockedMatrix&                    S,
                             const ActiveEriTiles*             active_eri = nullptr);
 
+/// One-electron response of an SI state in the active span basis
+///   E_pp = c_p c_p^T,  E_pq = c_p c_q^T + c_q c_p^T (p < q),  b = p Na - p (p - 1) / 2 + q - p,
+/// n_b = Na (Na + 1) / 2, in dual coordinates: for the S-normalized state vector c,
+///   rho = dE/dh = 2 D_core + sum_b g[b] E_b,   g[b] = c^T R_b c = <rho, Y_b>,
+/// R_b = dH/dh along Y_b, the active MO operator with 1 at (p, p), resp. 1/2 at (p, q) and (q, p).
+/// g_b50 is the part of g carried by the B50 damping law (zero without damped pairs).
+/// Final form (polarizer_walk with PolarizerFinalInputs), A_i,p = inv_S_i Rd_i,p:
+///   Q   n x n_b      Q[:, b] = R_b c
+///   dQ  n_var x n_b  dQ[v, b] = c^T (dR_b/dn_v) c over the FON variables of the index, damping chain included
+///   Rd  n x Na       Rd[i, p] = R_b,ii at b = (p, p) = sum_L C_L(K_i) n_{L,p}
+///   X   n_b x n_b    X[b, b'] = d g_b / d h_b' = sum_damped w_ij (A_i - A_j)_b (A_i - A_j)_b',
+///                    w_ij = 2 c_i c_j H_ij (l^2 + l'), l = d ln(b50)/d(e_i - e_j), l' = dl/d(e_i - e_j)
+///                    (= A^T L A, L = D_w - W the damped-pair weight graph; nonzero on b, b' = (p, p) only)
+///   Dr  n x Na       damping rows Dr[i, p] = d g_b / d e_i at b = (p, p) = (L A)_i,p; X = A^T Dr
+///   inv_S, e_cfg     1 / S_ii and e_i = H_ii / S_ii at the walk's snapshot.
+struct PolarizerTables {
+    int n_active = 0;
+    std::vector<double> g;
+    std::vector<double> g_b50;
+    int n_var = 0;
+    std::vector<double> Q;
+    std::vector<double> dQ;
+    std::vector<double> Rd;
+    std::vector<double> X;
+    std::vector<double> Dr;
+    std::vector<double> inv_S;
+    std::vector<double> e_cfg;
+    /// The symmetric active block G (row-major Na x Na, G_pq = G_qp = v[b(p, q)]) of span coordinates v.
+    [[nodiscard]] std::vector<double> active_block(const std::vector<double>& v) const;
+};
+
+/// What the final form of the polarizer walk differentiates by and reads.
+///   index      FON variables (DOFs of the cassette's sector, relax FONs included)
+///   fons       snapshot of the walk (nullptr: reel.fon_state of the cassette's sector, the snapshot of H)
+///   active_eri the couplings u_ij of the damped pairs (four-orbital channel alone, reks_arch.h PairShape::damped);
+///              required when a damped pair is visited with B50 live
+struct PolarizerFinalInputs {
+    const studio::grad::FonVarIndex* index = nullptr;
+    const studio::FONSnapshot*       fons = nullptr;
+    const ActiveEriTiles*            active_eri = nullptr;
+};
+
+/// The polarizer walk: the pair rows of si_cassette in the visit order of build_hamiltonian_overlap,
+/// every Hamiltonian channel evaluated on the unit inputs of the span at once,
+///   E_L      -> sum_r n_{L,r} (Y_b)_rr             (n_{L,r} = alpha + beta occupation, occ_cassette.microstate(L))
+///   fock_act -> Y_b in both spin blocks             (threeorb_values: x3_b = x3[fock_act = 1] (Y_b)_pq)
+///   (pq|rs)  -> 0,
+///   R_b,ii = sum_L C_L(K_i) n_{L,p} [b = (p, p)],   R_b,ij = eval_pair_H on those inputs,
+/// and on a damped pair (H_ij = d(e_i - e_j) u_ij, u_ij four-orbital alone, e_i = H_ii / S_ii, S independent of h)
+///   R_b,ij = H_ij l(e_i - e_j) (A_i,p - A_j,p) at b = (p, p),  A_i,p = inv_S_i R_b,ii.
+///   g[b] = sum_i c_i^2 R_b,ii + 2 sum_{pairs i,j} c_i c_j R_b,ij.
+/// Energy form (fin == nullptr): g, g_b50 only; damped H_ij, e_cfg and inv_S read from H (its pair slots).
+/// Final form: every table of PolarizerTables at fin's snapshot; at reel.fon_state of the sector (the same
+/// object, or fin->fons nullptr) damped H_ij, e_cfg and inv_S are read from H, at any other snapshot they are
+/// evaluated as build_hamiltonian_overlap does (reel.E_L, fin->active_eri), so the tables at a displaced
+/// snapshot are exact. Q is built in n_b / kChunk walks: rows of H.row_partition per thread, the partner rows
+/// through per-thread n x kChunk scatter buffers reduced in thread order; dQ, X, Dr, g in the first walk.
+/// H: the SIHamiltonian of build_hamiltonian_overlap with its pair slots; c: n = H.n coefficients.
+PolarizerTables polarizer_walk(const studio::Reel&          reel,
+                               const studio::Cassette&       si_cassette,
+                               const studio::SelectorPacks&  packs,
+                               const studio::Cassette&       occ_cassette,
+                               const SIHamiltonian&          H,
+                               double                        hf_exchange_fraction,
+                               const double*                 c,
+                               const PolarizerFinalInputs*   fin = nullptr);
+
 /// Largest dimension the SI_REKS_SOLVER AUTO choice diagonalizes directly (LAPACK); above it
 /// the Davidson solver computes the lowest roots.
 inline constexpr int kDirectMaxDim = 4000;
@@ -87,6 +186,16 @@ struct SolverChoice {
     double tol = 1e-12;       ///< SI_REKS_DAVIDSON_R_CONVERGENCE
     double degen_tol = 1e-6;  ///< REKS_GRAD_DEGEN_TOL: cluster spacing at the edge of the computed roots
     int    cassette = 0;      ///< SI cassette index
+    std::vector<double> guess;  ///< Davidson start rows (DavidsonSettings::guess); unused on the direct path
+    /// Davidson path: SIResult.coeffs keeps every computed physical root, not only the requested rows.
+    bool   all_vectors = false;
+    /// Direct path with every root requested: the demoted ghost roots keep their eigenvalues and vectors
+    /// (SIResult.ghost_energies / ghost_coeffs).
+    bool   keep_ghosts = false;
+    /// True when an SI problem of dimension n takes the Davidson path.
+    [[nodiscard]] bool iterative(int n) const {
+        return mode == Mode::Davidson || (mode == Mode::Auto && n > kDirectMaxDim);
+    }
 };
 
 /// Solve the n x n SI eigenproblem H c = E S c. S == I (|S_ij|, i != j, and |S_ii - 1| below
@@ -110,6 +219,43 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
 /// of the cassette's sector, as for build_hamiltonian_overlap).
 HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                                    const studio::SelectorPacks& packs);
+
+/// SI-vector response of the polarizing root P in the span basis:
+///   Lambda0 = -(H - E_P S)^+ P_perp Q on the S-complement of c_P,   Lambda0[:, b] = d c_P / d h_b,
+///   spectral part  -sum_J c_J Gt_J / (E_J - E_P),  Gt_J = c_J^T Q,  J != P over the computed roots
+///                  (direct path: every retained root, ghosts included);
+///   Davidson path: + the complement solve (complement_solve) on the roots above the computed ones.
+/// Near-degenerate partners N (|E_J - E_P| <= degen_tol, or with the kernel M |E_J - E_P| <= 2 |Gt_J M Gt_J^T|)
+/// are kept apart from lambda0 and border the capacitance of the kernel coupling (far roots through lambda0,
+/// Gt_f^T D_f^-1 Gt_f = -Q^T lambda0):
+///   Cap = [ I - 2 M Q^T lambda0   -2 M Gt_N^T ]
+///         [ Gt_N                   D_N        ],   D_N = diag(E_J - E_P);  N empty: I + 2 M Gt^T D^-1 Gt;
+/// rcond = 1-norm reciprocal condition number of Cap (DGECON), -1 without a kernel.
+/// The full response is lambda0 - sum_N c_J Gt_J / (E_J - E_P) (full()); both are S-orthogonal to c_P.
+struct PolarizerResponse {
+    int n = 0;
+    int n_b = 0;
+    std::vector<double> lambda0;   ///< n x n_b row-major, near partners excluded
+    std::vector<int> near;         ///< near partner roots
+    std::vector<double> near_gap;  ///< E_J - E_P of the near partners
+    std::vector<double> near_c;    ///< |N| x n, their vectors
+    std::vector<double> near_G;    ///< |N| x n_b, Gt_J = c_J^T Q
+    int nearest = -1;              ///< nearest physical computed root J != P
+    double gap = 0.0;              ///< E_nearest - E_P
+    int n_spectral = 0;            ///< roots in the spectral part of lambda0 (ghosts included)
+    int n_ghost = 0;               ///< ghost roots among them
+    bool complement = false;       ///< the Davidson complement solve ran
+    ComplementSolution pcg;
+    double rcond = -1.0;
+    double max_projected = 0.0;    ///< max_b |c_P^T S lambda0[:, b]| removed by the S-orthogonalization
+    [[nodiscard]] std::vector<double> full() const;
+};
+
+/// The polarizer response of root `root` of a finished SI result (pair slots kept, every retained root kept on
+/// the direct path: SolverChoice::keep_ghosts with all roots), Q = PolarizerTables::Q at c_root (n x n_b),
+/// M: n_b x n_b span kernel <E_a, Kenv E_b> or nullptr; tol: residual tolerance of the complement solve.
+PolarizerResponse polarizer_response(const reks::SIResult& sir, int root, const std::vector<double>& Q, int n_b,
+                                     const double* M, double tol, double degen_tol);
 
 /// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
 /// (n = sir.n_states, i < sir.n_vec); each row sums to c_i^T S c_i = 1.

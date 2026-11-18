@@ -107,6 +107,11 @@ class GvbDiisDriver {
     void note_swaps() { gvb_diis_had_swaps_ = true; }
     /// The Fock definition changed; the next active on_fock re-arms best, guard and base map.
     void note_fock_redefined() { gvb_fock_redefined_ = true; }
+    /// Bounds |dE| < e_convergence, rms < d_convergence of the joint gate streak (default D/E_CONVERGENCE).
+    void set_gate_convergence(double e_convergence, double d_convergence) {
+        gvb_gate_e_conv_ = e_convergence;
+        gvb_gate_d_conv_ = d_convergence;
+    }
     /// One-shot: a stand-on-best reported pair lives exactly one iteration.
     void disarm_report_override() { gvb_report_E_override_armed_ = false; }
 
@@ -232,6 +237,8 @@ class GvbDiisDriver {
     double gvb_gate_dE_ = 0.0;                  ///< gvb_gate_E_cur_ - gvb_gate_E_prev_
     bool gvb_gate_dE_valid_ = false;            ///< A previous-iteration energy exists
     int gvb_gate_E_iter_ = -1;                  ///< iteration of the last energy record
+    double gvb_gate_e_conv_ = 1e-6;             ///< |dE| bound of the gate streak
+    double gvb_gate_d_conv_ = 1e-5;             ///< rms bound of the gate streak
 
     DiisController diis_controller_;
     OutcomeGuard outcome_guard_;

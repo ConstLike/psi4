@@ -297,8 +297,14 @@ class PSI_API SiteField {
     /// Sum of the bounds w_k of the dropped primitive pairs.
     double dropped_bound() const { return dropped_; }
     SiteFieldStats stats() const;
+    /// Work doubles a pass of potentials or matrices holds per density: the Hermite densities (stats()
+    /// hermite_doubles) and the stored node moments (stats() moment_doubles).
+    size_t doubles_per_density() const;
 
    private:
+    /// Hermite densities of one density: kept primitive pairs x components, then the one-centre prefixes.
+    size_t hermite_doubles() const;
+
     /// One-centre kept pairs of an atom at A, by increasing classical radius; for site block b the
     /// first prefix[b] of them form the one-centre multipole; order[j] is the highest Hermite order of the
     /// first j pairs (order[0] = 0).

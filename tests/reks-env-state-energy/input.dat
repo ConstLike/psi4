@@ -1,0 +1,102 @@
+#! REKS(4,4) with an environment polarized by the SI state S1 (SI_REKS_ENV_STATE), Onsager reaction field as a Python term, U = -(g/2)|mu(D)|^2: the state-mode energy against the static-field oracle E_ss = E^F*_S1 + |F*|^2/(2g), F* = g mu_u(F*), on the direct and on the forced Davidson SI path.
+
+import json
+import numpy as np
+import psi4
+
+psi4.set_num_threads(1)
+
+# Bent H4, REKS(4,4)/6-31G HF; SA PPS1, OSS1, OSS2; SI: the singlet configurations of pairing scheme 0 and
+# T_PPS1; hot seed of tests/reks-spin-sectors.
+H4 = """0 1
+H 0.000000000000 0.000000000000 0.000000000000
+H 0.100000000000 0.850000000000 1.250000000000
+H 0.000000000000 0.050000000000 2.650000000000
+H 0.150000000000 0.950000000000 3.950000000000
+symmetry c1
+no_com
+no_reorient"""
+BASE = {'basis': '6-31g', 'scf_type': 'pk', 'reference': 'reks', 'reks': [4, 4], 'guess': 'read',
+        'reks_use_trah': False, 'reks_gvb_diis': True, 'e_convergence': 1e-10, 'd_convergence': 1e-9,
+        'maxiter': 300, 'df_scf_guess': False, 'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'],
+        'si_reks_2spin': [0, 2], 'si_reks_configs': [[[0, 2, 3, 6, 7, 10, 11, 14, 16]], [['T_PPS1']]]}
+G = 0.003
+# E_ss of S1 at g = 0.003: Broyden on F = g mu_u(F) over static-field runs from the vacuum seed, |F - g mu_u| 9e-13.
+E_SS = -1.727219177385
+
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+mol = psi4.geometry(H4, name="h4")
+a = [np.asarray(m.np) for m in psi4.core.MintsHelper(psi4.core.BasisSet.build(mol, "ORBITAL", "6-31g")).ao_dipole()]
+mu_nuc = np.array([mol.nuclear_dipole()[i] for i in range(3)])
+
+
+def mu(D):
+    """mu(D) = mu_nuc + tr(D a), a the AO dipole integrals (electron charge included)."""
+    return mu_nuc + np.array([np.vdot(np.asarray(D.np), ax) for ax in a])
+
+
+def onsager(D):
+    m = mu(D)
+    return -0.5 * G * float(m @ m), psi4.core.Matrix.from_array(-G * sum(mx * ax for mx, ax in zip(m, a)))
+
+
+def onsager_kernel(D, X):
+    return [psi4.core.Matrix.from_array(-G * sum(float(np.vdot(np.asarray(x.np), ax)) * ax for ax in a)) for x in X]
+
+
+ONSAGER = [{'name': "ONSAGER", 'potential': onsager, 'kernel': onsager_kernel}]
+
+
+def singlet_roots(wfn):
+    name = next(n for n in wfn.array_variables() if n.endswith("SSR ENERGIES K=0"))
+    return np.asarray(wfn.array_variable(name).np).ravel()
+
+
+def run(opts, env, restart):
+    psi4.core.clean()
+    psi4.core.clean_options()
+    psi4.set_options(dict(BASE, **opts))
+    return psi4.energy('hf', molecule=mol, environment=env, restart_file=restart, return_wfn=True)
+
+
+ssr = {}
+for solver in ("direct", "davidson"):
+    e, wfn = run({'si_reks_env_state': [["S1"]], 'si_reks_solver': solver}, ONSAGER, seed("h4_bent"))
+    cassette, root = wfn.followed_state()
+    rho = wfn.polarizer_walk_density(cassette, root)[2]
+    ssr[solver] = singlet_roots(wfn)
+    compare_integers(1, int((cassette, root) == (0, 1)), f"{solver}: followed state S1")  #TEST
+    compare_values(E_SS, e, 8, f"{solver}: E(S1) in the Onsager field polarized by S1 = static-field oracle")  #TEST
+
+    # The same identity from the run's orbitals: one static-field run at F = g mu_u(rho_S1),
+    # E(S1) = E^F_S1 + |F|^2 / (2 g).
+    F = G * mu(rho)
+    V_F = psi4.core.Matrix.from_array(-sum(f * ax for f, ax in zip(F, a)))
+    static = [{'name': "FIELD", 'potential': lambda D: (-float(F @ mu(D)), V_F.clone()),
+               'kernel': lambda D, X: [psi4.core.Matrix.from_array(np.zeros_like(np.asarray(x.np))) for x in X]}]
+    wfn.to_file("h4_state_final")
+    _, w_static = run({'si_reks_solver': solver}, static, "h4_state_final.npy")
+    E_F = singlet_roots(w_static)[1]
+    compare_values(e, E_F + float(F @ F) / (2.0 * G), 9, f"{solver}: E(S1) = E^F(S1) + |F|^2/(2g) at F = g mu_u")  #TEST
+
+compare_arrays(ssr["direct"], ssr["davidson"], 9, "Davidson = direct: SI energies of the singlet cassette")  #TEST
+
+# Hot start from the saved state-mode run: the published G_P is the first polarizer, S1 is followed from the
+# transported SI vector; the input root and the current energy index are published separately.
+e_hot, w_hot = run({'si_reks_env_state': [["S1"]]}, ONSAGER, "h4_state_final.npy")
+compare_values(E_SS, e_hot, 8, "hot start: E(S1) = static-field oracle")  #TEST
+compare_integers(1, int(w_hot.variable("REKS ENV STATE INPUT ROOT")), "hot start: input root S1")  #TEST
+compare_integers(1, int(w_hot.variable("REKS ENV STATE ROOT")), "hot start: current energy index S1")  #TEST
+compare_integers(1, int(w_hot.variable("REKS ENV STATE MACRO ITERATIONS") <= 3),  #TEST
+                 "hot start: converged polarizer in at most 3 macro iterations")  #TEST
+meta = np.asarray(w_hot.array_variable("REKS ENV STATE META").np).ravel()
+compare_arrays([0, 0, 9, 1, 1], meta[1:], 12, "published polarizer: 2S, cassette, n_SI, input root, index")  #TEST

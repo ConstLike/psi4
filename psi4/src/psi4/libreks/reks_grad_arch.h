@@ -196,14 +196,14 @@ inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, cons
 }
 
 // Product rule of the n-factor window factor_ref[off..off+n-1] over every variable
-// it reads: acc.out[v] += coeff * d(prod)/dx_v * payload. Factor i contributes
-// d f_i/dx_v * prod_{k != i} f_k for the variables of its FonDerivCache row; per
-// variable the factor contributions are summed in window order. fac is the
-// build_fon_cache values of the same pool; on return acc.win_fac[0 .. n) holds
+// it reads: emit(v, d(prod)/dx_v). Factor i contributes d f_i/dx_v * prod_{k != i} f_k
+// for the variables of its FonDerivCache row; per variable the factor contributions
+// are summed in window order. fac is the build_fon_cache values of the same pool; acc
+// supplies the term scratch (acc.out untouched); on return acc.win_fac[0 .. n) holds
 // f_k = fac[factor_ref[off + k]].
-inline void grad_fon_product_deriv_all(const ForPool& factor_ref, int64_t off, int n,
-                                       const double* fac, const FonDerivCache& dfac,
-                                       double coeff, double payload, FonDerivAcc& acc) {
+template <class Emit>
+inline void grad_fon_product_deriv_terms(const ForPool& factor_ref, int64_t off, int n, const double* fac,
+                                         const FonDerivCache& dfac, FonDerivAcc& acc, Emit&& emit) {
     ++acc.term_stamp;
     if (acc.win_id.size() < static_cast<size_t>(n)) {
         acc.win_id.resize(static_cast<size_t>(n));
@@ -231,10 +231,18 @@ inline void grad_fon_product_deriv_all(const ForPool& factor_ref, int64_t off, i
         }
     }
     for (int v : acc.term_vars) {
-        acc.add(v, coeff * acc.tot[v] * payload);
+        emit(v, acc.tot[v]);
         acc.tot[v] = 0.0;
     }
     acc.term_vars.clear();
+}
+
+// acc.out[v] += coeff * d(prod)/dx_v * payload over the window (grad_fon_product_deriv_terms).
+inline void grad_fon_product_deriv_all(const ForPool& factor_ref, int64_t off, int n,
+                                       const double* fac, const FonDerivCache& dfac,
+                                       double coeff, double payload, FonDerivAcc& acc) {
+    grad_fon_product_deriv_terms(factor_ref, off, n, fac, dfac, acc,
+                                 [&](int v, double d) { acc.add(v, coeff * d * payload); });
 }
 
 /// out[L] += scale * dC^SA_L/dx of the FON DOF (gen, g, comp) of run sector s:
@@ -286,6 +294,23 @@ void diag_dH_all(const Cassette& cassette, int K,
                  const FonVarIndex& index,
                  std::vector<double>& dC, std::vector<double>& d2C,
                  double* out);
+
+/// diag_dH_all for n_E microstate value vectors at once (one weight derivative per DOF):
+/// out[e * n_var + v] = sum_L dC_L(K)/dx_v E[e][L], e in [0, n_E).
+void diag_dH_all(const Cassette& cassette, int K,
+                 const FONSnapshot& fons,
+                 const double* const* E, int n_E,
+                 const FonVarIndex& index,
+                 std::vector<double>& dC, std::vector<double>& d2C,
+                 double* out);
+
+/// dS_KK/dx_v of every config of the cassette, config-major out[i * n_var + v], from the config's
+/// diagonal overlap rows; the variables are those of the index fon_deriv was built over.
+std::vector<double> diag_dS_all(const Cassette& cassette,
+                                const coupling::CouplingPools& cp,
+                                const double* fon_cache,
+                                const FonDerivCache& fon_deriv, int n_var);
+
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.
 /// c is the root's SIResult coeffs row (length = cassette's n_states),
@@ -387,14 +412,17 @@ struct NacOrder {
 /// ensemble: the FIRST-LISTED root of the first nonempty gradient order list
 /// ({-1} = all -> root 0), else the lowest pair root of the first cassette
 /// with listed pairs; "first" walks the cassettes in `order` (the typed order).
+/// A polarizer (cassette, root) with cassette >= 0 (SI_REKS_ENV_STATE) is followed
+/// instead of the lists.
 std::array<int, 2> followed_state(const std::vector<std::vector<int>>& orders,
                                   const std::vector<NacOrder>& nac_orders,
-                                  const std::vector<int>& order);
+                                  const std::vector<int>& order,
+                                  const std::array<int, 2>& polarizer);
 
 /// Build the response deck. orders[e] lists the gradient roots of cassette e,
 /// prop_orders[e] the property roots ({-1} = all physical roots in either);
 /// a root in both is one target with both flags. The followed target is
-/// followed_state(orders, nac_orders, order); a deck without gradient or NAC targets
+/// followed_state(orders, nac_orders, order, polarizer); a deck without gradient or NAC targets
 /// has followed = -1. Targets are stored sorted by (cassette, root).
 /// Validates every root against its cassette's n_physical, warns on
 /// quasi-degenerate roots (|E_m - E_k| < degen_tol against any other physical
@@ -420,7 +448,8 @@ GradDeck make_grad_deck(const Catalog& catalog,
                         const std::vector<std::vector<int>>& prop_orders,
                         double degen_tol,
                         const std::vector<NacOrder>& nac_orders,
-                        const std::vector<int>& order);
+                        const std::vector<int>& order,
+                        const std::array<int, 2>& polarizer);
 
 }  // namespace grad
 }  // namespace studio

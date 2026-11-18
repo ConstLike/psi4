@@ -1,0 +1,128 @@
+#! REKS(4,4) with an environment polarized by one SI state (SI_REKS_ENV_STATE): input refusals at the parse of the option, in the environment check before the SCF and in the gradient and hessian drivers, each naming the offending option or term; then two state-polarized SCF runs from a hot seed (GVB-DIIS with a responding term, TRAH with a term without kernel): the polarizing state's energy, the SA energy and the term energy in the self-consistent potential, and rho_P = D_pol at convergence.
+
+import json
+
+import numpy as np
+import psi4
+
+psi4.set_num_threads(1)
+
+# Bent H4, REKS(4,4)/6-31G HF, default SI pool (one singlet cassette of every configuration).
+H4 = """0 1
+H 0.000000000000 0.000000000000 0.000000000000
+H 0.100000000000 0.850000000000 1.250000000000
+H 0.000000000000 0.050000000000 2.650000000000
+H 0.150000000000 0.950000000000 3.950000000000
+symmetry c1
+no_com
+no_reorient"""
+
+BASE = {'basis': '6-31g', 'scf_type': 'pk', 'reference': 'reks', 'reks': [4, 4], 'guess': 'sad',
+        'reks_use_trah': False, 'reks_gvb_diis': True}
+
+# Six response sites: R[s][t] = 0.5 delta_st + 0.2 cos(s - t), phi0[s] = 0.05 sin(1 + s)
+SITES = np.array([[3.5, 0.4, 1.0], [-3.2, 1.0, 3.0], [0.5, 5.0, 2.2], [0.3, -3.6, 5.0], [0.9, 0.4, -3.6],
+                  [-0.6, 0.7, 11.5]])
+INDEX = np.arange(6)
+RESPONSE = 0.5 * np.eye(6) + 0.2 * np.cos(INDEX[:, None] - INDEX[None, :])
+PHI0 = 0.05 * np.sin(1.0 + INDEX)
+
+term = psi4.core.ResponseSites("RESPONSE SITES", psi4.core.Matrix.from_array(SITES),
+                               psi4.core.Matrix.from_array(RESPONSE), psi4.core.Vector.from_array(PHI0)).term(
+                                   psi4.core.BasisSet.build(psi4.geometry(H4, name="h4_basis"), "ORBITAL", "6-31g"))
+FULL = [{'name': "FULL TERM", 'potential': term.potential, 'kernel': term.kernel, 'gradient': term.gradient}]
+NO_KERNEL = [{'name': "NO KERNEL", 'potential': term.potential, 'gradient': term.gradient}]
+
+
+def call(fn=psi4.energy, **kwargs):
+    return lambda mol: fn('hf', molecule=mol, **kwargs)
+
+
+# (label, opts, wanted fragments, absent fragments, call)
+CASES = [
+    # parse of SI_REKS_ENV_STATE at the REKS setup
+    ("not_list", {'si_reks_env_state': [1]}, ["SI_REKS_ENV_STATE", "element 0 is not a list"], [],
+     call(environment=FULL)),
+    ("lists_above_cassettes", {'si_reks_env_state': [["S1"], ["S0"]]},
+     ["SI_REKS_ENV_STATE", "2 list(s) for 1 SI cassette(s)"], [], call(environment=FULL)),
+    ("two_states", {'si_reks_env_state': [["S0", "S1"]]}, ["SI_REKS_ENV_STATE", "2 states named", "exactly one"],
+     [], call(environment=FULL)),
+    ("two_states_range", {'si_reks_env_state': [["S1..2"]]}, ["SI_REKS_ENV_STATE", "2 states named"], [],
+     call(environment=FULL)),
+    ("all_roots", {'si_reks_env_state': [[-1]]}, ["SI_REKS_ENV_STATE", "-1 (all roots)"], [],
+     call(environment=FULL)),
+    ("root_above_configs", {'si_reks_env_state': [[99]]},
+     ["SI_REKS_ENV_STATE", "root 99 of SI cassette 0", "configuration(s)"], [], call(environment=FULL)),
+    ("label_spin", {'si_reks_env_state': [["T1"]]}, ["SI_REKS_ENV_STATE (cassette 0)", "label 'T1'"], [],
+     call(environment=FULL)),
+    ("no_si_cassette", {'si_reks_env_state': [["S1"]], 'si_reks_configs': []},
+     ["SI_REKS_ENV_STATE", "no SI cassette"], [], call(environment=FULL)),
+    # environment check before the SCF
+    ("no_environment", {'si_reks_env_state': [["S1"]]}, ["SI_REKS_ENV_STATE", "no environment term"], [], call()),
+    ("geminal_deloc", {'si_reks_env_state': [["S1"]], 'reks_geminal_deloc': True},
+     ["SI_REKS_ENV_STATE", "REKS_GEMINAL_DELOC"], [], call(environment=FULL)),
+    ("no_kernel_property", {'si_reks_env_state': [["S1"]], 'si_reks_property_for': [["S0"]]},
+     ["SI_REKS_ENV_STATE", "NO KERNEL", "relaxed properties"], [], call(environment=NO_KERNEL)),
+    # gradient driver: an SI polarizer makes the request an SI-REKS gradient (no SA gradient)
+    ("grad_not_list", {'si_reks_env_state': [1]}, ["SI_REKS_ENV_STATE", "not a list"], [],
+     call(psi4.gradient, environment=FULL)),
+    ("grad_no_kernel", {'si_reks_env_state': [["S1"]]}, ["SI-REKS", "NO KERNEL", "no response kernel"], ["SA-REKS"],
+     call(psi4.gradient, environment=NO_KERNEL)),
+    ("grad_no_catalog", {'reks': [14, 14], 'si_reks_env_state': [[1]]}, ["SI-REKS", "no gradient catalog"],
+     ["SA-REKS"], call(psi4.gradient, environment=FULL)),
+    # hessian driver: SI-REKS energies only
+    ("hess_dertype1", {'si_reks_env_state': [["S1"]], 'reks_hess_fd': True},
+     ["SI_REKS_ENV_STATE", "energy points only", "dertype=0"], [], call(psi4.hessian, dertype=1, environment=FULL)),
+    ("hess_fd_named", {'si_reks_env_state': [["S1"]]}, ["SI-REKS energies", "reks_hess_fd", "dertype=0"], [],
+     call(psi4.hessian, environment=FULL)),
+]
+
+for label, opts, wants, absent, fn in CASES:
+    psi4.core.clean()
+    psi4.core.clean_options()
+    mol = psi4.geometry(H4, name=f"err_{label}")
+    try:
+        psi4.set_options(dict(BASE, **opts))
+        fn(mol)
+    except Exception as e:
+        msg = str(e)
+        head = next((line for line in msg.splitlines() if line.strip()), "")
+        psi4.core.print_out(f"\n  {label} raised {type(e).__name__}: {head.strip()}\n")
+        for want in wants:  #TEST
+            compare_integers(1, int(want.lower() in msg.lower()), f"{label}: {want!r}")  #TEST
+        for gone in absent:  #TEST
+            compare_integers(0, int(gone.lower() in msg.lower()), f"{label}: not {gone!r}")  #TEST
+    else:  #TEST
+        compare_integers(1, 0, f"{label}: raises")  #TEST
+
+def seed(name):
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+# State-polarized SCF of S1 from a hot seed: GVB-DIIS with the responding term; TRAH with the term without
+# kernel (the frozen potential needs no environment Hessian). References: E_P (CURRENT ENERGY),
+# E_SA in V[rho_P] (SCF TOTAL ENERGY), U[rho_P] (term energy).
+STATE = {'si_reks_env_state': [["S1"]], 'guess': 'read', 'e_convergence': 1e-10, 'd_convergence': 1e-8}
+RUNS = [("state_mode_energy", {}, FULL, (-1.891465053464, -1.770523322054, -0.005580748152)),
+        ("trah_no_kernel", {'reks_use_trah': True, 'reks_gvb_diis': False}, NO_KERNEL,
+         (-1.912889906486, -1.770827831280, -0.005622188171))]
+for label, opts, env, (ref_P, ref_SA, ref_U) in RUNS:
+    psi4.core.clean()
+    psi4.core.clean_options()
+    mol = psi4.geometry(H4, name=label)
+    psi4.set_options(dict(BASE, **STATE, **opts))
+    e, wfn = psi4.energy('hf', molecule=mol, environment=env, restart_file=seed("h4_bent"), return_wfn=True)
+    cassette, root = wfn.followed_state()
+    rho_P = np.asarray(wfn.polarizer_walk_density(cassette, root)[2].np)
+    D_pol = np.asarray(wfn.environment_density().np)
+    compare_values(ref_P, psi4.variable("CURRENT ENERGY"), 7, f"{label}: E(S1) in V[rho_S1]")  #TEST
+    compare_values(ref_SA, wfn.variable("SCF TOTAL ENERGY"), 7, f"{label}: E_SA in V[rho_S1]")  #TEST
+    compare_values(ref_U, wfn.variable(env[0]['name'] + " ENERGY"), 7, f"{label}: U[rho_S1]")  #TEST
+    compare_integers(1, int((cassette, root) == (0, 1)), f"{label}: followed state S1")  #TEST
+    compare_integers(1, int(np.max(np.abs(rho_P - D_pol)) < 1e-8), f"{label}: rho_P = D_pol")  #TEST
+    compare_integers(1, int(wfn.variable("REKS ENV STATE MACRO ITERATIONS") >= 2), f"{label}: macro iterations")  #TEST

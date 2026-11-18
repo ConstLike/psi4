@@ -99,21 +99,23 @@ def scf_compute_energy(self):
         if self.initialized_diis_manager_:
             self.diis_manager_.reset_subspace()
         self.initialize_jk(self.memory_jk_)
+        # the DIRECT Fock is a different function of the orbitals than the DF one
+        self.fock_definition_changed()
     else:
         self.initialize()
     self.iteration_energies = []
 
-    _iterate(self)
+    self._inner_converged = _iterate(self)
 
     scf_energy = self.finalize_energy()
     return scf_energy
 
 
-def _iterate(self):
-    """Runs iterations(); a run past MAXITER raises when FAIL_ON_MAXITER, otherwise proceeds.
+def _iterate(self, e_conv=None, d_conv=None):
+    """Runs iterations(e_conv, d_conv); a run past MAXITER raises when FAIL_ON_MAXITER, otherwise proceeds.
     Returns whether the SCF converged."""
     try:
-        self.iterations()
+        self.iterations(e_conv, d_conv)
     except SCFConvergenceError as e:
         if core.get_option("SCF", "FAIL_ON_MAXITER"):
             core.print_out("  Failed to converge.\n")
@@ -723,6 +725,16 @@ def scf_finalize_energy(self):
                 converged = False
             if self.geminal_deloc_finish(converged):
                 _iterate(self)
+
+    # REKS environment polarized by an SI state: SCF passes in the frozen environment until the
+    # polarizer is self-consistent; each pass's thresholds come from the macro step before it.
+    if isinstance(self, core.REKS) and self.env_state_mode():
+        converged = getattr(self, "_inner_converged", True)
+        while True:
+            more, e_conv, d_conv = self.env_state_step(converged)
+            if not more:
+                break
+            converged = _iterate(self, e_conv, d_conv)
 
     # At this point, we are not doing any more SCF cycles
     #   and we can compute and print final quantities.

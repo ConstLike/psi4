@@ -700,6 +700,8 @@ EnvironmentTerm ResponseSites::term(std::shared_ptr<BasisSet> basis) const {
     // One SiteField of the sites (max_derivative 1) for the potential, the kernel and the gradient, so that all
     // three take the same level decisions.
     const auto field = std::make_shared<const SiteField>(basis, sites_, 1);
+    // Per density: the field's pass work, the site potentials and the charges.
+    term.bytes_per_density = sizeof(double) * (field->doubles_per_density() + 2 * static_cast<size_t>(nsite));
 
     term.potential = [self, field, nsite, fixed](SharedMatrix D) {
         auto phi = field->potentials({D});

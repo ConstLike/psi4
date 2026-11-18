@@ -29,6 +29,7 @@
 #pragma once
 
 #include "reks_arch.h"
+#include "psi4/libqt/qt.h"
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,25 @@ struct BlockedMatrix {
         }
         data.assign(off.back(), 0.0);
     }
+
+    /// y = M x over the tiles (n entries each); an empty matrix acts as the identity on x.
+    void multiply(const double* x, double* y, int dim_n) const {
+        if (empty()) {
+            std::copy_n(x, dim_n, y);
+            return;
+        }
+        // Per tile: gather x over the block, y_c = M_c x_c (DGEMV), scatter.
+        std::vector<double> xb, yb;
+        for (int c = 0; c < n_blocks(); ++c) {
+            const std::vector<int>& idx = blocks[c];
+            const int b = static_cast<int>(idx.size());
+            xb.resize(b);
+            yb.resize(b);
+            for (int r = 0; r < b; ++r) xb[r] = x[idx[r]];
+            C_DGEMV('N', b, b, 1.0, const_cast<double*>(tile(c)), b, xb.data(), 1, 0.0, yb.data(), 1);
+            for (int r = 0; r < b; ++r) y[idx[r]] = yb[r];
+        }
+    }
 };
 
 /// Eigenvectors of a block-diagonal matrix, kept one block at a time: component c owns
@@ -149,6 +169,10 @@ struct SIHamiltonian {
     std::vector<double> diag;
     std::vector<double> inv_S;   ///< 1 / S_ii, 0 for a configuration of zero norm
     std::vector<double> e_cfg;   ///< e_i = H_ii / S_ii
+    /// Microstate weights C_L(K_i) of config i at cfg_C[cfg_off[i], cfg_off[i+1]), in the order of
+    /// config_microstate_writes(K_i) (si::ConfigWeights off / C at the snapshot of H).
+    std::vector<int>    cfg_off;
+    std::vector<double> cfg_C;
     std::vector<size_t> row_ptr;
     std::vector<int, studio::DefaultInitAllocator<int>>       col;
     std::vector<double, studio::DefaultInitAllocator<double>> val;
@@ -188,8 +212,10 @@ struct SIHamiltonian {
     /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
     std::vector<double> dense() const;
 
-    /// Drop the pair slots; diag and blocks stay.
+    /// Drop the pair slots and the config weights; diag and blocks stay.
     void release_pairs() {
+        std::vector<int>().swap(cfg_off);
+        std::vector<double>().swap(cfg_C);
         std::vector<size_t>().swap(row_ptr);
         decltype(col)().swap(col);
         decltype(val)().swap(val);
@@ -249,6 +275,9 @@ struct SIResult {
                                      ///< lies above the ghost window.
     int n_ghost = 0;                 ///< Roots demoted as ghosts of nearly dependent configurations
                                      ///< (more than SI_GHOST_WINDOW above the lowest root).
+    std::vector<double> ghost_energies;  ///< the n_ghost demoted roots, ascending (kept only when
+                                         ///< SolverChoice::keep_ghosts, direct path)
+    std::vector<double> ghost_coeffs;    ///< their eigenvectors, row-major [n_ghost * n_states]
     double overlap_sigma = 0.0;      ///< Null-space threshold on the S eigenvalues; 0 when S == I
     std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_vec * n_states]

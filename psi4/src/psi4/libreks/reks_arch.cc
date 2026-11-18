@@ -96,6 +96,9 @@ std::filesystem::path catalog_dir() {
     if (env != nullptr && *env != '\0') return std::filesystem::path(env);
     return std::filesystem::path(Process::environment.get_datadir()) / "reks_catalog";
 }
+
+}  // namespace
+
 // One catalog per (N, M[, units]), named by this stem: reks{N}{M}, then "_u" and the unit
 // tokens in unit order when some token is not "2". Widths are single decimal digits
 // (kMaxGemOrb <= 8), so the tokens concatenate without a delimiter.
@@ -111,6 +114,8 @@ std::string catalog_stem(int N, int M, const UnitSpec& units) {
     if (!plain) stem += "_u" + tokens;
     return stem;
 }
+
+namespace {
 
 // Name segment of a per-manifold file: stem + kSpinTag + decimal 2S + ".bin".
 constexpr const char* kSpinTag = "_2spin";
@@ -2427,26 +2432,11 @@ double eval_pair_H(const PairValues& win,
                    const double* x3,
                    const reks::ActiveEriTiles& active_eri,
                    const double* fon_cache) {
-    auto fonp = [&](int64_t off, int n) {
-        return studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref,
-                                   off, n, fons, &f_interp, fon_cache);
-    };
     double v = 0.0;
-    const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
-    for (int t = 0; t < n_e; ++t) {
-        const int64_t L = win.msenergy_ref[2 * t];
-        const ValTerm e = cp.val(cp.msenergy_value, win.msenergy_ref[2 * t + 1]);
-        v += e.coeff * fonp(e.fon_off, e.fon_n) * E_L[L];
-    }
-    for (int t = 0; t < win.threeorb_ref.n; ++t) {
-        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb, win.threeorb_ref[t]);
-        v += f.coeff * fonp(f.fon_off, f.fon_n) * x3[f.index];
-    }
-    for (int t = 0; t < win.fourorb_ref.n; ++t) {
-        const FourOrbTerm g = gather_fourorb(cp, packs.fourorb, win.fourorb_ref[t]);
-        v += g.coeff * fonp(g.fon_off, g.fon_n)
-               * active_eri.at(g.p, g.q, g.r, g.s);
-    }
+    for_each_pair_H_term(
+        win, cp, packs, fons, fon_cache, [&](double w, int64_t L, const ValTerm&) { v += w * E_L[L]; },
+        [&](double w, const ThreeOrbTerm& f) { v += w * x3[f.index]; },
+        [&](double w, const FourOrbTerm& g) { v += w * active_eri.at(g.p, g.q, g.r, g.s); });
     return v;
 }
 

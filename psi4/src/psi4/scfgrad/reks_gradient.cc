@@ -657,9 +657,11 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
 
     // Environment terms: per term ONE call for all targets,
     //   g[t] = s_t dU[D]/dR + d/dR tr((P_t - s_t D) V[D]),  s_t = sum_L C_eff[t][L]
-    // (the norm of the target: tr(P_t S) = s_t N_e), D the SA density the potential of the term was
-    // built from. The further arrays of a term are quantities on its own sites, linear in the
-    // target, kept as the site arrays "<key> <term>" of each target. Without an SA target the SA
+    // (the norm of the target: tr(P_t S) = s_t N_e), D the polarizer density the potential of the
+    // term was built from: the SA density, or rho_P of the SI state polarizing the environment
+    // (SI_REKS_ENV_STATE), with P_t = s_t rho_P + kappa_t the relaxed density of the target. The
+    // further arrays of a term are quantities on its own sites, linear in the target, kept as the
+    // site arrays "<key> <term>" of each target. With the SA polarizer and no SA target the SA
     // density itself, (D, 1), closes the batch and its arrays are kept under the SA names.
     if (!wfn->environment().empty()) {
         reks::ScopedStage _ss_env(stages, "grad_env_gradient");
@@ -670,7 +672,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             P[t] = targets[t].P_ao;
             s[t] = std::accumulate(targets[t].C_eff.begin(), targets[t].C_eff.end(), 0.0);
         }
-        if (!sa_only) {
+        if (!sa_only && !wfn->env_state_mode()) {
             P.push_back(D);
             s.push_back(1.0);
         }
