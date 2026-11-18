@@ -111,6 +111,23 @@ void close(Request& r) {
     if (c[kMTdm]) c[kTransitionDipole] = true;
 }
 
+// Option entry i without white space, upper case.
+std::string entry_name(Data& list, size_t i) {
+    std::string name = list[i].to_string();
+    name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char ch) { return std::isspace(ch); }),
+               name.end());
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+    return name;
+}
+
+[[noreturn]] void unknown_name(const std::string& option, const std::string& what, const std::string& name,
+                               const std::vector<std::string>& valid) {
+    std::string list;
+    for (const auto& v : valid) list += (list.empty() ? "" : ", ") + v;
+    report::input_error(option + ": unknown " + what + " '" + name + "'. Valid names: " + list + ".", false);
+}
+
 }  // namespace
 
 Request all_tasks() {
@@ -130,12 +147,7 @@ Request parse(Options& options) {
 
     static const std::regex mpole("^MULTIPOLES?\\s*\\(\\s*(\\d+)\\s*\\)$");
     for (size_t i = 0; i < list.size(); ++i) {
-        std::string name = list[i].to_string();
-        name.erase(std::remove_if(name.begin(), name.end(),
-                                  [](unsigned char ch) { return std::isspace(ch); }),
-                   name.end());
-        std::transform(name.begin(), name.end(), name.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+        const std::string name = entry_name(list, i);
         if (name == "ALL") {
             r.requested.fill(true);
             continue;
@@ -154,16 +166,53 @@ Request parse(Options& options) {
         const auto& table = task_names();
         const auto it = std::find_if(table.begin(), table.end(),
                                      [&](const TaskName& t) { return name == t.name; });
-        if (it == table.end()) {
-            std::string valid;
-            for (const auto& v : valid_names()) valid += (valid.empty() ? "" : ", ") + v;
-            report::input_error("SI_REKS_ANALYSIS: unknown task '" + name + "'. Valid names: " +
-                                    valid + ".",
-                                false);
-        }
+        if (it == table.end()) unknown_name("SI_REKS_ANALYSIS", "task", name, valid_names());
         r.requested[it->task] = true;
     }
     close(r);
+    return r;
+}
+
+const std::array<MoldenName, kMoldenKindCount>& molden_names() {
+    static const std::array<MoldenName, kMoldenKindCount> table = {{
+        {kMoldenNo, "NO", "no", "natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden",
+         "Natural orbitals", "SI_REKS_ANALYSIS NO_OCCUPATIONS and SI_REKS_STORE_STATES > 0"},
+        {kMoldenNto, "NTO", "nto",
+         "natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden",
+         "NTO pairs", "SI_REKS_ANALYSIS NTO and SI_REKS_STORE_STATES >= 2"},
+        {kMoldenNdo, "NDO", "ndo",
+         "natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden",
+         "NDO pairs", "SI_REKS_ANALYSIS EXCITON and SI_REKS_STORE_STATES >= 2"},
+        {kMoldenDyson, "DYSON", "dyson", "Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden",
+         "Dyson orbitals", "REKS_EKT"},
+    }};
+    return table;
+}
+
+MoldenRequest parse_molden_for(Options& options) {
+    MoldenRequest r{};
+    if (!options["REKS_MOLDEN_FOR"].has_changed()) {
+        r[kMoldenNo] = true;
+        return r;
+    }
+    Data& list = options["REKS_MOLDEN_FOR"];
+    const auto& table = molden_names();
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string name = entry_name(list, i);
+        if (name == "ALL") {
+            r.fill(true);
+            continue;
+        }
+        const auto it = std::find_if(table.begin(), table.end(),
+                                     [&](const MoldenName& m) { return name == m.name; });
+        if (it == table.end()) {
+            std::vector<std::string> valid;
+            for (const auto& m : table) valid.emplace_back(m.name);
+            valid.emplace_back("ALL");
+            unknown_name("REKS_MOLDEN_FOR", "name", name, valid);
+        }
+        r[it->kind] = true;
+    }
     return r;
 }
 

@@ -1921,12 +1921,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             being printed or stored: RADICAL needs NO_OCCUPATIONS,
             FRAGMENT_COUPLINGS the state and transition charges and the Lowdin
             spins, NTO the exciton Omega, M_TDM the transition dipoles.
-            Config-space arrays follow REKS_REPORT_LEVEL 3. -*/
+            Config-space arrays follow REKS_REPORT_LEVEL 3. Molden files of the
+            natural orbitals, NTOs and NDOs are selected by REKS_MOLDEN_FOR. -*/
         options.add("SI_REKS_ANALYSIS", new ArrayType());
         /*- Smallest |X(Sj) - X(Si)| printed in the state-to-state change tables
             of the bond indices (MAYER_INDICES, WIBERG_LOWDIN_INDICES) and atomic
             charges and spin populations (MULLIKEN_CHARGES, LOWDIN_CHARGES,
-            MULLIKEN_SPINS, LOWDIN_SPINS, e); smaller changes print
+            MULLIKEN_SPINS, LOWDIN_SPINS); smaller changes print
             "-", rows and tables without such a change are omitted. -*/
         options.add_double("SI_REKS_ANALYSIS_CHANGE_MIN", 0.1);
         /*- SI state targeting, the single REKS surface-selection option:
@@ -2090,11 +2091,27 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             pole), with <P> = SSR and <S> = " ROOT r CASSETTE e" for
             an SI root, <P> = REKS and no suffix for the ensemble. One table per
             state at REKS_REPORT_LEVEL 2; level 3 adds the dropped eigenvalues
-            and the Dyson MO block. With MOLDEN_WRITE each state's Dyson
-            orbitals also go to "<prefix>.dyson.<state>.molden" (Ene = -IP,
-            Occup = pole strength; state = S<r>_cassette<e> or sa), the same
-            files wfn.write_dyson_molden(prefix) writes on request. -*/
+            and the Dyson MO block. With MOLDEN_WRITE and REKS_MOLDEN_FOR DYSON
+            each state's Dyson orbitals also go to "<prefix>.dyson.<state>.molden"
+            (Ene = -IP, Occup = pole strength; state = S<r>_cassette<e> or sa),
+            the same files wfn.write_dyson_molden(prefix) writes on request. -*/
         options.add_bool("REKS_EKT", false);
+        /*- REKS Molden file families written besides the SA-REKS orbitals
+            "<prefix>.molden". Given in the input without MOLDEN_WRITE, it
+            switches MOLDEN_WRITE on; MOLDEN_WRITE false given in the input
+            writes no file. Absent: NO. A list: exactly the listed names
+            (case-insensitive); []: none. Names: NO (natural orbitals of each
+            stored SI state, "<prefix>.no.<state>_cassette<e>.molden"; data of
+            SI_REKS_ANALYSIS NO_OCCUPATIONS); NTO (natural transition orbitals
+            of each stored state pair,
+            "<prefix>.nto.<I>-<J>_cassette<e>.molden"; SI_REKS_ANALYSIS NTO);
+            NDO (natural difference orbitals of each stored state pair,
+            "<prefix>.ndo.<I>-<J>_cassette<e>.molden"; SI_REKS_ANALYSIS EXCITON);
+            DYSON (Dyson orbitals of each EKT state,
+            "<prefix>.dyson.<state>.molden"; REKS_EKT); ALL (every family). A
+            family is written when its data were computed and stored
+            (SI_REKS_STORE_STATES); the option never orders a computation. -*/
+        options.add("REKS_MOLDEN_FOR", new ArrayType());
         /*- Eigenvalues of the (relaxed) density at or below this are dropped
             from the EKT metric, negative ones included (the paper's threshold). -*/
         options.add_double("REKS_EKT_OCC_TOL", 1e-6);

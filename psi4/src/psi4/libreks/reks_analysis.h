@@ -112,6 +112,29 @@ Request all_tasks();
 /// ALL = every block, MULTIPOLE(n) with n >= 1). An unknown name is an input error.
 Request parse(Options& options);
 
+/// Molden file families of REKS_MOLDEN_FOR (the SA-REKS file is written by MOLDEN_WRITE alone).
+enum MoldenKind : int { kMoldenNo = 0, kMoldenNto, kMoldenNdo, kMoldenDyson, kMoldenKindCount };
+
+/// One REKS_MOLDEN_FOR name, the file kind token of its file names, what the files hold
+/// (log line, summary label) and the options its data need.
+struct MoldenName {
+    MoldenKind kind;
+    const char* name;
+    const char* file;
+    const char* covers;
+    const char* label;
+    const char* needs;
+};
+
+/// The name table in MoldenKind order.
+const std::array<MoldenName, kMoldenKindCount>& molden_names();
+
+using MoldenRequest = std::array<bool, kMoldenKindCount>;
+
+/// REKS_MOLDEN_FOR of options: absent -> {NO}; a list -> exactly the listed families
+/// (case-insensitive, ALL = every family, [] = none). An unknown name is an input error.
+MoldenRequest parse_molden_for(Options& options);
+
 }  // namespace analysis
 }  // namespace reks
 }  // namespace psi

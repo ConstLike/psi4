@@ -383,6 +383,7 @@ def case_c2h4_44_state_props():
             "e_convergence": 1e-10,
             "d_convergence": 1e-8,
             "molden_write": True,
+            "reks_molden_for": ["ALL"],
             "guess": "read",
             "dft_grid_name": "SG1",
             "diis": False,
@@ -653,10 +654,20 @@ def case_c2h4_44_state_props():
     compare_integers(n_nto_files, len(glob.glob(f"{prefix}.ndo.S*-S*_cassette*.molden")), "NDO Molden files: one per pair")  #TEST
 
     # (e) Cubes from a second run with SI_REKS_STORE_STATES [5, 8] (cassette 1: 28 pairs, not 153);
-    # points of largest |value| more than 1 bohr from every nucleus.
-    psi4.set_options({"si_reks_store_states": [5, 8], "molden_write": False})
+    # points of largest |value| more than 1 bohr from every nucleus. Molden with REKS_MOLDEN_FOR
+    # [NO] and MOLDEN_WRITE absent: SA-REKS and natural-orbital files only.
+    for stale in glob.glob(f"{prefix}*.molden"):
+        os.remove(stale)
+    psi4.core.revoke_global_option_changed("MOLDEN_WRITE")
+    psi4.set_options({"si_reks_store_states": [5, 8], "reks_molden_for": ["no"]})
     E_capped, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
     compare_values(E, E_capped, 1.0e-10, "SI_REKS_STORE_STATES leaves the energy unchanged")  #TEST
+    compare_integers(1, int(os.path.isfile(prefix + ".molden")), "REKS_MOLDEN_FOR switches MOLDEN_WRITE on")  #TEST
+    n_no_capped = sum(wfn.array_variable(f"SSR NATURAL OCCUPATIONS K={K}").np.shape[0] for K in CASSETTES)
+    compare_integers(n_no_capped, len(glob.glob(f"{prefix}.no.S*_cassette*.molden")),  #TEST
+                     "REKS_MOLDEN_FOR [NO]: one NO Molden file per stored state")  #TEST
+    compare_integers(0, len(glob.glob(f"{prefix}.nto.*.molden") + glob.glob(f"{prefix}.ndo.*.molden")),  #TEST
+                     "REKS_MOLDEN_FOR [NO]: no NTO / NDO Molden files")  #TEST
     C = arr("REKS C PATH B")
     C_core = C[:, :ncore]
     C_act = C[:, ncore:ncore + N]

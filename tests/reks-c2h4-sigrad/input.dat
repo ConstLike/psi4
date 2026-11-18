@@ -337,6 +337,16 @@ try:
 except Exception as ex:
     rejected = "SI_REKS_ANALYSIS" in str(ex)
 compare_integers(1, int(rejected), "SI_REKS_ANALYSIS: an unknown task is an input error")  #TEST
+psi4.core.revoke_global_option_changed("SI_REKS_ANALYSIS")
+
+set reks_molden_for ["no_such_kind"]
+try:
+    energy('bhhlyp')
+    rejected = False
+except Exception as ex:
+    rejected = "REKS_MOLDEN_FOR" in str(ex)
+compare_integers(1, int(rejected), "REKS_MOLDEN_FOR: an unknown name is an input error")  #TEST
+psi4.core.revoke_global_option_changed("REKS_MOLDEN_FOR")
 
 # Molden writes stored orbital families only; a cube of an unrequested task raises naming the task.
 files = wfn8.write_ssr_molden("h2_standard")

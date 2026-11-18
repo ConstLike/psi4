@@ -121,6 +121,11 @@ class REKS : public HF {
     /// SI_REKS_ANALYSIS: the state-property blocks computed, printed and stored.
     reks::analysis::Request si_analysis_ = reks::analysis::all_tasks();
 
+    /// REKS_MOLDEN_FOR: the Molden file families written under MOLDEN_WRITE.
+    reks::analysis::MoldenRequest molden_for_{};
+    /// Molden files are written: MOLDEN_WRITE when given, else REKS_MOLDEN_FOR given.
+    bool molden_write_ = false;
+
     /// Built once at init from the SA cassette and si_cassettes_ (see CallSheet).
     reks::studio::CallSheet call_sheet_;
 
@@ -1154,6 +1159,10 @@ class REKS : public HF {
     /// REKS_REPORT_LEVEL 3: the primary reference of each method this run used, ACS style;
     /// nac = nonadiabatic couplings were computed.
     [[nodiscard]] std::string references_block(bool nac) const;
+    /// REKS_MOLDEN_FOR: (file kind token "no" / "nto" / "ndo" / "dyson", option name, summary
+    /// label, options its data need) of each selected Molden family, in MoldenKind order.
+    [[nodiscard]] std::vector<std::array<std::string, 4>> molden_kinds() const;
+    [[nodiscard]] bool molden_write() const { return molden_write_; }
     /// Gradient-tract print verbosity, 0=silent, 1=flow/energies, 2=matrices, 3=all,
     /// read off REKS_REPORT_LEVEL: level 2 is the plain run report and the silent
     /// baseline here, and every level above it opens one more tier.

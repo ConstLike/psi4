@@ -2977,6 +2977,10 @@ void REKS::reks_common_init() {
                                   "; give the number of states to print, 0 = none, -1 = all.",
                                   false);
     si_analysis_ = reks::analysis::parse(options_);
+    molden_for_ = reks::analysis::parse_molden_for(options_);
+    // MOLDEN_WRITE as given; when absent, REKS_MOLDEN_FOR in the input switches it on.
+    molden_write_ = options_["MOLDEN_WRITE"].has_changed() ? options_.get_bool("MOLDEN_WRITE")
+                                                           : options_["REKS_MOLDEN_FOR"].has_changed();
 
     // One store count per SI cassette, each within its cassette's dimension.
     if (have_si_store) {
@@ -4213,16 +4217,29 @@ void REKS::print_requests(const ResponseRequest& req) const {
         buf += h + rule + body + rule;
     };
 
+    // Option lines: name padded to 24 columns, then what it covers; struck through (each
+    // character followed by U+0336, as psi4 prints its addons) when off.
+    struct OptionLine {
+        std::string name, what;
+        bool on;
+    };
+    auto put_lines = [&](const std::vector<OptionLine>& lines) {
+        for (const OptionLine& l : lines) {
+            std::string shown = l.name;
+            if (!l.on) {
+                shown.clear();
+                for (char ch : l.name) (shown += ch) += "\xcc\xb6";
+            }
+            buf += "      " + shown + std::string(l.name.size() < 24 ? 24 - l.name.size() : 1, ' ') +
+                   l.what + "\n";
+        }
+    };
+
     // State analysis: one line per option name as typed in the input, in alphabetical order,
-    // struck through (each character followed by U+0336, as psi4 prints its addons) when not
-    // run; then the states of SI_REKS_PROPERTY_FOR.
+    // struck through when not run; then the states of SI_REKS_PROPERTY_FOR.
     const bool analysis = !si_cassettes_.empty() && reks::studio::has_diabatic_rdm(catalog_);
     if (analysis || req.any_properties()) {
         reks::report::append_subsection(buf, "State analysis [PROPERTIES]");
-        struct OptionLine {
-            std::string name, what;
-            bool on;
-        };
         std::vector<OptionLine> lines;
         if (analysis) {
             namespace an = reks::analysis;
@@ -4245,15 +4262,7 @@ void REKS::print_requests(const ResponseRequest& req) const {
         };
         std::sort(lines.begin(), lines.end(),
                   [&](const OptionLine& a, const OptionLine& b) { return key(a.name) < key(b.name); });
-        for (const OptionLine& l : lines) {
-            std::string shown = l.name;
-            if (!l.on) {
-                shown.clear();
-                for (char ch : l.name) (shown += ch) += "\xcc\xb6";
-            }
-            buf += "      " + shown + std::string(l.name.size() < 24 ? 24 - l.name.size() : 1, ' ') +
-                   l.what + "\n";
-        }
+        put_lines(lines);
         if (props) {
             buf.push_back('\n');
             std::vector<std::vector<std::string>> rows;
@@ -4262,6 +4271,34 @@ void REKS::print_requests(const ResponseRequest& req) const {
                     rows.push_back({std::to_string(e), states(e, req.prop_orders[e])});
             request_table({"Cassette", "States"}, rows);
         }
+    }
+
+    // Molden files: MOLDEN_WRITE (the SA-REKS file), then the REKS_MOLDEN_FOR families; a
+    // family is on when selected, its data are ordered and some cassette stores enough states
+    // (one per NO file, two per NTO / NDO pair).
+    {
+        namespace an = reks::analysis;
+        reks::report::append_subsection(buf, "Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR]");
+        const bool write = molden_write_;
+        auto stores = [&](int n) {
+            return std::any_of(si_cassettes_.begin(), si_cassettes_.end(), [n](const reks::studio::Cassette& c) {
+                const int dim = static_cast<int>(c.K_indices.size());
+                return (c.store_states < 0 ? dim : std::min(c.store_states, dim)) >= n;
+            });
+        };
+        std::vector<OptionLine> lines{{"MOLDEN_WRITE", "SA-REKS orbitals, <stem>.molden; every file below needs it", write}};
+        for (const auto& m : an::molden_names()) {
+            if (m.kind != an::kMoldenDyson && !analysis) continue;
+            bool data = false;
+            switch (m.kind) {
+                case an::kMoldenNo: data = si_analysis_.wants(an::kNoOccupations) && stores(1); break;
+                case an::kMoldenNto: data = si_analysis_.wants(an::kNto) && stores(2); break;
+                case an::kMoldenNdo: data = si_analysis_.wants(an::kExciton) && stores(2); break;
+                default: data = options_.get_bool("REKS_EKT"); break;
+            }
+            lines.push_back({m.name, m.covers, write && molden_for_[m.kind] && data});
+        }
+        put_lines(lines);
     }
 
     const bool nac = req.any_nac();
@@ -5166,6 +5203,13 @@ void pack_two_electron_entries(
 }
 
 }  // namespace
+
+std::vector<std::array<std::string, 4>> REKS::molden_kinds() const {
+    std::vector<std::array<std::string, 4>> kinds;
+    for (const auto& m : reks::analysis::molden_names())
+        if (molden_for_[m.kind]) kinds.push_back({m.file, m.name, m.label, m.needs});
+    return kinds;
+}
 
 std::string REKS::references_block(bool nac) const {
     if (!reports(3)) return "";

@@ -514,7 +514,8 @@ def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -
     return written
 
 
-def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> List[str]:
+def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None,
+                      kinds: Optional[List[str]] = None) -> List[str]:
     """Writes the Molden files of the SI-REKS (SSR) states held on the wavefunction, for every SI
     cassette e:
 
@@ -536,7 +537,8 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
 
     Pair rows follow I = 0, 1, ... with J = I + 1, ..., n - 1 (the C++ si_pair_index
     order) over the n = "SSR STORED STATES K=e" stored states. Each family is written when
-    its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO, EXCITON).
+    its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO, EXCITON) and its
+    kind ("no", "nto", "ndo") is in *kinds*; *kinds* None = every family.
     ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette, T<k+1>,
     Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e"), as in the printout. *prefix* defaults to
     ``molden_file_prefix`` of the molecule. Returns the file names written (none without
@@ -544,13 +546,14 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
     """
     if prefix is None:
         prefix = molden_file_prefix(self.molecule().name())
+    wants = lambda kind: kinds is None or kind in kinds
     written = []
     for e, s, n in _reks_ssr_cassettes(self):
         name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
         lab = lambda k: _reks_state_label(self, e, k)
         pairs = list(itertools.combinations(range(n), 2))
 
-        if self.has_array_variable(name("SSR NATURAL OCCUPATIONS")):
+        if wants("no") and self.has_array_variable(name("SSR NATURAL OCCUPATIONS")):
             C_core, _ = _reks_ssr_core_active(self, e, s)
             occ_core = np.full(C_core.shape[1], 2.0)
             nat_occ = self.array_variable(name("SSR NATURAL OCCUPATIONS")).np
@@ -564,7 +567,7 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
                                   occupations=core.Vector.from_array(occ))
                 written.append(filename)
 
-        if self.has_array_variable(name("SSR NTO WEIGHTS")):
+        if wants("nto") and self.has_array_variable(name("SSR NTO WEIGHTS")):
             weights = self.array_variable(name("SSR NTO WEIGHTS")).np
             for t, (I, J) in enumerate(pairs):
                 transition = f"AO ROOT {I} -> ROOT {J}"
@@ -578,7 +581,7 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> 
                                   occupations=core.Vector.from_array(np.concatenate((w, w))))
                 written.append(filename)
 
-        if self.has_array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")):
+        if wants("ndo") and self.has_array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")):
             eigenvalues = self.array_variable(name("SSR DIFFERENCE DENSITY EIGENVALUES")).np
             for t, (I, J) in enumerate(pairs):
                 lam = eigenvalues[t]

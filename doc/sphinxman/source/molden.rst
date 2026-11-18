@@ -59,7 +59,8 @@ file without its extension plus the name of the current molecule when the
 molecule is named (not ``default``); the prefix carries no process id, so
 ``scf.out`` writes ``scf.molden``. REKS runs add the state files
 ``<prefix>.no.*``, ``.nto.*``, ``.ndo.*`` and ``.dyson.*.molden`` with the same
-prefix. If |globals__molden_with_virtual|
+prefix, the families selected by |scf__reks_molden_for| (default: natural
+orbitals ``.no.*`` only). If |globals__molden_with_virtual|
 is set to false, the unoccupied orbitals are not written to the Molden
 file.
 

@@ -2202,34 +2202,32 @@ def scf_helper(name, post_scf=True, **kwargs):
         mowriter.write()
 
     # Write out a molden file
-    if core.get_option("SCF", "MOLDEN_WRITE"):
+    if scf_wfn.molden_write() if is_reks else core.get_option("SCF", "MOLDEN_WRITE"):
         prefix = p4util.molden_file_prefix(scf_molecule.name())
         dovirt = bool(core.get_option("SCF", "MOLDEN_WITH_VIRTUAL"))
         scf_wfn.write_molden(prefix + ".molden", dovirt, False)
-        # REKS_EKT Dyson orbitals, one file per state, when the run produced them.
-        written = scf_wfn.write_dyson_molden(prefix)
-        # SI-REKS state natural orbitals, NTOs and NDOs of every state pair.
-        written += scf_wfn.write_ssr_molden(prefix)
         if is_reks:
-            kinds = (("no", "Natural orbitals"), ("nto", "NTO pairs"), ("ndo", "NDO pairs"),
-                     ("dyson", "Dyson orbitals"))
-            # One group per file kind: what the files hold, then each file name.
+            # REKS_MOLDEN_FOR families: Dyson orbitals of the EKT states; natural orbitals of
+            # the SI states, NTOs and NDOs of their pairs.
+            selected = scf_wfn.molden_kinds()
+            kinds = [kind for kind, _, _, _ in selected]
+            written = scf_wfn.write_dyson_molden(prefix) if "dyson" in kinds else []
+            written += scf_wfn.write_ssr_molden(prefix, kinds)
+            # One group per file kind: what the files hold, then each file name; a selected
+            # family without a file names the options its data need.
             reks_end.append(f"Files: Molden, directory {os.path.dirname(prefix) or '.'}:")
             reks_end.append("  SA-REKS orbitals; Occup of the active MOs = FONs of set n, not natural occupations")
             reks_end.append(f"    {os.path.basename(prefix)}.molden")
-            for kind, label in kinds:
+            si_run = scf_wfn.has_array_variable("SSR SI LIST")
+            for kind, name, label, needs in selected:
                 # By cassette, then name: <kind>.<state>_cassette<e>.molden.
                 names = sorted((os.path.basename(f) for f in written if f.startswith(f"{prefix}.{kind}.")),
                                key=lambda n: (int(m.group(1)) if (m := re.search(r"_cassette(\d+)", n)) else -1, n))
                 if names:
                     reks_end.append(f"  {label}")
                     reks_end += [f"    {name}" for name in names]
-            state_kinds = ("no", "nto", "ndo")
-            if scf_wfn.has_array_variable("SSR SI LIST") and not any(
-                    f.startswith(f"{prefix}.{kind}.") for f in written for kind in state_kinds):
-                reks_end.append("  Natural orbitals, NTO, NDO of the SI states: not written; require "
-                                "SI_REKS_STORE_STATES > 0")
-                reks_end.append("  and SI_REKS_ANALYSIS NO_OCCUPATIONS / NTO / EXCITON")
+                elif si_run or kind == "dyson":
+                    reks_end.append(f"  REKS_MOLDEN_FOR {name}: not written; requires {needs}")
 
     # REKS: References block (energy run only), then the Molden file summary.
     if is_reks:

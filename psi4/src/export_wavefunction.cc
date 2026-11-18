@@ -616,6 +616,11 @@ void export_wavefunction(py::module& m) {
              "The '==> References <==' output block (REKS_REPORT_LEVEL 3): the primary reference "
              "of each method this run used, ACS style; nac = nonadiabatic couplings were computed",
              "nac"_a = false)
+        .def("molden_kinds", &scf::REKS::molden_kinds,
+             "REKS_MOLDEN_FOR: (file kind 'no' / 'nto' / 'ndo' / 'dyson', option name, label, "
+             "options its data need) of each Molden family to write")
+        .def("molden_write", &scf::REKS::molden_write,
+             "Molden files are written: MOLDEN_WRITE when given, else REKS_MOLDEN_FOR given")
         .def("mintshelper", &Wavefunction::mintshelper, "The MintsHelper object");
 
     m.def(
