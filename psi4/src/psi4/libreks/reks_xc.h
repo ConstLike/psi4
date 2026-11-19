@@ -48,6 +48,21 @@ class VBase;
 namespace vmicro {
 struct ExchangeStrings;
 struct CoreRowWork;
+
+/// Batched functional inputs and the worker of one thread at derivative level deriv;
+/// the clock accumulates the wall time of its functional calls and output copies. An
+/// unpolarized functional reads the total-density inputs RHO_A, GAMMA_AA, TAU_A only.
+struct KernelWorker {
+    std::map<std::string, SharedVector> bin;
+    std::shared_ptr<SuperFunctional> worker;
+    double t_functional = 0.0;
+    double t_copy = 0.0;
+    inline void build(SuperFunctional& functional, int ansatz, int deriv, int bpts);
+    void reset_clock() {
+        t_functional = 0.0;
+        t_copy = 0.0;
+    }
+};
 }  // namespace vmicro
 
 namespace reks {
@@ -105,8 +120,12 @@ struct MicrostateKernelMemo {
     /// Slab offset of each grid block: nslices x (points before the block).
     std::vector<size_t> block_offset;
     std::map<std::pair<std::vector<double>, std::vector<double>>, int> key_slab;
-    std::vector<std::vector<double>> slabs;
-    size_t doubles = 0;
+    /// n_slabs x slab_doubles, slab m at m * slab_doubles; uninitialized, every element read is written by compute_patterns first.
+    studio::UninitVector<double> values;
+    size_t slab_doubles = 0;
+    int n_slabs = 0;
+    double* slab(int m) { return values.data() + (size_t)m * slab_doubles; }
+    const double* slab(int m) const { return values.data() + (size_t)m * slab_doubles; }
     /// Slab of the (possibly mirrored) key, or -1 when it is not memoized; swapped
     /// reports whether the stored orientation is the mirror of (occ_a, occ_b).
     int find(const std::vector<double>& occ_a, const std::vector<double>& occ_b, bool& swapped) const;
@@ -364,13 +383,11 @@ class MicrostateXC {
             /// that the E1 back-projection reads.
             SharedMatrix TapWide, TAwide, M1w, M2S, Q4, phi4, wa, M3, Vcof, E1cof;
             std::shared_ptr<vmicro::CoreRowWork> core_work;
-            std::map<std::string, SharedVector> bin;
-            std::shared_ptr<SuperFunctional> bworker;
+            vmicro::KernelWorker kw;
             /// With the exchange split off (split_exchange): the exchange worker of the
             /// strings and their per-block exchange table; xstrings is null when the
             /// functional is evaluated whole per microstate.
-            std::map<std::string, SharedVector> bin_x;
-            std::shared_ptr<SuperFunctional> bworker_x;
+            vmicro::KernelWorker kw_x;
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
             /// Per-microstate scalars, and per accumulator the weighted meta-GGA v_tau w
             /// of the block (n_acc rows of max_points).
@@ -466,20 +483,17 @@ class MicrostateXC {
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
             /// [n_keys][ne][npoints] (first derivatives of the key batch).
             Doubles eval_slab;
-            std::map<std::string, SharedVector> bin;
-            std::shared_ptr<SuperFunctional> bworker;
+            vmicro::KernelWorker kw;
             /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
             /// table S [(key, spin)][ng][max_points] of the key batch and the AO projection
             /// work (T npoints x nlocal: the tap rows of the DSYR2K, then the add_tau_ao
             /// rows of the meta-GGA tau term; Vloc nlocal x nlocal). The full AO class
             /// matrices belong to the result, shared by the threads under one lock per matrix.
-            std::map<std::string, SharedVector> bin_memo;
-            std::shared_ptr<SuperFunctional> bworker_memo;
+            vmicro::KernelWorker kw_memo;
             /// Pattern sweep with the exchange split off (split_exchange): the exchange
             /// worker of the strings and their per-block exchange table; xstrings is null
             /// when the functional is evaluated whole per key.
-            std::map<std::string, SharedVector> bin_x;
-            std::shared_ptr<SuperFunctional> bworker_x;
+            vmicro::KernelWorker kw_x;
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
             Doubles S;
             SharedMatrix T, Vloc;
@@ -563,13 +577,11 @@ class MicrostateXC {
             std::vector<SharedMatrix> G;
             /// The deriv-1 worker of the pairs (memoized or without response) and the
             /// deriv-2 worker of the pairs whose kernel slices no memo slab provides.
-            std::map<std::string, SharedVector> bin_d1, bin_d2;
-            std::shared_ptr<SuperFunctional> bworker_d1, bworker_d2;
+            vmicro::KernelWorker kw_d1, kw_d2;
             /// With the exchange split off (split_exchange): the exchange worker of the
             /// strings and their per-block exchange table; xstrings is null when the
             /// functional is evaluated whole per key.
-            std::map<std::string, SharedVector> bin_x;
-            std::shared_ptr<SuperFunctional> bworker_x;
+            vmicro::KernelWorker kw_x;
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
         };
         Shape shape;

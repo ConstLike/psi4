@@ -646,33 +646,20 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
                 // With the exchange split off, the key worker evaluates the correlation
                 // part and the exchange worker the strings of the keys, both at deriv 2.
                 const bool split = split_exchange();
-                KernelWorker kw;
-                kw.build(split ? *c_functional_ : *functional_, ansatz, 2, shape.chunk * max_points);
-                ts.bin = std::move(kw.bin);
-                ts.bworker = std::move(kw.worker);
+                ts.kw.build(split ? *c_functional_ : *functional_, ansatz, 2, shape.chunk * max_points);
                 if (split)
-                    build_exchange_strings(*x_functional_, ansatz, 2, shape.n_strings, max_points, ts.bin_x,
-                                           ts.bworker_x, ts.xstrings);
+                    build_exchange_strings(*x_functional_, ansatz, 2, shape.n_strings, max_points, ts.kw_x,
+                                           ts.xstrings);
             }
         } else {
             // With the exchange split off, the key workers evaluate the correlation part
             // and the exchange worker every string at the sweep's highest derivative.
             SuperFunctional& key_functional = split_exchange() ? *c_functional_ : *functional_;
-            if (shape.n_eval) {
-                KernelWorker kw;
-                kw.build(key_functional, ansatz, 1, shape.chunk * max_points);
-                ts.bin = std::move(kw.bin);
-                ts.bworker = std::move(kw.worker);
-            }
-            if (shape.n_memo) {
-                KernelWorker kw;
-                kw.build(key_functional, ansatz, 2, shape.chunk_memo * max_points);
-                ts.bin_memo = std::move(kw.bin);
-                ts.bworker_memo = std::move(kw.worker);
-            }
+            if (shape.n_eval) ts.kw.build(key_functional, ansatz, 1, shape.chunk * max_points);
+            if (shape.n_memo) ts.kw_memo.build(key_functional, ansatz, 2, shape.chunk_memo * max_points);
             if (split_exchange())
                 build_exchange_strings(*x_functional_, ansatz, shape.n_memo ? 2 : 1, shape.n_strings, max_points,
-                                       ts.bin_x, ts.bworker_x, ts.xstrings);
+                                       ts.kw_x, ts.xstrings);
         }
     }
     sc.shape = shape;
@@ -680,7 +667,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     // Footprint of one thread's scratch, by group: the per-block point tables (chi, string
     // densities, class coefficients, trials, carrier factors, projection work) and the
     // functional slabs and workers (inputs, outputs, exchange table). Nothing AO-sized is
-    // per thread: both sweeps scatter into shared accumulators under locks.
+    // per thread.
     const auto& t0 = sc.threads[0];
     auto mat = [](const SharedMatrix& m) { return m ? (size_t)m->rowspi()[0] * m->colspi()[0] : (size_t)0; };
     auto vec = [](const Doubles& v) { return v.size(); };
@@ -696,8 +683,9 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
                           mat(t0.wa) +
                           vec(t0.pieces) + vec(t0.acc) + vec(t0.dstr) + vec(t0.accs) + vec(t0.trial) +
                           vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) + mat(t0.Vloc);
-    const size_t xc = vec(t0.eval_slab) + bin(t0.bin) + worker(t0.bworker) + bin(t0.bin_memo) + worker(t0.bworker_memo) +
-                      bin(t0.bin_x) + worker(t0.bworker_x) + (t0.xstrings ? t0.xstrings->table.size() : 0);
+    auto kernel = [&](const KernelWorker& kw) { return bin(kw.bin) + worker(kw.worker); };
+    const size_t xc = vec(t0.eval_slab) + kernel(t0.kw) + kernel(t0.kw_memo) + kernel(t0.kw_x) +
+                      (t0.xstrings ? t0.xstrings->table.size() : 0);
     const double mib = 8.0 / 1048576.0;
     if (reks::report::reports(4))
         outfile->Printf("       XC %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
@@ -847,12 +835,11 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const size_t n_memo = std::min(n_flagged, n_fit);
     canon.resize(n_memo);
     if (n_memo) {
-        memo->slabs.resize(n_memo);
-        for (size_t m = 0; m < n_memo; ++m) {
-            memo->slabs[m].resize(slab_doubles);
+        memo->slab_doubles = slab_doubles;
+        memo->n_slabs = static_cast<int>(n_memo);
+        memo->values.resize(n_memo * slab_doubles);
+        for (size_t m = 0; m < n_memo; ++m)
             memo->key_slab[{v.string_occ[canon[m].first], v.string_occ[canon[m].second]}] = static_cast<int>(m);
-        }
-        memo->doubles = n_memo * slab_doubles;
         out.memo = memo;
     }
 
@@ -978,22 +965,18 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     std::vector<double> wrows(any_rows ? (size_t)npat * n_p * nbf_ : 0, 0.0);
     std::vector<std::mutex> row_lock(npat);
 
-    // Per-thread functional workers and output routes: the memo keys write their kernel
-    // slices into the slab and their first derivatives into the eval slab, the on-the-fly
-    // keys only the latter.
-    std::vector<KernelWorker> kw_eval_t(num_threads_), kw_memo_t(num_threads_), kw_x_t(num_threads_);
+    // Per-thread output routes: the memo keys write their kernel slices into the slab and
+    // their first derivatives into the eval slab, the on-the-fly keys only the latter. The
+    // clocks of the thread workers start from zero for this sweep.
     std::vector<std::vector<double*>> memo_dst_t(num_threads_, std::vector<double*>(n_memo_max)),
         eval_dst_memo_t(num_threads_, std::vector<double*>(n_memo_max)),
         eval_dst_t(num_threads_, std::vector<double*>(n_eval_max));
     std::vector<std::vector<OutputRoute>> memo_routes_t(num_threads_), eval_routes_t(num_threads_);
     for (int t = 0; t < num_threads_; ++t) {
         auto& ts = sc.threads[t];
-        kw_eval_t[t].bin = ts.bin;
-        kw_eval_t[t].worker = ts.bworker;
-        kw_memo_t[t].bin = ts.bin_memo;
-        kw_memo_t[t].worker = ts.bworker_memo;
-        kw_x_t[t].bin = ts.bin_x;
-        kw_x_t[t].worker = ts.bworker_x;
+        ts.kw.reset_clock();
+        ts.kw_memo.reset_clock();
+        ts.kw_x.reset_clock();
         memo_routes_t[t] = kernel_slice_routes(nslices, memo_dst_t[t]);
         const std::vector<OutputRoute> first = potential_routes(ansatz, eval_dst_memo_t[t]);
         memo_routes_t[t].insert(memo_routes_t[t].end(), first.begin(), first.end());
@@ -1123,9 +1106,9 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             if (ansatz >= 2) sd.tau = ts.SDtau->pointer();
             double* S = ts.S.data();
             double* acc = ts.acc.data();
-            KernelWorker& kw_eval = kw_eval_t[rank];
-            KernelWorker& kw_memo = kw_memo_t[rank];
-            KernelWorker& kw_x = kw_x_t[rank];
+            KernelWorker& kw_eval = ts.kw;
+            KernelWorker& kw_memo = ts.kw_memo;
+            KernelWorker& kw_x = ts.kw_x;
             ExchangeStrings* xs = ts.xstrings.get();
             std::vector<double*>& memo_dst = memo_dst_t[rank];
             std::vector<double*>& eval_dst_memo = eval_dst_memo_t[rank];
@@ -1154,7 +1137,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                 double** chiy = b.chiy;
                 double** chiz = b.chiz;
                 for (int m = 0; m < nm_b; ++m) {
-                    memo_dst[m] = memo->slabs[u0 + m].data() + memo->block_offset[Q];
+                    memo_dst[m] = memo->slab(u0 + m) + memo->block_offset[Q];
                     eval_dst_memo[m] = ts.eval_slab.data() + (size_t)m * ne * npoints;
                 }
                 for (int e = 0; e < ne_b; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)(nm_b + e) * ne * npoints;
@@ -1275,10 +1258,11 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         if (chi_cache) chi_cache->filled = true;
     }
     for (int t = 0; t < num_threads_; ++t) {
-        split_t[t].xc_d2 = kw_memo_t[t].t_functional;
-        split_t[t].xc_d1 = kw_eval_t[t].t_functional;
-        split_t[t].xc_x = kw_x_t[t].t_functional;
-        split_t[t].copy = kw_memo_t[t].t_copy + kw_eval_t[t].t_copy + kw_x_t[t].t_copy;
+        const auto& ts = sc.threads[t];
+        split_t[t].xc_d2 = ts.kw_memo.t_functional;
+        split_t[t].xc_d1 = ts.kw.t_functional;
+        split_t[t].xc_x = ts.kw_x.t_functional;
+        split_t[t].copy = ts.kw_memo.t_copy + ts.kw.t_copy + ts.kw_x.t_copy;
     }
     for (const PatternResult::Split& s : split_t) {
         out.split.prologue += s.prologue;
@@ -1475,14 +1459,13 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
             return sv;
         };
         const double* Occ = v.occ_matrix.data();
-        KernelWorker kw;
-        kw.bin = ts.bin;
-        kw.worker = ts.bworker;
+        // The clocks of the thread workers start from zero for this sweep.
+        KernelWorker& kw = ts.kw;
+        kw.reset_clock();
         // Exchange per string when the split is on (null otherwise): the key worker then
         // holds the correlation part and the string columns are added into its slices.
-        KernelWorker kw_x;
-        kw_x.bin = ts.bin_x;
-        kw_x.worker = ts.bworker_x;
+        KernelWorker& kw_x = ts.kw_x;
+        kw_x.reset_clock();
         ExchangeStrings* xs = ts.xstrings.get();
         std::vector<double*> eval_dst(n_eval);
         const std::vector<OutputRoute> eval_routes = kernel_slice_routes(nslices, eval_dst);
@@ -1563,7 +1546,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
                 }
                 const int L = v.L_use[j];
                 const KeyRef& kr = key_ref[v.key_of[L]];
-                const double* kbase = (kr.slab >= 0) ? memo->slabs[kr.slab].data() + memo->block_offset[Q]
+                const double* kbase = (kr.slab >= 0) ? memo->slab(kr.slab) + memo->block_offset[Q]
                                                      : ts.eval_slab.data() + (size_t)kr.eval * nslices * npoints;
                 for (int s = 0; s < nslices; ++s)
                     kslice[s] = kbase + (size_t)(kr.swapped ? kernel_slice_mirror(s) : s) * npoints;
@@ -1757,7 +1740,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     for (int k = 0; k < n_keys; ++k)
         if (key_ref[k].slab < 0 && key_responds[k]) eval_responds[key_ref[k].eval] = 1;
     std::vector<std::pair<int, int>> d1_pairs, d2_pairs;
-    std::vector<int> d1_of_slab(memo ? memo->slabs.size() : 0, -1);
+    std::vector<int> d1_of_slab(memo ? memo->n_slabs : 0, -1);
     std::vector<int> d1_of_eval(eval_pairs.size(), -1), d2_of_eval(eval_pairs.size(), -1);
     for (int k = 0; k < n_keys; ++k) {
         const int slab = key_ref[k].slab;
@@ -1797,8 +1780,8 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     const int n_d2 = static_cast<int>(d2_pairs.size());
     if (reks::report::reports(4))
         outfile->Printf("       XC gradient sweep: %d microstates, %d strings, %d keys at deriv 1, %d at deriv 2, "
-                        "%zu memo slabs\n",
-                        n_use, v.n_strings, n_d1, n_d2, memo ? memo->slabs.size() : (size_t)0);
+                        "%d memo slabs\n",
+                        n_use, v.n_strings, n_d1, n_d2, memo ? memo->n_slabs : 0);
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);
@@ -1887,21 +1870,11 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             // With the exchange split off, the pair workers evaluate the correlation part
             // and the exchange worker every string at the sweep's highest derivative.
             SuperFunctional& pair_functional = split_exchange() ? *c_functional_ : *functional_;
-            if (n_d1) {
-                KernelWorker kw;
-                kw.build(pair_functional, ansatz, 1, chunk_d1 * max_points);
-                ts.bin_d1 = std::move(kw.bin);
-                ts.bworker_d1 = std::move(kw.worker);
-            }
-            if (n_d2) {
-                KernelWorker kw;
-                kw.build(pair_functional, ansatz, 2, chunk_d2 * max_points);
-                ts.bin_d2 = std::move(kw.bin);
-                ts.bworker_d2 = std::move(kw.worker);
-            }
+            if (n_d1) ts.kw_d1.build(pair_functional, ansatz, 1, chunk_d1 * max_points);
+            if (n_d2) ts.kw_d2.build(pair_functional, ansatz, 2, chunk_d2 * max_points);
             if (split_exchange())
-                build_exchange_strings(*x_functional_, ansatz, n_d2 ? 2 : 1, v.n_strings, max_points, ts.bin_x,
-                                       ts.bworker_x, ts.xstrings);
+                build_exchange_strings(*x_functional_, ansatz, n_d2 ? 2 : 1, v.n_strings, max_points, ts.kw_x,
+                                       ts.xstrings);
         }
         sc.shape = shape;
     }
@@ -1997,15 +1970,13 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         double* colsum = ts.colsum.data();
         double* dw = ts.dw.data();
         BeckeWeightScratch& bscratch = becke[rank];
-        KernelWorker kw_d1;
-        kw_d1.bin = ts.bin_d1;
-        kw_d1.worker = ts.bworker_d1;
-        KernelWorker kw_d2;
-        kw_d2.bin = ts.bin_d2;
-        kw_d2.worker = ts.bworker_d2;
-        KernelWorker kw_x;
-        kw_x.bin = ts.bin_x;
-        kw_x.worker = ts.bworker_x;
+        // The clocks of the thread workers start from zero for this sweep.
+        KernelWorker& kw_d1 = ts.kw_d1;
+        KernelWorker& kw_d2 = ts.kw_d2;
+        KernelWorker& kw_x = ts.kw_x;
+        kw_d1.reset_clock();
+        kw_d2.reset_clock();
+        kw_x.reset_clock();
         ExchangeStrings* xs = ts.xstrings.get();
         std::vector<double*> dst_d1(n_d1), dst_d2(n_d2);
         std::vector<OutputRoute> routes_d1(ne1), routes_d2(ne1);
@@ -2132,7 +2103,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                 }
                 // Kernel slices only where some target responds on L: the memo slab of
                 // the key, or the deriv-2 region behind its first derivatives.
-                const double* kbase = (ks.slab >= 0) ? memo->slabs[ks.slab].data() + memo->block_offset[Q_blk]
+                const double* kbase = (ks.slab >= 0) ? memo->slab(ks.slab) + memo->block_offset[Q_blk]
                                     : (ks.d2 >= 0) ? vals + (size_t)ne1 * npoints : nullptr;
                 if (kbase)
                     for (int s = 0; s < nslices; ++s)

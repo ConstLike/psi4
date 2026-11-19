@@ -41,6 +41,7 @@
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 #include "reks_math.h"
+#include "reks_xc.h"
 
 #include <algorithm>
 #include <chrono>
@@ -521,47 +522,35 @@ inline int kernel_chunk(int max_points) {
 /// Keys per functional call for a batch of n keys (0 when the batch is empty).
 inline int batch_chunk(int n, int max_points) { return n ? std::min(n, kernel_chunk(max_points)) : 0; }
 
-/// Batched functional inputs and the worker of one thread at derivative level deriv;
-/// the clock accumulates the wall time of its functional calls and output copies. An
-/// unpolarized functional reads the total-density inputs RHO_A, GAMMA_AA, TAU_A only.
-struct KernelWorker {
-    std::map<std::string, SharedVector> bin;
-    std::shared_ptr<SuperFunctional> worker;
-    double t_functional = 0.0;
-    double t_copy = 0.0;
-    void build(SuperFunctional& functional, int ansatz, int deriv, int bpts) {
-        const bool polar = !functional.is_unpolarized();
-        bin["RHO_A"] = std::make_shared<Vector>("RHO_A", bpts);
-        if (polar) bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
-        if (ansatz >= 1) {
-            bin["GAMMA_AA"] = std::make_shared<Vector>("GAMMA_AA", bpts);
-            if (polar) {
-                bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
-                bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
-            }
+/// Allocates the input bin on bpts points and the worker of functional at deriv.
+inline void KernelWorker::build(SuperFunctional& functional, int ansatz, int deriv, int bpts) {
+    const bool polar = !functional.is_unpolarized();
+    bin["RHO_A"] = std::make_shared<Vector>("RHO_A", bpts);
+    if (polar) bin["RHO_B"] = std::make_shared<Vector>("RHO_B", bpts);
+    if (ansatz >= 1) {
+        bin["GAMMA_AA"] = std::make_shared<Vector>("GAMMA_AA", bpts);
+        if (polar) {
+            bin["GAMMA_AB"] = std::make_shared<Vector>("GAMMA_AB", bpts);
+            bin["GAMMA_BB"] = std::make_shared<Vector>("GAMMA_BB", bpts);
         }
-        if (ansatz >= 2) {
-            bin["TAU_A"] = std::make_shared<Vector>("TAU_A", bpts);
-            if (polar) bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
-        }
-        worker = functional.build_worker();
-        worker->set_deriv(deriv);
-        worker->set_max_points(bpts);
-        worker->allocate();
     }
-};
+    if (ansatz >= 2) {
+        bin["TAU_A"] = std::make_shared<Vector>("TAU_A", bpts);
+        if (polar) bin["TAU_B"] = std::make_shared<Vector>("TAU_B", bpts);
+    }
+    worker = functional.build_worker();
+    worker->set_deriv(deriv);
+    worker->set_max_points(bpts);
+    worker->allocate();
+}
 
-/// The exchange side of a scratch thread with the exchange split off: the unpolarized
-/// worker of x at deriv on batches of batch_chunk strings, and the string table it fills.
+/// Builds the unpolarized worker kw of the exchange functional x at deriv on batches of
+/// batch_chunk strings, and the ExchangeStrings table xs it fills.
 inline void build_exchange_strings(SuperFunctional& x, int ansatz, int deriv, int n_strings, int max_points,
-                                   std::map<std::string, SharedVector>& bin, std::shared_ptr<SuperFunctional>& worker,
-                                   std::shared_ptr<ExchangeStrings>& xs) {
-    KernelWorker kw;
+                                   KernelWorker& kw, std::shared_ptr<ExchangeStrings>& xs) {
     kw.build(x, ansatz, deriv, batch_chunk(n_strings, max_points) * max_points);
-    bin = std::move(kw.bin);
-    worker = std::move(kw.worker);
     xs = std::make_shared<ExchangeStrings>();
-    xs->build(*worker, n_strings, max_points);
+    xs->build(*kw.worker, n_strings, max_points);
 }
 
 /// Per-string channel density tables of one thread: row s = string s, row n_strings =

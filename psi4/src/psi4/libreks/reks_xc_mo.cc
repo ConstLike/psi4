@@ -325,15 +325,10 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
             // Batched functional evaluation: one compute_functional call per chunk over stacked
             // per-microstate point slices (slot j at offset j*npoints). The workers inherit
             // the derivative level of functional_.
-            {
-                KernelWorker kw;
-                kw.build(split_exchange() ? *c_functional_ : *functional_, ansatz, functional_->deriv(), bpts);
-                ts.bin = std::move(kw.bin);
-                ts.bworker = std::move(kw.worker);
-            }
+            ts.kw.build(split_exchange() ? *c_functional_ : *functional_, ansatz, functional_->deriv(), bpts);
             if (split_exchange())
-                build_exchange_strings(*x_functional_, ansatz, functional_->deriv(), n_strings, max_points, ts.bin_x,
-                                       ts.bworker_x, ts.xstrings);
+                build_exchange_strings(*x_functional_, ansatz, functional_->deriv(), n_strings, max_points, ts.kw_x,
+                                       ts.xstrings);
             ts.trA.resize(n_micro);
             ts.trB.resize(n_micro);
             ts.exc.resize(n_micro);
@@ -411,7 +406,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
             std::fill(ts.trB.begin(), ts.trB.end(), 0.0);
             std::fill(ts.exc.begin(), ts.exc.end(), 0.0);
 
-            auto bworker = ts.bworker;
+            SuperFunctional& bworker = *ts.kw.worker;
             double** Cloc = ts.Cloc->pointer();
             double** chi  = ts.chi->pointer();
             double** chix = (ansatz >= 1) ? ts.chix->pointer() : nullptr;
@@ -460,7 +455,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                 if (beta) return acc[p].W_b[L];
                 return closed ? acc[p].W_a[L] + acc[p].W_b[L] : acc[p].W_a[L];
             };
-            auto& bin = ts.bin;
+            auto& bin = ts.kw.bin;
             double* brho_a = bin.at("RHO_A")->pointer();
             double* brho_b = bin.at("RHO_B")->pointer();
             double* bgaa = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
@@ -479,9 +474,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
             // microstate loop reads (V from both strings at weight 0.5, the alpha names from the
             // alpha string, the beta names from the beta string; V_GAMMA_AB has no exchange part
             // and is left out). Empty when the functional is evaluated whole.
-            KernelWorker kw_x;
-            kw_x.bin = ts.bin_x;
-            kw_x.worker = ts.bworker_x;
+            KernelWorker& kw_x = ts.kw_x;
             ExchangeStrings* xs = ts.xstrings.get();
             std::vector<std::pair<const char*, ExchangeStrings::AddIn>> xadd;
             if (xs) {
@@ -561,7 +554,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
 
                     // One functional evaluation for the whole chunk: the functional is pointwise,
                     // stacked slices give the per-microstate values.
-                    auto& bvals = bworker->compute_functional(bin, nc * npoints);
+                    auto& bvals = bworker.compute_functional(bin, nc * npoints);
                     // The exchange of the chunk's microstates from the string table, added onto
                     // the worker's outputs in place.
                     for (const auto& x : xadd) {
