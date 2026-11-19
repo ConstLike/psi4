@@ -174,8 +174,8 @@ struct SIHamiltonian {
     std::vector<int>    cfg_off;
     std::vector<double> cfg_C;
     std::vector<size_t> row_ptr;
-    std::vector<int, studio::DefaultInitAllocator<int>>       col;
-    std::vector<double, studio::DefaultInitAllocator<double>> val;
+    studio::UninitVector<int>    col;
+    studio::UninitVector<double> val;
     BlockedMatrix       blocks;
     size_t              n_intra = 0;  ///< pair slots with both configurations in one overlap block
 
@@ -194,7 +194,7 @@ struct SIHamiltonian {
     void allocate_pairs();
 
     /// Per-thread scatter buffers of multiply (cache-line aligned).
-    using ScatterBuffers = std::vector<std::vector<double, studio::DefaultInitAllocator<double>>>;
+    using ScatterBuffers = std::vector<studio::UninitVector<double>>;
 
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
     /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv with row stride
@@ -243,9 +243,9 @@ struct SIHamiltonian {
     /// Slots [row_ptr[i] + o_p(i), row_ptr[i] + o_{p+1}(i)) of row i belong to column panel p,
     /// o_p(i) = panel_off[(p - 1) n + i], o_0 = 0, o_P = row length, P = n_panels(); filled by the
     /// first multiply after allocate_pairs or by the Davidson setup pass over the pairs.
-    mutable std::vector<uint32_t, studio::DefaultInitAllocator<uint32_t>> panel_off;
+    mutable studio::UninitVector<uint32_t> panel_off;
     /// Staged columns of X for one chunk (n x w).
-    mutable std::vector<double, studio::DefaultInitAllocator<double>> x_panel;
+    mutable studio::UninitVector<double> x_panel;
 };
 
 /// What the SI Hamiltonian of a cassette is built from, counted over the catalog pairs.

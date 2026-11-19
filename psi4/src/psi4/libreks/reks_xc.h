@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "reks_arch.h"
 #include "psi4/libmints/typedefs.h"
 
 #include <map>
@@ -383,9 +384,11 @@ class MicrostateXC {
         std::vector<double> wa_a_all, wa_b_all, proj;
     };
 
-    /// Per-thread scratch of the two class-row sweeps (compute_response,
-    /// compute_patterns), retained across calls and rebuilt only when Shape
-    /// changes. Accumulators are zeroed per call or per block by the sweep.
+    using Doubles = studio::UninitVector<double>;
+
+    /// Per-thread buffers of the response and pattern sweeps, rebuilt only when Shape
+    /// changes. Doubles buffers are uninitialized: the sweep writes every element
+    /// before it reads it.
     struct ResponseScratch {
         struct Shape {
             int sweep = -1;      ///< 0: f_xc response columns, 1: potential patterns
@@ -427,14 +430,14 @@ class MicrostateXC {
             /// max_points row pointers, re-pointed per block (vmicro::chi_rows); nb the
             /// basis channels (1 or 4).
             SharedMatrix Cloc;
-            std::vector<double> chi4;
+            Doubles chi4;
             std::vector<double*> chi_rows;
             /// Response sweep: lam = phi CY_occ of every column over the occupied window
             /// (win_n columns) with its gradient, the columns side by side: ClocY
             /// max_functions x (ncols win_n), lam4 [nb][max_points][ncols win_n] with its
             /// row pointers.
             SharedMatrix ClocY;
-            std::vector<double> lam4;
+            Doubles lam4;
             std::vector<double*> lam_rows;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Row projections. A wide LDA/GGA core (vmicro::shared_core_rows over the core
@@ -452,17 +455,17 @@ class MicrostateXC {
             /// and class potentials of the same shape; pattern sweep: the class-weighted
             /// coefficient sets of one key batch [ncols][ng][max_points]; ng the
             /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
-            std::vector<double> pieces, acc;
+            Doubles pieces, acc;
             /// Response sweep: string trial densities per column [ncols][n_strings][ng]
             /// [max_points], the string coefficient accumulators of the same shape, one
             /// (L, column) pair's carrier-bearing trial densities [2][ng][max_points], the
             /// quadrature weight screened for one microstate [max_points], and the carrier
             /// factors of one microstate range [nb][max_points][n_slots x nact].
-            std::vector<double> dstr, accs, trial, w_eff, ucar;
+            Doubles dstr, accs, trial, w_eff, ucar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
             /// [n_keys][ne][npoints] (first derivatives of the key batch).
-            std::vector<double> eval_slab;
+            Doubles eval_slab;
             std::map<std::string, SharedVector> bin;
             std::shared_ptr<SuperFunctional> bworker;
             /// Pattern sweep: the deriv-2 worker of the memo keys, the point-coefficient
@@ -478,7 +481,7 @@ class MicrostateXC {
             std::map<std::string, SharedVector> bin_x;
             std::shared_ptr<SuperFunctional> bworker_x;
             std::shared_ptr<vmicro::ExchangeStrings> xstrings;
-            std::vector<double> S;
+            Doubles S;
             SharedMatrix T, Vloc;
         };
         Shape shape;
@@ -487,8 +490,9 @@ class MicrostateXC {
     /// Rebuilds rx_scratch_ for shape when it differs from the retained one.
     void build_response_scratch(const ResponseScratch::Shape& shape);
 
-    /// Per-thread scratch of compute_gradient, retained across calls and
-    /// rebuilt only when Shape changes. Accumulators are zeroed per block by the sweep.
+    /// Per-thread buffers of the gradient sweep, rebuilt only when Shape changes.
+    /// Doubles buffers are uninitialized: the sweep writes every element before it
+    /// reads it.
     struct GradientScratch {
         struct Shape {
             int nbf = -1;
@@ -523,39 +527,39 @@ class MicrostateXC {
             /// hold it: chi4 [nb][max_points][n_p], chi_rows its row pointers (as in
             /// ResponseScratch::Thread).
             SharedMatrix Cloc;
-            std::vector<double> chi4;
+            Doubles chi4;
             std::vector<double*> chi_rows;
             /// Response columns on the block, the responding targets side by side: ClocY
             /// max_functions x (n_resp n_p), lam4 = phi ClocY with its gradient
             /// [nb][max_points][n_resp n_p] and its row pointers.
             SharedMatrix ClocY;
-            std::vector<double> lam4;
+            Doubles lam4;
             std::vector<double*> lam_rows;
             SharedMatrix SDrho, SDgx, SDgy, SDgz, SDgam, SDtau;
             /// Functional values per canonical pair on the block: vals1 [n_d1][ne1][npoints]
             /// holds the first derivatives of the deriv-1 pairs, vals2 [n_d2][ne1 + nslices]
             /// [npoints] those of the deriv-2 pairs followed by their kernel slices in
             /// KernelSlice order.
-            std::vector<double> vals1, vals2;
+            Doubles vals1, vals2;
             /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
-            std::vector<double> vec1;
+            Doubles vec1;
             /// Response pieces per responding target [n_resp][1+nact][ng][max_points], the
             /// string trial densities built from them [n_resp][n_strings][ng][max_points], one
             /// (target, L) trial density [2][ng][max_points], its coefficients (sD^a, sD^b,
             /// vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points], the carrier factors of one
             /// microstate range [nb][max_points][n_slots x nact]; ng the coefficient channels
             /// (1, 4, or 5 with t), nb the basis channels (1 or 4).
-            std::vector<double> pieces, dstr, trial, rcoef, ucar;
+            Doubles pieces, dstr, trial, rcoef, ucar;
             /// String accumulators: base-density family per target [ntargets][n_strings][ng]
             /// [max_points], response-density family per responding target [n_resp][n_strings]
             /// [ng][max_points]; their class folds accD [ntargets][1+nact][ng][max_points] and
             /// accP [n_resp][1+nact][ng][max_points]; carrier factors [n_resp][max_points][nact]
             /// and [n_resp][3][max_points][nact]; partition-weight integrand per target
             /// [ntargets][max_points].
-            std::vector<double> accE, accPS, accD, accP, R, R2, I;
+            Doubles accE, accPS, accD, accP, R, R2, I;
             /// Per-target contraction work: term-1 factors and U, term-2 stacks and T2.
             SharedMatrix TA, tC, U1, Q, Q2, T2;
-            std::vector<double> colsum, dw;
+            Doubles colsum, dw;
             std::vector<SharedMatrix> G;
             /// The deriv-1 worker of the pairs (memoized or without response) and the
             /// deriv-2 worker of the pairs whose kernel slices no memo slab provides.

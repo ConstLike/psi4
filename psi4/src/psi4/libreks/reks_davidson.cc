@@ -289,7 +289,7 @@ class LowdinOperator {
             //   n_thr x n, rows t < n_team zeroed by thread t); hist_t: its histogram, summed after the sweep;
             //   span_t = [min(first[t], col), max(first[t+1], col + 1)) over its slots;
             //   panel_off: allocated once, row i filled by the thread owning i (build_panel_rows).
-            std::vector<int, studio::DefaultInitAllocator<int>> part(static_cast<size_t>(n_thr) * n);
+            studio::UninitVector<int> part(static_cast<size_t>(n_thr) * n);
             std::vector<long long> hist(static_cast<size_t>(n_thr) * kMagnitudeBins, 0);
             std::vector<int> first;
             int n_team = 1;
@@ -362,7 +362,7 @@ class LowdinOperator {
         // own[i]: kept slots stored under row i; tc[t][j]: kept slots (i, j) with i in part t, turned into the
         // offset of part t among the transposed slots of row j; tc[t] zeroed by the thread of part t.
         std::vector<std::uint32_t> own(n, 0);
-        std::vector<std::uint32_t, studio::DefaultInitAllocator<std::uint32_t>> tc(static_cast<size_t>(n_thr) * n);
+        studio::UninitVector<std::uint32_t> tc(static_cast<size_t>(n_thr) * n);
 #pragma omp parallel for schedule(static, 1) num_threads(n_thr)
         for (int t = 0; t < n_thr; ++t) {
             std::uint32_t* const o = tc.data() + static_cast<size_t>(t) * n;
@@ -488,7 +488,7 @@ class LowdinOperator {
     }
 
    private:
-    using RowBuffer = std::vector<double, studio::DefaultInitAllocator<double>>;
+    using RowBuffer = studio::UninitVector<double>;
 
     /// Y = Lambda V + X'^T Z, Z = mult(ld, W, Z) the config-space pair product of W = X' V^T (n x nv, row
     /// stride ld); absolute: |Lambda|, |X'| and |V|.
@@ -851,7 +851,7 @@ class Subspace {
     }
 
    private:
-    using Buffer = std::vector<double, studio::DefaultInitAllocator<double>>;
+    using Buffer = studio::UninitVector<double>;
     int na_;
     int n_panels_;
     int m_ = 0, cap_ = 0;
@@ -902,7 +902,7 @@ int orthogonalize_new_rows(double* V, int m, int nt, int na) {
     const int p = std::max(1, static_cast<int>(std::lround(std::sqrt(static_cast<double>(nt)))));
     // Partial products: two alternating buffers of n_thr rows of len_max (a row per thread).
     const size_t len_max = (std::max<size_t>(nt, static_cast<size_t>(p) * (m + nt)) + 7) / 8 * 8;
-    std::vector<double, studio::DefaultInitAllocator<double>> part;
+    studio::UninitVector<double> part;
     int n_thr = 1, kept_out = 0;
 #pragma omp parallel num_threads(std::max(1, std::min(max_threads(), na / kOrthMinCols)))
     {
@@ -1047,7 +1047,7 @@ double orth_defect(const double* B, int r, int c) {
 }
 
 /// Rows buffer that fit grows to at least len entries (content dropped on growth).
-using WorkRows = std::vector<double, studio::DefaultInitAllocator<double>>;
+using WorkRows = studio::UninitVector<double>;
 void fit(WorkRows& b, size_t len) {
     if (b.size() >= len) return;
     WorkRows().swap(b);

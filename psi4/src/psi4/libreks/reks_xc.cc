@@ -57,6 +57,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <mutex>
 #include <numeric>
 #include <string>
@@ -76,6 +77,25 @@ namespace xc {
 using namespace vmicro;
 
 namespace {
+
+/// build(t) for t in [0, n), run in an n-thread region by thread t (static schedule,
+/// chunk 1), so the pages build(t) first touches sit on the NUMA node of the thread
+/// that owns slot t in the sweeps. An exception stays inside the region; the one of
+/// the lowest t is rethrown after it.
+template <class Build>
+void build_on_threads(int n, Build&& build) {
+    std::vector<std::exception_ptr> errors(n);
+#pragma omp parallel for schedule(static, 1) num_threads(n)
+    for (int t = 0; t < n; ++t) {
+        try {
+            build(t);
+        } catch (...) {
+            errors[t] = std::current_exception();
+        }
+    }
+    for (const std::exception_ptr& e : errors)
+        if (e) std::rethrow_exception(e);
+}
 
 /// A microstate set resolved for one sweep: the microstates in use (L_use), their
 /// full-length occupation strings (core ones, then the active occupations) interned
@@ -547,9 +567,9 @@ MicrostateChiCache* MicrostateXC::chi_cache_for(const MicrostateSet& set, int n_
 void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     ResponseScratch& sc = rx_scratch_;
     if (sc.shape == shape) return;
+    sc.shape = ResponseScratch::Shape();
     sc.threads.clear();
     sc.threads.resize(shape.num_threads);
-    sc.shape = shape;
     const int ansatz = shape.ansatz;
     const int max_points = shape.max_points;
     const int max_functions = shape.max_functions;
@@ -571,10 +591,10 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int win_core = response ? std::max(0, std::min(Ncore, shape.win_lo + win_n) - shape.win_lo) : Ncore;
     const bool shared_core = shared_core_rows(win_core, ansatz);
     const int nq = ncols * win_n;
-    for (int t = 0; t < shape.num_threads; ++t) {
+    build_on_threads(shape.num_threads, [&](int t) {
         auto& ts = sc.threads[t];
         ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-        ts.chi4.assign((size_t)nb * max_points * n_p, 0.0);
+        ts.chi4.resize((size_t)nb * max_points * n_p);
         ts.chi_rows.assign((size_t)nb * max_points, nullptr);
         ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
         ts.SDgx = std::make_shared<Matrix>("SDgx", gsd, max_points);
@@ -582,7 +602,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
         ts.SDgz = std::make_shared<Matrix>("SDgz", gsd, max_points);
         ts.SDgam = std::make_shared<Matrix>("SDgam", gsd, max_points);
         ts.SDtau = std::make_shared<Matrix>("SDtau", tsd, max_points);
-        ts.acc.assign((size_t)ncols * (response ? 1 + nact : 1) * ng * max_points, 0.0);
+        ts.acc.resize((size_t)ncols * (response ? 1 + nact : 1) * ng * max_points);
         if (response) {
             if (shared_core) {
                 ts.core_work = std::make_shared<CoreRowWork>();
@@ -591,15 +611,37 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
             ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * (win_n - win_core) : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
             ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
-            ts.lam4.assign((size_t)nb * max_points * nq, 0.0);
+            ts.lam4.resize((size_t)nb * max_points * nq);
             ts.lam_rows.assign((size_t)nb * max_points, nullptr);
-            ts.pieces.assign((size_t)ncols * (1 + nact) * ng * max_points, 0.0);
-            ts.dstr.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
-            ts.accs.assign((size_t)ncols * shape.n_strings * ng * max_points, 0.0);
-            ts.trial.assign((size_t)2 * ng * max_points, 0.0);
-            ts.w_eff.assign((size_t)max_points, 0.0);
-            ts.ucar.assign((size_t)nb * max_points * shape.n_slots * nact, 0.0);
-            ts.eval_slab.assign((size_t)shape.n_eval * nslices * max_points, 0.0);
+            ts.pieces.resize((size_t)ncols * (1 + nact) * ng * max_points);
+            ts.dstr.resize((size_t)ncols * shape.n_strings * ng * max_points);
+            ts.accs.resize((size_t)ncols * shape.n_strings * ng * max_points);
+            ts.trial.resize((size_t)2 * ng * max_points);
+            ts.w_eff.resize((size_t)max_points);
+            ts.ucar.resize((size_t)nb * max_points * shape.n_slots * nact);
+            ts.eval_slab.resize((size_t)shape.n_eval * nslices * max_points);
+        } else {
+            ts.eval_slab.resize((size_t)shape.n_keys * ne * max_points);
+            ts.S.resize((size_t)2 * shape.n_keys * ng * max_points);
+            if (shape.n_ao) {
+                ts.T = std::make_shared<Matrix>("T", max_points, max_functions);
+                ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
+            }
+            if (shape.n_rows) {
+                if (shared_core) {
+                    ts.core_work = std::make_shared<CoreRowWork>();
+                    ts.core_work->allocate(max_points, max_functions, Ncore);
+                }
+                ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shape.n_rows);
+                ts.phi4 = std::make_shared<Matrix>("phi4", nb * max_points, max_functions);
+                ts.wa = std::make_shared<Matrix>("wa", shape.n_rows, max_functions);
+            }
+        }
+    });
+    // The functional workers are built by the calling thread.
+    for (int t = 0; t < shape.num_threads; ++t) {
+        auto& ts = sc.threads[t];
+        if (response) {
             if (shape.n_eval) {
                 // With the exchange split off, the key worker evaluates the correlation
                 // part and the exchange worker the strings of the keys, both at deriv 2.
@@ -613,8 +655,6 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
                                            ts.bworker_x, ts.xstrings);
             }
         } else {
-            ts.eval_slab.assign((size_t)shape.n_keys * ne * max_points, 0.0);
-            ts.S.assign((size_t)2 * shape.n_keys * ng * max_points, 0.0);
             // With the exchange split off, the key workers evaluate the correlation part
             // and the exchange worker every string at the sweep's highest derivative.
             SuperFunctional& key_functional = split_exchange() ? *c_functional_ : *functional_;
@@ -633,21 +673,9 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
             if (split_exchange())
                 build_exchange_strings(*x_functional_, ansatz, shape.n_memo ? 2 : 1, shape.n_strings, max_points,
                                        ts.bin_x, ts.bworker_x, ts.xstrings);
-            if (shape.n_ao) {
-                ts.T = std::make_shared<Matrix>("T", max_points, max_functions);
-                ts.Vloc = std::make_shared<Matrix>("Vloc", max_functions, max_functions);
-            }
-            if (shape.n_rows) {
-                if (shared_core) {
-                    ts.core_work = std::make_shared<CoreRowWork>();
-                    ts.core_work->allocate(max_points, max_functions, Ncore);
-                }
-                ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shape.n_rows);
-                ts.phi4 = std::make_shared<Matrix>("phi4", nb * max_points, max_functions);
-                ts.wa = std::make_shared<Matrix>("wa", shape.n_rows, max_functions);
-            }
         }
     }
+    sc.shape = shape;
 
     // Footprint of one thread's scratch, by group: the per-block point tables (chi, string
     // densities, class coefficients, trials, carrier factors, projection work) and the
@@ -655,7 +683,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     // per thread: both sweeps scatter into shared accumulators under locks.
     const auto& t0 = sc.threads[0];
     auto mat = [](const SharedMatrix& m) { return m ? (size_t)m->rowspi()[0] * m->colspi()[0] : (size_t)0; };
-    auto vec = [](const std::vector<double>& v) { return v.size(); };
+    auto vec = [](const Doubles& v) { return v.size(); };
     auto bin = [](const std::map<std::string, SharedVector>& b) {
         size_t n = 0;
         for (const auto& kv : b) n += (size_t)kv.second->dimpi()[0];
@@ -1804,21 +1832,21 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     shape.natom = natom;
     GradientScratch& sc = gx_scratch_;
     if (!(sc.shape == shape)) {
+        sc.shape = GradientScratch::Shape();
         sc.threads.clear();
         sc.threads.resize(num_threads_);
-        sc.shape = shape;
         const int nsd = v.n_strings + 1;
         const int gsd = (ansatz >= 1) ? nsd : 1;
         const int tsd = (ansatz >= 2) ? nsd : 1;
         const int hpts = (ansatz >= 1) ? 3 * max_points : 1;
-        for (int th = 0; th < num_threads_; ++th) {
+        build_on_threads(num_threads_, [&](int th) {
             auto& ts = sc.threads[th];
             ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
-            ts.chi4.assign((size_t)nb * max_points * n_p, 0.0);
+            ts.chi4.resize((size_t)nb * max_points * n_p);
             ts.chi_rows.assign((size_t)nb * max_points, nullptr);
             if (n_resp) {
                 ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, n_resp * n_p);
-                ts.lam4.assign((size_t)nb * max_points * n_resp * n_p, 0.0);
+                ts.lam4.resize((size_t)nb * max_points * n_resp * n_p);
                 ts.lam_rows.assign((size_t)nb * max_points, nullptr);
             }
             ts.SDrho = std::make_shared<Matrix>("SDrho", nsd, max_points);
@@ -1827,31 +1855,35 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             ts.SDgz = std::make_shared<Matrix>("SDgz", gsd, max_points);
             ts.SDgam = std::make_shared<Matrix>("SDgam", gsd, max_points);
             ts.SDtau = std::make_shared<Matrix>("SDtau", tsd, max_points);
-            ts.vals1.assign((size_t)n_d1 * ne1 * max_points, 0.0);
-            ts.vals2.assign((size_t)n_d2 * nval * max_points, 0.0);
-            ts.vec1.assign((size_t)6 * max_points, 0.0);
-            ts.pieces.assign((size_t)n_resp * tgtR, 0.0);
-            ts.dstr.assign((size_t)n_resp * strR, 0.0);
-            ts.trial.assign((size_t)2 * ngR * max_points, 0.0);
-            ts.rcoef.assign((size_t)((ansatz >= 2) ? 11 : 9) * max_points, 0.0);
-            ts.ucar.assign((size_t)nb * max_points * n_slots * nact, 0.0);
-            ts.accE.assign((size_t)ntargets * strD, 0.0);
-            ts.accPS.assign((size_t)n_resp * strP, 0.0);
-            ts.accD.assign((size_t)ntargets * tgtD, 0.0);
-            ts.accP.assign((size_t)n_resp * tgtP, 0.0);
-            ts.R.assign((size_t)n_resp * stride_R, 0.0);
-            ts.R2.assign((size_t)n_resp * 3 * stride_R, 0.0);
-            ts.I.assign((size_t)ntargets * max_points, 0.0);
+            ts.vals1.resize((size_t)n_d1 * ne1 * max_points);
+            ts.vals2.resize((size_t)n_d2 * nval * max_points);
+            ts.vec1.resize((size_t)6 * max_points);
+            ts.pieces.resize((size_t)n_resp * tgtR);
+            ts.dstr.resize((size_t)n_resp * strR);
+            ts.trial.resize((size_t)2 * ngR * max_points);
+            ts.rcoef.resize((size_t)((ansatz >= 2) ? 11 : 9) * max_points);
+            ts.ucar.resize((size_t)nb * max_points * n_slots * nact);
+            ts.accE.resize((size_t)ntargets * strD);
+            ts.accPS.resize((size_t)n_resp * strP);
+            ts.accD.resize((size_t)ntargets * tgtD);
+            ts.accP.resize((size_t)n_resp * tgtP);
+            ts.R.resize((size_t)n_resp * stride_R);
+            ts.R2.resize((size_t)n_resp * 3 * stride_R);
+            ts.I.resize((size_t)ntargets * max_points);
             ts.TA = std::make_shared<Matrix>("TA", max_points, n_p);
             ts.tC = std::make_shared<Matrix>("tC", max_points, n_p);
             ts.U1 = std::make_shared<Matrix>("U1", max_points, max_functions);
             ts.Q = std::make_shared<Matrix>("Q", hpts, n_p);
             ts.Q2 = std::make_shared<Matrix>("Q2", hpts, n_p);
             ts.T2 = std::make_shared<Matrix>("T2", hpts, max_functions);
-            ts.colsum.assign(max_functions, 0.0);
-            ts.dw.assign((size_t)3 * natom, 0.0);
+            ts.colsum.resize(max_functions);
+            ts.dw.resize((size_t)3 * natom);
             ts.G.resize(ntargets);
             for (int t = 0; t < ntargets; ++t) ts.G[t] = std::make_shared<Matrix>("G Temp", natom, 3);
+        });
+        // The functional workers are built by the calling thread.
+        for (int th = 0; th < num_threads_; ++th) {
+            auto& ts = sc.threads[th];
             // With the exchange split off, the pair workers evaluate the correlation part
             // and the exchange worker every string at the sweep's highest derivative.
             SuperFunctional& pair_functional = split_exchange() ? *c_functional_ : *functional_;
@@ -1871,6 +1903,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                 build_exchange_strings(*x_functional_, ansatz, n_d2 ? 2 : 1, v.n_strings, max_points, ts.bin_x,
                                        ts.bworker_x, ts.xstrings);
         }
+        sc.shape = shape;
     }
 
     const std::vector<double> core_occ(Ncore, 1.0);

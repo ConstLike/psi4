@@ -723,10 +723,10 @@ class MappedBlob {
     // Bytes [lo, min(hi, n_)) of the blob in a heap buffer followed by 8 zero bytes (the
     // varint decoders read 8 bytes past a region): parallel pread from the file, or a copy
     // of a heap blob. Called outside a parallel region.
-    std::vector<uint8_t, DefaultInitAllocator<uint8_t>> read(uint64_t lo, uint64_t hi) const {
+    UninitVector<uint8_t> read(uint64_t lo, uint64_t hi) const {
         hi = std::min<uint64_t>(hi, n_);
         if (hi <= lo) hi = lo;
-        std::vector<uint8_t, DefaultInitAllocator<uint8_t>> buf(hi - lo + 8);
+        UninitVector<uint8_t> buf(hi - lo + 8);
         std::fill_n(buf.data() + (hi - lo), 8, uint8_t{0});
         if (hi == lo) return buf;
 #ifndef _MSC_VER
@@ -1021,7 +1021,7 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
     blob->overlay(r);
 }
 
-std::vector<uint8_t, DefaultInitAllocator<uint8_t>> CatalogFile::read_bytes(uint64_t lo, uint64_t hi) const {
+UninitVector<uint8_t> CatalogFile::read_bytes(uint64_t lo, uint64_t hi) const {
     return blob->read(lo, hi);
 }
 
@@ -1249,13 +1249,13 @@ void decode_lz_column(const uint8_t* data, uint64_t& off_io, long long rows, boo
 template <class T>
 uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long rows, bool shift,
                                 long long lo, long long hi,
-                                std::vector<T, DefaultInitAllocator<T>>& out) {
+                                UninitVector<T>& out) {
     if (lo == 0) {
         out.resize(static_cast<size_t>(hi));
         decode_lz_column(base, off, rows, shift, hi, false, out.data());
         return off;
     }
-    std::vector<T, DefaultInitAllocator<T>> col(static_cast<size_t>(hi));
+    UninitVector<T> col(static_cast<size_t>(hi));
     decode_lz_column(base, off, rows, shift, hi, false, col.data());
     out.assign(col.begin() + lo, col.end());
     return off;
@@ -1287,7 +1287,7 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
         SelectorColumns* out;
         uint64_t  end;                // value column end as decoded
         int       n_index;
-        std::vector<uint8_t, DefaultInitAllocator<uint8_t>> src;
+        UninitVector<uint8_t> src;
     };
     // Index ids lie in [0, n_index), value ids in [0, n_value): an index column is held in
     // uint16 when n_index fits it, a value column in int64 only when n_value exceeds uint32.

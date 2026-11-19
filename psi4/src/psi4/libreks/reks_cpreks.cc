@@ -2307,7 +2307,7 @@ class DfRowJK final : public RowJK {
 
    private:
     // Vector of doubles whose resize leaves the elements uninitialized; zeroed() fills them.
-    using Doubles = std::vector<double, studio::DefaultInitAllocator<double>>;
+    using Doubles = studio::UninitVector<double>;
     // A block operand addressed by the window row o, at base + (o - first) o_stride: W as
     // the (nso x nQ) matrix of the column o, H[n][o][q] of the block (ld n_o nQ, stride nQ)
     // or W_[o][n][Q] of the cache (ld naux, stride nso naux, base at column Q0); Tw as

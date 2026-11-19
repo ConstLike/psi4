@@ -535,15 +535,19 @@ struct DefaultInitAllocator {
     bool operator==(const DefaultInitAllocator<U>&) const noexcept { return true; }
 };
 
+/// Vector whose resize leaves the elements uninitialized (DefaultInitAllocator).
+template <class T>
+using UninitVector = std::vector<T, DefaultInitAllocator<T>>;
+
 /// Decoded rows of one selector column pair: row t joins index id index_at(t) to value
 /// id value_at(t). Index ids are held in index16 when the file's index pool count fits
 /// uint16 (narrow), else in index32; value ids in value64 when the value pool count
 /// exceeds the uint32 range (wide), else in value32.
 struct SelectorColumns {
-    std::vector<uint16_t, DefaultInitAllocator<uint16_t>> index16;
-    std::vector<int, DefaultInitAllocator<int>>           index32;
-    std::vector<uint32_t, DefaultInitAllocator<uint32_t>> value32;
-    std::vector<int64_t, DefaultInitAllocator<int64_t>>   value64;
+    UninitVector<uint16_t> index16;
+    UninitVector<int>      index32;
+    UninitVector<uint32_t> value32;
+    UninitVector<int64_t>  value64;
     bool narrow = false;
     bool wide = false;
     int index_at(int64_t t) const { return narrow ? index16[t] : index32[t]; }
@@ -877,7 +881,7 @@ struct CatalogFile {
     void prefetch(Need need, int file_sector, std::span<const int> file_K = {}) const;
     /// Bytes [lo, hi) of the blob in a heap buffer followed by 8 zero bytes, read with
     /// parallel pread. Called outside a parallel region.
-    std::vector<uint8_t, DefaultInitAllocator<uint8_t>> read_bytes(uint64_t lo, uint64_t hi) const;
+    UninitVector<uint8_t> read_bytes(uint64_t lo, uint64_t hi) const;
 
     /// An empty pool is stored at offset 0 and reads as null.
     template <class T>
