@@ -73,6 +73,9 @@ constexpr double SI_GHOST_WINDOW = 100.0;
 /// triangle: p nact - p (p - 1) / 2 + (q - p).
 inline int pair_index(int p, int q, int nact) { return p * nact - p * (p - 1) / 2 + (q - p); }
 
+/// Number of symmetric pairs (p, q), p <= q, of nact orbitals: nact (nact + 1) / 2.
+inline int packed_pair_count(int nact) { return nact * (nact + 1) / 2; }
+
 /// Symmetric n x n block A (row-major) of the span coordinates v: A_pq = A_qp = v[pair_index(p, q, n) * stride].
 inline void span_to_block(const double* v, int stride, int n, double* A) {
     size_t b = 0;

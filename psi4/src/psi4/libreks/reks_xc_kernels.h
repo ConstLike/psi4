@@ -1253,102 +1253,181 @@ inline void classes_from_strings(int npoints, int nact, int ng, int max_points, 
                 stride);
 }
 
-/// Adds weight x the per-spin values of one microstate to the string rows of its two spins:
-/// dst_a[g] += weight src_a[g], then dst_b[g] += weight src_b[g], for ng slices (dst rows
-/// of max_points, src slices given per g; dst_a and dst_b may be the same row).
+/// Adds weight x the per-spin values of one microstate and, when given, the per-spin
+/// increments to the string rows of its two spins, one pass per row:
+///   dst_a[g] += weight src_a[g] + add_a[g],   dst_b likewise,
+/// for ng slices (dst rows of max_points, src and add slices given per g; dst_a and dst_b
+/// may be the same row). With add given, weight == 0 skips the src part.
 inline void accumulate_string_pair(int npoints, int ng, int max_points, double weight, const double* const* src_a,
-                                   const double* const* src_b, double* dst_a, double* dst_b) {
-    for (int g = 0; g < ng; ++g) {
-        double* da = dst_a + (size_t)g * max_points;
-        const double* sa = src_a[g];
-        for (int P = 0; P < npoints; ++P) da[P] += weight * sa[P];
-        double* db = dst_b + (size_t)g * max_points;
-        const double* sb = src_b[g];
-        for (int P = 0; P < npoints; ++P) db[P] += weight * sb[P];
-    }
-}
-
-/// Carrier factors of n carrier aggregates on a block, one DGEMM per basis channel: with
-/// the aggregates A_k (nact x nact, active index) stacked as Astack [(k, q)][p],
-///   U[P][slot + (k, q)] = sum_p chi_P[p] A_k[q][p]   (Ux, Uy, Uz likewise with grad chi, GGA only),
-/// so every per-point carrier contraction below is O(nact) instead of O(nact^2). chi rows
-/// are the block's MO values over the occupied window (row stride n_p, active columns from
-/// Ncore); the factor tables U[g] have row stride ldu and the carriers land at slots
-/// [slot, slot + n) of every row.
-inline void carrier_factors(int npoints, int Ncore, int n_p, int nact, int ansatz, int n, const double* Astack,
-                            double** chi, double** chix, double** chiy, double** chiz, double* const* U, int ldu,
-                            int slot) {
-    if (n == 0) return;
-    const int nq = n * nact;
-    const size_t off = (size_t)slot * nact;
-    double* A = const_cast<double*>(Astack);
-    C_DGEMM('N', 'T', npoints, nq, nact, 1.0, chi[0] + Ncore, n_p, A, nact, 0.0, U[0] + off, ldu);
-    if (ansatz >= 1) {
-        C_DGEMM('N', 'T', npoints, nq, nact, 1.0, chix[0] + Ncore, n_p, A, nact, 0.0, U[1] + off, ldu);
-        C_DGEMM('N', 'T', npoints, nq, nact, 1.0, chiy[0] + Ncore, n_p, A, nact, 0.0, U[2] + off, ldu);
-        C_DGEMM('N', 'T', npoints, nq, nact, 1.0, chiz[0] + Ncore, n_p, A, nact, 0.0, U[3] + off, ldu);
-    }
-}
-
-/// The factor rows of one carrier at point P: u + P * ldu (carrier_factors layout, nact
-/// entries), per channel.
-struct CarrierRows {
-    const double* u = nullptr;
-    const double* ux = nullptr;
-    const double* uy = nullptr;
-    const double* uz = nullptr;
-    int ldu = 0;
-};
-
-/// Trial density of one (column, microstate, spin) on a block from the column's string
-/// trial row (strings_from_classes layout, ng slices of max_points) and carrier factors:
-///   rho = wl rho_s + sum_q u_q chi_q,   grad rho = wl grad rho_s + 2 sum_q u_q grad chi_q,
-///   t = wl t_s + sum_q u^d_q grad_d chi_q   (meta-GGA, summed over d)
-/// with u_q = sum_p A_qp chi_p and u^d_q = sum_p A_qp grad_d chi_p the carrier's rows of
-/// carrier_factors (A symmetric), the first part only for wl != 0 (ds may be null then),
-/// the second only when cr.u is set. tr receives ng = coef_channel_count(ansatz) slices of
-/// max_points (value, x, y, z, t).
-inline void assemble_trial_density(int npoints, int Ncore, int nact, int ansatz, int max_points, double wl,
-                                   const double* ds, const CarrierRows& cr, double** chi, double** chix,
-                                   double** chiy, double** chiz, double* tr) {
-    const int ng = coef_channel_count(ansatz);
-    for (int g = 0; g < ng; ++g) {
-        double* t = tr + (size_t)g * max_points;
-        if (wl != 0.0) {
-            const double* d = ds + (size_t)g * max_points;
-            for (int P = 0; P < npoints; ++P) t[P] = wl * d[P];
+                                   const double* const* src_b, double* dst_a, double* dst_b,
+                                   const double* const* add_a = nullptr, const double* const* add_b = nullptr) {
+    auto row = [&](double* d, const double* s, const double* a) {
+        if (!a) {
+            for (int P = 0; P < npoints; ++P) d[P] += weight * s[P];
+        } else if (weight == 0.0) {
+            for (int P = 0; P < npoints; ++P) d[P] += a[P];
         } else {
-            std::fill(t, t + npoints, 0.0);
+            for (int P = 0; P < npoints; ++P) {
+                d[P] += weight * s[P];
+                d[P] += a[P];
+            }
+        }
+    };
+    for (int g = 0; g < ng; ++g) {
+        row(dst_a + (size_t)g * max_points, src_a[g], add_a ? add_a[g] : nullptr);
+        row(dst_b + (size_t)g * max_points, src_b[g], add_b ? add_b[g] : nullptr);
+    }
+}
+
+/// Packed products of the active MO values on a block, X [(p, q)][g][npoints], p <= q in
+/// reks::pair_index order (row stride ng npoints, ng = coef_channel_count(ansatz)). A
+/// symmetric aggregate A (packed as Apack) gives its carrier trial density
+/// sum_(pq) Apack[(pq)] X[(pq)][g][P]:
+///   rho     = <A, chi chi^T>:                     X = chi_p^2 (p = q),  2 chi_p chi_q (p < q)
+///   grad_d  = <A, chi d_d chi^T + d_d chi chi^T>: X = 2 chi_p d_d chi_p,  2 (chi_p d_d chi_q + chi_q d_d chi_p)
+///   t       = <A, sum_d d_d chi d_d chi^T>:       X = sum_d (d_d chi_p)^2,  2 sum_d d_d chi_p d_d chi_q
+/// chi rows are the block's MO values (active columns from Ncore).
+inline void carrier_products(int npoints, int Ncore, int nact, int ansatz, double** chi, double** chix,
+                             double** chiy, double** chiz, double* X) {
+    const size_t ldx = (size_t)coef_channel_count(ansatz) * npoints;
+    const size_t n1 = npoints, n2 = 2 * (size_t)npoints, n3 = 3 * (size_t)npoints, n4 = 4 * (size_t)npoints;
+    for (int P = 0; P < npoints; ++P) {
+        const double* c = chi[P] + Ncore;
+        double* x = X + P;
+        if (ansatz < 1) {
+            for (int p = 0; p < nact; ++p) {
+                x[0] = c[p] * c[p];
+                x += ldx;
+                for (int q = p + 1; q < nact; ++q, x += ldx) x[0] = 2.0 * c[p] * c[q];
+            }
+            continue;
+        }
+        const double* cx = chix[P] + Ncore;
+        const double* cy = chiy[P] + Ncore;
+        const double* cz = chiz[P] + Ncore;
+        for (int p = 0; p < nact; ++p) {
+            x[0] = c[p] * c[p];
+            x[n1] = 2.0 * c[p] * cx[p];
+            x[n2] = 2.0 * c[p] * cy[p];
+            x[n3] = 2.0 * c[p] * cz[p];
+            if (ansatz >= 2) x[n4] = cx[p] * cx[p] + cy[p] * cy[p] + cz[p] * cz[p];
+            x += ldx;
+            for (int q = p + 1; q < nact; ++q, x += ldx) {
+                x[0] = 2.0 * c[p] * c[q];
+                x[n1] = 2.0 * (c[p] * cx[q] + c[q] * cx[p]);
+                x[n2] = 2.0 * (c[p] * cy[q] + c[q] * cy[p]);
+                x[n3] = 2.0 * (c[p] * cz[q] + c[q] * cz[p]);
+                if (ansatz >= 2) x[n4] = 2.0 * (cx[p] * cx[q] + cy[p] * cy[q] + cz[p] * cz[q]);
+            }
         }
     }
-    if (!cr.u) return;
+}
+
+/// Carrier trial densities of n packed aggregates (Apack rows of npk entries) on a block,
+/// one DGEMM over the carrier_products table X:
+///   TC[k][g][P] = sum_(pq) Apack[k][(pq)] X[(pq)][g][P]   (row stride ng npoints).
+inline void carrier_trials(int n, int npk, int ng, int npoints, const double* Apack, const double* X, double* TC) {
+    if (n == 0) return;
+    const int ld = ng * npoints;
+    C_DGEMM('N', 'N', n, ld, npk, 1.0, const_cast<double*>(Apack), npk, const_cast<double*>(X), ld, 0.0, TC, ld);
+}
+
+/// Point-major carrier matrices of one target on a block from the coefficient rows F of its
+/// n carriers (carrier_trials layout) and their packed aggregates, one DGEMM:
+///   M[g][P][(pq)] = sum_k F[k][g][P] Apack[k][(pq)],   i.e. M_g(P) = sum_k f^k_g(P) A^k.
+inline void carrier_matrices(int n, int npk, int ng, int npoints, const double* F, const double* Apack, double* M) {
+    const int ld = ng * npoints;
+    C_DGEMM('T', 'N', ld, npk, n, 1.0, const_cast<double*>(F), ld, const_cast<double*>(Apack), npk, 0.0, M, npk);
+}
+
+/// Carrier terms of one target on a block from its carrier_matrices M (symmetric, packed):
+///   R_q    += sum_p M_0,qp chi_p + sum_d M_d,qp d_d chi_p
+///   R2_d,q += sum_p M_d,qp chi_p (+ sum_p M_t,qp d_d chi_p, meta-GGA)
+/// R [npoints][nact]; R2 three such tables at stride stride_R (GGA and above). Channels of
+/// M: 0, then x, y, z (GGA), then t (meta-GGA).
+inline void carrier_unpack(int npoints, int Ncore, int nact, int ansatz, int npk, const double* __restrict__ M,
+                           double** chi, double** chix, double** chiy, double** chiz, double* __restrict__ R,
+                           double* __restrict__ R2, size_t stride_R) {
     for (int P = 0; P < npoints; ++P) {
-        const double* ch = chi[P] + Ncore;
-        const double* u = cr.u + (size_t)P * cr.ldu;
-        double r = 0.0;
-        for (int q = 0; q < nact; ++q) r += u[q] * ch[q];
-        tr[P] += r;
-        if (ansatz >= 1) {
-            const double* cx = chix[P] + Ncore;
-            const double* cy = chiy[P] + Ncore;
-            const double* cz = chiz[P] + Ncore;
-            double rx = 0.0, ry = 0.0, rz = 0.0;
-            for (int q = 0; q < nact; ++q) {
-                rx += u[q] * cx[q];
-                ry += u[q] * cy[q];
-                rz += u[q] * cz[q];
+        const double* c = chi[P] + Ncore;
+        const double* __restrict__ m0 = M + (size_t)P * npk;
+        double* __restrict__ Rq = R + (size_t)P * nact;
+        if (ansatz < 1) {
+            for (int p = 0, k = 0; p < nact; ++p) {
+                Rq[p] += m0[k++] * c[p];
+                for (int q = p + 1; q < nact; ++q, ++k) {
+                    Rq[q] += m0[k] * c[p];
+                    Rq[p] += m0[k] * c[q];
+                }
             }
-            tr[max_points + P] += 2.0 * rx;
-            tr[2 * max_points + P] += 2.0 * ry;
-            tr[3 * max_points + P] += 2.0 * rz;
-            if (ansatz >= 2) {
-                const double* ux = cr.ux + (size_t)P * cr.ldu;
-                const double* uy = cr.uy + (size_t)P * cr.ldu;
-                const double* uz = cr.uz + (size_t)P * cr.ldu;
-                double rt = 0.0;
-                for (int q = 0; q < nact; ++q) rt += ux[q] * cx[q] + uy[q] * cy[q] + uz[q] * cz[q];
-                tr[4 * max_points + P] += rt;
+            continue;
+        }
+        const double* cx = chix[P] + Ncore;
+        const double* cy = chiy[P] + Ncore;
+        const double* cz = chiz[P] + Ncore;
+        const double* __restrict__ mx = M + ((size_t)npoints + P) * npk;
+        const double* __restrict__ my = M + (2 * (size_t)npoints + P) * npk;
+        const double* __restrict__ mz = M + (3 * (size_t)npoints + P) * npk;
+        double* __restrict__ R2x = R2 + (size_t)P * nact;
+        double* __restrict__ R2y = R2x + stride_R;
+        double* __restrict__ R2z = R2y + stride_R;
+        for (int p = 0, k = 0; p < nact; ++p) {
+            Rq[p] += m0[k] * c[p] + mx[k] * cx[p] + my[k] * cy[p] + mz[k] * cz[p];
+            R2x[p] += mx[k] * c[p];
+            R2y[p] += my[k] * c[p];
+            R2z[p] += mz[k] * c[p];
+            ++k;
+            for (int q = p + 1; q < nact; ++q, ++k) {
+                Rq[q] += m0[k] * c[p] + mx[k] * cx[p] + my[k] * cy[p] + mz[k] * cz[p];
+                R2x[q] += mx[k] * c[p];
+                R2y[q] += my[k] * c[p];
+                R2z[q] += mz[k] * c[p];
+                Rq[p] += m0[k] * c[q] + mx[k] * cx[q] + my[k] * cy[q] + mz[k] * cz[q];
+                R2x[p] += mx[k] * c[q];
+                R2y[p] += my[k] * c[q];
+                R2z[p] += mz[k] * c[q];
             }
+        }
+        if (ansatz < 2) continue;
+        const double* __restrict__ mt = M + (4 * (size_t)npoints + P) * npk;
+        for (int p = 0, k = 0; p < nact; ++p) {
+            R2x[p] += mt[k] * cx[p];
+            R2y[p] += mt[k] * cy[p];
+            R2z[p] += mt[k] * cz[p];
+            ++k;
+            for (int q = p + 1; q < nact; ++q, ++k) {
+                R2x[q] += mt[k] * cx[p];
+                R2y[q] += mt[k] * cy[p];
+                R2z[q] += mt[k] * cz[p];
+                R2x[p] += mt[k] * cx[q];
+                R2y[p] += mt[k] * cy[q];
+                R2z[p] += mt[k] * cz[q];
+            }
+        }
+    }
+}
+
+/// Trial density of one (column, microstate, spin) on a block from the column's string
+/// trial row ds (strings_from_classes layout, ng slices of max_points) and the carrier's
+/// carrier_trials row tc (ng slices of npoints):
+///   tr[g] = wl ds[g] + tc[g],
+/// the first part only for wl != 0 (ds may be null then), the second only for tc set. tr
+/// receives ng slices of max_points (value, x, y, z, t).
+inline void assemble_trial_density(int npoints, int ng, int max_points, double wl, const double* ds,
+                                   const double* tc, double* tr) {
+    for (int g = 0; g < ng; ++g) {
+        double* t = tr + (size_t)g * max_points;
+        const double* c = tc ? tc + (size_t)g * npoints : nullptr;
+        if (wl != 0.0) {
+            const double* d = ds + (size_t)g * max_points;
+            if (c)
+                for (int P = 0; P < npoints; ++P) t[P] = wl * d[P] + c[P];
+            else
+                for (int P = 0; P < npoints; ++P) t[P] = wl * d[P];
+        } else if (c) {
+            std::copy(c, c + npoints, t);
+        } else {
+            std::fill(t, t + npoints, 0.0);
         }
     }
 }

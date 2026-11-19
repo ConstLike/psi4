@@ -334,8 +334,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             const auto& s = ms_xc->gradient_split();
             outfile->Printf(
                 "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d1=%.2f xc_d2=%.2f "
-                "energy=%.2f response=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
-                s.prologue, s.strings, s.xc_d1, s.xc_d2, s.energy, s.response, s.contract, s.weights, s.xc_x);
+                "energy=%.2f response=%.2f carriers=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
+                s.prologue, s.strings, s.xc_d1, s.xc_d2, s.energy, s.response, s.carriers, s.contract, s.weights,
+                s.xc_x);
         }
         if (!own_xc) wfn->release_microstate_xc();
     }

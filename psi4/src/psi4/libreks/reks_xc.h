@@ -282,12 +282,14 @@ class MicrostateXC {
     /// Wall time of the gradient sweep's block phases summed over threads (seconds):
     /// the prologue (collocation at hessian level, chi), the string densities, the
     /// functional at first and second derivative level, the exchange part per string
-    /// when it is split off, the energy term over the microstates, the response terms
-    /// over the responding pairs, the class folds with the per-target contractions and
-    /// binning, and the partition-weight response.
+    /// when it is split off, the energy term (the GGA energy-term vectors and the targets
+    /// not responding on the microstate), the response terms over the responding pairs
+    /// (with their energy term), the carrier products, trial densities, matrices and
+    /// rows, the class folds with the per-target contractions and binning, and the
+    /// partition-weight response.
     struct GradientSplit {
         double prologue = 0.0, strings = 0.0, xc_d1 = 0.0, xc_d2 = 0.0, xc_x = 0.0, energy = 0.0,
-               response = 0.0, contract = 0.0, weights = 0.0;
+               response = 0.0, carriers = 0.0, contract = 0.0, weights = 0.0;
     };
     const GradientSplit& gradient_split() const { return gx_split_; }
 
@@ -423,7 +425,7 @@ class MicrostateXC {
             int chunk_memo = -1; ///< keys per batched call of the memo worker; 0 when n_memo == 0
             int n_keys = -1;     ///< pattern sweep: keys of one key batch (sizes the eval slab and S)
             int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices (sizes the projection work)
-            int n_slots = -1;    ///< response sweep: carrier factor slots of one microstate range
+            int n_slots = -1;    ///< response sweep: carrier slots of one microstate range
             int n_rows = -1;     ///< pattern sweep: MO rows of one row pattern (n_p); 0 when none asks for rows
             int win_lo = -1;     ///< response sweep: first occupied MO of the window (OccupiedWindow)
             int win_n = -1;      ///< response sweep: occupied MOs in the window
@@ -476,9 +478,10 @@ class MicrostateXC {
             /// Response sweep: string trial densities per column [ncols][n_strings][ng]
             /// [max_points], the string coefficient accumulators of the same shape, one
             /// (L, column) pair's carrier-bearing trial densities [2][ng][max_points], the
-            /// quadrature weight screened for one microstate [max_points], and the carrier
-            /// factors of one microstate range [nb][max_points][n_slots x nact].
-            Doubles dstr, accs, trial, w_eff, ucar;
+            /// quadrature weight screened for one microstate [max_points], the packed active
+            /// products of the block [nact (nact + 1) / 2][ng][npoints] and the carrier trial
+            /// densities of one microstate range [n_slots][ng][npoints].
+            Doubles dstr, accs, trial, w_eff, xcar, tcar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
             /// [n_keys][ne][npoints] (first derivatives of the key batch).
@@ -521,7 +524,7 @@ class MicrostateXC {
             int chunk_d2 = -1;   ///< pairs per batched call of the deriv-2 worker; 0 when n_d2 == 0
             int ntargets = -1;
             int n_resp = -1;     ///< targets carrying a response column
-            int n_slots = -1;    ///< carrier factor slots of one microstate range
+            int n_slots = -1;    ///< carrier slots of one microstate range
             int max_points = -1;
             int max_functions = -1;
             int ansatz = -1;
@@ -560,15 +563,18 @@ class MicrostateXC {
             /// Response pieces per responding target [n_resp][1+nact][ng][max_points], the
             /// string trial densities built from them [n_resp][n_strings][ng][max_points], one
             /// (target, L) trial density [2][ng][max_points], its coefficients (sD^a, sD^b,
-            /// vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points], the carrier factors of one
-            /// microstate range [nb][max_points][n_slots x nact]; ng the coefficient channels
-            /// (1, 4, or 5 with t), nb the basis channels (1 or 4).
-            Doubles pieces, dstr, trial, rcoef, ucar;
+            /// vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points]; the packed active products
+            /// of the block [npk][ng][npoints] (npk = nact (nact + 1) / 2), the carrier slots of
+            /// one microstate range [n_slots][ng][npoints] (trial density, then coefficient
+            /// row), the carrier matrices of one target [ng][npoints][npk] and the coefficient
+            /// rows of one microstate [2][ng][npoints]; ng the coefficient channels (1, 4, or 5
+            /// with t).
+            Doubles pieces, dstr, trial, rcoef, xcar, tcar, mcar, fcar;
             /// String accumulators: base-density family per target [ntargets][n_strings][ng]
             /// [max_points], response-density family per responding target [n_resp][n_strings]
             /// [ng][max_points]; their class folds accD [ntargets][1+nact][ng][max_points] and
-            /// accP [n_resp][1+nact][ng][max_points]; carrier factors [n_resp][max_points][nact]
-            /// and [n_resp][3][max_points][nact]; partition-weight integrand per target
+            /// accP [n_resp][1+nact][ng][max_points]; carrier rows R [n_resp][max_points][nact]
+            /// and R2 [n_resp][3][max_points][nact]; partition-weight integrand per target
             /// [ntargets][max_points].
             Doubles accE, accPS, accD, accP, R, R2, I;
             /// Per-target contraction work: term-1 factors and U, term-2 stacks and T2.

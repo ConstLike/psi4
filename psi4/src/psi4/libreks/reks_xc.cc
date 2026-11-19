@@ -214,6 +214,10 @@ void resolve_response_column(const ResponseColumn& col, int n_micro, int nbf, in
                                "and a nact x nact block.");
         const size_t slot = 2 * (size_t)car.L + car.spin;
         if (A_of[slot]) throw PSIEXCEPTION(std::string(who) + ": one carrier aggregate per (column, L, spin).");
+        for (int p = 0; p < nact; ++p)
+            for (int q = p + 1; q < nact; ++q)
+                if (car.A[(size_t)p * nact + q] != car.A[(size_t)q * nact + p])
+                    throw PSIEXCEPTION(std::string(who) + ": a carrier aggregate must be symmetric.");
         A_of[slot] = car.A.data();
     }
     for (int L = 0; L < n_micro; ++L) {
@@ -223,43 +227,40 @@ void resolve_response_column(const ResponseColumn& col, int n_micro, int nbf, in
     }
 }
 
-/// The carriers of one column in sweep order (L_use order, alpha before beta): the stacked
-/// aggregates Astack [(k, q)][p] of carrier_factors, the carrier index of every (L, spin)
-/// slot (-1: none) and the prefix count cum[j] of carriers on the first j microstates of
-/// L_use.
+/// The carriers of one column in sweep order (L_use order, alpha before beta): the
+/// aggregate of every carrier, the carrier index of every (L, spin) slot (-1: none) and the
+/// prefix count cum[j] of carriers on the first j microstates of L_use.
 struct CarrierPlan {
-    std::vector<double> Astack;
+    std::vector<const double*> A;
     std::vector<int> index;
     std::vector<int> cum;
 };
 
 CarrierPlan plan_carriers(const SetView& v, const std::vector<const double*>& A_of) {
     CarrierPlan plan;
-    const size_t na2 = (size_t)v.nact * v.nact;
     plan.index.assign(2 * (size_t)v.n_micro, -1);
     plan.cum.assign(v.L_use.size() + 1, 0);
-    int n = 0;
     for (size_t j = 0; j < v.L_use.size(); ++j) {
         const int L = v.L_use[j];
         for (int s = 0; s < 2; ++s) {
             const double* A = A_of[2 * (size_t)L + s];
             if (!A) continue;
-            plan.index[2 * (size_t)L + s] = n++;
-            plan.Astack.insert(plan.Astack.end(), A, A + na2);
+            plan.index[2 * (size_t)L + s] = static_cast<int>(plan.A.size());
+            plan.A.push_back(A);
         }
-        plan.cum[j + 1] = n;
+        plan.cum[j + 1] = static_cast<int>(plan.A.size());
     }
     return plan;
 }
 
-/// Carrier factors are formed per range of consecutive L_use microstates holding at most
-/// this many carriers over all columns (one microstate at least), which bounds the
-/// per-thread factor tables to kCarrierSlots x nact doubles per point and channel.
-constexpr int kCarrierSlots = 128;
+/// Carrier trial densities are formed per range of consecutive L_use microstates holding at
+/// most this many carriers over all columns (one microstate at least), which bounds the
+/// per-thread carrier table to kCarrierSlots x ng doubles per point (ng coefficient channels).
+constexpr int kCarrierSlots = 512;
 
 /// Splits L_use into ranges [j0, j1) by the carrier prefix counts of every column; every
 /// range holds at most max_slots carriers in total unless a single microstate exceeds it.
-/// n_slots receives the largest carrier count of a range (the factor table width).
+/// n_slots receives the largest carrier count of a range (the carrier table height).
 std::vector<std::pair<int, int>> carrier_ranges(const std::vector<CarrierPlan>& plans, int n_use, int max_slots,
                                                 int& n_slots) {
     std::vector<std::pair<int, int>> ranges;
@@ -279,6 +280,71 @@ std::vector<std::pair<int, int>> carrier_ranges(const std::vector<CarrierPlan>& 
     }
     return ranges;
 }
+
+/// The carriers of a sweep's columns: the plan of every column, the ranges of L_use
+/// (carrier_ranges with kCarrierSlots; n_slots the largest range) and the packed aggregates
+/// (reks::block_to_span, npk entries) of every column's carriers in range order: range ri
+/// holds the slots [first[ri], first[ri + 1]) of Apack [slot][npk], column c's carriers of
+/// the range in sweep order from slot first[ri] + off[ri * ncols + c].
+struct CarrierSweep {
+    std::vector<CarrierPlan> plans;
+    std::vector<std::pair<int, int>> ranges;
+    int n_slots = 0;
+    int npk = 0;
+    std::vector<double> Apack;
+    std::vector<int> first, off;
+
+    CarrierSweep(const SetView& v, const std::vector<std::vector<const double*>>& A_of) {
+        for (const auto& A : A_of) plans.push_back(plan_carriers(v, A));
+        ranges = carrier_ranges(plans, static_cast<int>(v.L_use.size()), kCarrierSlots, n_slots);
+        npk = packed_pair_count(v.nact);
+        size_t total = 0;
+        for (const auto& p : plans) total += p.A.size();
+        Apack.resize(total * npk);
+        first.push_back(0);
+        double* dst = Apack.data();
+        for (const auto& rg : ranges) {
+            int n = 0;
+            for (const auto& p : plans) {
+                off.push_back(n);
+                for (int k = p.cum[rg.first]; k < p.cum[rg.second]; ++k, ++n, dst += npk)
+                    block_to_span(p.A[k], v.nact, dst, 1);
+            }
+            first.push_back(first.back() + n);
+        }
+    }
+    const double* range(size_t ri) const { return Apack.data() + (size_t)first[ri] * npk; }
+    int count(size_t ri) const { return first[ri + 1] - first[ri]; }
+    /// Carriers of column c in range ri, and the first of their slots within the range.
+    int count(size_t ri, size_t c) const {
+        return plans[c].cum[ranges[ri].second] - plans[c].cum[ranges[ri].first];
+    }
+    int offset(size_t ri, size_t c) const { return off[ri * plans.size() + c]; }
+};
+
+/// One thread's carrier table tcar [slot][ng][npoints] on a block: begin_range forms the
+/// carrier trial densities of range ri (carrier_trials over the block's carrier_products X);
+/// slot(c, L, s) is the row of carrier (c, L, s) in the current range, null when column c
+/// has no carrier there; row(o) the row of range slot o.
+struct CarrierCursor {
+    const CarrierSweep& sw;
+    double* tcar;
+    std::vector<int> slot_off;
+    size_t ldt = 0;
+
+    CarrierCursor(const CarrierSweep& s, double* t) : sw(s), tcar(t), slot_off(s.plans.size(), 0) {}
+    void begin_range(size_t ri, int ng, int npoints, const double* X) {
+        ldt = (size_t)ng * npoints;
+        const int j0 = sw.ranges[ri].first;
+        for (size_t c = 0; c < sw.plans.size(); ++c) slot_off[c] = sw.offset(ri, c) - sw.plans[c].cum[j0];
+        carrier_trials(sw.count(ri), sw.npk, ng, npoints, sw.range(ri), X, tcar);
+    }
+    double* slot(int c, int L, int s) const {
+        const int k = sw.plans[c].index[2 * (size_t)L + s];
+        return (k >= 0) ? tcar + (size_t)(slot_off[c] + k) * ldt : nullptr;
+    }
+    double* row(int o) const { return tcar + (size_t)o * ldt; }
+};
 
 /// The block's string densities: core partial sums once (the square-gradient sum
 /// raw), then every distinct string, or only the strings listed in ids (tau = 0.5 x the
@@ -618,7 +684,8 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
             ts.accs.resize((size_t)ncols * shape.n_strings * ng * max_points);
             ts.trial.resize((size_t)2 * ng * max_points);
             ts.w_eff.resize((size_t)max_points);
-            ts.ucar.resize((size_t)nb * max_points * shape.n_slots * nact);
+            ts.xcar.resize(shape.n_slots ? (size_t)packed_pair_count(nact) * ng * max_points : 0);
+            ts.tcar.resize((size_t)shape.n_slots * ng * max_points);
             ts.eval_slab.resize((size_t)shape.n_eval * nslices * max_points);
         } else {
             ts.eval_slab.resize((size_t)shape.n_keys * ne * max_points);
@@ -665,7 +732,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     sc.shape = shape;
 
     // Footprint of one thread's scratch, by group: the per-block point tables (chi, string
-    // densities, class coefficients, trials, carrier factors, projection work) and the
+    // densities, class coefficients, trials, carrier products and trials, projection work) and the
     // functional slabs and workers (inputs, outputs, exchange table). Nothing AO-sized is
     // per thread.
     const auto& t0 = sc.threads[0];
@@ -682,7 +749,7 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
                           (t0.core_work ? t0.core_work->doubles() : (size_t)0) + mat(t0.Q4) + mat(t0.phi4) +
                           mat(t0.wa) +
                           vec(t0.pieces) + vec(t0.acc) + vec(t0.dstr) + vec(t0.accs) + vec(t0.trial) +
-                          vec(t0.w_eff) + vec(t0.ucar) + vec(t0.S) + mat(t0.T) + mat(t0.Vloc);
+                          vec(t0.w_eff) + vec(t0.xcar) + vec(t0.tcar) + vec(t0.S) + mat(t0.T) + mat(t0.Vloc);
     auto kernel = [&](const KernelWorker& kw) { return bin(kw.bin) + worker(kw.worker); };
     const size_t xc = vec(t0.eval_slab) + kernel(t0.kw) + kernel(t0.kw_memo) + kernel(t0.kw_x) +
                       (t0.xstrings ? t0.xstrings->table.size() : 0);
@@ -750,7 +817,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const int Ncore = set.Ncore;
     const int nact = set.nact;
     const int n_p = Ncore + nact;
-    const int npair = nact * (nact + 1) / 2;
+    const int npair = packed_pair_count(nact);
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
     const bool shared_core = shared_core_rows(Ncore, ansatz);
@@ -1321,8 +1388,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
     const size_t nblocks = grid_->blocks().size();
-    const int nb = basis_channel_count(ansatz);  // basis channels: phi (+ grad phi)
-    const int ng = coef_channel_count(ansatz);   // point coefficients per class: a0 (+ ax, ay, az) (+ a_t)
+    const int ng = coef_channel_count(ansatz);  // point coefficients per class: a0 (+ ax, ay, az) (+ a_t)
 
     rows.assign(ncols, nullptr);
     for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", win_n, nmo);
@@ -1338,11 +1404,8 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
         resolve_response_column(cols[c], n_micro, nbf_, n_p, nact, who, A_of[c], pair_on[c], L_on, has_Z[c]);
     const SetView v = view_set(set, nbf_, &L_on, who);
     if (v.L_use.empty()) return;
-    const int n_use = static_cast<int>(v.L_use.size());
-    std::vector<CarrierPlan> plans(ncols);
-    for (int c = 0; c < ncols; ++c) plans[c] = plan_carriers(v, A_of[c]);
-    int n_slots = 0;
-    const std::vector<std::pair<int, int>> ranges = carrier_ranges(plans, n_use, kCarrierSlots, n_slots);
+    const CarrierSweep carriers(v, A_of);
+    const int n_slots = carriers.n_slots;
 
     std::vector<std::pair<int, int>> eval_pairs;
     const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
@@ -1445,12 +1508,11 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
         // t), then beta.
         double* trial = ts.trial.data();
         double* w_eff = ts.w_eff.data();
-        // Carrier factors of the current microstate range: nb channels of
-        // [max_points][n_slots x nact], the columns' carriers at consecutive slots.
-        const int ldu = n_slots * nact;
-        const size_t ucar_channel = (size_t)max_points * ldu;
-        double* ucar[4] = {ts.ucar.data(), nullptr, nullptr, nullptr};
-        for (int g = 1; g < nb; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
+        // Packed active products of the block [npk][ng][npoints] and the carrier trial
+        // densities of the current microstate range [slot][ng][npoints], the columns'
+        // carriers at consecutive slots.
+        double* xcar = ts.xcar.data();
+        CarrierCursor cur(carriers, ts.tcar.data());
         auto spin_values = [&](const double* base) {
             SpinPointValues sv;
             sv.rho = base;
@@ -1470,7 +1532,6 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
         std::vector<double*> eval_dst(n_eval);
         const std::vector<OutputRoute> eval_routes = kernel_slice_routes(nslices, eval_dst);
         const double* kslice[kNumKernelSlices] = {nullptr};
-        std::vector<int> slot_off(ncols, 0);
 
 #pragma omp for schedule(guided)
         for (size_t Q = 0; Q < nblocks; ++Q) {
@@ -1522,68 +1583,49 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
             split.pieces += seconds_since(mark);
             mark = std::chrono::steady_clock::now();
 
-            // Microstate-outer over ranges of L_use: the carrier factors of every column's
-            // carriers in the range first (one DGEMM per channel and column), then per
-            // microstate the kernel slices of L are read once. A (L, column) pair without a
-            // carrier reads the string trial rows of its two spins with the column weight as
-            // the kernel scale; a pair with a carrier assembles w rho_s + carrier per spin
-            // first. The pointwise kernel adds (a0, a) of each spin to the coefficient row of
-            // that spin's string.
-            size_t ri = 0;
-            for (int j = 0; j < n_use; ++j) {
-                if (ri < ranges.size() && j == ranges[ri].first) {
-                    int off = 0;
-                    for (int c = 0; c < ncols; ++c) {
-                        const CarrierPlan& plan = plans[c];
-                        const int k0 = plan.cum[j], n_c = plan.cum[ranges[ri].second] - k0;
-                        slot_off[c] = off - k0;
-                        carrier_factors(npoints, Ncore, n_p, nact, ansatz, n_c,
-                                        plan.Astack.data() + (size_t)k0 * nact * nact, chi, chix, chiy, chiz, ucar, ldu,
-                                        off);
-                        off += n_c;
-                    }
-                    ++ri;
-                }
-                const int L = v.L_use[j];
-                const KeyRef& kr = key_ref[v.key_of[L]];
-                const double* kbase = (kr.slab >= 0) ? memo->slab(kr.slab) + memo->block_offset[Q]
-                                                     : ts.eval_slab.data() + (size_t)kr.eval * nslices * npoints;
-                for (int s = 0; s < nslices; ++s)
-                    kslice[s] = kbase + (size_t)(kr.swapped ? kernel_slice_mirror(s) : s) * npoints;
-                const int sa = v.str_a[L], sb = v.str_b[L];
-                const SpinPointValues rho_a = sd.spin(sa, ansatz);
-                const SpinPointValues rho_b = sd.spin(sb, ansatz);
-                for (int P = 0; P < npoints; ++P)
-                    w_eff[P] = (rho_a.rho[P] + rho_b.rho[P] > cutoff) ? w[P] : 0.0;
+            // Microstate-outer over ranges of L_use: the packed active products of the block
+            // once, per range the carrier trial densities of every column's carriers in the
+            // range (one DGEMM over the range's packed aggregates), then per microstate the
+            // kernel slices of L are read once. A (L, column) pair without a carrier reads the
+            // string trial rows of its two spins with the column weight as the kernel scale; a
+            // pair with a carrier assembles w rho_s + carrier per spin first. The pointwise
+            // kernel adds (a0, a) of each spin to the coefficient row of that spin's string.
+            if (n_slots) carrier_products(npoints, Ncore, nact, ansatz, chi, chix, chiy, chiz, xcar);
+            for (size_t ri = 0; ri < carriers.ranges.size(); ++ri) {
+                cur.begin_range(ri, ng, npoints, xcar);
+                for (int j = carriers.ranges[ri].first; j < carriers.ranges[ri].second; ++j) {
+                    const int L = v.L_use[j];
+                    const KeyRef& kr = key_ref[v.key_of[L]];
+                    const double* kbase = (kr.slab >= 0) ? memo->slab(kr.slab) + memo->block_offset[Q]
+                                                         : ts.eval_slab.data() + (size_t)kr.eval * nslices * npoints;
+                    for (int s = 0; s < nslices; ++s)
+                        kslice[s] = kbase + (size_t)(kr.swapped ? kernel_slice_mirror(s) : s) * npoints;
+                    const int sa = v.str_a[L], sb = v.str_b[L];
+                    const SpinPointValues rho_a = sd.spin(sa, ansatz);
+                    const SpinPointValues rho_b = sd.spin(sb, ansatz);
+                    for (int P = 0; P < npoints; ++P)
+                        w_eff[P] = (rho_a.rho[P] + rho_b.rho[P] > cutoff) ? w[P] : 0.0;
 
-                for (int c = 0; c < ncols; ++c) {
-                    if (!pair_on[c][L]) continue;
-                    const double wl = has_Z[c] ? cols[c].w[L] : 0.0;
-                    const double* dc = dstr + (size_t)c * str_stride;
-                    const double* dsa = dc + (size_t)sa * cls_stride;
-                    const double* dsb = dc + (size_t)sb * cls_stride;
-                    double scale = wl;
-                    if (A_of[c][2 * L] || A_of[c][2 * L + 1]) {
-                        for (int s = 0; s < 2; ++s) {
-                            const int k = plans[c].index[2 * (size_t)L + s];
-                            CarrierRows cr;
-                            if (k >= 0) {
-                                const size_t o = (size_t)(slot_off[c] + k) * nact;
-                                cr.u = ucar[0] + o;
-                                if (ansatz >= 1) { cr.ux = ucar[1] + o; cr.uy = ucar[2] + o; cr.uz = ucar[3] + o; }
-                                cr.ldu = ldu;
-                            }
-                            assemble_trial_density(npoints, Ncore, nact, ansatz, max_points, wl, s ? dsb : dsa, cr,
-                                                   chi, chix, chiy, chiz, trial + (size_t)s * cls_stride);
+                    for (int c = 0; c < ncols; ++c) {
+                        if (!pair_on[c][L]) continue;
+                        const double wl = has_Z[c] ? cols[c].w[L] : 0.0;
+                        const double* dc = dstr + (size_t)c * str_stride;
+                        const double* dsa = dc + (size_t)sa * cls_stride;
+                        const double* dsb = dc + (size_t)sb * cls_stride;
+                        double scale = wl;
+                        if (A_of[c][2 * L] || A_of[c][2 * L + 1]) {
+                            for (int s = 0; s < 2; ++s)
+                                assemble_trial_density(npoints, ng, max_points, wl, s ? dsb : dsa, cur.slot(c, L, s),
+                                                       trial + (size_t)s * cls_stride);
+                            dsa = trial;
+                            dsb = trial + cls_stride;
+                            scale = 1.0;
                         }
-                        dsa = trial;
-                        dsb = trial + cls_stride;
-                        scale = 1.0;
+                        double* ac = accs + (size_t)c * str_stride;
+                        vx_point_accumulate(npoints, ansatz, w_eff, scale, rho_a, rho_b, kslice, spin_values(dsa),
+                                            spin_values(dsb), max_points, ac + (size_t)sa * cls_stride,
+                                            ac + (size_t)sb * cls_stride);
                     }
-                    double* ac = accs + (size_t)c * str_stride;
-                    vx_point_accumulate(npoints, ansatz, w_eff, scale, rho_a, rho_b, kslice, spin_values(dsa),
-                                        spin_values(dsb), max_points, ac + (size_t)sa * cls_stride,
-                                        ac + (size_t)sb * cls_stride);
                 }
             }
 
@@ -1652,9 +1694,11 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
 //   f'-chain of the response:  the energy-term coefficients on the response density
 //                              P^s_L = w[L] sum_o N_o (B_o Ca_o^T + Ca_o B_o^T) + Ca_act A Ca_act^T,
 //                              B = CY_occ: weight w[L] N^s_{L,o} on the (lam_o, chi_o) pairs and
-//                              the carrier factors R_q = sum_p A_qp (T c_p); its tau term
-//                              -2 w b_t (Ca_o d_d lam_o + B_o d_d chi_o) and -2 w v_tau sum_q
-//                              Ca_q u^d_q (u^d = A d_d chi) rides on term 2.
+//                              the carrier rows R_q = sum_p M_0,qp chi_p + sum_d M_d,qp d_d chi_p,
+//                              R2_d,q = sum_p M_d,qp chi_p (+ M_t,qp d_d chi_p) with
+//                              M_c = sum_{L,s} f_c^{L,s} A^{L,s}, f = -2 w (v_rho^s, vec1^s[, v_tau^s]);
+//                              its tau term -2 w b_t (Ca_o d_d lam_o + B_o d_d chi_o) and the
+//                              M_t part ride on term 2.
 // The grid response rides in the same pass: the Becke weight derivative of every point
 // once, against the per-target integrand sum_L C_eff e_L + zkI, and the rigid
 // translation as minus the per-point row sums of the same contractions, binned to
@@ -1711,10 +1755,14 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     const SetView v = view_set(set, nbf_, &L_on, who);
     if (v.L_use.empty()) return G;
     const int n_use = static_cast<int>(v.L_use.size());
-    std::vector<CarrierPlan> plans(ntargets);
-    for (int t = 0; t < ntargets; ++t) plans[t] = plan_carriers(v, A_of[t]);
-    int n_slots = 0;
-    const std::vector<std::pair<int, int>> ranges = carrier_ranges(plans, n_use, kCarrierSlots, n_slots);
+    const CarrierSweep carriers(v, A_of);
+    const int n_slots = carriers.n_slots;
+    const int npk = carriers.npk;
+    // (L, spin) slots on which some target has a carrier.
+    std::vector<char> car_on(2 * (size_t)n_micro, 0);
+    for (int t = 0; t < ntargets; ++t)
+        for (size_t k = 0; k < car_on.size(); ++k)
+            if (A_of[t][k]) car_on[k] = 1;
 
     // Functional outputs per canonical pair on a block: the first derivatives of every
     // pair, then for the deriv-2 pairs the kernel slices in KernelSlice order.
@@ -1785,7 +1833,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
     const int chunk_x = batch_chunk(v.n_strings, max_points);
-    const int nb = basis_channel_count(ansatz);    // chi, lam, carrier factors: value (+ x, y, z)
+    const int nb = basis_channel_count(ansatz);    // chi, lam: value (+ x, y, z)
     const int ngD = coef_channel_count(ansatz);    // base-density family: S, Vx, Vy, Vz (+ Tau)
     const int ngP = coef_channel_count(ansatz);    // response-density family: S, Vx, Vy, Vz (+ Tau)
     const int ngR = coef_channel_count(ansatz);    // response pieces and trials: rho, x, y, z (+ t)
@@ -1845,7 +1893,10 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             ts.dstr.resize((size_t)n_resp * strR);
             ts.trial.resize((size_t)2 * ngR * max_points);
             ts.rcoef.resize((size_t)((ansatz >= 2) ? 11 : 9) * max_points);
-            ts.ucar.resize((size_t)nb * max_points * n_slots * nact);
+            ts.xcar.resize(n_slots ? (size_t)npk * ngR * max_points : 0);
+            ts.tcar.resize((size_t)n_slots * ngR * max_points);
+            ts.mcar.resize(n_slots ? (size_t)npk * ngR * max_points : 0);
+            ts.fcar.resize(n_slots ? (size_t)2 * ngR * max_points : 0);
             ts.accE.resize((size_t)ntargets * strD);
             ts.accPS.resize((size_t)n_resp * strP);
             ts.accD.resize((size_t)ntargets * tgtD);
@@ -1986,13 +2037,15 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         }
         for (int s = 0; s < nslices; ++s) routes_d2.push_back({kernel_slice_name(s), ne1 + s, &dst_d2});
         const double* kslice[kNumKernelSlices] = {nullptr};
-        // Carrier factors of the current microstate range: nb channels of
-        // [max_points][n_slots x nact], the targets' carriers at consecutive slots.
-        const int ldu = n_slots * nact;
-        const size_t ucar_channel = (size_t)max_points * ldu;
-        double* ucar[4] = {ts.ucar.data(), nullptr, nullptr, nullptr};
-        for (int g = 1; g < nb; ++g) ucar[g] = ts.ucar.data() + (size_t)g * ucar_channel;
-        std::vector<int> slot_off(ntargets, 0);
+        // Packed active products of the block [npk][ngR][npoints]; per microstate range the
+        // carrier table [slot][ngR][npoints], the targets' carriers at consecutive slots: a
+        // slot holds the carrier's trial density until its (target, L) pair has read it, then
+        // its coefficient row F; the carrier matrices of one target [ngR][npoints][npk]; the
+        // coefficient rows of one microstate per carrier spin [2][ngR][npoints].
+        double* xcar = ts.xcar.data();
+        CarrierCursor cur(carriers, ts.tcar.data());
+        double* mcar = ts.mcar.data();
+        double* fcar = ts.fcar.data();
 
 #pragma omp for schedule(guided)
         for (size_t Q_blk = 0; Q_blk < nblocks; ++Q_blk) {
@@ -2058,165 +2111,155 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             std::fill(I, I + (size_t)ntargets * max_points, 0.0);
             split.response += seconds_since(mark);
 
-            // Microstate-outer over ranges of L_use, the carrier factors of every target's
-            // carriers in the range first (one DGEMM per channel and target). Per microstate
-            // the functional values of L's canonical key are read once, the mirror microstate
-            // with the spins exchanged; the energy term adds onto the string rows of L's two
-            // spins in every target's base-density family with C_eff, the response terms onto
-            // the base (f''-chain) and response (f'-chain) string rows and the carrier
-            // factors. The class folds follow after the last microstate.
-            size_t ri = 0;
-            for (int j = 0; j < n_use; ++j) {
-                if (ri < ranges.size() && j == ranges[ri].first) {
-                    int off = 0;
+            // Microstate-outer over ranges of L_use. The packed active products of the block
+            // once; at the start of a range the carrier trial densities of every target's
+            // carriers in it (one DGEMM over the range's packed aggregates), at its end the
+            // carrier matrices and the rows R, R2 of every target with carriers in it. Per
+            // microstate the functional values of L's canonical key are read once, the mirror
+            // microstate with the spins exchanged; the energy term adds onto the string rows of
+            // L's two spins in every target's base-density family with C_eff, the response
+            // terms onto the base (f''-chain) and response (f'-chain) string rows and the
+            // carrier slots. The class folds follow after the last microstate.
+            const size_t ldt = (size_t)ngR * npoints;
+            mark = std::chrono::steady_clock::now();
+            if (n_slots) carrier_products(npoints, Ncore, nact, ansatz, chi, chix, chiy, chiz, xcar);
+            split.carriers += seconds_since(mark);
+            for (size_t ri = 0; ri < carriers.ranges.size(); ++ri) {
+                mark = std::chrono::steady_clock::now();
+                cur.begin_range(ri, ngR, npoints, xcar);
+                split.carriers += seconds_since(mark);
+                for (int j = carriers.ranges[ri].first; j < carriers.ranges[ri].second; ++j) {
+                    const int L = v.L_use[j];
+                    const KeySource& ks = key_src[v.key_of[L]];
+                    const double* vals = (ks.d2 >= 0) ? ts.vals2.data() + (size_t)ks.d2 * nval * npoints
+                                                      : ts.vals1.data() + (size_t)ks.d1 * ne1 * npoints;
+                    // vals is ne1 fields in names order (V, V_RHO_A, V_RHO_B, [V_GAMMA_AA, V_GAMMA_AB,
+                    // V_GAMMA_BB], [V_TAU_A, V_TAU_B]); sw swaps the A/B slot of a mirror key
+                    // (V_GAMMA_AB is its own mirror).
+                    const int sw = ks.swapped ? 1 : 0;
+                    const double* e_L = vals;
+                    const double* v_rho[2] = {vals + (size_t)(1 + sw) * npoints, vals + (size_t)(2 - sw) * npoints};
+                    const double* v_gam[3] = {nullptr, nullptr, nullptr};
+                    const double* v_tau[2] = {nullptr, nullptr};
+                    if (ansatz >= 1) {
+                        v_gam[0] = vals + (size_t)(3 + 2 * sw) * npoints;
+                        v_gam[1] = vals + 4 * (size_t)npoints;
+                        v_gam[2] = vals + (size_t)(5 - 2 * sw) * npoints;
+                    }
+                    if (ansatz >= 2) {
+                        v_tau[0] = vals + (size_t)(6 + sw) * npoints;
+                        v_tau[1] = vals + (size_t)(7 - sw) * npoints;
+                    }
+                    // Kernel slices only where some target responds on L: the memo slab of
+                    // the key, or the deriv-2 region behind its first derivatives.
+                    const double* kbase = (ks.slab >= 0) ? memo->slab(ks.slab) + memo->block_offset[Q_blk]
+                                        : (ks.d2 >= 0) ? vals + (size_t)ne1 * npoints : nullptr;
+                    if (kbase)
+                        for (int s = 0; s < nslices; ++s)
+                            kslice[s] = kbase + (size_t)(ks.swapped ? kernel_slice_mirror(s) : s) * npoints;
+                    const int sa = v.str_a[L], sb = v.str_b[L];
+                    const SpinPointValues rho_s[2] = {sd.spin(sa, ansatz), sd.spin(sb, ansatz)};
+                    const bool responds = key_responds[v.key_of[L]];
+
+                    // Energy-term coefficients per spin in ngD slices: v_rho, for GGA the vectors
+                    // vec1^a = 2 v_gaa grad rho_a + v_gab grad rho_b (beta mirrored), for MGGA v_tau.
+                    // The energy term of a target responding on L is added with its f''-chain.
+                    mark = std::chrono::steady_clock::now();
+                    const double* vec1_s[2][3] = {{nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr}};
+                    const double* eterm[2][5] = {{v_rho[0], nullptr, nullptr, nullptr, v_tau[0]},
+                                                 {v_rho[1], nullptr, nullptr, nullptr, v_tau[1]}};
+                    if (ansatz >= 1) {
+                        double* va[3];
+                        double* vb[3];
+                        for (int d = 0; d < 3; ++d) {
+                            va[d] = vec1 + (size_t)d * max_points;
+                            vb[d] = vec1 + (size_t)(3 + d) * max_points;
+                            vec1_s[0][d] = eterm[0][1 + d] = va[d];
+                            vec1_s[1][d] = eterm[1][1 + d] = vb[d];
+                        }
+                        potential_gradient_vectors(npoints, v_gam[0], v_gam[1], v_gam[2], rho_s[0], rho_s[1], va, vb);
+                    }
                     for (int t = 0; t < ntargets; ++t) {
-                        const CarrierPlan& plan = plans[t];
-                        const int k0 = plan.cum[j], n_t = plan.cum[ranges[ri].second] - k0;
-                        slot_off[t] = off - k0;
-                        carrier_factors(npoints, Ncore, n_p, nact, ansatz, n_t,
-                                        plan.Astack.data() + (size_t)k0 * nact * nact, chi, chix, chiy, chiz, ucar, ldu,
-                                        off);
-                        off += n_t;
+                        const double c = c_eff(t, L);
+                        if (c == 0.0 || (responds && pair_on[t][L])) continue;
+                        double* I_t = I + (size_t)t * max_points;
+                        for (int P = 0; P < npoints; ++P) I_t[P] += c * e_L[P];
+                        double* aE = accE + (size_t)t * strD;
+                        accumulate_string_pair(npoints, ngD, max_points, c, eterm[0], eterm[1], aE + (size_t)sa * clsD,
+                                               aE + (size_t)sb * clsD);
                     }
-                    ++ri;
-                }
-                const int L = v.L_use[j];
-                const KeySource& ks = key_src[v.key_of[L]];
-                const double* vals = (ks.d2 >= 0) ? ts.vals2.data() + (size_t)ks.d2 * nval * npoints
-                                                  : ts.vals1.data() + (size_t)ks.d1 * ne1 * npoints;
-                // vals is ne1 fields in names order (V, V_RHO_A, V_RHO_B, [V_GAMMA_AA, V_GAMMA_AB,
-                // V_GAMMA_BB], [V_TAU_A, V_TAU_B]); sw swaps the A/B slot of a mirror key
-                // (V_GAMMA_AB is its own mirror).
-                const int sw = ks.swapped ? 1 : 0;
-                const double* e_L = vals;
-                const double* v_rho[2] = {vals + (size_t)(1 + sw) * npoints, vals + (size_t)(2 - sw) * npoints};
-                const double* v_gam[3] = {nullptr, nullptr, nullptr};
-                const double* v_tau[2] = {nullptr, nullptr};
-                if (ansatz >= 1) {
-                    v_gam[0] = vals + (size_t)(3 + 2 * sw) * npoints;
-                    v_gam[1] = vals + 4 * (size_t)npoints;
-                    v_gam[2] = vals + (size_t)(5 - 2 * sw) * npoints;
-                }
-                if (ansatz >= 2) {
-                    v_tau[0] = vals + (size_t)(6 + sw) * npoints;
-                    v_tau[1] = vals + (size_t)(7 - sw) * npoints;
-                }
-                // Kernel slices only where some target responds on L: the memo slab of
-                // the key, or the deriv-2 region behind its first derivatives.
-                const double* kbase = (ks.slab >= 0) ? memo->slab(ks.slab) + memo->block_offset[Q_blk]
-                                    : (ks.d2 >= 0) ? vals + (size_t)ne1 * npoints : nullptr;
-                if (kbase)
-                    for (int s = 0; s < nslices; ++s)
-                        kslice[s] = kbase + (size_t)(ks.swapped ? kernel_slice_mirror(s) : s) * npoints;
-                const int sa = v.str_a[L], sb = v.str_b[L];
-                const SpinPointValues rho_s[2] = {sd.spin(sa, ansatz), sd.spin(sb, ansatz)};
+                    split.energy += seconds_since(mark);
+                    if (!responds) continue;
 
-                // Energy-term coefficients per spin in ngD slices: v_rho, for GGA the vectors
-                // vec1^a = 2 v_gaa grad rho_a + v_gab grad rho_b (beta mirrored), for MGGA v_tau.
-                const double* vec1_s[2][3] = {{nullptr, nullptr, nullptr}, {nullptr, nullptr, nullptr}};
-                const double* eterm[2][5] = {{v_rho[0], nullptr, nullptr, nullptr, v_tau[0]},
-                                             {v_rho[1], nullptr, nullptr, nullptr, v_tau[1]}};
-                if (ansatz >= 1) {
-                    double* va[3];
-                    double* vb[3];
-                    for (int d = 0; d < 3; ++d) {
-                        va[d] = vec1 + (size_t)d * max_points;
-                        vb[d] = vec1 + (size_t)(3 + d) * max_points;
-                        vec1_s[0][d] = eterm[0][1 + d] = va[d];
-                        vec1_s[1][d] = eterm[1][1 + d] = vb[d];
+                    mark = std::chrono::steady_clock::now();
+                    // Carrier coefficient rows of L per carrier spin, shared by the targets:
+                    //   F^s = -2 w (v_rho^s[, vec1^s_x, vec1^s_y, vec1^s_z][, v_tau^s]).
+                    for (int s = 0; s < 2; ++s) {
+                        if (!car_on[2 * (size_t)L + s]) continue;
+                        double* f = fcar + (size_t)s * ldt;
+                        for (int P = 0; P < npoints; ++P) f[P] = -2.0 * w[P] * v_rho[s][P];
+                        if (ansatz >= 1)
+                            for (int d = 0; d < 3; ++d)
+                                for (int P = 0; P < npoints; ++P)
+                                    f[(size_t)(1 + d) * npoints + P] = -2.0 * w[P] * vec1_s[s][d][P];
+                        if (ansatz >= 2)
+                            for (int P = 0; P < npoints; ++P) f[4 * (size_t)npoints + P] = -2.0 * w[P] * v_tau[s][P];
                     }
-                    potential_gradient_vectors(npoints, v_gam[0], v_gam[1], v_gam[2], rho_s[0], rho_s[1], va, vb);
+                    for (int t = 0; t < ntargets; ++t) {
+                        if (!pair_on[t][L]) continue;
+                        double* aE = accE + (size_t)t * strD;
+                        double* I_t = I + (size_t)t * max_points;
+                        const int r = resp_index[t];
+                        const double wl = has_Z[t] ? targets[t].resp->w[L] : 0.0;
+                        const double* ds = dstr + (size_t)r * strR;
+                        double* tc[2] = {cur.slot(t, L, 0), cur.slot(t, L, 1)};
+                        for (int s = 0; s < 2; ++s)
+                            assemble_trial_density(npoints, ngR, max_points, wl, ds + (size_t)(s ? sb : sa) * clsR,
+                                                   tc[s], trial + (size_t)s * clsR);
+                        response_gradient_coefficients(npoints, ansatz, cutoff, rho_s[0], rho_s[1], v_rho[0], v_rho[1],
+                                                       v_tau[0], v_tau[1], kslice, p_s[0], p_s[1], sDa, sDb, vDa[0],
+                                                       vDa[1], vDa[2], vDb[0], vDb[1], vDb[2], tDa, tDb, zkI);
+                        // Energy term (C_eff) and f''-chain on the base-density family, ngD slices
+                        // (sD, vD[, tD]), in one pass per row.
+                        const double c = c_eff(t, L);
+                        if (c != 0.0)
+                            for (int P = 0; P < npoints; ++P) {
+                                I_t[P] += c * e_L[P];
+                                I_t[P] += zkI[P];
+                            }
+                        else
+                            for (int P = 0; P < npoints; ++P) I_t[P] += zkI[P];
+                        const double* fpp[2][5] = {{sDa, vDa[0], vDa[1], vDa[2], tDa}, {sDb, vDb[0], vDb[1], vDb[2], tDb}};
+                        accumulate_string_pair(npoints, ngD, max_points, c, eterm[0], eterm[1], aE + (size_t)sa * clsD,
+                                               aE + (size_t)sb * clsD, fpp[0], fpp[1]);
+                        // f'-chain on the response-density family, the target's response weight w[L].
+                        if (wl != 0.0) {
+                            double* aPS = accPS + (size_t)r * strP;
+                            accumulate_string_pair(npoints, ngP, max_points, wl, eterm[0], eterm[1],
+                                                   aPS + (size_t)sa * clsP, aPS + (size_t)sb * clsP);
+                        }
+                        // The carrier slots of (t, L) have been read into trial; they take F^s.
+                        for (int s = 0; s < 2; ++s)
+                            if (tc[s]) std::copy(fcar + (size_t)s * ldt, fcar + (size_t)(s + 1) * ldt, tc[s]);
+                    }
+                    split.response += seconds_since(mark);
                 }
 
+                // Carrier rows of every target with carriers in the range, from its slots
+                // (every one holds F, each carrier's (t, L) pair responds):
+                //   M_c = sum_k f_c^k A^k,  R_q += sum_p M_0,qp chi_p + sum_d M_d,qp d_d chi_p,
+                //   R2_d,q += sum_p M_d,qp chi_p (+ M_t,qp d_d chi_p).
                 mark = std::chrono::steady_clock::now();
                 for (int t = 0; t < ntargets; ++t) {
-                    const double c = c_eff(t, L);
-                    if (c == 0.0) continue;
-                    double* I_t = I + (size_t)t * max_points;
-                    for (int P = 0; P < npoints; ++P) I_t[P] += c * e_L[P];
-                    double* aE = accE + (size_t)t * strD;
-                    accumulate_string_pair(npoints, ngD, max_points, c, eterm[0], eterm[1], aE + (size_t)sa * clsD,
-                                           aE + (size_t)sb * clsD);
-                }
-                split.energy += seconds_since(mark);
-                if (!key_responds[v.key_of[L]]) continue;
-
-                mark = std::chrono::steady_clock::now();
-                for (int t = 0; t < ntargets; ++t) {
-                    if (!pair_on[t][L]) continue;
-                    double* aE = accE + (size_t)t * strD;
-                    double* I_t = I + (size_t)t * max_points;
+                    const int n_t = carriers.count(ri, t);
+                    if (n_t == 0) continue;
                     const int r = resp_index[t];
-                    const double wl = has_Z[t] ? targets[t].resp->w[L] : 0.0;
-                    const double* ds = dstr + (size_t)r * strR;
-                    CarrierRows cr[2];
-                    for (int s = 0; s < 2; ++s) {
-                        const int k = plans[t].index[2 * (size_t)L + s];
-                        if (k >= 0) {
-                            const size_t o = (size_t)(slot_off[t] + k) * nact;
-                            cr[s].u = ucar[0] + o;
-                            if (ansatz >= 1) { cr[s].ux = ucar[1] + o; cr[s].uy = ucar[2] + o; cr[s].uz = ucar[3] + o; }
-                            cr[s].ldu = ldu;
-                        }
-                        assemble_trial_density(npoints, Ncore, nact, ansatz, max_points, wl,
-                                               ds + (size_t)(s ? sb : sa) * clsR, cr[s], chi, chix, chiy, chiz,
-                                               trial + (size_t)s * clsR);
-                    }
-                    response_gradient_coefficients(npoints, ansatz, cutoff, rho_s[0], rho_s[1], v_rho[0], v_rho[1],
-                                                   v_tau[0], v_tau[1], kslice, p_s[0], p_s[1], sDa, sDb, vDa[0],
-                                                   vDa[1], vDa[2], vDb[0], vDb[1], vDb[2], tDa, tDb, zkI);
-                    for (int P = 0; P < npoints; ++P) I_t[P] += zkI[P];
-                    // f''-chain on the base-density family, ngD slices (sD, vD[, tD]).
-                    const double* fpp[2][5] = {{sDa, vDa[0], vDa[1], vDa[2], tDa}, {sDb, vDb[0], vDb[1], vDb[2], tDb}};
-                    accumulate_string_pair(npoints, ngD, max_points, 1.0, fpp[0], fpp[1], aE + (size_t)sa * clsD,
-                                           aE + (size_t)sb * clsD);
-                    // f'-chain on the response-density family, the target's response weight w[L].
-                    if (wl != 0.0) {
-                        double* aPS = accPS + (size_t)r * strP;
-                        accumulate_string_pair(npoints, ngP, max_points, wl, eterm[0], eterm[1], aPS + (size_t)sa * clsP,
-                                               aPS + (size_t)sb * clsP);
-                    }
-                    // Carrier terms per carrier spin, from the factor rows u = A chi and
-                    // u^d = A grad_d chi of the range (A symmetric):
-                    //   R_q  += -2 w [v_rho u_q + sum_d vec1_d u^d_q]
-                    //         = sum_p A_qp (-2 w)(v_rho chi_p + vec1 . grad chi_p),
-                    //   R2_{d,q} += -2 w vec1_d u_q   (+ -2 w v_tau u^d_q for meta-GGA).
-                    for (int s = 0; s < 2; ++s) {
-                        if (!cr[s].u) continue;
-                        double* Rr = R + (size_t)r * stride_R;
-                        for (int P = 0; P < npoints; ++P) {
-                            const double m2w = -2.0 * w[P];
-                            const double* u = cr[s].u + (size_t)P * ldu;
-                            double* Rq = Rr + (size_t)P * nact;
-                            const double f0 = m2w * v_rho[s][P];
-                            if (ansatz < 1) {
-                                for (int q = 0; q < nact; ++q) Rq[q] += f0 * u[q];
-                                continue;
-                            }
-                            const double* ux = cr[s].ux + (size_t)P * ldu;
-                            const double* uy = cr[s].uy + (size_t)P * ldu;
-                            const double* uz = cr[s].uz + (size_t)P * ldu;
-                            const double fx = m2w * vec1_s[s][0][P], fy = m2w * vec1_s[s][1][P], fz = m2w * vec1_s[s][2][P];
-                            for (int q = 0; q < nact; ++q) Rq[q] += f0 * u[q] + fx * ux[q] + fy * uy[q] + fz * uz[q];
-                            double* R2x = R2 + ((size_t)r * 3 + 0) * stride_R + (size_t)P * nact;
-                            double* R2y = R2 + ((size_t)r * 3 + 1) * stride_R + (size_t)P * nact;
-                            double* R2z = R2 + ((size_t)r * 3 + 2) * stride_R + (size_t)P * nact;
-                            for (int q = 0; q < nact; ++q) {
-                                R2x[q] += fx * u[q];
-                                R2y[q] += fy * u[q];
-                                R2z[q] += fz * u[q];
-                            }
-                            if (ansatz < 2) continue;
-                            const double ft = m2w * v_tau[s][P];
-                            for (int q = 0; q < nact; ++q) {
-                                R2x[q] += ft * ux[q];
-                                R2y[q] += ft * uy[q];
-                                R2z[q] += ft * uz[q];
-                            }
-                        }
-                    }
+                    const int o = carriers.offset(ri, t);
+                    carrier_matrices(n_t, npk, ngR, npoints, cur.row(o), carriers.range(ri) + (size_t)o * npk, mcar);
+                    carrier_unpack(npoints, Ncore, nact, ansatz, npk, mcar, chi, chix, chiy, chiz,
+                                   R + (size_t)r * stride_R, R2 + (size_t)r * 3 * stride_R, stride_R);
                 }
-                split.response += seconds_since(mark);
+                split.carriers += seconds_since(mark);
             }
 
             // Class folds of the string accumulators, then per target the skinny DGEMMs and
@@ -2345,6 +2388,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         gx_split_.xc_x += s.xc_x;
         gx_split_.energy += s.energy;
         gx_split_.response += s.response;
+        gx_split_.carriers += s.carriers;
         gx_split_.contract += s.contract;
         gx_split_.weights += s.weights;
     }
