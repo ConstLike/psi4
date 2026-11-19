@@ -6400,7 +6400,7 @@ void REKS::compute_sa_energies() {
 void REKS::form_D() {
     timer_on("REKS: form_D");
     if (!staged_) form_frame_densities();
-    if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
+    if (reports(4) && iteration_ == opened_iter_ && iteration_ != last_logged_iter_) {
         double iter_total = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - iter_start_time_).count();
         log_iter_timings_(iteration_, iter_total);
@@ -6493,10 +6493,11 @@ void REKS::form_G() {
     // The stand-on-best energy override lives one iteration.
     if (gvb_) gvb_->disarm_report_override();
     // New SCF iteration: reset the per-iteration timers.
-    if (reports(4) && iteration_ > 0 && iteration_ != last_logged_iter_) {
+    if (reports(4) && iteration_ >= 0 && iteration_ != opened_iter_) {
         if (n_iters_logged_ == 0) {
             scf_start_time_ = std::chrono::steady_clock::now();
         }
+        opened_iter_ = iteration_;
         scf_iter_times_.clear();
         iter_start_time_ = std::chrono::steady_clock::now();
     }
