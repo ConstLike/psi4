@@ -307,8 +307,8 @@ class MicrostateXC {
     /// Wall time of the response sweep's block phases summed over threads and over every
     /// call since the last reset (seconds): the prologue (collocation, chi), the string
     /// densities, the on-the-fly functional (the LibXC call, then the copy of its output
-    /// slices), the column pieces and string trials, the microstate kernel loop, the class
-    /// folds with the class-row projection; calls counts the sweeps.
+    /// slices), the column pieces, the microstate kernel loop with its class folds, the
+    /// class-row projection; calls counts the sweeps.
     struct ResponseSplit {
         double prologue = 0.0, strings = 0.0, xc_eval = 0.0, xc_copy = 0.0, pieces = 0.0, kernel = 0.0,
                project = 0.0;
@@ -475,13 +475,15 @@ class MicrostateXC {
             /// coefficient sets of one key batch [ncols][ng][max_points]; ng the
             /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
             Doubles pieces, acc;
-            /// Response sweep: string trial densities per column [ncols][n_strings][ng]
-            /// [max_points], the string coefficient accumulators of the same shape, one
-            /// (L, column) pair's carrier-bearing trial densities [2][ng][max_points], the
+            /// Response sweep: one (L, column) pair's trial densities [2][ng][max_points]
+            /// (alpha, beta) assembled from the column's pieces, the beta kernel output of the
+            /// pair [ng][max_points] before its class fold; per column over a run of
+            /// microstates with one alpha string, the string's unscaled trial density srun and
+            /// the alpha kernel output orun summed over the run [ncols][ng][max_points]; the
             /// quadrature weight screened for one microstate [max_points], the packed active
             /// products of the block [nact (nact + 1) / 2][ng][npoints] and the carrier trial
             /// densities of one microstate range [n_slots][ng][npoints].
-            Doubles dstr, accs, trial, w_eff, xcar, tcar;
+            Doubles trial, out, srun, orun, w_eff, xcar, tcar;
             /// Functional values of the keys on the current block: response sweep
             /// [n_eval][nslices][npoints] (kernel slices), pattern sweep
             /// [n_keys][ne][npoints] (first derivatives of the key batch).
@@ -560,23 +562,26 @@ class MicrostateXC {
             Doubles vals1, vals2;
             /// Energy-term GGA vectors of one microstate per spin: [2][3][max_points].
             Doubles vec1;
-            /// Response pieces per responding target [n_resp][1+nact][ng][max_points], the
-            /// string trial densities built from them [n_resp][n_strings][ng][max_points], one
-            /// (target, L) trial density [2][ng][max_points], its coefficients (sD^a, sD^b,
-            /// vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points]; the packed active products
-            /// of the block [npk][ng][npoints] (npk = nact (nact + 1) / 2), the carrier slots of
+            /// Response pieces per responding target [n_resp][1+nact][ng][max_points], one
+            /// (target, L) trial density built from them [2][ng][max_points], its coefficients
+            /// (sD^a, sD^b, vD^a, vD^b, zkI[, tD^a, tD^b]) [9 or 11][max_points]; the packed
+            /// active products of the block [npk][ng][npoints] (npk = nact (nact + 1) / 2), the carrier slots of
             /// one microstate range [n_slots][ng][npoints] (trial density, then coefficient
             /// row), the carrier matrices of one target [ng][npoints][npk] and the coefficient
             /// rows of one microstate [2][ng][npoints]; ng the coefficient channels (1, 4, or 5
             /// with t).
-            Doubles pieces, dstr, trial, rcoef, xcar, tcar, mcar, fcar;
-            /// String accumulators: base-density family per target [ntargets][n_strings][ng]
-            /// [max_points], response-density family per responding target [n_resp][n_strings]
-            /// [ng][max_points]; their class folds accD [ntargets][1+nact][ng][max_points] and
-            /// accP [n_resp][1+nact][ng][max_points]; carrier rows R [n_resp][max_points][nact]
-            /// and R2 [n_resp][3][max_points][nact]; partition-weight integrand per target
+            Doubles pieces, trial, rcoef, xcar, tcar, mcar, fcar;
+            /// Over a run of microstates with one alpha string: its unscaled trial density per
+            /// responding target srun [n_resp][ng][max_points], and the alpha parts summed over
+            /// the run of the base-density family per target drun [ntargets][ng][max_points] and
+            /// of the response-density family per responding target prun [n_resp][ng][max_points].
+            Doubles srun, drun, prun;
+            /// Class accumulators: base-density family per target accD [ntargets][1+nact][ng]
+            /// [max_points], response-density family per responding target accP [n_resp]
+            /// [1+nact][ng][max_points]; carrier rows R [n_resp][max_points][nact] and R2
+            /// [n_resp][3][max_points][nact]; partition-weight integrand per target
             /// [ntargets][max_points].
-            Doubles accE, accPS, accD, accP, R, R2, I;
+            Doubles accD, accP, R, R2, I;
             /// Per-target contraction work: term-1 factors and U, term-2 stacks and T2.
             SharedMatrix TA, tC, U1, Q, Q2, T2;
             Doubles colsum, dw;

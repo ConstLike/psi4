@@ -401,7 +401,8 @@ inline int basis_channel_count(int ansatz) { return (ansatz >= 1) ? 4 : 1; }
 
 /// Point-coefficient channels of a class or trial density: a0 (LDA), (a0, ax, ay, az)
 /// (GGA), and for meta-GGA the fifth channel of the tau term (a_t, or the trial t).
-inline int coef_channel_count(int ansatz) { return (ansatz >= 2) ? 5 : basis_channel_count(ansatz); }
+constexpr int kNumCoefChannels = 5;
+inline int coef_channel_count(int ansatz) { return (ansatz >= 2) ? kNumCoefChannels : basis_channel_count(ansatz); }
 
 /// SuperFunctional output names of the slices, in KernelSlice order.
 inline const char* kernel_slice_name(int slice) {
@@ -780,7 +781,8 @@ VMICRO_POINT_INLINE VxPoint vx_gga_point(int P, double wl, const LdaKernelSlices
 }
 
 /// The GGA (and with Meta the meta-GGA) part of vx_point_accumulate: rows of
-/// coef_channel_count(ansatz) slices, the tau coefficient in the fifth.
+/// coef_channel_count(ansatz) slices, the tau coefficient in the fifth; the beta rows are
+/// overwritten (they must not alias the alpha rows), the alpha rows are added to.
 template <bool Meta>
 inline void vx_gga_accumulate(int npoints, const double* w_eff, double scale, const LdaKernelSlices& l,
                               const GgaKernelSlices& s, const MetaKernelSlices& m, const SpinPointValues& rho_a,
@@ -815,26 +817,24 @@ inline void vx_gga_accumulate(int npoints, const double* w_eff, double scale, co
         ax[P] += t.ax;
         ay[P] += t.ay;
         az[P] += t.az;
-        acc_b[P] += t.b0;
-        bx[P] += t.bx;
-        by[P] += t.by;
-        bz[P] += t.bz;
-        if (Meta) {
-            at[P] += t.at;
-            bt[P] += t.bt;
-        }
+        if (Meta) at[P] += t.at;
+        acc_b[P] = t.b0;
+        bx[P] = t.bx;
+        by[P] = t.by;
+        bz[P] = t.bz;
+        if (Meta) bt[P] = t.bt;
     }
 }
 
 /// Accumulates the f_xc kernel of npoints against one trial density pair (rho_ak, rho_bk)
-/// (LDA inline below; GGA and meta-GGA vx_gga_point) onto the string coefficient rows of
-/// the two spins: acc_a += scale (a0, a[, a_t])^alpha and acc_b += scale (a0, a[, a_t])^beta,
-/// each row [ng][max_points] with ng = coef_channel_count(ansatz); when acc_a and acc_b are
-/// the same row (a microstate whose two strings coincide) it receives the sum of both
-/// spins. w_eff is the quadrature weight screened for this microstate: zero where
-/// rho_a + rho_b is at or below the cutoff, so such points contribute nothing (LibXC
-/// zero-fills every derivative at zero density, so no product is undefined). k[j] is
-/// slice j (KernelSlice order) on the block.
+/// (LDA inline below; GGA and meta-GGA vx_gga_point) onto the coefficient rows of the two
+/// spins: acc_a += scale (a0, a[, a_t])^alpha and acc_b = scale (a0, a[, a_t])^beta
+/// (overwritten), each row [ng][max_points] with ng = coef_channel_count(ansatz); when acc_a
+/// and acc_b are the same row (a microstate whose two strings coincide) it is incremented
+/// by the sum of both spins. w_eff is the quadrature weight screened for this microstate:
+/// zero where rho_a + rho_b is at or below the cutoff, so such points contribute nothing
+/// (LibXC zero-fills every derivative at zero density, so no product is undefined). k[j]
+/// is slice j (KernelSlice order) on the block.
 inline void vx_point_accumulate(int npoints, int ansatz, const double* w_eff, double scale,
                                 const SpinPointValues& rho_a, const SpinPointValues& rho_b,
                                 const double* const* k,
@@ -857,7 +857,7 @@ inline void vx_point_accumulate(int npoints, int ansatz, const double* w_eff, do
             for (int P = 0; P < npoints; ++P) {
                 const double wl = 0.5 * scale * w_eff[P];
                 acc_a[P] += wl * (l.f_aa[P] * rho_ak.rho[P] + l.f_ab[P] * rho_bk.rho[P]);
-                acc_b[P] += wl * (l.f_bb[P] * rho_bk.rho[P] + l.f_ab[P] * rho_ak.rho[P]);
+                acc_b[P] = wl * (l.f_bb[P] * rho_bk.rho[P] + l.f_ab[P] * rho_ak.rho[P]);
             }
         }
         return;
@@ -1226,57 +1226,86 @@ inline void response_pieces(int npoints, int Ncore, int nact, int lo, int n, int
     }
 }
 
-/// Class-to-string and string-to-class maps of one block through the string incidence
-/// matrix Occ [n_strings][1 + nact] (column 0 = 1 for the core class, column 1 + i the
-/// occupation of active orbital i in the string). Rows of both layouts are ng slices of
-/// max_points; the maps act on the first npoints of every slice.
-///   string rows from class rows:  str[s][g] = sum_cls Occ[s][cls] cls_rows[cls][g]
-///     (the trial density of a string from a column's pieces: rho_core + sum_i occ_i rho_i)
-///   class rows from string rows:  cls[c][g] = sum_s Occ[s][c] str_rows[s][g]
-///     (the class fold of string accumulators: the core class collects every string, active
-///     class i the strings occupying orbital i)
-inline void strings_from_classes(int npoints, int nact, int ng, int max_points, int n_strings, const double* Occ,
-                                 const double* cls_rows, double* str_rows) {
-    const int stride = ng * max_points;
-    for (int g = 0; g < ng; ++g)
-        C_DGEMM('N', 'N', n_strings, npoints, 1 + nact, 1.0, const_cast<double*>(Occ), 1 + nact,
-                const_cast<double*>(cls_rows) + (size_t)g * max_points, stride, 0.0, str_rows + (size_t)g * max_points,
-                stride);
-}
+/// One nonzero entry of a string's class incidence: class cls (0 the core, 1 + i active
+/// orbital i) with the string's occupation occ of it (1 for the core).
+struct ClassTerm {
+    int cls;
+    double occ;
+};
 
-inline void classes_from_strings(int npoints, int nact, int ng, int max_points, int n_strings, const double* Occ,
-                                 const double* str_rows, double* cls_rows) {
-    const int stride = ng * max_points;
-    for (int g = 0; g < ng; ++g)
-        C_DGEMM('T', 'N', 1 + nact, npoints, n_strings, 1.0, const_cast<double*>(Occ), 1 + nact,
-                const_cast<double*>(str_rows) + (size_t)g * max_points, stride, 0.0, cls_rows + (size_t)g * max_points,
-                stride);
-}
+/// The class terms of one string, n entries from t.
+struct ClassTerms {
+    const ClassTerm* t = nullptr;
+    int n = 0;
+};
 
-/// Adds weight x the per-spin values of one microstate and, when given, the per-spin
-/// increments to the string rows of its two spins, one pass per row:
-///   dst_a[g] += weight src_a[g] + add_a[g],   dst_b likewise,
-/// for ng slices (dst rows of max_points, src and add slices given per g; dst_a and dst_b
-/// may be the same row). With add given, weight == 0 skips the src part.
-inline void accumulate_string_pair(int npoints, int ng, int max_points, double weight, const double* const* src_a,
-                                   const double* const* src_b, double* dst_a, double* dst_b,
-                                   const double* const* add_a = nullptr, const double* const* add_b = nullptr) {
-    auto row = [&](double* d, const double* s, const double* a) {
-        if (!a) {
-            for (int P = 0; P < npoints; ++P) d[P] += weight * s[P];
-        } else if (weight == 0.0) {
-            for (int P = 0; P < npoints; ++P) d[P] += a[P];
+/// Trial density of one (column, microstate, spin) on a block from the column's class
+/// pieces pc (response_pieces layout: classes at cls_stride, ng slices of max_points) over
+/// the class terms of the spin's string, and the carrier's carrier_trials row tc (ng slices
+/// of npoints):
+///   tr[g] = sum_k (wl occ_k) pc[cls_k][g] + tc[g]
+/// (the string's trial density rho_core + sum_i occ_i rho_i, scaled by wl), the first part
+/// only for wl != 0 (pc may be null then), the second only for tc set. tr receives ng slices
+/// of max_points (value, x, y, z, t).
+inline void class_trial_density(int npoints, int ng, int max_points, double wl, const ClassTerms& terms,
+                                const double* pc, size_t cls_stride, const double* tc, double* tr) {
+    const bool rank = (wl != 0.0 && terms.n > 0);
+    for (int g = 0; g < ng; ++g) {
+        double* __restrict__ t = tr + (size_t)g * max_points;
+        const double* __restrict__ c = tc ? tc + (size_t)g * npoints : nullptr;
+        if (rank) {
+            const double f0 = wl * terms.t[0].occ;
+            const double* __restrict__ p0 = pc + (size_t)terms.t[0].cls * cls_stride + (size_t)g * max_points;
+            if (c)
+                for (int P = 0; P < npoints; ++P) t[P] = f0 * p0[P] + c[P];
+            else
+                for (int P = 0; P < npoints; ++P) t[P] = f0 * p0[P];
+            for (int k = 1; k < terms.n; ++k) {
+                const double f = wl * terms.t[k].occ;
+                const double* __restrict__ p = pc + (size_t)terms.t[k].cls * cls_stride + (size_t)g * max_points;
+                for (int P = 0; P < npoints; ++P) t[P] += f * p[P];
+            }
+        } else if (c) {
+            std::copy(c, c + npoints, t);
         } else {
-            for (int P = 0; P < npoints; ++P) {
-                d[P] += weight * s[P];
-                d[P] += a[P];
+            std::fill(t, t + npoints, 0.0);
+        }
+    }
+}
+
+/// Adds the per-spin rows of one microstate to the class rows of the spin's string:
+///   acc[cls_k][g] += occ_k (weight src[g] + add[g])   for every class term k,
+/// ng slices (acc rows of max_points at cls_stride; src and add slices given per g, each
+/// of npoints). Without add the second part is absent; with add, weight == 0 skips src.
+/// The core class collects every string, active class i the strings occupying orbital i.
+inline void class_fold(int npoints, int ng, int max_points, double weight, const ClassTerms& terms,
+                       const double* const* src, double* acc, size_t cls_stride,
+                       const double* const* add = nullptr) {
+    for (int k = 0; k < terms.n; ++k) {
+        const double occ = terms.t[k].occ;
+        const double f = weight * occ;
+        double* a_cls = acc + (size_t)terms.t[k].cls * cls_stride;
+        for (int g = 0; g < ng; ++g) {
+            double* __restrict__ d = a_cls + (size_t)g * max_points;
+            const double* s = src[g];
+            const double* a = add ? add[g] : nullptr;
+            if (!a) {
+                for (int P = 0; P < npoints; ++P) d[P] += f * s[P];
+            } else if (weight == 0.0) {
+                for (int P = 0; P < npoints; ++P) d[P] += occ * a[P];
+            } else {
+                for (int P = 0; P < npoints; ++P) d[P] += f * s[P] + occ * a[P];
             }
         }
-    };
-    for (int g = 0; g < ng; ++g) {
-        row(dst_a + (size_t)g * max_points, src_a[g], add_a ? add_a[g] : nullptr);
-        row(dst_b + (size_t)g * max_points, src_b[g], add_b ? add_b[g] : nullptr);
     }
+}
+
+/// class_fold of a contiguous source [ng][max_points] at unit weight.
+inline void class_fold(int npoints, int ng, int max_points, const ClassTerms& terms, const double* src, double* acc,
+                       size_t cls_stride) {
+    const double* rows[kNumCoefChannels];
+    for (int g = 0; g < ng; ++g) rows[g] = src + (size_t)g * max_points;
+    class_fold(npoints, ng, max_points, 1.0, terms, rows, acc, cls_stride);
 }
 
 /// Packed products of the active MO values on a block, X [(p, q)][g][npoints], p <= q in
@@ -1403,31 +1432,6 @@ inline void carrier_unpack(int npoints, int Ncore, int nact, int ansatz, int npk
                 R2y[p] += mt[k] * cy[q];
                 R2z[p] += mt[k] * cz[q];
             }
-        }
-    }
-}
-
-/// Trial density of one (column, microstate, spin) on a block from the column's string
-/// trial row ds (strings_from_classes layout, ng slices of max_points) and the carrier's
-/// carrier_trials row tc (ng slices of npoints):
-///   tr[g] = wl ds[g] + tc[g],
-/// the first part only for wl != 0 (ds may be null then), the second only for tc set. tr
-/// receives ng slices of max_points (value, x, y, z, t).
-inline void assemble_trial_density(int npoints, int ng, int max_points, double wl, const double* ds,
-                                   const double* tc, double* tr) {
-    for (int g = 0; g < ng; ++g) {
-        double* t = tr + (size_t)g * max_points;
-        const double* c = tc ? tc + (size_t)g * npoints : nullptr;
-        if (wl != 0.0) {
-            const double* d = ds + (size_t)g * max_points;
-            if (c)
-                for (int P = 0; P < npoints; ++P) t[P] = wl * d[P] + c[P];
-            else
-                for (int P = 0; P < npoints; ++P) t[P] = wl * d[P];
-        } else if (c) {
-            std::copy(c, c + npoints, t);
-        } else {
-            std::fill(t, t + npoints, 0.0);
         }
     }
 }
