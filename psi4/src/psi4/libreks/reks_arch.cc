@@ -31,14 +31,10 @@
 
 #include "reks_cassette.h"
 #include "reks_report.h"
-#include "reks_report_level.h"
 #include "reks_studio_eval.h"
 #include "reks_si_types.h"
 #include "reks_math.h"
 
-#include "psi4/psi4-dec.h"
-#include "psi4/libmints/matrix.h"
-#include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libpsi4util/process.h"
 
@@ -74,7 +70,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
