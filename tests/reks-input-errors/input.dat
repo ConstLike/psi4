@@ -401,21 +401,6 @@ compare_integers(10, len(psi4.core.reks_config_catalog(4, 3, 0, ['h3'])), "reks_
 compare_strings(" ".join(row[1] for row in psi4.core.reks_config_catalog(2, 3, 0, ['3'])),  #TEST
                 " ".join(row[1] for row in psi4.core.reks_config_catalog(2, 3, 0, [3.0])),  #TEST
                 "reks_config_catalog(2,3) unit 3.0 = '3'")  #TEST
-# A stem whose file holds other units: reks45_u23 installed under the stem reks45_u32.
-MISMATCH_DIR = os.path.abspath("catalog_unit_mismatch")  #TEST
-os.makedirs(MISMATCH_DIR, exist_ok=True)  #TEST
-shutil.copyfile(os.path.join(psi4.core.get_datadir(), "reks_catalog", "reks45_u23.bin"),  #TEST
-                os.path.join(MISMATCH_DIR, "reks45_u32.bin"))  #TEST
-os.environ["PSI4_REKS_CATALOG"] = MISMATCH_DIR  #TEST
-try:  #TEST
-    psi4.core.reks_config_catalog(4, 5, 0, [3, 2])  #TEST
-except RuntimeError as e:  #TEST
-    for want in ["reks45_u32", "scheme-0 units are [2, 3]", "the stem names [3, 2]"]:  #TEST
-        compare_integers(1, int(want in str(e)), f"catalog_unit_mismatch: {want!r}")  #TEST
-else:  #TEST
-    compare_integers(1, 0, "catalog_unit_mismatch: raises")  #TEST
-finally:  #TEST
-    del os.environ["PSI4_REKS_CATALOG"]  #TEST
 for label, args, wants in [("catalog_not_installed", (14, 14), ["reks1414.bin", "PSI4_REKS_CATALOG"]),  #TEST
                            ("catalog_no_manifold", (4, 4, 6), ["2S=6", "available 2S: 0, 2, 4"])]:  #TEST
     try:  #TEST

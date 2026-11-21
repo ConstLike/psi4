@@ -306,16 +306,6 @@ inline std::array<double, kMaxGemOrb> default_root_signs(const GeminalTemplate& 
     return s;
 }
 
-/// Allowed (n_electrons, orb_n) of a geminal row: n in {2, 2K-2}, K >= 2.
-inline bool allowed_unit(const GeminalTemplate& t) {
-    return t.orb_n >= 2 && (t.n_electrons == 2 || t.n_electrons == 2 * t.orb_n - 2);
-}
-
-/// Allowed (n_electrons, orb_n) of a doublet row: n in {1, 2K-1}, K >= 1.
-inline bool allowed_unit(const DoubletTemplate& t) {
-    return t.orb_n >= 1 && (t.n_electrons == 1 || t.n_electrons == 2 * t.orb_n - 1);
-}
-
 struct LagrangianPair {
     int orb_from = 0;
     int orb_to   = 0;
@@ -1300,14 +1290,11 @@ struct Catalog {
         const CatalogFile& f = file_of_config(K);
         return f.config_definition(K - f.k_shift);
     }
-    /// Name of K's config type, resolved in K's file; nullptr if K or its type id is out
-    /// of range.
+    /// Name of K's config type, resolved in K's file; nullptr if K is out of range.
     const char* config_type_name(int K) const {
         if (!config_in_range(K)) return nullptr;
         const CatalogFile& f = file_of_config(K);
-        const int t = f.config_meta()[K - f.k_shift].type_id;
-        if (t < 0 || t >= f.hdr.n_config_types) return nullptr;
-        return f.label_at(f.config_types()[t]);
+        return f.label_at(f.config_types()[f.config_meta()[K - f.k_shift].type_id]);
     }
     // Bound sector, in its file's numbering.
     /// Entry of the bound sector in its file's sector table; the base_* origins live here.
@@ -1395,7 +1382,7 @@ SelectorPacks decode_dress_selector_packs(const CatalogFile& f);
 /// longest window seen and are reused across pairs and rows, so a warm cursor allocates
 /// nothing per pair. The dependency and value windows reference only their own group,
 /// and the block's length prefix skips the dependency windows when only values are
-/// wanted. The generator validates the catalog; the cursor reads it unchecked. One cursor per
+/// wanted. The cursor reads the catalog unchecked. One cursor per
 /// thread; values() and deps() stay valid until the next next() or seek_row(). The cursor
 /// reads one file's section: rows and partners are numbered as the section's row and key
 /// shifts give them (run K for the SI section, file d / n_d + q rows and q partners for
@@ -1456,16 +1443,6 @@ inline int lowest_spin2(int N) { return N % 2; }
 /// geminal 2K-2, electron doublet 1, hole doublet 2K-1.
 enum class UnitKind : int { ElectronGeminal, HoleGeminal, ElectronDoublet, HoleDoublet };
 
-/// Kind of a catalog geminal row: hole geminal when is_hole_unit, electron geminal otherwise.
-inline UnitKind unit_kind(const GeminalTemplate& t) {
-    return is_hole_unit(t) ? UnitKind::HoleGeminal : UnitKind::ElectronGeminal;
-}
-
-/// Kind of a catalog doublet row: hole doublet when is_hole_unit, electron doublet otherwise.
-inline UnitKind unit_kind(const DoubletTemplate& t) {
-    return is_hole_unit(t) ? UnitKind::HoleDoublet : UnitKind::ElectronDoublet;
-}
-
 /// One unit of the active space: kind and width (orbital count).
 struct UnitToken {
     UnitKind kind  = UnitKind::ElectronGeminal;
@@ -1500,9 +1477,11 @@ std::string catalog_stem(int N, int M, const UnitSpec& units);
 /// Loads (or returns the cached) catalog shelf of the variant and binds it to the spin
 /// manifold 2S = spin. The stem is reks{N}{M}, followed by "_u" and the unit tokens in
 /// unit order when some token is not "2"; it is installed as stem.bin or as per-manifold
-/// files stem_2spin{2S}.bin. Throws if no file is installed, a file fails validation, its
-/// scheme-0 units differ from the ones units names, or no manifold has 2S = spin. dress: the shelf of a
-/// dressed SI run (SI_REKS_DH), cached apart from the undressed one.
+/// files stem_2spin{2S}.bin. Throws if no file is installed, the whole and per-manifold
+/// forms are installed together or repeat a 2S, a file fails the preamble (magic,
+/// version, endian, fingerprint, size) or its (N, M) differs from the request, or no
+/// manifold has 2S = spin. dress: the shelf of a dressed SI run (SI_REKS_DH), cached
+/// apart from the undressed one.
 Catalog make_catalog(int N, int M, int spin, const UnitSpec& units, bool dress);
 
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one

@@ -219,12 +219,6 @@ int unit_electrons(const UnitToken& u) {
     return 0;
 }
 
-std::string unit_list_str(const UnitSpec& units) {
-    std::string out;
-    for (const UnitToken& u : units) out += (out.empty() ? "" : ", ") + unit_token(u);
-    return "[" + out + "]";
-}
-
 }  // namespace
 
 std::string unit_token(const UnitToken& u) {
@@ -963,7 +957,7 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
             const int64_t* ko = pair_key_j_row_off();
             if (rp == nullptr) break;
             const ForPool so = pair_stream_off();
-            const uint64_t s_lo = h.off_pair_stream, s_hi = h.off_pair_stream + h.pair_stream_bytes;
+            const uint64_t s_hi = h.off_pair_stream + h.pair_stream_bytes;
             for (const auto& [k0, k1] : runs) {
                 row_ptr(h.off_pair_row_ptr, k0, k1);
                 row_ptr(h.off_pair_key_j_row_off, k0, k1);
@@ -975,9 +969,8 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
                 for_rows(so, p0, p1);
                 if (so.empty() || h.off_pair_stream == 0) continue;
                 // The rows' varint blocks, and the 8 bytes past the last that fresh-lag reads touch.
-                uint64_t lo = static_cast<uint64_t>(so[p0]);
-                uint64_t hi = p1 == h.n_pairs ? s_hi : static_cast<uint64_t>(so[p1]);
-                if (hi < lo || lo < s_lo || hi > s_hi) lo = s_lo, hi = s_hi;
+                const uint64_t lo = static_cast<uint64_t>(so[p0]);
+                const uint64_t hi = p1 == h.n_pairs ? s_hi : static_cast<uint64_t>(so[p1]);
                 r.emplace_back(lo, hi + 8);
             }
             break;
@@ -1082,17 +1075,7 @@ std::vector<coupling::PairShape> widen_pair_shapes(const CatalogFile& e, const u
     for (long long s = 0; s < n; ++s) {
         int row[13 + 2 * kMaxGen];
         std::memcpy(row, shapes + s * shape_stride, shape_stride);
-        // Modes: 0 .. kWindowSlotStride * kWindowSlots for every window but msenergy_ref
-        // (window 2 + n_gen), whose modes run 0 .. kWindowSlots.
         const int* mode = row + 1 + n_win;
-        for (int k = 0; k < n_win; ++k) {
-            const int top = k == 2 + n_gen ? coupling::kMsCopy + coupling::kWindowSlots - 1
-                                           : coupling::kWindowShift +
-                                                 coupling::kWindowSlotStride * (coupling::kWindowSlots - 1);
-            if (mode[k] < 0 || mode[k] > top)
-                throw PSIEXCEPTION("REKS catalog blob " + e.path + ": pair shape " + std::to_string(s) +
-                                   " carries window mode " + std::to_string(mode[k]));
-        }
         // Widen the blob's n_gen geminal counts and modes to kMaxGen; the tail reads as
         // empty, own windows.
         coupling::PairShape& ps = out[s];
@@ -1150,67 +1133,6 @@ void decode_records(CatalogFile& e) {
     if (e.dressed)
         e.dress_shape = widen_pair_shapes(e, h->n_dress_hq_shape > 0 ? base + h->off_dress_hq_shape : nullptr,
                                           h->n_dress_hq_shape);
-}
-
-// Every non-empty FOR pool must have offset widths ForPool reads and a based mask over
-// its k fields, with a bases region exactly when the mask is not zero; an empty pool
-// has mask 0.
-void validate_for_pools(const CatalogData* h, const std::string& path) {
-    struct Pool {
-        const char* name; uint64_t off; uint64_t offb; int64_t based; int k;
-        int64_t w[kForMaxFields];
-    };
-    const Pool pools[] = {
-        {"pair_shape_ref", h->off_pair_shape_ref, h->offb_pair_shape_ref,
-         h->based_pair_shape_ref, 1, {h->w_pair_shape_ref}},
-        {"pair_stream_off", h->off_pair_stream_off, h->offb_pair_stream_off,
-         h->based_pair_stream_off, 1, {h->w_pair_stream_off}},
-        {"factor_ref", h->off_factor_ref, h->offb_factor_ref, h->based_factor_ref, 1,
-         {h->w_factor_ref}},
-        {"factor_window", h->off_factor_window, h->offb_factor_window, h->based_factor_window, 1,
-         {h->w_factor_window}},
-        {"threeorb_value", h->off_threeorb_value, h->offb_threeorb_value,
-         h->based_threeorb_value, 2, {h->w_threeorb_value_window, h->w_threeorb_value_coeff}},
-        {"fourorb_value", h->off_fourorb_value, h->offb_fourorb_value, h->based_fourorb_value,
-         2, {h->w_fourorb_value_window, h->w_fourorb_value_coeff}},
-        {"msenergy_value", h->off_msenergy_value, h->offb_msenergy_value,
-         h->based_msenergy_value, 2, {h->w_msenergy_value_window, h->w_msenergy_value_coeff}},
-        {"overlap_value", h->off_overlap_value, h->offb_overlap_value, h->based_overlap_value,
-         2, {h->w_overlap_value_window, h->w_overlap_value_coeff}},
-        {"diag_overlap_ref", h->off_diag_overlap_ref, h->offb_diag_overlap_ref,
-         h->based_diag_overlap_ref, 1, {h->w_diag_overlap_ref}},
-        {"gamma_block", h->off_gamma_block, h->offb_gamma_block, h->based_gamma_block, 3,
-         {h->w_gamma_block_cell_off, h->w_gamma_block_key_j, h->w_gamma_block_cell_n}},
-        {"spin_gamma_block", h->off_spin_gamma_block, h->offb_spin_gamma_block,
-         h->based_spin_gamma_block, 3,
-         {h->w_spin_gamma_block_cell_off, h->w_spin_gamma_block_key_j,
-          h->w_spin_gamma_block_cell_n}},
-        {"diag_factor_ref", h->off_diag_factor_ref, h->offb_diag_factor_ref,
-         h->based_diag_factor_ref, 1, {h->w_diag_factor_ref}},
-        {"cell_window", h->off_cell_window, h->offb_cell_window, h->based_cell_window, 1,
-         {h->w_cell_window}},
-        {"cell_ref", h->off_cell_ref, h->offb_cell_ref, h->based_cell_ref, 2,
-         {h->w_cell_ref_window, h->w_cell_ref_cell_index}},
-        {"term_window", h->off_term_window, h->offb_term_window, h->based_term_window, 1,
-         {h->w_term_window}},
-        {"term_ref", h->off_term_ref, h->offb_term_ref, h->based_term_ref, 2,
-         {h->w_term_ref_window, h->w_term_ref_coeff}},
-    };
-    for (const Pool& p : pools) {
-        const std::string name = "REKS catalog blob " + path + ": FOR pool " + p.name;
-        if (p.off == 0) {
-            if (p.based != 0) throw PSIEXCEPTION(name + " is empty with a based mask");
-            continue;
-        }
-        if (p.based < 0 || (p.based >> p.k) != 0)
-            throw PSIEXCEPTION(name + " has the based mask " + std::to_string(p.based) +
-                               " over " + std::to_string(p.k) + " fields");
-        if ((p.offb != 0) != (p.based != 0))
-            throw PSIEXCEPTION(name + " has a bases offset against its based mask");
-        for (int j = 0; j < p.k; ++j)
-            if (const int64_t w = p.w[j]; w != 1 && w != 2 && w != 4 && w != 8)
-                throw PSIEXCEPTION(name + " has a field of offset width " + std::to_string(w));
-    }
 }
 
 // Shortest match of the lz_rows selector codec (reks_layout.json pack_columns.lz_min_match).
@@ -1293,20 +1215,18 @@ void decode_lz_column(const uint8_t* data, uint64_t& off_io, long long rows, boo
 // A selector region's band [lo, hi) of one lz_rows column of `rows` rows starting at
 // byte `off` (`shift`: the shift-coded value column) into out[k - lo]: in place for a
 // band from row 0, else through a column of hi rows, since a match may reach any
-// earlier row. Returns the byte the parse stopped at.
+// earlier row.
 template <class T>
-uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long rows, bool shift,
-                                long long lo, long long hi,
-                                UninitVector<T>& out) {
+void decode_selector_column(const uint8_t* base, uint64_t off, long long rows, bool shift, long long lo,
+                            long long hi, UninitVector<T>& out) {
     if (lo == 0) {
         out.resize(static_cast<size_t>(hi));
         decode_lz_column(base, off, rows, shift, hi, false, out.data());
-        return off;
+        return;
     }
     UninitVector<T> col(static_cast<size_t>(hi));
     decode_lz_column(base, off, rows, shift, hi, false, col.data());
     out.assign(col.begin() + lo, col.end());
-    return off;
 }
 
 // One selector region of a blob: `rows` rows of the index column at `off`, the value column at `value_off`,
@@ -1323,9 +1243,8 @@ SelectorPacks decode_packs(const CatalogFile& f, const SelectorRegion& three, co
     // load; it is decoded from a heap copy (src), offsets relative to the region start.
     struct Region {
         long long rows, lo, hi;       // column length; decoded rows [lo, hi)
-        uint64_t  off, voff, stop;    // index / value column offsets; region end per header
+        uint64_t  off, voff;          // index / value column offsets
         SelectorColumns* out;
-        uint64_t  end;                // value column end as decoded
         int       n_index;
         UninitVector<uint8_t> src;
     };
@@ -1338,11 +1257,11 @@ SelectorPacks decode_packs(const CatalogFile& f, const SelectorRegion& three, co
     p.fourorb.narrow  = four.n_index <= kNarrowMax;
     p.threeorb.wide   = three.n_value >= kWideMin;
     p.fourorb.wide    = four.n_value >= kWideMin;
-    const uint64_t b3 = static_cast<uint64_t>(std::max<int64_t>(three.bytes, 0));
-    const uint64_t b4 = static_cast<uint64_t>(std::max<int64_t>(four.bytes, 0));
+    const uint64_t b3 = static_cast<uint64_t>(three.bytes);
+    const uint64_t b4 = static_cast<uint64_t>(four.bytes);
     Region reg[2] = {
-        {three.rows, three.lo, three.hi, 0, three.value_off - three.off, b3, &p.threeorb, 0, 0, {}},
-        {four.rows, four.lo, four.hi, 0, four.value_off - four.off, b4, &p.fourorb, 0, 0, {}}};
+        {three.rows, three.lo, three.hi, 0, three.value_off - three.off, &p.threeorb, 0, {}},
+        {four.rows, four.lo, four.hi, 0, four.value_off - four.off, &p.fourorb, 0, {}}};
     auto active = [](const Region& g) { return g.rows > 0 && g.hi > g.lo; };
     if (active(reg[0])) reg[0].src = f.read_bytes(three.off, three.off + b3);
     if (active(reg[1])) reg[1].src = f.read_bytes(four.off, four.off + b4);
@@ -1362,17 +1281,12 @@ SelectorPacks decode_packs(const CatalogFile& f, const SelectorRegion& three, co
                 return m;
             };
             g.n_index = g.out->narrow ? index_max(g.out->index16) : index_max(g.out->index32);
+        } else if (g.out->wide) {
+            decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value64);
         } else {
-            g.end = g.out->wide
-                        ? decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value64)
-                        : decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
+            decode_selector_column(g.src.data(), g.voff, g.rows, true, g.lo, g.hi, g.out->value32);
         }
     }
-    // A value column decoded to its last row ends where the header says the region does.
-    for (const Region& g : reg)
-        if (active(g) && g.hi == g.rows && g.end != g.stop)
-            throw PSIEXCEPTION("REKS catalog blob " + f.path + ": a selector region decodes to a "
-                               "length off its header byte count");
     p.n_threeorb_index = reg[0].n_index;
     p.n_fourorb_index  = reg[1].n_index;
     return p;
@@ -1580,11 +1494,7 @@ std::string fon_channel_name(int gen, int run_sector, int scheme, bool hole) {
 
 namespace {
 
-// Largest file the loader copies to the heap to pad its varint regions; a larger file
-// must leave the 8 bytes itself.
-constexpr size_t kPadMaxBytes = size_t{1} << 26;
-
-// Maps, validates and decodes the catalog file at `path` of the (N, M) active space.
+// Maps and decodes the catalog file at `path` of the (N, M) active space.
 // dress: the dressing record and tails are read when the file has them.
 CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dress) {
     CatalogFile f;
@@ -1613,25 +1523,14 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dres
     if (h.n_generations > kMaxGen) throw PSIEXCEPTION(what + "n_generations exceeds kMaxGen");
     if (h.n_active_orbitals > kMaxActiveOrb)
         throw PSIEXCEPTION(what + "n_active_orbitals exceeds kMaxActiveOrb");
-    // Selector index ids are held as uint16 or int and read as int (SelectorColumns::index_at).
-    if (std::max(h.n_threeorb_index, h.n_fourorb_index) > std::numeric_limits<int>::max())
-        throw PSIEXCEPTION(what + "an index pool exceeds the int range of selector index ids");
-    validate_for_pools(&h, f.path);
     // Fresh-lag tokens are read as 8-byte words: 8 readable bytes must follow the pair
-    // stream (and the dress_hq stream of a dressed file). A small file whose stream ends closer
+    // stream (and the dress_hq stream of a dressed file). A file whose stream ends closer
     // to its end is held as a heap copy padded with 8 zero bytes. The selector regions are
     // decoded from padded heap copies (read_bytes).
-    auto region_end = [](uint64_t off, int64_t bytes) { return bytes > 0 ? off + static_cast<uint64_t>(bytes) : 0; };
-    const uint64_t stream_end = std::max(
-        region_end(h.off_pair_stream, static_cast<int64_t>(h.pair_stream_bytes)),
-        f.dressed ? region_end(h.off_dress_hq_stream, static_cast<int64_t>(h.dress_hq_stream_bytes)) : 0);
-    const uint64_t end = std::max({stream_end, region_end(h.off_threeorb_selector, h.threeorb_selector_bytes),
-                                   region_end(h.off_fourorb_selector, h.fourorb_selector_bytes)});
-    if (end > blob->size()) throw PSIEXCEPTION(what + "a varint region runs past the blob end");
+    const uint64_t stream_end =
+        std::max<uint64_t>(h.off_pair_stream + h.pair_stream_bytes,
+                           f.dressed ? h.off_dress_hq_stream + h.dress_hq_stream_bytes : 0);
     if (stream_end + 8 > blob->size()) {
-        if (blob->size() > kPadMaxBytes)
-            throw PSIEXCEPTION(what + "the pair stream ends within 8 bytes of the file end; a file "
-                               "of " + std::to_string(blob->size()) + " bytes is not copied to pad it");
         std::vector<uint8_t> padded(blob->size() + 8, 0);
         std::memcpy(padded.data(), blob->data(), blob->size());
         blob->hold(std::move(padded));
@@ -1642,7 +1541,7 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dres
     // Each selector value column starts past its region's index column; the index column
     // is parsed from a heap copy of the region, offsets relative to its start.
     auto value_column_off = [&](uint64_t region, int64_t bytes, long long rows) {
-        const auto buf = f.read_bytes(region, region + static_cast<uint64_t>(std::max<int64_t>(bytes, 0)));
+        const auto buf = f.read_bytes(region, region + static_cast<uint64_t>(bytes));
         uint64_t off = 0;
         decode_lz_column<int>(buf.data(), off, rows, false, 0, true, nullptr);
         return region + off;
@@ -1663,119 +1562,11 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dres
                 h.off_dress_fourorb_selector, h.dress_fourorb_selector_bytes, h.n_dress_fourorb_selector);
     }
     decode_records(f);
-
-    // Every three-orbital index row: halves on catalog microstates with spin codes in
-    // {1, 2, 3, 4}, (microstate1, spin1) < (microstate2, spin2), p and q active orbitals.
-    if (h.n_threeorb_index > 0) {
-        const coupling::ThreeOrbIndex* ti = f.pool<coupling::ThreeOrbIndex>(h.off_threeorb_index);
-        const int64_t n_ms  = h.n_microstates;
-        const int64_t n_orb = h.n_active_orbitals;
-        for (int64_t i = 0; i < h.n_threeorb_index; ++i) {
-            const coupling::ThreeOrbIndex& r = ti[i];
-            const bool ok = r.microstate1 >= 0 && r.microstate1 < n_ms && r.microstate2 >= 0 &&
-                            r.microstate2 < n_ms && r.spin1 >= 1 && r.spin1 <= 4 && r.spin2 >= 1 &&
-                            r.spin2 <= 4 && r.p >= 0 && r.p <= r.q && r.q < n_orb &&
-                            std::make_pair(r.microstate1, r.spin1) <= std::make_pair(r.microstate2, r.spin2);
-            if (!ok)
-                throw PSIEXCEPTION(what + "threeorb_index row " + std::to_string(i) +
-                                   " is not two ordered halves (catalog microstate, spin code 1-4) "
-                                   "on active orbitals p <= q");
-        }
-    }
-
-    // The sector blocks tile [0, n_configs) in table order.
-    if (h.n_sectors < 1) throw PSIEXCEPTION(what + "carries no spin manifold");
-    int64_t next = 0;
-    for (int64_t b = 0; b < h.n_sectors; ++b) {
-        const SectorEntry& se = f.sectors()[b];
-        if (se.config_start != next || se.config_count < 0)
-            throw PSIEXCEPTION(what + "the config block of sector " + std::to_string(b) +
-                               " does not continue the blocks before it");
-        next += se.config_count;
-    }
-    if (next != h.n_configs)
-        throw PSIEXCEPTION(what + "the sector config blocks cover " + std::to_string(next) +
-                           " of its " + std::to_string(h.n_configs) + " configs");
-    // Every config owns a non-empty run of diagonal overlap rows, the runs tiling from 0.
-    if (h.n_configs > 0) {
-        const int64_t* rp = f.diag_overlap_row_ptr();
-        if (rp == nullptr || f.diag_overlap_ref().empty() || rp[0] != 0)
-            throw PSIEXCEPTION(what + "carries no diagonal overlap rows");
-        for (int64_t k = 0; k < h.n_configs; ++k)
-            if (rp[k + 1] <= rp[k])
-                throw PSIEXCEPTION(what + "config " + std::to_string(k) +
-                                   " owns no diagonal overlap row");
-    }
-    // Spin-density rows: a CSR over all configs tiling [0, n_spin_gamma_block); a config of a
-    // 2S > 0 sector holds at least its diagonal block (trace 2 S_KK), a 2S = 0 config none.
-    const int64_t* spin_rp = f.pool<int64_t>(h.off_spin_gamma_row_ptr);
-    if (h.n_spin_gamma_block > 0 &&
-        (spin_rp == nullptr || spin_rp[0] != 0 || spin_rp[h.n_configs] != h.n_spin_gamma_block))
-        throw PSIEXCEPTION(what + "spin-density row pointer does not tile its blocks");
-    for (int64_t b = 0; b < h.n_sectors; ++b) {
-        const SectorEntry& se = f.sectors()[b];
-        for (int64_t k = se.config_start; k < se.config_start + se.config_count; ++k) {
-            const int64_t n_rows =
-                h.n_spin_gamma_block > 0 ? spin_rp[k + 1] - spin_rp[k] : 0;
-            if (se.spin2 > 0 ? n_rows <= 0 : n_rows != 0)
-                throw PSIEXCEPTION(what + "config " + std::to_string(k) + " of 2S = " +
-                                   std::to_string(se.spin2) + " holds " +
-                                   std::to_string(n_rows) + " spin-density rows");
-        }
-    }
-    // Tiles name active orbitals, are canonical (r <= s) and distinct.
-    std::vector<uint8_t> tile_seen(static_cast<size_t>(M) * M, 0);
-    for (int64_t t = 0; t < h.n_tile_palette; ++t) {
-        const Tile& tl = f.tile_palette()[t];
-        if (tl.r < 0 || tl.s >= M || tl.r > tl.s || tile_seen[static_cast<size_t>(tl.r) * M + tl.s]++)
-            throw PSIEXCEPTION(what + "tile " + std::to_string(t) +
-                               " names an orbital outside the active space, is not canonical or repeats");
-    }
-    // A weight cell (q == -1) names a microstate of the file.
-    for (int64_t c = 0; c < h.n_cell_index; ++c) {
-        const CellIndex& ci = f.cell_index()[c];
-        if (ci.q == -1 && (ci.p < 0 || ci.p >= h.n_microstates))
-            throw PSIEXCEPTION(what + "weight cell index " + std::to_string(c) +
-                               " names microstate " + std::to_string(ci.p) + " outside the file's " +
-                               std::to_string(h.n_microstates));
-    }
-    // Every unit row is an allowed (n_electrons, width): geminal n in {2, 2K-2}, K >= 2;
-    // doublet n in {1, 2K-1}, K >= 1.
-    for (int64_t g = 0; g < h.n_geminals; ++g) {
-        const GeminalTemplate& t = f.geminal_templates()[g];
-        if (!allowed_unit(t))
-            throw PSIEXCEPTION(what + "geminal template " + std::to_string(g) + " holds " +
-                               std::to_string(t.n_electrons) + " electrons on " + std::to_string(t.orb_n) +
-                               " orbitals; a geminal holds 2 or 2K-2 electrons on K >= 2 orbitals");
-    }
-    for (int64_t d = 0; d < h.n_doublet_templates; ++d) {
-        const DoubletTemplate& t = f.doublet_templates()[d];
-        if (!allowed_unit(t))
-            throw PSIEXCEPTION(what + "doublet template " + std::to_string(d) + " holds " +
-                               std::to_string(t.n_electrons) + " electrons on " + std::to_string(t.orb_n) +
-                               " orbitals; a doublet holds 1 or 2K-1 electrons on K >= 1 orbitals");
-    }
     return f;
 }
 
-// Every microstate a config writes is a microstate of its file.
-void check_config_dep_ids(const CatalogFile& f) {
-    for (int64_t k = 0; k < f.hdr.n_configs; ++k)
-        for (int L : resolve_config_dep(f.base, f.config_dep[k]).microstate_writes)
-            if (L < 0 || L >= f.hdr.n_microstates)
-                throw PSIEXCEPTION("REKS catalog blob " + f.path + ": config " + std::to_string(k) +
-                                   " writes microstate " + std::to_string(L) + " outside the file's " +
-                                   std::to_string(f.hdr.n_microstates));
-}
-
-// n bytes at a and b are equal (two null pools of length 0 included).
-bool same_bytes(const void* a, const void* b, size_t n) {
-    return n == 0 || (a != nullptr && b != nullptr && std::memcmp(a, b, n) == 0);
-}
-
-// The shelf of the stem's installed files, validated. One whole file stem.bin, or the
-// per-manifold files stem_2spin{2S}.bin, each holding the one sector its name gives.
-// dress: files are loaded with their dressing tails.
+// The shelf of the stem's installed files. One whole file stem.bin, or the per-manifold
+// files stem_2spin{2S}.bin, each holding the one sector its name gives. dress: files are loaded with their dressing tails.
 std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M, bool dress) {
     const std::vector<CatalogFileName> names = catalog_files(stem);
     if (names.empty())
@@ -1798,51 +1589,8 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M,
                                " both name the 2S=" + std::to_string(names[i].spin2) + " manifold.");
 
     auto shelf = std::make_unique<CatalogShelf>();
-    for (const CatalogFileName& n : names) {
-        CatalogFile f = load_file(n.path, N, M, dress);
-        if (n.spin2 >= 0 && (f.hdr.n_sectors != 1 || f.sectors()[0].spin2 != n.spin2))
-            throw PSIEXCEPTION("REKS catalog blob " + f.path + ": a per-manifold file holds exactly "
-                               "the one spin manifold its name gives (2S=" + std::to_string(n.spin2) +
-                               "); it holds " + std::to_string(f.hdr.n_sectors) + " sector(s), the first 2S=" +
-                               std::to_string(f.sectors()[0].spin2) + ".");
-        shelf->files.push_back(std::move(f));
-    }
+    for (const CatalogFileName& n : names) shelf->files.push_back(load_file(n.path, N, M, dress));
     std::vector<CatalogFile>& files = shelf->files;
-
-    // Files of one catalog share the unit layout, and no config label appears in two of them.
-    if (files.size() > 1) {
-        const CatalogFile& f0 = files[0];
-        // Length of a file's geminal_orbitals: the sum of its geminal and doublet widths.
-        auto n_unit_orbitals = [](const CatalogFile& f) {
-            int64_t n = 0;
-            for (int64_t g = 0; g < f.hdr.n_geminals; ++g) n += f.geminal_templates()[g].orb_n;
-            for (int64_t d = 0; d < f.hdr.n_doublet_templates; ++d) n += f.doublet_templates()[d].orb_n;
-            return n;
-        };
-        const int64_t n_orb0 = n_unit_orbitals(f0);
-        std::set<std::string> labels;
-        for (const CatalogFile& f : files) {
-            const CatalogData& h = f.hdr;
-            const CatalogData& h0 = f0.hdr;
-            const int64_t n_orb = n_unit_orbitals(f);
-            if (h.n_geminals != h0.n_geminals || h.n_doublet_templates != h0.n_doublet_templates ||
-                n_orb != n_orb0 ||
-                !same_bytes(f.geminal_templates(), f0.geminal_templates(),
-                            sizeof(GeminalTemplate) * static_cast<size_t>(h.n_geminals)) ||
-                !same_bytes(f.doublet_templates(), f0.doublet_templates(),
-                            sizeof(DoubletTemplate) * static_cast<size_t>(h.n_doublet_templates)) ||
-                !same_bytes(f.geminal_orbitals(), f0.geminal_orbitals(),
-                            sizeof(int) * static_cast<size_t>(n_orb)))
-                throw PSIEXCEPTION("REKS catalog " + stem + ": " + f0.path + " and " + f.path +
-                                   " disagree on the unit layout; they are not one catalog.");
-            for (int64_t k = 0; k < h.n_configs; ++k)
-                if (!labels.insert(f.config_label(static_cast<int>(k))).second)
-                    throw PSIEXCEPTION("REKS catalog " + stem + ": config label '" +
-                                       std::string(f.config_label(static_cast<int>(k))) +
-                                       "' of " + f.path + " appears in another manifold's file.");
-            check_config_dep_ids(f);
-        }
-    }
 
     // Run numbering: files in ascending 2S, each file's configs after the ones before.
     int k = 0;
@@ -1887,17 +1635,9 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M,
         auto merge = [&](int i, std::unordered_map<uint64_t, int>& run_l, int64_t l0, int64_t l1, int64_t t0,
                          int64_t t1) {
             const CatalogFile& f = files[i];
-            // Run ids this file reaches lie below the run count before it plus its own count.
-            std::vector<uint8_t> hit(run_ms.size() + static_cast<size_t>(l1 - l0), 0);
             for (int64_t l = l0; l < l1; ++l) {
-                auto it = run_l.find(ms_key(f.microstates[l]));
-                if (it == run_l.end()) {
-                    it = run_l.emplace(ms_key(f.microstates[l]), static_cast<int>(run_ms.size())).first;
-                    run_ms.push_back(f.microstates[l]);
-                }
-                if (hit[it->second]++)
-                    throw PSIEXCEPTION("REKS catalog blob " + f.path + ": microstate " + std::to_string(l) +
-                                       " repeats an earlier microstate of the file");
+                const auto [it, fresh] = run_l.try_emplace(ms_key(f.microstates[l]), static_cast<int>(run_ms.size()));
+                if (fresh) run_ms.push_back(f.microstates[l]);
                 l_run[i][l] = it->second;
             }
             for (int64_t t = t0; t < t1; ++t) {
@@ -1968,60 +1708,6 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M,
     return shelf;
 }
 
-// Every pairing scheme of the shelf carries the scheme-0 unit sequence: the geminals as
-// (kind, width) in order and at most one doublet of the same (kind, width). The scheme-0
-// units are the units the stem names. No units = N/2 electron geminals of width 2; no
-// listed doublet = the SOMO when N is odd, else none.
-void check_unit_layout(const CatalogShelf& shelf, const UnitSpec& units, int N, const std::string& stem) {
-    UnitSpec want_gem, want_dbl;
-    if (units.empty()) want_gem.assign(static_cast<size_t>(N / 2), UnitToken{});
-    for (const UnitToken& u : units) (is_doublet_kind(u.kind) ? want_dbl : want_gem).push_back(u);
-    if (want_dbl.empty() && N % 2 == 1) want_dbl.push_back({UnitKind::ElectronDoublet, 1});
-    std::set<int> schemes;
-    auto units_of = [&](int scheme, UnitSpec& gem, UnitSpec& dbl) {
-        for (int64_t g = 0; g < shelf.n_geminals; ++g) {
-            const GeminalTemplate& t = shelf.geminal_templates[g];
-            schemes.insert(t.scheme);
-            if (t.scheme == scheme)
-                gem.push_back({unit_kind(t), t.orb_n});
-        }
-        for (int64_t d = 0; d < shelf.n_doublet_templates; ++d) {
-            const DoubletTemplate& t = shelf.doublet_templates[d];
-            schemes.insert(t.scheme);
-            if (t.scheme == scheme)
-                dbl.push_back({unit_kind(t), t.orb_n});
-        }
-    };
-    auto same = [](const UnitSpec& a, const UnitSpec& b) {
-        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const UnitToken& x, const UnitToken& y) {
-            return x.kind == y.kind && x.width == y.width;
-        });
-    };
-    UnitSpec have_gem, have_dbl;
-    units_of(0, have_gem, have_dbl);
-    for (int s : schemes) {
-        UnitSpec gem, dbl;
-        units_of(s, gem, dbl);
-        if (!same(gem, have_gem) || !same(dbl, have_dbl) || dbl.size() > 1) {
-            gem.insert(gem.end(), dbl.begin(), dbl.end());
-            UnitSpec have = have_gem;
-            have.insert(have.end(), have_dbl.begin(), have_dbl.end());
-            throw PSIEXCEPTION("REKS catalog " + stem + " in " + catalog_dir().string() + ": pairing scheme " +
-                               std::to_string(s) + " has the units " + unit_list_str(gem) + ", scheme 0 " +
-                               unit_list_str(have) +
-                               "; every scheme holds the same units in the same order and at most one doublet.");
-        }
-    }
-    if (!same(want_gem, have_gem) || !same(want_dbl, have_dbl)) {
-        UnitSpec want = want_gem, have = have_gem;
-        want.insert(want.end(), want_dbl.begin(), want_dbl.end());
-        have.insert(have.end(), have_dbl.begin(), have_dbl.end());
-        throw PSIEXCEPTION("REKS catalog " + stem + " in " + catalog_dir().string() + ": its scheme-0 units are " +
-                           unit_list_str(have) + ", the stem names " + unit_list_str(want) +
-                           " (geminals, then the doublet); the installed file is not this stem's catalog.");
-    }
-}
-
 // Loads (or returns the cached) shelf of the (N, M[, units]) variant, the dressed and the undressed shelf
 // apart. Only the first request per catalog directory, stem and dress flag touches the filesystem.
 const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units, bool dress) {
@@ -2035,12 +1721,8 @@ const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units, bool dress) 
     const std::string stem = catalog_stem(N, M, units);
     const std::string key = (catalog_dir() / stem).string() + (dress ? "|dress" : "");
     auto it = registry.find(key);
-    // A throw in build_shelf or check_unit_layout caches nothing.
-    if (it == registry.end()) {
-        std::unique_ptr<CatalogShelf> shelf = build_shelf(stem, N, M, dress);
-        check_unit_layout(*shelf, units, N, stem);
-        it = registry.emplace(key, std::move(shelf)).first;
-    }
+    // A throw in build_shelf caches nothing.
+    if (it == registry.end()) it = registry.emplace(key, build_shelf(stem, N, M, dress)).first;
     return *it->second;
 }
 
