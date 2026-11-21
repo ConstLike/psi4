@@ -31,6 +31,7 @@
 #include "psi4/libreks/reks_cpreks.h"
 #include "psi4/libreks/reks_grad_arch.h"
 #include "psi4/libreks/reks_diis_step.h"
+#include "psi4/libreks/reks_dress.h"
 #include "psi4/libreks/reks_gvb_driver.h"
 #include "psi4/libreks/reks_objectives.h"
 #include "psi4/libreks/reks_response.h"
@@ -2348,6 +2349,10 @@ void REKS::reks_common_init() {
     const bool extras_only = set_and_empty("SA_REKS_CONFIGS", "REKS_SA_CONFIGS", 1) &&
                              set_and_empty("SI_REKS_CONFIGS", "REKS_SI_CONFIGS", 2) &&
                              alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
+    // SI_REKS_DH picks the dressed shelf at load (the dressing records enter its run tables).
+    si_dress_ = options_.get_bool("SI_REKS_DH");
+    if (si_dress_ && extras_only)
+        reks::report::input_error("SI_REKS_DH: an extras-only run has no catalog and so no dressing record.");
     if (extras_only) {
         ScopedTimer timer("REKS: make_catalog");
         catalog_ = reks::studio::make_empty_catalog(reks_N, reks_M);
@@ -2362,8 +2367,9 @@ void REKS::reks_common_init() {
         // Merged (N,M[,units]) blob bound to the lowest manifold, 2S = N % 2; the table
         // ascends from it in steps of 2. Binding by 2S label (not sector ordinal) makes a
         // catalog lacking the manifold fail closed, listing the ones it has.
-        catalog_ = reks::studio::make_catalog(reks_N, reks_M, lowest_2s, reks_units_);
+        catalog_ = reks::studio::make_catalog(reks_N, reks_M, lowest_2s, reks_units_, si_dress_);
     }
+    if (si_dress_) check_dress_request();
 
     // Core = Ncore doubly occupied orbitals holding nelectron - N electrons:
     // require (nelectron - N) even and >= 0, and Ncore + M <= nmo.
@@ -3067,6 +3073,8 @@ void REKS::reks_common_init() {
         catalog_, std::move(sa_Ks), std::move(sa_weights),
         reks::studio::CassetteRole::SA,
         std::move(extra_microstates), std::move(extra_weights));
+    // Pre-SCF input check: the SA ensemble holds the scheme-0 PPS that sets E0 of the dressing.
+    if (si_dress_) static_cast<void>(dress_pps_config());
 
     // Multi-sector: install the host's declared-sector partition. positions[s] are
     // the contiguous positions into K_indices of sector s's config block (in the
@@ -3633,6 +3641,119 @@ void REKS::parse_env_state() {
 
 bool REKS::response_ordered() const {
     return options_.get_str("DERTYPE") == "FIRST";
+}
+
+void REKS::check_dress_request() const {
+    const std::string why = "the response of the inter-geminal dressing is not implemented";
+    if (functional_->needs_xc())
+        reks::report::input_error("SI_REKS_DH is available for Hartree-Fock only; the functional " +
+                                  functional_->name() + " needs XC channels of the dressing.");
+    for (const char* opt : {"SI_REKS_NAC", "SI_REKS_PROPERTY_FOR", "SI_REKS_ENV_STATE"})
+        if (options_[opt].has_changed())
+            reks::report::input_error(std::string("SI_REKS_DH with ") + opt + ": " + why + ".");
+    if (response_ordered() && options_["SI_REKS_GRAD"].has_changed())
+        reks::report::input_error("SI_REKS_DH with an analytic SI gradient: " + why +
+                                  "; finite differences run with 'set reks_grad_fd_fallback true' or dertype=0.");
+    if (!catalog_.dress())
+        reks::report::input_error("SI_REKS_DH: the installed catalog of this REKS variant carries no inter-geminal "
+                                  "dressing record (catalogs of two-orbital geminal pairs and even N emit it).");
+}
+
+int REKS::dress_pps_config() const {
+    for (int K : sa_cassette_.K_indices) {
+        const char* type = catalog_.config_type_name(K);
+        if (type != nullptr && std::string(type) == "PPS" && catalog_.config_meta(K).scheme == 0) return K;
+    }
+    reks::report::input_error(
+        "SI_REKS_DH: the SA ensemble holds no scheme-0 PPS configuration, whose energy E_PPS is the E0 of the "
+        "dressing (add PPS1 to SA_REKS_CONFIGS).");
+    return -1;
+}
+
+void REKS::prepare_dress_phase() {
+    ScopedTimer _st_dp("REKS: dress_phase");
+    dress_phase_.clear();
+    std::shared_ptr<const reks::DressQPart> q;
+    double E0 = 0.0;
+    for (const reks::studio::Cassette& cassette : si_cassettes_) {
+        const reks::studio::CatalogFile& f = cassette.sector_catalog().file();
+        if (!cassette.has_dressing || dress_phase_.count(&f)) continue;
+        if (!q) E0 = dress_e0();
+        DressFile& df = dress_phase_[&f];
+        reks::dress_file_values(cassette, reel_, active_eri_pool_, !q || reports(5), df.values);
+        df.shared = reks::make_dress_shared(df.values, E0, q);
+        q = df.shared->q;
+        // H_QQ is read again only by print_dress_values.
+        if (!reports(5)) std::vector<double>().swap(df.values.hqq);
+    }
+    if (q && reports(2)) {
+        std::string t;
+        reks::report::append_printf(t, "E0 = E_PPS = %.10f, %d Q determinants (y != 0 single transfers) in %d blocks, "
+                                       "min |E0 - lambda(H_QQ)| = %.6f\n",
+                                    E0, q->n_q, q->n_blocks(), q->min_gap);
+        outfile->Printf("  Dressing:  %s", t.c_str());
+    }
+}
+
+std::shared_ptr<const reks::Dressing> REKS::si_cassette_dressing(size_t k, const reks::BlockedMatrix& layout) {
+    ScopedTimer _st_db("REKS: dress_cassette");
+    const reks::studio::Cassette& cassette = si_cassettes_[k];
+    if (!cassette.has_dressing) return nullptr;
+    const reks::studio::CatalogFile& f = cassette.sector_catalog().file();
+    DressFile& df = dress_phase_.at(&f);
+    if (df.c_sector != cassette.sector()) {
+        reks::dress_sector_c(cassette, reel_, df.values);
+        df.c_sector = cassette.sector();
+    }
+    std::vector<int> K_file(cassette.K_indices.size());
+    for (size_t i = 0; i < K_file.size(); ++i) K_file[i] = cassette.K_indices[i] - f.k_shift;
+    if (reports(5)) print_dress_values(k, df, K_file);
+    return reks::cassette_dressing(df.values, df.shared, K_file, layout);
+}
+
+void REKS::print_dress_values(size_t k, const DressFile& df, const std::vector<int>& K_file) const {
+    const reks::studio::Cassette& cassette = si_cassettes_[k];
+    const reks::studio::CatalogFile& f = cassette.sector_catalog().file();
+    const reks::DressValues& v = df.values;
+    const reks::CsrMatrix& B = df.shared->B;
+    const reks::DressQPart& Q = *df.shared->q;
+    const int nd = B.rows, nq = B.cols;
+    const int n_blocks = Q.n_blocks();
+    size_t nnz_c = 0;
+    for (int kf : K_file) nnz_c += v.C.row_ptr[kf + 1] - v.C.row_ptr[kf];
+    std::string buf;
+    reks::report::append_printf(buf, "\n  ==> SI dressing values: cassette %zu, 2S = %d (%s) <==\n\n", k,
+                                cassette.sector_catalog().sector_entry(cassette.sector_catalog().active_sector()).spin2,
+                                f.path.substr(f.path.find_last_of('/') + 1).c_str());
+    reks::report::append_printf(buf, "    E0 = E_PPS = %20.12f\n", dress_e0());
+    reks::report::append_printf(buf,
+                                "    n_q %d in %d blocks, n_d %d; B cells %zu, H_QQ cells %lld (q < q'), C entries %zu "
+                                "over the cassette's %zu configurations\n",
+                                nq, n_blocks, nd, B.nnz(),
+                                static_cast<long long>(f.hdr.n_dress_hq_pairs) - static_cast<long long>(B.nnz()),
+                                nnz_c, cassette.K_indices.size());
+    reks::report::append_printf(buf, "\n    B[d, q] = <d|H|q>\n");
+    for (int d = 0; d < nd; ++d)
+        for (size_t e = B.row_ptr[d]; e < B.row_ptr[d + 1]; ++e)
+            reks::report::append_printf(buf, "    %6d %6d %20.12e\n", d, B.col[e], B.val[e]);
+    for (int b = 0; b < n_blocks; ++b) {
+        const int q0 = Q.begin[b], m = Q.dim(b);
+        reks::report::append_printf(buf, "\n    H_QQ block %d, q in [%d, %d), E_q on the diagonal\n", b, q0, q0 + m);
+        for (int r = 0; r < m; ++r) {
+            buf += "   ";
+            for (int c = 0; c < m; ++c)
+                reks::report::append_printf(buf, " %18.12f", v.hqq[Q.g_off[b] + static_cast<size_t>(r) * m + c]);
+            buf += "\n";
+        }
+    }
+    reks::report::append_printf(buf, "\n    C[K, d] at the sector FONs (K = run configuration, label)\n");
+    for (size_t i = 0; i < K_file.size(); ++i) {
+        const int K = cassette.K_indices[i], kf = K_file[i];
+        for (size_t e = v.C.row_ptr[kf]; e < v.C.row_ptr[kf + 1]; ++e)
+            reks::report::append_printf(buf, "    %6d %-10s %6d %20.12e\n", K, catalog_.config_label(K), v.C.col[e],
+                                        v.C.val[e]);
+    }
+    outfile->Printf(buf);
 }
 
 void REKS::check_environment() const {
@@ -4420,6 +4541,24 @@ void REKS::compute_si() {
                                     call_sheet_.si_only_bitmask.size());
         setup_line("Spin-string densities", t);
         setup_line("Fock matrices, energies", std::to_string(n_si_only) + " SI-only microstates");
+        if (si_dress_) {
+            // Per catalog file: Q determinants q, blocks, determinants d, microstate / tile tails.
+            const reks::studio::CatalogShelf& shelf = catalog_.shelf();
+            t.clear();
+            reks::report::append_printf(t, "run L %lld, run tiles %lld;", static_cast<long long>(shelf.n_microstates),
+                                        static_cast<long long>(shelf.n_tile_palette));
+            for (const reks::studio::CatalogFile& f : shelf.files) {
+                const reks::studio::CatalogData& h = f.hdr;
+                reks::report::append_printf(t, " [%s: q %lld in %lld blocks, d %lld, tail L %lld, tail tiles %lld]",
+                                            f.path.substr(f.path.find_last_of('/') + 1).c_str(),
+                                            static_cast<long long>(h.n_dress_q),
+                                            static_cast<long long>(h.n_dress_block),
+                                            static_cast<long long>(h.n_dress_d),
+                                            static_cast<long long>(h.n_dress_ms),
+                                            static_cast<long long>(h.n_dress_tile));
+            }
+            setup_line("Dressing record", t);
+        }
     }
 
     // SCF form_D built only the SA-referenced patterns; build the SI-only patterns
@@ -4581,9 +4720,11 @@ void REKS::compute_si() {
 
     const ResponseRequest response_req = parse_response_request();
 
+    if (si_dress_) prepare_dress_phase();
     for (size_t k = 0; k < si_cassettes_.size(); ++k)
         si_results_[k] = reuse_P && static_cast<int>(k) == env_pol_.cassette ? std::move(si_P)
                                                                               : solve_si_cassette(k, response_req);
+    dress_phase_.clear();
     env_loop_.current = false;
 
     si_computed_ = true;
@@ -4595,6 +4736,14 @@ void REKS::compute_si() {
         const bool any_nac = req.any_nac();
         const bool any_prop = req.any_properties();
         bool any = req.any();
+        // Dressed SI has no response: an energy run with SI_REKS_GRAD set (finite-difference displacement)
+        // builds no deck.
+        if (any && si_dress_) {
+            outfile->Printf(
+                "  SI_REKS_GRAD ordered with SI_REKS_DH: the dressing has no analytic response; no gradient deck "
+                "built (dertype=0 available).\n");
+            any = false;
+        }
         // The deck is built against the SA cassette, so the gradient catalog is
         // probed for the spin manifold that cassette's run sector is bound to.
         if (any && !si_grad_catalog_available()) {
@@ -4690,6 +4839,10 @@ reks::SIResult REKS::solve_si_cassette(size_t k, const ResponseRequest& req) {
                                             S_si, &active_eri_pool_);
         timer_off("REKS: si_build_hamiltonian_overlap");
         if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
+    }
+    if (si_dress_) {
+        if (std::shared_ptr<const reks::Dressing> dressing = si_cassette_dressing(k, H_si.blocks))
+            reks::attach_dressing(H_si, std::move(dressing));
     }
     reks::SIResult result = diagonalize_si_cassette(k, std::move(H_si), std::move(S_si), req.rows(k));
     result.stats = h_stats;

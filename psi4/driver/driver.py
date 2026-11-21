@@ -640,6 +640,9 @@ def _reks_gradient_blockers(kwargs, is_sa):
             why.append(f"the environment term {term} (no response kernel)")
     if is_sa:
         return why
+    if core.get_option('SCF', 'SI_REKS_DH'):
+        why.append("SI_REKS_DH (no analytic response of the inter-geminal dressing)")
+        return why
     spec = core.get_option('SCF', 'REKS')
     # The unit list names the blob file, so a unit variant has to be probed
     # as itself; unset means every unit is a two-orbital electron geminal.

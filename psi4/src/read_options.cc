@@ -1833,6 +1833,20 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             lowest), each converged to SI_REKS_DAVIDSON_R_CONVERGENCE; no n^2
             array. AUTO: DIRECT up to 4000 configurations, DAVIDSON above. -*/
         options.add_str("SI_REKS_SOLVER", "AUTO", "AUTO DIRECT DAVIDSON");
+        /*- Inter-geminal dressing of every SI cassette: H_SI + W G W^T, the
+            Q determinants q (single inter-geminal transfers with y != 0) folded at
+            G = (E_PPS - H_QQ)^-1 (block-diagonal in q), E_PPS the energy of the
+            scheme-0 PPS member of the SA ensemble; S and the SI dimension are
+            unchanged. Needs a catalog carrying the dressing record (two-orbital
+            geminal pairs, even N); HF only. The dressed Hamiltonian enters the SI
+            energies, the SSR HAMILTONIAN export, SSR DRESSING (D alone), the
+            Heisenberg E_config and the near-dependency report; the SI
+            state properties stay the model-space projection, and the SI FON
+            relaxation acts on the undressed energy. SI gradients, couplings,
+            relaxed properties and the SI environment polarizer are not available
+            with it (finite differences through REKS_GRAD_FD_FALLBACK or
+            dertype=0). -*/
+        options.add_bool("SI_REKS_DH", false);
         /*- Residual norm ||(A - theta) x||_2 (Eh) every Davidson root of the SI
             problem converges to, A the SI Hamiltonian in the orthonormalized
             configuration basis; a root whose residual stalls at the rounding

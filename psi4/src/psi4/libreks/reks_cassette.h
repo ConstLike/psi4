@@ -69,8 +69,10 @@ struct Cassette {
     /// Tile-palette rows (into tile()) this pool's off-diagonal pairs read;
     /// empty for the SA ensemble.
     std::vector<int>           tiles_active;
+    /// SI pool of a dressed shelf: some config holds C entries of its file's dressing record (dH != 0 possible).
+    bool                       has_dressing = false;
 
-    std::vector<std::int8_t>   active_L;               ///< global-L -> is-active in this pool; size n_total_microstates
+    std::vector<std::int8_t>   active_L;              ///< global-L -> is-active in this pool; size n_total_microstates
     std::vector<double>        w_configs;             ///< SCF weight of config K, size n_configs; taken from K_weights for an SA pool, zero for an SI pool
 
     /// Runtime SA-only extra determinants: occupation records and constant

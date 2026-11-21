@@ -54,6 +54,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <span>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -311,13 +312,13 @@ namespace {
 
 // Blob preamble constants; the loader validates them and fails closed on mismatch.
 constexpr uint32_t kBlobMagic     = 0x31534B52u;  // 'RKS1'
-constexpr uint32_t kBlobVersion   = 30u;
+constexpr uint32_t kBlobVersion   = 31u;
 constexpr uint32_t kEndianTag     = 0x04030201u;
 // Layout fingerprint of the wire ABI, build-generated from reks_layout.json into
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0xfe741b40a6b58852ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x759b00dae76139a6ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -486,7 +487,7 @@ enum class WindowCodec { kDelta, kMsEnergy, kFreshLag };
 //   ms copy of s     that slot's microstates (even ints), the value ids (odd ints) a
 //                    zigzag delta chain from 0
 // A kFreshLag kind's window of any mode walks st. An empty window takes no bytes and
-// leaves the ring and st alone. The blob was validated at load; the modes and slots
+// leaves the ring and st alone. The generator validates the catalog; the modes and slots
 // are read unchecked. Returns the window's data, null when empty.
 template <WindowCodec codec, class T>
 const T* ring_window(const uint8_t* data, uint64_t& off_io, int n, int mode, WindowRing<T>& r,
@@ -807,49 +808,75 @@ CatalogIoTotals catalog_io_totals() { return g_catalog_io; }
 
 namespace {
 
-// Every header field holding a section's absolute byte offset.
-constexpr uint64_t CatalogData::*kSectionOffsets[] = {
-    &CatalogData::label_table_off,        &CatalogData::off_microstates,
-    &CatalogData::off_geminal_templates,  &CatalogData::off_geminal_orbitals,
-    &CatalogData::off_doublet_templates,
-    &CatalogData::off_config_dep,        &CatalogData::off_config_label,
-    &CatalogData::off_config_definition,  &CatalogData::off_config_meta,
-    &CatalogData::off_config_types,       &CatalogData::off_tile_palette,
-    &CatalogData::off_pair_row_ptr,       &CatalogData::off_pair_key_j,
-    &CatalogData::off_pair_key_j_row_off, &CatalogData::off_pair_shape_ref,
-    &CatalogData::offb_pair_shape_ref,    &CatalogData::off_pair_stream_off,
-    &CatalogData::offb_pair_stream_off,   &CatalogData::off_pair_shape,
-    &CatalogData::off_pair_stream,        &CatalogData::off_factor,
-    &CatalogData::off_factor_ref,         &CatalogData::offb_factor_ref,
-    &CatalogData::off_factor_window,      &CatalogData::offb_factor_window,
-    &CatalogData::off_threeorb_index,     &CatalogData::off_threeorb_value,
-    &CatalogData::offb_threeorb_value,    &CatalogData::off_threeorb_selector,
-    &CatalogData::off_fourorb_index,      &CatalogData::off_fourorb_value,
-    &CatalogData::offb_fourorb_value,     &CatalogData::off_fourorb_selector,
-    &CatalogData::off_msenergy_value,     &CatalogData::offb_msenergy_value,
-    &CatalogData::off_overlap_value,      &CatalogData::offb_overlap_value,
-    &CatalogData::off_diag_overlap_row_ptr, &CatalogData::off_diag_overlap_ref,
-    &CatalogData::offb_diag_overlap_ref,  &CatalogData::off_weight_cell,
-    &CatalogData::off_gamma_row_ptr,      &CatalogData::off_gamma_block,
-    &CatalogData::offb_gamma_block,       &CatalogData::off_spin_gamma_row_ptr,
-    &CatalogData::off_spin_gamma_block,   &CatalogData::offb_spin_gamma_block,
-    &CatalogData::off_shared_det_row_ptr, &CatalogData::off_shared_det_holder,
-    &CatalogData::off_shared_det_term,    &CatalogData::off_fon_value,
-    &CatalogData::off_fon_value_ref,      &CatalogData::off_diag_factor_ref,
-    &CatalogData::offb_diag_factor_ref,   &CatalogData::off_cell_index,
-    &CatalogData::off_cell_window,        &CatalogData::offb_cell_window,
-    &CatalogData::off_cell_ref,           &CatalogData::offb_cell_ref,
-    &CatalogData::off_coeff_palette,      &CatalogData::off_term_window,
-    &CatalogData::offb_term_window,       &CatalogData::off_term_ref,
-    &CatalogData::offb_term_ref,          &CatalogData::off_sectors,
+// A header field holding a section's absolute byte offset.
+using SectionField = uint64_t CatalogData::*;
+#define REKS_SECTION(field) &CatalogData::field
+// Sections of the head record.
+constexpr SectionField kHeadSections[] = {
+    REKS_SECTION(label_table_off),        REKS_SECTION(off_microstates),
+    REKS_SECTION(off_geminal_templates),  REKS_SECTION(off_geminal_orbitals),
+    REKS_SECTION(off_doublet_templates),
+    REKS_SECTION(off_config_dep),         REKS_SECTION(off_config_label),
+    REKS_SECTION(off_config_definition),  REKS_SECTION(off_config_meta),
+    REKS_SECTION(off_config_types),       REKS_SECTION(off_tile_palette),
+    REKS_SECTION(off_pair_row_ptr),       REKS_SECTION(off_pair_key_j),
+    REKS_SECTION(off_pair_key_j_row_off), REKS_SECTION(off_pair_shape_ref),
+    REKS_SECTION(offb_pair_shape_ref),    REKS_SECTION(off_pair_stream_off),
+    REKS_SECTION(offb_pair_stream_off),   REKS_SECTION(off_pair_shape),
+    REKS_SECTION(off_pair_stream),        REKS_SECTION(off_factor),
+    REKS_SECTION(off_factor_ref),         REKS_SECTION(offb_factor_ref),
+    REKS_SECTION(off_factor_window),      REKS_SECTION(offb_factor_window),
+    REKS_SECTION(off_threeorb_index),     REKS_SECTION(off_threeorb_value),
+    REKS_SECTION(offb_threeorb_value),    REKS_SECTION(off_threeorb_selector),
+    REKS_SECTION(off_fourorb_index),      REKS_SECTION(off_fourorb_value),
+    REKS_SECTION(offb_fourorb_value),     REKS_SECTION(off_fourorb_selector),
+    REKS_SECTION(off_msenergy_value),     REKS_SECTION(offb_msenergy_value),
+    REKS_SECTION(off_overlap_value),      REKS_SECTION(offb_overlap_value),
+    REKS_SECTION(off_diag_overlap_row_ptr), REKS_SECTION(off_diag_overlap_ref),
+    REKS_SECTION(offb_diag_overlap_ref),  REKS_SECTION(off_weight_cell),
+    REKS_SECTION(off_gamma_row_ptr),      REKS_SECTION(off_gamma_block),
+    REKS_SECTION(offb_gamma_block),       REKS_SECTION(off_spin_gamma_row_ptr),
+    REKS_SECTION(off_spin_gamma_block),   REKS_SECTION(offb_spin_gamma_block),
+    REKS_SECTION(off_shared_det_row_ptr), REKS_SECTION(off_shared_det_holder),
+    REKS_SECTION(off_shared_det_term),    REKS_SECTION(off_fon_value),
+    REKS_SECTION(off_fon_value_ref),      REKS_SECTION(off_diag_factor_ref),
+    REKS_SECTION(offb_diag_factor_ref),   REKS_SECTION(off_cell_index),
+    REKS_SECTION(off_cell_window),        REKS_SECTION(offb_cell_window),
+    REKS_SECTION(off_cell_ref),           REKS_SECTION(offb_cell_ref),
+    REKS_SECTION(off_coeff_palette),      REKS_SECTION(off_term_window),
+    REKS_SECTION(offb_term_window),       REKS_SECTION(off_term_ref),
+    REKS_SECTION(offb_term_ref),          REKS_SECTION(off_sectors),
 };
+// Sections of the dressing record (all offsets 0 when it is absent).
+constexpr SectionField kDressSections[] = {
+    REKS_SECTION(off_dress_q_ms),              REKS_SECTION(off_dress_block),
+    REKS_SECTION(off_dress_hq_row_ptr),        REKS_SECTION(off_dress_hq_key_j),
+    REKS_SECTION(off_dress_hq_key_j_row_off),  REKS_SECTION(off_dress_hq_shape_ref),
+    REKS_SECTION(offb_dress_hq_shape_ref),     REKS_SECTION(off_dress_hq_stream_off),
+    REKS_SECTION(offb_dress_hq_stream_off),    REKS_SECTION(off_dress_hq_shape),
+    REKS_SECTION(off_dress_hq_stream),         REKS_SECTION(off_dress_deps_microstate),
+    REKS_SECTION(off_dress_deps_tile),         REKS_SECTION(off_dress_c_row_ptr),
+    REKS_SECTION(off_dress_c_entry),           REKS_SECTION(offb_dress_c_entry),
+    REKS_SECTION(off_dress_factor),            REKS_SECTION(off_dress_factor_ref),
+    REKS_SECTION(offb_dress_factor_ref),       REKS_SECTION(off_dress_factor_window),
+    REKS_SECTION(offb_dress_factor_window),    REKS_SECTION(off_dress_threeorb_index),
+    REKS_SECTION(off_dress_threeorb_value),    REKS_SECTION(offb_dress_threeorb_value),
+    REKS_SECTION(off_dress_threeorb_selector), REKS_SECTION(off_dress_fourorb_index),
+    REKS_SECTION(off_dress_fourorb_value),     REKS_SECTION(offb_dress_fourorb_value),
+    REKS_SECTION(off_dress_fourorb_selector),  REKS_SECTION(off_dress_msenergy_value),
+    REKS_SECTION(offb_dress_msenergy_value),   REKS_SECTION(off_dress_fon_value),
+    REKS_SECTION(off_dress_fon_value_ref),     REKS_SECTION(off_dress_coeff_palette),
+};
+#undef REKS_SECTION
+constexpr std::span<const SectionField> kSectionTables[] = {kHeadSections, kDressSections};
 
 // End of the section at `off`: the next nonzero section offset of the header past it,
 // else the file end n.
 uint64_t section_end(const CatalogData& h, uint64_t off, uint64_t n) {
     uint64_t end = n;
-    for (uint64_t CatalogData::*m : kSectionOffsets)
-        if (h.*m > off) end = std::min(end, h.*m);
+    for (std::span<const SectionField> table : kSectionTables)
+        for (SectionField s : table)
+            if (h.*s > off) end = std::min(end, h.*s);
     return end;
 }
 
@@ -1017,6 +1044,15 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
                                  h.offb_factor_ref})
                 whole(off);
             break;
+        case Need::dress: {
+            // The stream's section runs to the next section or the file end, so it holds the 8 bytes past it.
+            for (SectionField s : kDressSections) whole(h.*s);
+            const size_t ms_stride = microstate_stride(&h);
+            bytes(h.off_microstates, static_cast<uint64_t>(h.n_microstates) * ms_stride,
+                  static_cast<uint64_t>(n_file_microstates) * ms_stride);
+            items(h.off_tile_palette, sizeof(Tile), h.n_tile_palette, n_file_tiles);
+            break;
+        }
     }
     blob->overlay(r);
 }
@@ -1033,43 +1069,17 @@ void copy_occupations(std::array<int8_t, kMaxActiveOrb>& dst, const uint8_t* src
     for (int k = 0; k < n; ++k) dst[k] = static_cast<int8_t>(src[k]);
 }
 
-// Widen the three variable-stride pools into the fixed-layout records the runtime
-// indexes. The blob carries n_active_orbitals occupations per spin string and one
-// window slot per FON generation it declares; the tail up to kMaxActiveOrb / kMaxGen
-// stays zero, which reads as an empty window everywhere it is looped over.
-void decode_records(CatalogFile& e) {
-    const uint8_t*     base = e.base;
-    const CatalogData* h    = &e.hdr;
-    const int n_orb = static_cast<int>(h->n_active_orbitals);
+// Widen the n records of a pair-shape palette at `shapes` into fixed-layout PairShapes.
+// One count per pair window in pair-window order -- damped, the microstate count, one
+// geminal count per generation, the tile count, the four value-channel counts -- then one
+// mode per window in the same order.
+std::vector<coupling::PairShape> widen_pair_shapes(const CatalogFile& e, const uint8_t* shapes, int64_t n) {
+    const CatalogData* h = &e.hdr;
     const int n_gen = static_cast<int>(h->n_generations);
-    const size_t ms_stride = microstate_stride(h);
-    const size_t dd_stride = config_dep_stride(h);
-
-    e.microstates.assign(h->n_microstates, Microstate{});
-    for (long long i = 0; i < h->n_microstates; ++i) {
-        const uint8_t* r = base + h->off_microstates + i * ms_stride;
-        Microstate& m = e.microstates[i];
-        copy_occupations(m.alpha, r, n_orb);
-        copy_occupations(m.beta, r + n_orb, n_orb);
-    }
-
-    e.config_dep.assign(h->n_configs, ConfigDep{});
-    for (long long K = 0; K < h->n_configs; ++K) {
-        const uint8_t* r = base + h->off_config_dep + K * dd_stride;
-        ConfigDep& d = e.config_dep[K];
-        std::memcpy(&d.microstate_off, r, 2 * sizeof(uint64_t));
-        for (int g = 0; g < n_gen; ++g)
-            std::memcpy(&d.geminal[g], r + 16 + 16 * g, 2 * sizeof(uint64_t));
-    }
-
-    // Shape palette, one count per pair window in pair-window order -- damped, the
-    // microstate count, one geminal count per generation, the tile count, the four
-    // value-channel counts -- then one mode per window in the same order.
     const size_t shape_stride = pair_shape_stride(h);
-    const uint8_t* shapes = h->n_pair_shape > 0 ? base + h->off_pair_shape : nullptr;
-    e.pair_shape.assign(static_cast<size_t>(h->n_pair_shape), coupling::PairShape{});
+    std::vector<coupling::PairShape> out(static_cast<size_t>(n), coupling::PairShape{});
     const int n_win = 6 + n_gen;   // windows past damped: microstate, n_gen geminals, tile, four values
-    for (long long s = 0; s < h->n_pair_shape; ++s) {
+    for (long long s = 0; s < n; ++s) {
         int row[13 + 2 * kMaxGen];
         std::memcpy(row, shapes + s * shape_stride, shape_stride);
         // Modes: 0 .. kWindowSlotStride * kWindowSlots for every window but msenergy_ref
@@ -1085,7 +1095,7 @@ void decode_records(CatalogFile& e) {
         }
         // Widen the blob's n_gen geminal counts and modes to kMaxGen; the tail reads as
         // empty, own windows.
-        coupling::PairShape& ps = e.pair_shape[s];
+        coupling::PairShape& ps = out[s];
         ps.damped = row[0];
         ps.deps.microstate_n = static_cast<uint32_t>(row[1]);
         ps.dep_mode[0]       = static_cast<int8_t>(mode[0]);
@@ -1102,6 +1112,44 @@ void decode_records(CatalogFile& e) {
         for (int c = 0; c < coupling::kValueKinds; ++c)
             ps.value_mode[c] = static_cast<int8_t>(mode[2 + n_gen + c]);
     }
+    return out;
+}
+
+// Widen the three variable-stride pools into the fixed-layout records the runtime
+// indexes. The blob carries n_active_orbitals occupations per spin string and one
+// window slot per FON generation it declares; the tail up to kMaxActiveOrb / kMaxGen
+// stays zero, which reads as an empty window everywhere it is looped over. The
+// microstates are the file's extent (head, and the dressing tail of a dressed file); a
+// dressed file's dress_hq shape palette is widened as the pair shapes.
+void decode_records(CatalogFile& e) {
+    const uint8_t*     base = e.base;
+    const CatalogData* h    = &e.hdr;
+    const int n_orb = static_cast<int>(h->n_active_orbitals);
+    const int n_gen = static_cast<int>(h->n_generations);
+    const size_t ms_stride = microstate_stride(h);
+    const size_t dd_stride = config_dep_stride(h);
+
+    e.microstates.assign(e.n_file_microstates, Microstate{});
+    for (long long i = 0; i < e.n_file_microstates; ++i) {
+        const uint8_t* r = base + h->off_microstates + i * ms_stride;
+        Microstate& m = e.microstates[i];
+        copy_occupations(m.alpha, r, n_orb);
+        copy_occupations(m.beta, r + n_orb, n_orb);
+    }
+
+    e.config_dep.assign(h->n_configs, ConfigDep{});
+    for (long long K = 0; K < h->n_configs; ++K) {
+        const uint8_t* r = base + h->off_config_dep + K * dd_stride;
+        ConfigDep& d = e.config_dep[K];
+        std::memcpy(&d.microstate_off, r, 2 * sizeof(uint64_t));
+        for (int g = 0; g < n_gen; ++g)
+            std::memcpy(&d.geminal[g], r + 16 + 16 * g, 2 * sizeof(uint64_t));
+    }
+
+    e.pair_shape = widen_pair_shapes(e, h->n_pair_shape > 0 ? base + h->off_pair_shape : nullptr, h->n_pair_shape);
+    if (e.dressed)
+        e.dress_shape = widen_pair_shapes(e, h->n_dress_hq_shape > 0 ? base + h->off_dress_hq_shape : nullptr,
+                                          h->n_dress_hq_shape);
 }
 
 // Every non-empty FOR pool must have offset widths ForPool reads and a based mask over
@@ -1261,24 +1309,16 @@ uint64_t decode_selector_column(const uint8_t* base, uint64_t off, long long row
     return off;
 }
 
-}  // namespace
+// One selector region of a blob: `rows` rows of the index column at `off`, the value column at `value_off`,
+// `bytes` bytes in all; rows [lo, hi) are decoded. Index ids lie in [0, n_index), value ids in [0, n_value).
+struct SelectorRegion {
+    long long rows, lo, hi;
+    uint64_t  off, value_off;
+    int64_t   bytes, n_index, n_value;
+};
 
-SelectorPacks decode_selector_packs(const Catalog& cat) {
-    const CatalogFile& f    = cat.file();
-    const CatalogData* h    = &f.hdr;
-    const SectorEntry* se   = f.sectors();
-    const int b = cat.file_sector();
-    const bool last = b + 1 >= h->n_sectors;
-
-    // Sectors ascend, so the bound sector's rows run from its origin to the next
-    // sector's origin, or to the column's end for the last sector.
-    const long long threeorb_lo = static_cast<long long>(se[b].base_threeorb_selector);
-    const long long threeorb_hi = last ? h->n_threeorb_selector
-                                       : static_cast<long long>(se[b + 1].base_threeorb_selector);
-    const long long fourorb_lo  = static_cast<long long>(se[b].base_fourorb_selector);
-    const long long fourorb_hi  = last ? h->n_fourorb_selector
-                                       : static_cast<long long>(se[b + 1].base_fourorb_selector);
-
+// Rows [lo, hi) of the threeorb and fourorb selector regions.
+SelectorPacks decode_packs(const CatalogFile& f, const SelectorRegion& three, const SelectorRegion& four) {
     // Each region holds the index column, then the value column at the offset found at
     // load; it is decoded from a heap copy (src), offsets relative to the region start.
     struct Region {
@@ -1289,25 +1329,23 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
         int       n_index;
         UninitVector<uint8_t> src;
     };
-    // Index ids lie in [0, n_index), value ids in [0, n_value): an index column is held in
-    // uint16 when n_index fits it, a value column in int64 only when n_value exceeds uint32.
+    // An index column is held in uint16 when n_index fits it, a value column in int64 only
+    // when n_value exceeds uint32.
     SelectorPacks p;
     constexpr int64_t kNarrowMax = int64_t{std::numeric_limits<uint16_t>::max()} + 1;
     constexpr int64_t kWideMin   = int64_t{std::numeric_limits<uint32_t>::max()} + 1;
-    p.threeorb.narrow = h->n_threeorb_index <= kNarrowMax;
-    p.fourorb.narrow  = h->n_fourorb_index <= kNarrowMax;
-    p.threeorb.wide   = h->n_threeorb_value >= kWideMin;
-    p.fourorb.wide    = h->n_fourorb_value >= kWideMin;
-    const uint64_t b3 = static_cast<uint64_t>(std::max<int64_t>(h->threeorb_selector_bytes, 0));
-    const uint64_t b4 = static_cast<uint64_t>(std::max<int64_t>(h->fourorb_selector_bytes, 0));
+    p.threeorb.narrow = three.n_index <= kNarrowMax;
+    p.fourorb.narrow  = four.n_index <= kNarrowMax;
+    p.threeorb.wide   = three.n_value >= kWideMin;
+    p.fourorb.wide    = four.n_value >= kWideMin;
+    const uint64_t b3 = static_cast<uint64_t>(std::max<int64_t>(three.bytes, 0));
+    const uint64_t b4 = static_cast<uint64_t>(std::max<int64_t>(four.bytes, 0));
     Region reg[2] = {
-        {h->n_threeorb_selector, threeorb_lo, threeorb_hi, 0, f.threeorb_value_off - h->off_threeorb_selector,
-         b3, &p.threeorb, 0, 0, {}},
-        {h->n_fourorb_selector, fourorb_lo, fourorb_hi, 0, f.fourorb_value_off - h->off_fourorb_selector,
-         b4, &p.fourorb, 0, 0, {}}};
+        {three.rows, three.lo, three.hi, 0, three.value_off - three.off, b3, &p.threeorb, 0, 0, {}},
+        {four.rows, four.lo, four.hi, 0, four.value_off - four.off, b4, &p.fourorb, 0, 0, {}}};
     auto active = [](const Region& g) { return g.rows > 0 && g.hi > g.lo; };
-    if (active(reg[0])) reg[0].src = f.read_bytes(h->off_threeorb_selector, h->off_threeorb_selector + b3);
-    if (active(reg[1])) reg[1].src = f.read_bytes(h->off_fourorb_selector, h->off_fourorb_selector + b4);
+    if (active(reg[0])) reg[0].src = f.read_bytes(three.off, three.off + b3);
+    if (active(reg[1])) reg[1].src = f.read_bytes(four.off, four.off + b4);
     // Task t: region t/2; even t decodes the index column and sets n_index = 1 + max id,
     // odd t decodes the value column.
 #pragma omp parallel for schedule(static, 1)
@@ -1340,6 +1378,42 @@ SelectorPacks decode_selector_packs(const Catalog& cat) {
     return p;
 }
 
+}  // namespace
+
+SelectorPacks decode_selector_packs(const Catalog& cat) {
+    const CatalogFile& f    = cat.file();
+    const CatalogData* h    = &f.hdr;
+    const SectorEntry* se   = f.sectors();
+    const int b = cat.file_sector();
+    const bool last = b + 1 >= h->n_sectors;
+
+    // Sectors ascend, so the bound sector's rows run from its origin to the next
+    // sector's origin, or to the column's end for the last sector.
+    const long long threeorb_lo = static_cast<long long>(se[b].base_threeorb_selector);
+    const long long threeorb_hi = last ? h->n_threeorb_selector
+                                       : static_cast<long long>(se[b + 1].base_threeorb_selector);
+    const long long fourorb_lo  = static_cast<long long>(se[b].base_fourorb_selector);
+    const long long fourorb_hi  = last ? h->n_fourorb_selector
+                                       : static_cast<long long>(se[b + 1].base_fourorb_selector);
+    return decode_packs(f,
+                        {h->n_threeorb_selector, threeorb_lo, threeorb_hi, h->off_threeorb_selector,
+                         f.threeorb_value_off, h->threeorb_selector_bytes, h->n_threeorb_index,
+                         h->n_threeorb_value},
+                        {h->n_fourorb_selector, fourorb_lo, fourorb_hi, h->off_fourorb_selector,
+                         f.fourorb_value_off, h->fourorb_selector_bytes, h->n_fourorb_index, h->n_fourorb_value});
+}
+
+SelectorPacks decode_dress_selector_packs(const CatalogFile& f) {
+    const CatalogData* h = &f.hdr;
+    return decode_packs(f,
+                        {h->n_dress_threeorb_selector, 0, h->n_dress_threeorb_selector,
+                         h->off_dress_threeorb_selector, f.dress_threeorb_value_off,
+                         h->dress_threeorb_selector_bytes, h->n_dress_threeorb_index, h->n_dress_threeorb_value},
+                        {h->n_dress_fourorb_selector, 0, h->n_dress_fourorb_selector, h->off_dress_fourorb_selector,
+                         f.dress_fourorb_value_off, h->dress_fourorb_selector_bytes, h->n_dress_fourorb_index,
+                         h->n_dress_fourorb_value});
+}
+
 std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
                                     const int* fock_act_row, const std::vector<double>& fock_act,
                                     int n_active) {
@@ -1356,21 +1430,61 @@ std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const Sel
     return x;
 }
 
-PairRowCursor::PairRowCursor(const Catalog& cat, unsigned what)
-    : base_(cat.file().base),
-      row_ptr_(cat.file().pair_row_ptr()),
-      key_j_bytes_(cat.file().pair_key_j_stream()),
-      key_j_row_off_(cat.file().pair_key_j_row_off()),
-      shape_ref_(cat.file().pair_shape_ref()),
-      stream_off_(cat.file().pair_stream_off()),
-      shapes_(cat.file().pair_shapes()),
-      what_(what),
-      n_gen_(static_cast<int>(cat.file().hdr.n_generations)),
-      k_shift_(cat.k_shift()) {}
+namespace {
 
-void PairRowCursor::seek_row(int K_i) {
+// The SI pair section of the catalog's bound file, rows and partners in run K.
+PairSection si_pair_section(const Catalog& cat) {
+    const CatalogFile& f = cat.file();
+    PairSection s;
+    s.base          = f.base;
+    s.row_ptr       = f.pair_row_ptr();
+    s.key_j_bytes   = f.pair_key_j_stream();
+    s.key_j_row_off = f.pair_key_j_row_off();
+    s.shape_ref     = f.pair_shape_ref();
+    s.stream_off    = f.pair_stream_off();
+    s.shapes        = f.pair_shapes();
+    s.n_gen         = static_cast<int>(f.hdr.n_generations);
+    s.row_shift     = cat.k_shift();
+    s.key_shift     = cat.k_shift();
+    return s;
+}
+
+}  // namespace
+
+PairSection dress_hq_section(const CatalogFile& f) {
+    const CatalogData& h = f.hdr;
+    PairSection s;
+    s.base          = f.base;
+    s.row_ptr       = f.pool<int64_t>(h.off_dress_hq_row_ptr);
+    s.key_j_bytes   = f.pool<uint8_t>(h.off_dress_hq_key_j);
+    s.key_j_row_off = f.pool<int64_t>(h.off_dress_hq_key_j_row_off);
+    s.shape_ref     = f.for_pool(h.off_dress_hq_shape_ref, h.offb_dress_hq_shape_ref, h.based_dress_hq_shape_ref,
+                                 {h.w_dress_hq_shape_ref});
+    s.stream_off    = f.for_pool(h.off_dress_hq_stream_off, h.offb_dress_hq_stream_off,
+                                 h.based_dress_hq_stream_off, {h.w_dress_hq_stream_off});
+    s.shapes        = f.dress_shape.empty() ? nullptr : f.dress_shape.data();
+    s.n_gen         = static_cast<int>(h.n_generations);
+    return s;
+}
+
+PairRowCursor::PairRowCursor(const Catalog& cat, unsigned what) : PairRowCursor(si_pair_section(cat), what) {}
+
+PairRowCursor::PairRowCursor(const PairSection& sec, unsigned what)
+    : base_(sec.base),
+      row_ptr_(sec.row_ptr),
+      key_j_bytes_(sec.key_j_bytes),
+      key_j_row_off_(sec.key_j_row_off),
+      shape_ref_(sec.shape_ref),
+      stream_off_(sec.stream_off),
+      shapes_(sec.shapes),
+      what_(what),
+      n_gen_(sec.n_gen),
+      row_shift_(sec.row_shift),
+      key_shift_(sec.key_shift) {}
+
+void PairRowCursor::seek_row(int row) {
     // A blob without pairs has no row pointer: every row is empty.
-    const int k = K_i - k_shift_;
+    const int k = row - row_shift_;
     p_   = row_ptr_ != nullptr ? row_ptr_[k] : 0;
     end_ = row_ptr_ != nullptr ? row_ptr_[k + 1] : 0;
     row_p0_    = p_;
@@ -1383,10 +1497,10 @@ void PairRowCursor::seek_row(int K_i) {
 
 bool PairRowCursor::next() {
     if (++p_ >= end_) return false;
-    // K_j: the row's first plus k_shift_, each further one the one before plus its step
-    // plus 1, so the chain runs in run K.
+    // K_j: the row's first plus key_shift_, each further one the one before plus its step
+    // plus 1, so the chain runs in the cursor's partner numbering.
     const uint64_t step = varint_read_u(key_j_bytes_, key_j_off_);
-    key_j_ = static_cast<int>(p_ == row_p0_ ? step + k_shift_ : key_j_ + step + 1);
+    key_j_ = static_cast<int>(p_ == row_p0_ ? step + key_shift_ : key_j_ + step + 1);
     sh_    = shapes_ + shape_ref_[p_];
     if ((what_ & (kDeps | kValues)) == 0) return true;
 
@@ -1471,7 +1585,8 @@ namespace {
 constexpr size_t kPadMaxBytes = size_t{1} << 26;
 
 // Maps, validates and decodes the catalog file at `path` of the (N, M) active space.
-CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
+// dress: the dressing record and tails are read when the file has them.
+CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dress) {
     CatalogFile f;
     f.path = path.string();
     const std::string what = "REKS catalog blob " + f.path + ": ";
@@ -1481,6 +1596,9 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     validate_preamble(blob->data(), blob->size(), f.path);
     std::memcpy(&f.hdr, blob->data() + kPreambleSize, sizeof(CatalogData));
     const CatalogData& h = f.hdr;
+    f.dressed           = dress && h.dress_present != 0;
+    f.n_file_microstates = h.n_microstates + (f.dressed ? h.n_dress_ms : 0);
+    f.n_file_tiles       = h.n_tile_palette + (f.dressed ? h.n_dress_tile : 0);
     // The filename is the only binding of bytes to (N,M); cross-check the active-space
     // identity against the header.
     if (h.n_electrons != N)
@@ -1500,15 +1618,15 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
         throw PSIEXCEPTION(what + "an index pool exceeds the int range of selector index ids");
     validate_for_pools(&h, f.path);
     // Fresh-lag tokens are read as 8-byte words: 8 readable bytes must follow the pair
-    // stream. A small file whose stream ends closer to its end is held as a heap copy padded
-    // with 8 zero bytes. The selector regions are decoded from padded heap copies (read_bytes).
-    const uint64_t stream_end = h.pair_stream_bytes > 0 ? h.off_pair_stream + h.pair_stream_bytes : 0;
-    const uint64_t end = std::max({
-        stream_end,
-        h.threeorb_selector_bytes > 0
-            ? h.off_threeorb_selector + static_cast<uint64_t>(h.threeorb_selector_bytes) : 0,
-        h.fourorb_selector_bytes > 0
-            ? h.off_fourorb_selector + static_cast<uint64_t>(h.fourorb_selector_bytes) : 0});
+    // stream (and the dress_hq stream of a dressed file). A small file whose stream ends closer
+    // to its end is held as a heap copy padded with 8 zero bytes. The selector regions are
+    // decoded from padded heap copies (read_bytes).
+    auto region_end = [](uint64_t off, int64_t bytes) { return bytes > 0 ? off + static_cast<uint64_t>(bytes) : 0; };
+    const uint64_t stream_end = std::max(
+        region_end(h.off_pair_stream, static_cast<int64_t>(h.pair_stream_bytes)),
+        f.dressed ? region_end(h.off_dress_hq_stream, static_cast<int64_t>(h.dress_hq_stream_bytes)) : 0);
+    const uint64_t end = std::max({stream_end, region_end(h.off_threeorb_selector, h.threeorb_selector_bytes),
+                                   region_end(h.off_fourorb_selector, h.fourorb_selector_bytes)});
     if (end > blob->size()) throw PSIEXCEPTION(what + "a varint region runs past the blob end");
     if (stream_end + 8 > blob->size()) {
         if (blob->size() > kPadMaxBytes)
@@ -1535,6 +1653,15 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M) {
     if (h.n_fourorb_selector > 0)
         f.fourorb_value_off =
             value_column_off(h.off_fourorb_selector, h.fourorb_selector_bytes, h.n_fourorb_selector);
+    if (f.dressed) {
+        f.prefetch(CatalogFile::Need::dress, 0);
+        if (h.n_dress_threeorb_selector > 0)
+            f.dress_threeorb_value_off = value_column_off(
+                h.off_dress_threeorb_selector, h.dress_threeorb_selector_bytes, h.n_dress_threeorb_selector);
+        if (h.n_dress_fourorb_selector > 0)
+            f.dress_fourorb_value_off = value_column_off(
+                h.off_dress_fourorb_selector, h.dress_fourorb_selector_bytes, h.n_dress_fourorb_selector);
+    }
     decode_records(f);
 
     // Every three-orbital index row: halves on catalog microstates with spin codes in
@@ -1648,7 +1775,8 @@ bool same_bytes(const void* a, const void* b, size_t n) {
 
 // The shelf of the stem's installed files, validated. One whole file stem.bin, or the
 // per-manifold files stem_2spin{2S}.bin, each holding the one sector its name gives.
-std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M) {
+// dress: files are loaded with their dressing tails.
+std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M, bool dress) {
     const std::vector<CatalogFileName> names = catalog_files(stem);
     if (names.empty())
         throw PSIEXCEPTION("REKS catalog blob not found: " +
@@ -1671,7 +1799,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
 
     auto shelf = std::make_unique<CatalogShelf>();
     for (const CatalogFileName& n : names) {
-        CatalogFile f = load_file(n.path, N, M);
+        CatalogFile f = load_file(n.path, N, M, dress);
         if (n.spin2 >= 0 && (f.hdr.n_sectors != 1 || f.sectors()[0].spin2 != n.spin2))
             throw PSIEXCEPTION("REKS catalog blob " + f.path + ": a per-manifold file holds exactly "
                                "the one spin manifold its name gives (2S=" + std::to_string(n.spin2) +
@@ -1737,54 +1865,67 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
         k += static_cast<int>(f.hdr.n_configs);
     }
     // Run microstates and tiles: first seen over the files in ascending 2S, keyed by the
-    // packed occupations alpha | beta << M and by (r, s). A file whose ids land on
-    // themselves keeps empty maps; a one-file shelf is its file's numbering.
+    // packed occupations alpha | beta << M and by (r, s); the heads of all files first, then
+    // the dressing tails of all files. Tail microstates merge among tails only (a tail row may
+    // repeat a head mask); tiles merge by (r, s) over heads and tails alike. A file whose ids
+    // land on themselves keeps empty maps; a one-file shelf is its file's numbering.
     auto ms_key = [M](const Microstate& m) { return microstate_key(m, M); };
-    int64_t n_run_ms    = files[0].hdr.n_microstates;
-    int64_t n_run_tiles = files[0].hdr.n_tile_palette;
-    std::vector<Microstate> new_ms;   // run microstates past the first file's
-    std::vector<Tile>       new_tiles;
+    const CatalogFile& f0 = files[0];
+    int64_t n_run_ms    = f0.n_file_microstates;
+    int64_t n_run_tiles = f0.n_file_tiles;
+    std::vector<Microstate> run_ms;   // run microstates in run order
+    std::vector<Tile>       run_tiles;
     if (files.size() > 1) {
-        std::unordered_map<uint64_t, int> run_l;
+        std::vector<std::vector<int>> l_run(files.size()), t_run(files.size());
+        for (size_t i = 0; i < files.size(); ++i) {
+            l_run[i].assign(static_cast<size_t>(files[i].n_file_microstates), -1);
+            t_run[i].assign(static_cast<size_t>(files[i].n_file_tiles), -1);
+        }
         std::vector<int> run_t(static_cast<size_t>(M) * M, -1);
-        n_run_tiles = 0;
-        for (int i = 0; i < static_cast<int>(files.size()); ++i) {
-            CatalogFile& f = files[i];
-            const int n_ms = static_cast<int>(f.hdr.n_microstates);
-            std::vector<int> l_run(static_cast<size_t>(n_ms));
+        // Microstates [l0, l1) and tiles [t0, t1) of file i into the run tables; `run_l` the
+        // key space they merge in.
+        auto merge = [&](int i, std::unordered_map<uint64_t, int>& run_l, int64_t l0, int64_t l1, int64_t t0,
+                         int64_t t1) {
+            const CatalogFile& f = files[i];
             // Run ids this file reaches lie below the run count before it plus its own count.
-            std::vector<uint8_t> hit(run_l.size() + static_cast<size_t>(n_ms), 0);
-            bool identity = true;
-            for (int l = 0; l < n_ms; ++l) {
-                const uint64_t key = ms_key(f.microstates[l]);
-                auto it = run_l.find(key);
+            std::vector<uint8_t> hit(run_ms.size() + static_cast<size_t>(l1 - l0), 0);
+            for (int64_t l = l0; l < l1; ++l) {
+                auto it = run_l.find(ms_key(f.microstates[l]));
                 if (it == run_l.end()) {
-                    it = run_l.emplace(key, static_cast<int>(run_l.size())).first;
-                    if (i > 0) new_ms.push_back(f.microstates[l]);
+                    it = run_l.emplace(ms_key(f.microstates[l]), static_cast<int>(run_ms.size())).first;
+                    run_ms.push_back(f.microstates[l]);
                 }
                 if (hit[it->second]++)
-                    throw PSIEXCEPTION("REKS catalog blob " + f.path + ": microstate " +
-                                       std::to_string(l) + " repeats an earlier microstate of the file");
-                l_run[l] = it->second;
-                identity = identity && it->second == l;
+                    throw PSIEXCEPTION("REKS catalog blob " + f.path + ": microstate " + std::to_string(l) +
+                                       " repeats an earlier microstate of the file");
+                l_run[i][l] = it->second;
             }
-            if (!identity) f.l_run = std::move(l_run);
-
-            const int n_t = static_cast<int>(f.hdr.n_tile_palette);
-            std::vector<int> t_run(static_cast<size_t>(n_t));
-            identity = true;
-            for (int t = 0; t < n_t; ++t) {
+            for (int64_t t = t0; t < t1; ++t) {
                 const Tile& tl = f.tile_palette()[t];
                 int& slot = run_t[static_cast<size_t>(tl.r) * M + tl.s];
                 if (slot < 0) {
-                    slot = static_cast<int>(n_run_tiles++);
-                    if (i > 0) new_tiles.push_back(tl);
+                    slot = static_cast<int>(run_tiles.size());
+                    run_tiles.push_back(tl);
                 }
-                t_run[t] = slot;
-                identity = identity && slot == t;
+                t_run[i][t] = slot;
             }
-            if (!identity) f.t_run = std::move(t_run);
+        };
+        std::unordered_map<uint64_t, int> run_l_head, run_l_tail;
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+            merge(i, run_l_head, 0, files[i].hdr.n_microstates, 0, files[i].hdr.n_tile_palette);
+        for (int i = 0; i < static_cast<int>(files.size()); ++i)
+            merge(i, run_l_tail, files[i].hdr.n_microstates, files[i].n_file_microstates, files[i].hdr.n_tile_palette,
+                  files[i].n_file_tiles);
 
+        auto is_identity = [](const std::vector<int>& v) {
+            for (size_t k = 0; k < v.size(); ++k)
+                if (v[k] != static_cast<int>(k)) return false;
+            return true;
+        };
+        for (size_t i = 0; i < files.size(); ++i) {
+            CatalogFile& f = files[i];
+            if (!is_identity(l_run[i])) f.l_run = std::move(l_run[i]);
+            if (!is_identity(t_run[i])) f.t_run = std::move(t_run[i]);
             // Weight cells name run microstates.
             if (!f.l_run.empty()) {
                 f.cell_index_run.assign(f.cell_index(), f.cell_index() + f.hdr.n_cell_index);
@@ -1792,22 +1933,21 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
                     if (ci.q == -1) ci.p = f.l_run[ci.p];
             }
         }
-        n_run_ms = static_cast<int64_t>(run_l.size());
+        n_run_ms    = static_cast<int64_t>(run_ms.size());
+        n_run_tiles = static_cast<int64_t>(run_tiles.size());
     }
 
-    const CatalogFile& f0 = files[0];
-    if (new_ms.empty()) {
+    // The first file's tables serve the run when the run adds nothing past them.
+    if (n_run_ms == f0.n_file_microstates && f0.l_run.empty()) {
         shelf->microstates = f0.microstates.empty() ? nullptr : f0.microstates.data();
     } else {
-        shelf->run_microstates = f0.microstates;
-        shelf->run_microstates.insert(shelf->run_microstates.end(), new_ms.begin(), new_ms.end());
+        shelf->run_microstates = std::move(run_ms);
         shelf->microstates = shelf->run_microstates.data();
     }
-    if (new_tiles.empty()) {
+    if (n_run_tiles == f0.n_file_tiles && f0.t_run.empty()) {
         shelf->tiles = f0.tile_palette();
     } else {
-        shelf->run_tiles.assign(f0.tile_palette(), f0.tile_palette() + f0.hdr.n_tile_palette);
-        shelf->run_tiles.insert(shelf->run_tiles.end(), new_tiles.begin(), new_tiles.end());
+        shelf->run_tiles = std::move(run_tiles);
         shelf->tiles = shelf->run_tiles.data();
     }
     shelf->geminal_templates = f0.geminal_templates();
@@ -1824,6 +1964,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M)
         shelf->n_generations = std::max(shelf->n_generations, f.hdr.n_generations);
         shelf->has_gamma  = shelf->has_gamma || f.hdr.n_gamma_block > 0;
     }
+    shelf->dress = files[0].dressed;
     return shelf;
 }
 
@@ -1881,9 +2022,9 @@ void check_unit_layout(const CatalogShelf& shelf, const UnitSpec& units, int N, 
     }
 }
 
-// Loads (or returns the cached) shelf of the (N, M[, units]) variant. Only the first
-// request per catalog directory and stem touches the filesystem.
-const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units) {
+// Loads (or returns the cached) shelf of the (N, M[, units]) variant, the dressed and the undressed shelf
+// apart. Only the first request per catalog directory, stem and dress flag touches the filesystem.
+const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units, bool dress) {
     // Shelves are heap objects owned by the map, immutable after build; reads are
     // lock-free. The blob bytes are immutable; their backing pages change only by
     // CatalogFile::prefetch overlays, which run where no reader is active.
@@ -1892,11 +2033,11 @@ const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units) {
 
     std::lock_guard<std::mutex> lock(mtx);
     const std::string stem = catalog_stem(N, M, units);
-    const std::string key = (catalog_dir() / stem).string();
+    const std::string key = (catalog_dir() / stem).string() + (dress ? "|dress" : "");
     auto it = registry.find(key);
     // A throw in build_shelf or check_unit_layout caches nothing.
     if (it == registry.end()) {
-        std::unique_ptr<CatalogShelf> shelf = build_shelf(stem, N, M);
+        std::unique_ptr<CatalogShelf> shelf = build_shelf(stem, N, M, dress);
         check_unit_layout(*shelf, units, N, stem);
         it = registry.emplace(key, std::move(shelf)).first;
     }
@@ -1905,8 +2046,8 @@ const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units) {
 
 }  // namespace
 
-Catalog make_catalog(int N, int M, int spin, const UnitSpec& units) {
-    const CatalogShelf& shelf = load_shelf(N, M, units);
+Catalog make_catalog(int N, int M, int spin, const UnitSpec& units, bool dress) {
+    const CatalogShelf& shelf = load_shelf(N, M, units, dress);
     std::string avail;
     for (int b = 0; b < static_cast<int>(shelf.sectors.size()); ++b) {
         if (shelf.sectors[b].spin2 == spin) return Catalog(&shelf, b);

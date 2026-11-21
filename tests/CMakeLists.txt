@@ -140,6 +140,8 @@ foreach(test_name aediis-1
                   reks-grad-fd
                   reks-nac
                   reks-si-davidson
+                  reks-si-dh-44
+                  reks-si-dh-66
                   reks-env-state-refusals
                   reks-env-state-energy
                   reks-env-state-grad

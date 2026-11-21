@@ -57,7 +57,7 @@ bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units) {
     // A missing variant gives false; a corrupt blob or an absent manifold throws
     // from make_catalog (the units pick the blob file, the manifold a sector in it).
     if (!variant_supported(N, M, units)) return false;
-    make_catalog(N, M, spin, units);
+    make_catalog(N, M, spin, units, false);
     return true;
 }
 

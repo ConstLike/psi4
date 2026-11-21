@@ -1,6 +1,7 @@
 {
   "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles. Configs of a sector in SI enumeration order; the catalog carries no SA set.",
-  "format_version": 30,
+  "_dress_doc": "Dressing record (dress_*): H' = H_SI + dH, dH = C_S B G B^T C_S^T, G = blockdiag_b (E0 - H_QQ^b)^-1, W_S = C_S B. Presence: dress_present = 1 iff every unit is a (2,2) pair, N even, S integer, M_s canonical, no crossed schemes and no --no-dress; absent: every dress_* field 0 and a consumer asking for dH refuses; present with n_dress_q = 0: dH = 0 exactly, empty tail, dress_hq_row_ptr = [0], dress_c_row_ptr n_configs + 1 zeros; present with an empty dress_c_entry band of a sector: that sector's dH = 0. Q: M_s = 0 determinants with one electron moved between two scheme-0 geminals (donor 1 e, acceptor 3 e, spectators 2 e) and y = sum_k ([p_k doubly occupied] - [q_k empty]) != 0; S[K,q] = 0 for every configuration K. One M_s = 0 record per file serves every sector (a class block is closed under S^2); only C is per sector. Blocks (dress_block): (donor, acceptor, spectator classes), q in [q_begin, q_end), tiling [0, n_dress_q) in order; H_QQ^b = <q|H|q'> inside the block, couplings between blocks dropped (spectators through the mean field only); the class bits, the tail masks and the full in-block H_QQ also allow a per-block spectator shift or a spectator projection. Microstate tail: rows [dress_ms_begin, dress_ms_begin + n_dress_ms) of Microstate, dress_ms_begin = n_microstates, n_microstates the head count; canon(x) = min(x, flip(x)) in the engine determinant order; canon(q) in q order (first occurrence), then the M_s = +-1 K2a E-term determinants of the H_QQ cells (first occurrence); tail rows are unique within a file, a tail row may repeat a head mask, a repeat inside the head is an error; no head pool names a tail row. Tile tail: [dress_tile_begin, dress_tile_begin + n_dress_tile) of tile_palette, dress_tile_begin = n_tile_palette, the tiles only dress cells name. dress_q_ms[q] = L of canon(q); E_q = E_L(dress_q_ms[q]), no diagonal cell. dress_hq: the pair-section column set (row_ptr, key_j, shape_ref, stream_off, stream, own PairShape palette) over n_dress_d + n_dress_q rows, sector origin 0, ids into the dress pools: row d < n_dress_d holds B[d,q] = <d|H|q> under key_j = q, row n_dress_d + q holds H_QQ[q,q'] = <q|H|q'> under key_j = q' in [q + 1, q_end of its block); key_j ascending; FON-free; 8 zero bytes follow the stream; damped is written as the engine sets it and ignored. d: the M_s = 0 determinants of the file's catalog expansions within two spin-orbital excitations of some q, in the engine determinant order; a per-2S file has its own d set. dress_deps: sorted union of the microstate_dep (global L) and tile_dep windows of every dress_hq pair. dress_c_entry: CSR over the file's configurations (dress_c_row_ptr, n_configs + 1 entries; a sector's rows are its SectorEntry range), entries (d, coeff, window), d ascending, every holder: C_S[K,d] = the coefficient of determinant d, as the d row of dress_hq spells it, in configuration K; window ids are global in dress_factor_window. Dress rows index only dress pools, head rows only head pools; microstates and tiles are the two shared id spaces; no dress overlap pool. Amplitude convention: the C factors are spelled as the coupling FON pool spells a monomial without the interpolant: the same orbital twice -> Linear, other atoms -> one Radical window. E0 = E_PPS = sum_L C_L^PPS E_L of the SA ensemble, one value for every sector, the consumer's, not in the record. Exact in HF: (C B)[K,q] = <K|H|q> and the spin purity of dH; with KS microstates the M_s = 0 open-shell E_q are not S^2-adapted and spin purity rests on the K2a microstate-difference form; the two K1 halves of a dress cell name its ket and its bra determinant (d and q).",
+  "format_version": 31,
   "enums": {
     "FactorKind": {
       "kFactorLinear": 0,
@@ -36,7 +37,19 @@
     "config_types": {"pack": "<I"},
     "config_dep_windows": {"pack": "<i"},
     "geminal_orbitals": {"pack": "<i"},
-    "shared_det_row_ptr": {"pack": "<q"}
+    "shared_det_row_ptr": {"pack": "<q"},
+    "dress_q_ms": {"pack": "<i"},
+    "dress_hq_row_ptr": {"pack": "<q"},
+    "dress_hq_key_j": {"pack": "leb128_row_delta", "rows": "n_dress_d + n_dress_q", "row_ptr": "dress_hq_row_ptr", "row_off": "dress_hq_key_j_row_off", "bytes": "dress_hq_key_j_bytes"},
+    "dress_hq_key_j_row_off": {"pack": "<q"},
+    "dress_hq_shape_ref": {"pack": "for"},
+    "dress_hq_stream_off": {"pack": "for"},
+    "dress_deps_microstate": {"pack": "<i"},
+    "dress_deps_tile": {"pack": "<i"},
+    "dress_c_row_ptr": {"pack": "<q"},
+    "dress_factor_ref": {"pack": "for"},
+    "dress_factor_window": {"pack": "for"},
+    "dress_fon_value_ref": {"pack": "<i"}
   },
   "pack_columns": {
     "order": [
@@ -90,7 +103,7 @@
   },
   "_value_rows_doc": "(window, coeff): sector-local FON window, coeff_palette row. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1144,
+    "size": 1792,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -235,7 +248,88 @@
       "w_term_ref_window",
       "w_term_ref_coeff",
       "n_sectors",
-      "off_sectors"
+      "off_sectors",
+      "dress_present",
+      "dress_ms_begin",
+      "n_dress_ms",
+      "dress_tile_begin",
+      "n_dress_tile",
+      "n_dress_q",
+      "n_dress_block",
+      "n_dress_d",
+      "off_dress_q_ms",
+      "off_dress_block",
+      "n_dress_hq_pairs",
+      "off_dress_hq_row_ptr",
+      "off_dress_hq_key_j",
+      "dress_hq_key_j_bytes",
+      "off_dress_hq_key_j_row_off",
+      "off_dress_hq_shape_ref",
+      "offb_dress_hq_shape_ref",
+      "based_dress_hq_shape_ref",
+      "w_dress_hq_shape_ref",
+      "off_dress_hq_stream_off",
+      "offb_dress_hq_stream_off",
+      "based_dress_hq_stream_off",
+      "w_dress_hq_stream_off",
+      "n_dress_hq_shape",
+      "off_dress_hq_shape",
+      "off_dress_hq_stream",
+      "dress_hq_stream_bytes",
+      "n_dress_deps_microstate",
+      "off_dress_deps_microstate",
+      "n_dress_deps_tile",
+      "off_dress_deps_tile",
+      "off_dress_c_row_ptr",
+      "off_dress_c_entry",
+      "offb_dress_c_entry",
+      "based_dress_c_entry",
+      "w_dress_c_entry_d",
+      "w_dress_c_entry_coeff",
+      "w_dress_c_entry_window",
+      "n_dress_factor",
+      "off_dress_factor",
+      "off_dress_factor_ref",
+      "offb_dress_factor_ref",
+      "based_dress_factor_ref",
+      "w_dress_factor_ref",
+      "n_dress_factor_window",
+      "off_dress_factor_window",
+      "offb_dress_factor_window",
+      "based_dress_factor_window",
+      "w_dress_factor_window",
+      "n_dress_threeorb_index",
+      "off_dress_threeorb_index",
+      "n_dress_threeorb_value",
+      "off_dress_threeorb_value",
+      "offb_dress_threeorb_value",
+      "based_dress_threeorb_value",
+      "w_dress_threeorb_value_window",
+      "w_dress_threeorb_value_coeff",
+      "n_dress_threeorb_selector",
+      "off_dress_threeorb_selector",
+      "dress_threeorb_selector_bytes",
+      "n_dress_fourorb_index",
+      "off_dress_fourorb_index",
+      "n_dress_fourorb_value",
+      "off_dress_fourorb_value",
+      "offb_dress_fourorb_value",
+      "based_dress_fourorb_value",
+      "w_dress_fourorb_value_window",
+      "w_dress_fourorb_value_coeff",
+      "n_dress_fourorb_selector",
+      "off_dress_fourorb_selector",
+      "dress_fourorb_selector_bytes",
+      "n_dress_msenergy_value",
+      "off_dress_msenergy_value",
+      "offb_dress_msenergy_value",
+      "based_dress_msenergy_value",
+      "w_dress_msenergy_value_window",
+      "w_dress_msenergy_value_coeff",
+      "off_dress_fon_value",
+      "off_dress_fon_value_ref",
+      "n_dress_coeff_palette",
+      "off_dress_coeff_palette"
     ]
   },
   "for_structs": {
@@ -265,6 +359,14 @@
         "cell_off",
         "key_j",
         "cell_n"
+      ]
+    },
+    "DressCEntry": {
+      "_doc": "C_S[K,d] = dress_coeff_palette[coeff] * prod(dress_factor_ref[dress_factor_window[window] : dress_factor_window[window+1]]); K = dress_c_row_ptr row.",
+      "fields": [
+        "d",
+        "coeff",
+        "window"
       ]
     }
   },
@@ -448,6 +550,19 @@
         "scheme",
         "n_psi1",
         "n_psi2"
+      ]
+    },
+    "DressBlock": {
+      "_doc": "Class block of Q: donor and acceptor geminal of scheme 0; open_bits bit g set iff spectator geminal g is open {p q}, clear iff closed {p p, q q} (donor and acceptor bits clear); Q rows [q_begin, q_end).",
+      "pack": "<5i",
+      "size": 20,
+      "align": 4,
+      "fields": [
+        "donor",
+        "acceptor",
+        "open_bits",
+        "q_begin",
+        "q_end"
       ]
     },
     "SectorEntry": {

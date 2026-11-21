@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -153,6 +154,28 @@ struct BlockedEigenvectors {
     }
 };
 
+/// Row-compressed sparse matrix: row r holds col[e], val[e] for e in [row_ptr[r], row_ptr[r+1]).
+struct CsrMatrix {
+    int rows = 0;
+    int cols = 0;
+    std::vector<size_t> row_ptr;
+    std::vector<int>    col;
+    std::vector<double> val;
+
+    size_t nnz() const { return val.size(); }
+    /// The transpose, columns ascending inside each row.
+    CsrMatrix transpose() const;
+    /// Longest row.
+    size_t max_row() const;
+};
+
+/// Y[r, :] (=, or += with accumulate) sum_e M_e X[col_e, :] over the rows r of M, in slot order;
+/// |M| and |X| with absolute. X: M.cols rows of stride ldx; Y: M.rows rows of stride ldy; nv columns each.
+void csr_gather(const CsrMatrix& M, int nv, const double* X, int ldx, double* Y, int ldy, bool accumulate,
+                bool absolute);
+
+struct Dressing;
+
 /// SI Hamiltonian over the n configurations of a cassette, stored sparse.
 ///   diag[i]                         = H_ii
 ///   row i, slots row_ptr[i] .. row_ptr[i+1]: the in-cassette pairs the catalog stores under the
@@ -178,6 +201,9 @@ struct SIHamiltonian {
     studio::UninitVector<double> val;
     BlockedMatrix       blocks;
     size_t              n_intra = 0;  ///< pair slots with both configurations in one overlap block
+    /// Inter-geminal dressing D (reks_dress.h), or null: diag and blocks carry its diagonal and
+    /// in-block part (attach_dressing), multiply and dense add the rest.
+    std::shared_ptr<const Dressing> dressing;
 
     size_t nnz() const { return val.size(); }
     bool has_pairs() const { return !row_ptr.empty(); }
@@ -197,8 +223,9 @@ struct SIHamiltonian {
     using ScatterBuffers = std::vector<studio::UninitVector<double>>;
 
     /// Y = H X over the diagonal and every pair (block_of == nullptr), or Y = H_x X over the
-    /// pairs with block_of[i] != block_of[j] only. X and Y are row-major n x nv with row stride
-    /// ld >= nv. The transposed half of each pair scatters into per-thread buffers of n x kChunk
+    /// pairs with block_of[i] != block_of[j] only (block_of: the overlap blocks of `blocks`); with a
+    /// dressing, + (D - diag D) X or + (D - D_blk) X (absolute: + the bound of D, an upper bound).
+    /// X and Y are row-major n x nv with row stride ld >= nv. The transposed half of each pair scatters into per-thread buffers of n x kChunk
     /// columns (`work`, one per thread), reduced in thread order. For ld != w (chunk width),
     /// X[:, chunk] is first copied into x_panel (n x w); a thread sweeps its rows once per
     /// column panel (panel_off). absolute: H enters by |H_ij| and |H_ii|.
@@ -209,11 +236,12 @@ struct SIHamiltonian {
     /// Requires both slots (i, j) and (j, i) of every pair stored. X and Y are row-major n x nv, row stride ld >= nv.
     void gather(int nv, int ld, const double* X, double* Y) const;
 
-    /// H as a dense row-major n x n matrix: H_ii, and H_ij = H_ji from the pair slots.
+    /// H as a dense row-major n x n matrix: H_ii, H_ij = H_ji from the pair slots, plus D off the diagonal.
     std::vector<double> dense() const;
 
-    /// Drop the pair slots and the config weights; diag and blocks stay.
+    /// Drop the pair slots, the config weights and the dressing; diag and blocks stay.
     void release_pairs() {
+        dressing.reset();
         std::vector<int>().swap(cfg_off);
         std::vector<double>().swap(cfg_C);
         std::vector<size_t>().swap(row_ptr);

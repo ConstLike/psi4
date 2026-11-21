@@ -1,0 +1,91 @@
+#! REKS(6,6)/6-31G HF on an asymmetric H6 chain (c1): SI_REKS_DH on every sector of the one-file reks66 catalog -- dressed SI energies, 2S = 6 unchanged by dH; REKS(2,2) H2 (no Q determinants) unchanged by dH.
+
+import numpy as np
+
+# Dressed SI levels per sector; verified against an independent determinant-space construction of H_SI + dH on
+# the same orbitals (max deviation 4.1e-14 Eh).
+ref = {                                                                                                  #TEST
+    "2S=0": [-2.985696804553, -2.982504646564, -2.982210912421, -2.981187796833, -2.979701817408,       #TEST
+             -2.563867758305],                                                                           #TEST
+    "2S=2": [-2.984249349597, -2.983388227386, -2.983134025170, -2.982153948586, -2.981919909181,       #TEST
+             -2.981100223218],                                                                           #TEST
+    "2S=4": [-2.981800116951, -2.981568817663, -2.980895419393, -2.979769374160, -2.979247400026,       #TEST
+             -2.559532248874],                                                                           #TEST
+    "2S=6": [-2.979066591856],                                                                           #TEST
+}                                                                                                        #TEST
+
+H6 = [(0.00, 0.00, 0.00), (0.05, 0.00, 2.90), (0.00, 0.07, 6.00), (-0.04, 0.03, 9.00), (0.03, -0.05, 12.10),
+      (0.00, 0.02, 15.00)]
+H2 = [(0.00, 0.00, 0.00), (0.00, 0.00, 1.40)]
+
+
+def chain(xyz, name):
+    rows = [f"H {x:.6f} {y:.6f} {z:.6f}" for x, y, z in xyz]
+    return geometry("\n".join(["0 1"] + rows + ["symmetry c1", "no_com", "no_reorient"]), name=name)
+
+
+def pair_local_seed(xyz, name):
+    """RHF/6-31G; the lowest N MOs rotated into neighbouring-atom pairs (2k, 2k+1): bonding in slot k,
+    antibonding in slot N-1-k (pairing scheme 0)."""
+    N = len(xyz)
+    core.clean()
+    core.clean_options()
+    chain(xyz, name)
+    set_options({"basis": "6-31g", "scf_type": "pk", "reference": "rhf", "e_convergence": 10, "d_convergence": 8})
+    _, rhf = energy("scf", return_wfn=True)
+    rhf.to_file(name)
+    S = core.MintsHelper(rhf.basisset()).ao_overlap().np
+    data = np.load(f"{name}.npy", allow_pickle=True).item()
+    C = np.array(data["matrix"]["Ca"])
+    nper = rhf.basisset().nbf() // N
+    # atom-centred active orbitals (leading left singular vector per atom), symmetrically orthonormalized
+    U = np.array([np.linalg.svd(C[:, :N].T @ S[:, nper * A:nper * (A + 1)])[0][:, 0] for A in range(N)]).T
+    w, v = np.linalg.eigh(U.T @ U)
+    U = U @ v @ np.diag(w ** -0.5) @ v.T
+    T = np.zeros((N, N))
+    for k in range(N // 2):
+        T[2 * k, k] = T[2 * k + 1, k] = 1.0 / np.sqrt(2.0)
+        T[2 * k, N - 1 - k], T[2 * k + 1, N - 1 - k] = 1.0 / np.sqrt(2.0), -1.0 / np.sqrt(2.0)
+    C[:, :N] = C[:, :N] @ U @ T
+    data["matrix"]["Ca"] = C
+    data["matrix"]["Cb"] = C
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def reks(xyz, name, seed, options):
+    N = len(xyz)
+    spins = list(range(0, N + 1, 2))
+    core.clean()
+    core.clean_options()
+    chain(xyz, name)
+    set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
+                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "reks_use_trah": False, "reks_gvb_diis": True,
+                 "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, N // 2 + 1)],
+                 "sa_reks_extra": [[1] * N + [0] * N],
+                 "si_reks_2spin": spins, "si_reks_configs": [[["full"]] for _ in spins],
+                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+    wfn = energy("hf", restart_file=seed, return_wfn=True)[1]
+    return wfn, [np.asarray(wfn.array_variable(("" if k == 0 else f"REKS SECTOR {k} ") + f"SSR ENERGIES K={k}").np)
+                 .ravel() for k in range(len(spins))]
+
+
+# H6: dressed SI energies of all sectors (lowest six roots each); 2S = 6 has no Q coupling.
+seed6 = pair_local_seed(H6, "h6_asym")
+_, E_off = reks(H6, "h6_asym", seed6, {"si_reks_dh": False})
+_, E_on = reks(H6, "h6_asym", seed6, {"si_reks_dh": True})
+for k, key in enumerate(ref):
+    compare_values(ref[key], E_on[k][:len(ref[key])], 1.0e-9, f"H6 {key}: dressed SI energies")  #TEST
+compare_values(E_off[3], E_on[3], 1.0e-12, "H6 2S=6: dH on == off")  #TEST
+for k in (0, 1, 2):
+    compare_integers(1, int(np.abs(E_on[k][:5] - E_off[k][:5]).max() > 1.0e-5), f"H6 2S={2 * k}: dH shifts the levels")  #TEST
+
+# H2 REKS(2,2): the reks22 record holds no Q determinant, so dH = 0 and no SSR DRESSING is exported.
+seed2 = pair_local_seed(H2, "h2")
+w_off, E2_off = reks(H2, "h2", seed2, {"si_reks_dh": False, "reks_report_level": 3})
+w_on, E2_on = reks(H2, "h2", seed2, {"si_reks_dh": True, "reks_report_level": 3})
+for k in (0, 1):
+    compare_integers(1, int(np.array_equal(E2_off[k], E2_on[k])), f"H2 2S={2 * k}: dH on == off bit-equal")  #TEST
+compare_integers(1, int(w_on.has_array_variable("SSR HAMILTONIAN K=0")), "H2: SSR HAMILTONIAN exported")  #TEST
+compare_integers(0, int(any("SSR DRESSING" in n for n in w_on.array_variables())), "H2: no SSR DRESSING")  #TEST

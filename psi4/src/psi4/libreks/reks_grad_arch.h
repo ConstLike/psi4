@@ -52,7 +52,7 @@ namespace grad {
 /// True iff a gradient catalog is available for variant (N, M, spin[, units]) --
 /// the same tuple make_catalog takes. units carries the unit kinds and widths, which
 /// name the blob file, so a unit variant is probed as itself and not as the
-/// all-2-orbital catalog.
+/// all-2-orbital catalog. The probe loads the undressed shelf.
 bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units = {});
 
 

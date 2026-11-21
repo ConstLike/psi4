@@ -27,8 +27,10 @@
  */
 
 #include "reks_si_types.h"
+#include "reks_dress.h"
 #include "psi4/libpsi4util/exception.h"
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <utility>
@@ -88,24 +90,33 @@ constexpr std::array<PairSweep, sizeof...(Ws)> pair_sweeps(std::integer_sequence
 
 constexpr auto kPairSweep = pair_sweeps(std::make_integer_sequence<int, SIHamiltonian::kChunk>{});
 
-/// Rows i in [i0, i1): Y[i, c0 : c0 + W] = sum_e val[e] X[col[e], c0 : c0 + W] over the slots of row i in order.
-/// X and Y have row stride ld.
+/// Rows i in [i0, i1): Y[i, c0 : c0 + W] (=, or += with accumulate) sum_e val[e] X[col[e], c0 : c0 + W] over the
+/// slots of row i in order (absolute: |val| and |X|). X has row stride ldx, Y row stride ldy.
 template <int W>
 void gather_sweep(int i0, int i1, const size_t* row_ptr, const int* col, const double* val, const double* __restrict X,
-                  int ld, int c0, double* __restrict Y) {
+                  int ldx, int ldy, int c0, bool accumulate, bool absolute, double* __restrict Y) {
     for (int i = i0; i < i1; ++i) {
         double acc[W] = {};
         for (size_t e = row_ptr[i]; e < row_ptr[i + 1]; ++e) {
-            const double h = val[e];
-            const double* const xj = X + static_cast<size_t>(col[e]) * ld + c0;
-            for (int v = 0; v < W; ++v) acc[v] += h * xj[v];
+            const double* const xj = X + static_cast<size_t>(col[e]) * ldx + c0;
+            if (absolute) {
+                const double h = std::abs(val[e]);
+                for (int v = 0; v < W; ++v) acc[v] += h * std::abs(xj[v]);
+            } else {
+                const double h = val[e];
+                for (int v = 0; v < W; ++v) acc[v] += h * xj[v];
+            }
         }
-        double* const yi = Y + static_cast<size_t>(i) * ld + c0;
-        for (int v = 0; v < W; ++v) yi[v] = acc[v];
+        double* const yi = Y + static_cast<size_t>(i) * ldy + c0;
+        if (accumulate)
+            for (int v = 0; v < W; ++v) yi[v] += acc[v];
+        else
+            for (int v = 0; v < W; ++v) yi[v] = acc[v];
     }
 }
 
-using GatherSweep = void (*)(int, int, const size_t*, const int*, const double*, const double*, int, int, double*);
+using GatherSweep = void (*)(int, int, const size_t*, const int*, const double*, const double*, int, int, int, bool,
+                             bool, double*);
 
 /// gather_sweep<w> for w = 1..W.
 template <int... Ws>
@@ -115,7 +126,55 @@ constexpr std::array<GatherSweep, sizeof...(Ws)> gather_sweeps(std::integer_sequ
 
 constexpr auto kGatherSweep = gather_sweeps(std::make_integer_sequence<int, SIHamiltonian::kChunk>{});
 
+/// Rows i in [i0, i1): Y[i, 0:nv] (=, or += with accumulate) sum_e val[e] X[col[e], 0:nv], in chunks of kChunk
+/// columns (gather_sweep).
+void gather_rows(int i0, int i1, const size_t* row_ptr, const int* col, const double* val, int nv, const double* X,
+                 int ldx, double* Y, int ldy, bool accumulate, bool absolute) {
+    for (int c0 = 0; c0 < nv; c0 += SIHamiltonian::kChunk) {
+        const int w = std::min(SIHamiltonian::kChunk, nv - c0);
+        kGatherSweep[w - 1](i0, i1, row_ptr, col, val, X, ldx, ldy, c0, accumulate, absolute, Y);
+    }
+}
+
 }  // namespace
+
+CsrMatrix CsrMatrix::transpose() const {
+    CsrMatrix T;
+    T.rows = cols;
+    T.cols = rows;
+    T.row_ptr.assign(static_cast<size_t>(cols) + 1, 0);
+    for (int c : col) ++T.row_ptr[static_cast<size_t>(c) + 1];
+    for (int c = 0; c < cols; ++c) T.row_ptr[c + 1] += T.row_ptr[c];
+    T.col.resize(nnz());
+    T.val.resize(nnz());
+    std::vector<size_t> next(T.row_ptr.begin(), T.row_ptr.end() - 1);
+    // Rows of this matrix in ascending order: the columns of each transposed row come out ascending.
+    for (int r = 0; r < rows; ++r)
+        for (size_t e = row_ptr[r]; e < row_ptr[r + 1]; ++e) {
+            const size_t s = next[col[e]]++;
+            T.col[s] = r;
+            T.val[s] = val[e];
+        }
+    return T;
+}
+
+size_t CsrMatrix::max_row() const {
+    size_t m = 0;
+    for (int r = 0; r < rows; ++r) m = std::max(m, row_ptr[r + 1] - row_ptr[r]);
+    return m;
+}
+
+void csr_gather(const CsrMatrix& M, int nv, const double* X, int ldx, double* Y, int ldy, bool accumulate,
+                bool absolute) {
+    // Rows in fixed blocks of kRows; each row of Y is written by one thread.
+    constexpr int kRows = 64;
+    const int n_blk = (M.rows + kRows - 1) / kRows;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int b = 0; b < n_blk; ++b) {
+        const int i0 = b * kRows, i1 = std::min(M.rows, i0 + kRows);
+        gather_rows(i0, i1, M.row_ptr.data(), M.col.data(), M.val.data(), nv, X, ldx, Y, ldy, accumulate, absolute);
+    }
+}
 
 std::vector<double> SIHamiltonian::dense() const {
     const size_t stride = static_cast<size_t>(n);
@@ -131,6 +190,13 @@ std::vector<double> SIHamiltonian::dense() const {
                 H[static_cast<size_t>(i) * stride + j] = val[e];
                 H[j * stride + i] = val[e];
             }
+    }
+    // H += D off the diagonal; the diagonal already carries d.
+    if (dressing) {
+        const std::vector<double> Dd = dressing->dense();
+        for (size_t i = 0; i < stride; ++i)
+            for (size_t j = 0; j < stride; ++j)
+                if (i != j) H[i * stride + j] += Dd[i * stride + j];
     }
     return dense_H;
 }
@@ -304,6 +370,22 @@ void SIHamiltonian::multiply(int nv, int ld, const double* X, double* Y, Scatter
 #pragma omp barrier
         }
     }
+    if (!dressing) return;
+    // diag and blocks already carry diag D and D_blk: full product + (D - diag D) X, cross-block + (D - D_blk) X;
+    // the absolute bound adds |D| whole (an upper bound).
+    dressing->apply(nv, ld, X, Y, absolute);
+    if (absolute) return;
+    if (block_of != nullptr) {
+        dressing->apply_blocks(nv, ld, X, Y, -1.0);
+        return;
+    }
+    const std::vector<double>& d = dressing->d;
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        const double* const xi = X + static_cast<size_t>(i) * ld;
+        double* const yi = Y + static_cast<size_t>(i) * ld;
+        for (int v = 0; v < nv; ++v) yi[v] -= d[i] * xi[v];
+    }
 }
 
 void SIHamiltonian::gather(int nv, int ld, const double* X, double* Y) const {
@@ -328,10 +410,7 @@ void SIHamiltonian::gather(int nv, int ld, const double* X, double* Y) const {
 #ifdef _OPENMP
         t = omp_get_thread_num();
 #endif
-        for (int c0 = 0; c0 < nv; c0 += kChunk) {
-            const int w = std::min(kChunk, nv - c0);
-            kGatherSweep[w - 1](first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), X, ld, c0, Y);
-        }
+        gather_rows(first[t], first[t + 1], row_ptr.data(), col.data(), val.data(), nv, X, ld, Y, ld, false, false);
     }
 }
 

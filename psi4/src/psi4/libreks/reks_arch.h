@@ -828,7 +828,58 @@ struct CatalogData {
     int64_t  w_term_ref_window;  int64_t w_term_ref_coeff;
 
     int64_t n_sectors;       uint64_t off_sectors;        // SectorEntry table; one per spin manifold
+
+    // Inter-geminal dressing record, dH = C B G B^T C^T, G = blockdiag_b (E0 - H_QQ^b)^-1 (reks_layout.json
+    // _dress_doc); every field 0 when dress_present is 0. Microstate rows [dress_ms_begin, + n_dress_ms) and tile
+    // rows [dress_tile_begin, + n_dress_tile) extend the Microstate and tile_palette pools past the head counts.
+    int64_t  dress_present;
+    int64_t  dress_ms_begin;    int64_t n_dress_ms;
+    int64_t  dress_tile_begin;  int64_t n_dress_tile;
+    int64_t  n_dress_q;  int64_t n_dress_block;  int64_t n_dress_d;
+    uint64_t off_dress_q_ms;                              // int32[n_dress_q], file L of canon(q)
+    uint64_t off_dress_block;                             // DressBlock[n_dress_block]
+    // dress_hq: the pair-section column set over n_dress_d + n_dress_q rows (B rows d, then H_QQ rows q).
+    int64_t  n_dress_hq_pairs;
+    uint64_t off_dress_hq_row_ptr;
+    uint64_t off_dress_hq_key_j;  uint64_t dress_hq_key_j_bytes;  uint64_t off_dress_hq_key_j_row_off;
+    uint64_t off_dress_hq_shape_ref;  uint64_t offb_dress_hq_shape_ref;  int64_t based_dress_hq_shape_ref;
+    int64_t  w_dress_hq_shape_ref;
+    uint64_t off_dress_hq_stream_off;  uint64_t offb_dress_hq_stream_off;  int64_t based_dress_hq_stream_off;
+    int64_t  w_dress_hq_stream_off;
+    int64_t  n_dress_hq_shape;  uint64_t off_dress_hq_shape;
+    uint64_t off_dress_hq_stream;  uint64_t dress_hq_stream_bytes;
+    int64_t  n_dress_deps_microstate;  uint64_t off_dress_deps_microstate;   // int32, file L
+    int64_t  n_dress_deps_tile;  uint64_t off_dress_deps_tile;               // int32, file tile ids
+    uint64_t off_dress_c_row_ptr;                         // int64[n_configs + 1], CSR over file K
+    uint64_t off_dress_c_entry;  uint64_t offb_dress_c_entry;  int64_t based_dress_c_entry;
+    int64_t  w_dress_c_entry_d;  int64_t w_dress_c_entry_coeff;  int64_t w_dress_c_entry_window;
+    int64_t  n_dress_factor;  uint64_t off_dress_factor;
+    uint64_t off_dress_factor_ref;  uint64_t offb_dress_factor_ref;  int64_t based_dress_factor_ref;
+    int64_t  w_dress_factor_ref;
+    int64_t  n_dress_factor_window;
+    uint64_t off_dress_factor_window;  uint64_t offb_dress_factor_window;  int64_t based_dress_factor_window;
+    int64_t  w_dress_factor_window;
+    int64_t  n_dress_threeorb_index;  uint64_t off_dress_threeorb_index;
+    int64_t  n_dress_threeorb_value;  uint64_t off_dress_threeorb_value;  uint64_t offb_dress_threeorb_value;
+    int64_t  based_dress_threeorb_value;
+    int64_t  w_dress_threeorb_value_window;  int64_t w_dress_threeorb_value_coeff;
+    int64_t  n_dress_threeorb_selector;  uint64_t off_dress_threeorb_selector;  int64_t dress_threeorb_selector_bytes;
+    int64_t  n_dress_fourorb_index;  uint64_t off_dress_fourorb_index;
+    int64_t  n_dress_fourorb_value;  uint64_t off_dress_fourorb_value;  uint64_t offb_dress_fourorb_value;
+    int64_t  based_dress_fourorb_value;
+    int64_t  w_dress_fourorb_value_window;  int64_t w_dress_fourorb_value_coeff;
+    int64_t  n_dress_fourorb_selector;  uint64_t off_dress_fourorb_selector;  int64_t dress_fourorb_selector_bytes;
+    int64_t  n_dress_msenergy_value;  uint64_t off_dress_msenergy_value;  uint64_t offb_dress_msenergy_value;
+    int64_t  based_dress_msenergy_value;
+    int64_t  w_dress_msenergy_value_window;  int64_t w_dress_msenergy_value_coeff;
+    uint64_t off_dress_fon_value;
+    uint64_t off_dress_fon_value_ref;
+    int64_t  n_dress_coeff_palette;  uint64_t off_dress_coeff_palette;
 };
+
+/// Class block of the dressing's Q determinants q in [q_begin, q_end): donor and acceptor geminal
+/// of scheme 0; bit g of open_bits set iff spectator geminal g is open.
+struct DressBlock { int donor; int acceptor; int open_bits; int q_begin; int q_end; };
 
 /// Read-only bytes of one catalog file, mapped or held on the heap (reks_arch.cc).
 class MappedBlob;
@@ -852,6 +903,17 @@ struct CatalogFile {
     int      k_shift      = 0;
     int      sector_begin = 0;
     int      sector_end   = 0;
+    /// Loaded for a dressed SI run and carrying the dressing record (hdr.dress_present): its record and tails are
+    /// read.
+    bool     dressed       = false;
+    /// File microstate and tile extents of the run: the head counts, plus the dressing tails when `dressed`.
+    int64_t  n_file_microstates = 0;
+    int64_t  n_file_tiles       = 0;
+    /// Dressing record of a dressed file: its pair-shape palette widened as pair_shape, and the blob offsets of
+    /// the value columns of its two selector regions.
+    std::vector<coupling::PairShape> dress_shape;
+    uint64_t dress_threeorb_value_off = 0;
+    uint64_t dress_fourorb_value_off  = 0;
     /// File microstate id -> run L, and file tile id -> run tile; empty when the file
     /// numbers them as the run does.
     std::vector<int> l_run;
@@ -871,8 +933,10 @@ struct CatalogFile {
     ///   couplings    when the configs fill their sector: its band of the value and index
     ///                pools, factor_window and factor_ref;
     ///   gamma        transition-RDM blocks of the configs; spin_gamma the spin-density blocks;
-    ///   shared_dets  shared-determinant tables, factor_window and factor_ref, whole.
-    enum class Need { load, weights, pairs, couplings, gamma, spin_gamma, shared_dets };
+    ///   shared_dets  shared-determinant tables, factor_window and factor_ref, whole;
+    ///   dress        the dressing pools whole (the dress_hq stream and the 8 bytes past it) and the microstate
+    ///                and tile tails.
+    enum class Need { load, weights, pairs, couplings, gamma, spin_gamma, shared_dets, dress };
     /// Reads the sections `need` names into process memory with parallel pread; base and
     /// every offset stay as they are, and a byte no request covers reads from the file
     /// mapping. file_K: ascending configs of file sector file_sector, in file numbering;
@@ -1060,6 +1124,48 @@ struct CatalogFile {
         return cp;
     }
 
+    // Dressing record: ids in the dress_hq cells and in dress_c index the dress pools from row 0; microstate and
+    // tile ids are file ids (head and tail).
+    const int*        dress_q_ms()            const { return pool<int>(hdr.off_dress_q_ms); }
+    const DressBlock* dress_blocks()          const { return pool<DressBlock>(hdr.off_dress_block); }
+    const int*        dress_deps_microstate() const { return pool<int>(hdr.off_dress_deps_microstate); }
+    const int*        dress_deps_tile()       const { return pool<int>(hdr.off_dress_deps_tile); }
+    /// CSR boundaries over file config k of dress_c_entry, int64[n_configs + 1].
+    const int64_t*    dress_c_row_ptr()       const { return pool<int64_t>(hdr.off_dress_c_row_ptr); }
+    /// C entries (d, coeff, window): C[k, d] = coeff_palette[coeff] * prod(factor window `window`) of the dress pools.
+    ForPool dress_c_entry() const {
+        return for_pool(hdr.off_dress_c_entry, hdr.offb_dress_c_entry, hdr.based_dress_c_entry,
+                        {hdr.w_dress_c_entry_d, hdr.w_dress_c_entry_coeff, hdr.w_dress_c_entry_window});
+    }
+    /// The coupling tables of the dress cells and C factors, every pool from row 0; no overlap pool.
+    coupling::CouplingPools dress_coupling_pools() const {
+        const CatalogData& h = hdr;
+        auto rows = [&](uint64_t off, uint64_t offb, int64_t based, std::initializer_list<int64_t> w) {
+            return coupling::ValueRows{for_pool(off, offb, based, w)};
+        };
+        coupling::CouplingPools cp;
+        cp.factor         = pool<OccupationFactor>(h.off_dress_factor);
+        cp.factor_ref     = for_pool(h.off_dress_factor_ref, h.offb_dress_factor_ref, h.based_dress_factor_ref,
+                                     {h.w_dress_factor_ref});
+        cp.factor_window  = for_pool(h.off_dress_factor_window, h.offb_dress_factor_window,
+                                     h.based_dress_factor_window, {h.w_dress_factor_window});
+        cp.fon_value      = pool<FonValue>(h.off_dress_fon_value);
+        cp.fon_value_ref  = pool<int>(h.off_dress_fon_value_ref);
+        cp.coeff_palette  = pool<Coeff>(h.off_dress_coeff_palette);
+        cp.msenergy_value = rows(h.off_dress_msenergy_value, h.offb_dress_msenergy_value,
+                                 h.based_dress_msenergy_value,
+                                 {h.w_dress_msenergy_value_window, h.w_dress_msenergy_value_coeff});
+        cp.threeorb_index = pool<coupling::ThreeOrbIndex>(h.off_dress_threeorb_index);
+        cp.threeorb_value = rows(h.off_dress_threeorb_value, h.offb_dress_threeorb_value,
+                                 h.based_dress_threeorb_value,
+                                 {h.w_dress_threeorb_value_window, h.w_dress_threeorb_value_coeff});
+        cp.fourorb_index  = pool<coupling::FourOrbIndex>(h.off_dress_fourorb_index);
+        cp.fourorb_value  = rows(h.off_dress_fourorb_value, h.offb_dress_fourorb_value,
+                                 h.based_dress_fourorb_value,
+                                 {h.w_dress_fourorb_value_window, h.w_dress_fourorb_value_coeff});
+        return cp;
+    }
+
     /// Label at byte offset rel RELATIVE to label_table_off.
     const char* label_at(uint32_t rel) const {
         return reinterpret_cast<const char*>(base + hdr.label_table_off + rel);
@@ -1113,6 +1219,9 @@ struct CatalogShelf {
     int64_t n_electrons        = 0;
     int64_t n_tile_palette     = 0;
     bool    has_gamma          = false;   ///< some file carries transition-RDM blocks
+    /// Every file is `dressed` (requested by SI_REKS_DH and carrying the record): the dressing records and tails
+    /// are in the run tables.
+    bool    dress              = false;
 
     /// Shelf sector holding run config K; -1 if K is out of range.
     int sector_of_config(int K) const {
@@ -1143,6 +1252,7 @@ struct Catalog {
     }
     bool                loaded()        const { return shelf_ != nullptr; }
     const CatalogShelf& shelf()         const { return *shelf_; }
+    bool                dress()        const { return shelf_ != nullptr && shelf_->dress; }
     const CatalogFile&  file()          const { return *file_; }
     int                 active_sector() const { return active_sector_; }
     int                 file_sector()   const { return file_sector_; }
@@ -1252,7 +1362,30 @@ struct FreshLagState {
     int64_t o = 0;
 };
 
-/// Sequential decoder of the pair section, one CSR row at a time. A pair's window is
+/// One pair section of a blob: the SI pair stream of a file, or any stream with the same column set (row_ptr,
+/// key_j, shape_ref, stream_off, stream, PairShape palette). row id = cursor row - row_shift; the first key_j of a
+/// row + key_shift is its first partner.
+struct PairSection {
+    const uint8_t*             base          = nullptr;
+    const int64_t*             row_ptr       = nullptr;
+    const uint8_t*             key_j_bytes   = nullptr;
+    const int64_t*             key_j_row_off = nullptr;
+    ForPool                    shape_ref;
+    ForPool                    stream_off;
+    const coupling::PairShape* shapes        = nullptr;
+    int                        n_gen         = 0;   ///< FON generations the file declares
+    int                        row_shift     = 0;
+    int                        key_shift     = 0;
+};
+
+/// The dress_hq section of a dressed file: rows d in [0, n_dress_d) (B cells, partner q) and n_dress_d + q
+/// (H_QQ cells, partner q'), no shift.
+PairSection dress_hq_section(const CatalogFile& f);
+
+/// Every selector row of the dress_hq section's two selector regions, row 0 the region's first.
+SelectorPacks decode_dress_selector_packs(const CatalogFile& f);
+
+/// Sequential decoder of a pair section, one CSR row at a time. A pair's window is
 /// coded against its references, the last kWindowSlots non-empty windows of the same kind
 /// earlier in the same row (see coupling::kWindowOwn), and the threeorb and
 /// fourorb kinds' own windows against their kind's FreshLagState, which every window of
@@ -1262,21 +1395,24 @@ struct FreshLagState {
 /// longest window seen and are reused across pairs and rows, so a warm cursor allocates
 /// nothing per pair. The dependency and value windows reference only their own group,
 /// and the block's length prefix skips the dependency windows when only values are
-/// wanted. The blob is validated at load; the cursor reads it unchecked. One cursor per
+/// wanted. The generator validates the catalog; the cursor reads it unchecked. One cursor per
 /// thread; values() and deps() stay valid until the next next() or seek_row(). The cursor
-/// reads the file of the catalog's bound sector: rows and partners are run K, every id
-/// inside a pair's windows is in that file's numbering.
+/// reads one file's section: rows and partners are numbered as the section's row and key
+/// shifts give them (run K for the SI section, file d / n_d + q rows and q partners for
+/// dress_hq); every id inside a pair's windows is in that file's numbering.
 class PairRowCursor {
   public:
     /// Window groups next() decodes; with neither, a pair yields key_j and shape only.
     static constexpr unsigned kDeps   = 1u;
     static constexpr unsigned kValues = 2u;
 
+    /// The SI pair section of the catalog's bound file: rows and partners in run K (both shifted by k_shift).
     PairRowCursor(const Catalog& cat, unsigned what);
+    PairRowCursor(const PairSection& sec, unsigned what);
 
-    /// Position before the first pair of row K_i (run K, a config of the bound file),
+    /// Position before the first pair of row `row` (shifted by the section's row shift),
     /// references cleared.
-    void seek_row(int K_i);
+    void seek_row(int row);
     /// Advance to the row's next pair and decode it; false past the row's end.
     bool next();
     /// Advance to the pair whose partner is K_j; false when the row holds none.
@@ -1297,8 +1433,9 @@ class PairRowCursor {
     ForPool                    stream_off_;
     const coupling::PairShape* shapes_;
     unsigned                   what_;
-    int                        n_gen_   = 0;   ///< FON generations the file declares
-    int                        k_shift_ = 0;   ///< run K = file K + k_shift_
+    int                        n_gen_     = 0;   ///< FON generations the file declares
+    int                        row_shift_ = 0;   ///< cursor row = section row + row_shift_
+    int                        key_shift_ = 0;   ///< partner = section key + key_shift_
     int64_t                    p_     = 0;
     int64_t                    end_   = 0;
     int64_t                    row_p0_ = 0;
@@ -1364,8 +1501,9 @@ std::string catalog_stem(int N, int M, const UnitSpec& units);
 /// manifold 2S = spin. The stem is reks{N}{M}, followed by "_u" and the unit tokens in
 /// unit order when some token is not "2"; it is installed as stem.bin or as per-manifold
 /// files stem_2spin{2S}.bin. Throws if no file is installed, a file fails validation, its
-/// scheme-0 units differ from the ones units names, or no manifold has 2S = spin.
-Catalog make_catalog(int N, int M, int spin, const UnitSpec& units = {});
+/// scheme-0 units differ from the ones units names, or no manifold has 2S = spin. dress: the shelf of a
+/// dressed SI run (SI_REKS_DH), cached apart from the undressed one.
+Catalog make_catalog(int N, int M, int spin, const UnitSpec& units, bool dress);
 
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one
 /// lowest-manifold sector with zero generations, for a run whose SA ensemble is only
@@ -1492,7 +1630,13 @@ static_assert(offsetof(ConfigMeta, scheme) == 4 && offsetof(ConfigMeta, n_psi1) 
 static_assert(sizeof(SectorEntry) == 96 && alignof(SectorEntry) == 8, "SectorEntry");
 static_assert(offsetof(SectorEntry, base_msenergy_value) == 16, "SectorEntry.base_msenergy_value");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
-static_assert(sizeof(CatalogData) == 1144 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(sizeof(DressBlock) == 20 && alignof(DressBlock) == 4, "DressBlock");
+static_assert(sizeof(CatalogData) == 1792 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, dress_present) == 1144 && offsetof(CatalogData, n_dress_hq_pairs) == 1224 &&
+                  offsetof(CatalogData, off_dress_c_row_ptr) == 1392 &&
+                  offsetof(CatalogData, off_dress_fon_value) == 1760 &&
+                  offsetof(CatalogData, off_dress_coeff_palette) == 1784,
+              "CatalogData dressing fields at reks_layout.json header fields 143-223");
 static_assert(offsetof(CatalogData, n_doublet_templates) == 80 &&
                   offsetof(CatalogData, off_doublet_templates) == 88,
               "CatalogData doublet fields at reks_layout.json header fields 10-11");

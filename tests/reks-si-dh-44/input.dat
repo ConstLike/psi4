@@ -1,0 +1,111 @@
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, and the refusal of an SA ensemble without PPS1.
+
+import numpy as np
+
+# Dressed SI levels per sector; verified against an independent determinant-space construction of H_SI + dH on
+# the same orbitals (max deviation 2.4e-14 Eh).
+ref = {                                                                                                  #TEST
+    "2S=0": [-1.987708030463, -1.984381397779, -1.571508055128, -1.567291150851, -1.565807610741,       #TEST
+             -1.562722569461, -1.526608693919, -1.525735249840, -1.451310207721, -1.450622962935,       #TEST
+             -1.197556012835, -1.197383618282, -1.090518777867, -1.088638535041, -0.834582755751,       #TEST
+             -0.833841709696],                                                                           #TEST
+    "2S=2": [-1.986205718823, -1.985311739027, -1.983996949776, -1.569703933040, -1.565552957728,       #TEST
+             -1.563794070398, -1.560599409091, -1.526490156711, -1.525661184700, -1.450996056511,       #TEST
+             -1.450269232777],                                                                           #TEST
+    "2S=4": [-1.983593574502],                                                                           #TEST
+}                                                                                                        #TEST
+
+XYZ = [(0.00, 0.00, 0.00), (0.06, 0.00, 2.90), (0.00, 0.08, 6.00), (-0.05, 0.04, 9.00)]
+N = 4
+SPINS = [0, 2, 4]
+
+
+def h4():
+    rows = [f"H {x:.6f} {y:.6f} {z:.6f}" for x, y, z in XYZ]
+    return geometry("\n".join(["0 1"] + rows + ["symmetry c1", "no_com", "no_reorient"]), name="h4_asym")
+
+
+def pair_local_seed(name):
+    """RHF/6-31G; the lowest N MOs rotated into neighbouring-atom pairs (2k, 2k+1): bonding in slot k,
+    antibonding in slot N-1-k (pairing scheme 0)."""
+    core.clean()
+    core.clean_options()
+    h4()
+    set_options({"basis": "6-31g", "scf_type": "pk", "reference": "rhf", "e_convergence": 10, "d_convergence": 8})
+    _, rhf = energy("scf", return_wfn=True)
+    rhf.to_file(name)
+    S = core.MintsHelper(rhf.basisset()).ao_overlap().np
+    data = np.load(f"{name}.npy", allow_pickle=True).item()
+    C = np.array(data["matrix"]["Ca"])
+    nper = rhf.basisset().nbf() // N
+    # atom-centred active orbitals (leading left singular vector per atom), symmetrically orthonormalized
+    U = np.array([np.linalg.svd(C[:, :N].T @ S[:, nper * A:nper * (A + 1)])[0][:, 0] for A in range(N)]).T
+    w, v = np.linalg.eigh(U.T @ U)
+    U = U @ v @ np.diag(w ** -0.5) @ v.T
+    T = np.zeros((N, N))
+    for k in range(N // 2):
+        T[2 * k, k] = T[2 * k + 1, k] = 1.0 / np.sqrt(2.0)
+        T[2 * k, N - 1 - k], T[2 * k + 1, N - 1 - k] = 1.0 / np.sqrt(2.0), -1.0 / np.sqrt(2.0)
+    C[:, :N] = C[:, :N] @ U @ T
+    data["matrix"]["Ca"] = C
+    data["matrix"]["Cb"] = C
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+SEED = pair_local_seed("h4_asym_seed")
+
+
+def reks(options):
+    core.clean()
+    core.clean_options()
+    h4()
+    set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
+                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
+                 "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+                 "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
+                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+    return energy("hf", restart_file=SEED, return_wfn=True)[1]
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np)
+
+
+def sector(k):
+    return "" if k == 0 else f"REKS SECTOR {k} "
+
+
+off = reks({"si_reks_dh": False})
+on = reks({"si_reks_dh": True})
+E_on = [arr(on, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
+E_off = [arr(off, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
+
+# Dressed SI energies, H_SI + dH with dH = W G W^T.
+for k, key in enumerate(ref):
+    compare_values(ref[key], E_on[k], 1.0e-9, f"{key}: dressed SI energies")  #TEST
+
+# dH does not enter the SA target; 2S = 4 has no Q coupling (W = 0).
+compare_integers(1, int(on.variable("SCF TOTAL ENERGY") == off.variable("SCF TOTAL ENERGY")),  #TEST
+                 "E_SA: dH on == off bit-equal")  #TEST
+compare_integers(1, int(np.array_equal(arr(on, "REKS FON"), arr(off, "REKS FON"))),  #TEST
+                 "SA FONs: dH on == off bit-equal")  #TEST
+compare_values(E_off[2], E_on[2], 1.0e-12, "2S=4: dH on == off")  #TEST
+for k in (0, 1):
+    compare_integers(1, int(np.abs(E_on[k] - E_off[k]).max() > 1.0e-5), f"2S={SPINS[k]}: dH shifts the levels")  #TEST
+
+# SSR DRESSING of every sector is hermitian.
+for k in range(len(SPINS)):
+    D = arr(on, f"{sector(k)}SSR DRESSING K={k}")
+    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"2S={SPINS[k]}: SSR DRESSING hermitian")  #TEST
+
+# E0 = E_PPS of the scheme-0 PPS: an SA ensemble without PPS1 is refused before the SCF.
+try:
+    reks({"si_reks_dh": True, "sa_reks_configs": ["OSS1", "OSS2"]})
+except RuntimeError as e:  #TEST
+    msg = str(e)
+    for want in ("SI_REKS_DH", "E_PPS", "PPS1"):  #TEST
+        compare_integers(1, int(want in msg), f"SA without PPS1 refused: {want!r}")  #TEST
+else:  #TEST
+    compare_integers(1, 0, "SA without PPS1 refused")  #TEST

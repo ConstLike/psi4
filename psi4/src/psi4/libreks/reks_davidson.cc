@@ -27,6 +27,7 @@
  */
 
 #include "reks_davidson.h"
+#include "reks_dress.h"
 #include "reks_math.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
@@ -340,7 +341,9 @@ class LowdinOperator {
         }
         int b_max = 0;
         for (int c = 0; c < S_.n_blocks(); ++c) b_max = std::max(b_max, S_.dim(c));
-        return static_cast<double>(deg_max) + n_thr + 2.0 * b_max + 2.0;
+        // The dressing D X is added after the pair sum: its chain adds to the pair chain.
+        const double m_dress = H_.dressing ? H_.dressing->chain_length() : 0.0;
+        return static_cast<double>(deg_max) + n_thr + 2.0 * b_max + 2.0 + m_dress;
     }
 
     /// H_f: the pairs of H with k_pair and magnitude_bin(H_ij) > key, both slots of each pair stored (row i

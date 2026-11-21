@@ -194,6 +194,9 @@ CASES = [
      LATE_MSG, H4, 1),
     ("probe_si_2spin_default", dict({'reks': [4, 4], 'si_reks_2spin': [2]}, **LATE), LATE_MSG, H4, 1),
     ("probe_widths", dict({'reks': [2, 3], 'reks_geminal_widths': [3]}, **LATE), LATE_MSG, H2, 1),
+    # SI_REKS_DH on a catalog that carries no dressing record (a wide geminal is outside the dressing)
+    ("dh_no_record", {'reks': [2, 3], 'reks_geminal_widths': [3], 'si_reks_dh': True},
+     ["SI_REKS_DH", "no inter-geminal dressing record"], H2, 1),
     ("probe_zero_weight_extra", dict({'reks': [2, 2], 'sa_reks_configs': [0, 1], 'sa_reks_extra': [[1, 0, 1, 0]],
                                       'sa_reks_weights': [0.5, 0.5, 0.0]}, **LATE), LATE_MSG, H2, 1),
     ("probe_store_cap_66", dict({'reks': [6, 6], 'basis': 'sto-3g'}, **LATE), LATE_MSG, H6, 1),
@@ -279,6 +282,16 @@ DRIVER_CASES = [
     ("hess_sa_cd_dt1", {'scf_type': 'cd', 'reks_hess_fd': True},
      ["analytic SA-REKS gradient is unavailable", "SCF_TYPE CD", "dertype=0"],
      reks_call(fn=psi4.hessian, dertype=1)),
+    # SI_REKS_DH: no XC channels, no response of the dressing, no record without a catalog
+    ("dh_xc", {'si_reks_dh': True}, ["SI_REKS_DH", "Hartree-Fock only"], reks_call('pbe')),
+    ("dh_nac", {'si_reks_dh': True, 'si_reks_nac': [[[0, 1]]]}, ["SI_REKS_DH", "SI_REKS_NAC", "not implemented"],
+     reks_call()),
+    ("dh_property_for", {'si_reks_dh': True, 'si_reks_property_for': [['S0']]},
+     ["SI_REKS_DH", "SI_REKS_PROPERTY_FOR"], reks_call()),
+    ("dh_grad_si", {'si_reks_dh': True, 'si_reks_grad': [[0]]}, ["SI-REKS", "SI_REKS_DH", "dertype=0"],
+     reks_call(fn=psi4.gradient)),
+    ("dh_extras_only", {'si_reks_dh': True, 'sa_reks_configs': [], 'si_reks_configs': [[]],
+                        'sa_reks_extra': [[1, 0, 1, 0]]}, ["SI_REKS_DH", "extras-only"], reks_call()),
 ]
 
 n_raised = 0

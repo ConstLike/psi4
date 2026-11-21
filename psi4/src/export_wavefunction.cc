@@ -39,6 +39,8 @@
 #include "psi4/libmints/oeprop.h"
 #include "psi4/libmints/orbitalspace.h"
 #include "psi4/libmints/extern.h"
+#include "psi4/liboptions/liboptions.h"
+#include "psi4/libpsi4util/process.h"
 
 #include "psi4/libfock/jk.h"
 #include "psi4/libfock/soscf.h"
@@ -626,8 +628,14 @@ void export_wavefunction(py::module& m) {
     m.def(
         "reks_config_catalog",
         [](int N, int M, int spin, const py::list& units) {
+            // The shelf of the run's SI_REKS_DH (SCF module), so a dressed run shares the cached shelf.
+            Options& opt = Process::environment.options;
+            const std::string module = opt.get_current_module();
+            opt.set_current_module("SCF");
+            const bool dress = opt.get_bool("SI_REKS_DH");
+            opt.set_current_module(module);
             const auto cat = reks::studio::make_catalog(
-                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M));
+                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M), dress);
             py::list out;
             for (int i = 0; i < cat.n_configs(); ++i) {
                 const char* nm = cat.config_label(i);

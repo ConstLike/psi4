@@ -4,6 +4,7 @@ list(APPEND sources
   reks_cassette.cc
   reks_cpreks.cc
   reks_davidson.cc
+  reks_dress.cc
   reks_ekt.cc
   reks_env_response.cc
   reks_fon_relax.cc

@@ -124,7 +124,7 @@ const int* Cassette::file_l_run() const {
 
 int Cassette::file_n_microstates() const {
     require_one_sector_("file_n_microstates");
-    return static_cast<int>(catalog_.file().hdr.n_microstates);
+    return static_cast<int>(catalog_.file().n_file_microstates);
 }
 
 void Cassette::require_one_sector_(const char* what) const {
@@ -262,8 +262,8 @@ Cassette make_cassette(Catalog                 catalog,
                     const CatalogFile& f = files[fi];
                     cur[fi] = std::make_unique<PairRowCursor>(
                         Catalog(&catalog.shelf(), f.sector_begin), PairRowCursor::kDeps);
-                    ms_local[fi].assign(static_cast<size_t>(f.hdr.n_microstates), 0);
-                    tile_local[fi].assign(static_cast<size_t>(f.hdr.n_tile_palette), 0);
+                    ms_local[fi].assign(static_cast<size_t>(f.n_file_microstates), 0);
+                    tile_local[fi].assign(static_cast<size_t>(f.n_file_tiles), 0);
                 }
                 PairRowCursor& cu = *cur[fi];
                 uint8_t* ms = ms_local[fi].data();
@@ -292,6 +292,55 @@ Cassette make_cassette(Catalog                 catalog,
                 }
                 for (int gen = 0; gen < kMaxGen; ++gen)
                     merge_stamps(gem_seen[gen], gem_local[gen]);
+            }
+        }
+
+        // Dressed SI (dress_hq cells carry no FON factor): a file whose dressing record holds Q determinants and
+        // C entries for some config of the cassette adds the microstates and tiles of its dress cells and q_ms,
+        // and the FON geminals of those configs' C factors.
+        if (catalog.dress()) {
+            // win_seen[fi][w]: factor window w of file fi named by a C entry of a cassette config (empty: file
+            // not dressed for this cassette).
+            std::vector<std::vector<uint8_t>> win_seen(n_files);
+            std::vector<ForPool> ce_file(n_files);
+            for (int i = 0; i < n; ++i) {
+                const size_t fi = static_cast<size_t>(c.records_[i].file);
+                const CatalogFile& f = files[fi];
+                if (f.hdr.n_dress_q == 0) continue;
+                const int64_t* crp = f.dress_c_row_ptr();
+                const int k = c.K_indices[i] - f.k_shift;
+                if (crp[k + 1] == crp[k]) continue;
+                if (win_seen[fi].empty()) {
+                    win_seen[fi].assign(static_cast<size_t>(f.hdr.n_dress_factor_window), 0);
+                    ce_file[fi] = f.dress_c_entry();
+                }
+                for (int64_t e = crp[k]; e < crp[k + 1]; ++e) win_seen[fi][ce_file[fi].at(e, 2)] = 1;
+            }
+            for (size_t fi = 0; fi < n_files; ++fi) {
+                if (win_seen[fi].empty()) continue;
+                c.has_dressing = true;
+                const CatalogFile& f = files[fi];
+                const coupling::CouplingPools cp = f.dress_coupling_pools();
+                auto stamp = [&](int r) {
+                    const FonValue& v = cp.fon_value[cp.fon_value_ref[r]];
+                    gem_seen[v.generation][v.geminal] = 1;
+                };
+                for (size_t w = 0; w < win_seen[fi].size(); ++w) {
+                    if (!win_seen[fi][w]) continue;
+                    for (int64_t x = cp.factor_window[w]; x < cp.factor_window[w + 1]; ++x) {
+                        const OccupationFactor& fac = cp.factor[cp.factor_ref[x]];
+                        if (fac.kind == kFactorLinear) stamp(fac.value_ref);
+                        for (int j = 0; j < fac.window_n; ++j) stamp(fac.window_off + j);
+                    }
+                }
+                if (ms_file[fi].empty()) {
+                    ms_file[fi].assign(static_cast<size_t>(f.n_file_microstates), 0);
+                    tile_file[fi].assign(static_cast<size_t>(f.n_file_tiles), 0);
+                }
+                for (int64_t j = 0; j < f.hdr.n_dress_deps_microstate; ++j)
+                    ms_file[fi][f.dress_deps_microstate()[j]] = 1;
+                for (int64_t j = 0; j < f.hdr.n_dress_q; ++j) ms_file[fi][f.dress_q_ms()[j]] = 1;
+                for (int64_t j = 0; j < f.hdr.n_dress_deps_tile; ++j) tile_file[fi][f.dress_deps_tile()[j]] = 1;
             }
         }
 
