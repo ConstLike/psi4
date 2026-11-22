@@ -1,4 +1,4 @@
-#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and FD-confirmed dressed S0 / S1 / T1 gradients and the model part of the S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients and NAC on an asymmetric stretched C2H4 (4,4).
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and dressed S0 / S1 / T1 gradients, relaxed dipoles and S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients, relaxed dipoles and NAC on an asymmetric stretched C2H4 (4,4).
 
 import json
 
@@ -116,7 +116,7 @@ else:  #TEST
 # arbitrary relative sign of the two states). Confirmed once against 5-point central differences of every Cartesian
 # component, h = 0.005 a0, every displaced point from the reference orbitals: gradients |analytic - FD| <= 5.2e-10;
 # the model NAC c_0^T (dA - E_1 dS) c_1 / (E_1 - E_0), A = H_SI + dH, against the FD of a_0^T (A - E_1 S) a_1 with
-# a, E_1 frozen at the reference: 8.0e-10 (_LAB/calc/dh_response_fd/dh_fd.py h4_dh44). The residual part of the NAC
+# a, E_1 frozen at the reference: 8.0e-10. The residual part of the NAC
 # (configuration-function derivative) is the undressed path with the dressed eigenvectors.
 g_ref = {                                                                                                #TEST
     "S0": [-0.000045575015, -0.000000002231, -0.002202874510, 0.000047906188, -0.000003104675,          #TEST
@@ -132,11 +132,20 @@ g_ref = {                                                                       
 nac_ref = [-0.003198972734, 0.000000070543, -0.154609389545, -0.002067513088, 0.007022062177,          #TEST
            0.426724996321, 0.007214791792, -0.005463492307, -0.389003853545, -0.001948211220,           #TEST
            -0.001558598229, 0.116891036016]                                                              #TEST
+# Dressed relaxed dipoles (a.u.), mu = mu_nuc + tr(P^r d). Confirmed once against 5-point FD of the SI energies under
+# H' = +F.mu, F = 2.5e-4 a.u. along x, y, z, every point from the reference orbitals: |analytic - FD| <= 5.2e-10.
+mu_ref = {                                                                                               #TEST
+    "S0": [-0.000000055932, 0.000000808198, 0.000037653494],                                             #TEST
+    "S1": [0.000000176402, -0.000000681748, -0.000029832657],                                            #TEST
+    "T1": [-0.000003011297, 0.000001484122, 0.000100041947],                                             #TEST
+}                                                                                                        #TEST
 grad =reks({"si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1], [0], []],
-             "si_reks_nac": [[[0, 1]], [], []]}, fn=gradient)
+             "si_reks_nac": [[[0, 1]], [], []], "si_reks_property_for": [[0, 1], [0], []]}, fn=gradient)
 for label, (k, root) in {"S0": (0, 0), "S1": (0, 1), "T1": (1, 0)}.items():
     g = arr(grad, f"SSR ROOT {root} GRADIENT CASSETTE {k}").ravel()
     compare_values(g_ref[label], g, 1.0e-9, f"dressed {label} gradient")  #TEST
+    mu = arr(grad, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE {k}").ravel()
+    compare_values(mu_ref[label], mu, 1.0e-9, f"dressed {label} relaxed dipole")  #TEST
 d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_ref))
 compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
@@ -169,11 +178,32 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     model = arr(grad, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()[i]
 #     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1, model - fd_model)
 
+# FD check of the S0, S1, T1 relaxed dipoles (5-point stencil, F = 2.5e-4 a.u.); disabled:
+# F = 2.5e-4
+# for c in range(3):
+#     pts = {}
+#     for k in (-2, -1, 1, 2):
+#         field = [0.0, 0.0, 0.0]
+#         field[c] = k * F
+#         w = reks({"si_reks_dh": True, "perturb_h": True, "perturb_with": "DIPOLE", "perturb_dipole": field})
+#         pts[k] = arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()
+#     d5 = lambda y: (y[-2] - 8 * y[-1] + 8 * y[1] - y[2]) / (12 * F)
+#     fd = {"S0": d5({k: p[0][0] for k, p in pts.items()}), "S1": d5({k: p[0][1] for k, p in pts.items()}),
+#           "T1": d5({k: p[1][0] for k, p in pts.items()})}
+#     print(c, [mu_ref[s][c] - fd[s] for s in fd])
+
 # BHHLYP/DF with dH: stretched C2H4 (R_CC 2.320 A) with C2 and two H moved off the plane (no symmetry), REKS(4,4)
 # 6-31G(d), SG1, 2S = 0 full cassette; dressed S0 / S1 gradients and S0-S1 NAC. Confirmed once by 5-point FD of every
 # Cartesian component: the dH share (dH on - dH off) of the S0 / S1 gradients and the model NAC agrees with its FD to
 # 3.0e-6 / 4.0e-7 / 4.1e-6 (shares 5.2e-3 / 1.5e-3 / 5.8e-3; SG1 grid-weight floor of the full gradients 1.5e-5).
+# Relaxed dipoles of S0 / S1 against 5-point FD under H' = +F.mu (every point from the reference orbitals, SCF
+# converged to 1e-12 / 1e-10): |analytic - FD| <= 6.5e-8 at F = 5e-4, S1 mu_z 7.2e-7 at F = 2.5e-4 (F^4 truncation
+# at 5e-4: 1.1e-5); dH share of mu up to 0.034.
 E_c2h4_ref = [-78.309014591410, -78.186275662104]  #TEST
+mu_c2h4_ref = {                                                                                         #TEST
+    "S0": [-0.007491611522, 0.021604916804, -0.007264439800],                                            #TEST
+    "S1": [-0.000316900758, 0.086144452652, 0.177096258848],                                             #TEST
+}                                                                                                        #TEST
 g_c2h4_ref = {                                                                                          #TEST
     "S0": [-0.012000552131, 0.022173812182, 0.031172954800, 0.053255526842, -0.025716030279,            #TEST
            -0.031572574827, 0.008089182538, -0.005218460723, 0.017552241277, 0.000422459312,           #TEST
@@ -220,13 +250,15 @@ set_options({"basis": "6-31g(d)", "scf_type": "df", "dft_grid_name": "SG1", "ref
              "reks_diis_formulation": "ORBITAL", "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
              "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]], "si_reks_2spin": [0], "si_reks_configs": [[["full"]]],
              "si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
-             "si_reks_nac": [[[0, 1]]]})
+             "si_reks_nac": [[[0, 1]]], "si_reks_property_for": [[0, 1]]})
 grad_dft = gradient("bhhlyp", restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320"), return_wfn=True)[1]
 compare_values(E_c2h4_ref, arr(grad_dft, "SSR ENERGIES K=0").ravel()[:2], 1.0e-8,  #TEST
                "BHHLYP/DF dressed S0, S1 energies")  #TEST
 for label, root in {"S0": 0, "S1": 1}.items():
     g = arr(grad_dft, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
     compare_values(g_c2h4_ref[label], g, 1.0e-7, f"BHHLYP/DF dressed {label} gradient")  #TEST
+    mu = arr(grad_dft, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0").ravel()
+    compare_values(mu_c2h4_ref[label], mu, 1.0e-7, f"BHHLYP/DF dressed {label} relaxed dipole")  #TEST
 d01 = arr(grad_dft, "SSR NAC 0 1 CASSETTE 0").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_c2h4_ref))
 compare_values(nac_c2h4_ref, d01, 1.0e-6, "BHHLYP/DF dressed S0-S1 NAC")  #TEST

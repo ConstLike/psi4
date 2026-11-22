@@ -329,7 +329,8 @@ class REKS : public HF {
 
     /// SI_REKS_ENV_STATE -> env_pol_ (cassette, input root = current root). Refuses a request
     /// without SI cassettes, more lists than SI cassettes, more than one root in total, a
-    /// negative root and a root at or above the configuration count of its cassette.
+    /// negative root, a root at or above the configuration count of its cassette, and a
+    /// polarizing state with SI_REKS_DH.
     void parse_env_state();
 
     /// The gradient catalog of this REKS variant exists for the spin manifold of the SA run
@@ -441,8 +442,7 @@ class REKS : public HF {
     /// without a gradient catalog (the SA-REKS gradient is no state's gradient there).
     void check_environment() const;
 
-    /// SI_REKS_DH input errors, raised before the SCF: an XC functional; SI_REKS_PROPERTY_FOR or SI_REKS_ENV_STATE
-    /// set; a catalog without the dressing record.
+    /// SI_REKS_DH input error at catalog load: a catalog without the dressing record.
     void check_dress_request() const;
     /// SI_REKS_DH value.
     bool si_dress_ = false;

@@ -3636,6 +3636,9 @@ void REKS::parse_env_state() {
         reks::report::input_error("SI_REKS_ENV_STATE: root " + std::to_string(k) + " of SI cassette " +
                                   std::to_string(c) + ", which has " + std::to_string(dim) +
                                   " configuration(s), roots 0.." + std::to_string(dim - 1) + ".");
+    if (si_dress_)
+        reks::report::input_error("SI_REKS_DH with SI_REKS_ENV_STATE: the response of the dressing to the SI-state "
+                                  "polarizer is not implemented.");
     env_pol_ = {c, k, k};
 }
 
@@ -3644,12 +3647,6 @@ bool REKS::response_ordered() const {
 }
 
 void REKS::check_dress_request() const {
-    if (options_["SI_REKS_PROPERTY_FOR"].has_changed())
-        reks::report::input_error("SI_REKS_DH with SI_REKS_PROPERTY_FOR: the relaxed SI densities of the dressing "
-                                  "(its P-Q and Q-Q parts) are not implemented.");
-    if (options_["SI_REKS_ENV_STATE"].has_changed())
-        reks::report::input_error("SI_REKS_DH with SI_REKS_ENV_STATE: the response of the dressing to the SI-state "
-                                  "polarizer is not implemented.");
     if (!catalog_.dress())
         reks::report::input_error("SI_REKS_DH: the installed catalog of this REKS variant carries no inter-geminal "
                                   "dressing record (catalogs of two-orbital geminal pairs and even N emit it).");

@@ -282,9 +282,7 @@ DRIVER_CASES = [
     ("hess_sa_cd_dt1", {'scf_type': 'cd', 'reks_hess_fd': True},
      ["analytic SA-REKS gradient is unavailable", "SCF_TYPE CD", "dertype=0"],
      reks_call(fn=psi4.hessian, dertype=1)),
-    # SI_REKS_DH: no relaxed densities or SI-state polarizer of the dressing, no record without a catalog
-    ("dh_property_for", {'si_reks_dh': True, 'si_reks_property_for': [['S0']]},
-     ["SI_REKS_DH", "SI_REKS_PROPERTY_FOR"], reks_call()),
+    # SI_REKS_DH: no SI-state polarizer of the dressing, no record without a catalog
     ("dh_env_state", {'si_reks_dh': True, 'si_reks_env_state': [['S1']]}, ["SI_REKS_DH", "SI_REKS_ENV_STATE"],
      reks_call()),
     ("dh_extras_only", {'si_reks_dh': True, 'sa_reks_configs': [], 'si_reks_configs': [[]],
