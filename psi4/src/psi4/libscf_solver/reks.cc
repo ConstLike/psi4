@@ -5724,7 +5724,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // XC part: one pattern sweep over every microstate a pattern weights or a target's
     // carriers name gives the (1 + n_active) full AO XC matrices of the SA pattern, the
     // MO class rows of every other pattern (a target's with the XC carrier rows of its
-    // X assembly) and the f_xc kernel memo of the weighted SA base densities. Memo keys
+    // X assembly) and the f_xc kernel memo of the SA-weighted and carrier microstates. Memo keys
     // fill up to half of the free memory, key batches up to a sixteenth. Reads the SCF
     // collocation cache.
     reks::xc::MicrostateSet set;
@@ -5754,9 +5754,15 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             patterns[book.targets[t]].carriers = &xrs[t].carriers.fock;
         for (size_t l = 0; l < book.fold.size(); ++l)
             patterns[book.fold[l]].carriers = &fold_in.columns[l].carriers.fock;
+        // Memo rank: 2 = SA-weighted microstates, 1 = carrier microstates; higher rank is
+        // memoized first.
         std::vector<char> memo_key(n_total, 0);
+        for (const auto& x : xrs)
+            for (const auto& car : x.carriers.fock) memo_key[car.L] = 1;
+        for (const auto& col : fold_in.columns)
+            for (const auto& car : col.carriers.fock) memo_key[car.L] = 1;
         for (int L : sa_cassette_.microstates())
-            if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 1;
+            if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 2;
         const uint64_t mem_limit = Process::environment.get_memory();
         const uint64_t used = reks::rss_now();
         const uint64_t free_bytes = mem_limit > used ? mem_limit - used : 0;

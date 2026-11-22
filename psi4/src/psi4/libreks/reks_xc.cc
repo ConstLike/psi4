@@ -62,7 +62,6 @@
 #include <numeric>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -925,8 +924,8 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const SetView v = view_set(set, nbf_, &L_on, who);
     if (v.L_use.empty()) return out;
 
-    // Memo keys: the canonical keys of the flagged microstates in set order, as many as
-    // fit the budget; the mirror of a stored key reads the same slab.
+    // Memo keys: the canonical keys of the flagged microstates by rank, as many as fit the
+    // budget; the mirror of a stored key reads the same slab.
     auto memo = std::make_shared<MicrostateKernelMemo>();
     memo->nslices = nslices;
     memo->block_offset.resize(nblocks);
@@ -935,15 +934,30 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         memo->total_points += static_cast<size_t>(grid_->blocks()[Q]->npoints());
     }
     const size_t slab_doubles = nslices * memo->total_points;
+    // Rank of a canonical key = the highest memo_key_of_L of its microstates; higher rank
+    // first, set order within a rank.
     std::vector<std::pair<int, int>> canon;
     {
-        std::unordered_set<int64_t> seen;
+        std::unordered_map<int64_t, size_t> at;
+        std::vector<char> rank;
         for (int L : v.L_use) {
             if (!memo_key_of_L[L]) continue;
             bool swapped = false;
             const auto c = v.canonical(v.key_of[L], swapped);
-            if (seen.insert(v.pair_code(c)).second) canon.push_back(c);
+            const auto [it, fresh] = at.emplace(v.pair_code(c), canon.size());
+            if (fresh) {
+                canon.push_back(c);
+                rank.push_back(memo_key_of_L[L]);
+            } else {
+                rank[it->second] = std::max(rank[it->second], memo_key_of_L[L]);
+            }
         }
+        std::vector<size_t> order(canon.size());
+        std::iota(order.begin(), order.end(), size_t{0});
+        std::stable_sort(order.begin(), order.end(), [&rank](size_t a, size_t b) { return rank[a] > rank[b]; });
+        std::vector<std::pair<int, int>> ranked(canon.size());
+        for (size_t j = 0; j < order.size(); ++j) ranked[j] = canon[order[j]];
+        canon = std::move(ranked);
     }
     const size_t n_flagged = canon.size();
     const size_t n_fit = slab_doubles ? memo_budget_doubles / slab_doubles : n_flagged;

@@ -267,8 +267,9 @@ class MicrostateXC {
     /// other keys of patterns without carriers, then the rest), each batch one
     /// block-outer sweep whose per-thread functional and coefficient tables hold as many
     /// keys as key_budget_doubles allows (one at least). The sweep memoizes the f_xc
-    /// kernel slices (KernelSlice order) of the canonical keys of the set microstates
-    /// flagged in memo_key_of_L, in set order, as many as fit memo_budget_doubles; every
+    /// kernel slices (KernelSlice order) of the canonical keys of the set microstates with
+    /// memo_key_of_L > 0, higher value first (a key takes the highest of its microstates),
+    /// set order within a value, as many as fit memo_budget_doubles; every
     /// other key is evaluated at first-derivative level only. LDA/GGA/MGGA; throws for
     /// VV10. Prints one summary line for the memo and the batches.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
