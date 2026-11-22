@@ -1,4 +1,6 @@
-#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and FD-confirmed dressed S0 / S1 / T1 gradients and the model part of the S0-S1 NAC.
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and FD-confirmed dressed S0 / S1 / T1 gradients and the model part of the S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients and NAC on an asymmetric stretched C2H4 (4,4).
+
+import json
 
 import numpy as np
 
@@ -139,7 +141,7 @@ d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_ref))
 compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 
-# FD check, run once and kept commented (5-point stencil, h = 0.005 a0):
+# FD check of the S0, S1, T1 gradients and the model NAC (5-point stencil, h = 0.005 a0); disabled:
 # def at_displaced(i, step):
 #     global XYZ
 #     X0 = XYZ
@@ -166,3 +168,65 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     fd_model = d5({k: a[0] @ (p[2] - E1[1] * p[3]) @ a[1] for k, p in pts.items()}) / (E1[1] - E1[0])
 #     model = arr(grad, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()[i]
 #     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1, model - fd_model)
+
+# BHHLYP/DF with dH: stretched C2H4 (R_CC 2.320 A) with C2 and two H moved off the plane (no symmetry), REKS(4,4)
+# 6-31G(d), SG1, 2S = 0 full cassette; dressed S0 / S1 gradients and S0-S1 NAC. Confirmed once by 5-point FD of every
+# Cartesian component: the dH share (dH on - dH off) of the S0 / S1 gradients and the model NAC agrees with its FD to
+# 3.0e-6 / 4.0e-7 / 4.1e-6 (shares 5.2e-3 / 1.5e-3 / 5.8e-3; SG1 grid-weight floor of the full gradients 1.5e-5).
+E_c2h4_ref = [-78.309014591410, -78.186275662104]  #TEST
+g_c2h4_ref = {                                                                                          #TEST
+    "S0": [-0.012000552131, 0.022173812182, 0.031172954800, 0.053255526842, -0.025716030279,            #TEST
+           -0.031572574827, 0.008089182538, -0.005218460723, 0.017552241277, 0.000422459312,           #TEST
+           -0.008255462588, 0.015007766830, -0.019406161181, 0.009159908573, -0.003186426918,           #TEST
+           -0.030360455381, 0.007856232834, -0.028973961162],                                            #TEST
+    "S1": [-0.008713277540, 0.015541187441, 0.003347149068, 0.049688716078, -0.005251403738,             #TEST
+           0.005891855773, 0.008533301975, -0.005018564945, 0.001402470746, -0.000879329443,           #TEST
+           -0.007293184105, -0.001997905377, -0.019825722775, 0.001547395975, 0.009558255568,          #TEST
+           -0.028803688294, 0.000474569371, -0.018201825779],                                            #TEST
+}                                                                                                        #TEST
+nac_c2h4_ref = [-0.004991147614, 0.292473140386, -0.044989808733, 0.000639418170, -0.300168511354,      #TEST
+                0.011391642941, -0.005263228528, -0.040572331699, 0.015507194158, 0.008449029322,      #TEST
+                -0.042568428031, 0.008648034014, 0.001162020108, 0.056930245048, 0.002288741118,       #TEST
+                0.002793089722, 0.035202297014, 0.011674392832]                                         #TEST
+
+
+def seed(name):
+    """JSON seed (Wavefunction.to_file dict) -> <name>.npy."""
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+core.clean()
+core.clean_options()
+geometry("""
+0 1
+C  0.0      0.0   1.16
+C  0.05     0.0  -1.16
+H  0.92892  0.15  1.72258
+H -0.92892  0.0   1.72258
+H  0.93747 -0.08 -1.72776
+H -0.93747  0.0  -1.72776
+symmetry c1
+no_com
+no_reorient
+""", name="c2h4_asym")
+set_options({"basis": "6-31g(d)", "scf_type": "df", "dft_grid_name": "SG1", "reference": "reks", "reks": [4, 4],
+             "reks_geminal_widths": ["2", "2"], "e_convergence": 10, "d_convergence": 8, "ints_tolerance": 0.0,
+             "guess": "read", "maxiter": 300, "reks_use_trah": False, "reks_gvb_diis": True,
+             "reks_diis_formulation": "ORBITAL", "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+             "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]], "si_reks_2spin": [0], "si_reks_configs": [[["full"]]],
+             "si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
+             "si_reks_nac": [[[0, 1]]]})
+grad_dft = gradient("bhhlyp", restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320"), return_wfn=True)[1]
+compare_values(E_c2h4_ref, arr(grad_dft, "SSR ENERGIES K=0").ravel()[:2], 1.0e-8,  #TEST
+               "BHHLYP/DF dressed S0, S1 energies")  #TEST
+for label, root in {"S0": 0, "S1": 1}.items():
+    g = arr(grad_dft, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    compare_values(g_c2h4_ref[label], g, 1.0e-7, f"BHHLYP/DF dressed {label} gradient")  #TEST
+d01 = arr(grad_dft, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = d01 * np.sign(d01 @ np.array(nac_c2h4_ref))
+compare_values(nac_c2h4_ref, d01, 1.0e-6, "BHHLYP/DF dressed S0-S1 NAC")  #TEST

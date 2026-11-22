@@ -1838,7 +1838,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             G = (E_PPS - H_QQ)^-1 (block-diagonal in q), E_PPS the energy of the
             scheme-0 PPS member of the SA ensemble; S and the SI dimension are
             unchanged. Needs a catalog carrying the dressing record (two-orbital
-            geminal pairs, even N); HF only. The dressed Hamiltonian enters the SI
+            geminal pairs, even N); HF and DFT alike (the Q elements are built as
+            the SI elements: KS microstate energies, Focks and ERIs). The dressed Hamiltonian enters the SI
             energies, the SSR HAMILTONIAN export, SSR DRESSING (D alone), the
             Heisenberg E_config and the near-dependency report; the SI
             state properties stay the model-space projection, and the SI FON

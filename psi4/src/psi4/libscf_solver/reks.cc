@@ -3644,9 +3644,6 @@ bool REKS::response_ordered() const {
 }
 
 void REKS::check_dress_request() const {
-    if (functional_->needs_xc())
-        reks::report::input_error("SI_REKS_DH is available for Hartree-Fock only; the functional " +
-                                  functional_->name() + " needs XC channels of the dressing.");
     if (options_["SI_REKS_PROPERTY_FOR"].has_changed())
         reks::report::input_error("SI_REKS_DH with SI_REKS_PROPERTY_FOR: the relaxed SI densities of the dressing "
                                   "(its P-Q and Q-Q parts) are not implemented.");
