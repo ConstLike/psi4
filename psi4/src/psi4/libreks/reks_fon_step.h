@@ -162,6 +162,9 @@ class FonStep {
     /// multi-start and runs the joint NR from the current FON.
     void mark_seeded() { initialized_ = true; }
 
+    /// True once the gen-0 seed has run (or mark_seeded was called).
+    bool seeded() const { return initialized_; }
+
    private:
     /// Minimum of one (sector, generation) block objective at one root sign pattern; key (b, E).
     struct BlockMinimum {

@@ -843,10 +843,6 @@ class REKS : public HF {
     /// sets the report level from REKS_REPORT_LEVEL, then dispatches to subclass_init().
     void reks_common_init();
 
-    /// iter<=0 form_C on a trusted READ guess: no-op on Ca_, copies F_MO diagonal
-    /// into epsilon_a_.
-    void form_C_read_guess_update();
-
     /// Copies the live Ca_, epsilon_a_ and reel_.fon_state into the stage buffers.
     void stage_in();
     /// Swaps live state and stage buffers in place and sets staged_.

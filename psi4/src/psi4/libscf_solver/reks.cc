@@ -1037,7 +1037,6 @@ void REKS::guess() {
 
     format_guess();
     form_D();
-    iteration_ = -1;
 }
 
 void REKS::form_V() {
@@ -6737,14 +6736,22 @@ void REKS::form_G() {
     } else {
         timer_on("REKS: gvb_fon_step");
         ScopedStage _ss_gfs(reports(4) ? &scf_iter_times_ : nullptr, "gvb_fon_step");
-        reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
-        const bool relaxed = fon_step_->relax(ctx);
-        pattern_changed = ctx.pattern_changed;
-        // Microstate densities, Focks and energies in the relabelled columns.
-        if (ctx.swapped) evaluate_frame();
+        // On read orbitals stepped from iteration 1 the seed (gen-0 multi-start) is followed by the joint Newton step
+        // of every block on the same frame, before the first orbital step.
+        const int n_calls = (guess_Ca_ && iteration_ >= 1 && !fon_step_->seeded()) ? 2 : 1;
+        bool relaxed = false;
+        bool swapped = false;
+        for (int call = 0; call < n_calls; ++call) {
+            reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
+            relaxed = fon_step_->relax(ctx) || relaxed;
+            pattern_changed = pattern_changed || ctx.pattern_changed;
+            // Microstate densities, Focks and energies in the relabelled columns.
+            if (ctx.swapped) evaluate_frame();
+            swapped = swapped || ctx.swapped;
+        }
         if (relaxed) compute_weighting_factors();
-        if (ctx.swapped && gvb_) gvb_->note_swaps();
-        if (ctx.swapped) env_loop_.labels_changed = true;
+        if (swapped && gvb_) gvb_->note_swaps();
+        if (swapped) env_loop_.labels_changed = true;
         timer_off("REKS: gvb_fon_step");
     }
     if (pattern_changed) {
@@ -6935,6 +6942,15 @@ void REKS::form_F() {
 
     assemble_F_reks();
 
+    // First frame on read orbitals (READ guess or restart): eps_p = F_MO[p][p] of the live orbitals.
+    if (guess_Ca_ && iteration_ <= 1) {
+        double** Fmo = reel_.F_reks_MO->pointer(0);
+        double* eps_a = epsilon_a_->pointer(0);
+        for (int p = 0; p < N; ++p) eps_a[p] = Fmo[p][p];
+        epsilon_b_->copy(*epsilon_a_);
+        find_occupation();
+    }
+
     // SC = S*Ca, the AO<-MO map: F_AO = SC F_MO SC^T.
     auto SC = linalg::doublet(S_, Ca_, false, false);
 
@@ -7117,20 +7133,13 @@ double REKS::compute_orbital_gradient(bool, int) {
     return gorb_rms(gorb);
 }
 
-// iter<=0: guess Ca_ from Fa_. Afterwards: the step goes to the stage buffers, the evaluated state stays live.
+// iter<=0: a guess without read orbitals (SAD, Huckel, ...) takes Ca_ from Fa_; read orbitals are kept. Afterwards:
+// the step goes to the stage buffers, the evaluated state stays live.
 void REKS::form_C(double shift) {
     timer_on("REKS: form_C");
     ScopedStage _ss_form_C(reports(4) ? &scf_iter_times_ : nullptr, "form_C");
-    // iter<=0 dispatch: READ-guess path if guess_Ca_ provided (keeps user MO layout),
-    // else cold-start blind-diag of Fa_.
     if (iteration_ <= 0) {
         if (guess_Ca_) {
-            if (reports(4)) {
-                outfile->Printf(
-                    "  [FORM_C] iter=%d READ-guess path: frozen active block (guess_fon_=%s)\n",
-                    iteration_, has_read_fon_guess() ? "SET" : "nullptr");
-            }
-            form_C_read_guess_update();
             timer_off("REKS: form_C");
             return;
         }
@@ -7492,68 +7501,6 @@ void REKS::form_C_step(double shift) {
             outfile->Printf("    eps(%d) = %10.6f\n", i, eps_p[i]);
         }
     }
-}
-
-void REKS::form_C_read_guess_update() {
-    timer_on("REKS: form_C_read_guess_update");
-    ScopedStage _ss_fcrgu(reports(4) ? &scf_iter_times_ : nullptr, "form_C_read_guess_update");
-    const int N = nmopi_[0];
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-
-    // F_MO is built only for diagnostics + epsilon_a_ estimate; Ca_ untouched.
-    auto F_MO = linalg::triplet(Ca_, Fa_, Ca_, true, false, false);
-    double** Fmo = F_MO->pointer(0);
-
-    double max_off_aa = 0.0;
-    double max_off_av = 0.0;
-    int last_active = (n_act > 0) ? active_mo_indices_.back() : -1;
-    for (int i = 0; i < n_act; ++i) {
-        int mi = active_mo_indices_[i];
-        for (int j = 0; j < n_act; ++j) {
-            if (i == j) continue;
-            int mj = active_mo_indices_[j];
-            max_off_aa = std::max(max_off_aa, std::abs(Fmo[mi][mj]));
-        }
-        for (int v = last_active + 1; v < N; ++v) {
-            max_off_av = std::max(max_off_av, std::abs(Fmo[mi][v]));
-        }
-    }
-
-    // F_MO diagonal -> epsilon_a_ (exact for selfread, 1st-order otherwise).
-    double* eps_a = epsilon_a_->pointer(0);
-    for (int i = 0; i < N; ++i) {
-        eps_a[i] = Fmo[i][i];
-    }
-    epsilon_b_->copy(*epsilon_a_);
-
-    find_occupation();
-
-    if (reports(4)) {
-        outfile->Printf(
-            "  [FORM_C] iter=%d read_guess_update: NO-OP on Ca_ (joint kappa+FON "
-            "delegated to the TRAH step iter>=1)\n",
-            iteration_);
-        outfile->Printf(
-            "  [FORM_C] iter=%d read_guess_update: F_MO max_off_aa=%.3e max_off_av=%.3e\n",
-            iteration_, max_off_aa, max_off_av);
-        outfile->Printf("  [FORM_C] iter=%d read_guess_update: F_MO active diag =",
-                        iteration_);
-        for (int i = 0; i < n_act; ++i) {
-            int mi = active_mo_indices_[i];
-            outfile->Printf(" %+.6f", Fmo[mi][mi]);
-        }
-        outfile->Printf("\n");
-
-        int first_virt_r = active_mo_indices_.empty() ? Ncore_ : (active_mo_indices_.back() + 1);
-        outfile->Printf("  [LEVEL_SHIFT] iter=%d GUESS_read eps:", iteration_);
-        for (int c = std::max(0, Ncore_ - 4); c < Ncore_; ++c)
-            outfile->Printf(" core[%d]=%+.6f", c, eps_a[c]);
-        for (int a : active_mo_indices_) outfile->Printf(" act[%d]=%+.6f", a, eps_a[a]);
-        for (int v = first_virt_r; v < N && v < first_virt_r + 4; ++v)
-            outfile->Printf(" virt[%d]=%+.6f", v, eps_a[v]);
-        outfile->Printf("\n");
-    }
-    timer_off("REKS: form_C_read_guess_update");
 }
 
 // SAD-guess branch returns the RHF-style component energy of Da_; otherwise the SA
@@ -8119,7 +8066,7 @@ const char* const kScfStageOrder[] = {
     "compute_sa_energies",
     "compute_weighting_factors",
     "form_F",       "build_generalized_fock",
-    "form_C",       "combined_step",         "form_C_read_guess_update",
+    "form_C",       "combined_step",
     "form_D",       "build_base_densities",
     "gvb_fon_step",
     "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri",
@@ -8369,6 +8316,7 @@ void REKS::restart_orbital_solvers(const SharedMatrix& C) {
     guess_fon_upper_.clear();
     format_guess();
     form_D();
+    // Iteration 0 evaluates the restart orbitals without a step: converged orbitals are accepted at iteration 1.
     iteration_ = -1;
     root_sign_change_iter_ = -1;
 }
