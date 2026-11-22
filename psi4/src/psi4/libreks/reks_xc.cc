@@ -1064,15 +1064,29 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         return (kr.slab >= 0) ? kr.slab : static_cast<int>(n_memo) + kr.eval;
     };
 
+    // Pattern p's coefficient sets sit at rows [goff[p], goff[p] + nset[p]) of every
+    // thread's acc, goff[p] = sum_{q<p} nset[q].
+    size_t nrow_all = 0, nrow_car = 0;
+    std::vector<size_t> goff(npat, 0);
+    for (int p = 0; p < npat; ++p) {
+        goff[p] = nrow_all;
+        nrow_all += nset[p];
+        if (pairs[p]) nrow_car += nset[p];
+    }
     // Key batches [u0, u1) of at most `fit` keys: per key, every thread holds its first
-    // derivatives (ne) and its two spins' coefficient sets (2 ng) over max_points, and the
-    // batch's CW its two columns over every pattern's sets. The lead keys [0, n_memo + n_lead)
-    // and the rest (weighted by carrier patterns only) are batched apart, so a batch of the
-    // rest carries only the carrier patterns' rows.
-    size_t nrow_all = 0;
-    for (int p = 0; p < npat; ++p) nrow_all += nset[p];
-    const size_t per_key = (size_t)num_threads_ * (ne + 2 * ng) * max_points + 2 * nrow_all;
-    const int fit = static_cast<int>(std::min<size_t>(n_canon, std::max<size_t>(1, key_budget_doubles / per_key)));
+    // derivatives (ne) and its two spins' coefficient sets (2 ng) over max_points. The lead
+    // keys [0, n_memo + n_lead) and the rest (weighted by carrier patterns only) are batched
+    // apart, so a batch of the rest carries only the carrier patterns' rows. The class
+    // weights CW of the swept batches are resident together, bounded by
+    //   cw_bound = 2 (n_lead_keys nrow_all + n_rest_keys nrow_car)
+    // and charged to the budget as cw_budget = min(cw_bound, key_budget / 2):
+    //   fit = max(1, (key_budget - cw_budget) / (threads (ne + 2 ng) max_points)).
+    const size_t n_lead_keys = n_memo + static_cast<size_t>(n_lead);
+    const size_t cw_bound = 2 * (n_lead_keys * nrow_all + (static_cast<size_t>(n_canon) - n_lead_keys) * nrow_car);
+    const size_t cw_budget = std::min(cw_bound, key_budget_doubles / 2);
+    const size_t per_key = (size_t)num_threads_ * (ne + 2 * ng) * max_points;
+    const int fit = static_cast<int>(
+        std::min<size_t>(n_canon, std::max<size_t>(1, (key_budget_doubles - cw_budget) / per_key)));
     std::vector<std::pair<int, int>> batch_range;
     auto split = [&](int lo, int hi) {
         if (hi <= lo) return;
@@ -1084,22 +1098,109 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     split(static_cast<int>(n_memo) + n_lead, n_canon);
     const int n_batches = static_cast<int>(batch_range.size());
     int nk_max = 0, n_memo_max = 0, n_eval_max = 0;
-    for (const auto& [u0, u1] : batch_range) {
-        const int nm = std::max(0, std::min(u1, static_cast<int>(n_memo)) - u0);
-        nk_max = std::max(nk_max, u1 - u0);
-        n_memo_max = std::max(n_memo_max, nm);
-        n_eval_max = std::max(n_eval_max, u1 - u0 - nm);
-    }
     out.batches = n_batches;
     out.keys = n_canon;
+
+    // Plan of every batch from one pass over the microstates and the carriers bucketed by
+    // batch: its memo and on-the-fly pairs, the patterns weighting a key of it (ascending,
+    // their sets consecutive compact rows of its CW), and its strings. A batch without
+    // patterns is swept for the memo records of its keys alone; one without those either
+    // is skipped.
+    struct BatchRun {
+        int row = 0;       // first compact CW row
+        int nrow = 0;      // rows of the run's patterns
+        size_t grow = 0;   // first global acc row
+        double beta = 0.0; // 0: first write of the run's patterns on a block, 1: added
+    };
+    struct BatchPlan {
+        int u0 = 0, u1 = 0, nm = 0, nev = 0;
+        int chunk_memo = 0, chunk_eval = 0;
+        std::vector<std::pair<int, int>> memo_pairs, eval_pairs;
+        std::vector<int> strings;
+        std::vector<int> pats;
+        std::vector<int> pat_row;
+        int nrow = 0;
+        bool skip = false;
+        std::vector<double> CW;
+        std::vector<BatchRun> runs;
+    };
+    std::vector<int> batch_of_u(n_canon);
+    for (int bt = 0; bt < n_batches; ++bt)
+        std::fill(batch_of_u.begin() + batch_range[bt].first, batch_of_u.begin() + batch_range[bt].second, bt);
+    std::vector<std::vector<int>> L_of_b(n_batches);
+    for (int L : v.L_use) L_of_b[batch_of_u[key_u(L)]].push_back(L);
+    std::vector<std::vector<std::pair<int, const ResponseColumn::Carrier*>>> car_of_b(n_batches);
+    for (int p = 0; p < npat; ++p) {
+        if (!pairs[p]) continue;
+        for (const ResponseColumn::Carrier& car : *patterns[p].carriers)
+            car_of_b[batch_of_u[key_u(car.L)]].emplace_back(p, &car);
+    }
+    std::vector<BatchPlan> plan(n_batches);
+    {
+        std::vector<char> active(npat);
+        for (int bt = 0; bt < n_batches; ++bt) {
+            BatchPlan& bp = plan[bt];
+            bp.u0 = batch_range[bt].first;
+            bp.u1 = batch_range[bt].second;
+            bp.nm = std::max(0, std::min(bp.u1, static_cast<int>(n_memo)) - bp.u0);
+            bp.nev = bp.u1 - bp.u0 - bp.nm;
+            nk_max = std::max(nk_max, bp.u1 - bp.u0);
+            n_memo_max = std::max(n_memo_max, bp.nm);
+            n_eval_max = std::max(n_eval_max, bp.nev);
+            std::fill(active.begin(), active.end(), 0);
+            for (int L : L_of_b[bt])
+                for (int p = 0; p < npat; ++p)
+                    if (patterns[p].W[L] != 0.0) active[p] = 1;
+            for (const auto& pc : car_of_b[bt]) active[pc.first] = 1;
+            for (int p = 0; p < npat; ++p) {
+                if (!active[p]) continue;
+                bp.pats.push_back(p);
+                bp.pat_row.push_back(bp.nrow);
+                bp.nrow += nset[p];
+            }
+            const bool stores = bp.nm > 0 || std::any_of(pot_of_u.begin() + bp.u0, pot_of_u.begin() + bp.u1,
+                                                         [](int r) { return r >= 0; });
+            bp.skip = bp.pats.empty() && !stores;
+            if (bp.skip) continue;
+            bp.memo_pairs.assign(canon_all.begin() + bp.u0, canon_all.begin() + bp.u0 + bp.nm);
+            bp.eval_pairs.assign(canon_all.begin() + bp.u0 + bp.nm, canon_all.begin() + bp.u1);
+            bp.strings = pair_strings(bp.memo_pairs, bp.eval_pairs);
+            bp.chunk_memo = batch_chunk(bp.nm, max_points);
+            bp.chunk_eval = batch_chunk(bp.nev, max_points);
+        }
+    }
+    // Groups [b0, b1) of consecutive batches whose CW fits cw_budget (one batch at least),
+    // each one block-outer sweep; one group when every CW fits.
+    std::vector<std::pair<int, int>> group_range;
+    size_t cw_peak = 0;
+    {
+        int b0 = 0;
+        size_t cw = 0;
+        for (int bt = 0; bt < n_batches; ++bt) {
+            const size_t c = (size_t)plan[bt].nrow * 2 * (plan[bt].u1 - plan[bt].u0);
+            if (bt > b0 && cw + c > cw_budget) {
+                group_range.emplace_back(b0, bt);
+                cw_peak = std::max(cw_peak, cw);
+                b0 = bt;
+                cw = 0;
+            }
+            cw += c;
+        }
+        if (n_batches > b0) {
+            group_range.emplace_back(b0, n_batches);
+            cw_peak = std::max(cw_peak, cw);
+        }
+    }
     if (reks::report::reports(4))
         outfile->Printf("       CP-REKS f_xc memo: %zu of %zu keys, %.2f GiB; potential memo: %zu of %zu keys, "
                         "%.2f GiB; %d on-the-fly keys, %d patterns "
-                        "(%zu microstates, %d strings); %d key batches of <= %d keys; %zu carriers (%zu on "
-                        "unweighted microstates), %.1f of %d pair entries nonzero per carrier\n",
+                        "(%zu microstates, %d strings); %d key batches of <= %d keys in %zu groups, class weights "
+                        "%.3f GiB; %zu carriers (%zu on unweighted microstates), %.1f of %d pair entries nonzero "
+                        "per carrier\n",
                         n_memo, n_flagged, 8.0 * memo->kernel.values.size() / 1073741824.0, n_pot, n_pot_flagged,
                         8.0 * memo->potential.values.size() / 1073741824.0, n_eval, npat,
-                        v.L_use.size(), v.n_strings, n_batches, nk_max, out.carriers, n_car_unweighted,
+                        v.L_use.size(), v.n_strings, n_batches, nk_max, group_range.size(),
+                        8.0 * cw_peak / 1073741824.0, out.carriers, n_car_unweighted,
                         out.carriers ? (double)out.carrier_nnz / out.carriers : 0.0, npair);
     const int chunk = batch_chunk(n_eval_max, max_points);
     const int chunk_memo = batch_chunk(n_memo_max, max_points);
@@ -1171,99 +1272,80 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
 
     timer_on("REKS: xc pattern sweep");
     std::vector<PatternResult::Split> split_t(num_threads_);
-    std::vector<double> CW;
     std::vector<int> row_off(npat, -1);
+    std::vector<char> on(npat);
     std::vector<int> pats;
-    std::vector<std::pair<int, int>> memo_b, eval_b;
     std::vector<int> x_ids;
-    for (int bt = 0; bt < n_batches; ++bt) {
-        // Keys [u0, u1) of the batch: memo keys first, then on-the-fly keys.
-        const int u0 = batch_range[bt].first, u1 = batch_range[bt].second;
-        const int nk = u1 - u0;
-        const int nm_b = std::max(0, std::min(u1, static_cast<int>(n_memo)) - u0);
-        const int ne_b = nk - nm_b;
-        memo_b.assign(canon_all.begin() + u0, canon_all.begin() + u0 + nm_b);
-        eval_b.assign(canon_all.begin() + u0 + nm_b, canon_all.begin() + u1);
-        // The strings of the batch's keys, the only string densities and rows of the
+    for (const auto& group : group_range) {
+        const int b0 = group.first, b1 = group.second;
+        // Per batch of the group: class weights CW[(p, set)][(u - u0, s)] over its canonical
+        // pairs u and spins s (a microstate whose key is the mirror of u reads the canonical
+        // spins exchanged), and the runs of its consecutive patterns with one beta: 0 in the
+        // group's first batch weighting the pattern, 1 after. pats: the patterns of the
+        // group; x_ids: the strings of its keys, the only string densities and rows of the
         // exchange table they read.
-        x_ids = pair_strings(memo_b, eval_b);
-        const int chunk_b = batch_chunk(ne_b, max_points);
-        const int chunk_memo_b = batch_chunk(nm_b, max_points);
-        const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
-
-        // The patterns weighting a key of the batch, their sets consecutive rows of CW.
-        std::vector<char> active(npat, 0);
-        for (int L : v.L_use) {
-            const int u = key_u(L);
-            if (u < u0 || u >= u1) continue;
-            for (int p = 0; p < npat; ++p)
-                if (patterns[p].W[L] != 0.0) active[p] = 1;
-        }
-        for (int p = 0; p < npat; ++p) {
-            if (!pairs[p] || active[p]) continue;
-            for (const ResponseColumn::Carrier& car : *patterns[p].carriers) {
-                const int u = key_u(car.L);
-                if (u >= u0 && u < u1) {
-                    active[p] = 1;
-                    break;
+        std::fill(on.begin(), on.end(), 0);
+        x_ids.clear();
+        bool sweep = false;
+        for (int bt = b0; bt < b1; ++bt) {
+            BatchPlan& bp = plan[bt];
+            if (bp.skip) continue;
+            sweep = true;
+            x_ids.insert(x_ids.end(), bp.strings.begin(), bp.strings.end());
+            const int u0 = bp.u0;
+            const int ncw = 2 * (bp.u1 - u0);
+            for (size_t i = 0; i < bp.pats.size(); ++i) row_off[bp.pats[i]] = bp.pat_row[i];
+            bp.CW.assign((size_t)bp.nrow * ncw, 0.0);
+            for (int L : L_of_b[bt]) {
+                const int u = key_u(L);
+                const int sa = key_ref[v.key_of[L]].swapped ? 1 : 0;
+                const int ca = 2 * (u - u0) + sa;
+                const int cb = 2 * (u - u0) + 1 - sa;
+                const double* occ_a = v.string_occ[v.str_a[L]].data() + Ncore;
+                const double* occ_b = v.string_occ[v.str_b[L]].data() + Ncore;
+                for (int p : bp.pats) {
+                    const double wL = patterns[p].W[L];
+                    if (wL == 0.0) continue;
+                    double* cw = bp.CW.data() + (size_t)row_off[p] * ncw;
+                    cw[ca] += wL;
+                    cw[cb] += wL;
+                    for (int i = 0; i < nact; ++i) {
+                        const size_t r = 1 + (pairs[p] ? pair_index(i, i, nact) : i);
+                        cw[r * ncw + ca] += wL * occ_a[i];
+                        cw[r * ncw + cb] += wL * occ_b[i];
+                    }
                 }
             }
-        }
-        pats.clear();
-        int nrow = 0;
-        for (int p = 0; p < npat; ++p) {
-            row_off[p] = -1;
-            if (!active[p]) continue;
-            row_off[p] = nrow;
-            nrow += nset[p];
-            pats.push_back(p);
-        }
-        // A batch without patterns is swept for the memo records of its keys alone.
-        const bool stores = nm_b > 0 || std::any_of(pot_of_u.begin() + u0, pot_of_u.begin() + u1,
-                                                    [](int r) { return r >= 0; });
-        if (pats.empty() && !stores) continue;
-        const bool rows_b = std::any_of(pats.begin(), pats.end(), [&](int p) { return !patterns[p].ao; });
-
-        // Class weights CW[(p, set)][(u - u0, s)] over the batch's canonical pairs u and
-        // spins s; a microstate whose key is the mirror of u reads the canonical spins
-        // exchanged.
-        const int ncw = 2 * nk;
-        CW.assign((size_t)nrow * ncw, 0.0);
-        for (int L : v.L_use) {
-            const int u = key_u(L);
-            if (u < u0 || u >= u1) continue;
-            const int sa = key_ref[v.key_of[L]].swapped ? 1 : 0;
-            const int ca = 2 * (u - u0) + sa;
-            const int cb = 2 * (u - u0) + 1 - sa;
-            const double* occ_a = v.string_occ[v.str_a[L]].data() + Ncore;
-            const double* occ_b = v.string_occ[v.str_b[L]].data() + Ncore;
-            for (int p : pats) {
-                const double wL = patterns[p].W[L];
-                if (wL == 0.0) continue;
-                double* cw = CW.data() + (size_t)row_off[p] * ncw;
-                cw[ca] += wL;
-                cw[cb] += wL;
-                for (int i = 0; i < nact; ++i) {
-                    const size_t r = 1 + (pairs[p] ? pair_index(i, i, nact) : i);
-                    cw[r * ncw + ca] += wL * occ_a[i];
-                    cw[r * ncw + cb] += wL * occ_b[i];
-                }
-            }
-        }
-        for (int p : pats) {
-            if (!pairs[p]) continue;
-            double* cw = CW.data() + (size_t)row_off[p] * ncw;
-            for (const ResponseColumn::Carrier& car : *patterns[p].carriers) {
-                const int u = key_u(car.L);
-                if (u < u0 || u >= u1) continue;
-                const int col = 2 * (u - u0) + (car.spin ^ (key_ref[v.key_of[car.L]].swapped ? 1 : 0));
+            for (const auto& [p, car] : car_of_b[bt]) {
+                double* cw = bp.CW.data() + (size_t)row_off[p] * ncw;
+                const int u = key_u(car->L);
+                const int col = 2 * (u - u0) + (car->spin ^ (key_ref[v.key_of[car->L]].swapped ? 1 : 0));
                 for (int a = 0; a < nact; ++a)
                     for (int b = a; b < nact; ++b) {
-                        const double A = car.A[(size_t)a * nact + b];
+                        const double A = car->A[(size_t)a * nact + b];
                         if (A != 0.0) cw[(size_t)(1 + pair_index(a, b, nact)) * ncw + col] += 0.5 * A;
                     }
             }
+            bp.runs.clear();
+            for (size_t i = 0; i < bp.pats.size(); ++i) {
+                const int p = bp.pats[i];
+                const double beta = on[p] ? 1.0 : 0.0;
+                on[p] = 1;
+                if (i > 0 && bp.pats[i - 1] == p - 1 && bp.runs.back().beta == beta) {
+                    bp.runs.back().nrow += nset[p];
+                    continue;
+                }
+                bp.runs.push_back({bp.pat_row[i], nset[p], goff[p], beta});
+            }
         }
+        if (!sweep) continue;
+        std::sort(x_ids.begin(), x_ids.end());
+        x_ids.erase(std::unique(x_ids.begin(), x_ids.end()), x_ids.end());
+        const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
+        pats.clear();
+        for (int p = 0; p < npat; ++p)
+            if (on[p]) pats.push_back(p);
+        const bool rows_g = std::any_of(pats.begin(), pats.end(), [&](int p) { return !patterns[p].ao; });
 
 #pragma omp parallel num_threads(num_threads_)
         {
@@ -1319,77 +1401,93 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                 double** chix = b.chix;
                 double** chiy = b.chiy;
                 double** chiz = b.chiz;
-                // First derivatives of batch key j: its potential record or its eval slab region.
-                auto potential_dst = [&](int j) {
-                    const int r = pot_of_u[u0 + j];
-                    return (r >= 0) ? memo->potential.record(r) + memo->potential.block_offset[Q]
-                                    : ts.eval_slab.data() + (size_t)j * ne * npoints;
-                };
-                for (int m = 0; m < nm_b; ++m) {
-                    memo_dst[m] = memo->kernel.record(u0 + m) + memo->kernel.block_offset[Q];
-                    eval_dst_memo[m] = potential_dst(m);
-                }
-                for (int e = 0; e < ne_b; ++e) eval_dst[e] = potential_dst(nm_b + e);
                 if (xs) {
                     xs->set_block(npoints);
                     evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs, &x_ids);
                 }
-                if (nm_b)
-                    evaluate_string_pairs(kw_memo, chunk_memo_b, npoints, ansatz, memo_b, sd, memo_routes_t[rank], xs);
-                if (ne_b) evaluate_string_pairs(kw_eval, chunk_b, npoints, ansatz, eval_b, sd, eval_routes_t[rank], xs);
-                if (nrow == 0) continue;
+                for (int bt = b0; bt < b1; ++bt) {
+                    BatchPlan& bp = plan[bt];
+                    if (bp.skip) continue;
+                    // Keys [u0, u1) of the batch: memo keys first, then on-the-fly keys.
+                    const int u0 = bp.u0;
+                    const int nk = bp.u1 - u0;
+                    const int nm_b = bp.nm;
+                    // First derivatives of batch key j: its potential record or its eval slab region.
+                    auto potential_dst = [&](int j) {
+                        const int r = pot_of_u[u0 + j];
+                        return (r >= 0) ? memo->potential.record(r) + memo->potential.block_offset[Q]
+                                        : ts.eval_slab.data() + (size_t)j * ne * npoints;
+                    };
+                    for (int m = 0; m < nm_b; ++m) {
+                        memo_dst[m] = memo->kernel.record(u0 + m) + memo->kernel.block_offset[Q];
+                        eval_dst_memo[m] = potential_dst(m);
+                    }
+                    for (int e = 0; e < bp.nev; ++e) eval_dst[e] = potential_dst(nm_b + e);
+                    if (nm_b)
+                        evaluate_string_pairs(kw_memo, bp.chunk_memo, npoints, ansatz, bp.memo_pairs, sd,
+                                              memo_routes_t[rank], xs);
+                    if (bp.nev)
+                        evaluate_string_pairs(kw_eval, bp.chunk_eval, npoints, ansatz, bp.eval_pairs, sd,
+                                              eval_routes_t[rank], xs);
+                    if (bp.runs.empty()) continue;
 
-                // Point coefficients of every canonical pair and spin of the batch: a0 =
-                // 0.5 w v_rho^s, a = w vec^s, a_t = w v_tau^s (meta-GGA), rows (u - u0, s) of S.
-                mark = std::chrono::steady_clock::now();
-                for (int j = 0; j < nk; ++j) {
-                    // potential_names order: V, V_RHO_A/B at 1 + s, V_GAMMA_AA/AB/BB at 3..5,
-                    // V_TAU_A/B at 6 + s.
-                    const double* vals = (j < nm_b) ? eval_dst_memo[j] : eval_dst[j - nm_b];
-                    for (int s = 0; s < 2; ++s) {
-                        double* a0 = S + (size_t)(2 * j + s) * cls_stride;
-                        const double* vr = vals + (size_t)(1 + s) * npoints;
-                        for (int P = 0; P < npoints; ++P) a0[P] = 0.5 * w[P] * vr[P];
-                        if (ansatz < 2) continue;
-                        double* at = a0 + 4 * (size_t)max_points;
-                        const double* vt = vals + (size_t)(6 + s) * npoints;
-                        for (int P = 0; P < npoints; ++P) at[P] = w[P] * vt[P];
-                    }
-                    if (ansatz < 1) continue;
-                    const SpinPointValues rho_a = sd.spin(canon_all[u0 + j].first, ansatz);
-                    const SpinPointValues rho_b = sd.spin(canon_all[u0 + j].second, ansatz);
-                    double* va[3];
-                    double* vb[3];
-                    for (int d = 0; d < 3; ++d) {
-                        va[d] = S + (size_t)(2 * j) * cls_stride + (size_t)(1 + d) * max_points;
-                        vb[d] = S + (size_t)(2 * j + 1) * cls_stride + (size_t)(1 + d) * max_points;
-                    }
-                    potential_gradient_vectors(npoints, vals + 3 * (size_t)npoints, vals + 4 * (size_t)npoints,
-                                               vals + 5 * (size_t)npoints, rho_a, rho_b, va, vb);
-                    for (int d = 0; d < 3; ++d)
-                        for (int P = 0; P < npoints; ++P) {
-                            va[d][P] *= w[P];
-                            vb[d][P] *= w[P];
+                    // Point coefficients of every canonical pair and spin of the batch: a0 =
+                    // 0.5 w v_rho^s, a = w vec^s, a_t = w v_tau^s (meta-GGA), rows (u - u0, s) of S.
+                    mark = std::chrono::steady_clock::now();
+                    for (int j = 0; j < nk; ++j) {
+                        // potential_names order: V, V_RHO_A/B at 1 + s, V_GAMMA_AA/AB/BB at 3..5,
+                        // V_TAU_A/B at 6 + s.
+                        const double* vals = (j < nm_b) ? eval_dst_memo[j] : eval_dst[j - nm_b];
+                        for (int s = 0; s < 2; ++s) {
+                            double* a0 = S + (size_t)(2 * j + s) * cls_stride;
+                            const double* vr = vals + (size_t)(1 + s) * npoints;
+                            for (int P = 0; P < npoints; ++P) a0[P] = 0.5 * w[P] * vr[P];
+                            if (ansatz < 2) continue;
+                            double* at = a0 + 4 * (size_t)max_points;
+                            const double* vt = vals + (size_t)(6 + s) * npoints;
+                            for (int P = 0; P < npoints; ++P) at[P] = w[P] * vt[P];
                         }
-                }
-                split.coef += seconds_since(mark);
+                        if (ansatz < 1) continue;
+                        const SpinPointValues rho_a = sd.spin(canon_all[u0 + j].first, ansatz);
+                        const SpinPointValues rho_b = sd.spin(canon_all[u0 + j].second, ansatz);
+                        double* va[3];
+                        double* vb[3];
+                        for (int d = 0; d < 3; ++d) {
+                            va[d] = S + (size_t)(2 * j) * cls_stride + (size_t)(1 + d) * max_points;
+                            vb[d] = S + (size_t)(2 * j + 1) * cls_stride + (size_t)(1 + d) * max_points;
+                        }
+                        potential_gradient_vectors(npoints, vals + 3 * (size_t)npoints, vals + 4 * (size_t)npoints,
+                                                   vals + 5 * (size_t)npoints, rho_a, rho_b, va, vb);
+                        for (int d = 0; d < 3; ++d)
+                            for (int P = 0; P < npoints; ++P) {
+                                va[d][P] *= w[P];
+                                vb[d][P] *= w[P];
+                            }
+                    }
+                    split.coef += seconds_since(mark);
 
-                // Coefficient sets of every active pattern, acc = CW S per coefficient slice.
-                mark = std::chrono::steady_clock::now();
-                for (int g = 0; g < ng; ++g)
-                    C_DGEMM('N', 'N', nrow, npoints, ncw, 1.0, CW.data(), ncw, S + (size_t)g * max_points,
-                            ng * max_points, 0.0, acc + (size_t)g * max_points, ng * max_points);
-                split.cw += seconds_since(mark);
+                    // Coefficient sets of the batch's patterns per run and coefficient slice:
+                    // acc[grow..] = CW[row..] S + beta acc[grow..].
+                    mark = std::chrono::steady_clock::now();
+                    const int ncw = 2 * nk;
+                    for (const BatchRun& run : bp.runs)
+                        for (int g = 0; g < ng; ++g)
+                            C_DGEMM('N', 'N', run.nrow, npoints, ncw, 1.0, bp.CW.data() + (size_t)run.row * ncw, ncw,
+                                    S + (size_t)g * max_points, ng * max_points, run.beta,
+                                    acc + run.grow * cls_stride + (size_t)g * max_points, ng * max_points);
+                    split.cw += seconds_since(mark);
+                }
+                if (pats.empty()) continue;
 
                 // Basis values stacked once per block for the row projections.
-                double** phi4 = rows_b ? ts.phi4->pointer() : nullptr;
-                if (rows_b) {
+                double** phi4 = rows_g ? ts.phi4->pointer() : nullptr;
+                if (rows_g) {
                     mark = std::chrono::steady_clock::now();
                     stack_basis_values(npoints, nlocal, ansatz, phi, phix, phiy, phiz, phi4);
                     split.rows += seconds_since(mark);
                 }
                 for (int p : pats) {
-                    const double* ap = acc + (size_t)row_off[p] * cls_stride;
+                    const double* ap = acc + goff[p] * cls_stride;
                     if (patterns[p].ao) {
                         // Full AO class matrices: V_cls = phi^T T + T^T phi with T_P = a0 phi_P +
                         // a . grad phi_P, plus sum_P a_t grad phi_P . grad phi_P^T (meta-GGA,
@@ -1447,6 +1545,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             }
         }
         if (chi_cache) chi_cache->filled = true;
+        for (int bt = b0; bt < b1; ++bt) std::vector<double>().swap(plan[bt].CW);
     }
     for (int t = 0; t < num_threads_; ++t) {
         const auto& ts = sc.threads[t];

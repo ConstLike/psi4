@@ -275,17 +275,20 @@ class MicrostateXC {
 
     /// AO class matrices or MO class rows (PatternResult) of weighted potential patterns
     /// over the set microstates, grid-direct, with V^s_L = V_xc^s[rho_L]. The functional
-    /// is evaluated once per canonical key; the keys run in batches (the memo keys, the
-    /// other keys of patterns without carriers, then the rest), each batch one
-    /// block-outer sweep whose per-thread functional and coefficient tables hold as many
-    /// keys as key_budget_doubles allows (one at least). The sweep memoizes, within
-    /// memo_budget_doubles and in this order, the f_xc kernel slices (KernelSlice order)
-    /// of the canonical keys of the set microstates with memo_key_of_L > 0, then the first
-    /// derivatives (potential_names order) of the keys with potential_key_of_L > 0 except
-    /// the memo_key_of_L keys that missed the kernel table; within a table higher value
-    /// first (a key takes the highest of its microstates), set order within a value. Keys
-    /// without kernel slices are evaluated at first-derivative level only. LDA/GGA/MGGA;
-    /// throws for VV10 and GRAC. Prints one summary line for the memo and the batches.
+    /// is evaluated once per canonical key. Keys run in batches (memo keys, other keys of
+    /// patterns without carriers, then the rest) inside one block-outer sweep; the
+    /// per-thread functional and coefficient tables hold as many keys as key_budget_doubles
+    /// allows (at least one) after the class weights of all batches, which are charged at
+    /// no more than half of it. When they exceed that half, the batches run as consecutive
+    /// groups whose class weights fit, one sweep each.
+    /// Memo, within memo_budget_doubles and in this order: the f_xc kernel slices
+    /// (KernelSlice order) of the canonical keys of the microstates with memo_key_of_L > 0,
+    /// then the first derivatives (potential_names order) of the keys with
+    /// potential_key_of_L > 0 except the memo_key_of_L keys that missed the kernel table.
+    /// Within a table higher value first (a key takes the highest of its microstates),
+    /// set order within a value. Keys without kernel slices are evaluated at
+    /// first-derivative level only. LDA/GGA/MGGA; throws for VV10 and GRAC. Prints one
+    /// summary line for the memo and the batches.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                    const std::vector<char>& memo_key_of_L, const std::vector<char>& potential_key_of_L,
                                    size_t memo_budget_doubles, size_t key_budget_doubles);
@@ -433,7 +436,7 @@ class MicrostateXC {
             int nact = -1;
             int n_micro = -1;
             int n_strings = -1;
-            int ncols = -1;      ///< response columns, or the class-weight rows of a key batch (pattern sweep)
+            int ncols = -1;      ///< response columns, or the class-weight rows of all patterns (pattern sweep)
             int n_eval = -1;     ///< keys evaluated on the fly per block (response: f_xc; patterns: potential,
                                  ///< per key batch)
             int chunk = -1;      ///< keys per batched call of the on-the-fly worker; 0 when n_eval == 0
@@ -488,8 +491,9 @@ class MicrostateXC {
             SharedMatrix Q4, wa, phi4;
             /// Response sweep: trial-density pieces per column [ncols][1+nact][ng][max_points]
             /// and class potentials of the same shape; pattern sweep: the class-weighted
-            /// coefficient sets of one key batch [ncols][ng][max_points]; ng the
-            /// coefficient channels (1, 4, or 5 with the meta-GGA tau channel).
+            /// coefficient sets of every pattern summed over the key batches of a block
+            /// [ncols][ng][max_points]. ng: coefficient channels (1, 4, or 5 with the
+            /// meta-GGA tau channel).
             Doubles pieces, acc;
             /// Response sweep: one (L, column) pair's trial densities [2][ng][max_points]
             /// (alpha, beta) assembled from the column's pieces, the beta kernel output of the
