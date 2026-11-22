@@ -30,6 +30,7 @@
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_dress.h"
 #include "reks_env_response.h"
 #include "reks_grad_arch.h"
 #include "reks_reel.h"
@@ -202,6 +203,9 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 /// dS_rows (optional): per target its dES channel alone over the same flat range,
 /// sum_K w_KK dS_KK/dn_v + sum_{K<L} w_KL dS_KL/dn_v (= c^T (dS/dn_v) c for bra = ket = c).
 /// retained (optional): the Lowdin factor of the retained range of sir's overlap, built from sir when null.
+/// dress (optional): the dressing response of the listed targets (dress_response, target t = column pair 2t, 2t+1);
+/// adds the FON channel of the dressing's amplitudes C[K, d] (factor windows at the cassette's snapshot),
+///   Y_v += sum_{K,d} dC[K,d]/dn_v (cb_K r_d + c_K rb_d).
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
@@ -216,7 +220,8 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             double hf_exchange_fraction,
                                             int n_y,
                                             std::vector<std::vector<double>>* dS_rows = nullptr,
-                                            const LowdinFactor* retained = nullptr);
+                                            const LowdinFactor* retained = nullptr,
+                                            const DressResponse* dress = nullptr);
 
 /// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA
 /// coupling): y1 = -J^{-T} Y[relax]. Y is the flat assemble_Y vector; returns
@@ -236,12 +241,24 @@ struct FonRhs {
     std::vector<double> y1;
 };
 
+/// E0 = E_PPS = sum_L C_L(K_PPS) E_L of the dressing at the SA sector's snapshot: a target with E0 weight e
+/// (DressResponse::e) adds e C_L(K_PPS) to W_L and e dE_PPS/dn_v to its flat Y.
+struct DressE0 {
+    std::vector<int>    L;    ///< the microstate writes of K_PPS (run L)
+    std::vector<double> C;    ///< C_L(K_PPS) on L
+    std::vector<double> dE;   ///< dE_PPS/dn over the flat FON variables (SA then relax; relax entries zero)
+};
+DressE0 dress_e0_terms(const FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
+                       const studio::Reel& reel);
+
 /// Y and y1 of every solve column: Y_m of each deck target (assemble_Y), then the
 /// given extra_Y (full v-range, sa then relax; the residual-NAC columns' -w) in
 /// order; for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
 /// relax Jacobian rows over the SA variables of the relax variable's sector, same
 /// policy as J). Each target indexes its own entry of si_cassettes; si_results is
 /// in the same order; dG_sa = relax_sa_rows of the run.
+/// dress (optional, with e0): per SI cassette its targets' dressing response (null: undressed cassette), the
+/// targets of a cassette in deck order; adds the dressing's FON channels to Y before the relax solve.
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
@@ -251,7 +268,9 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
-                                     std::vector<std::vector<double>> extra_Y = {});
+                                     std::vector<std::vector<double>> extra_Y = {},
+                                     const std::vector<const DressResponse*>* dress = nullptr,
+                                     const DressE0* e0 = nullptr);
 
 /// Per shared determinant D (row d, holders [row[d], row[d+1])), each in-pool
 /// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_var + k] = dc_hD/dn_k
@@ -487,6 +506,11 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 /// of the microstate Focks through the MO cache under the exchange policy pol; its
 /// XC part is a carrier row of the target's pattern (FockPatternBook::rows).
 ///
+/// dress (non-null, with e0): the dressing response of the listed targets (dress_response); adds the orbital
+/// channels of the dressing: the dress_hq cells B[d,q] with weight ub_d z_q + u_d zb_q and H_QQ[q,q'] with
+/// zb_q z_q' + zb_q' z_q (microstate-energy, Fock-carrier and ERI terms), zb_q z_q on E_L(dress_q_ms[q]) and
+/// e C_L(K_PPS) on W_L.
+///
 /// damping (non-null, B50 live): Na results appended after the targets, the orbital derivative of the damping
 /// chain of the SI-state polarizer's density along the span direction b(p, p): with
 /// g_b = sum_damped 2 c_i c_j H_ij l(Delta_ij) dA_ij,b (polarizer_walk), l = d ln b50 / dDelta,
@@ -510,7 +534,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 int Ncore,
                                 const std::vector<int>& active_mo_indices,
                                 double hf_exchange_fraction,
-                                const DampingChainInput* damping = nullptr);
+                                const DampingChainInput* damping = nullptr,
+                                const DressResponse* dress = nullptr,
+                                const DressE0* e0 = nullptr);
 
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
 /// (core block then the active orbitals). Every consumer reads n_p x nmo rows

@@ -441,9 +441,8 @@ class REKS : public HF {
     /// without a gradient catalog (the SA-REKS gradient is no state's gradient there).
     void check_environment() const;
 
-    /// SI_REKS_DH input errors, raised before the SCF: an XC functional; SI_REKS_NAC, SI_REKS_PROPERTY_FOR or
-    /// SI_REKS_ENV_STATE set; SI_REKS_GRAD with an analytic first derivative; a catalog without the dressing
-    /// record.
+    /// SI_REKS_DH input errors, raised before the SCF: an XC functional; SI_REKS_PROPERTY_FOR or SI_REKS_ENV_STATE
+    /// set; a catalog without the dressing record.
     void check_dress_request() const;
     /// SI_REKS_DH value.
     bool si_dress_ = false;

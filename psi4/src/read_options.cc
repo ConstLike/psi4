@@ -1842,10 +1842,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             energies, the SSR HAMILTONIAN export, SSR DRESSING (D alone), the
             Heisenberg E_config and the near-dependency report; the SI
             state properties stay the model-space projection, and the SI FON
-            relaxation acts on the undressed energy. SI gradients, couplings,
-            relaxed properties and the SI environment polarizer are not available
-            with it (finite differences through REKS_GRAD_FD_FALLBACK or
-            dertype=0). -*/
+            relaxation acts on the undressed energy. Analytic SI gradients and
+            couplings include the response of the dressing; relaxed properties
+            and the SI environment polarizer are not available with it. -*/
         options.add_bool("SI_REKS_DH", false);
         /*- Residual norm ||(A - theta) x||_2 (Eh) every Davidson root of the SI
             problem converges to, A the SI Hamiltonian in the orthonormalized

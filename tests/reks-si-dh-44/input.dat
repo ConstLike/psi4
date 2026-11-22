@@ -1,4 +1,4 @@
-#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, and the refusal of an SA ensemble without PPS1.
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and FD-confirmed dressed S0 / S1 / T1 gradients and the model part of the S0-S1 NAC.
 
 import numpy as np
 
@@ -56,7 +56,7 @@ def pair_local_seed(name):
 SEED = pair_local_seed("h4_asym_seed")
 
 
-def reks(options):
+def reks(options, fn=energy):
     core.clean()
     core.clean_options()
     h4()
@@ -66,7 +66,7 @@ def reks(options):
                  "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
                  "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
                  "si_reks_analysis": [], "si_reks_print_states": 0, **options})
-    return energy("hf", restart_file=SEED, return_wfn=True)[1]
+    return fn("hf", restart_file=SEED, return_wfn=True)[1]
 
 
 def arr(wfn, name):
@@ -109,3 +109,60 @@ except RuntimeError as e:  #TEST
         compare_integers(1, int(want in msg), f"SA without PPS1 refused: {want!r}")  #TEST
 else:  #TEST
     compare_integers(1, 0, "SA without PPS1 refused")  #TEST
+
+# Dressed analytic S0, S1 (2S = 0) and T1 (2S = 2) gradients and the S0-S1 NAC (Eh/a0; NAC 1/a0, up to the
+# arbitrary relative sign of the two states). Confirmed once against 5-point central differences of every Cartesian
+# component, h = 0.005 a0, every displaced point from the reference orbitals: gradients |analytic - FD| <= 5.2e-10;
+# the model NAC c_0^T (dA - E_1 dS) c_1 / (E_1 - E_0), A = H_SI + dH, against the FD of a_0^T (A - E_1 S) a_1 with
+# a, E_1 frozen at the reference: 8.0e-10 (_LAB/calc/dh_response_fd/dh_fd.py h4_dh44). The residual part of the NAC
+# (configuration-function derivative) is the undressed path with the dressed eigenvectors.
+g_ref = {                                                                                                #TEST
+    "S0": [-0.000045575015, -0.000000002231, -0.002202874510, 0.000047906188, -0.000003104675,          #TEST
+           0.002082281293, 0.000025770128, 0.000025583679, -0.001565404251, -0.000028101301,           #TEST
+           -0.000022476773, 0.001685997467],                                                             #TEST
+    "S1": [0.000023471531, 0.000000001268, 0.001134577116, -0.000013234213, -0.000013649836,            #TEST
+           -0.001663400546, -0.000024308663, 0.000002391586, 0.001373122261, 0.000014071345,           #TEST
+           0.000011256982, -0.000844298831],                                                             #TEST
+    "T1": [-0.000024524652, 0.000000000152, -0.001185346858, 0.000037623164, -0.000017463768,          #TEST
+           0.000508598149, -0.000020428603, 0.000011598445, 0.001116558391, 0.000007330091,            #TEST
+           0.000005865171, -0.000439809681],                                                             #TEST
+}                                                                                                        #TEST
+nac_ref = [-0.003198972734, 0.000000070543, -0.154609389545, -0.002067513088, 0.007022062177,          #TEST
+           0.426724996321, 0.007214791792, -0.005463492307, -0.389003853545, -0.001948211220,           #TEST
+           -0.001558598229, 0.116891036016]                                                              #TEST
+grad =reks({"si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1], [0], []],
+             "si_reks_nac": [[[0, 1]], [], []]}, fn=gradient)
+for label, (k, root) in {"S0": (0, 0), "S1": (0, 1), "T1": (1, 0)}.items():
+    g = arr(grad, f"SSR ROOT {root} GRADIENT CASSETTE {k}").ravel()
+    compare_values(g_ref[label], g, 1.0e-9, f"dressed {label} gradient")  #TEST
+d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = d01 * np.sign(d01 @ np.array(nac_ref))
+compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
+
+# FD check, run once and kept commented (5-point stencil, h = 0.005 a0):
+# def at_displaced(i, step):
+#     global XYZ
+#     X0 = XYZ
+#     X = [list(p) for p in XYZ]
+#     X[i // 3][i % 3] += step * constants.bohr2angstroms
+#     XYZ = [tuple(p) for p in X]
+#     w = reks({"si_reks_dh": True})
+#     XYZ = X0
+#     A = arr(w, "SSR HAMILTONIAN K=0")
+#     n = A.shape[0]
+#     S = np.zeros((n, n))
+#     for flat, v in arr(w, "SSR OVERLAP SPARSE K=0"):
+#         S[int(flat) // n, int(flat) % n] = v
+#     return arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), A, S
+# a = arr(grad, "SSR COEFFICIENTS K=0").reshape(-1, arr(grad, "SSR HAMILTONIAN K=0").shape[0])
+# E1 = arr(grad, "SSR ENERGIES K=0").ravel()
+# h = 0.005
+# for i in range(12):
+#     pts = {k: at_displaced(i, k * h) for k in (-2, -1, 1, 2)}
+#     d5 = lambda y: (y[-2] - 8 * y[-1] + 8 * y[1] - y[2]) / (12 * h)
+#     fd_S0 = d5({k: p[0][0] for k, p in pts.items()})
+#     fd_S1 = d5({k: p[0][1] for k, p in pts.items()})
+#     fd_T1 = d5({k: p[1][0] for k, p in pts.items()})
+#     fd_model = d5({k: a[0] @ (p[2] - E1[1] * p[3]) @ a[1] for k, p in pts.items()}) / (E1[1] - E1[0])
+#     model = arr(grad, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()[i]
+#     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1, model - fd_model)

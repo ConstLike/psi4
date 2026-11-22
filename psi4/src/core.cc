@@ -1407,15 +1407,15 @@ PYBIND11_MODULE(core, core) {
     core.def("reksgrad", py_psi_reksgrad, "ref_wfn"_a, "Run the analytic SA-REKS nuclear gradient.");
     core.def(
         "reks_si_grad_catalog_available",
-        [](int N, int M, int spin, const py::list& units) {
+        [](int N, int M, int spin, const py::list& units, bool dress) {
             return reks::studio::grad::grad_catalog_available(
-                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M));
+                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M), dress);
         },
-        "N"_a, "M"_a, "spin"_a, "units"_a = py::list(),
+        "N"_a, "M"_a, "spin"_a, "units"_a = py::list(), "dress"_a = false,
         "True when the REKS variant [N, M, spin] with the REKS_GEMINAL_WIDTHS unit list units "
         "(tokens K, hK, dK, hdK or integer widths) has an emitted gradient catalog, i.e. the "
         "analytic SI-SA-REKS gradient is available for it. Empty units means every unit is a "
-        "two-orbital electron geminal.");
+        "two-orbital electron geminal. dress: probe the shelf an SI_REKS_DH run loads.");
     core.def("scfhess", py_psi_scfhess, "ref_wfn"_a, "Run scfhess, which is a specialized DF-SCF hessian program.");
     core.def("dct", py_psi_dct, "ref_wfn"_a, "Runs the density cumulant (functional) theory code.");
     core.def("dfmp2", py_psi_dfmp2, "ref_wfn"_a, "Runs the DF-MP2 code.");

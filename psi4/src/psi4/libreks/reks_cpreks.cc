@@ -740,7 +740,8 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             double hf_exchange_fraction,
                                             int n_y,
                                             std::vector<std::vector<double>>* dS_rows,
-                                            const LowdinFactor* retained) {
+                                            const LowdinFactor* retained,
+                                            const DressResponse* dress) {
     const int nT = static_cast<int>(target_idx.size());
     if (n_y < 0 || n_y > nT) throw PSIEXCEPTION("REKS cpreks::assemble_Y: n_y is outside [0, number of targets].");
     const int n = static_cast<int>(si_cassette.K_indices.size());
@@ -861,7 +862,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         };
         const std::vector<double> Hdiag = si::config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
         for (int i = 0; i < n; ++i) {
-            const double h_si = H_si.diag[i];
+            const double h_si = H_si.diag[i] - (H_si.dressing ? H_si.dressing->d[i] : 0.0);
             if (std::abs(Hdiag[i] - h_si) > 1e-10)
                 outfile->Printf("  [GRAD-Y] diag check: K %d H_KK %.12f SI %.12f\n",
                                 si_cassette.K_indices[i], Hdiag[i], h_si);
@@ -1055,6 +1056,62 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     if (row_mismatch)
         throw PSIEXCEPTION("REKS cpreks::assemble_Y: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
+
+    // Dressing, FON channel of its amplitudes C[K, d] = coeff prod(factor window w) at the cassette's snapshot:
+    //   Y_v += sum_w Omega_w d(prod window w)/dn_v,  Omega_w = sum_{entries (K_i, d) of window w} coeff (cb_i r_d + c_i rb_d)
+    // (response columns 2t ket, 2t + 1 bra).
+    if (dress != nullptr && dress->n_q > 0 && n_y > 0) {
+        if (dress->nT != nT)
+            throw PSIEXCEPTION("REKS cpreks::assemble_Y: the dressing response covers another target list.");
+        const studio::CatalogFile& file = si_cassette.sector_catalog().file();
+        const studio::coupling::CouplingPools cpd = file.dress_coupling_pools();
+        const studio::ForPool ce = file.dress_c_entry();
+        const int64_t* crp = file.dress_c_row_ptr();
+        const int64_t n_win = file.hdr.n_dress_factor_window;
+        const int n_dfac = static_cast<int>(file.hdr.n_dress_factor);
+        const int nv = 2 * nT;
+        std::vector<double> omega(static_cast<size_t>(n_win) * n_y, 0.0);
+        std::vector<char> is_used(static_cast<size_t>(n_win), 0);
+        std::vector<int64_t> used;
+        for (int i = 0; i < n; ++i) {
+            const int64_t K = si_cassette.K_indices[i] - file.k_shift;
+            for (int64_t e = crp[K]; e < crp[K + 1]; ++e) {
+                const double* rd = dress->r.data() + static_cast<size_t>(ce.at(e, 0)) * nv;
+                const double coeff = cpd.coeff_palette[ce.at(e, 1)].coeff;
+                const int64_t w = ce.at(e, 2);
+                double* om = omega.data() + static_cast<size_t>(w) * n_y;
+                for (int t = 0; t < n_y; ++t) om[t] += coeff * (cb[t][i] * rd[2 * t] + c[t][i] * rd[2 * t + 1]);
+                if (!is_used[w]) {
+                    is_used[w] = 1;
+                    used.push_back(w);
+                }
+            }
+        }
+        std::vector<double> fac_d;
+        studio::build_fon_cache(cpd.factor, n_dfac, cpd.fon_value, cpd.fon_value_ref, fons, &f_interp, fac_d);
+        studio::grad::FonDerivCache dfac_d;
+        studio::grad::build_fon_deriv_cache(cpd.factor, n_dfac, cpd.fon_value, cpd.fon_value_ref, index, fons,
+                                            &f_interp, &f_interp_jet, dfac_d);
+#pragma omp parallel
+        {
+            studio::grad::FonDerivAcc acc(n_var);
+            std::vector<double> Y_t(static_cast<size_t>(n_y) * n_var, 0.0);
+#pragma omp for schedule(dynamic, 16) nowait
+            for (size_t k = 0; k < used.size(); ++k) {
+                const int64_t w = used[k];
+                const int64_t lo = cpd.factor_window[w];
+                const double* om = omega.data() + static_cast<size_t>(w) * n_y;
+                studio::grad::grad_fon_product_deriv_terms(
+                    cpd.factor_ref, lo, static_cast<int>(cpd.factor_window[w + 1] - lo), fac_d.data(), dfac_d, acc,
+                    [&](int v, double dv) {
+                        for (int t = 0; t < n_y; ++t) Y_t[static_cast<size_t>(t) * y_stride + v] += om[t] * dv;
+                    });
+            }
+#pragma omp critical
+            C_DAXPY(Y_t.size(), 1.0, Y_t.data(), 1, Y.data(), 1);
+        }
+    }
+
     const size_t n_flat = static_cast<size_t>(fsys.n_sa() + fsys.n_relax());
     if (dS_rows) dS_rows->assign(static_cast<size_t>(nT), std::vector<double>(n_flat, 0.0));
     for (int t = 0; t < nT; ++t) {
@@ -1112,6 +1169,27 @@ std::vector<double> relax_sa_rows(const FonSystem& fsys, const std::vector<studi
     return dG_sa;
 }
 
+DressE0 dress_e0_terms(const FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
+                       const studio::Reel& reel) {
+    DressE0 out;
+    const studio::FONSnapshot& fons = reel.fon_state[sa_cassette.sector()];
+    const size_t n_cat = static_cast<size_t>(sa_cassette.n_catalog_microstates());
+    std::vector<double> C_K(n_cat, 0.0);
+    sa_cassette.compute_C_L(K_pps, fons, C_K);
+    for (int L : sa_cassette.config_microstate_writes(K_pps)) {
+        out.L.push_back(L);
+        out.C.push_back(C_K[L]);
+    }
+    std::vector<int> to_flat;
+    const studio::grad::FonVarIndex index =
+        sector_index(fsys.sa, sa_cassette.sector(), sa_cassette.geminal_widths, 0, to_flat);
+    std::vector<double> dE(static_cast<size_t>(index.n_var()), 0.0), dC(n_cat, 0.0), d2C(n_cat, 0.0);
+    studio::grad::diag_dH_all(sa_cassette, K_pps, fons, reel.E_L, index, dC, d2C, dE.data());
+    out.dE.assign(static_cast<size_t>(fsys.n_sa() + fsys.n_relax()), 0.0);
+    for (size_t v = 0; v < to_flat.size(); ++v) out.dE[to_flat[v]] = dE[v];
+    return out;
+}
+
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const FonSystem& fsys,
                                      const std::vector<studio::Cassette>& si_cassettes,
@@ -1121,7 +1199,9 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
-                                     std::vector<std::vector<double>> extra_Y) {
+                                     std::vector<std::vector<double>> extra_Y,
+                                     const std::vector<const DressResponse*>* dress,
+                                     const DressE0* e0) {
     if (si_results.size() != si_cassettes.size())
         throw PSIEXCEPTION("REKS cpreks::assemble_fon_rhs: one SI result per SI cassette.");
 
@@ -1133,12 +1213,18 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
         targets_of[deck.targets[t].cassette].push_back(static_cast<int>(t));
     for (size_t ce = 0; ce < si_cassettes.size(); ++ce) {
         if (targets_of[ce].empty()) continue;
+        const DressResponse* dr = dress != nullptr ? (*dress)[ce] : nullptr;
         std::vector<std::vector<double>> Ys = assemble_Y(
             deck, targets_of[ce], fsys, si_cassettes[ce], sa_cassette, si_results[ce],
             reel.fon_state, reel.E_L, reel.fock_act_row, reel.fock_act, active_eri,
-            hf_exchange_fraction, static_cast<int>(targets_of[ce].size()));
-        for (size_t k = 0; k < targets_of[ce].size(); ++k)
+            hf_exchange_fraction, static_cast<int>(targets_of[ce].size()), nullptr, nullptr, dr);
+        for (size_t k = 0; k < targets_of[ce].size(); ++k) {
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
+            // Dressing, E0 = E_PPS: e_t dE_PPS/dn.
+            if (dr != nullptr && e0 != nullptr && dr->n_q > 0)
+                C_DAXPY(e0->dE.size(), dr->e[k], const_cast<double*>(e0->dE.data()), 1,
+                        rhs[targets_of[ce][k]].Y.data(), 1);
+        }
     }
     for (auto& Y : extra_Y) rhs.push_back(FonRhs{std::move(Y), {}});
 
@@ -1397,7 +1483,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 int Ncore,
                                 const std::vector<int>& active_mo_indices,
                                 double hf_exchange_fraction,
-                                const DampingChainInput* damping) {
+                                const DampingChainInput* damping,
+                                const DressResponse* dress,
+                                const DressE0* e0) {
     const int nD = static_cast<int>(target_idx.size());
     const int n = static_cast<int>(si_cassette.K_indices.size());
     const int n_chain = damping ? si_cassette.n_active_orbitals() : 0;
@@ -1450,10 +1538,25 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     std::vector<double> fon_cache;
     studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
                             fons, &f_interp, fon_cache);
-    auto fonp = [&](int64_t off, int nf) {
-        return studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref,
-                                   off, nf, fons, &f_interp, fon_cache.data());
-    };
+
+    // Dressing: the dress_hq rows [d; q] of the cassette's file are walked like the SI pairs, over the dress pools
+    // (cells without FON windows). Cell weight of target t < nD (response columns 2t ket, 2t + 1 bra):
+    //   B row d, partner q:       ub_d z_q + u_d zb_q,
+    //   H_QQ row n_d + q, q' > q: zb_q z_q' + zb_q' z_q.
+    if (dress != nullptr && dress->nT != nD)
+        throw PSIEXCEPTION("REKS cpreks::assemble_X: the dressing response covers another target list.");
+    const bool dressed = dress != nullptr && dress->n_q > 0 && nD > 0;
+    const studio::CatalogFile& file = si_cassette.sector_catalog().file();
+    studio::coupling::CouplingPools cp_d;
+    studio::SelectorPacks packs_d;
+    studio::PairSection sec_d;
+    if (dressed) {
+        cp_d = file.dress_coupling_pools();
+        packs_d = studio::decode_dress_selector_packs(file);
+        sec_d = studio::dress_hq_section(file);
+    }
+    const int nd_dress = dressed ? dress->n_d : 0;
+    const int n_dress_rows = dressed ? dress->n_d + dress->n_q : 0;
 
     // Every accumulator of the pair loop is a small dense table with the target
     // innermost (slot * nT + t): a term's nT weights land in one cache line.
@@ -1469,15 +1572,16 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int p = 0; p < n_chain; ++p)
             wcfg[static_cast<size_t>(i) * nT + nD + p] = H_si.inv_S[i] * damping->Dr[static_cast<size_t>(i) * n_chain + p];
     }
-    // The three- and four-orbital channels address their carrier slots through
-    // the catalog's interned index rows -- a few hundred (L, p, q) and
-    // (p, q, r, s) rows behind tens of millions of term references -- so the
-    // term weights are summed per index row and each row's sum reaches the
+    // Three- and four-orbital channels: term weights are summed per interned
+    // index row, (L, p, q) or (p, q, r, s), and each row's sum reaches the
     // carriers once, after the loop.
     const int n_idx3 = packs.n_threeorb_index;
     const int n_idx4 = packs.n_fourorb_index;
     std::vector<double> w3(static_cast<size_t>(n_idx3) * nT, 0.0);
     std::vector<double> w4(static_cast<size_t>(n_idx4) * nT, 0.0);
+    // The same per index row of the dress pools.
+    std::vector<double> w3d(static_cast<size_t>(packs_d.n_threeorb_index) * nT, 0.0);
+    std::vector<double> w4d(static_cast<size_t>(packs_d.n_fourorb_index) * nT, 0.0);
 
     // One pass over the coupled pairs, rows split across threads: every
     // channel of a pair is a scalar weight into its accumulator; the pair's
@@ -1489,7 +1593,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 #ifdef _OPENMP
     n_thr = omp_get_max_threads();
 #endif
-    std::vector<std::vector<double>> part_W(n_thr), part_cfg(n_thr), part_3(n_thr), part_4(n_thr);
+    std::vector<std::vector<double>> part_W(n_thr), part_cfg(n_thr), part_3(n_thr), part_4(n_thr), part_3d(n_thr),
+        part_4d(n_thr);
 #pragma omp parallel num_threads(n_thr) reduction(max : row_mismatch)
     {
         int tid = 0;
@@ -1506,6 +1611,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         wcfg_t.assign(wcfg.size(), 0.0);
         w3_t.assign(w3.size(), 0.0);
         w4_t.assign(w4.size(), 0.0);
+        // A term of value `val` into row `row` of a target-innermost table, each target scaled by its cc.
+        auto scatter = [&](std::vector<double>& tab, int64_t row, double val) {
+            double* w = tab.data() + static_cast<size_t>(row) * nT;
+            for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
+        };
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
             const size_t slot0 = H_si.row_ptr[i], row_len = H_si.row_ptr[i + 1] - slot0;
@@ -1545,36 +1655,42 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                     }
                 }
 
-                // E terms: occupation-difference channel at the term's microstate.
-                const int n_e = win.msenergy_ref.n / 2;   // (L, value id) per element
-                for (int k = 0; k < n_e; ++k) {
-                    const int64_t L = win.msenergy_ref[2 * k];
-                    const studio::grad::ValTerm e =
-                        cp.val(cp.msenergy_value, win.msenergy_ref[2 * k + 1]);
-                    const double val = D * e.coeff * fonp(e.fon_off, e.fon_n);
-                    double* w = W_L_t.data() + static_cast<size_t>(L) * nT;
-                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
-                }
-
-                // Three-orbital (microstate Fock) terms: the weight of their index row.
-                for (int k = 0; k < win.threeorb_ref.n; ++k) {
-                    const studio::coupling::ThreeOrbTerm f = studio::coupling::gather_threeorb(
-                        cp, packs.threeorb, win.threeorb_ref[k]);
-                    const double val = D * f.coeff * fonp(f.fon_off, f.fon_n);
-                    double* w = w3_t.data() + static_cast<size_t>(f.index) * nT;
-                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
-                }
-
-                // Four-orbital (K2c ERI) terms: the weight of their index row.
-                for (int k = 0; k < win.fourorb_ref.n; ++k) {
-                    const studio::coupling::FourOrbTerm g = studio::coupling::gather_fourorb(
-                        cp, packs.fourorb, win.fourorb_ref[k]);
-                    const double val = D * g.coeff * fonp(g.fon_off, g.fon_n);
-                    double* w = w4_t.data() + static_cast<size_t>(g.index) * nT;
-                    for (int t = 0; t < nT; ++t) w[t] += cc[t] * val;
-                }
+                // E terms into the occupation-difference channel at their microstate; three-orbital (microstate
+                // Fock) and four-orbital (K2c ERI) terms into the weight of their index row.
+                studio::coupling::for_each_pair_H_term(
+                    win, cp, packs, fons, fon_cache.data(),
+                    [&](double w, int64_t L, const auto&) { scatter(W_L_t, L, D * w); },
+                    [&](double w, const auto& f) { scatter(w3_t, f.index, D * w); },
+                    [&](double w, const auto& g) { scatter(w4_t, g.index, D * w); });
             }
             if (k_pair != row_len) row_mismatch = 1;
+        }
+
+        // Dressing cells, the same channels over the dress pools; rows without weight in any target skipped.
+        if (dressed) {
+            std::vector<double>& w3d_t = part_3d[tid];
+            std::vector<double>& w4d_t = part_4d[tid];
+            w3d_t.assign(w3d.size(), 0.0);
+            w4d_t.assign(w4d.size(), 0.0);
+            studio::PairRowCursor cur_d(sec_d, studio::PairRowCursor::kValues);
+            const int nv = 2 * nD;
+            for (int p = nD; p < nT; ++p) cc[p] = 0.0;
+#pragma omp for schedule(dynamic, 8) nowait
+            for (int r = 0; r < n_dress_rows; ++r) {
+                if (!dress->row_live[r]) continue;
+                const double* x = r < nd_dress ? dress->u.data() + static_cast<size_t>(r) * nv
+                                               : dress->z.data() + static_cast<size_t>(r - nd_dress) * nv;
+                cur_d.seek_row(r);
+                while (cur_d.next()) {
+                    const double* zq = dress->z.data() + static_cast<size_t>(cur_d.key_j()) * nv;
+                    for (int t = 0; t < nD; ++t) cc[t] = x[2 * t + 1] * zq[2 * t] + x[2 * t] * zq[2 * t + 1];
+                    studio::coupling::for_each_pair_H_term(
+                        cur_d.values(), cp_d, packs_d, fons, nullptr,
+                        [&](double w, int64_t L, const auto&) { scatter(W_L_t, L, w); },
+                        [&](double w, const auto& f) { scatter(w3d_t, f.index, w); },
+                        [&](double w, const auto& g) { scatter(w4d_t, g.index, w); });
+                }
+            }
         }
     }
     // Per-thread tables summed in thread order, one parallel loop over the table index each.
@@ -1593,9 +1709,21 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     reduce(wcfg, part_cfg);
     reduce(w3, part_3);
     reduce(w4, part_4);
+    reduce(w3d, part_3d);
+    reduce(w4d, part_4d);
     if (row_mismatch)
         throw PSIEXCEPTION("REKS cpreks::assemble_X: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
+    // Dressing, H_QQ diagonal E_q = E_L(dress_q_ms[q]) (file ids): weight zb_q z_q.
+    if (dressed) {
+        const int* q_ms = file.dress_q_ms();
+        const int nv = 2 * nD;
+        for (int q = 0; q < dress->n_q; ++q) {
+            const double* zq = dress->z.data() + static_cast<size_t>(q) * nv;
+            double* w = W_L.data() + static_cast<size_t>(q_ms[q]) * nT;
+            for (int t = 0; t < nD; ++t) w[t] += zq[2 * t + 1] * zq[2 * t];
+        }
+    }
     const int n_total = sa_cassette.n_total_microstates();
 
     // Carrier-term workspace: the occupation-independent Fock part
@@ -1626,44 +1754,59 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int l = 0; l < n_micro; ++l) res.W_L[run_L(l)] = W_L[static_cast<size_t>(l) * nT + t];
         for (int i = 0; i < n; ++i)
             add_config_weights(si_cassette, H_si, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
+        // Dressing, E0 = E_PPS: e_t C_L(K_PPS) (run L).
+        if (dressed && e0 != nullptr && t < nD)
+            for (size_t k = 0; k < e0->L.size(); ++k) res.W_L[e0->L[k]] += dress->e[t] * e0->C[k];
 
-        // Three-orbital rows: a term of weight w on (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q)
-        // puts kSpinSign[s] * w/2 on (F^a, F^b) of each half. The carrier blocks are the
-        // keys 2 L + s (global L of the SA cassette) of the rows with nonzero weight.
+        // Three-orbital rows of the SI pools and of the dress pools: a term of weight w on
+        // (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q) puts kSpinSign[s] * w/2 on (F^a, F^b) of each half. The carrier
+        // blocks are the keys 2 L + s (global L of the SA cassette) of the rows with nonzero weight.
+        auto for_each_threeorb = [&](const studio::coupling::CouplingPools& pools, const std::vector<double>& w3x,
+                                     auto&& fn) {
+            const int n3 = static_cast<int>(w3x.size() / nT);
+            for (int r = 0; r < n3; ++r) {
+                const double w = w3x[static_cast<size_t>(r) * nT + t];
+                if (w != 0.0) fn(pools.threeorb_index[r], w);
+            }
+        };
         std::vector<int> fock_keys;
         auto key_half = [&](int L, int spin) {
             const int* sign = studio::coupling::kSpinSign[spin];
             for (int s = 0; s < 2; ++s)
                 if (sign[s] != 0) fock_keys.push_back(2 * L + s);
         };
-        for (int r = 0; r < n_idx3; ++r) {
-            if (w3[static_cast<size_t>(r) * nT + t] == 0.0) continue;
-            const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
+        auto keys_of = [&](const studio::coupling::ThreeOrbIndex& ip, double) {
             key_half(run_L(ip.microstate1), ip.spin1);
             key_half(run_L(ip.microstate2), ip.spin2);
-        }
+        };
+        for_each_threeorb(cp, w3, keys_of);
+        if (dressed) for_each_threeorb(cp_d, w3d, keys_of);
         res.carriers.allocate(n_active, std::move(fock_keys));
         auto add_half = [&](int L, int spin, int p, int q, double w) {
             const int* sign = studio::coupling::kSpinSign[spin];
             if (sign[0] != 0) res.carriers.add_fock(L, 0, p, q, sign[0] * w);
             if (sign[1] != 0) res.carriers.add_fock(L, 1, p, q, sign[1] * w);
         };
-        for (int r = 0; r < n_idx3; ++r) {
-            const double w = w3[static_cast<size_t>(r) * nT + t];
-            if (w == 0.0) continue;
-            const studio::coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
+        auto add_row = [&](const studio::coupling::ThreeOrbIndex& ip, double w) {
             add_half(run_L(ip.microstate1), ip.spin1, ip.p, ip.q, 0.5 * w);
             add_half(run_L(ip.microstate2), ip.spin2, ip.p, ip.q, 0.5 * w);
-        }
+        };
+        for_each_threeorb(cp, w3, add_row);
+        if (dressed) for_each_threeorb(cp_d, w3d, add_row);
         res.carriers.drop_zero_fock();
         // Four-orbital (K2c ERI) rows: Coulomb weights at the raw index positions
         // (rotation entries are MO elements of J(C_x C_y^T)).
-        for (int r = 0; r < n_idx4; ++r) {
-            const double w = w4[static_cast<size_t>(r) * nT + t];
-            if (w == 0.0) continue;
-            const studio::coupling::FourOrbIndex& ip = cp.fourorb_index[r];
-            res.carriers.add_eri(ip.p, ip.q, ip.r, ip.s, w);
-        }
+        auto add_eri_rows = [&](const studio::coupling::CouplingPools& pools, const std::vector<double>& w4x) {
+            const int n4 = static_cast<int>(w4x.size() / nT);
+            for (int r = 0; r < n4; ++r) {
+                const double w = w4x[static_cast<size_t>(r) * nT + t];
+                if (w == 0.0) continue;
+                const studio::coupling::FourOrbIndex& ip = pools.fourorb_index[r];
+                res.carriers.add_eri(ip.p, ip.q, ip.r, ip.s, w);
+            }
+        };
+        add_eri_rows(cp, w4);
+        if (dressed) add_eri_rows(cp_d, w4d);
 
         // Fock channels of M from the carrier aggregates. A term of weight w at
         // (L, s, p, q) writes the crew rows M[a(p)][:] += 0.5 w F^s_L[q][:] and
@@ -1680,7 +1823,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         //   AK_i = sum A^{L,s} n^s_{L,i},
         // Agg (n_k x n_act^2) = occ^T (n_k x n_c) Astack (n_c x n_act^2). The XC part
         // 0.5 sum_{L,s} A^{L,s} V^s_{xc,L}[act] is a carrier row of the target's pattern
-        // (FockPattern) and enters with its class rows in solve_targets.
+        // (FockPattern).
         const int n_c = static_cast<int>(res.carriers.fock.size());
         if (n_c > 0) {
             const int chunk = std::min(stack_cap, n_c);

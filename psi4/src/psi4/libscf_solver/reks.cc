@@ -3595,7 +3595,7 @@ bool REKS::si_response_requested() const {
 bool REKS::si_grad_catalog_available() const {
     return reks::studio::grad::grad_catalog_available(catalog_.n_electrons(), catalog_.n_active_orbitals(),
                                                       catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
-                                                      reks_units_);
+                                                      reks_units_, si_dress_);
 }
 
 void REKS::parse_env_state() {
@@ -3644,16 +3644,15 @@ bool REKS::response_ordered() const {
 }
 
 void REKS::check_dress_request() const {
-    const std::string why = "the response of the inter-geminal dressing is not implemented";
     if (functional_->needs_xc())
         reks::report::input_error("SI_REKS_DH is available for Hartree-Fock only; the functional " +
                                   functional_->name() + " needs XC channels of the dressing.");
-    for (const char* opt : {"SI_REKS_NAC", "SI_REKS_PROPERTY_FOR", "SI_REKS_ENV_STATE"})
-        if (options_[opt].has_changed())
-            reks::report::input_error(std::string("SI_REKS_DH with ") + opt + ": " + why + ".");
-    if (response_ordered() && options_["SI_REKS_GRAD"].has_changed())
-        reks::report::input_error("SI_REKS_DH with an analytic SI gradient: " + why +
-                                  "; finite differences run with 'set reks_grad_fd_fallback true' or dertype=0.");
+    if (options_["SI_REKS_PROPERTY_FOR"].has_changed())
+        reks::report::input_error("SI_REKS_DH with SI_REKS_PROPERTY_FOR: the relaxed SI densities of the dressing "
+                                  "(its P-Q and Q-Q parts) are not implemented.");
+    if (options_["SI_REKS_ENV_STATE"].has_changed())
+        reks::report::input_error("SI_REKS_DH with SI_REKS_ENV_STATE: the response of the dressing to the SI-state "
+                                  "polarizer is not implemented.");
     if (!catalog_.dress())
         reks::report::input_error("SI_REKS_DH: the installed catalog of this REKS variant carries no inter-geminal "
                                   "dressing record (catalogs of two-orbital geminal pairs and even N emit it).");
@@ -4736,16 +4735,7 @@ void REKS::compute_si() {
         const bool any_nac = req.any_nac();
         const bool any_prop = req.any_properties();
         bool any = req.any();
-        // Dressed SI has no response: an energy run with SI_REKS_GRAD set (finite-difference displacement)
-        // builds no deck.
-        if (any && si_dress_) {
-            outfile->Printf(
-                "  SI_REKS_GRAD ordered with SI_REKS_DH: the dressing has no analytic response; no gradient deck "
-                "built (dertype=0 available).\n");
-            any = false;
-        }
-        // The deck is built against the SA cassette, so the gradient catalog is
-        // probed for the spin manifold that cassette's run sector is bound to.
+        // Gradient catalog probed for the spin manifold of the SA cassette's run sector.
         if (any && !si_grad_catalog_available()) {
             // Couplings and relaxed properties have no dertype=0 fallback:
             // refuse rather than silently drop the request.
@@ -5649,6 +5639,37 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     reks::studio::release_fock_workspace(reel_);
     _ss_gfc.release();
 
+    // Dressing (SI_REKS_DH): per dressed SI cassette the response folds of its solve-deck targets in deck order,
+    // and the E0 = E_PPS terms.
+    std::vector<reks::DressResponse> dress_resp(si_cassettes_.size());
+    std::vector<const reks::DressResponse*> dress_of(si_cassettes_.size(), nullptr);
+    reks::cpreks::DressE0 dress_e0;
+    if (si_dress_) {
+        ScopedStage _ss_gdr(stage_bucket(), "grad_dress_response");
+        for (size_t ce = 0; ce < si_cassettes_.size(); ++ce) {
+            const auto& D = si_results_[ce].hamiltonian.dressing;
+            if (!D) continue;
+            std::vector<const double*> c, cb;
+            for (const auto& tg : solve_deck.targets) {
+                if (static_cast<size_t>(tg.cassette) != ce) continue;
+                c.push_back(tg.c.data());
+                cb.push_back(tg.c_bra.empty() ? tg.c.data() : tg.c_bra.data());
+            }
+            if (c.empty()) continue;
+            dress_resp[ce] = reks::dress_response(*D, static_cast<int>(c.size()), c.data(), cb.data());
+            dress_of[ce] = &dress_resp[ce];
+            if (reports(4)) {
+                const auto& live = dress_resp[ce].row_live;
+                outfile->Printf("       dressing response, cassette %zu: %zu columns, n_d %d, n_q %d, nnz(C) %zu, "
+                                "nnz(B) %zu, live dress rows %lld of %zu\n",
+                                ce, c.size(), dress_resp[ce].n_d, dress_resp[ce].n_q, D->C.nnz(), D->shared->B.nnz(),
+                                static_cast<long long>(std::count(live.begin(), live.end(), 1)), live.size());
+            }
+        }
+        dress_e0 = reks::cpreks::dress_e0_terms(fsys, sa_cassette_, dress_pps_config(), reel_);
+    }
+    const reks::cpreks::DressE0* dress_e0_ptr = si_dress_ ? &dress_e0 : nullptr;
+
     // The FON side of every solve column's RHS: Y, the relax multipliers y1 and the
     // relax forcing of Y's SA block. A residual column's Y is -w.
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
@@ -5657,11 +5678,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     const std::vector<double> dG_sa = reks::cpreks::relax_sa_rows(fsys, si_pools_, reel_);
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
         solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, dG_sa, reel_,
-        eri_pool, functional_->x_alpha(), std::move(pair_w));
+        eri_pool, functional_->x_alpha(), std::move(pair_w), &dress_of, dress_e0_ptr);
     _ss_gay.release();
 
-    // SI-state polarizer P: the final walk, the span kernel images, Lambda0 and the fold deck (its FON rows read
-    // the microstate Focks, its X assembly the SI pair slots of P's cassette, both released below).
+    // SI-state polarizer P: the final walk, the span kernel images, Lambda0 and the fold deck.
     reks::cpreks::PolarizerFoldInput fold_in;
     if (state_pol) {
         ScopedStage _ss_gpf(stage_bucket(), "grad_polarizer_setup");
@@ -5689,7 +5709,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             if (targets_of[ce].empty()) continue;
             std::vector<reks::cpreks::XResult> xs = reks::cpreks::assemble_X(
                 solve_deck, targets_of[ce], rot, si_cassettes_[ce], sa_cassette_,
-                si_results_[ce], reel_, cache, pol, Ncore_, active_mo_indices_, functional_->x_alpha());
+                si_results_[ce], reel_, cache, pol, Ncore_, active_mo_indices_, functional_->x_alpha(), nullptr,
+                dress_of[ce], dress_e0_ptr);
             for (size_t k = 0; k < targets_of[ce].size(); ++k)
                 xrs[targets_of[ce][k]] = std::move(xs[k]);
         }
@@ -5786,6 +5807,9 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                             si_pools_[s].K_indices.size(), n_sa_s, n_rx_s);
         }
         outfile->Printf("       rotation space pairs (Z dim): %d\n", rot.n());
+        outfile->Printf("       Fock carriers per solve column:");
+        for (const auto& x : xrs) outfile->Printf(" %zu", x.carriers.fock.size());
+        outfile->Printf("\n");
     }
 
     // SI-state polarizer: the rank-n_b correction of the operator and its FON Schur fold, once per run.

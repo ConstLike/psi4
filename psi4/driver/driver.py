@@ -640,9 +640,6 @@ def _reks_gradient_blockers(kwargs, is_sa):
             why.append(f"the environment term {term} (no response kernel)")
     if is_sa:
         return why
-    if core.get_option('SCF', 'SI_REKS_DH'):
-        why.append("SI_REKS_DH (no analytic response of the inter-geminal dressing)")
-        return why
     spec = core.get_option('SCF', 'REKS')
     # The unit list names the blob file, so a unit variant has to be probed
     # as itself; unset means every unit is a two-orbital electron geminal.
@@ -661,7 +658,8 @@ def _reks_gradient_blockers(kwargs, is_sa):
     if not catalog:
         n, m = (int(round(v)) for v in spec)
         spin = int(round(two_spin[0])) if len(two_spin) else n % 2
-        catalog = core.reks_si_grad_catalog_available(n, m, spin, units)
+        catalog = core.reks_si_grad_catalog_available(n, m, spin, units,
+                                                      dress=core.get_option('SCF', 'SI_REKS_DH'))
     # SI pool: unset option (and its alias) means the default pool
     # (one cassette of all configs); explicitly-set empty means SA-only.
     si_pool = True

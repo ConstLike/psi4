@@ -99,7 +99,10 @@ struct Dressing {
     /// densely over the columns of the Q blocks they reach and D_blk_c = W_c G W_c^T.
     static Dressing build(std::shared_ptr<const DressShared> shared, CsrMatrix C, const BlockedMatrix& layout);
 
-    /// Y[:, 0:nv] += D X (rows of stride ld; absolute: the elementwise bound |C| |B| |G| |B^T| |C^T| |X|).
+    /// The fold stages of D X (absolute: |C|, |B|, |G| and |X|), X rows of stride ldx, outputs nv columns:
+    ///   U = C^T X (n_d x nv),  Z = B^T U,  GZ = G Z (n_q x nv),  R = B GZ (n_d x nv; R may alias U).
+    void fold(int nv, int ldx, const double* X, double* U, double* Z, double* GZ, double* R, bool absolute) const;
+    /// Y[:, 0:nv] += D X = C R (rows of stride ld; absolute: the elementwise bound |C| |B| |G| |B^T| |C^T| |X|).
     void apply(int nv, int ld, const double* X, double* Y, bool absolute) const;
     /// Y += sign D_blk X (rows of stride ld), the in-block part of D.
     void apply_blocks(int nv, int ld, const double* X, double* Y, double sign) const;
@@ -108,6 +111,27 @@ struct Dressing {
     /// Longest rounding chain into one component of Y += D X (apply).
     double chain_length() const;
 };
+
+/// The folds of the dressing's response for nT targets of one cassette, target t with ket c_t and bra cb_t
+/// (cb_t = c_t for a state): columns k = 2 t (ket x = c_t) and 2 t + 1 (bra x = cb_t), innermost,
+///   u = C^T x,  z = G B^T u,  r = B z,  e[t] = -(z_{2t+1} . z_{2t}).
+/// With them d(cb^T D c) = sum dC[K,d] (cb_K r_d + c_K rb_d) + sum dB[d,q] (ub_d z_q + u_d zb_q)
+///   + sum_{q<q'} dH_QQ[q,q'] (zb_q z_q' + zb_q' z_q) + sum_q dE_q zb_q z_q + e dE0   (u, z, r: ket; ub, zb, rb: bra).
+/// row_live over the dress_hq rows [d; q]: B row d live when some u[d, :] != 0, H_QQ row n_d + q when some
+/// z[q, :] != 0; a dead row carries zero weight in every target.
+struct DressResponse {
+    int nT = 0;
+    int n_d = 0;
+    int n_q = 0;
+    std::vector<double> u;        ///< n_d x 2 nT
+    std::vector<double> r;        ///< n_d x 2 nT
+    std::vector<double> z;        ///< n_q x 2 nT
+    std::vector<double> e;        ///< nT
+    std::vector<char> row_live;   ///< n_d + n_q
+};
+
+/// The response folds of `D` for the targets (c[t], cb[t]), t < nT, each over the cassette's n configurations.
+DressResponse dress_response(const Dressing& D, int nT, const double* const* c, const double* const* cb);
 
 /// Attach a dressing to H: diag += d, blocks += D_blk (diagonal included, so the tiles keep matching diag).
 void attach_dressing(SIHamiltonian& H, std::shared_ptr<const Dressing> dressing);

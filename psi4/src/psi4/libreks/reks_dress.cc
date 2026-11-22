@@ -212,22 +212,61 @@ std::vector<double> Dressing::dense() const {
     return Dd;
 }
 
+void Dressing::fold(int nv, int ldx, const double* X, double* U, double* Z, double* GZ, double* R,
+                    bool absolute) const {
+    // U = C^T X, Z = B^T U, GZ = Q Z (Q = shared->q), R = B GZ; U, Z, GZ, R have stride nv.
+    csr_gather(Ct, nv, X, ldx, U, nv, false, absolute);
+    csr_gather(shared->Bt, nv, U, nv, Z, nv, false, absolute);
+    shared->q->apply(nv, Z, nv, GZ, nv, absolute);
+    csr_gather(shared->B, nv, GZ, nv, R, nv, false, absolute);
+}
+
 void Dressing::apply(int nv, int ld, const double* X, double* Y, bool absolute) const {
-    const CsrMatrix& B = shared->B;
-    const CsrMatrix& Bt = shared->Bt;
-    // U = C^T X, Z = B^T U, GZ = G Z, U = B GZ, Y += C U; intermediates n_d x nv and n_q x nv, stride nv.
-    const size_t nu = static_cast<size_t>(C.cols) * nv, nz = static_cast<size_t>(B.cols) * nv;
+    // fold (R into U), then Y += C U; intermediates n_d x nv and n_q x nv, stride nv.
+    const size_t nu = static_cast<size_t>(C.cols) * nv, nz = static_cast<size_t>(shared->B.cols) * nv;
     if (work_u.size() < nu) work_u.resize(nu);
     if (work_z.size() < nz) work_z.resize(nz);
     if (work_gz.size() < nz) work_gz.resize(nz);
     double* U = work_u.data();
-    double* Z = work_z.data();
-    double* GZ = work_gz.data();
-    csr_gather(Ct, nv, X, ld, U, nv, false, absolute);
-    csr_gather(Bt, nv, U, nv, Z, nv, false, absolute);
-    shared->q->apply(nv, Z, nv, GZ, nv, absolute);
-    csr_gather(B, nv, GZ, nv, U, nv, false, absolute);
+    fold(nv, ld, X, U, work_z.data(), work_gz.data(), U, absolute);
     csr_gather(C, nv, U, nv, Y, ld, true, absolute);
+}
+
+DressResponse dress_response(const Dressing& D, int nT, const double* const* c, const double* const* cb) {
+    DressResponse out;
+    const int n = D.C.rows;
+    const int nd = D.C.cols, nq = D.shared->B.cols;
+    const int nv = 2 * nT;
+    out.nT = nT;
+    out.n_d = nd;
+    out.n_q = nq;
+    out.u.assign(static_cast<size_t>(nd) * nv, 0.0);
+    out.r.assign(static_cast<size_t>(nd) * nv, 0.0);
+    out.z.assign(static_cast<size_t>(nq) * nv, 0.0);
+    out.e.assign(static_cast<size_t>(nT), 0.0);
+    out.row_live.assign(static_cast<size_t>(nd) + nq, 0);
+    if (nT == 0 || nq == 0) return out;
+    // X (n x 2 nT): column 2t = c_t, 2t + 1 = cb_t.
+    std::vector<double> X(static_cast<size_t>(n) * nv);
+    for (int i = 0; i < n; ++i)
+        for (int t = 0; t < nT; ++t) {
+            X[static_cast<size_t>(i) * nv + 2 * t] = c[t][i];
+            X[static_cast<size_t>(i) * nv + 2 * t + 1] = cb[t][i];
+        }
+    std::vector<double> Zq(static_cast<size_t>(nq) * nv);
+    D.fold(nv, nv, X.data(), out.u.data(), Zq.data(), out.z.data(), out.r.data(), false);
+    for (int q = 0; q < nq; ++q) {
+        const double* zq = out.z.data() + static_cast<size_t>(q) * nv;
+        for (int t = 0; t < nT; ++t) out.e[t] -= zq[2 * t + 1] * zq[2 * t];
+    }
+    auto any_nonzero = [nv](const double* row) {
+        for (int k = 0; k < nv; ++k)
+            if (row[k] != 0.0) return true;
+        return false;
+    };
+    for (int d = 0; d < nd; ++d) out.row_live[d] = any_nonzero(out.u.data() + static_cast<size_t>(d) * nv);
+    for (int q = 0; q < nq; ++q) out.row_live[nd + q] = any_nonzero(out.z.data() + static_cast<size_t>(q) * nv);
+    return out;
 }
 
 void Dressing::apply_blocks(int nv, int ld, const double* X, double* Y, double sign) const {
@@ -390,13 +429,16 @@ void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& ree
     const int64_t n_win = h.n_dress_factor_window;
     std::vector<uint8_t> used(static_cast<size_t>(n_win), 0);
     for (int64_t e = crp[k0]; e < crp[k1]; ++e) used[ce.at(e, 2)] = 1;
+    std::vector<double> fac;
+    studio::build_fon_cache(cp.factor, static_cast<int>(h.n_dress_factor), cp.fon_value, cp.fon_value_ref, fons,
+                            &f_interp, fac);
     studio::UninitVector<double> win(static_cast<size_t>(n_win));
 #pragma omp parallel for schedule(dynamic, 64)
     for (int64_t w = 0; w < n_win; ++w) {
         if (!used[w]) continue;
         const int64_t lo = cp.factor_window[w];
         win[w] = studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, lo,
-                                     static_cast<int>(cp.factor_window[w + 1] - lo), fons, &f_interp);
+                                     static_cast<int>(cp.factor_window[w + 1] - lo), fons, &f_interp, fac.data());
     }
     // C[k, d] = coeff * win[w] per stored entry of the sector's rows k.
 #pragma omp parallel for schedule(dynamic, 16)
