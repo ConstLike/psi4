@@ -110,25 +110,36 @@ struct OccupiedWindow {
     int n;
 };
 
-/// Functional-derivative slices (vmicro::KernelSlice order) at the base densities of
-/// distinct occupation-string pairs, one block-major slab per canonical key: key
-/// (occ_a, occ_b) over the n_p occupied columns with occ_a <= occ_b lexicographically;
-/// the mirror pair reads the same slab through vmicro::kernel_slice_mirror.
-struct MicrostateKernelMemo {
-    int nslices = 0;
-    size_t total_points = 0;
-    /// Slab offset of each grid block: nslices x (points before the block).
+/// Per-point functional values at the base densities of distinct occupation-string pairs,
+/// width doubles per point, one block-major record per canonical key: key (occ_a, occ_b)
+/// over the n_p occupied columns with occ_a <= occ_b lexicographically. Value f of a
+/// block's points sits at record(m) + block_offset[Q] + f x npoints.
+struct MemoTable {
+    int width = 0;
+    /// Record offset of each grid block: width x (points before the block).
     std::vector<size_t> block_offset;
-    std::map<std::pair<std::vector<double>, std::vector<double>>, int> key_slab;
-    /// n_slabs x slab_doubles, slab m at m * slab_doubles; uninitialized, every element read is written by compute_patterns first.
+    std::map<std::pair<std::vector<double>, std::vector<double>>, int> key_index;
+    /// n x record_doubles; uninitialized, every element read is written by compute_patterns first.
     studio::UninitVector<double> values;
-    size_t slab_doubles = 0;
-    int n_slabs = 0;
-    double* slab(int m) { return values.data() + (size_t)m * slab_doubles; }
-    const double* slab(int m) const { return values.data() + (size_t)m * slab_doubles; }
-    /// Slab of the (possibly mirrored) key, or -1 when it is not memoized; swapped
+    size_t record_doubles = 0;
+    int n = 0;
+    double* record(int m) { return values.data() + (size_t)m * record_doubles; }
+    const double* record(int m) const { return values.data() + (size_t)m * record_doubles; }
+    /// Record of the (possibly mirrored) key, or -1 when it is not stored; swapped
     /// reports whether the stored orientation is the mirror of (occ_a, occ_b).
     int find(const std::vector<double>& occ_a, const std::vector<double>& occ_b, bool& swapped) const;
+};
+
+/// Functional values of the post-SCF microstate sweeps on one MO basis: kernel holds the
+/// f_xc slices (vmicro::KernelSlice order; the mirror pair reads them through
+/// vmicro::kernel_slice_mirror), potential the first derivatives in potential_names order
+/// (V, V_RHO_A, V_RHO_B[, V_GAMMA_AA, V_GAMMA_AB, V_GAMMA_BB][, V_TAU_A, V_TAU_B]; the
+/// mirror pair reads V and V_GAMMA_AB in place and the A/B values exchanged). Either
+/// table may be empty.
+struct MicrostateKernelMemo {
+    size_t total_points = 0;
+    MemoTable kernel;
+    MemoTable potential;
 };
 
 /// One AO back-projection of the microstate MO sweep: V = sum_L (W_a[L] V_xc^L_alpha +
@@ -156,7 +167,8 @@ struct FockPattern {
 /// the MO class rows
 ///   rows[p][c][:]       = (Ca^T [0] Ca)[c][:]                 c < Ncore
 ///   rows[p][Ncore+i][:] = (Ca^T [1+i] Ca)[Ncore+i][:] + the carrier rows (FockPattern).
-/// memo holds the f_xc slabs of the memo keys that fit the budget (null when none fit).
+/// memo holds the f_xc kernel records and the potential records of the keys that fit the
+/// budget (null when neither table holds a key).
 struct PatternResult {
     std::vector<std::vector<SharedMatrix>> ao;
     std::vector<SharedMatrix> rows;
@@ -266,17 +278,19 @@ class MicrostateXC {
     /// is evaluated once per canonical key; the keys run in batches (the memo keys, the
     /// other keys of patterns without carriers, then the rest), each batch one
     /// block-outer sweep whose per-thread functional and coefficient tables hold as many
-    /// keys as key_budget_doubles allows (one at least). The sweep memoizes the f_xc
-    /// kernel slices (KernelSlice order) of the canonical keys of the set microstates with
-    /// memo_key_of_L > 0, higher value first (a key takes the highest of its microstates),
-    /// set order within a value, as many as fit memo_budget_doubles; every
-    /// other key is evaluated at first-derivative level only. LDA/GGA/MGGA; throws for
-    /// VV10. Prints one summary line for the memo and the batches.
+    /// keys as key_budget_doubles allows (one at least). The sweep memoizes, within
+    /// memo_budget_doubles and in this order, the f_xc kernel slices (KernelSlice order)
+    /// of the canonical keys of the set microstates with memo_key_of_L > 0, then the first
+    /// derivatives (potential_names order) of the keys with potential_key_of_L > 0 except
+    /// the memo_key_of_L keys that missed the kernel table; within a table higher value
+    /// first (a key takes the highest of its microstates), set order within a value. Keys
+    /// without kernel slices are evaluated at first-derivative level only. LDA/GGA/MGGA;
+    /// throws for VV10 and GRAC. Prints one summary line for the memo and the batches.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
-                                   const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
-                                   size_t key_budget_doubles);
+                                   const std::vector<char>& memo_key_of_L, const std::vector<char>& potential_key_of_L,
+                                   size_t memo_budget_doubles, size_t key_budget_doubles);
 
-    /// f_xc kernel memo slabs (PatternResult::memo).
+    /// Post-SCF functional-value memo (PatternResult::memo).
     void set_kernel_memo(std::shared_ptr<MicrostateKernelMemo> memo) { kernel_memo_ = std::move(memo); }
     const std::shared_ptr<MicrostateKernelMemo>& kernel_memo() const { return kernel_memo_; }
 
@@ -298,10 +312,11 @@ class MicrostateXC {
     /// grid: basis-function derivatives plus the grid response (partition-weight
     /// derivatives and rigid translation of every point with its parent atom), energy
     /// and response terms for LDA/GGA/MGGA.
-    /// Every canonical key in use is evaluated at first-derivative level per block; the
-    /// kernel slices of the response come from memo (may be null or partial) where the
-    /// key has a slab and are evaluated at deriv 2 otherwise. Throws for VV10 and for
-    /// non-C1 symmetry. Fills gradient_split().
+    /// Per canonical key in use: a key some target responds on without memo kernel slices
+    /// is evaluated at deriv 2 per block; every other key reads its first derivatives from
+    /// the memo potential table where it has a record and is evaluated at deriv 1
+    /// otherwise, and its kernel slices from the memo kernel table (memo may be null or
+    /// partial). Throws for VV10, GRAC and non-C1 symmetry. Fills gradient_split().
     std::vector<SharedMatrix> compute_gradient(const MicrostateSet& set, const std::vector<GradientTarget>& targets,
                                                const MicrostateKernelMemo* memo);
 

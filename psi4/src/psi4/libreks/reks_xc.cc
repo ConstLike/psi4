@@ -226,17 +226,32 @@ SetView view_set(const MicrostateSet& set, int nbf, const std::vector<char>* use
     return v;
 }
 
-/// Preconditions of every microstate sweep: C1 symmetry of the MO basis, no VV10.
+/// Preconditions of every microstate sweep: C1 symmetry of the MO basis, no VV10, no GRAC
+/// (its shift enters the first derivatives of a deriv-1 call only).
 void check_functional(const SuperFunctional& functional, const SharedMatrix& Ca, const char* who) {
     if (Ca && Ca->nirrep() != 1) throw PSIEXCEPTION(std::string(who) + ": symmetry not supported; REKS runs C1.");
     if (functional.needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
+    if (functional.needs_grac()) throw PSIEXCEPTION(std::string(who) + ": GRAC not supported.");
 }
 
-/// A memo handed to a sweep must have been built on this grid and functional.
-void check_memo(const MicrostateKernelMemo* memo, size_t nblocks, int nslices, const char* who) {
-    if (memo && memo->block_offset.size() != nblocks)
+/// First derivatives of a functional call per (alpha, beta) pair, in memo potential order.
+std::vector<const char*> potential_names(int ansatz) {
+    std::vector<const char*> names = {"V", "V_RHO_A", "V_RHO_B"};
+    if (ansatz >= 1) names.insert(names.end(), {"V_GAMMA_AA", "V_GAMMA_AB", "V_GAMMA_BB"});
+    if (ansatz >= 2) names.insert(names.end(), {"V_TAU_A", "V_TAU_B"});
+    return names;
+}
+
+/// Values of potential_names: 3 (LDA), 6 (GGA), 8 (meta-GGA).
+int potential_value_count(int ansatz) { return (ansatz >= 2) ? 8 : (ansatz >= 1) ? 6 : 3; }
+
+/// A memo handed to a sweep must have been built on this grid and functional: both tables
+/// laid out over every block with the functional's widths.
+void check_memo(const MicrostateKernelMemo* memo, size_t nblocks, int ansatz, const char* who) {
+    if (!memo) return;
+    if (memo->kernel.block_offset.size() != nblocks || memo->potential.block_offset.size() != nblocks)
         throw PSIEXCEPTION(std::string(who) + ": the memo does not match this grid.");
-    if (memo && memo->nslices != nslices)
+    if (memo->kernel.width != kernel_slice_count(ansatz) || memo->potential.width != potential_value_count(ansatz))
         throw PSIEXCEPTION(std::string(who) + ": the memo does not match this functional.");
 }
 
@@ -416,22 +431,31 @@ std::vector<OutputRoute> kernel_slice_routes(int nslices, const std::vector<doub
     return routes;
 }
 
-/// Routes of the first derivatives V_RHO_A, V_RHO_B, for GGA V_GAMMA_AA/AB/BB and for
-/// meta-GGA V_TAU_A/B into slices 0.. of every pair's region: the potential inputs of one
-/// (alpha, beta) pair.
+/// Routes of the first derivatives (potential_names) into slices 0.. of every pair's region:
+/// the memo potential record layout.
 std::vector<OutputRoute> potential_routes(int ansatz, const std::vector<double*>& base) {
-    std::vector<OutputRoute> routes = {{"V_RHO_A", 0, &base}, {"V_RHO_B", 1, &base}};
-    if (ansatz >= 1) routes.insert(routes.end(), {{"V_GAMMA_AA", 2, &base}, {"V_GAMMA_AB", 3, &base},
-                                                  {"V_GAMMA_BB", 4, &base}});
-    if (ansatz >= 2) routes.insert(routes.end(), {{"V_TAU_A", 5, &base}, {"V_TAU_B", 6, &base}});
+    const std::vector<const char*> names = potential_names(ansatz);
+    std::vector<OutputRoute> routes(names.size());
+    for (size_t r = 0; r < names.size(); ++r) routes[r] = {names[r], static_cast<int>(r), &base};
     return routes;
 }
 
-/// Slices of potential_routes: 2 (LDA), 5 (GGA), 7 (meta-GGA).
-int potential_value_count(int ansatz) { return (ansatz >= 2) ? 7 : (ansatz >= 1) ? 5 : 2; }
+/// The strings of the pairs a and b, sorted and distinct: the rows of the exchange table
+/// the pairs read.
+std::vector<int> pair_strings(const std::vector<std::pair<int, int>>& a, const std::vector<std::pair<int, int>>& b) {
+    std::vector<int> ids;
+    for (const auto* pairs : {&a, &b})
+        for (const auto& pr : *pairs) {
+            ids.push_back(pr.first);
+            ids.push_back(pr.second);
+        }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
 
-/// Kernel source of one key in use: a memo slab (possibly through the mirror) or an
-/// on-the-fly slot evaluated per block.
+/// Kernel source of one key in use: a memo kernel record (possibly through the mirror) or
+/// an on-the-fly slot evaluated per block.
 struct KeyRef {
     int slab = -1;
     int eval = -1;
@@ -452,7 +476,7 @@ std::vector<KeyRef> resolve_keys(const SetView& v, const MicrostateKernelMemo* m
         key_ref[k].swapped = swapped;
         if (memo) {
             bool mirror = false;
-            key_ref[k].slab = memo->find(v.string_occ[c.first], v.string_occ[c.second], mirror);
+            key_ref[k].slab = memo->kernel.find(v.string_occ[c.first], v.string_occ[c.second], mirror);
             if (key_ref[k].slab >= 0 && mirror)
                 throw PSIEXCEPTION(std::string(who) + ": memo key orientation is not canonical.");
         }
@@ -824,11 +848,10 @@ MicrostateSet cassette_microstate_set(const studio::Cassette& cassette, SharedMa
     return set;
 }
 
-int MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b,
-                               bool& swapped) const {
+int MemoTable::find(const std::vector<double>& occ_a, const std::vector<double>& occ_b, bool& swapped) const {
     swapped = !(occ_a <= occ_b);
-    const auto it = swapped ? key_slab.find({occ_b, occ_a}) : key_slab.find({occ_a, occ_b});
-    return it == key_slab.end() ? -1 : it->second;
+    const auto it = swapped ? key_index.find({occ_b, occ_a}) : key_index.find({occ_a, occ_b});
+    return it == key_index.end() ? -1 : it->second;
 }
 
 // Weighted potential patterns. On a block the potential of (L, s) is V^s_L = phi^T T + T^T phi
@@ -854,7 +877,8 @@ int MicrostateKernelMemo::find(const std::vector<double>& occ_a, const std::vect
 // The canonical keys run in batches, each a sweep over the grid with the CW columns of its
 // keys and the rows of the patterns that weight one of them.
 PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
-                                             const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
+                                             const std::vector<char>& memo_key_of_L,
+                                             const std::vector<char>& potential_key_of_L, size_t memo_budget_doubles,
                                              size_t key_budget_doubles) {
     const char* who = "MicrostateXC::compute_patterns";
     check_functional(*functional_, set.Ca, who);
@@ -874,8 +898,8 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
     const size_t nblocks = grid_->blocks().size();
-    if ((int)memo_key_of_L.size() != n_micro)
-        throw PSIEXCEPTION(std::string(who) + ": memo_key_of_L must flag every set microstate.");
+    if ((int)memo_key_of_L.size() != n_micro || (int)potential_key_of_L.size() != n_micro)
+        throw PSIEXCEPTION(std::string(who) + ": memo_key_of_L and potential_key_of_L must flag every set microstate.");
 
     // Outputs per pattern; pairs[p]: the active sets are the symmetric pairs (a pattern
     // with carriers), nset[p]: the coefficient sets (core, then active classes or pairs).
@@ -919,37 +943,40 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         }
     }
     for (int L = 0; L < n_micro; ++L)
-        if (memo_key_of_L[L]) L_on[L] = 1;
+        if (memo_key_of_L[L] || potential_key_of_L[L]) L_on[L] = 1;
     if (npat == 0 || n_micro == 0) return out;
     const SetView v = view_set(set, nbf_, &L_on, who);
     if (v.L_use.empty()) return out;
 
-    // Memo keys: the canonical keys of the flagged microstates by rank, as many as fit the
-    // budget; the mirror of a stored key reads the same slab.
+    // Memo tables: the canonical keys of the flagged microstates by rank, as many as fit the
+    // budget, the kernel table first and the potential table in the rest; the mirror of a
+    // stored key reads the same record.
     auto memo = std::make_shared<MicrostateKernelMemo>();
-    memo->nslices = nslices;
-    memo->block_offset.resize(nblocks);
+    memo->kernel.width = nslices;
+    memo->potential.width = ne;
+    memo->kernel.block_offset.resize(nblocks);
+    memo->potential.block_offset.resize(nblocks);
     for (size_t Q = 0; Q < nblocks; ++Q) {
-        memo->block_offset[Q] = nslices * memo->total_points;
+        memo->kernel.block_offset[Q] = nslices * memo->total_points;
+        memo->potential.block_offset[Q] = ne * memo->total_points;
         memo->total_points += static_cast<size_t>(grid_->blocks()[Q]->npoints());
     }
-    const size_t slab_doubles = nslices * memo->total_points;
-    // Rank of a canonical key = the highest memo_key_of_L of its microstates; higher rank
-    // first, set order within a rank.
-    std::vector<std::pair<int, int>> canon;
-    {
+    // Canonical keys of the microstates with key_of_L > 0 by rank: a key takes the highest
+    // key_of_L of its microstates; higher rank first, set order within a rank.
+    auto ranked_keys = [&v](const std::vector<char>& key_of_L) {
+        std::vector<std::pair<int, int>> canon;
         std::unordered_map<int64_t, size_t> at;
         std::vector<char> rank;
         for (int L : v.L_use) {
-            if (!memo_key_of_L[L]) continue;
+            if (!key_of_L[L]) continue;
             bool swapped = false;
             const auto c = v.canonical(v.key_of[L], swapped);
             const auto [it, fresh] = at.emplace(v.pair_code(c), canon.size());
             if (fresh) {
                 canon.push_back(c);
-                rank.push_back(memo_key_of_L[L]);
+                rank.push_back(key_of_L[L]);
             } else {
-                rank[it->second] = std::max(rank[it->second], memo_key_of_L[L]);
+                rank[it->second] = std::max(rank[it->second], key_of_L[L]);
             }
         }
         std::vector<size_t> order(canon.size());
@@ -957,20 +984,41 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         std::stable_sort(order.begin(), order.end(), [&rank](size_t a, size_t b) { return rank[a] > rank[b]; });
         std::vector<std::pair<int, int>> ranked(canon.size());
         for (size_t j = 0; j < order.size(); ++j) ranked[j] = canon[order[j]];
-        canon = std::move(ranked);
-    }
+        return ranked;
+    };
+    // Stores the leading keys of the table that fit budget_doubles; keys keeps them.
+    auto fill_table = [&](MemoTable& tab, std::vector<std::pair<int, int>>& keys, size_t budget_doubles) {
+        tab.record_doubles = tab.width * memo->total_points;
+        const size_t n_fit = tab.record_doubles ? budget_doubles / tab.record_doubles : keys.size();
+        keys.resize(std::min(keys.size(), n_fit));
+        tab.n = static_cast<int>(keys.size());
+        tab.values.resize(keys.size() * tab.record_doubles);
+        for (size_t m = 0; m < keys.size(); ++m)
+            tab.key_index[{v.string_occ[keys[m].first], v.string_occ[keys[m].second]}] = static_cast<int>(m);
+    };
+    std::vector<std::pair<int, int>> canon = ranked_keys(memo_key_of_L);
     const size_t n_flagged = canon.size();
-    const size_t n_fit = slab_doubles ? memo_budget_doubles / slab_doubles : n_flagged;
-    const size_t n_memo = std::min(n_flagged, n_fit);
-    canon.resize(n_memo);
-    if (n_memo) {
-        memo->slab_doubles = slab_doubles;
-        memo->n_slabs = static_cast<int>(n_memo);
-        memo->values.resize(n_memo * slab_doubles);
-        for (size_t m = 0; m < n_memo; ++m)
-            memo->key_slab[{v.string_occ[canon[m].first], v.string_occ[canon[m].second]}] = static_cast<int>(m);
-        out.memo = memo;
-    }
+    std::vector<int64_t> kernel_miss(n_flagged);
+    for (size_t m = 0; m < n_flagged; ++m) kernel_miss[m] = v.pair_code(canon[m]);
+    fill_table(memo->kernel, canon, memo_budget_doubles);
+    const size_t n_memo = canon.size();
+    // A key that missed the kernel table gets no potential record: it is evaluated at deriv 2.
+    kernel_miss.erase(kernel_miss.begin(), kernel_miss.begin() + n_memo);
+    std::sort(kernel_miss.begin(), kernel_miss.end());
+    std::vector<std::pair<int, int>> pot_keys = ranked_keys(potential_key_of_L);
+    pot_keys.erase(std::remove_if(pot_keys.begin(), pot_keys.end(),
+                                  [&](const std::pair<int, int>& c) {
+                                      return std::binary_search(kernel_miss.begin(), kernel_miss.end(),
+                                                                v.pair_code(c));
+                                  }),
+                   pot_keys.end());
+    const size_t n_pot_flagged = pot_keys.size();
+    fill_table(memo->potential, pot_keys, memo_budget_doubles - n_memo * memo->kernel.record_doubles);
+    const size_t n_pot = pot_keys.size();
+    // Potential record of a canonical pair by pair_code.
+    std::unordered_map<int64_t, int> pot_record;
+    for (size_t m = 0; m < n_pot; ++m) pot_record.emplace(v.pair_code(pot_keys[m]), static_cast<int>(m));
+    if (n_memo || n_pot) out.memo = memo;
 
     // Canonical pairs in use: the memo keys (deriv 2), then the on-the-fly ones (deriv 1),
     // first those of a microstate that a pattern without carriers weights or the memo flags.
@@ -1004,6 +1052,12 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const int n_canon = static_cast<int>(n_memo) + n_eval;
     std::vector<std::pair<int, int>> canon_all = canon;
     canon_all.insert(canon_all.end(), eval_pairs.begin(), eval_pairs.end());
+    // Potential record of every canonical pair u (-1: none).
+    std::vector<int> pot_of_u(n_canon, -1);
+    for (int u = 0; u < n_canon; ++u) {
+        const auto it = pot_record.find(v.pair_code(canon_all[u]));
+        if (it != pot_record.end()) pot_of_u[u] = it->second;
+    }
     // Canonical index u of a microstate's key (every microstate of the view has one).
     auto key_u = [&](int L) {
         const KeyRef& kr = key_ref[v.key_of[L]];
@@ -1039,10 +1093,12 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     out.batches = n_batches;
     out.keys = n_canon;
     if (reks::report::reports(4))
-        outfile->Printf("       CP-REKS f_xc memo: %zu of %zu keys, %.2f GiB; %d on-the-fly keys, %d patterns "
+        outfile->Printf("       CP-REKS f_xc memo: %zu of %zu keys, %.2f GiB; potential memo: %zu of %zu keys, "
+                        "%.2f GiB; %d on-the-fly keys, %d patterns "
                         "(%zu microstates, %d strings); %d key batches of <= %d keys; %zu carriers (%zu on "
                         "unweighted microstates), %.1f of %d pair entries nonzero per carrier\n",
-                        n_memo, n_flagged, 8.0 * n_memo * slab_doubles / 1073741824.0, n_eval, npat,
+                        n_memo, n_flagged, 8.0 * memo->kernel.values.size() / 1073741824.0, n_pot, n_pot_flagged,
+                        8.0 * memo->potential.values.size() / 1073741824.0, n_eval, npat,
                         v.L_use.size(), v.n_strings, n_batches, nk_max, out.carriers, n_car_unweighted,
                         out.carriers ? (double)out.carrier_nnz / out.carriers : 0.0, npair);
     const int chunk = batch_chunk(n_eval_max, max_points);
@@ -1094,9 +1150,10 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     std::vector<double> wrows(any_rows ? (size_t)npat * n_p * nbf_ : 0, 0.0);
     std::vector<std::mutex> row_lock(npat);
 
-    // Per-thread output routes: the memo keys write their kernel slices into the slab and
-    // their first derivatives into the eval slab, the on-the-fly keys only the latter. The
-    // clocks of the thread workers start from zero for this sweep.
+    // Per-thread output routes: the kernel memo keys write their kernel slices into their
+    // kernel record; every key writes its first derivatives into its potential record when
+    // it has one, else into its region of the eval slab. The clocks of the thread workers
+    // start from zero for this sweep.
     std::vector<std::vector<double*>> memo_dst_t(num_threads_, std::vector<double*>(n_memo_max)),
         eval_dst_memo_t(num_threads_, std::vector<double*>(n_memo_max)),
         eval_dst_t(num_threads_, std::vector<double*>(n_eval_max));
@@ -1129,13 +1186,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
         eval_b.assign(canon_all.begin() + u0 + nm_b, canon_all.begin() + u1);
         // The strings of the batch's keys, the only string densities and rows of the
         // exchange table they read.
-        x_ids.clear();
-        for (int u = u0; u < u1; ++u) {
-            x_ids.push_back(canon_all[u].first);
-            x_ids.push_back(canon_all[u].second);
-        }
-        std::sort(x_ids.begin(), x_ids.end());
-        x_ids.erase(std::unique(x_ids.begin(), x_ids.end()), x_ids.end());
+        x_ids = pair_strings(memo_b, eval_b);
         const int chunk_b = batch_chunk(ne_b, max_points);
         const int chunk_memo_b = batch_chunk(nm_b, max_points);
         const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
@@ -1167,7 +1218,10 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             nrow += nset[p];
             pats.push_back(p);
         }
-        if (pats.empty() && nm_b == 0) continue;
+        // A batch without patterns is swept for the memo records of its keys alone.
+        const bool stores = nm_b > 0 || std::any_of(pot_of_u.begin() + u0, pot_of_u.begin() + u1,
+                                                    [](int r) { return r >= 0; });
+        if (pats.empty() && !stores) continue;
         const bool rows_b = std::any_of(pats.begin(), pats.end(), [&](int p) { return !patterns[p].ao; });
 
         // Class weights CW[(p, set)][(u - u0, s)] over the batch's canonical pairs u and
@@ -1265,11 +1319,17 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                 double** chix = b.chix;
                 double** chiy = b.chiy;
                 double** chiz = b.chiz;
+                // First derivatives of batch key j: its potential record or its eval slab region.
+                auto potential_dst = [&](int j) {
+                    const int r = pot_of_u[u0 + j];
+                    return (r >= 0) ? memo->potential.record(r) + memo->potential.block_offset[Q]
+                                    : ts.eval_slab.data() + (size_t)j * ne * npoints;
+                };
                 for (int m = 0; m < nm_b; ++m) {
-                    memo_dst[m] = memo->slab(u0 + m) + memo->block_offset[Q];
-                    eval_dst_memo[m] = ts.eval_slab.data() + (size_t)m * ne * npoints;
+                    memo_dst[m] = memo->kernel.record(u0 + m) + memo->kernel.block_offset[Q];
+                    eval_dst_memo[m] = potential_dst(m);
                 }
-                for (int e = 0; e < ne_b; ++e) eval_dst[e] = ts.eval_slab.data() + (size_t)(nm_b + e) * ne * npoints;
+                for (int e = 0; e < ne_b; ++e) eval_dst[e] = potential_dst(nm_b + e);
                 if (xs) {
                     xs->set_block(npoints);
                     evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs, &x_ids);
@@ -1283,14 +1343,16 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                 // 0.5 w v_rho^s, a = w vec^s, a_t = w v_tau^s (meta-GGA), rows (u - u0, s) of S.
                 mark = std::chrono::steady_clock::now();
                 for (int j = 0; j < nk; ++j) {
-                    const double* vals = ts.eval_slab.data() + (size_t)j * ne * npoints;
+                    // potential_names order: V, V_RHO_A/B at 1 + s, V_GAMMA_AA/AB/BB at 3..5,
+                    // V_TAU_A/B at 6 + s.
+                    const double* vals = (j < nm_b) ? eval_dst_memo[j] : eval_dst[j - nm_b];
                     for (int s = 0; s < 2; ++s) {
                         double* a0 = S + (size_t)(2 * j + s) * cls_stride;
-                        const double* vr = vals + (size_t)s * npoints;
+                        const double* vr = vals + (size_t)(1 + s) * npoints;
                         for (int P = 0; P < npoints; ++P) a0[P] = 0.5 * w[P] * vr[P];
                         if (ansatz < 2) continue;
                         double* at = a0 + 4 * (size_t)max_points;
-                        const double* vt = vals + (size_t)(5 + s) * npoints;
+                        const double* vt = vals + (size_t)(6 + s) * npoints;
                         for (int P = 0; P < npoints; ++P) at[P] = w[P] * vt[P];
                     }
                     if (ansatz < 1) continue;
@@ -1302,8 +1364,8 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                         va[d] = S + (size_t)(2 * j) * cls_stride + (size_t)(1 + d) * max_points;
                         vb[d] = S + (size_t)(2 * j + 1) * cls_stride + (size_t)(1 + d) * max_points;
                     }
-                    potential_gradient_vectors(npoints, vals + 2 * (size_t)npoints, vals + 3 * (size_t)npoints,
-                                               vals + 4 * (size_t)npoints, rho_a, rho_b, va, vb);
+                    potential_gradient_vectors(npoints, vals + 3 * (size_t)npoints, vals + 4 * (size_t)npoints,
+                                               vals + 5 * (size_t)npoints, rho_a, rho_b, va, vb);
                     for (int d = 0; d < 3; ++d)
                         for (int P = 0; P < npoints; ++P) {
                             va[d][P] *= w[P];
@@ -1455,7 +1517,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     rows.assign(ncols, nullptr);
     for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", win_n, nmo);
     if (ncols == 0 || n_micro == 0) return;
-    check_memo(memo, nblocks, nslices, who);
+    check_memo(memo, nblocks, ansatz, who);
 
     // Column payloads; only the microstates some column uses are resolved and visited.
     std::vector<char> has_Z(ncols, 0);
@@ -1474,13 +1536,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const int n_eval = static_cast<int>(eval_pairs.size());
     const int chunk = batch_chunk(n_eval, max_points);
     // The strings of the on-the-fly keys, the only rows of the exchange table they read.
-    std::vector<int> x_ids;
-    for (const auto& pr : eval_pairs) {
-        x_ids.push_back(pr.first);
-        x_ids.push_back(pr.second);
-    }
-    std::sort(x_ids.begin(), x_ids.end());
-    x_ids.erase(std::unique(x_ids.begin(), x_ids.end()), x_ids.end());
+    const std::vector<int> x_ids = pair_strings(eval_pairs, {});
     const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
 
     ResponseScratch::Shape shape;
@@ -1676,7 +1732,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
                 for (int j = carriers.ranges[ri].first; j < carriers.ranges[ri].second; ++j) {
                     const int L = v.L_use[j];
                     const KeyRef& kr = key_ref[v.key_of[L]];
-                    const double* kbase = (kr.slab >= 0) ? memo->slab(kr.slab) + memo->block_offset[Q]
+                    const double* kbase = (kr.slab >= 0) ? memo->kernel.record(kr.slab) + memo->kernel.block_offset[Q]
                                                          : ts.eval_slab.data() + (size_t)kr.eval * nslices * npoints;
                     for (int s = 0; s < nslices; ++s)
                         kslice[s] = kbase + (size_t)(kr.swapped ? kernel_slice_mirror(s) : s) * npoints;
@@ -1803,10 +1859,11 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
 // once, against the per-target integrand sum_L C_eff e_L + zkI, and the rigid
 // translation as minus the per-point row sums of the same contractions, binned to
 // the point's parent atom.
-// The functional is evaluated once per canonical key (the mirror microstate reads the
+// The functional values come once per canonical key (the mirror microstate reads the
 // first derivatives with the spins exchanged and the kernel slices through
-// kernel_slice_mirror): at deriv 1 for every key, except the keys without a memo slab
-// on which some target responds, whose kernel slices come from a deriv-2 call.
+// kernel_slice_mirror): the keys without memo kernel slices on which some target responds
+// from a deriv-2 call, the other keys' first derivatives from their memo potential record,
+// else from a deriv-1 call, and their kernel slices from the memo kernel record.
 std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& set,
                                                          const std::vector<GradientTarget>& targets,
                                                          const MicrostateKernelMemo* memo) {
@@ -1866,17 +1923,16 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
 
     // Functional outputs per canonical pair on a block: the first derivatives of every
     // pair, then for the deriv-2 pairs the kernel slices in KernelSlice order.
-    std::vector<const char*> names = {"V", "V_RHO_A", "V_RHO_B"};
-    if (ansatz >= 1) names.insert(names.end(), {"V_GAMMA_AA", "V_GAMMA_AB", "V_GAMMA_BB"});
-    if (ansatz >= 2) names.insert(names.end(), {"V_TAU_A", "V_TAU_B"});
-    const int ne1 = static_cast<int>(names.size());
+    const int ne1 = potential_value_count(ansatz);
     const int nslices = kernel_slice_count(ansatz);
     const int nval = ne1 + nslices;
-    check_memo(memo, nblocks, nslices, who);
+    check_memo(memo, nblocks, ansatz, who);
 
-    // Canonical pairs: the memoized ones (one per slab) and the pairs no target responds
-    // on are evaluated at deriv 1, the rest at deriv 2. Per key: its region in vals1 or
-    // vals2, its slab, and whether it is the mirror of the canonical orientation.
+    // Canonical pairs: a pair some target responds on without memo kernel slices is
+    // evaluated at deriv 2; every other pair reads its first derivatives from its memo
+    // potential record, or is evaluated at deriv 1 without one. Per key: its region in vals1
+    // or vals2, its kernel record, its potential record, and whether it is the mirror of the
+    // canonical orientation.
     std::vector<std::pair<int, int>> eval_pairs;
     const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
     const int n_keys = static_cast<int>(v.keys.size());
@@ -1884,55 +1940,66 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     for (int L : v.L_use)
         for (int t = 0; t < ntargets; ++t)
             if (pair_on[t][L]) key_responds[v.key_of[L]] = 1;
+    // On-the-fly pairs some target responds on through either orientation.
     std::vector<char> eval_responds(eval_pairs.size(), 0);
     for (int k = 0; k < n_keys; ++k)
         if (key_ref[k].slab < 0 && key_responds[k]) eval_responds[key_ref[k].eval] = 1;
-    std::vector<std::pair<int, int>> d1_pairs, d2_pairs;
-    std::vector<int> d1_of_slab(memo ? memo->n_slabs : 0, -1);
-    std::vector<int> d1_of_eval(eval_pairs.size(), -1), d2_of_eval(eval_pairs.size(), -1);
-    for (int k = 0; k < n_keys; ++k) {
-        const int slab = key_ref[k].slab;
-        if (slab < 0 || d1_of_slab[slab] >= 0) continue;
-        bool swapped = false;
-        d1_of_slab[slab] = static_cast<int>(d1_pairs.size());
-        d1_pairs.push_back(v.canonical(k, swapped));
-    }
-    for (int e = 0; e < (int)eval_pairs.size(); ++e) {
-        if (eval_responds[e]) {
-            d2_of_eval[e] = static_cast<int>(d2_pairs.size());
-            d2_pairs.push_back(eval_pairs[e]);
-        } else {
-            d1_of_eval[e] = static_cast<int>(d1_pairs.size());
-            d1_pairs.push_back(eval_pairs[e]);
-        }
-    }
     struct KeySource {
         int d1 = -1;
         int d2 = -1;
         int slab = -1;
+        int rec = -1;
         bool swapped = false;
     };
+    // Source of every canonical pair, kernel record m at slot m and on-the-fly pair e at
+    // n_slab + e, set by the first key that reaches it; every key copies its pair's source.
+    const int n_slab = memo ? memo->kernel.n : 0;
+    std::vector<KeySource> pair_src(n_slab + eval_pairs.size());
+    std::vector<char> placed(pair_src.size(), 0);
     std::vector<KeySource> key_src(n_keys);
+    std::vector<std::pair<int, int>> d1_pairs, d2_pairs;
+    int n_rec = 0;
     for (int k = 0; k < n_keys; ++k) {
         const KeyRef& kr = key_ref[k];
-        key_src[k].slab = kr.slab;
-        key_src[k].swapped = kr.swapped;
-        if (kr.slab >= 0) {
-            key_src[k].d1 = d1_of_slab[kr.slab];
-        } else {
-            key_src[k].d1 = d1_of_eval[kr.eval];
-            key_src[k].d2 = d2_of_eval[kr.eval];
+        const size_t slot = (kr.slab >= 0) ? (size_t)kr.slab : n_slab + (size_t)kr.eval;
+        KeySource& ps = pair_src[slot];
+        if (!placed[slot]) {
+            placed[slot] = 1;
+            bool swapped = false;
+            const auto c = v.canonical(k, swapped);
+            ps.slab = kr.slab;
+            const bool d2 = kr.slab < 0 && eval_responds[kr.eval];
+            if (memo && !d2) {
+                bool mirror = false;
+                ps.rec = memo->potential.find(v.string_occ[c.first], v.string_occ[c.second], mirror);
+                if (ps.rec >= 0 && mirror)
+                    throw PSIEXCEPTION(std::string(who) + ": memo key orientation is not canonical.");
+            }
+            if (ps.rec >= 0) {
+                ++n_rec;
+            } else if (d2) {
+                ps.d2 = static_cast<int>(d2_pairs.size());
+                d2_pairs.push_back(c);
+            } else {
+                ps.d1 = static_cast<int>(d1_pairs.size());
+                d1_pairs.push_back(c);
+            }
         }
+        key_src[k] = ps;
+        key_src[k].swapped = kr.swapped;
     }
     const int n_d1 = static_cast<int>(d1_pairs.size());
     const int n_d2 = static_cast<int>(d2_pairs.size());
     if (reks::report::reports(4))
         outfile->Printf("       XC gradient sweep: %d microstates, %d strings, %d keys at deriv 1, %d at deriv 2, "
-                        "%d memo slabs\n",
-                        n_use, v.n_strings, n_d1, n_d2, memo ? memo->n_slabs : 0);
+                        "%d from potential records; %d kernel and %d potential memo records\n",
+                        n_use, v.n_strings, n_d1, n_d2, n_rec, memo ? memo->kernel.n : 0,
+                        memo ? memo->potential.n : 0);
     const int chunk_d1 = batch_chunk(n_d1, max_points);
     const int chunk_d2 = batch_chunk(n_d2, max_points);
-    const int chunk_x = batch_chunk(v.n_strings, max_points);
+    // The strings of the evaluated pairs, the only rows of the exchange table they read.
+    const std::vector<int> x_ids = pair_strings(d1_pairs, d2_pairs);
+    const int chunk_x = batch_chunk(static_cast<int>(x_ids.size()), max_points);
     const int nb = basis_channel_count(ansatz);    // chi, lam: value (+ x, y, z)
     const int ngD = coef_channel_count(ansatz);    // base-density family: S, Vx, Vy, Vz (+ Tau)
     const int ngP = coef_channel_count(ansatz);    // response-density family: S, Vx, Vy, Vz (+ Tau)
@@ -2022,11 +2089,12 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         for (int th = 0; th < num_threads_; ++th) {
             auto& ts = sc.threads[th];
             // With the exchange split off, the pair workers evaluate the correlation part
-            // and the exchange worker every string at the sweep's highest derivative.
+            // and the exchange worker the strings of the evaluated pairs at the sweep's
+            // highest derivative.
             SuperFunctional& pair_functional = split_exchange() ? *c_functional_ : *functional_;
             if (n_d1) ts.kw_d1.build(pair_functional, ansatz, 1, chunk_d1 * max_points);
             if (n_d2) ts.kw_d2.build(pair_functional, ansatz, 2, chunk_d2 * max_points);
-            if (split_exchange())
+            if (split_exchange() && (n_d1 || n_d2))
                 build_exchange_strings(*x_functional_, ansatz, n_d2 ? 2 : 1, v.n_strings, max_points, ts.kw_x,
                                        ts.xstrings);
         }
@@ -2148,11 +2216,8 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
         kw_x.reset_clock();
         ExchangeStrings* xs = ts.xstrings.get();
         std::vector<double*> dst_d1(n_d1), dst_d2(n_d2);
-        std::vector<OutputRoute> routes_d1(ne1), routes_d2(ne1);
-        for (int r = 0; r < ne1; ++r) {
-            routes_d1[r] = {names[r], r, &dst_d1};
-            routes_d2[r] = {names[r], r, &dst_d2};
-        }
+        const std::vector<OutputRoute> routes_d1 = potential_routes(ansatz, dst_d1);
+        std::vector<OutputRoute> routes_d2 = potential_routes(ansatz, dst_d2);
         for (int s = 0; s < nslices; ++s) routes_d2.push_back({kernel_slice_name(s), ne1 + s, &dst_d2});
         const double* kslice[kNumKernelSlices] = {nullptr};
         // Packed active products of the block [npk][ngR][npoints]; per microstate range the
@@ -2223,7 +2288,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             for (int j = 0; j < n_d2; ++j) dst_d2[j] = ts.vals2.data() + (size_t)j * nval * npoints;
             if (xs) {
                 xs->set_block(npoints);
-                evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs);
+                evaluate_strings(kw_x, chunk_x, npoints, ansatz, sd, *xs, &x_ids);
             }
             if (n_d1) evaluate_string_pairs(kw_d1, chunk_d1, npoints, ansatz, d1_pairs, sd, routes_d1, xs);
             if (n_d2) evaluate_string_pairs(kw_d2, chunk_d2, npoints, ansatz, d2_pairs, sd, routes_d2, xs);
@@ -2273,9 +2338,11 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                 for (int j = carriers.ranges[ri].first; j < carriers.ranges[ri].second; ++j) {
                     const int L = v.L_use[j];
                     const KeySource& ks = key_src[v.key_of[L]];
-                    const double* vals = (ks.d2 >= 0) ? ts.vals2.data() + (size_t)ks.d2 * nval * npoints
-                                                      : ts.vals1.data() + (size_t)ks.d1 * ne1 * npoints;
-                    // vals is ne1 fields in names order (V, V_RHO_A, V_RHO_B, [V_GAMMA_AA, V_GAMMA_AB,
+                    const double* vals =
+                        (ks.d2 >= 0)    ? ts.vals2.data() + (size_t)ks.d2 * nval * npoints
+                        : (ks.rec >= 0) ? memo->potential.record(ks.rec) + memo->potential.block_offset[Q_blk]
+                                        : ts.vals1.data() + (size_t)ks.d1 * ne1 * npoints;
+                    // vals is ne1 fields in potential_names order (V, V_RHO_A, V_RHO_B, [V_GAMMA_AA, V_GAMMA_AB,
                     // V_GAMMA_BB], [V_TAU_A, V_TAU_B]); sw swaps the A/B slot of a mirror key
                     // (V_GAMMA_AB is its own mirror).
                     const int sw = ks.swapped ? 1 : 0;
@@ -2294,7 +2361,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                     }
                     // Kernel slices only where some target responds on L: the memo slab of
                     // the key, or the deriv-2 region behind its first derivatives.
-                    const double* kbase = (ks.slab >= 0) ? memo->slab(ks.slab) + memo->block_offset[Q_blk]
+                    const double* kbase = (ks.slab >= 0) ? memo->kernel.record(ks.slab) + memo->kernel.block_offset[Q_blk]
                                         : (ks.d2 >= 0) ? vals + (size_t)ne1 * npoints : nullptr;
                     if (kbase)
                         for (int s = 0; s < nslices; ++s)

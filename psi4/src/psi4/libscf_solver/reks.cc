@@ -5724,9 +5724,9 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // XC part: one pattern sweep over every microstate a pattern weights or a target's
     // carriers name gives the (1 + n_active) full AO XC matrices of the SA pattern, the
     // MO class rows of every other pattern (a target's with the XC carrier rows of its
-    // X assembly) and the f_xc kernel memo of the SA-weighted and carrier microstates. Memo keys
-    // fill up to half of the free memory, key batches up to a sixteenth. Reads the SCF
-    // collocation cache.
+    // X assembly), the f_xc kernel memo of the SA-weighted and carrier microstates and, for a
+    // following gradient, the potential memo of the microstates its sweep visits. Memos
+    // fill up to half of the free memory, key batches up to a sixteenth.
     reks::xc::MicrostateSet set;
     const reks::xc::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
     if (functional_->needs_xc()) {
@@ -5735,10 +5735,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 "REKS::build_response_data: XC content needs the microstate XC "
                 "of the energy phase for the pattern sweep (none alive).");
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
-        // Window MO values on the grid for this Ca and window: as many blocks as fit
-        // half of the free memory, the rest formed per sweep. Reserved before the kernel
-        // memo: a stored MO value saves 2 nlocal flops per sweep, a stored kernel value
-        // only a share of one functional evaluation.
+        // Window MO values on the grid: as many blocks as fit half of the free memory,
+        // the rest formed per sweep. Reserved before the kernel memo, which takes the remainder.
         {
             const uint64_t mem_limit = Process::environment.get_memory();
             const uint64_t used = reks::rss_now();
@@ -5763,11 +5761,30 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             for (const auto& car : col.carriers.fock) memo_key[car.L] = 1;
         for (int L : sa_cassette_.microstates())
             if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 2;
+        // Potential rank (a following gradient only): the microstates its sweep visits by
+        // structure, before the solve fixes the weights. 3 = SA-weighted, 2 = carrier,
+        // 1 = the support of C_eff: the target and fold weights, every SA weight derivative,
+        // the relax-pool microstates of every relax variable.
+        std::vector<char> potential_key(n_total, 0);
+        if (gradient_follows) {
+            for (int p : book.omega)
+                for (int L = 0; L < n_total; ++L)
+                    if (book.W[p][L] != 0.0) potential_key[L] = 1;
+            for (const auto* group : {&xrs, &fold_in.columns})
+                for (const auto& x : *group)
+                    for (int L = 0; L < n_total; ++L)
+                        if (x.W_L[L] != 0.0) potential_key[L] = 1;
+            for (int r = 0; r < fsys.n_relax(); ++r)
+                for (int L : si_pools_[fsys.relax[r].s].config_microstate_writes(fsys.relax_primary[r]))
+                    potential_key[L] = 1;
+            for (int L = 0; L < n_total; ++L)
+                if (memo_key[L]) potential_key[L] = static_cast<char>(memo_key[L] + 1);
+        }
         const uint64_t mem_limit = Process::environment.get_memory();
         const uint64_t used = reks::rss_now();
         const uint64_t free_bytes = mem_limit > used ? mem_limit - used : 0;
         reks::xc::PatternResult pr =
-            ms_xc_->compute_patterns(set, patterns, memo_key, free_bytes / 16, free_bytes / 128);
+            ms_xc_->compute_patterns(set, patterns, memo_key, potential_key, free_bytes / 16, free_bytes / 128);
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
