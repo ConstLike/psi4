@@ -129,6 +129,18 @@ void DressQPart::to_eigenbasis(int nv, const double* Z, int ldz, double* Zt, int
     }
 }
 
+void DressQPart::from_eigenbasis(int nv, const double* Xt, int ldt, double* X, int ldx) const {
+    // Per block: X_b = U_b Xt_b on the nv-column panel.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int b = 0; b < n_blocks(); ++b) {
+        const int m = dim(b);
+        if (m == 0) continue;
+        const size_t q0 = static_cast<size_t>(begin[b]);
+        C_DGEMM('N', 'N', m, nv, m, 1.0, const_cast<double*>(U.data() + g_off[b]), m,
+                const_cast<double*>(Xt + q0 * ldt), ldt, 0.0, X + q0 * ldx, ldx);
+    }
+}
+
 void DressQPart::apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const {
     // Per block: Zout_b = G_b Z_b (|G_b| with absolute) on the nv-column panel.
 #pragma omp parallel for schedule(dynamic, 1)

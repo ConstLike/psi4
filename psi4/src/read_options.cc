@@ -1860,8 +1860,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             of H_eff = diag(E_W) + Delta are the cassette's SI states (SSR
             ENERGIES, SSR COEFFICIENTS = A_W c); SSR HAMILTONIAN = H_SI + D_W and
             SSR DRESSING = D_W = S A_W Delta A_W^T S. Case-insensitive. Needs
-            SI_REKS_DH true. SPECTRAL refuses SI_REKS_GRAD, SI_REKS_NAC and
-            SI_REKS_PROPERTY_FOR (its response is not implemented) and an
+            SI_REKS_DH true. Analytic SI gradients, couplings and relaxed
+            properties of a SPECTRAL cassette are available on the direct SI path
+            (the response of the window roots and of the correction); on the
+            iterative (Davidson) SI path the response stops with an input error
+            (finite differences, dertype=0, remain available). SPECTRAL refuses an
             explicit SI_REKS_STORE_STATES entry above k. Absent: every cassette
             SCALAR. -*/
         options.add("SI_REKS_DH_SOURCE", new ArrayType());

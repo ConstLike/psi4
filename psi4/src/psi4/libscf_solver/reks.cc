@@ -3092,17 +3092,6 @@ void REKS::reks_common_init() {
         if (spectral) si_source[c] = reks::studio::HeffSource::Spectral;
         si_window[c] = k;
     }
-    // The response of the Spectral source is not available: no SI gradient, coupling or relaxed property may be
-    // ordered in a run with a SPECTRAL cassette.
-    if (std::count(si_source.begin(), si_source.end(), reks::studio::HeffSource::Spectral) > 0) {
-        for (const char* option : {"SI_REKS_GRAD", "SI_REKS_NAC", "SI_REKS_PROPERTY_FOR"}) {
-            if (orders_targets(options_, option))
-                reks::report::input_error(std::string(option) +
-                                          " with SI_REKS_DH_SOURCE SPECTRAL: the response (gradients, couplings, "
-                                          "relaxed properties) of the Spectral H_eff source is not implemented.");
-        }
-    }
-
     if (!(options_.get_double("SI_REKS_OVERLAP_CUTOFF") > 0.0)) {
         reks::report::input_error(
             "SI_REKS_OVERLAP_CUTOFF is " + std::to_string(options_.get_double("SI_REKS_OVERLAP_CUTOFF")) +
@@ -4011,8 +4000,8 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
         M.assign(Mm->pointer(0)[0], Mm->pointer(0)[0] + static_cast<size_t>(n_b) * n_b);
     }
     const reks::si::PolarizerResponse pr =
-        reks::si::polarizer_response(sir, root, Q, n_b, kernel ? M.data() : nullptr,
-                                     options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"),
+        reks::si::polarizer_response(reks::si::SIRootView::of(sir), root, 1, Q, n_b, nullptr,
+                                     kernel ? M.data() : nullptr, options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"),
                                      options_.get_double("REKS_GRAD_DEGEN_TOL"));
 
     outfile->Printf("\n  ==> Polarizer response: cassette %d, root %d <==\n\n", cassette, root);
@@ -4728,8 +4717,14 @@ void REKS::compute_si() {
                                                                               : solve_si_cassette(k, response_req);
         if (si_dress_ && si_cassettes_[k].heff_source == reks::studio::HeffSource::Spectral) {
             ScopedTimer _st_hs("REKS: heff_spectral");
+            // The window channel is kept when the cassette's response runs: a gradient or coupling under an ordered
+            // first derivative, or a relaxed property.
+            auto ordered = [k](const auto& lists) { return k < lists.size() && !lists[k].empty(); };
+            const bool keep = (response_ordered() && (ordered(response_req.grad_orders) ||
+                                                      ordered(response_req.nac_orders))) ||
+                              ordered(response_req.prop_orders);
             heff_results_[k] = heff_phase_.spectral(k, si_cassettes_[k], si_results_[k],
-                                                    options_.get_double("REKS_GRAD_DEGEN_TOL"));
+                                                    options_.get_double("REKS_GRAD_DEGEN_TOL"), keep);
         }
     }
     heff_phase_.clear();
@@ -5591,6 +5586,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         solve_deck.targets.push_back(tg);
     }
     const size_t n_state_targets = deck.targets.size();
+    for (const auto& tg : solve_deck.targets)
+        if (heff_of(tg.cassette) && si_results_[tg.cassette].iterative)
+            reks::report::input_error(
+                "SI cassette " + std::to_string(tg.cassette) +
+                ": the response of the SPECTRAL H_eff source on the iterative (Davidson) SI path is not available "
+                "yet" + std::string(gradient_follows ? "; use finite differences (dertype=0)." : "."));
 
     // Environment terms: the kernel of every SA FON variable of the deck, before the FON block
     // (its curvature K_nn enters the classification of the variables and H_nn). SI-state polarizer:
@@ -5673,12 +5674,14 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     _ss_gfc.release();
 
     // Dressing (SI_REKS_DH): per dressed SI cassette the response folds of its solve-deck targets in deck order,
-    // and the E0 = E_PPS terms.
+    // the E0 = E_PPS terms of the Scalar cassettes, and the composite targets of the Spectral ones.
     reks::heff::Adjoint dress_adj(si_cassettes_.size());
     const bool scalar = scalar_dress();
-    if (scalar) {
+    if (si_dress_) {
         ScopedStage _ss_gdr(stage_bucket(), "grad_dress_response");
-        dress_adj = reks::heff::adjoint(solve_deck, si_results_, fsys, sa_cassette_, dress_pps_config(), reel_);
+        dress_adj = reks::heff::adjoint(solve_deck, si_results_, heff_results_, fsys, sa_cassette_,
+                                        scalar ? dress_pps_config() : -1, reel_,
+                                        options_.get_double("REKS_GRAD_DEGEN_TOL"));
     }
     const std::vector<const reks::DressResponse*>& dress_of = dress_adj.of;
     const reks::cpreks::DressE0* dress_e0_ptr = scalar ? &dress_adj.e0 : nullptr;
@@ -5730,6 +5733,16 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         for (size_t p = 0; p < pair_M_active.size(); ++p)
             xrs[solve_deck.targets.size() + p] = reks::cpreks::residual_source(
                 rot, nmo, Ncore_, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
+    }
+    // The dressing folds and the composite targets' slot rows and rank-deficient factors are read only by the Y and X
+    // assemblies.
+    std::vector<reks::DressResponse>().swap(dress_adj.resp);
+    for (auto& tg : solve_deck.targets) {
+        tg.slot_u.reset();
+        std::vector<double>().swap(tg.slot_h);
+        std::vector<double>().swap(tg.slot_s);
+        tg.rd.reset();
+        tg.n_slot = 0;
     }
     // Frees the SI pair slots.
     for (size_t k = 0; k < si_results_.size(); ++k)
@@ -8121,7 +8134,7 @@ const char* const kPostScfStageOrder[] = {
     "state_natural",     "build_diabatic_rdm",
     "jk_compute_active_eri", "xc_compute_si",
     "grad_response_data", "grad_env_kernel",   "grad_fon_system",   "grad_fon_jacobian",
-    "grad_assemble_Y",    "grad_assemble_X_deck", "grad_fock_book",
+    "grad_dress_response", "grad_assemble_Y",   "grad_assemble_X_deck", "grad_fock_book",
     "grad_xc_patterns",   "grad_engine",        "grad_residual_fon",
     "grad_solve_targets",
     "grad_residual_nac",  "grad_rhs_jk",        "grad_rhs_xc",        "grad_rhs_env",

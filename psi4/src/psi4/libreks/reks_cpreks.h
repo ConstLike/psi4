@@ -261,8 +261,10 @@ std::vector<RdFactors> rd_factors(const reks::SIResult& sir, int mx, const doubl
 /// with the damping chain D dH + H dD on damped pairs (PairShape::damped) under
 /// fractional HF exchange (mirrors si::build_hamiltonian), bare dH otherwise.
 /// Weights: state target w_KK = c_K^2, w_KL = 2 c_K c_L; transition column
-/// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra.
-/// F_RD (rank-deficient S, RdFactors): the target's explicit rd when set, otherwise the implicit slot (b, c) with
+/// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra; composite target
+/// (GradTarget::n_slot > 0) w = Gamma_H of its slots, and its S factor sum_s u_s v_s^T adds to F_RD.
+/// F_RD (rank-deficient S, RdFactors): the target's explicit rd when set (a composite target never takes the
+/// implicit slot), otherwise the implicit slot (b, c) with
 /// the bilinears (H c, b), (H b, c) -- for a state target 2 r^T T(dS) c (r = (I - P) H c, the eigenvalue
 /// derivative on the retained pencil), for a transition column (a_I, a_J) the term
 /// r_J^T T(dS) a_I + r_I^T T(dS) a_J of a_I^T S da_J (E_J - E_I).
@@ -280,7 +282,7 @@ std::vector<RdFactors> rd_factors(const reks::SIResult& sir, int mx, const doubl
 /// sum_K w_KK dS_KK/dn_v + sum_{K<L} w_KL dS_KL/dn_v (= c^T (dS/dn_v) c for bra = ket = c), plus the explicit rd.
 /// dress (optional): the dressing response of the listed targets (dress_response, target t = column pair 2t, 2t+1);
 /// adds the FON channel of the dressing's amplitudes C[K, d] (factor windows at the cassette's snapshot),
-///   Y_v += sum_{K,d} dC[K,d]/dn_v (cb_K r_d + c_K rb_d).
+///   Y_v += sum_{K,d} dC[K,d]/dn_v (cb_K r_d + c_K rb_d)  (Spectral: sum_n a_n,K rt^t[d, n], a_n the slot rows u).
 std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             const std::vector<int>& target_idx,
                                             const FonSystem& fsys,
@@ -583,7 +585,7 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 /// Assembles the XResult (see above) of every listed deck target of si_cassette
 /// over the rotation space `rot`, one per target in list order. A pair's term
 /// values are the cassette's and are formed once; each target contributes its
-/// pair weight cb_i c_j + cb_j c_i. The damping chain reads the damped SI
+/// pair weight cb_i c_j + cb_j c_i (a composite target: Gamma_H of its slots). The damping chain reads the damped SI
 /// element from sir (the cassette's SI result). The Fock channel reads the JK part
 /// of the microstate Focks through the MO cache under the exchange policy pol; its
 /// XC part is a carrier row of the target's pattern (FockPatternBook::rows).
@@ -591,7 +593,7 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 /// dress (non-null, with e0): the dressing response of the listed targets (dress_response); adds the orbital
 /// channels of the dressing: the dress_hq cells B[d,q] with weight ub_d z_q + u_d zb_q and H_QQ[q,q'] with
 /// zb_q z_q' + zb_q' z_q (microstate-energy, Fock-carrier and ERI terms), zb_q z_q on E_L(dress_q_ms[q]) and
-/// e C_L(K_PPS) on W_L.
+/// e C_L(K_PPS) on W_L; a Spectral response (DressResponse::spectral) its cell weights and no E0 term.
 ///
 /// damping (non-null, B50 live): Na results appended after the targets, the orbital derivative of the damping
 /// chain of the SI-state polarizer's density along the span direction b(p, p): with

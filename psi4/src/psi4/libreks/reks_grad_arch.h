@@ -329,6 +329,13 @@ std::vector<double> diag_dS_all(const Cassette& cassette,
 /// rd, if set, holds the rank-deficient factors of the target explicitly and
 /// replaces the (c_bra, c) form of that term; c and c_bra may then be empty.
 ///
+/// Composite target (n_slot > 0; Spectral H_eff source, heff::adjoint): the weights on
+/// dH and dS are factor matrices over the n_slot slots s, rows u_s = slot_u, h_s = slot_h,
+/// v_s = slot_s (n x n_slot, configuration-major),
+///   Gamma_H = sum_s u_s h_s^T,  W_S = -E_m Gamma_H + sum_s u_s v_s^T + F_RD (rd),
+/// a factor F weighing a pair (K < L) by F_KL + F_LK and a diagonal by F_KK; c and
+/// c_bra stay the exported rows (residual NAC, checks) and no implicit slot is formed.
+///
 /// Origin of a state target: gradient (SI_REKS_GRAD), properties
 /// (SI_REKS_PROPERTY_FOR), nac (root of a coupling pair). Only gradient and
 /// nac targets enter the nuclear sweep.
@@ -342,6 +349,10 @@ struct GradTarget {
     bool properties = false;
     bool nac = false;
     std::shared_ptr<const cpreks::RdFactors> rd;
+    int n_slot = 0;
+    std::shared_ptr<const std::vector<double>> slot_u;
+    std::vector<double> slot_h;
+    std::vector<double> slot_s;
 
     bool swept() const { return gradient || nac; }
 };

@@ -89,6 +89,94 @@ inline void add_config_weights(const studio::Cassette& cassette, const SIHamilto
     for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
 }
 
+// Slot rows of a composite target (GradTarget n_slot > 0), n x ns configuration-major; ns = 0 otherwise.
+// Factor F = sum_s x_s y_s^T: pair weight F_ij + F_ji, diagonal F_ii.
+struct SlotRows {
+    int ns = 0;
+    const double* u = nullptr;
+    const double* h = nullptr;
+    const double* v = nullptr;
+
+    static SlotRows of(const studio::grad::GradTarget& tg, int n) {
+        SlotRows s;
+        if (tg.n_slot == 0) return s;
+        const size_t sz = static_cast<size_t>(n) * tg.n_slot;
+        if (!tg.slot_u || tg.slot_u->size() != sz || tg.slot_h.size() != sz || tg.slot_s.size() != sz)
+            throw PSIEXCEPTION("REKS cpreks: composite target slot rows are not n x n_slot.");
+        s.ns = tg.n_slot;
+        s.u = tg.slot_u->data();
+        s.h = tg.slot_h.data();
+        s.v = tg.slot_s.data();
+        return s;
+    }
+    /// Every target's pair(u, y_t) (and pair(u, z_t) with z) in one pass over s, u shared by the nt targets:
+    /// wy[t] = sum_s (u_i,s y_t,j,s + u_j,s y_t,i,s), wz[t] likewise, one accumulator per target.
+    static void pair_all(const double* u, const double* const* y, const double* const* z, int nt, int ns, int i,
+                         int j, double* wy, double* wz) {
+        const double* ui = u + static_cast<size_t>(i) * ns;
+        const double* uj = u + static_cast<size_t>(j) * ns;
+        const size_t oi = static_cast<size_t>(i) * ns, oj = static_cast<size_t>(j) * ns;
+        for (int t = 0; t < nt; ++t) wy[t] = 0.0;
+        if (z != nullptr) {
+            for (int t = 0; t < nt; ++t) wz[t] = 0.0;
+#pragma omp simd reduction(+ : wy[:nt], wz[:nt])
+            for (int s = 0; s < ns; ++s) {
+                const double a = ui[s], b = uj[s];
+                for (int t = 0; t < nt; ++t) {
+                    wy[t] += a * y[t][oj + s] + b * y[t][oi + s];
+                    wz[t] += a * z[t][oj + s] + b * z[t][oi + s];
+                }
+            }
+        } else {
+#pragma omp simd reduction(+ : wy[:nt])
+            for (int s = 0; s < ns; ++s) {
+                const double a = ui[s], b = uj[s];
+                for (int t = 0; t < nt; ++t) wy[t] += a * y[t][oj + s] + b * y[t][oi + s];
+            }
+        }
+    }
+    /// The slot rows of targets rows[0..nt) (contract: one window A_W per cassette): true when every target is
+    /// composite over one slot_u (h, v: their rows), false when none is; a mixed or split set is an internal error.
+    static bool shared(const std::vector<SlotRows>& rows, int nt, std::vector<const double*>& h,
+                       std::vector<const double*>& v) {
+        int n_comp = 0;
+        for (int t = 0; t < nt; ++t) n_comp += rows[t].ns > 0;
+        if (n_comp == 0) return false;
+        for (int t = 0; t < nt; ++t)
+            if (rows[t].ns != rows[0].ns || rows[t].u != rows[0].u)
+                throw PSIEXCEPTION("REKS cpreks: the composite targets of one cassette do not share slot_u.");
+        h.resize(nt);
+        v.resize(nt);
+        for (int t = 0; t < nt; ++t) {
+            h[t] = rows[t].h;
+            v[t] = rows[t].v;
+        }
+        return true;
+    }
+    static double diag(const double* x, const double* y, int ns, int i) {
+        const double* xi = x + static_cast<size_t>(i) * ns;
+        const double* yi = y + static_cast<size_t>(i) * ns;
+        double w = 0.0;
+#pragma omp simd reduction(+ : w)
+        for (int s = 0; s < ns; ++s) w += xi[s] * yi[s];
+        return w;
+    }
+};
+
+// dst[k] += sum_p parts[p][k] over the non-empty per-thread parts, in part order (one parallel loop over k); the
+// parts are released.
+void reduce_parts(std::vector<double>& dst, std::vector<std::vector<double>>& parts) {
+    const int64_t m = static_cast<int64_t>(dst.size());
+#pragma omp parallel for schedule(static)
+    for (int64_t k = 0; k < m; ++k) {
+        double x = dst[k];
+        for (const std::vector<double>& p : parts)
+            if (!p.empty()) x += p[k];
+        dst[k] = x;
+    }
+    parts.clear();
+}
+
 // Catalog bound to the sector this cassette's configs live in. The coupling value
 // pools and the fock/eri selector columns are numbered from that sector's first row,
 // so a pool read through any other sector lands on foreign rows.
@@ -825,11 +913,14 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     std::vector<double> E_m(nT);
     std::vector<const RdFactors*> rd_y(nT, nullptr), rd_s(nT, nullptr);
     std::vector<char> rd_explicit(nT, 0);
+    // Composite targets: slot rows u, h (Gamma_H) and v (S factor), n x ns.
+    std::vector<SlotRows> slot_rows(nT);
     // Zero bra/ket of the targets that carry an explicit rd alone, allocated once at the first such target.
     std::vector<double> zero_row;
     for (int t = 0; t < nT; ++t) {
         const studio::grad::GradTarget& tg = deck.targets[target_idx[t]];
-        rd_explicit[t] = tg.rd != nullptr;
+        slot_rows[t] = SlotRows::of(tg, n);
+        rd_explicit[t] = tg.rd != nullptr || slot_rows[t].ns > 0;
         const bool rd_set = tg.rd && tg.rd->layout;
         if (tg.c.empty() && tg.c_bra.empty() && tg.rd) {
             if (zero_row.empty()) zero_row.assign(static_cast<size_t>(n), 0.0);
@@ -847,6 +938,9 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             if (t < n_y) rd_y[t] = tg.rd.get();
         }
     }
+    // Composite targets: every target of the cassette over one slot_u (rows h_t, v_t for the shared-u pair kernel).
+    std::vector<const double*> slot_h_all, slot_v_all;
+    const bool composite = SlotRows::shared(slot_rows, nT, slot_h_all, slot_v_all);
     std::vector<std::vector<double>> Ys(nT);
     if (nT == 0) return Ys;
     si_cassette.prefetch(studio::CatalogFile::Need::pairs);
@@ -1074,6 +1168,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         std::vector<double> w_ij(static_cast<size_t>(nT), 0.0);
         std::vector<double> rdy_ij(static_cast<size_t>(nT), 0.0);
         std::vector<double> ws_ij(static_cast<size_t>(nT), 0.0);
+        std::vector<double> sw_ij(static_cast<size_t>(nT), 0.0);
 #pragma omp for schedule(dynamic, 8) nowait
         for (int i = 0; i < n; ++i) {
             bool row_rd = false;
@@ -1082,8 +1177,10 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 const double* dHd = dHdiag.data() + static_cast<size_t>(i) * n_var;
                 const double* dSd = dSdiag.data() + static_cast<size_t>(i) * n_var;
                 auto diag_of = [&](int t) {
-                    const double w_ii = cb[t][i] * c[t][i];
-                    const double fy_ii = row_rd && rd_y[t] ? rd_y[t]->diag(i) : 0.0;
+                    const SlotRows& st = slot_rows[t];
+                    const double w_ii = st.ns > 0 ? SlotRows::diag(st.u, st.h, st.ns, i) : cb[t][i] * c[t][i];
+                    double fy_ii = row_rd && rd_y[t] ? rd_y[t]->diag(i) : 0.0;
+                    if (st.ns > 0) fy_ii += SlotRows::diag(st.u, st.v, st.ns, i);
                     if (t < n_y) {
                         const double s_ii = -E_m[t] * w_ii + fy_ii;
                         double* Yt = Y_t.data() + static_cast<size_t>(t) * y_stride;
@@ -1111,11 +1208,20 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 dEH(win, dH);
                 dES(win, dS);
                 // Rank-deficient factors F_ij + F_ji, read only on pairs that carry dS (inside one overlap block)
-                // of a row in a truncated block.
-                const bool has_rd = row_rd && !dS.touched.empty();
+                // of a row in a truncated block; the S factor of a composite target on every pair that carries dS.
+                const bool has_ds = !dS.touched.empty();
+                const bool has_rd = row_rd && has_ds;
+                // Composite targets: Gamma_H (and on pairs with dS the S factor) of every target in one pass.
+                if (composite)
+                    SlotRows::pair_all(slot_rows[0].u, slot_h_all.data(), has_ds ? slot_v_all.data() : nullptr, nT,
+                                       slot_rows[0].ns, i, j, w_ij.data(), sw_ij.data());
                 auto weights_of = [&](int t) {
-                    w_ij[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
-                    rdy_ij[t] = has_rd && rd_y[t] ? rd_y[t]->pair(i, j) : 0.0;
+                    if (composite) {
+                        rdy_ij[t] = (has_rd && rd_y[t] ? rd_y[t]->pair(i, j) : 0.0) + (has_ds ? sw_ij[t] : 0.0);
+                    } else {
+                        w_ij[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
+                        rdy_ij[t] = has_rd && rd_y[t] ? rd_y[t]->pair(i, j) : 0.0;
+                    }
                     if (dS_rows)
                         ws_ij[t] = has_rd && rd_s[t]
                                        ? w_ij[t] + (rd_s[t] == rd_y[t] ? rdy_ij[t] : rd_s[t]->pair(i, j))
@@ -1184,7 +1290,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
 
     // Dressing, FON channel of its amplitudes C[K, d] = coeff prod(factor window w) at the cassette's snapshot:
     //   Y_v += sum_w Omega_w d(prod window w)/dn_v,  Omega_w = sum_{entries (K_i, d) of window w} coeff (cb_i r_d + c_i rb_d)
-    // (response columns 2t ket, 2t + 1 bra).
+    // (response columns 2t ket, 2t + 1 bra); Spectral: coeff sum_n a_n,i rt^t[d, n] (a_n the slot rows u).
     if (dress != nullptr && dress->n_q > 0 && n_y > 0) {
         if (dress->nT != nT)
             throw PSIEXCEPTION("REKS cpreks::assemble_Y: the dressing response covers another target list.");
@@ -1194,24 +1300,62 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
         const int64_t* crp = file.dress_c_row_ptr();
         const int64_t n_win = file.hdr.n_dress_factor_window;
         const int n_dfac = static_cast<int>(file.hdr.n_dress_factor);
-        const int nv = 2 * nT;
+        const int nv = dress->spectral ? nT * dress->kw : 2 * nT;
+        const int kw = dress->kw;
         std::vector<double> omega(static_cast<size_t>(n_win) * n_y, 0.0);
-        std::vector<char> is_used(static_cast<size_t>(n_win), 0);
-        std::vector<int64_t> used;
-        for (int i = 0; i < n; ++i) {
-            const int64_t K = si_cassette.K_indices[i] - file.k_shift;
-            for (int64_t e = crp[K]; e < crp[K + 1]; ++e) {
-                const double* rd = dress->r.data() + static_cast<size_t>(ce.at(e, 0)) * nv;
-                const double coeff = cpd.coeff_palette[ce.at(e, 1)].coeff;
-                const int64_t w = ce.at(e, 2);
-                double* om = omega.data() + static_cast<size_t>(w) * n_y;
-                for (int t = 0; t < n_y; ++t) om[t] += coeff * (cb[t][i] * rd[2 * t] + c[t][i] * rd[2 * t + 1]);
-                if (!is_used[w]) {
-                    is_used[w] = 1;
-                    used.push_back(w);
+        // Rows split across threads, each summing into its own omega part and window marks; the parts are summed in
+        // thread order (reduce_parts), the used windows taken ascending.
+        int n_thr = 1;
+#ifdef _OPENMP
+        n_thr = omp_get_max_threads();
+#endif
+        std::vector<std::vector<double>> omega_part(n_thr);
+        std::vector<std::vector<char>> used_part(n_thr);
+#pragma omp parallel num_threads(n_thr)
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            std::vector<double>& omega_t = omega_part[tid];
+            std::vector<char>& used_t = used_part[tid];
+            omega_t.assign(omega.size(), 0.0);
+            used_t.assign(static_cast<size_t>(n_win), 0);
+#pragma omp for schedule(dynamic, 16) nowait
+            for (int i = 0; i < n; ++i) {
+                const int64_t K = si_cassette.K_indices[i] - file.k_shift;
+                for (int64_t e = crp[K]; e < crp[K + 1]; ++e) {
+                    const double coeff = cpd.coeff_palette[ce.at(e, 1)].coeff;
+                    const int64_t w = ce.at(e, 2);
+                    double* om = omega_t.data() + static_cast<size_t>(w) * n_y;
+                    if (dress->spectral) {
+                        const double* rt = dress->rt.data() + static_cast<size_t>(ce.at(e, 0)) * nv;
+                        for (int t = 0; t < n_y; ++t) {
+                            const double* a = slot_rows[t].u + static_cast<size_t>(i) * kw;
+                            const double* r = rt + static_cast<size_t>(t) * kw;
+                            double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                            for (int m = 0; m < kw; ++m) s += a[m] * r[m];
+                            om[t] += coeff * s;
+                        }
+                    } else {
+                        const double* rd = dress->r.data() + static_cast<size_t>(ce.at(e, 0)) * nv;
+                        for (int t = 0; t < n_y; ++t)
+                            om[t] += coeff * (cb[t][i] * rd[2 * t] + c[t][i] * rd[2 * t + 1]);
+                    }
+                    used_t[w] = 1;
                 }
             }
         }
+        reduce_parts(omega, omega_part);
+        std::vector<int64_t> used;
+        for (int64_t w = 0; w < n_win; ++w)
+            for (const std::vector<char>& u : used_part)
+                if (!u.empty() && u[w]) {
+                    used.push_back(w);
+                    break;
+                }
+        std::vector<std::vector<char>>().swap(used_part);
         std::vector<double> fac_d;
         studio::build_fon_cache(cpd.factor, n_dfac, cpd.fon_value, cpd.fon_value_ref, fons, &f_interp, fac_d);
         studio::grad::FonDerivCache dfac_d;
@@ -1345,8 +1489,8 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
             hf_exchange_fraction, static_cast<int>(targets_of[ce].size()), nullptr, dr);
         for (size_t k = 0; k < targets_of[ce].size(); ++k) {
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
-            // Dressing, E0 = E_PPS: e_t dE_PPS/dn.
-            if (dr != nullptr && e0 != nullptr && dr->n_q > 0)
+            // Dressing, E0 = E_PPS (Scalar source): e_t dE_PPS/dn.
+            if (dr != nullptr && e0 != nullptr && dr->n_q > 0 && !dr->spectral)
                 C_DAXPY(e0->dE.size(), dr->e[k], const_cast<double*>(e0->dE.data()), 1,
                         rhs[targets_of[ce][k]].Y.data(), 1);
         }
@@ -1623,7 +1767,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // quadratic form; a_I for a transition column, bilinear form). A pair's
     // term values are the cassette's; the targets differ only in the pair
     // weight cc = cb_i c_j + cb_j c_i, so one pass over the pairs serves all.
+    // A composite target weighs a pair by Gamma_H (slot rows u, h) instead.
     std::vector<const double*> c(nD), cb(nD);
+    std::vector<SlotRows> slot_rows(nD);
     for (int t = 0; t < nD; ++t) {
         const studio::grad::GradTarget& tg = deck.targets[target_idx[t]];
         if (static_cast<int>(tg.c.size()) != n)
@@ -1631,7 +1777,10 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                      "the cassette dimension.");
         c[t] = tg.c.data();
         cb[t] = tg.c_bra.empty() ? c[t] : tg.c_bra.data();
+        slot_rows[t] = SlotRows::of(tg, n);
     }
+    std::vector<const double*> slot_h_all, slot_v_all;
+    const bool composite = SlotRows::shared(slot_rows, nD, slot_h_all, slot_v_all);
     std::vector<XResult> results(nT);
     if (nT == 0) return results;
     si_cassette.prefetch(studio::CatalogFile::Need::pairs);
@@ -1667,7 +1816,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // Dressing: the dress_hq rows [d; q] of the cassette's file are walked like the SI pairs, over the dress pools
     // (cells without FON windows). Cell weight of target t < nD (response columns 2t ket, 2t + 1 bra):
     //   B row d, partner q:       ub_d z_q + u_d zb_q,
-    //   H_QQ row n_d + q, q' > q: zb_q z_q' + zb_q' z_q.
+    //   H_QQ row n_d + q, q' > q: zb_q z_q' + zb_q' z_q;
+    // Spectral (DressResponse::spectral): sum_n Ud[d,n] zt^t[q,n] and sum_m (Z[q,m] Zb^t[q',m] + Z[q',m] Zb^t[q,m]).
     if (dress != nullptr && dress->nT != nD)
         throw PSIEXCEPTION("REKS cpreks::assemble_X: the dressing response covers another target list.");
     const bool dressed = dress != nullptr && dress->n_q > 0 && nD > 0;
@@ -1693,7 +1843,10 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     // C_L(K_i) window is scattered into W_L once with the summed weight.
     std::vector<double> wcfg(static_cast<size_t>(n) * nT, 0.0);
     for (int i = 0; i < n; ++i) {
-        for (int t = 0; t < nD; ++t) wcfg[static_cast<size_t>(i) * nT + t] = cb[t][i] * c[t][i];
+        for (int t = 0; t < nD; ++t)
+            wcfg[static_cast<size_t>(i) * nT + t] =
+                slot_rows[t].ns > 0 ? SlotRows::diag(slot_rows[t].u, slot_rows[t].h, slot_rows[t].ns, i)
+                                    : cb[t][i] * c[t][i];
         for (int p = 0; p < n_chain; ++p)
             wcfg[static_cast<size_t>(i) * nT + nD + p] = H_si.inv_S[i] * damping->Dr[static_cast<size_t>(i) * n_chain + p];
     }
@@ -1751,7 +1904,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                 if (j < 0) continue;
                 const size_t slot = slot0 + k_pair++;
                 const studio::coupling::PairValues& win = cur.values();
-                for (int t = 0; t < nD; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
+                if (composite)
+                    SlotRows::pair_all(slot_rows[0].u, slot_h_all.data(), nullptr, nD, slot_rows[0].ns, i, j,
+                                       cc.data(), nullptr);
+                else
+                    for (int t = 0; t < nD; ++t) cc[t] = cb[t][i] * c[t][j] + cb[t][j] * c[t][i];
                 for (int p = 0; p < n_chain; ++p) cc[nD + p] = 0.0;
 
                 double D = 1.0;
@@ -1798,17 +1955,50 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             w3d_t.assign(w3d.size(), 0.0);
             w4d_t.assign(w4d.size(), 0.0);
             studio::PairRowCursor cur_d(sec_d, studio::PairRowCursor::kValues);
-            const int nv = 2 * nD;
+            const int kw = dress->kw;
+            const int nv = dress->spectral ? nD * kw : 2 * nD;
             for (int p = nD; p < nT; ++p) cc[p] = 0.0;
+            // Spectral cell weights: B row d, partner q: Ud[d, :] . zt^t[q, :]; H_QQ row q, partner q2:
+            // Z[q, :] . Zb^t[q2, :] + Z[q2, :] . Zb^t[q, :].
+            auto spectral_cell = [&](int r, int q2) {
+                if (r < nd_dress) {
+                    const double* ud = dress->Ud.data() + static_cast<size_t>(r) * kw;
+                    const double* zt = dress->zt.data() + static_cast<size_t>(q2) * nv;
+                    for (int t = 0; t < nD; ++t) {
+                        double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                        for (int m = 0; m < kw; ++m) s += ud[m] * zt[static_cast<size_t>(t) * kw + m];
+                        cc[t] = s;
+                    }
+                } else {
+                    const int q = r - nd_dress;
+                    const double* z1 = dress->Z.data() + static_cast<size_t>(q) * kw;
+                    const double* z2 = dress->Z.data() + static_cast<size_t>(q2) * kw;
+                    const double* b1 = dress->Zb.data() + static_cast<size_t>(q) * nv;
+                    const double* b2 = dress->Zb.data() + static_cast<size_t>(q2) * nv;
+                    for (int t = 0; t < nD; ++t) {
+                        double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                        for (int m = 0; m < kw; ++m)
+                            s += z1[m] * b2[static_cast<size_t>(t) * kw + m] + z2[m] * b1[static_cast<size_t>(t) * kw + m];
+                        cc[t] = s;
+                    }
+                }
+            };
 #pragma omp for schedule(dynamic, 8) nowait
             for (int r = 0; r < n_dress_rows; ++r) {
                 if (!dress->row_live[r]) continue;
-                const double* x = r < nd_dress ? dress->u.data() + static_cast<size_t>(r) * nv
-                                               : dress->z.data() + static_cast<size_t>(r - nd_dress) * nv;
+                const double* x = dress->spectral ? nullptr
+                                  : r < nd_dress  ? dress->u.data() + static_cast<size_t>(r) * nv
+                                                  : dress->z.data() + static_cast<size_t>(r - nd_dress) * nv;
                 cur_d.seek_row(r);
                 while (cur_d.next()) {
-                    const double* zq = dress->z.data() + static_cast<size_t>(cur_d.key_j()) * nv;
-                    for (int t = 0; t < nD; ++t) cc[t] = x[2 * t + 1] * zq[2 * t] + x[2 * t] * zq[2 * t + 1];
+                    if (dress->spectral) {
+                        spectral_cell(r, cur_d.key_j());
+                    } else {
+                        const double* zq = dress->z.data() + static_cast<size_t>(cur_d.key_j()) * nv;
+                        for (int t = 0; t < nD; ++t) cc[t] = x[2 * t + 1] * zq[2 * t] + x[2 * t] * zq[2 * t + 1];
+                    }
                     studio::coupling::for_each_pair_H_term(
                         cur_d.values(), cp_d, packs_d, fons, nullptr,
                         [&](double w, int64_t L, const auto&) { scatter(W_L_t, L, w); },
@@ -1819,34 +2009,35 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         }
     }
     // Per-thread tables summed in thread order, one parallel loop over the table index each.
-    auto reduce = [](std::vector<double>& dst, std::vector<std::vector<double>>& parts) {
-        const int64_t m = static_cast<int64_t>(dst.size());
-#pragma omp parallel for schedule(static)
-        for (int64_t k = 0; k < m; ++k) {
-            double x = dst[k];
-            for (const std::vector<double>& p : parts)
-                if (!p.empty()) x += p[k];
-            dst[k] = x;
-        }
-        parts.clear();
-    };
-    reduce(W_L, part_W);
-    reduce(wcfg, part_cfg);
-    reduce(w3, part_3);
-    reduce(w4, part_4);
-    reduce(w3d, part_3d);
-    reduce(w4d, part_4d);
+    reduce_parts(W_L, part_W);
+    reduce_parts(wcfg, part_cfg);
+    reduce_parts(w3, part_3);
+    reduce_parts(w4, part_4);
+    reduce_parts(w3d, part_3d);
+    reduce_parts(w4d, part_4d);
     if (row_mismatch)
         throw PSIEXCEPTION("REKS cpreks::assemble_X: a pair row visits a different number of "
                            "in-cassette pairs than the SI Hamiltonian stores.");
-    // Dressing, H_QQ diagonal E_q = E_L(dress_q_ms[q]) (file ids): weight zb_q z_q.
+    // Dressing, H_QQ diagonal E_q = E_L(dress_q_ms[q]) (file ids): weight zb_q z_q (Spectral: Z[q, :] . Zb^t[q, :]).
     if (dressed) {
         const int* q_ms = file.dress_q_ms();
-        const int nv = 2 * nD;
+        const int kw = dress->kw;
+        const int nv = dress->spectral ? nD * kw : 2 * nD;
         for (int q = 0; q < dress->n_q; ++q) {
-            const double* zq = dress->z.data() + static_cast<size_t>(q) * nv;
             double* w = W_L.data() + static_cast<size_t>(q_ms[q]) * nT;
-            for (int t = 0; t < nD; ++t) w[t] += zq[2 * t + 1] * zq[2 * t];
+            if (dress->spectral) {
+                const double* zq = dress->Z.data() + static_cast<size_t>(q) * kw;
+                const double* bq = dress->Zb.data() + static_cast<size_t>(q) * nv;
+                for (int t = 0; t < nD; ++t) {
+                    double s = 0.0;
+#pragma omp simd reduction(+ : s)
+                    for (int m = 0; m < kw; ++m) s += zq[m] * bq[static_cast<size_t>(t) * kw + m];
+                    w[t] += s;
+                }
+            } else {
+                const double* zq = dress->z.data() + static_cast<size_t>(q) * nv;
+                for (int t = 0; t < nD; ++t) w[t] += zq[2 * t + 1] * zq[2 * t];
+            }
         }
     }
     const int n_total = sa_cassette.n_total_microstates();
@@ -1879,8 +2070,8 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         for (int l = 0; l < n_micro; ++l) res.W_L[run_L(l)] = W_L[static_cast<size_t>(l) * nT + t];
         for (int i = 0; i < n; ++i)
             add_config_weights(si_cassette, H_si, i, wcfg[static_cast<size_t>(i) * nT + t], res.W_L);
-        // Dressing, E0 = E_PPS: e_t C_L(K_PPS) (run L).
-        if (dressed && e0 != nullptr && t < nD)
+        // Dressing, E0 = E_PPS (Scalar source): e_t C_L(K_PPS) (run L).
+        if (dressed && e0 != nullptr && t < nD && !dress->spectral)
             for (size_t k = 0; k < e0->L.size(); ++k) res.W_L[e0->L[k]] += dress->e[t] * e0->C[k];
 
         // Three-orbital rows of the SI pools and of the dress pools: a term of weight w on
@@ -4182,7 +4373,8 @@ PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
 
     // Lambda0 = d c_P / d h_b and its range basis V (n x n_l, orthonormal; column-major = the row-major
     // V^T), T = V^T Lambda0.
-    in.response = si::polarizer_response(sir, root, in.Q, n_b, in.M.data(), tol, degen_tol);
+    in.response =
+        si::polarizer_response(si::SIRootView::of(sir), root, 1, in.Q, n_b, nullptr, in.M.data(), tol, degen_tol);
     in.Lambda0 = in.response.full();
     std::vector<double>().swap(in.response.lambda0);
     std::vector<double>().swap(in.response.pcg.x);

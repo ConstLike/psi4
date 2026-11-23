@@ -45,6 +45,7 @@
 #include "reks_dress.h"
 #include "reks_si_types.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -93,7 +94,63 @@ struct HeffResult {
     double edge_coupling = 0.0;
     bool open_cluster = false;  ///< Davidson path: the chain reached the last computed row below rank(S)
     double intruder_gap = 0.0;  ///< min |E_m - lambda_q| over m < k' and the q coupled to m (|Zt_qm| > 1e-10 max |Zt|)
+
+    // The channel of the window, kept only when keep_response is set.
+    std::vector<double> Zt;                     ///< n_q x k_win: U^T B^T C^T A_W
+    std::vector<double> Ud;                     ///< n_d x k_win: C^T A_W
+    CsrMatrix C;                                ///< the cassette's C (n x n_d)
+    std::shared_ptr<const DressShared> shared;  ///< B, B^T and the Q part (U, lambda)
 };
+
+/// The undressed roots of a Spectral cassette as a root view: rows a_m (X_si), energies E_si, the ghost roots,
+/// over sir's H_SI, S and its eigendecomposition.
+si::SIRootView root_view(const HeffResult& h, const SIResult& sir);
+
+/// One target of the Spectral response: window coefficients c~_I, c~_J (k_win each; c~ = A_W^T S Psi), the target
+/// energy E_t (E~_T of a state, E~_J of a transition column) and, for a transition column (I -> J), dE = E~_J - E~_I.
+struct SpectralTarget {
+    std::vector<double> cI;
+    std::vector<double> cJ;
+    double E_t = 0.0;
+    bool transition = false;
+    double dE = 0.0;
+};
+
+/// The composite weights of the Spectral targets of one cassette (GradTarget slots, rank-deficient factors and the
+/// channel folds); n x k_win factors configuration-major.
+struct SpectralWeights {
+    std::shared_ptr<const std::vector<double>> A;  ///< A_W: the slot rows u of every target
+    std::vector<std::vector<double>> h;            ///< per target: bH_m
+    std::vector<std::vector<double>> s;            ///< per target: vS_m
+    std::vector<cpreks::RdFactors> rd;             ///< per target (no layout at full-rank S)
+    DressResponse resp;                            ///< spectral folds (n_q = 0 without the channel)
+    double max_lambda = 0.0;                       ///< max |lambda_m| entry
+    double max_rho = 0.0;                          ///< max |rho^nc_mm'|
+    double max_null_y = 0.0;                       ///< max |(I - P) y_m| entry (REPORT_LEVEL 4)
+    double min_ghost_gap = 0.0;                    ///< min |E_m - E_g| over window roots and ghosts
+};
+
+/// Spectral composite targets over the window W = {m < kw} of the root view v (direct path, every retained root):
+/// with G_qm = 1/(E_m - lambda_q), the bra coefficients G^t[n, m] = (cI_m cJ_n + cJ_m cI_n) / 2, the folds of
+/// DressResponse (spectral), the seeds
+///   e_m = cI_m cJ_m - zb_m . z_m,  y_m = C rt[:, m],
+/// the multipliers out of the window (polarizer_response over v with the window excluded, column energy E_m)
+///   lambda_m = sum_{j not in W} a_j (a_j^T y_m) / (E_m - E_j),  x_m'm = a_m'^T y_m (m' in W),
+/// the in-window rotation weights (no division by E_m - E_m')
+///   rho_mm' = cI_m cJ_m' + cI_m' cJ_m + 1/2 sum_q kappa_q [(Zt cJ)_q (cI_m Zt_qm' + cI_m' Zt_qm)
+///             + (Zt cI)_q (cJ_m Zt_qm' + cJ_m' Zt_qm)],  kappa_q = -G_qm G_qm',
+/// the slots (Gamma_H = sum_m a_m bH_m^T, W_S = -E_t Gamma_H + sum_m a_m vS_m^T + F_RD)
+///   bH_m = e_m a_m + lambda_m + sum_{m' > m} rho_mm' a_m',
+///   vS_m = (E_t - E_m)(e_m a_m + lambda_m) + sum_{m' > m} (E_t - (E_m + E_m')/2) rho_mm' a_m'
+///          - 1/2 sum_{m'} x_m'm a_m' - [transition] (dE/2) cI_m Psi_J,  Psi_J = A_W c~_J,
+/// and F_RD of the bilinears (H bH_m + y_m, a_m), (H a_m, bH_m) (cpreks::rd_factors over v.sir).
+/// Q, B, C: the channel (null, or Zt empty: Delta = 0); Zt (n_q x kw, released after use), Ud (n_d x kw, moved into
+/// resp) of the window; apply_H(nv, X, HX): HX = H_SI X, X and HX n x nv row-major.
+SpectralWeights spectral_target_weights(const si::SIRootView& v, int kw, const std::vector<SpectralTarget>& targets,
+                                        const DressQPart* Q, const CsrMatrix* B, const CsrMatrix* C,
+                                        std::vector<double> Zt, std::vector<double> Ud,
+                                        const std::function<void(int, const double*, double*)>& apply_H,
+                                        double degen_tol);
 
 /// Window size k a Spectral cassette asks for over n configurations before the SI solve: SI_REKS_DH_ROOTS, -1 as
 /// every root (n on the direct path, all_roots on the Davidson path).
@@ -117,7 +174,9 @@ class Phase {
     /// store / print / property counts clipped to k; H and S stay H_SI and S. The undressed roots move into the
     /// result. k above the physical roots is lowered to them with a printed warning. REPORT_LEVEL 2 prints the
     /// window line; a window edge with gap < 10 max_m |Delta_mk'| and an open Davidson cluster print a warning.
-    HeffResult spectral(size_t k, const studio::Cassette& cassette, SIResult& sir, double degen_tol);
+    /// keep_response: the result keeps Zt, Ud (window columns), the cassette's C and the shared parts.
+    HeffResult spectral(size_t k, const studio::Cassette& cassette, SIResult& sir, double degen_tol,
+                        bool keep_response);
     /// Drop the phase (the cassettes' D keep their shared parts).
     void clear();
 
@@ -139,7 +198,7 @@ class Phase {
 
 /// Adjoint seeds of the correction for the solve targets: per dressed SI cassette the DressResponse folds of its
 /// targets in deck order (of[ce] points into resp, null for a cassette without dressing or targets) and the
-/// E0 = E_PPS terms. Not copyable: `of` points into `resp`.
+/// E0 = E_PPS terms of the Scalar cassettes. Not copyable: `of` points into `resp`.
 struct Adjoint {
     std::vector<DressResponse> resp;
     std::vector<const DressResponse*> of;
@@ -154,10 +213,13 @@ struct Adjoint {
 };
 
 /// The seeds of `deck`'s targets over the SI results of every cassette; K_pps is the scheme-0 PPS configuration
-/// of the SA cassette (the E0 source). REPORT_LEVEL 4 prints the fold sizes per cassette.
-Adjoint adjoint(const studio::grad::GradDeck& deck, const std::vector<SIResult>& si_results,
+/// of the SA cassette (the E0 source, read when a Scalar cassette has targets). The targets of a Spectral cassette
+/// (heff[ce].spectral) become composite targets (spectral_target_weights; c~ = A_W^T S Psi of the target rows,
+/// E~_I = c~_I^T H_eff c~_I): slots, rd, and the spectral folds in resp; the window channel kept in heff[ce] is
+/// released. REPORT_LEVEL 4 prints the fold sizes per cassette and the Spectral weights' diagnostics.
+Adjoint adjoint(studio::grad::GradDeck& deck, const std::vector<SIResult>& si_results, std::vector<HeffResult>& heff,
                 const cpreks::FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
-                const studio::Reel& reel);
+                const studio::Reel& reel, double degen_tol);
 
 /// SI matrices of a cassette (row-major n x n): H the SI Hamiltonian with its correction, D the correction alone,
 /// formed when with_D and the cassette is dressed. Scalar: D attached to sir.hamiltonian; Spectral (heff->spectral):

@@ -220,7 +220,23 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
 HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                                    const studio::SelectorPacks& packs);
 
-/// SI-vector response of the polarizing root P in the span basis:
+/// Roots of the SI pencil H a = E S a of `sir`: the kept physical rows with energies, and the ghost rows.
+/// complete: direct path with every retained root among rows and ghosts.
+struct SIRootView {
+    const reks::SIResult* sir = nullptr;
+    int n_rows = 0;
+    const double* E = nullptr;            ///< n_rows energies
+    const double* rows = nullptr;         ///< n_rows x n
+    int n_ghost = 0;
+    const double* ghost_E = nullptr;      ///< n_ghost energies
+    const double* ghost_rows = nullptr;   ///< n_ghost x n
+    bool complete = false;
+
+    /// Rows from sir.coeffs (n_vec rows), sir energies and sir.ghost_*.
+    static SIRootView of(const reks::SIResult& sir);
+};
+
+/// SI-vector response of one excluded root P to the columns Q, in the span basis:
 ///   Lambda0 = -(H - E_P S)^+ P_perp Q on the S-complement of c_P,   Lambda0[:, b] = d c_P / d h_b,
 ///   spectral part  -sum_J c_J Gt_J / (E_J - E_P),  Gt_J = c_J^T Q,  J != P over the computed roots
 ///                  (direct path: every retained root, ghosts included);
@@ -247,15 +263,20 @@ struct PolarizerResponse {
     bool complement = false;       ///< the Davidson complement solve ran
     ComplementSolution pcg;
     double rcond = -1.0;
-    double max_projected = 0.0;    ///< max_b |c_P^T S lambda0[:, b]| removed by the S-orthogonalization
+    double max_projected = 0.0;    ///< max_{e,b} |c_e^T S lambda0[:, b]| removed by the S-orthogonalization
+    std::vector<double> excl_G;    ///< ne x n_b: a_e^T Q of the excluded rows e
+    double min_ghost_gap = 0.0;    ///< min |E_g - E_col| over the ghosts and columns (no ghost: 0)
     [[nodiscard]] std::vector<double> full() const;
 };
 
-/// The polarizer response of root `root` of a finished SI result (pair slots kept, every retained root kept on
-/// the direct path: SolverChoice::keep_ghosts with all roots), Q = PolarizerTables::Q at c_root (n x n_b),
-/// M: n_b x n_b span kernel <E_a, Kenv E_b> or nullptr; tol: residual tolerance of the complement solve.
-PolarizerResponse polarizer_response(const reks::SIResult& sir, int root, const std::vector<double>& Q, int n_b,
-                                     const double* M, double tol, double degen_tol);
+/// Response of the excluded rows [e0, e0 + ne) of the root view v to the n x n_b columns Q:
+///   lambda0[:, b] = -sum_{J not excluded} a_J (a_J^T Q[:, b]) / (E_J - E_b),  S-orthogonalized to the excluded rows.
+/// E_col null: one excluded root P = e0, E_b = E_P (Q = PolarizerTables::Q at c_P, M the n_b x n_b span
+/// kernel <E_a, Kenv E_b> or nullptr, near partners as above, the complement solve on the Davidson path with residual
+/// tolerance tol). E_col set: column b at its own energy E_col[b], no near partners and no kernel; direct path only,
+/// every physical J not excluded must lie farther than degen_tol from every E_col[b].
+PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const std::vector<double>& Q, int n_b,
+                                     const double* E_col, const double* M, double tol, double degen_tol);
 
 /// Configuration weights of the reported states, w[i*n + j] = c_ij (S c_i)_j
 /// (n = sir.n_states, i < sir.n_vec); each row sums to c_i^T S c_i = 1.

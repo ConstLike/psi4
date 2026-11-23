@@ -83,6 +83,9 @@ struct DressQPart {
     /// Zt = U^T Z per block (the Q coordinates in the eigenbasis of H_QQ^b); Z, Zt: n_q rows of strides ldz, ldt,
     /// nv columns. Needs U (decompose, form_tiles with keep_U).
     void to_eigenbasis(int nv, const double* Z, int ldz, double* Zt, int ldt) const;
+    /// X = U Xt per block (back from the eigenbasis of H_QQ^b); Xt, X: n_q rows of strides ldt, ldx, nv columns.
+    /// Needs U.
+    void from_eigenbasis(int nv, const double* Xt, int ldt, double* X, int ldx) const;
 
     /// Zout = G Z (|G| with absolute); Z, Zout: n_q rows of strides ldz, ldo, nv columns.
     void apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const;
@@ -129,6 +132,16 @@ struct Dressing {
 ///   + sum_{q<q'} dH_QQ[q,q'] (zb_q z_q' + zb_q' z_q) + sum_q dE_q zb_q z_q + e dE0   (u, z, r: ket; ub, zb, rb: bra).
 /// row_live over the dress_hq rows [d; q]: B row d live when some u[d, :] != 0, H_QQ row n_d + q when some
 /// z[q, :] != 0; a dead row carries zero weight in every target.
+///
+/// Spectral source (spectral = true, window of kw roots a_m at E_m): every column
+/// lies in span A_W, kets a_m (energy E_m) shared by the targets, bras w^t_m = A_W g^t_m,
+/// g^t_m = (cI_m c~_J + cJ_m c~_I) / 2 (G^t[n, m] = g^t_m[n], symmetric), G(E) = (E - H_QQ)^-1:
+///   Ud = C^T A_W,  Z[:, m] = z_m = G(E_m) B^T C^T a_m,  Zb^t[:, m] = zb^t_m = G(E_m) B^T C^T w^t_m,
+///   zt^t = Z G^t + Zb^t,  rt^t = B zt^t.
+/// With them d(c~_I^T Delta c~_J) at frozen (E_m, a_m) = sum dC[K,d] sum_n a_n,K rt^t[d,n]
+///   + sum dB[d,q] sum_n Ud[d,n] zt^t[q,n] + sum_{q<q'} dH_QQ[q,q'] sum_m (Z[q,m] Zb^t[q',m] + Z[q',m] Zb^t[q,m])
+///   + sum_q dE_q sum_m Z[q,m] Zb^t[q,m]; no E0 term (e empty).
+/// row_live: B row d when some Ud[d, :] != 0, H_QQ row n_d + q when some Z[q, :] or Zb^t[q, :] != 0.
 struct DressResponse {
     int nT = 0;
     int n_d = 0;
@@ -138,6 +151,14 @@ struct DressResponse {
     std::vector<double> z;        ///< n_q x 2 nT
     std::vector<double> e;        ///< nT
     std::vector<char> row_live;   ///< n_d + n_q
+
+    bool spectral = false;
+    int kw = 0;                   ///< window columns
+    std::vector<double> Ud;       ///< n_d x kw
+    std::vector<double> Z;        ///< n_q x kw
+    std::vector<double> Zb;       ///< n_q x nT kw: row q holds Zb^t[q, m] at t * kw + m
+    std::vector<double> zt;       ///< n_q x nT kw, the same layout
+    std::vector<double> rt;       ///< n_d x nT kw, the same layout
 };
 
 /// The response folds of `D` for the targets (c[t], cb[t]), t < nT, each over the cassette's n configurations.
