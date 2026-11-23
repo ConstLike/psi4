@@ -53,6 +53,9 @@ class Molecule;
 class BasisSet;
 
 namespace reks {
+namespace heff {
+struct HeffResult;
+}
 namespace properties {
 
 /// Analysis methods with a printed table.
@@ -321,9 +324,10 @@ void print_fragment_couplings(const PropertyContext& ctx,
 /// ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.
 /// Arrays over the config axis (coefficients, Hamiltonian, overlap, diabatic
 /// 1-RDM) are exported from REKS_REPORT_LEVEL 3 up and carry no bare alias; the
-/// property arrays of the blocks ctx.analysis requests.
+/// property arrays of the blocks ctx.analysis requests. heff: the Spectral H_eff result of the cassette (its
+/// SSR HAMILTONIAN / SSR DRESSING carry D_W), null for a Scalar cassette.
 void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K, int s,
-                               const SIResult& sir, const SIProperties& props,
+                               const SIResult& sir, const heff::HeffResult* heff, const SIProperties& props,
                                bool primary_alias, const rdm::DiabaticRdm& rho_diab);
 
 /// Register "SSR NTO WEIGHTS" (rows = pairs) and the AO holes/particles C_act U, C_act V

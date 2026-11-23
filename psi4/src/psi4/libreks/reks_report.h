@@ -45,6 +45,9 @@
 namespace psi {
 class JK;
 namespace reks {
+namespace heff {
+struct HeffResult;
+}
 namespace report {
 
 /// Largest SI matrix printed in the run report; wider ones need level 4. An nsi x nsi
@@ -267,7 +270,9 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
 /// Closing lines of the "Hamiltonian" subsection: the Overlap / Eigenproblem /
 /// Regularization / Ghost states / Independent states lines on the grid of
 /// print_si_hamiltonian, from REKS_REPORT_LEVEL 3 the off-diagonal channel table and its legend.
-void print_si_eigenproblem(const reks::SIResult& sir);
+/// A Spectral cassette (heff non-null) takes the ghost and physical counts of its SI solve from heff and adds the
+/// H_eff window line.
+void print_si_eigenproblem(const reks::SIResult& sir, const heff::HeffResult* heff = nullptr);
 
 /// Energy reference of the Adiabatic states tables: the lowest root of the first typed SI
 /// cassette (canonical index K, spin 2S, energy E); n_cassettes = SI cassettes of the run.

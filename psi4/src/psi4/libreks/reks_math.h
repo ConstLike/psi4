@@ -146,6 +146,15 @@ inline void apply_perm(double* a, const std::vector<int>& perm, int width) {
     for (int k = 0; k < width; ++k) a[k] = tmp[k];
 }
 
+/// Sign of the vector x[0..n): x <- -x when its largest |component| (lowest index on ties) is negative.
+inline void orient_by_largest(double* x, int n) {
+    int i_max = 0;
+    for (int i = 1; i < n; ++i)
+        if (std::abs(x[i]) > std::abs(x[i_max])) i_max = i;
+    if (n > 0 && x[i_max] < 0.0)
+        for (int i = 0; i < n; ++i) x[i] = -x[i];
+}
+
 inline void lapack_diagonalize(const double* A, int n,
                                std::vector<double>& eigenvalues,
                                std::vector<double>& eigenvectors);

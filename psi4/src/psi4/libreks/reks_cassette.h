@@ -41,6 +41,11 @@ namespace studio {
 /// SA = SCF ensemble (diagonal H[K,K] only); SI = state-interaction pool (off-diagonal H[K_i,K_j]).
 enum class CassetteRole { SA, SI };
 
+/// Zero-order source of the H_eff correction of an SI cassette (SI_REKS_DH_SOURCE): Scalar, H0_PP = E_PPS P, the
+/// correction D is added to H_SI before the SI solve; Spectral, H0_PP = sum_m E_m |m><m| over the SI roots, the
+/// correction Delta acts on the window of the lowest heff_roots roots after the SI solve.
+enum class HeffSource { Scalar, Spectral };
+
 struct Cassette {
     /// Run sector ordinal this cassette belongs to: index into the run's
     /// declared sector list.
@@ -48,6 +53,11 @@ struct Cassette {
 
     /// SI states whose properties are stored on the wavefunction; -1 = all, 0 = none.
     int                        store_states = -1;
+
+    /// H_eff source of the cassette (SI_REKS_DH_SOURCE) and, for Spectral, the window size k (SI_REKS_DH_ROOTS;
+    /// -1 = every root: every physical root on the direct path, kDavidsonAllRoots on the Davidson path).
+    HeffSource                 heff_source = HeffSource::Scalar;
+    int                        heff_roots = 0;
 
     std::vector<int>           K_indices;     ///< Global catalog config indices (K) this pool covers
     std::vector<double>        K_weights;     ///< SCF ensemble weights, parallel to K_indices; empty for an SI pool

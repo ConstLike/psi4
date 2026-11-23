@@ -921,7 +921,7 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
 }
 
 void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K, int s,
-                               const SIResult& sir, const SIProperties& props,
+                               const SIResult& sir, const heff::HeffResult* heff, const SIProperties& props,
                                bool primary_alias, const rdm::DiabaticRdm& rho_diab) {
     const studio::Cassette& sa_cassette = ctx.frame.sa_cassette;
     // Array names must not end in "DIPOLE" (Psi4 reshapes to (3,)); use "DIPOLES".
@@ -958,7 +958,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     if (export_config_space && sa_cassette.n_active_orbitals() <= kSIMatrixMaxActive &&
         sir.hamiltonian.has_pairs()) {
         // SSR HAMILTONIAN carries the H_eff correction (SI_REKS_DH); SSR DRESSING is the correction alone.
-        const heff::ExportedH ex = heff::exported_hamiltonian(sir, true);
+        const heff::ExportedH ex = heff::exported_hamiltonian(sir, heff, true);
         record_k_only("SSR HAMILTONIAN", flat_matrix("SSR HAMILTONIAN" + suf, ex.H.data(), n, n));
         if (ex.has_D) record_k_only("SSR DRESSING", flat_matrix("SSR DRESSING" + suf, ex.D.data(), n, n));
 

@@ -311,7 +311,9 @@ struct SIResult {
     std::vector<double> energies;    ///< Eigenvalues (adiabatic state energies) [n_states]
     std::vector<double> coeffs;      ///< Eigenvectors, row-major [n_vec * n_states]
                                      ///< (row = presented state, col = config)
-    SIHamiltonian hamiltonian;       ///< H: diagonal, block tiles, and the pair slots until released
+    SIHamiltonian hamiltonian;       ///< H: diagonal, block tiles, and the pair slots until released; the operator
+                                     ///< of the SI solve: the rows are its eigenpairs with the Scalar source,
+                                     ///< not with the Spectral one (H = H_SI, rows = H_eff states, heff::HeffResult)
     BlockedMatrix overlap;           ///< S; nonzero only inside the catalog's overlap blocks
     int s_rank = 0;                  ///< rank of S: eigenvalues above overlap_sigma (n_states when S == I)
     bool iterative = false;          ///< roots from the Davidson solver: energies holds the lowest computed

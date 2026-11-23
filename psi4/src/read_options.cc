@@ -1848,6 +1848,31 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             response of the dressing; the SI environment polarizer is not
             available with it. -*/
         options.add_bool("SI_REKS_DH", false);
+        /*- Zero-order source of the SI_REKS_DH correction, one string per SI
+            cassette in the typed cassette order (as SI_REKS_STORE_STATES):
+            SCALAR = the description of SI_REKS_DH (H0 = E_PPS on every
+            configuration, the correction D added to H_SI before the SI solve);
+            SPECTRAL = H0 = the SI roots E_m: the correction acts on the window W
+            of the k lowest physical SI roots (SI_REKS_DH_ROOTS, k grown over
+            neighbouring roots within REKS_GRAD_DEGEN_TOL),
+            Delta[m,n] = 1/2 sum_q V_mq V_qn (1/(E_m - lambda_q) + 1/(E_n -
+            lambda_q)) over the eigenstates q of the Q blocks, and the k states
+            of H_eff = diag(E_W) + Delta are the cassette's SI states (SSR
+            ENERGIES, SSR COEFFICIENTS = A_W c); SSR HAMILTONIAN = H_SI + D_W and
+            SSR DRESSING = D_W = S A_W Delta A_W^T S. Case-insensitive. Needs
+            SI_REKS_DH true. SPECTRAL refuses SI_REKS_GRAD, SI_REKS_NAC and
+            SI_REKS_PROPERTY_FOR (its response is not implemented) and an
+            explicit SI_REKS_STORE_STATES entry above k. Absent: every cassette
+            SCALAR. -*/
+        options.add("SI_REKS_DH_SOURCE", new ArrayType());
+        /*- Window size k of the SPECTRAL SI_REKS_DH source, one integer per SI
+            cassette in the typed cassette order: k >= 1 (at most the cassette's
+            dimension) or -1 = every root (every physical root on the direct
+            path, the 50 lowest on the Davidson path) for a SPECTRAL cassette,
+            0 for a SCALAR one. Required when SI_REKS_DH_SOURCE names a SPECTRAL
+            cassette. k above the physical roots of a geometry is lowered to
+            them with a printed warning. -*/
+        options.add("SI_REKS_DH_ROOTS", new ArrayType());
         /*- Residual norm ||(A - theta) x||_2 (Eh) every Davidson root of the SI
             problem converges to, A the SI Hamiltonian in the orthonormalized
             configuration basis; a root whose residual stalls at the rounding
@@ -2013,7 +2038,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             physical root of its cassette is below this value is computed with a
             warning -- its eigenvector is any rotation inside the degenerate
             subspace, and its gradient and relaxed properties follow that
-            choice. -*/
+            choice. It also sets the SPECTRAL SI_REKS_DH window: the k lowest
+            roots grow upward over every next root within this value of its
+            neighbour, which changes the SPECTRAL energies; on the Davidson path
+            larger values (1e-4 .. 1e-2) also compute more roots. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
         /*- Permission to run a REKS gradient by finite differences of energies
             when the analytic gradient is not available (an SCF_TYPE without a

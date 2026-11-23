@@ -142,6 +142,7 @@ foreach(test_name aediis-1
                   reks-si-davidson
                   reks-si-dh-44
                   reks-si-dh-66
+                  reks-si-dh-spectral
                   reks-env-state-refusals
                   reks-env-state-energy
                   reks-env-state-grad

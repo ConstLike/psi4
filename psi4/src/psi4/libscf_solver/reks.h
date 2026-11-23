@@ -238,6 +238,9 @@ class REKS : public HF {
 
     /// Per-cassette SI diagonalization result, indexed like si_cassettes_.
     std::vector<reks::SIResult> si_results_;
+    /// Per-cassette H_eff result of the Spectral source (SI_REKS_DH_SOURCE), indexed like si_cassettes_; a
+    /// Scalar cassette holds an empty one (spectral false).
+    std::vector<reks::heff::HeffResult> heff_results_;
 
     /// SI response deck, built at the end of compute_si() when SI_REKS_GRAD
     /// orders targets, SI_REKS_NAC orders pairs or SI_REKS_PROPERTY_FOR names
@@ -452,6 +455,12 @@ class REKS : public HF {
     void check_dress_request() const;
     /// SI_REKS_DH value.
     bool si_dress_ = false;
+    /// SI_REKS_DH with some SI cassette of the Scalar source: E0 = E_PPS is needed.
+    [[nodiscard]] bool scalar_dress() const;
+    /// The Spectral H_eff result of SI cassette k, or null when its source is Scalar.
+    [[nodiscard]] const reks::heff::HeffResult* heff_of(size_t k) const {
+        return k < heff_results_.size() && heff_results_[k].spectral ? &heff_results_[k] : nullptr;
+    }
     /// Global config index of the scheme-0 PPS configuration of the SA cassette, whose energy is the E0 of the
     /// dressing; an SA ensemble without it is an input error.
     [[nodiscard]] int dress_pps_config() const;

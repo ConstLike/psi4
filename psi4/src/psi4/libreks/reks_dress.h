@@ -55,14 +55,14 @@ struct Reel;
 
 /// The Q part, per block b over q in [begin[b], begin[b+1]):
 ///   H_QQ^b = U_b diag(lambda_b) U_b^T  (spectral form, decompose),
-///   G_b = U_b diag(1 / (E0 - lambda_b)) U_b^T  (dense tile at one E0, form_tiles; U_b is not kept).
+///   G_b = U_b diag(1 / (E0 - lambda_b)) U_b^T  (dense tile at one E0, form_tiles; U_b kept only with keep_U).
 struct DressQPart {
     int n_q = 0;
     std::vector<int>    begin;   ///< n_blocks + 1 block bounds in q
     std::vector<int>    block_of_q;  ///< block b of q, begin[b] <= q < begin[b+1]
     std::vector<double> lambda;  ///< eigenvalues of H_QQ^b at q in [begin[b], begin[b+1]), ascending per block
     std::vector<double> U;       ///< eigenvector tiles back to back, U_b[r*m + k] = component r of vector k
-    std::vector<double> G;       ///< G_b tiles back to back, row-major (after form_tiles; U then empty)
+    std::vector<double> G;       ///< G_b tiles back to back, row-major (after form_tiles)
     std::vector<size_t> g_off;   ///< n_blocks + 1 offsets into U and G
     double min_gap = 0.0;        ///< min_{b,k} |E0 - lambda_bk| (after form_tiles)
 
@@ -76,9 +76,13 @@ struct DressQPart {
     /// of the same layout.
     static DressQPart decompose(std::vector<int> begin, const std::vector<double>& hqq);
 
-    /// G at E0 from the spectral form, written over U's storage (U is released). Throws when some
-    /// 1 / (E0 - lambda_bk) is not finite (E0 at an eigenvalue of a block).
-    void form_tiles(double E0);
+    /// G at E0 from the spectral form, written over U's storage (U is released) or, with keep_U, into its own
+    /// storage beside U. Throws when some 1 / (E0 - lambda_bk) is not finite (E0 at an eigenvalue of a block).
+    void form_tiles(double E0, bool keep_U = false);
+
+    /// Zt = U^T Z per block (the Q coordinates in the eigenbasis of H_QQ^b); Z, Zt: n_q rows of strides ldz, ldt,
+    /// nv columns. Needs U (decompose, form_tiles with keep_U).
+    void to_eigenbasis(int nv, const double* Z, int ldz, double* Zt, int ldt) const;
 
     /// Zout = G Z (|G| with absolute); Z, Zout: n_q rows of strides ldz, ldo, nv columns.
     void apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const;
@@ -167,8 +171,12 @@ void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& ree
 /// B (moved out of `values`), B^T and the Q part q (Q, blocks and H_QQ are the same in every file).
 std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, std::shared_ptr<const DressQPart> q);
 
-/// The dressing of a cassette whose configurations are the file configurations K_file[i] (i in cassette order):
-/// C_S = rows K_file of values.C, then Dressing::build over the cassette's overlap blocks `layout`.
+/// C_S of a cassette whose configurations are the file configurations K_file[i] (i in cassette order): rows K_file of
+/// values.C.
+CsrMatrix cassette_c(const DressValues& values, const std::vector<int>& K_file);
+
+/// The dressing of a cassette whose configurations are the file configurations K_file[i]: Dressing::build of
+/// cassette_c over the cassette's overlap blocks `layout`.
 std::shared_ptr<const Dressing> cassette_dressing(const DressValues& values, std::shared_ptr<const DressShared> shared,
                                                   const std::vector<int>& K_file, const BlockedMatrix& layout);
 

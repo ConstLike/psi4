@@ -1,0 +1,166 @@
+#! SI_REKS_DH with the Spectral H_eff source (SI_REKS_DH_SOURCE SPECTRAL): dressed SI energies of the window of the k lowest SI roots and the export invariant on the kept pencil in every sector -- REKS(4,4)/6-31G HF asymmetric H4 chain (2S = 0, 2, 4; k = 2, 3, 1), the same with three external point charges, and the asymmetric stretched C2H4 REKS(4,4)/6-31G(d) DF BHHLYP/SG1 and HF (k = 2, direct path).
+
+import json
+
+import numpy as np
+
+# Spectral H_eff = diag(E_W) + Delta over the window W of the lowest SI roots,
+#   Delta[m,n] = 1/2 sum_q Zt_qm Zt_qn (1/(E_m - lambda_q) + 1/(E_n - lambda_q)).
+# The closed form was checked by psi4 against the des Cloizeaux effective Hamiltonian of H' = H_SI + s V (s^2
+# coefficient, Richardson) on H4 / H6 chains: <= 1.2e-10 Eh (W = every root), <= 2e-11 Eh (k = 2). Every window
+# below is closed (edge gap E_k - E_(k-1) >= 100 max_m |Delta_mk|).
+ref_h4 = {                                                                                               #TEST
+    "2S=0": [-1.987703512767, -1.984377951381],                                                          #TEST
+    "2S=2": [-1.986200226353, -1.985311340691, -1.983995956834],                                         #TEST
+    "2S=4": [-1.983593574502],                                                                           #TEST
+}                                                                                                        #TEST
+ref_h4_charges = {                                                                                       #TEST
+    "2S=0": [-1.988186581625, -1.985170716548],                                                          #TEST
+    "2S=2": [-1.986804264648, -1.985999137767, -1.984770863729],                                         #TEST
+    "2S=4": [-1.984369078418],                                                                           #TEST
+}                                                                                                        #TEST
+E_c2h4_bhhlyp_ref = [-78.308990964707, -78.186285073930]                                                 #TEST
+E_c2h4_hf_ref = [-77.859534674198, -77.700627527175]                                                     #TEST
+
+XYZ = [(0.00, 0.00, 0.00), (0.06, 0.00, 2.90), (0.00, 0.08, 6.00), (-0.05, 0.04, 9.00)]
+N = 4
+SPINS = [0, 2, 4]
+CHARGES = [[-0.8, [3.1, 0.4, 1.2]], [0.4, [4.2, -0.6, 2.0]], [0.4, [3.6, 1.5, -0.3]]]
+
+
+def h4():
+    rows = [f"H {x:.6f} {y:.6f} {z:.6f}" for x, y, z in XYZ]
+    return geometry("\n".join(["0 1"] + rows + ["symmetry c1", "no_com", "no_reorient"]), name="h4_asym")
+
+
+def pair_local_seed(name):
+    """RHF/6-31G; the lowest N MOs rotated into neighbouring-atom pairs (2k, 2k+1): bonding in slot k,
+    antibonding in slot N-1-k (pairing scheme 0)."""
+    core.clean()
+    core.clean_options()
+    h4()
+    set_options({"basis": "6-31g", "scf_type": "pk", "reference": "rhf", "e_convergence": 10, "d_convergence": 8})
+    _, rhf = energy("scf", return_wfn=True)
+    rhf.to_file(name)
+    S = core.MintsHelper(rhf.basisset()).ao_overlap().np
+    data = np.load(f"{name}.npy", allow_pickle=True).item()
+    C = np.array(data["matrix"]["Ca"])
+    nper = rhf.basisset().nbf() // N
+    # atom-centred active orbitals (leading left singular vector per atom), symmetrically orthonormalized
+    U = np.array([np.linalg.svd(C[:, :N].T @ S[:, nper * A:nper * (A + 1)])[0][:, 0] for A in range(N)]).T
+    w, v = np.linalg.eigh(U.T @ U)
+    U = U @ v @ np.diag(w ** -0.5) @ v.T
+    T = np.zeros((N, N))
+    for k in range(N // 2):
+        T[2 * k, k] = T[2 * k + 1, k] = 1.0 / np.sqrt(2.0)
+        T[2 * k, N - 1 - k], T[2 * k + 1, N - 1 - k] = 1.0 / np.sqrt(2.0), -1.0 / np.sqrt(2.0)
+    C[:, :N] = C[:, :N] @ U @ T
+    data["matrix"]["Ca"] = C
+    data["matrix"]["Cb"] = C
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+SEED = pair_local_seed("h4_asym_seed")
+SPECTRAL_H4 = {"si_reks_dh": True, "si_reks_dh_source": ["SPECTRAL", "spectral", "SPECTRAL"],
+               "si_reks_dh_roots": [2, 3, 1]}
+
+
+def reks_h4(**kw):
+    core.clean()
+    core.clean_options()
+    mol = h4()
+    set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
+                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
+                 "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
+                 "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
+                 "si_reks_analysis": [], "si_reks_print_states": 0, **SPECTRAL_H4})
+    return energy("hf", molecule=mol, restart_file=SEED, return_wfn=True, **kw)[1]
+
+
+def arr(wfn, name):
+    return np.asarray(wfn.array_variable(name).np)
+
+
+def sector(k):
+    return "" if k == 0 else f"REKS SECTOR {k} "
+
+
+def check_invariant(wfn, k, label):
+    """Exported states X (SSR COEFFICIENTS), E (SSR ENERGIES), H = H_SI + D_W (SSR HAMILTONIAN), S (SSR OVERLAP
+    SPARSE): X^T H X = diag E, X^T S X = I, U_r^T (H X - S X E) = 0 with U_r the eigenvectors of S above
+    1e-10 max eig(S); SSR DRESSING = D_W symmetric."""
+    pre = sector(k)
+    E = arr(wfn, f"{pre}SSR ENERGIES K={k}").ravel()
+    H = arr(wfn, f"{pre}SSR HAMILTONIAN K={k}")
+    n = H.shape[0]
+    S = np.zeros((n, n))
+    for flat, v in arr(wfn, f"{pre}SSR OVERLAP SPARSE K={k}"):
+        S[int(flat) // n, int(flat) % n] = v
+    X = arr(wfn, f"{pre}SSR COEFFICIENTS K={k}").reshape(-1, n)[:len(E)].T
+    w, U = np.linalg.eigh(S)
+    Ur = U[:, w > 1e-10 * w.max()]
+    D = arr(wfn, f"{pre}SSR DRESSING K={k}")
+    compare_values(0.0, float(np.abs(X.T @ H @ X - np.diag(E)).max()), 1.0e-12, f"{label}: X^T H X = diag E")  #TEST
+    compare_values(0.0, float(np.abs(X.T @ S @ X - np.eye(len(E))).max()), 1.0e-12, f"{label}: X^T S X = I")  #TEST
+    compare_values(0.0, float(np.abs(Ur.T @ (H @ X - S @ X @ np.diag(E))).max()), 1.0e-12,  #TEST
+                   f"{label}: U_r^T (H X - S X E) = 0")  #TEST
+    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"{label}: SSR DRESSING symmetric")  #TEST
+
+
+# H4 chain: windows k = 2 (2S = 0), 3 (2S = 2, the three close triplet roots), 1 (2S = 4, one configuration, no Q
+# coupling: Delta = 0).
+for tag, refs, kw in (("H4", ref_h4, {}), ("H4 + point charges", ref_h4_charges, {"external_potentials": CHARGES})):
+    wfn = reks_h4(**kw)
+    for k, key in enumerate(refs):
+        E = arr(wfn, f"{sector(k)}SSR ENERGIES K={k}").ravel()
+        compare_values(refs[key], E, 1.0e-9, f"{tag} {key}: Spectral dressed SI energies")  #TEST
+        check_invariant(wfn, k, f"{tag} {key}")
+
+
+def seed(name):
+    """JSON seed (Wavefunction.to_file dict) -> <name>.npy."""
+    with open(f"{name}.json") as f:
+        data = json.load(f)
+    for group in ("matrix", "vector", "matrixarr"):
+        data[group] = {k: (None if v is None else np.array(v)) for k, v in data[group].items()}
+    np.save(f"{name}.npy", data, allow_pickle=True)
+    return f"{name}.npy"
+
+
+def reks_c2h4(method, restart):
+    core.clean()
+    core.clean_options()
+    geometry("""
+0 1
+C  0.0      0.0   1.16
+C  0.05     0.0  -1.16
+H  0.92892  0.15  1.72258
+H -0.92892  0.0   1.72258
+H  0.93747 -0.08 -1.72776
+H -0.93747  0.0  -1.72776
+symmetry c1
+no_com
+no_reorient
+""", name="c2h4_asym")
+    set_options({"basis": "6-31g(d)", "scf_type": "df", "dft_grid_name": "SG1", "reference": "reks", "reks": [4, 4],
+                 "reks_geminal_widths": ["2", "2"], "e_convergence": 10, "d_convergence": 8, "ints_tolerance": 0.0,
+                 "guess": "read", "maxiter": 300, "reks_use_trah": False, "reks_gvb_diis": True,
+                 "reks_diis_formulation": "ORBITAL", "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
+                 "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]], "si_reks_2spin": [0], "si_reks_configs": [[["full"]]],
+                 "reks_report_level": 3, "si_reks_analysis": [], "si_reks_print_states": 0,
+                 "si_reks_dh": True, "si_reks_dh_source": ["SPECTRAL"], "si_reks_dh_roots": [2]})
+    return energy(method, restart_file=restart, return_wfn=True)[1]
+
+
+# Stretched asymmetric C2H4 (R_CC 2.320 A), 2S = 0 full cassette (18 configurations, rank 16), k = 2: BHHLYP/DF/SG1
+# from the copied DFT seed; HF from the converged BHHLYP orbitals.
+dft = reks_c2h4("bhhlyp", seed("c2h4_reks44_grad_dfsg1_R2.320"))
+compare_values(E_c2h4_bhhlyp_ref, arr(dft, "SSR ENERGIES K=0").ravel(), 1.0e-8,  #TEST
+               "C2H4 BHHLYP/DF: Spectral dressed S0, S1")  #TEST
+check_invariant(dft, 0, "C2H4 BHHLYP/DF")
+dft.to_file("c2h4_bhhlyp_spectral")
+hf = reks_c2h4("hf", "c2h4_bhhlyp_spectral.npy")
+compare_values(E_c2h4_hf_ref, arr(hf, "SSR ENERGIES K=0").ravel(), 1.0e-9, "C2H4 HF/DF: Spectral dressed S0, S1")  #TEST
+check_invariant(hf, 0, "C2H4 HF/DF")

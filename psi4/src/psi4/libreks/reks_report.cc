@@ -27,6 +27,7 @@
  */
 
 #include "reks_report.h"
+#include "reks_heff.h"
 #include "reks_math.h"
 #include "reks_si.h"
 #include "reks_gradient_engine.h"
@@ -1318,7 +1319,7 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
     outfile->Printf(buf);
 }
 
-void print_si_eigenproblem(const reks::SIResult& sir) {
+void print_si_eigenproblem(const reks::SIResult& sir, const heff::HeffResult* heff) {
     if (!reports(2)) return;
     const int n = sir.n_states;
     const reks::BlockedMatrix& S = sir.overlap;
@@ -1347,20 +1348,30 @@ void print_si_eigenproblem(const reks::SIResult& sir) {
                       n_null == 1 ? "" : "s");
         append_key_value(buf, "Regularization", value);
     }
-    if (sir.n_ghost > 0) {
+    // Counts of the SI solve: the undressed roots of a Spectral cassette live in heff.
+    const int n_ghost = heff != nullptr ? heff->n_ghost : sir.n_ghost;
+    const int n_physical = heff != nullptr ? heff->n_physical : sir.n_physical;
+    if (n_ghost > 0) {
         std::string value;
         append_printf(value,
                       "%d state%s more than %.0f Eh above the lowest state removed (near-linearly dependent\n"
                       "configurations, overlap eigenvalue slightly above sigma = %.2e)",
-                      sir.n_ghost, sir.n_ghost == 1 ? "" : "s", reks::constants::SI_GHOST_WINDOW,
+                      n_ghost, n_ghost == 1 ? "" : "s", reks::constants::SI_GHOST_WINDOW,
                       sir.overlap_sigma);
         append_key_value(buf, "Ghost states", value);
     }
     if (sir.iterative)
-        put("      %-22s%d of %d (lowest roots, Davidson)\n", "Computed states", sir.n_physical,
+        put("      %-22s%d of %d (lowest roots, Davidson)\n", "Computed states", n_physical,
             sir.s_rank);
     else
-        put("      %-22s%d\n", "Independent states", sir.n_physical);
+        put("      %-22s%d\n", "Independent states", n_physical);
+    if (heff != nullptr) {
+        std::string value;
+        append_printf(value, "Spectral: H_eff = diag(E_m) + Delta over the k' = %d lowest SI roots, %d dressed "
+                             "state%s",
+                      heff->k_win, heff->k, heff->k == 1 ? "" : "s");
+        append_key_value(buf, "H_eff window", value);
+    }
 
     // Catalog counters (sir.stats) are filled and printed from REKS_REPORT_LEVEL 3 up.
     if (n > 1 && reports(3)) {
@@ -2185,8 +2196,12 @@ void print_si_hamiltonian_overlap(const ReportFrame& frame, const studio::Casset
 
     const std::vector<int>& K_indices = cassette.K_indices;
 
-    print_si_matrix(frame.sa_cassette, "Pre-diagonalization SI Hamiltonian", sir.hamiltonian.dense(),
-                    nsi, K_indices);
+    // Spectral H_eff source: the solved operator is H_SI; the correction acts on its roots after the solve.
+    const bool spectral = cassette.heff_source == studio::HeffSource::Spectral;
+    print_si_matrix(frame.sa_cassette,
+                    spectral ? "Pre-diagonalization SI Hamiltonian (H_SI; Spectral H_eff on its roots)"
+                             : "Pre-diagonalization SI Hamiltonian",
+                    sir.hamiltonian.dense(), nsi, K_indices);
     if (!sir.overlap.empty())
         print_si_matrix(frame.sa_cassette, "SI Overlap S", sir.overlap, nsi, K_indices);
 }

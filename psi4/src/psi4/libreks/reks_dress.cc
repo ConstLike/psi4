@@ -75,11 +75,13 @@ DressQPart DressQPart::decompose(std::vector<int> block_begin, const std::vector
     return Q;
 }
 
-void DressQPart::form_tiles(double E0) {
+void DressQPart::form_tiles(double E0, bool keep_U) {
     const int nb = n_blocks();
     std::vector<double> gaps(static_cast<size_t>(nb), std::numeric_limits<double>::infinity());
-    // Per block: G_b = (U diag(1 / (E0 - lambda))) U^T, written over U_b; G_b is finite iff every
-    // 1 / (E0 - lambda_k) is.
+    // Per block: G_b = (U diag(1 / (E0 - lambda))) U^T, written over U_b (into G with keep_U); G_b is finite
+    // iff every 1 / (E0 - lambda_k) is.
+    if (keep_U) G.resize(U.size());
+    double* const out = keep_U ? G.data() : U.data();
     int intruder = 0;
 #pragma omp parallel for schedule(dynamic, 1) reduction(max : intruder)
     for (int b = 0; b < nb; ++b) {
@@ -87,11 +89,17 @@ void DressQPart::form_tiles(double E0) {
         if (m == 0) continue;
         double* const Ub = U.data() + g_off[b];
         const double* const lam = lambda.data() + begin[b];
-        std::vector<double> UG(static_cast<size_t>(m) * m), Gb(static_cast<size_t>(m) * m);
+        std::vector<double> UG(static_cast<size_t>(m) * m);
         for (int r = 0; r < m; ++r)
             for (int k = 0; k < m; ++k) UG[static_cast<size_t>(r) * m + k] = Ub[static_cast<size_t>(r) * m + k] / (E0 - lam[k]);
-        C_DGEMM('N', 'T', m, m, m, 1.0, UG.data(), m, Ub, m, 0.0, Gb.data(), m);
-        std::copy(Gb.begin(), Gb.end(), Ub);
+        if (keep_U) {
+            C_DGEMM('N', 'T', m, m, m, 1.0, UG.data(), m, Ub, m, 0.0, out + g_off[b], m);
+        } else {
+            // The product reads U_b, so it lands in a buffer before overwriting U_b.
+            std::vector<double> Gb(static_cast<size_t>(m) * m);
+            C_DGEMM('N', 'T', m, m, m, 1.0, UG.data(), m, Ub, m, 0.0, Gb.data(), m);
+            std::copy(Gb.begin(), Gb.end(), Ub);
+        }
         double g = std::numeric_limits<double>::infinity();
         for (int k = 0; k < m; ++k) {
             g = std::min(g, std::abs(E0 - lam[k]));
@@ -102,9 +110,23 @@ void DressQPart::form_tiles(double E0) {
     if (intruder)
         throw PSIEXCEPTION("reks::DressQPart: the propagator (E0 - H_QQ)^-1 is not finite: E0 meets an eigenvalue "
                            "of a Q block");
-    G = std::move(U);
-    U = std::vector<double>();
+    if (!keep_U) {
+        G = std::move(U);
+        U = std::vector<double>();
+    }
     min_gap = nb > 0 ? *std::min_element(gaps.begin(), gaps.end()) : 0.0;
+}
+
+void DressQPart::to_eigenbasis(int nv, const double* Z, int ldz, double* Zt, int ldt) const {
+    // Per block: Zt_b = U_b^T Z_b on the nv-column panel.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int b = 0; b < n_blocks(); ++b) {
+        const int m = dim(b);
+        if (m == 0) continue;
+        const size_t q0 = static_cast<size_t>(begin[b]);
+        C_DGEMM('T', 'N', m, nv, m, 1.0, const_cast<double*>(U.data() + g_off[b]), m,
+                const_cast<double*>(Z + q0 * ldz), ldz, 0.0, Zt + q0 * ldt, ldt);
+    }
 }
 
 void DressQPart::apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const {
@@ -335,8 +357,7 @@ std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, std::s
     return shared;
 }
 
-std::shared_ptr<const Dressing> cassette_dressing(const DressValues& values, std::shared_ptr<const DressShared> shared,
-                                                  const std::vector<int>& K_file, const BlockedMatrix& layout) {
+CsrMatrix cassette_c(const DressValues& values, const std::vector<int>& K_file) {
     const CsrMatrix& Cf = values.C;
     CsrMatrix C;
     C.rows = static_cast<int>(K_file.size());
@@ -353,7 +374,12 @@ std::shared_ptr<const Dressing> cassette_dressing(const DressValues& values, std
         std::copy(Cf.col.begin() + Cf.row_ptr[K], Cf.col.begin() + Cf.row_ptr[K + 1], C.col.begin() + C.row_ptr[i]);
         std::copy(Cf.val.begin() + Cf.row_ptr[K], Cf.val.begin() + Cf.row_ptr[K + 1], C.val.begin() + C.row_ptr[i]);
     }
-    return std::make_shared<const Dressing>(Dressing::build(std::move(shared), std::move(C), layout));
+    return C;
+}
+
+std::shared_ptr<const Dressing> cassette_dressing(const DressValues& values, std::shared_ptr<const DressShared> shared,
+                                                  const std::vector<int>& K_file, const BlockedMatrix& layout) {
+    return std::make_shared<const Dressing>(Dressing::build(std::move(shared), cassette_c(values, K_file), layout));
 }
 
 void dress_file_values(const studio::Cassette& si_cassette, const studio::Reel& reel, const ActiveEriTiles& eri,

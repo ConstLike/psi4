@@ -1941,11 +1941,9 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     out.coeffs.assign(static_cast<size_t>(n_out) * n, 0.0);
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < n_out; ++j) {
-        int i_max = 0;
-        for (int i = 1; i < n; ++i)
-            if (std::abs(W[static_cast<size_t>(i) * n_out + j]) > std::abs(W[static_cast<size_t>(i_max) * n_out + j])) i_max = i;
-        const double sgn = W[static_cast<size_t>(i_max) * n_out + j] < 0.0 ? -1.0 : 1.0;
-        for (int i = 0; i < n; ++i) out.coeffs[static_cast<size_t>(j) * n + i] = sgn * W[static_cast<size_t>(i) * n_out + j];
+        double* const row = out.coeffs.data() + static_cast<size_t>(j) * n;
+        for (int i = 0; i < n; ++i) row[i] = W[static_cast<size_t>(i) * n_out + j];
+        orient_by_largest(row, n);
     }
     for (int j = 0; j < k_t; ++j) {
         out.max_residual = std::max(out.max_residual, res[j]);

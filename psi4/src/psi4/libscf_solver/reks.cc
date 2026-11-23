@@ -481,6 +481,15 @@ class ScopedTimer {
     std::string key_;
 };
 
+// True when the per-cassette target option holds an entry that orders targets: a non-empty list or a
+// string entry (SI_REKS_NAC "ALL").
+bool orders_targets(Options& opts, const char* option) {
+    Data& lists = opts[option];
+    for (size_t e = 0; e < lists.size(); ++e)
+        if (!lists[e].is_array() || lists[e].size() > 0) return true;
+    return false;
+}
+
 // Returns true iff user assigned a value to either form of an alias pair.
 bool alias_changed(Options& opts,
                    const std::string& primary,
@@ -1343,7 +1352,7 @@ void REKS::finalize() {
                     reks::report::print_si_hamiltonian_overlap(frame, cassette, sir);
                 }
                 reks::report::print_si_hamiltonian(sir, cassette, si_cassette_pos, e_ref.n_cassettes);
-                reks::report::print_si_eigenproblem(sir);
+                reks::report::print_si_eigenproblem(sir, heff_of(i));
                 const std::vector<double> wts = reks::si::state_weights(sir);
                 reks::report::print_adiabatic_states(sir, wts, cassette, si_cassette_pos,
                                                      cassette_spin2(cassette), e_ref);
@@ -1428,7 +1437,7 @@ void REKS::finalize() {
 
             const int s = cassette.sector();
             const bool alias = i == 0;
-            rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, s, sir, props, alias,
+            rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, s, sir, heff_of(i), props, alias,
                                           rho_diab);
             if (tasks.wants(an::kDensities))
                 rp::register_density_wfn_variables(*this, si_cassette_pos, s, rho_adiab, q_adiab,
@@ -2629,6 +2638,29 @@ void REKS::reks_common_init() {
             si_store.push_back(static_cast<int>(src[i].to_double()));
     }
 
+    // Per-cassette H_eff source (SCALAR | SPECTRAL) and Spectral window size k; entry t governs the t-th typed
+    // cassette, validated and mapped to canonical cassettes with the store counts.
+    const bool have_dh_source = options_["SI_REKS_DH_SOURCE"].has_changed();
+    const bool have_dh_roots = options_["SI_REKS_DH_ROOTS"].has_changed();
+    std::vector<reks::studio::HeffSource> dh_source;
+    std::vector<int> dh_roots;
+    if (have_dh_source) {
+        Data& src = options_["SI_REKS_DH_SOURCE"];
+        for (int i = 0; i < static_cast<int>(src.size()); ++i) {
+            std::string v = src[i].type() == "string" ? src[i].to_string() : std::string();
+            for (char& ch : v) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            if (v != "SCALAR" && v != "SPECTRAL")
+                reks::report::input_error("SI_REKS_DH_SOURCE: entry " + std::to_string(i) +
+                                          " is not SCALAR or SPECTRAL; list one source per SI cassette.");
+            dh_source.push_back(v == "SPECTRAL" ? reks::studio::HeffSource::Spectral
+                                                : reks::studio::HeffSource::Scalar);
+        }
+    }
+    if (have_dh_roots) {
+        Data& src = options_["SI_REKS_DH_ROOTS"];
+        for (int i = 0; i < static_cast<int>(src.size()); ++i) dh_roots.push_back(static_cast<int>(src[i].to_double()));
+    }
+
     // One 3-level group entry -> its non-empty cassettes.
     auto parse_si_group = [&](Data& grp, int b, int gi, int spin2) {
         std::vector<std::vector<int>> cassettes;
@@ -2987,22 +3019,21 @@ void REKS::reks_common_init() {
     molden_write_ = options_["MOLDEN_WRITE"].has_changed() ? options_.get_bool("MOLDEN_WRITE")
                                                            : options_["REKS_MOLDEN_FOR"].has_changed();
 
+    // A per-cassette option list: one value per SI cassette.
+    auto check_per_cassette_count = [&](const char* option, size_t n_entries) {
+        if (n_entries == 0)
+            reks::report::input_error(std::string(option) + ": set but empty; omit it or list one value per SI "
+                                      "cassette.");
+        if (si_lists.empty())
+            reks::report::input_error(std::string(option) + ": set but the run has no SI cassettes.");
+        if (n_entries != si_lists.size())
+            reks::report::input_error(std::string(option) + ": " + std::to_string(n_entries) + " value(s) for " +
+                                      std::to_string(si_lists.size()) +
+                                      " SI cassette(s); list exactly one per cassette.");
+    };
     // One store count per SI cassette, each within its cassette's dimension.
     if (have_si_store) {
-        if (si_store.empty()) {
-            reks::report::input_error(
-                "SI_REKS_STORE_STATES: set but empty; omit it or list one value per SI cassette.");
-        }
-        if (si_lists.empty()) {
-            reks::report::input_error(
-                "SI_REKS_STORE_STATES: set but the run has no SI cassettes.");
-        }
-        if (si_store.size() != si_lists.size()) {
-            reks::report::input_error(
-                "SI_REKS_STORE_STATES: " + std::to_string(si_store.size()) + " value(s) for " +
-                std::to_string(si_lists.size()) +
-                " SI cassette(s); list exactly one per cassette.");
-        }
+        check_per_cassette_count("SI_REKS_STORE_STATES", si_store.size());
         for (size_t i = 0; i < si_store.size(); ++i) {
             if (si_store[i] < -1) {
                 reks::report::input_error(
@@ -3022,6 +3053,54 @@ void REKS::reks_common_init() {
         std::vector<int> canonical(si_store.size());
         for (size_t t = 0; t < si_store.size(); ++t) canonical[si_print_order_[t]] = si_store[t];
         si_store = std::move(canonical);
+    }
+
+    // H_eff source and window of each SI cassette (typed order): SCALAR with k = 0, SPECTRAL with k >= 1 or -1
+    // (every root) up to the cassette's dimension; absent SOURCE = every cassette SCALAR.
+    if ((have_dh_source || have_dh_roots) && !si_dress_)
+        reks::report::input_error(std::string(have_dh_source ? "SI_REKS_DH_SOURCE" : "SI_REKS_DH_ROOTS") +
+                                  ": set while SI_REKS_DH is false; the H_eff source and window apply to the "
+                                  "SI_REKS_DH correction.");
+    if (have_dh_source) check_per_cassette_count("SI_REKS_DH_SOURCE", dh_source.size());
+    if (have_dh_roots) check_per_cassette_count("SI_REKS_DH_ROOTS", dh_roots.size());
+    std::vector<reks::studio::HeffSource> si_source(si_lists.size(), reks::studio::HeffSource::Scalar);
+    std::vector<int> si_window(si_lists.size(), 0);
+    for (size_t t = 0; t < si_lists.size() && (have_dh_source || have_dh_roots); ++t) {
+        const int c = si_print_order_[t];
+        const bool spectral = have_dh_source && dh_source[t] == reks::studio::HeffSource::Spectral;
+        const int k = have_dh_roots ? dh_roots[t] : 0;
+        const int dim = static_cast<int>(si_lists[c].size());
+        const std::string entry = "entry " + std::to_string(t);
+        if (!spectral && k != 0)
+            reks::report::input_error("SI_REKS_DH_ROOTS: " + entry + " is " + std::to_string(k) +
+                                      " for a SCALAR cassette; the window size applies to SPECTRAL cassettes only "
+                                      "(give 0).");
+        if (spectral && !have_dh_roots)
+            reks::report::input_error("SI_REKS_DH_SOURCE: " + entry + " is SPECTRAL and SI_REKS_DH_ROOTS is absent; "
+                                      "give the window size k of every SPECTRAL cassette (k >= 1, or -1 = every "
+                                      "root).");
+        if (spectral && (k == 0 || k < -1))
+            reks::report::input_error("SI_REKS_DH_ROOTS: " + entry + " is " + std::to_string(k) +
+                                      " for a SPECTRAL cassette; the window size is k >= 1, or -1 = every root.");
+        if (spectral && k > dim)
+            reks::report::input_error("SI_REKS_DH_ROOTS: " + entry + " is " + std::to_string(k) +
+                                      " but its SI cassette has dimension " + std::to_string(dim) + ".");
+        if (spectral && k > 0 && have_si_store && si_store[c] > k)
+            reks::report::input_error("SI_REKS_STORE_STATES: " + entry + " is " + std::to_string(si_store[c]) +
+                                      " but its SPECTRAL cassette exports the " + std::to_string(k) +
+                                      " dressed states of SI_REKS_DH_ROOTS.");
+        if (spectral) si_source[c] = reks::studio::HeffSource::Spectral;
+        si_window[c] = k;
+    }
+    // The response of the Spectral source is not available: no SI gradient, coupling or relaxed property may be
+    // ordered in a run with a SPECTRAL cassette.
+    if (std::count(si_source.begin(), si_source.end(), reks::studio::HeffSource::Spectral) > 0) {
+        for (const char* option : {"SI_REKS_GRAD", "SI_REKS_NAC", "SI_REKS_PROPERTY_FOR"}) {
+            if (orders_targets(options_, option))
+                reks::report::input_error(std::string(option) +
+                                          " with SI_REKS_DH_SOURCE SPECTRAL: the response (gradients, couplings, "
+                                          "relaxed properties) of the Spectral H_eff source is not implemented.");
+        }
     }
 
     if (!(options_.get_double("SI_REKS_OVERLAP_CUTOFF") > 0.0)) {
@@ -3072,8 +3151,10 @@ void REKS::reks_common_init() {
         catalog_, std::move(sa_Ks), std::move(sa_weights),
         reks::studio::CassetteRole::SA,
         std::move(extra_microstates), std::move(extra_weights));
-    // Pre-SCF input check: the SA ensemble holds the scheme-0 PPS that sets E0 of the dressing.
-    if (si_dress_) static_cast<void>(dress_pps_config());
+    // Pre-SCF input check: the SA ensemble holds the scheme-0 PPS that sets E0 of the Scalar dressing.
+    if (si_dress_ && (si_source.empty() ||
+                      std::count(si_source.begin(), si_source.end(), reks::studio::HeffSource::Scalar) > 0))
+        static_cast<void>(dress_pps_config());
 
     // Multi-sector: install the host's declared-sector partition. positions[s] are
     // the contiguous positions into K_indices of sector s's config block (in the
@@ -3166,6 +3247,8 @@ void REKS::reks_common_init() {
                    static_cast<int>(c.K_indices.size()) > reks::kStoreCapStates) {
             c.store_states = reks::kStoreCapStates;
         }
+        c.heff_source = si_source[i];
+        c.heff_roots = si_window[i];
         si_cassettes_.push_back(std::move(c));
     }
     {
@@ -3651,6 +3734,12 @@ void REKS::check_dress_request() const {
                                   "dressing record (catalogs of two-orbital geminal pairs and even N emit it).");
 }
 
+bool REKS::scalar_dress() const {
+    return si_dress_ && std::any_of(si_cassettes_.begin(), si_cassettes_.end(), [](const reks::studio::Cassette& c) {
+               return c.heff_source == reks::studio::HeffSource::Scalar;
+           });
+}
+
 int REKS::dress_pps_config() const {
     for (int K : sa_cassette_.K_indices) {
         const char* type = catalog_.config_type_name(K);
@@ -3692,14 +3781,8 @@ void REKS::check_environment() const {
             ": no response kernel of the term for the TRAH Hessian. Converge with GVB-DIIS "
             "(reks_use_trah false).", false);
 
-    // An option holding at least one non-empty per-cassette list orders targets.
-    auto orders = [&](const char* option) {
-        Data& lists = options_[option];
-        for (size_t e = 0; e < lists.size(); ++e)
-            if (lists[e].type() == "array" && lists[e].size() > 0) return true;
-        return false;
-    };
-    if (env_state_mode() && !no_kernel.empty() && (response_ordered() || orders("SI_REKS_PROPERTY_FOR")))
+    if (env_state_mode() && !no_kernel.empty() &&
+        (response_ordered() || orders_targets(options_, "SI_REKS_PROPERTY_FOR")))
         reks::report::input_error(
             "SI_REKS_ENV_STATE: gradients, couplings and relaxed properties of a state-polarized run are "
             "not available with the environment term(s) " + no_kernel +
@@ -3710,13 +3793,14 @@ void REKS::check_environment() const {
             reks::report::input_error(
                 "The analytic REKS gradient is not available with the environment term(s) " + no_gradient +
                 ": no analytic nuclear derivative of the term. Use finite differences (dertype=0).", false);
-        if (!no_kernel.empty() && (orders("SI_REKS_GRAD") || orders("SI_REKS_NAC")))
+        if (!no_kernel.empty() &&
+            (orders_targets(options_, "SI_REKS_GRAD") || orders_targets(options_, "SI_REKS_NAC")))
             reks::report::input_error(
                 "The analytic SI-REKS gradients and couplings are not available with the environment term(s) " +
                 no_kernel + ": no response kernel of the term for the CP-REKS response. "
                 "Use finite differences (dertype=0).", false);
     }
-    if (!no_kernel.empty() && orders("SI_REKS_PROPERTY_FOR"))
+    if (!no_kernel.empty() && orders_targets(options_, "SI_REKS_PROPERTY_FOR"))
         reks::report::input_error(
             "SI_REKS_PROPERTY_FOR is not available with the environment term(s) " + no_kernel +
             ": no response kernel of the term for the CP-REKS response.", false);
@@ -3755,6 +3839,10 @@ reks::EnvFrame REKS::environment_frame() const {
 std::tuple<SharedMatrix, SharedMatrix, SharedMatrix> REKS::polarizer_walk_density(int cassette, int root) const {
     if (!si_computed_ || cassette < 0 || cassette >= static_cast<int>(si_results_.size()))
         throw PSIEXCEPTION("REKS::polarizer_walk_density: no finished SI cassette " + std::to_string(cassette) + ".");
+    if (heff_of(cassette))
+        throw PSIEXCEPTION("REKS::polarizer_walk_density: SI cassette " + std::to_string(cassette) +
+                           " has the Spectral H_eff source; its states are not eigenstates of the SI operator the "
+                           "polarizer walk reads.");
     const reks::SIResult& sir = si_results_[cassette];
     if (root < 0 || root >= sir.n_vec)
         throw PSIEXCEPTION("REKS::polarizer_walk_density: root " + std::to_string(root) + " of cassette " +
@@ -3805,6 +3893,10 @@ SharedMatrix REKS::relax_fold_density(int cassette, int root) const {
 std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int root, SharedVector c, int var, double h) {
     if (!si_computed_ || cassette < 0 || cassette >= static_cast<int>(si_results_.size()))
         throw PSIEXCEPTION("REKS::polarizer_tables: no finished SI cassette " + std::to_string(cassette) + ".");
+    if (heff_of(cassette))
+        throw PSIEXCEPTION("REKS::polarizer_tables: SI cassette " + std::to_string(cassette) +
+                           " has the Spectral H_eff source; its states are not eigenstates of the SI operator the "
+                           "polarizer tables read.");
     const reks::SIResult& sir = si_results_[cassette];
     if (!sir.hamiltonian.has_pairs())
         throw PSIEXCEPTION("REKS::polarizer_tables: the SI pair slots of cassette " + std::to_string(cassette) +
@@ -4628,11 +4720,18 @@ void REKS::compute_si() {
 
     if (si_dress_) {
         ScopedTimer _st_dp("REKS: dress_phase");
-        heff_phase_.build_scalar(si_cassettes_, reel_, active_eri_pool_, dress_e0());
+        heff_phase_.build(si_cassettes_, reel_, active_eri_pool_, scalar_dress() ? dress_e0() : 0.0);
     }
-    for (size_t k = 0; k < si_cassettes_.size(); ++k)
+    heff_results_.assign(si_cassettes_.size(), reks::heff::HeffResult{});
+    for (size_t k = 0; k < si_cassettes_.size(); ++k) {
         si_results_[k] = reuse_P && static_cast<int>(k) == env_pol_.cassette ? std::move(si_P)
                                                                               : solve_si_cassette(k, response_req);
+        if (si_dress_ && si_cassettes_[k].heff_source == reks::studio::HeffSource::Spectral) {
+            ScopedTimer _st_hs("REKS: heff_spectral");
+            heff_results_[k] = heff_phase_.spectral(k, si_cassettes_[k], si_results_[k],
+                                                    options_.get_double("REKS_GRAD_DEGEN_TOL"));
+        }
+    }
     heff_phase_.clear();
     env_loop_.current = false;
 
@@ -4740,7 +4839,7 @@ reks::SIResult REKS::solve_si_cassette(size_t k, const ResponseRequest& req) {
         timer_off("REKS: si_build_hamiltonian_overlap");
         if (reports(3)) h_stats = reks::si::hamiltonian_stats(cassette, selector_packs);
     }
-    if (si_dress_) {
+    if (si_dress_ && cassette.heff_source == reks::studio::HeffSource::Scalar) {
         std::shared_ptr<const reks::Dressing> dressing;
         {
             ScopedTimer _st_db("REKS: dress_cassette");
@@ -4782,7 +4881,27 @@ reks::SIResult REKS::diagonalize_si_cassette(size_t k, reks::SIHamiltonian H, re
             solver.tol = std::max(solver.tol, env_loop_.si_tol);
         }
     }
-    const reks::StateRequest states{si_cassettes_[k].store_states, si_print_states_, rows};
+    const reks::studio::Cassette& cassette = si_cassettes_[k];
+    int store = cassette.store_states, print = si_print_states_;
+    if (si_dress_ && cassette.heff_source == reks::studio::HeffSource::Spectral) {
+        // Spectral cassette: every root and the ghost roots on the direct path; on the Davidson path the window,
+        // the edge row k and every computed vector. The stored and printed states are the k dressed ones (-1 = k;
+        // k = -1 on the direct path is known after the solve).
+        const bool iterative = solver.iterative(H.n);
+        const int kw = reks::heff::spectral_roots(cassette, iterative, H.n);
+        if (!iterative) {
+            rows = -1;
+            solver.keep_ghosts = true;
+        } else {
+            rows = std::max(rows, kw + 1);
+            solver.all_vectors = true;
+        }
+        if (iterative || cassette.heff_roots > 0) {
+            store = store < 0 ? kw : std::min(store, kw);
+            print = print < 0 ? kw : std::min(print, kw);
+        }
+    }
+    const reks::StateRequest states{store, print, rows};
     return reks::si::diagonalize(std::move(H), std::move(S), options_.get_double("SI_REKS_OVERLAP_CUTOFF"), states,
                                  solver);
 }
@@ -5556,12 +5675,13 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // Dressing (SI_REKS_DH): per dressed SI cassette the response folds of its solve-deck targets in deck order,
     // and the E0 = E_PPS terms.
     reks::heff::Adjoint dress_adj(si_cassettes_.size());
-    if (si_dress_) {
+    const bool scalar = scalar_dress();
+    if (scalar) {
         ScopedStage _ss_gdr(stage_bucket(), "grad_dress_response");
         dress_adj = reks::heff::adjoint(solve_deck, si_results_, fsys, sa_cassette_, dress_pps_config(), reel_);
     }
     const std::vector<const reks::DressResponse*>& dress_of = dress_adj.of;
-    const reks::cpreks::DressE0* dress_e0_ptr = si_dress_ ? &dress_adj.e0 : nullptr;
+    const reks::cpreks::DressE0* dress_e0_ptr = scalar ? &dress_adj.e0 : nullptr;
 
     // The FON side of every solve column's RHS: Y, the relax multipliers y1 and the
     // relax forcing of Y's SA block. A residual column's Y is -w.
@@ -7565,8 +7685,8 @@ SharedMatrix REKS::SI_hamiltonian() const {
     const reks::SIResult& sir = primary_si_result();
     if (sir.n_states == 0) return std::make_shared<Matrix>("SI Hamiltonian", 0, 0);
     require_dense_si_matrix("REKS::SI_hamiltonian", si_cassettes_.front().n_active_orbitals());
-    return flat_matrix("SI Hamiltonian", reks::heff::exported_hamiltonian(sir, false).H.data(), sir.n_states,
-                       sir.n_states);
+    return flat_matrix("SI Hamiltonian", reks::heff::exported_hamiltonian(sir, heff_of(0), false).H.data(),
+                       sir.n_states, sir.n_states);
 }
 
 SharedVector REKS::SI_energies() const {
