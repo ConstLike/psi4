@@ -53,28 +53,45 @@ void DressQPart::block_layout(const std::vector<int>& begin, std::vector<int>& b
     }
 }
 
-DressQPart DressQPart::from_blocks(std::vector<int> block_begin, const std::vector<double>& hqq, double E0) {
+DressQPart DressQPart::decompose(std::vector<int> block_begin, const std::vector<double>& hqq) {
     DressQPart Q;
     Q.begin = std::move(block_begin);
     const int nb = Q.n_blocks();
     Q.n_q = nb > 0 ? Q.begin.back() : 0;
     block_layout(Q.begin, Q.block_of_q, Q.g_off);
-    Q.G.assign(Q.g_off.back(), 0.0);
-    std::vector<double> gaps(static_cast<size_t>(nb), std::numeric_limits<double>::infinity());
-    // Per block: H_QQ^b = U lambda U^T, G_b = U diag(1 / (E0 - lambda)) U^T, U[r*m + k] = component r of vector k;
-    // G_b is finite iff every 1 / (E0 - lambda_k) is.
-    int intruder = 0;
-#pragma omp parallel for schedule(dynamic, 1) reduction(max : intruder)
+    Q.U.assign(Q.g_off.back(), 0.0);
+    Q.lambda.assign(static_cast<size_t>(Q.n_q), 0.0);
+    // Per block: H_QQ^b = U lambda U^T, U[r*m + k] = component r of vector k.
+#pragma omp parallel for schedule(dynamic, 1)
     for (int b = 0; b < nb; ++b) {
         const int m = Q.dim(b);
         if (m == 0) continue;
         std::vector<double> lam, U;
         lapack_diagonalize_consume(std::vector<double>(hqq.begin() + Q.g_off[b], hqq.begin() + Q.g_off[b + 1]), m,
                                    lam, U);
-        std::vector<double> UG(U.size());
+        std::copy(U.begin(), U.end(), Q.U.begin() + Q.g_off[b]);
+        std::copy(lam.begin(), lam.end(), Q.lambda.begin() + Q.begin[b]);
+    }
+    return Q;
+}
+
+void DressQPart::form_tiles(double E0) {
+    const int nb = n_blocks();
+    std::vector<double> gaps(static_cast<size_t>(nb), std::numeric_limits<double>::infinity());
+    // Per block: G_b = (U diag(1 / (E0 - lambda))) U^T, written over U_b; G_b is finite iff every
+    // 1 / (E0 - lambda_k) is.
+    int intruder = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(max : intruder)
+    for (int b = 0; b < nb; ++b) {
+        const int m = dim(b);
+        if (m == 0) continue;
+        double* const Ub = U.data() + g_off[b];
+        const double* const lam = lambda.data() + begin[b];
+        std::vector<double> UG(static_cast<size_t>(m) * m), Gb(static_cast<size_t>(m) * m);
         for (int r = 0; r < m; ++r)
-            for (int k = 0; k < m; ++k) UG[static_cast<size_t>(r) * m + k] = U[static_cast<size_t>(r) * m + k] / (E0 - lam[k]);
-        C_DGEMM('N', 'T', m, m, m, 1.0, UG.data(), m, U.data(), m, 0.0, Q.G.data() + Q.g_off[b], m);
+            for (int k = 0; k < m; ++k) UG[static_cast<size_t>(r) * m + k] = Ub[static_cast<size_t>(r) * m + k] / (E0 - lam[k]);
+        C_DGEMM('N', 'T', m, m, m, 1.0, UG.data(), m, Ub, m, 0.0, Gb.data(), m);
+        std::copy(Gb.begin(), Gb.end(), Ub);
         double g = std::numeric_limits<double>::infinity();
         for (int k = 0; k < m; ++k) {
             g = std::min(g, std::abs(E0 - lam[k]));
@@ -85,8 +102,9 @@ DressQPart DressQPart::from_blocks(std::vector<int> block_begin, const std::vect
     if (intruder)
         throw PSIEXCEPTION("reks::DressQPart: the propagator (E0 - H_QQ)^-1 is not finite: E0 meets an eigenvalue "
                            "of a Q block");
-    Q.min_gap = nb > 0 ? *std::min_element(gaps.begin(), gaps.end()) : 0.0;
-    return Q;
+    G = std::move(U);
+    U = std::vector<double>();
+    min_gap = nb > 0 ? *std::min_element(gaps.begin(), gaps.end()) : 0.0;
 }
 
 void DressQPart::apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const {
@@ -308,13 +326,12 @@ double Dressing::chain_length() const {
     return static_cast<double>(Ct.max_row() + shared->Bt.max_row() + mb + shared->B.max_row() + C.max_row() + 1);
 }
 
-std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, double E0,
-                                                     std::shared_ptr<const DressQPart> q) {
+std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, std::shared_ptr<const DressQPart> q) {
     auto shared = std::make_shared<DressShared>();
     shared->B = std::move(values.B);
     values.B = CsrMatrix();
     shared->Bt = shared->B.transpose();
-    shared->q = q ? std::move(q) : std::make_shared<const DressQPart>(DressQPart::from_blocks(values.q_begin, values.hqq, E0));
+    shared->q = std::move(q);
     return shared;
 }
 

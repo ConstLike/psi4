@@ -176,7 +176,7 @@ void csr_gather(const CsrMatrix& M, int nv, const double* X, int ldx, double* Y,
     }
 }
 
-std::vector<double> SIHamiltonian::dense() const {
+std::vector<double> SIHamiltonian::dense(const std::vector<double>* D_dense) const {
     const size_t stride = static_cast<size_t>(n);
     std::vector<double> dense_H(stride * stride, 0.0);
     double* const H = dense_H.data();
@@ -193,7 +193,9 @@ std::vector<double> SIHamiltonian::dense() const {
     }
     // H += D off the diagonal; the diagonal already carries d.
     if (dressing) {
-        const std::vector<double> Dd = dressing->dense();
+        std::vector<double> D_own;
+        if (D_dense == nullptr) D_own = dressing->dense();
+        const std::vector<double>& Dd = D_dense != nullptr ? *D_dense : D_own;
         for (size_t i = 0; i < stride; ++i)
             for (size_t j = 0; j < stride; ++j)
                 if (i != j) H[i * stride + j] += Dd[i * stride + j];

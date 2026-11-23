@@ -32,7 +32,7 @@
 #include "hf.h"
 #include "psi4/libreks/reks_analysis.h"
 #include "psi4/libreks/reks_si_types.h"
-#include "psi4/libreks/reks_dress.h"
+#include "psi4/libreks/reks_heff.h"
 #include "psi4/libreks/reks_arch.h"
 #include "psi4/libreks/reks_cassette.h"
 #include "psi4/libreks/reks_reel.h"
@@ -458,24 +458,8 @@ class REKS : public HF {
     /// E0 of the dressing: E_PPS = sum_L w_L(PPS) E_L, w_L the microstate weights of the PPS configuration at the
     /// FON snapshot of the SA sector (not the determinant amplitudes C[K, d] of the dressing).
     [[nodiscard]] double dress_e0() const { return get_config_energy(dress_pps_config(), sa_sector()); }
-    /// One dressed catalog file in the current SI phase: its C rows of run sector `c_sector` (refilled per sector),
-    /// its H_QQ (kept for REPORT_LEVEL 5 only), and the shared B, B^T and Q part (the Q part is common to every file
-    /// of the phase).
-    struct DressFile {
-        reks::DressValues values;
-        std::shared_ptr<const reks::DressShared> shared;
-        int c_sector = -1;
-    };
-    /// Dressed files of the current SI phase.
-    std::map<const reks::studio::CatalogFile*, DressFile> dress_phase_;
-    /// B, H_QQ and the shared parts of the file of every dressed SI cassette (Cassette::dressed), at E0 = E_PPS;
-    /// the Q part is built once and shared. No dressed cassette: no phase, E0 not evaluated.
-    void prepare_dress_phase();
-    /// The dressing of SI cassette k over the overlap blocks `layout`, or null when the cassette is not dressed.
-    std::shared_ptr<const reks::Dressing> si_cassette_dressing(size_t k, const reks::BlockedMatrix& layout);
-    /// REPORT_LEVEL 5: E0, B, the H_QQ blocks and the C rows of SI cassette k's configurations, K_file[i] the file
-    /// config of its i-th configuration.
-    void print_dress_values(size_t k, const DressFile& df, const std::vector<int>& K_file) const;
+    /// The H_eff-correction data of the current SI phase (SI_REKS_DH), built before the SI cassettes are solved.
+    reks::heff::Phase heff_phase_;
 
     /// True when SI_REKS_ENV_STATE names an SI state: every environment term is polarized by
     /// that state's density instead of the SA density.

@@ -236,8 +236,9 @@ struct SIHamiltonian {
     /// Requires both slots (i, j) and (j, i) of every pair stored. X and Y are row-major n x nv, row stride ld >= nv.
     void gather(int nv, int ld, const double* X, double* Y) const;
 
-    /// H as a dense row-major n x n matrix: H_ii, H_ij = H_ji from the pair slots, plus D off the diagonal.
-    std::vector<double> dense() const;
+    /// H as a dense row-major n x n matrix: H_ii, H_ij = H_ji from the pair slots, plus D off the diagonal;
+    /// D_dense: dressing->dense() when the caller already formed it, else formed here.
+    std::vector<double> dense(const std::vector<double>* D_dense = nullptr) const;
 
     /// Drop the pair slots, the config weights and the dressing; diag and blocks stay.
     void release_pairs() {

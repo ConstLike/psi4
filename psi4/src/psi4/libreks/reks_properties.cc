@@ -28,7 +28,7 @@
 
 #include "reks_properties.h"
 #include "reks_arch.h"
-#include "reks_dress.h"
+#include "reks_heff.h"
 
 #include "psi4/libmints/basisset.h"
 #include "psi4/libmints/matrix.h"
@@ -957,11 +957,10 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     // The pre-diagonalization H and S: up to kSIMatrixMaxActive active orbitals only.
     if (export_config_space && sa_cassette.n_active_orbitals() <= kSIMatrixMaxActive &&
         sir.hamiltonian.has_pairs()) {
-        record_k_only("SSR HAMILTONIAN",
-                      flat_matrix("SSR HAMILTONIAN" + suf, sir.hamiltonian.dense().data(), n, n));
-        // The inter-geminal dressing D = W G W^T alone (SI_REKS_DH), already included in SSR HAMILTONIAN.
-        if (const auto& D = sir.hamiltonian.dressing)
-            record_k_only("SSR DRESSING", flat_matrix("SSR DRESSING" + suf, D->dense().data(), n, n));
+        // SSR HAMILTONIAN carries the H_eff correction (SI_REKS_DH); SSR DRESSING is the correction alone.
+        const heff::ExportedH ex = heff::exported_hamiltonian(sir, true);
+        record_k_only("SSR HAMILTONIAN", flat_matrix("SSR HAMILTONIAN" + suf, ex.H.data(), n, n));
+        if (ex.has_D) record_k_only("SSR DRESSING", flat_matrix("SSR DRESSING" + suf, ex.D.data(), n, n));
 
         // S is nonzero only where a catalog pair with a nonempty overlap channel joins two
         // configs; exported as (flat index, value) pairs rather than a dense n x n matrix.

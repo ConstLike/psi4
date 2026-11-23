@@ -53,16 +53,18 @@ class Cassette;
 struct Reel;
 }  // namespace studio
 
-/// The Q part:
-///   G_b = U_b diag(1 / (E0 - lambda_b)) U_b^T,  H_QQ^b = U_b lambda_b U_b^T,
-/// one dense symmetric G_b per block over q in [begin[b], begin[b+1]).
+/// The Q part, per block b over q in [begin[b], begin[b+1]):
+///   H_QQ^b = U_b diag(lambda_b) U_b^T  (spectral form, decompose),
+///   G_b = U_b diag(1 / (E0 - lambda_b)) U_b^T  (dense tile at one E0, form_tiles; U_b is not kept).
 struct DressQPart {
     int n_q = 0;
     std::vector<int>    begin;   ///< n_blocks + 1 block bounds in q
     std::vector<int>    block_of_q;  ///< block b of q, begin[b] <= q < begin[b+1]
-    std::vector<double> G;       ///< tiles back to back, row-major
-    std::vector<size_t> g_off;   ///< n_blocks + 1 offsets into G
-    double min_gap = 0.0;        ///< min_{b,k} |E0 - lambda_bk|
+    std::vector<double> lambda;  ///< eigenvalues of H_QQ^b at q in [begin[b], begin[b+1]), ascending per block
+    std::vector<double> U;       ///< eigenvector tiles back to back, U_b[r*m + k] = component r of vector k
+    std::vector<double> G;       ///< G_b tiles back to back, row-major (after form_tiles; U then empty)
+    std::vector<size_t> g_off;   ///< n_blocks + 1 offsets into U and G
+    double min_gap = 0.0;        ///< min_{b,k} |E0 - lambda_bk| (after form_tiles)
 
     int n_blocks() const { return static_cast<int>(begin.size()) - 1; }
     int dim(int b) const { return begin[b + 1] - begin[b]; }
@@ -70,9 +72,13 @@ struct DressQPart {
     /// Layout of the blocks over q in [begin[b], begin[b+1]): block_of_q[q] = b, g_off[b] = sum_{b' < b} dim(b')^2.
     static void block_layout(const std::vector<int>& begin, std::vector<int>& block_of_q, std::vector<size_t>& g_off);
 
-    /// From the dense block Hamiltonians H_QQ^b (tiles of `hqq` at the offsets g_off of the same layout) and E0.
-    /// Throws when some 1 / (E0 - lambda_bk) is not finite (E0 at an eigenvalue of a block).
-    static DressQPart from_blocks(std::vector<int> begin, const std::vector<double>& hqq, double E0);
+    /// Spectral form (U, lambda) of the dense block Hamiltonians H_QQ^b, the tiles of `hqq` at the offsets g_off
+    /// of the same layout.
+    static DressQPart decompose(std::vector<int> begin, const std::vector<double>& hqq);
+
+    /// G at E0 from the spectral form, written over U's storage (U is released). Throws when some
+    /// 1 / (E0 - lambda_bk) is not finite (E0 at an eigenvalue of a block).
+    void form_tiles(double E0);
 
     /// Zout = G Z (|G| with absolute); Z, Zout: n_q rows of strides ldz, ldo, nv columns.
     void apply(int nv, const double* Z, int ldz, double* Zout, int ldo, bool absolute) const;
@@ -158,10 +164,8 @@ void dress_file_values(const studio::Cassette& si_cassette, const studio::Reel& 
 /// the rows of every other sector empty.
 void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& reel, DressValues& v);
 
-/// B (moved out of `values`), B^T and the Q part. q: an already built Q part (Q, blocks and H_QQ are the same in
-/// every file), or null to build it at E0 from values.hqq.
-std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, double E0,
-                                                     std::shared_ptr<const DressQPart> q);
+/// B (moved out of `values`), B^T and the Q part q (Q, blocks and H_QQ are the same in every file).
+std::shared_ptr<const DressShared> make_dress_shared(DressValues& values, std::shared_ptr<const DressQPart> q);
 
 /// The dressing of a cassette whose configurations are the file configurations K_file[i] (i in cassette order):
 /// C_S = rows K_file of values.C, then Dressing::build over the cassette's overlap blocks `layout`.

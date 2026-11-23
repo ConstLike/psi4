@@ -11,6 +11,7 @@ list(APPEND sources
   reks_fon_step.cc
   reks_grad_arch.cc
   reks_gvb_driver.cc
+  reks_heff.cc
   reks_naturals.cc
   reks_objectives.cc
   reks_population.cc
