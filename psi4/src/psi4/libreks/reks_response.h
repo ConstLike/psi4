@@ -34,14 +34,12 @@ namespace psi {
 namespace reks {
 namespace response {
 
-/// One target's response densities: the effective
-/// per-microstate weights C~_L (value channel + y/y1 folds) and the relaxed
-/// MO difference density P^r (occupation + orbital-response + transition-RDM
-/// parts, symmetrized).
+/// One target's response densities: effective microstate weights C~_L and the
+/// relaxed MO difference density P^r.
 struct TargetDensities {
-    std::vector<double> C_eff;   ///< global-L effective weights
-    SharedMatrix P_relax;        ///< nmo x nmo MO relaxed density
-    SharedMatrix W_ew;           ///< nmo x nmo MO energy-weighted (Pulay) density
+    std::vector<double> C_eff;   ///< C~_L, global microstate index L
+    SharedMatrix P_relax;        ///< nmo x nmo, P^r in the MO basis
+    SharedMatrix W_ew;           ///< nmo x nmo, energy-weighted (Pulay) density, MO basis
 };
 
 /// SA-ensemble orbital occupations f^SA over the MO space: core 1, active =
@@ -53,7 +51,7 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
                                           int Ncore, int nmo);
 
 /// Build C~_L and P^r of one solved target.
-/// C~_L = sol.W_L + sum_v y_v dC^SA_L/dn_v + sum_r y1_r dC^{Kp(r)}_L/dn_r.
+/// C~_L = sum_{(p, c) in sol.coef} c book.W[p][L]   (cpreks::pattern_weights)
 /// P^r  = diag occupation part (C~-weighted microstate occupations)
 ///      + orbital part Z_pq-folded occupation differences
 ///      + active transition-RDM blocks 2 c_K c_K' gamma^(KK') (damped pairs
@@ -61,13 +59,12 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
 /// BZ is B(sol.Z) (cpreks::TargetSolution::B, accumulated by the block solve).
 TargetDensities build_target_densities(
     const cpreks::RotationSpace& rot,
-    const cpreks::FonSystem& fsys,
+    const cpreks::FockPatternBook& book,
     const cpreks::AEffEngine& aeff,
     const cpreks::TargetSolution& sol,
     const SharedMatrix& BZ,
     const studio::Cassette& si_cassette,
     const studio::Cassette& sa_cassette,
-    const std::vector<studio::Cassette>& relax_pools,
     const studio::Reel& reel,
     int Ncore,
     const std::vector<int>& active_mo_indices);

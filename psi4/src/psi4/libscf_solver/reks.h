@@ -385,6 +385,12 @@ class REKS : public HF {
         /// NacResidual only: antisymmetric transition density contracted with
         /// the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;
+        /// XC energy term of channel (C), sum_L C_eff[L] dE_xc[rho_L]/dR, from the pattern
+        /// sweep's energy gradients over the target's coefficient record (null without XC):
+        /// xc_gradient without the partition-weight term, xc_integrand that term's integrand
+        /// over the grid points (reks::xc::PatternGradient).
+        SharedMatrix xc_gradient;
+        std::vector<double> xc_integrand;
     };
 
     /// The polarizer density the environment terms are evaluated at: the SA density
@@ -658,7 +664,7 @@ class REKS : public HF {
     /// Stage records (parallel to timer_on/off; gated by report level 4).
     mutable reks::StageBucket scf_iter_times_;
     mutable reks::StageBucket scf_total_times_;  ///< sum over all SCF iterations
-    mutable reks::StageBucket post_scf_times_;   ///< post-SCF accumulator (compute_si, gradient)
+    mutable reks::StageBucket post_scf_times_;   ///< post-SCF accumulator
     mutable std::chrono::steady_clock::time_point iter_start_time_;
     mutable std::chrono::steady_clock::time_point scf_start_time_;
     mutable std::chrono::steady_clock::time_point post_scf_start_time_;  ///< post-SCF span anchor

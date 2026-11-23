@@ -449,7 +449,15 @@ struct FockPatternBook {
     std::vector<int> fold;
     std::vector<SharedMatrix> rows;
     std::vector<SharedMatrix> ao_xc;
+    /// XC energy gradients of the patterns flagged in the pattern sweep (empty without one).
+    xc::PatternGradient xc_energy;
 };
+
+/// A linear combination of book patterns: (pattern index, coefficient) terms.
+using PatternCoefs = std::vector<std::pair<int, double>>;
+
+/// sum_{(p, c) in coef} c book.W[p][L] for L in [0, n).
+std::vector<double> pattern_weights(const FockPatternBook& book, const PatternCoefs& coef, int n);
 
 /// The weights of every pattern (rows/ao_xc left empty). xrs / rhs are the
 /// solve-deck targets' XResults and FON RHS, in deck order; fold the fold columns', each with its relax
@@ -911,7 +919,9 @@ struct TargetSolution {
     std::vector<double> y;
     std::vector<double> y1;
     CarrierAggregates carriers;
-    std::vector<double> W_L; ///< value-channel microstate weights (XResult::W_L)
+    /// Effective microstate weights C_eff = sum coef W_p over the book's patterns: the target
+    /// pattern (1), the SA weight derivative patterns (y), the polarizer fold patterns.
+    PatternCoefs coef;
     SharedMatrix M_value;    ///< value-channel crew rows incl. y1 theta rows, CrewRows layout (n_p x nmo)
     SharedMatrix M_kernel;   ///< carrier-kernel crew rows; null without carriers
     SharedMatrix B;          ///< B(Z): Lagrangian-Fock Jacobian rows along Z (Jacobian form)

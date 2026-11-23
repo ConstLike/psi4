@@ -579,7 +579,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                     split.xc_d1 += seconds_since(mark);
 
                     int ns = 0;  // channel slices opened this chunk; indexes Vcof and slice_L
-                    int nw = 0;  // slices currently held (their Vcof rows written)
+                    int nw = 0;  // slices held (their Vcof rows written)
                     int w0 = 0;  // chunk-relative index of the first slice held
 
                     // Row GEMMs of the slices held, then the staging buffers are free again. With

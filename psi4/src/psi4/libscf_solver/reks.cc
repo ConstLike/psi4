@@ -5724,9 +5724,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // XC part: one pattern sweep over every microstate a pattern weights or a target's
     // carriers name gives the (1 + n_active) full AO XC matrices of the SA pattern, the
     // MO class rows of every other pattern (a target's with the XC carrier rows of its
-    // X assembly), the f_xc kernel memo of the SA-weighted and carrier microstates and, for a
-    // following gradient, the potential memo of the microstates its sweep visits. Memos
-    // fill up to half of the free memory, key batches up to a sixteenth.
+    // X assembly), the f_xc memo of the SA-weighted and carrier microstates (for a
+    // following gradient with their first derivatives) and, for a following gradient, the
+    // XC energy gradients of the patterns the swept targets combine. The memo fills up to
+    // half of the free memory, key batches up to a sixteenth (reks::xc::sweep_budget).
     reks::xc::MicrostateSet set;
     const reks::xc::MicrostateSet chi_key{Ca, Ncore_, n_active, {}, {}};
     if (functional_->needs_xc()) {
@@ -5737,21 +5738,25 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         ScopedStage _ss_gxp(stage_bucket(), "grad_xc_patterns");
         // Window MO values on the grid: as many blocks as fit half of the free memory,
         // the rest formed per sweep. Reserved before the kernel memo, which takes the remainder.
-        {
-            const uint64_t mem_limit = Process::environment.get_memory();
-            const uint64_t used = reks::rss_now();
-            const size_t chi_budget = (mem_limit > used ? mem_limit - used : 0) / 16;
-            ms_xc_->reserve_chi_cache(chi_key, chi_budget);
-        }
+        ms_xc_->reserve_chi_cache(chi_key, reks::xc::sweep_budget().memo_doubles);
         const int n_total = sa_cassette_.n_total_microstates();
         set = reks::xc::cassette_microstate_set(sa_cassette_, Ca, Ncore_, n_active);
         std::vector<reks::xc::FockPattern> patterns(book.W.size());
         for (size_t p = 0; p < book.W.size(); ++p) patterns[p].W = book.W[p];
-        patterns[book.sa_full].ao = true;
+        patterns[book.sa_full].output = reks::xc::FockPattern::Output::Ao;
         for (size_t t = 0; t < book.targets.size(); ++t)
             patterns[book.targets[t]].carriers = &xrs[t].carriers.fock;
         for (size_t l = 0; l < book.fold.size(); ++l)
             patterns[book.fold[l]].carriers = &fold_in.columns[l].carriers.fock;
+        // Energy gradients (a following gradient only): every pattern a swept target's
+        // coefficient record can name, the target patterns of the swept state targets and of
+        // every coupling column, the SA weight derivative and the polarizer fold patterns.
+        if (gradient_follows) {
+            for (size_t t = 0; t < book.targets.size(); ++t)
+                if (t >= n_state_targets || deck.targets[t].swept()) patterns[book.targets[t]].energy_gradient = true;
+            for (int p : book.omega) patterns[p].energy_gradient = true;
+            for (int p : book.fold) patterns[p].energy_gradient = true;
+        }
         // Memo rank: 2 = SA-weighted microstates, 1 = carrier microstates; higher rank is
         // memoized first.
         std::vector<char> memo_key(n_total, 0);
@@ -5761,40 +5766,21 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             for (const auto& car : col.carriers.fock) memo_key[car.L] = 1;
         for (int L : sa_cassette_.microstates())
             if (book.W[book.sa_full][L] != 0.0) memo_key[L] = 2;
-        // Potential rank (a following gradient only): the microstates its sweep visits by
-        // structure, before the solve fixes the weights. 3 = SA-weighted, 2 = carrier,
-        // 1 = the support of C_eff: the target and fold weights, every SA weight derivative,
-        // the relax-pool microstates of every relax variable.
-        std::vector<char> potential_key(n_total, 0);
-        if (gradient_follows) {
-            for (int p : book.omega)
-                for (int L = 0; L < n_total; ++L)
-                    if (book.W[p][L] != 0.0) potential_key[L] = 1;
-            for (const auto* group : {&xrs, &fold_in.columns})
-                for (const auto& x : *group)
-                    for (int L = 0; L < n_total; ++L)
-                        if (x.W_L[L] != 0.0) potential_key[L] = 1;
-            for (int r = 0; r < fsys.n_relax(); ++r)
-                for (int L : si_pools_[fsys.relax[r].s].config_microstate_writes(fsys.relax_primary[r]))
-                    potential_key[L] = 1;
-            for (int L = 0; L < n_total; ++L)
-                if (memo_key[L]) potential_key[L] = static_cast<char>(memo_key[L] + 1);
-        }
-        const uint64_t mem_limit = Process::environment.get_memory();
-        const uint64_t used = reks::rss_now();
-        const uint64_t free_bytes = mem_limit > used ? mem_limit - used : 0;
+        const reks::xc::SweepBudget budget = reks::xc::sweep_budget();
         reks::xc::PatternResult pr =
-            ms_xc_->compute_patterns(set, patterns, memo_key, potential_key, free_bytes / 16, free_bytes / 128);
+            ms_xc_->compute_patterns(set, patterns, memo_key, budget.memo_doubles, budget.key_doubles);
         if (reports(4)) {
             const auto& s = pr.split;
             outfile->Printf(
                 "  [TIME] pattern sweep (%d key batches, %d keys, thread-summed s): prologue=%.2f strings=%.2f "
-                "xc_d2=%.2f xc_d1=%.2f xc_x=%.2f copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f proj=%.2f\n",
+                "xc_d2=%.2f xc_d1=%.2f xc_x=%.2f copy=%.2f coef=%.2f cw=%.2f ao=%.2f rows=%.2f proj=%.2f "
+                "grad=%.2f\n",
                 pr.batches, pr.keys, s.prologue, s.strings, s.xc_d2, s.xc_d1, s.xc_x, s.copy, s.coef, s.cw, s.ao,
-                s.rows, s.proj);
+                s.rows, s.proj, s.grad);
         }
         book.ao_xc = std::move(pr.ao[book.sa_full]);
         book.rows = std::move(pr.rows);
+        book.xc_energy = std::move(pr.energy);
         ms_xc_->set_kernel_memo(pr.memo);
     }
 
@@ -5866,6 +5852,11 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
 
     // SA-ensemble weights C_sa[L] over the global L space (extras included).
     const std::vector<double>& C_sa = book.W[book.sa_full];
+    // XC energy term of a swept target from the pattern energy gradients over its
+    // coefficient record (none without XC).
+    auto attach_xc_energy = [&book](SweepTarget& d, const reks::cpreks::PatternCoefs& coef) {
+        if (!book.xc_energy.G.empty()) book.xc_energy.combine(coef, d.xc_gradient, d.xc_integrand);
+    };
 
     // Equation names of the solver printout: one per state target, then one per NAC pair.
     std::vector<std::string> target_labels;
@@ -5935,16 +5926,19 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             const auto& pr = deck.nac_pairs[pidx];
             const auto& sol = sols[n_state_targets + n_pairs + pidx];
             const auto rdens = reks::response::build_target_densities(
-                rot, fsys, aeff, sol, sol.B, si_cassettes_[pr.cassette], sa_cassette_,
-                si_pools_, reel_, Ncore_, active_mo_indices_);
+                rot, book, aeff, sol, sol.B, si_cassettes_[pr.cassette], sa_cassette_, reel_, Ncore_,
+                active_mo_indices_);
 
             SweepTarget rd;
             rd.kind = SweepKind::NacResidual;
             rd.cassette = pr.cassette;
             rd.I = pr.I;
             rd.J = pr.J;
+            reks::cpreks::PatternCoefs coef = sol.coef;
+            for (auto& term : coef) term.second = -term.second;
             rd.C_eff = rdens.C_eff;
             for (double& c : rd.C_eff) c = -c;
+            attach_xc_energy(rd, coef);
             rd.P_ao = linalg::triplet(Ca, rdens.P_relax, Ca, false, false, true);
             rd.P_ao->scale(-1.0);
             rd.P_ao->set_name("SI NAC residual P AO");
@@ -6011,8 +6005,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         const auto& tg = deck.targets[t];
         const auto& sol = sols[t];
         const auto dens = reks::response::build_target_densities(
-            rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
-            si_pools_, reel_, Ncore_, active_mo_indices_);
+            rot, book, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_, reel_, Ncore_,
+            active_mo_indices_);
 
         SweepTarget d;
         d.kind = SweepKind::State;
@@ -6087,6 +6081,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         pack_two_electron_entries(
             Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
             Ncore_, active_mo_indices_, "SI", d.resp, d.tile_W);
+        attach_xc_energy(d, sol.coef);
 
         out.push_back(std::move(d));
     }
@@ -6194,8 +6189,8 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         const auto& tg = solve_deck.targets[ti];
         const auto& sol = sols[ti];
         const auto dens = reks::response::build_target_densities(
-            rot, fsys, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_,
-            si_pools_, reel_, Ncore_, active_mo_indices_);
+            rot, book, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_, reel_, Ncore_,
+            active_mo_indices_);
 
         SweepTarget m;
         m.kind = SweepKind::NacModel;
@@ -6212,6 +6207,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         pack_two_electron_entries(
             Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
             Ncore_, active_mo_indices_, "SI NAC model", m.resp, m.tile_W);
+        attach_xc_energy(m, sol.coef);
 
         out.push_back(std::move(m));
     }
@@ -6759,8 +6755,8 @@ void REKS::form_G() {
     } else {
         timer_on("REKS: gvb_fon_step");
         ScopedStage _ss_gfs(reports(4) ? &scf_iter_times_ : nullptr, "gvb_fon_step");
-        // On read orbitals stepped from iteration 1 the seed (gen-0 multi-start) is followed by the joint Newton step
-        // of every block on the same frame, before the first orbital step.
+        // Read orbitals, iteration >= 1, FON not yet seeded: the gen-0 multi-start seed call is followed by a
+        // joint Newton call over every block on the same frame.
         const int n_calls = (guess_Ca_ && iteration_ >= 1 && !fon_step_->seeded()) ? 2 : 1;
         bool relaxed = false;
         bool swapped = false;

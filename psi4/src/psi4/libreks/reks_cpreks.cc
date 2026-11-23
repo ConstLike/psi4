@@ -1933,6 +1933,17 @@ FockPatternBook build_fock_patterns(const FonSystem& fsys,
     return book;
 }
 
+// out[L] = sum_{(p, c) in coef} c book.W[p][L], L < n.
+std::vector<double> pattern_weights(const FockPatternBook& book, const PatternCoefs& coef, int n) {
+    std::vector<double> out(static_cast<size_t>(n), 0.0);
+    for (const auto& [p, c] : coef) {
+        if (static_cast<int>(book.W[p].size()) < n)
+            throw PSIEXCEPTION("REKS cpreks::pattern_weights: the pattern is shorter than the requested span.");
+        C_DAXPY(n, c, const_cast<double*>(book.W[p].data()), 1, out.data(), 1);
+    }
+    return out;
+}
+
 FockCacheMO build_fock_cache_mo(const studio::Reel& reel,
                                 const SharedMatrix& H_core,
                                 const scf::FockExchangePolicy& pol,
@@ -4476,6 +4487,8 @@ std::vector<TargetSolution> solve_targets(
     for (int t = 0; t < nT; ++t) {
         sols[t].y1 = std::move(rhs[t].y1);
         const int p = book.targets[t];
+        // coef = {(target pattern, 1)}
+        sols[t].coef.emplace_back(p, 1.0);
         fold_rows(xrs[t], class_rows(cache, pol, sa_cassette, Ncore, book.W[p],
                                      xc_rows ? book.rows[p] : SharedMatrix{}));
         if (!xrs[t].carriers.fock.empty() || xrs[t].carriers.any_eri())
@@ -4537,7 +4550,6 @@ std::vector<TargetSolution> solve_targets(
     sol.rhs_norm = std::sqrt(rn);
     sol.carriers = std::move(xr.carriers);
     sol.M_value = xr.M_value;
-    sol.W_L = std::move(xr.W_L);
     RHSs[ti] = std::move(RHS);
     }
 
@@ -4588,6 +4600,9 @@ std::vector<TargetSolution> solve_targets(
         for (int v = 0; v < n_sa; ++v) b[v] = rhs[ti].Y[v] + oZ[v];
         const std::vector<double> hy = A.fon_solve(b);
         for (int v = 0; v < n_sa; ++v) sol.y[v] = -hy[v];
+        // coef += {(dC^SA/dn_v pattern, y_v)}
+        for (int v = 0; v < n_sa; ++v)
+            if (sol.y[v] != 0.0) sol.coef.emplace_back(book.omega[v], sol.y[v]);
     }
 
     // SI-state polarizer, per column: beta' = B (Dn y + sigma + Pi w), r = w + M beta'. The
@@ -4617,7 +4632,8 @@ std::vector<TargetSolution> solve_targets(
                 for (int b = 0; b < n_b; ++b) a += fold->T[static_cast<size_t>(l) * n_b + b] * env_r[b];
                 if (a == 0.0) continue;
                 const XResult& col = fold->columns[l];
-                C_DAXPY(sol.W_L.size(), a, const_cast<double*>(col.W_L.data()), 1, sol.W_L.data(), 1);
+                // coef += {(fold column l pattern, a)}
+                sol.coef.emplace_back(book.fold[l], a);
                 if (!fold->y1.empty())
                     C_DAXPY(sol.y1.size(), a, const_cast<double*>(fold->y1[l].data()), 1, sol.y1.data(), 1);
                 add_carriers(sol.carriers, col.carriers, a);

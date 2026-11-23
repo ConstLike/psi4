@@ -56,13 +56,12 @@ std::vector<double> sa_active_occupations(const studio::Cassette& sa_cassette,
 
 TargetDensities build_target_densities(
     const cpreks::RotationSpace& rot,
-    const cpreks::FonSystem& fsys,
+    const cpreks::FockPatternBook& book,
     const cpreks::AEffEngine& aeff,
     const cpreks::TargetSolution& sol,
     const SharedMatrix& BZ,
     const studio::Cassette& si_cassette,
     const studio::Cassette& sa_cassette,
-    const std::vector<studio::Cassette>& relax_pools,
     const studio::Reel& reel,
     int Ncore,
     const std::vector<int>& active_mo_indices) {
@@ -72,32 +71,16 @@ TargetDensities build_target_densities(
 
     TargetDensities out;
 
-    // C_eff[L] = W_L (value channel, catalog microstates)
-    //   + sum_v y[v] sum_k K_weights[k] dC^SA_L/dn_v   (SA fold)
-    //   + sum_r y1[r] dC^{Kp(r)}_L/dn_r                (relax fold)
-    out.C_eff.assign(sol.W_L.begin(), sol.W_L.begin() + n_micro);
-    {
-        std::vector<double> dC(static_cast<size_t>(n_micro), 0.0);
-        std::vector<double> d2C(static_cast<size_t>(n_micro), 0.0);
-        for (int v = 0; v < fsys.n_sa(); ++v) {
-            if (sol.y[v] == 0.0) continue;
-            const cpreks::FonVar& var = fsys.sa[v];
-            studio::grad::sa_weight_derivs_add(sa_cassette, var.s, var.gen, var.g, var.comp,
-                                               reel.fon_state, sol.y[v], out.C_eff, dC, d2C);
-        }
-        for (int r = 0; r < fsys.n_relax(); ++r) {
-            if (sol.y1[r] == 0.0) continue;
-            cpreks::relax_weight_derivs_add(relax_pools, fsys.relax_primary[r], fsys.relax[r],
-                                            reel.fon_state, sol.y1[r], out.C_eff, dC, d2C);
-        }
-    }
+    // C_eff[L] = sum_{(p,c)} c W_p[L] over catalog microstates L: target pattern (value
+    // channel with relax fold), y[v] dC^SA_L/dn_v, polarizer fold patterns.
+    out.C_eff = cpreks::pattern_weights(book, sol.coef, n_micro);
 
     out.P_relax = std::make_shared<Matrix>("P_relax", nmo, nmo);
     double** P = out.P_relax->pointer(0);
 
-    // (1) Occupation part: per-microstate MO densities are diagonal. Sums over
-    // the full C~ support, not the cassette's active work list: the y/y1 folds
-    // can exceed this pool's coverage. microstate(L) is valid for every global L.
+    // (1) Occupation part, diagonal: P[u][u] += 2 sum_L C_eff[L] (core u),
+    // P[a_i][a_i] += sum_L C_eff[L] (alpha_i + beta_i)_L. Sums over the full C_eff
+    // support, since the y/y1 folds can exceed the cassette's active work list.
     {
         double csum = 0.0;
         for (size_t L = 0; L < out.C_eff.size(); ++L) csum += out.C_eff[L];
@@ -114,9 +97,8 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (2) Orbital-response part: [Zt, 2 f^SA], entries
-    // 2 Z_pq (f^SA_q - f^SA_p) -- symmetric, written to BOTH slots (the
-    // final symmetrization leaves it unchanged).
+    // (2) Orbital-response part [Zt, 2 f^SA]: 2 Z_pq (f^SA_q - f^SA_p), symmetric,
+    // written to both (p,q) and (q,p).
     const std::vector<double> f_sa =
         sa_active_occupations(sa_cassette, reel, active_mo_indices, Ncore, nmo);
     {
@@ -129,9 +111,8 @@ TargetDensities build_target_densities(
         }
     }
 
-    // (3) Transition part: P[r,s] += 0.5 * sum_c A_c[r,s] over fock carriers c;
-    // A_c holds the coefficient w of h_MO[r,s] at both (r,s) and (s,r), so P
-    // gets w/2 at each slot (symmetric, unchanged by the final symmetrization).
+    // (3) Transition part: P[r,s] += 0.5 sum_c A_c[r,s] over fock carriers c;
+    // A_c holds the coefficient w of h_MO[r,s] at both (r,s) and (s,r).
     {
         const cpreks::CarrierAggregates& kc = sol.carriers;
         const int na = kc.n_active;
@@ -144,11 +125,9 @@ TargetDensities build_target_densities(
                 P[active_mo_indices[r]][active_mo_indices[s]] += 0.5 * S[static_cast<size_t>(r) * na + s];
     }
 
-    // W~: the energy-weighted (Pulay) density = symmetric projection of the
-    // target's full Lagrangian Fock (value channel incl. y1 theta rows +
-    // carrier kernel + the Z term's B matrix + the y_SA fold rows). All
-    // parts are crew rows (1/2) M_Delta^T, so the crew formula
-    // W = (M + M^T)/2 equals the absolute (M_Delta + M_Delta^T)/4.
+    // W_ew = (M + M^T)/2, M = full Lagrangian Fock of the target: value channel
+    // (incl. y1 theta rows) + carrier kernel + Z-term B matrix + y_SA fold rows.
+    // All parts are crew rows (1/2) M_Delta^T, so W_ew = (M_Delta + M_Delta^T)/4.
     {
         auto M_tot = std::make_shared<Matrix>("M_tot", nmo, nmo);
         cpreks::CrewRows(nmo, Ncore, active_mo_indices).add_to(*sol.M_value, *M_tot);
@@ -156,12 +135,9 @@ TargetDensities build_target_densities(
         M_tot->add(BZ);
         M_tot->add(aeff.sa_fold_fock(sol.y));
 
-        // Stationarity assert: at the multiplier solution
-        // antisym(M_total) over the rotation space = (1/2) x the solve
-        // residual; anything larger is an assembly/convention defect.
-        // Runs on the Jacobian-form BZ -- the Pulay correction below
-        // shifts the antisym part by O(|g_SA| |Z|) (Jacobian vs transposed
-        // contraction of dg/dtheta) and must stay out of this check.
+        // Stationarity check: at the multiplier solution |antisym(M_tot)| over the
+        // rotation space = (1/2) solve residual. Taken on the Jacobian-form BZ,
+        // before the Pulay correction, which shifts the antisym part by O(|g_SA| |Z|).
         {
             double rn2 = 0.0;
             double** Mp2 = M_tot->pointer(0);
@@ -183,9 +159,8 @@ TargetDensities build_target_densities(
             }
         }
 
-        // Pulay correction: BZ above is the Jacobian form (correct
-        // antisym = A Z, wrong symmetric part); adding [Zt, B0] turns it into
-        // the crew (1/2) M^{Zg,T}, whose symmetric part the W~ weights need.
+        // Pulay correction: BZ is the Jacobian form (antisym = A Z, wrong symmetric
+        // part); adding [Zt, B0] gives the crew (1/2) M^{Zg,T} with the right symmetric part.
         const auto dBZ = aeff.lagrangian_fock_W_delta(sol.Z);
         M_tot->add(dBZ);
 

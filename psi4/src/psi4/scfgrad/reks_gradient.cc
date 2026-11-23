@@ -305,13 +305,13 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                                     kind_name(t.kind), L, t.C_eff[L]);
     }
 
-    // Channel (C) XC gradient of the union microstates and the XC response of
-    // the (D)+(E) bilinears, every target in ONE grid sweep (basis-function
-    // derivatives + grid response). The SI path reuses the wavefunction's
-    // energy-phase microstate XC (its live grid and point workers) and its f_xc
-    // memo from the response run; the SA path builds its own on a fresh RV host.
-    // The sweep precedes the JK derivative engine and releases the microstate XC
-    // and the memo, so the grid never coexists with the engine's working set.
+    // XC gradient per target: channel (C) energy term + XC response of the (D)+(E)
+    // bilinears (basis-function derivatives, grid response, partition-weight terms).
+    // SI: energy term from the response run (SweepTarget::xc_gradient, xc_integrand);
+    //   one grid sweep on the wavefunction's microstate XC and f_xc memo adds the rest.
+    // SA: one pattern sweep with weights C_eff gives the energy term; one grid pass
+    //   adds the partition-weight term, on a microstate XC of its own.
+    // The microstate XC and memo are released before the JK engine is built.
     reks::StageBucket* const stages = wfn->stage_bucket();
     std::vector<SharedMatrix> gxc(targets.size());
     if (needs_xc) {
@@ -324,19 +324,44 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             own_xc = std::make_unique<reks::xc::MicrostateXC>(host, options);
             ms_xc = own_xc.get();
         }
-        std::vector<reks::xc::GradientTarget> gtargets(targets.size());
-        for (size_t t = 0; t < targets.size(); ++t) {
-            gtargets[t].C_eff = targets[t].C_eff;
-            gtargets[t].resp = targets[t].has_response() ? &targets[t].resp : nullptr;
-        }
-        gxc = ms_xc->compute_gradient(set, gtargets, ms_xc->kernel_memo().get());
-        if (reks::report::reports(4)) {
-            const auto& s = ms_xc->gradient_split();
-            outfile->Printf(
-                "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d1=%.2f xc_d2=%.2f "
-                "energy=%.2f response=%.2f carriers=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
-                s.prologue, s.strings, s.xc_d1, s.xc_d2, s.energy, s.response, s.carriers, s.contract, s.weights,
-                s.xc_x);
+        if (sa_only) {
+            std::vector<reks::xc::FockPattern> pattern(1);
+            pattern[0].W.assign(n_total, 0.0);
+            const auto& C = targets.front().C_eff;
+            std::copy(C.begin(), C.begin() + std::min<size_t>(C.size(), n_total), pattern[0].W.begin());
+            pattern[0].output = reks::xc::FockPattern::Output::None;
+            pattern[0].energy_gradient = true;
+            const std::vector<char> none(n_total, 0);
+            const reks::xc::PatternResult pr =
+                ms_xc->compute_patterns(set, pattern, none, 0, reks::xc::sweep_budget().key_doubles);
+            const auto& e = pr.energy;
+            gxc[0] = e.G[0];
+            gxc[0]->add(ms_xc->weight_gradient({e.integrand.data() + (size_t)e.row[0] * e.total_points})[0]);
+            if (reks::report::reports(4)) {
+                const auto& s = pr.split;
+                outfile->Printf(
+                    "  [TIME] SA pattern sweep (%d key batches, %d keys, thread-summed s): prologue=%.2f "
+                    "strings=%.2f xc_d1=%.2f xc_x=%.2f copy=%.2f coef=%.2f cw=%.2f grad=%.2f\n",
+                    pr.batches, pr.keys, s.prologue, s.strings, s.xc_d1, s.xc_x, s.copy, s.coef, s.cw, s.grad);
+            }
+        } else {
+            std::vector<reks::xc::GradientTarget> gtargets(targets.size());
+            for (size_t t = 0; t < targets.size(); ++t) {
+                if (!targets[t].xc_gradient)
+                    throw PSIEXCEPTION("reks_gradient: the target " + target_label(targets[t]) +
+                                       " carries no XC energy term from the response run.");
+                gtargets[t].resp = targets[t].has_response() ? &targets[t].resp : nullptr;
+                gtargets[t].integrand = targets[t].xc_integrand.data();
+            }
+            gxc = ms_xc->compute_gradient(set, gtargets, ms_xc->kernel_memo().get());
+            for (size_t t = 0; t < targets.size(); ++t) gxc[t]->add(targets[t].xc_gradient);
+            if (reks::report::reports(4)) {
+                const auto& s = ms_xc->gradient_split();
+                outfile->Printf(
+                    "  [TIME] XC gradient sweep (thread-summed s): prologue=%.2f strings=%.2f xc_d1=%.2f xc_d2=%.2f "
+                    "response=%.2f carriers=%.2f contract=%.2f weights=%.2f xc_x=%.2f\n",
+                    s.prologue, s.strings, s.xc_d1, s.xc_d2, s.response, s.carriers, s.contract, s.weights, s.xc_x);
+            }
         }
         if (!own_xc) wfn->release_microstate_xc();
     }
