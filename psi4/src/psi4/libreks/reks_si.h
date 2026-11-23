@@ -258,10 +258,11 @@ struct PolarizerResponse {
     std::vector<double> near_G;    ///< |N| x n_b, Gt_J = c_J^T Q
     int nearest = -1;              ///< nearest physical computed root J != P
     double gap = 0.0;              ///< E_nearest - E_P
+    int n_rows = 0;                ///< kept physical rows of the root view (excluded rows included)
     int n_spectral = 0;            ///< roots in the spectral part of lambda0 (ghosts included)
     int n_ghost = 0;               ///< ghost roots among them
     bool complement = false;       ///< the Davidson complement solve ran
-    ComplementSolution pcg;
+    ComplementSolution pcg;        ///< complement solve counters (x folded into lambda0 and released)
     double rcond = -1.0;
     double max_projected = 0.0;    ///< max_{e,b} |c_e^T S lambda0[:, b]| removed by the S-orthogonalization
     std::vector<double> excl_G;    ///< ne x n_b: a_e^T Q of the excluded rows e
@@ -272,9 +273,11 @@ struct PolarizerResponse {
 /// Response of the excluded rows [e0, e0 + ne) of the root view v to the n x n_b columns Q:
 ///   lambda0[:, b] = -sum_{J not excluded} a_J (a_J^T Q[:, b]) / (E_J - E_b),  S-orthogonalized to the excluded rows.
 /// E_col null: one excluded root P = e0, E_b = E_P (Q = PolarizerTables::Q at c_P, M the n_b x n_b span
-/// kernel <E_a, Kenv E_b> or nullptr, near partners as above, the complement solve on the Davidson path with residual
-/// tolerance tol). E_col set: column b at its own energy E_col[b], no near partners and no kernel; direct path only,
-/// every physical J not excluded must lie farther than degen_tol from every E_col[b].
+/// kernel <E_a, Kenv E_b> or nullptr, near partners as above). E_col set: column b at its own energy E_col[b], no
+/// near partners and no kernel; every physical J not excluded must lie farther than degen_tol from every E_col[b].
+/// Davidson path (both cases): the complement solve at the column energies E_b with residual tolerance tol; the
+/// chain E_j - E_{j-1} <= degen_tol from the top excluded root must end below the last kept row (unless every
+/// retained root is computed).
 PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const std::vector<double>& Q, int n_b,
                                      const double* E_col, const double* M, double tol, double degen_tol);
 

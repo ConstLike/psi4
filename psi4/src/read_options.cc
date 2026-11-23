@@ -1861,10 +1861,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             ENERGIES, SSR COEFFICIENTS = A_W c); SSR HAMILTONIAN = H_SI + D_W and
             SSR DRESSING = D_W = S A_W Delta A_W^T S. Case-insensitive. Needs
             SI_REKS_DH true. Analytic SI gradients, couplings and relaxed
-            properties of a SPECTRAL cassette are available on the direct SI path
-            (the response of the window roots and of the correction); on the
-            iterative (Davidson) SI path the response stops with an input error
-            (finite differences, dertype=0, remain available). SPECTRAL refuses an
+            properties of a SPECTRAL cassette are available on the direct and on
+            the iterative (Davidson) SI path (the response of the window roots and
+            of the correction; on the Davidson path the roots above the computed
+            ones enter through a complement solve). SPECTRAL refuses an
             explicit SI_REKS_STORE_STATES entry above k. Absent: every cassette
             SCALAR. -*/
         options.add("SI_REKS_DH_SOURCE", new ArrayType());
@@ -2043,8 +2043,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             subspace, and its gradient and relaxed properties follow that
             choice. It also sets the SPECTRAL SI_REKS_DH window: the k lowest
             roots grow upward over every next root within this value of its
-            neighbour, which changes the SPECTRAL energies; on the Davidson path
-            larger values (1e-4 .. 1e-2) also compute more roots. -*/
+            neighbour, which changes the SPECTRAL energies. On the Davidson path
+            the computed roots grow the same way, over the chain of neighbours
+            within this value above the requested ones, so larger values
+            (1e-4 .. 1e-2) compute more roots, and a value of the order of the
+            spectrum width computes the full space. -*/
         options.add_double("REKS_GRAD_DEGEN_TOL", 1e-6);
         /*- Permission to run a REKS gradient by finite differences of energies
             when the analytic gradient is not available (an SCF_TYPE without a

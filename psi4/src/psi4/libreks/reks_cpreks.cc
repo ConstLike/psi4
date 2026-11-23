@@ -4377,7 +4377,6 @@ PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
         si::polarizer_response(si::SIRootView::of(sir), root, 1, in.Q, n_b, nullptr, in.M.data(), tol, degen_tol);
     in.Lambda0 = in.response.full();
     std::vector<double>().swap(in.response.lambda0);
-    std::vector<double>().swap(in.response.pcg.x);
     std::vector<double> L0cm(static_cast<size_t>(n) * n_b);
     for (int i = 0; i < n; ++i)
         for (int b = 0; b < n_b; ++b) L0cm[static_cast<size_t>(b) * n + i] = in.Lambda0[static_cast<size_t>(i) * n_b + b];

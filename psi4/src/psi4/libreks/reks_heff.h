@@ -128,9 +128,12 @@ struct SpectralWeights {
     double max_rho = 0.0;                          ///< max |rho^nc_mm'|
     double max_null_y = 0.0;                       ///< max |(I - P) y_m| entry (REPORT_LEVEL 4)
     double min_ghost_gap = 0.0;                    ///< min |E_m - E_g| over window roots and ghosts
+    bool complement = false;                       ///< the Davidson complement solve ran
+    si::ComplementSolution pcg;                    ///< its counters (x released)
 };
 
-/// Spectral composite targets over the window W = {m < kw} of the root view v (direct path, every retained root):
+/// Spectral composite targets over the window W = {m < kw} of the root view v (direct path: every retained root;
+/// Davidson path: the computed rows and the complement solve at residual tolerance tol):
 /// with G_qm = 1/(E_m - lambda_q), the bra coefficients G^t[n, m] = (cI_m cJ_n + cJ_m cI_n) / 2, the folds of
 /// DressResponse (spectral), the seeds
 ///   e_m = cI_m cJ_m - zb_m . z_m,  y_m = C rt[:, m],
@@ -150,7 +153,7 @@ SpectralWeights spectral_target_weights(const si::SIRootView& v, int kw, const s
                                         const DressQPart* Q, const CsrMatrix* B, const CsrMatrix* C,
                                         std::vector<double> Zt, std::vector<double> Ud,
                                         const std::function<void(int, const double*, double*)>& apply_H,
-                                        double degen_tol);
+                                        double tol, double degen_tol);
 
 /// Window size k a Spectral cassette asks for over n configurations before the SI solve: SI_REKS_DH_ROOTS, -1 as
 /// every root (n on the direct path, all_roots on the Davidson path).
@@ -216,10 +219,11 @@ struct Adjoint {
 /// of the SA cassette (the E0 source, read when a Scalar cassette has targets). The targets of a Spectral cassette
 /// (heff[ce].spectral) become composite targets (spectral_target_weights; c~ = A_W^T S Psi of the target rows,
 /// E~_I = c~_I^T H_eff c~_I): slots, rd, and the spectral folds in resp; the window channel kept in heff[ce] is
-/// released. REPORT_LEVEL 4 prints the fold sizes per cassette and the Spectral weights' diagnostics.
+/// released; tol is the residual tolerance of the Davidson-path complement solve. REPORT_LEVEL 4 prints the fold
+/// sizes per cassette and the Spectral weights' diagnostics (with the complement solve's counters).
 Adjoint adjoint(studio::grad::GradDeck& deck, const std::vector<SIResult>& si_results, std::vector<HeffResult>& heff,
                 const cpreks::FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
-                const studio::Reel& reel, double degen_tol);
+                const studio::Reel& reel, double tol, double degen_tol);
 
 /// SI matrices of a cassette (row-major n x n): H the SI Hamiltonian with its correction, D the correction alone,
 /// formed when with_D and the cassette is dressed. Scalar: D attached to sir.hamiltonian; Spectral (heff->spectral):

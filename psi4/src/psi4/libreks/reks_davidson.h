@@ -30,6 +30,7 @@
 
 #include "reks_si_types.h"
 
+#include <string>
 #include <vector>
 
 namespace psi {
@@ -77,7 +78,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
 
 /// Solutions of the shifted SI systems on the complement of computed roots.
 struct ComplementSolution {
-    std::vector<double> x;          ///< nrhs x n row-major config-space solutions
+    std::vector<double> x;          ///< n x nrhs row-major config-space solutions, column j = x_j
     int       iterations = 0;       ///< PCG iterations of the longest column
     long long matvecs = 0;          ///< operator applications, counted per vector
     int       restarts = 0;         ///< restarts from an explicit residual
@@ -86,18 +87,27 @@ struct ComplementSolution {
     int       n_breakdown = 0;      ///< steps with p^T K p <= 0
     double    max_residual = 0.0;   ///< largest explicit residual of the columns
     double    max_floor = 0.0;      ///< largest rounding floor phi of the columns
+
+    /// "<iterations> iterations (longest column), <matvecs> matvecs, <restarts> restarts, <n> unconverged,
+    /// <n> breakdowns, max residual <r>, max floor <phi>"
+    std::string summary() const;
 };
 
 /// x_j in range(X'), S-orthogonal to the computed rows c_k, with
-///   X'^T (H - energy S) x_j = X'^T (q_j - S C C^T q_j),   C = [c_k] (S-orthonormal computed eigenvectors),
-/// i.e. x_j = (H - energy S)^+ applied to q_j on the retained (Lowdin) subspace minus the computed roots. Requires
-/// every root at or below `energy` among the computed rows (the operator is then SPD on the complement).
-/// computed: n_c x n rows; rhs: nrhs x n rows q_j; settings: s_identity, sigma (as the eigensolve), tol (residual
-/// in the Lowdin coordinates).
+///   X'^T (H - energy_j S) x_j = X'^T (q_j - S C C^T q_j),   C = [c_k] (S-orthonormal computed eigenvectors),
+/// i.e. x_j = (H - energy_j S)^+ applied to q_j on the retained (Lowdin) subspace minus the computed roots. Requires,
+/// for every column j, every root at or below energy_j among the computed rows (the operator of column j is then SPD
+/// on the complement).
+/// computed: n_comp x n rows; rhs: nrhs x n rows q_j; energy: the nrhs column energies energy_j; settings: s_identity,
+/// sigma (as the eigensolve), tol (residual in the Lowdin coordinates). Returns x as n x nrhs.
 ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix& S,
                                     const std::vector<double>& s_evals, const BlockedEigenvectors& s_evecs,
-                                    const DavidsonSettings& settings, double energy,
-                                    const std::vector<double>& computed, const std::vector<double>& rhs);
+                                    const DavidsonSettings& settings, const std::vector<double>& energy,
+                                    const double* computed, int n_comp, const std::vector<double>& rhs);
+
+/// Cut n through the ascending ev[0..len): from n0, +1 while ev[n] - ev[n - 1] <= tol and n < cap, then -1 while
+/// that gap holds and n > lo; a tol cluster is never split unless it reaches cap. Requires n0 >= 1 or n0 >= len.
+int cluster_cut(const double* ev, int len, int n0, int cap, int lo, double tol);
 
 }  // namespace si
 }  // namespace reks

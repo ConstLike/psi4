@@ -1007,121 +1007,109 @@ PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const 
                            std::to_string(e0 + ne) + ") have no kept eigenvectors.");
     if (single && ne != 1)
         throw PSIEXCEPTION("reks::si::polarizer_response: one energy for all columns needs one excluded root.");
-    if (!single && (M != nullptr || sir.iterative))
-        throw PSIEXCEPTION("reks::si::polarizer_response: column energies need the direct path and no kernel.");
+    if (!single && M != nullptr)
+        throw PSIEXCEPTION("reks::si::polarizer_response: column energies take no kernel.");
     if (Q.size() != static_cast<size_t>(n) * n_b)
         throw PSIEXCEPTION("reks::si::polarizer_response: Q is not n x n_b.");
     const int root = single ? e0 : -1;
     const double E_P = single ? v.E[root] : 0.0;
     const int n_ghost = v.n_ghost;
     if (sir.iterative) {
-        // Requires every root at or below E_P and P's degeneracy cluster among the kept rows, or every retained
-        // root computed.
+        // Requires every root at or below the column energies among the kept rows: the chain of neighbours
+        // E_j - E_{j-1} <= degen_tol from the top excluded root e0 + ne - 1 ends below the last kept row, or every
+        // retained root computed.
         const bool every_root = static_cast<int>(sir.energies.size()) >= sir.s_rank;
-        if (!every_root && (root + 1 >= v.n_rows || v.E[v.n_rows - 1] - E_P <= degen_tol))
-            throw PSIEXCEPTION("reks::si::polarizer_response: the Davidson rows end inside the degeneracy cluster "
-                               "of root " + std::to_string(root) + ".");
+        const int top = e0 + ne - 1;
+        if (!every_root && cluster_cut(v.E, v.n_rows, top + 1, v.n_rows, top + 1, degen_tol) == v.n_rows)
+            throw PSIEXCEPTION("reks::si::polarizer_response: the Davidson rows end inside the degeneracy chain "
+                               "of root " + std::to_string(top) + ".");
     } else if (!v.complete) {
         throw PSIEXCEPTION("reks::si::polarizer_response: the direct path needs every retained root (" +
                            std::to_string(sir.n_physical) + " physical + " + std::to_string(sir.n_ghost) +
                            " ghost); kept " + std::to_string(v.n_rows) + " + " + std::to_string(n_ghost) + ".");
     }
 
-    // Gt = C Q, rows c_J^T Q (n_b each), for the excluded rows (excl_G), the kept partners J outside [e0, e0 + ne)
-    // stored compactly in Gk (compact row r <-> J = r < e0 ? r : r + ne), and the ghost rows (Gg).
-    // With the kernel M: kappa_J = Gt_J M Gt_J^T, from GM = Gk M.
+    // Gt = C Q (n_vec x n_b), rows c_J^T Q; the excluded rows [e0, e0 + ne) moved to excl_G and zeroed in Gt;
+    // the ghost rows in Gg. With the kernel M: kappa_J = Gt_J M Gt_J^T, from GM = Gt M.
     const int n_vec = v.n_rows;
-    const int n_lo = e0, n_hi = n_vec - e0 - ne, n_part = n_lo + n_hi;
-    const double* const rows_hi = v.rows + static_cast<size_t>(e0 + ne) * n;
-    out.excl_G.assign(static_cast<size_t>(ne) * n_b, 0.0);
-    std::vector<double> Gk(static_cast<size_t>(n_part) * n_b, 0.0), Gg(static_cast<size_t>(n_ghost) * n_b, 0.0);
+    const int n_part = n_vec - ne;
+    out.n_rows = n_vec;
+    std::vector<double> Gt(static_cast<size_t>(n_vec) * n_b, 0.0), Gg(static_cast<size_t>(n_ghost) * n_b, 0.0);
+    double* const Gt_excl = Gt.data() + static_cast<size_t>(e0) * n_b;
     if (n_b > 0) {
-        C_DGEMM('N', 'N', ne, n_b, n, 1.0, const_cast<double*>(v.rows + static_cast<size_t>(e0) * n), n,
-                const_cast<double*>(Q.data()), n_b, 0.0, out.excl_G.data(), n_b);
-        if (n_lo > 0)
-            C_DGEMM('N', 'N', n_lo, n_b, n, 1.0, const_cast<double*>(v.rows), n, const_cast<double*>(Q.data()), n_b,
-                    0.0, Gk.data(), n_b);
-        if (n_hi > 0)
-            C_DGEMM('N', 'N', n_hi, n_b, n, 1.0, const_cast<double*>(rows_hi), n, const_cast<double*>(Q.data()), n_b,
-                    0.0, Gk.data() + static_cast<size_t>(n_lo) * n_b, n_b);
+        C_DGEMM('N', 'N', n_vec, n_b, n, 1.0, const_cast<double*>(v.rows), n, const_cast<double*>(Q.data()), n_b, 0.0,
+                Gt.data(), n_b);
         if (n_ghost > 0)
             C_DGEMM('N', 'N', n_ghost, n_b, n, 1.0, const_cast<double*>(v.ghost_rows), n,
                     const_cast<double*>(Q.data()), n_b, 0.0, Gg.data(), n_b);
     }
-    std::vector<double> GM(M && n_b > 0 && n_part > 0 ? Gk.size() : 0);
+    out.excl_G.assign(Gt_excl, Gt_excl + static_cast<size_t>(ne) * n_b);
+    std::fill_n(Gt_excl, static_cast<size_t>(ne) * n_b, 0.0);
+    std::vector<double> GM(M && n_b > 0 && n_part > 0 ? Gt.size() : 0);
     if (!GM.empty())
-        C_DGEMM('N', 'N', n_part, n_b, n_b, 1.0, Gk.data(), n_b, const_cast<double*>(M), n_b, 0.0, GM.data(), n_b);
+        C_DGEMM('N', 'N', n_vec, n_b, n_b, 1.0, Gt.data(), n_b, const_cast<double*>(M), n_b, 0.0, GM.data(), n_b);
 
     // Gt -> Gs in place: Gs = Gt / gap_J on the spectral partners, 0 on the near partners (Gt saved to near_G);
     // lambda0 = -C^T Gs. gap_J = E_J - E_P (one energy), E_J - E_col[b] per column otherwise.
-    for (int r = 0; r < n_part; ++r) {
-        const int J = r < e0 ? r : r + ne;
-        double* const G = Gk.data() + static_cast<size_t>(r) * n_b;
-        double* const Gs = G;
-        ++out.n_spectral;
-        if (!single) {
-            for (int b = 0; b < n_b; ++b) {
-                const double gap = v.E[J] - E_col[b];
-                if (std::abs(gap) <= degen_tol)
-                    throw PSIEXCEPTION("reks::si::polarizer_response: root " + std::to_string(J) +
-                                       " outside the excluded set lies within REKS_GRAD_DEGEN_TOL of a column energy.");
-                Gs[b] = G[b] / gap;
+    auto E_of = [&](int b) { return single ? E_P : E_col[b]; };
+    for (int J = 0; J < n_vec; ++J) {
+        if (J == e0) {
+            J += ne - 1;
+            continue;
+        }
+        double* const G = Gt.data() + static_cast<size_t>(J) * n_b;
+        if (single) {
+            const double gap = v.E[J] - E_P;
+            if (out.nearest < 0 || std::abs(gap) < std::abs(out.gap)) {
+                out.nearest = J;
+                out.gap = gap;
             }
-            continue;
+            const double kappa = GM.empty() ? 0.0 : C_DDOT(n_b, GM.data() + static_cast<size_t>(J) * n_b, 1,
+                                                            const_cast<double*>(G), 1);
+            if (std::abs(gap) <= degen_tol || (M && std::abs(gap) <= 2.0 * std::abs(kappa))) {
+                out.near.push_back(J);
+                out.near_gap.push_back(gap);
+                out.near_c.insert(out.near_c.end(), v.rows + static_cast<size_t>(J) * n,
+                                  v.rows + static_cast<size_t>(J + 1) * n);
+                out.near_G.insert(out.near_G.end(), G, G + n_b);
+                std::fill_n(G, n_b, 0.0);
+                continue;
+            }
         }
-        const double gap = v.E[J] - E_P;
-        if (out.nearest < 0 || std::abs(gap) < std::abs(out.gap)) {
-            out.nearest = J;
-            out.gap = gap;
+        ++out.n_spectral;
+        for (int b = 0; b < n_b; ++b) {
+            const double gap = v.E[J] - E_of(b);
+            if (!single && std::abs(gap) <= degen_tol)
+                throw PSIEXCEPTION("reks::si::polarizer_response: root " + std::to_string(J) +
+                                   " outside the excluded set lies within REKS_GRAD_DEGEN_TOL of a column energy.");
+            G[b] /= gap;
         }
-        const double kappa = GM.empty() ? 0.0 : C_DDOT(n_b, GM.data() + static_cast<size_t>(r) * n_b, 1,
-                                                        const_cast<double*>(G), 1);
-        if (std::abs(gap) <= degen_tol || (M && std::abs(gap) <= 2.0 * std::abs(kappa))) {
-            --out.n_spectral;
-            out.near.push_back(J);
-            out.near_gap.push_back(gap);
-            out.near_c.insert(out.near_c.end(), v.rows + static_cast<size_t>(J) * n, v.rows + static_cast<size_t>(J + 1) * n);
-            out.near_G.insert(out.near_G.end(), G, G + n_b);
-            std::fill_n(Gs, n_b, 0.0);
-            continue;
-        }
-        for (int b = 0; b < n_b; ++b) Gs[b] = G[b] / gap;
     }
+    out.n_spectral += n_ghost;
+    out.n_ghost = n_ghost;
     out.min_ghost_gap = n_ghost > 0 ? std::numeric_limits<double>::infinity() : 0.0;
     for (int g = 0; g < n_ghost; ++g) {
-        ++out.n_spectral;
-        ++out.n_ghost;
         double* const G = Gg.data() + static_cast<size_t>(g) * n_b;
-        double* const Gs = G;
-        if (single) {
-            const double gap = v.ghost_E[g] - E_P;
+        for (int b = 0; b < n_b; ++b) {
+            const double gap = v.ghost_E[g] - E_of(b);
             out.min_ghost_gap = std::min(out.min_ghost_gap, std::abs(gap));
-            for (int b = 0; b < n_b; ++b) Gs[b] = G[b] / gap;
-        } else {
-            for (int b = 0; b < n_b; ++b) {
-                const double gap = v.ghost_E[g] - E_col[b];
-                out.min_ghost_gap = std::min(out.min_ghost_gap, std::abs(gap));
-                Gs[b] = G[b] / gap;
-            }
+            G[b] /= gap;
         }
     }
     out.lambda0.assign(static_cast<size_t>(n) * n_b, 0.0);
     if (n_b > 0) {
-        if (n_lo > 0)
-            C_DGEMM('T', 'N', n, n_b, n_lo, -1.0, const_cast<double*>(v.rows), n, Gk.data(), n_b, 0.0,
+        if (n_part > 0)
+            C_DGEMM('T', 'N', n, n_b, n_vec, -1.0, const_cast<double*>(v.rows), n, Gt.data(), n_b, 0.0,
                     out.lambda0.data(), n_b);
-        if (n_hi > 0)
-            C_DGEMM('T', 'N', n, n_b, n_hi, -1.0, const_cast<double*>(rows_hi), n,
-                    Gk.data() + static_cast<size_t>(n_lo) * n_b, n_b, n_lo > 0 ? 1.0 : 0.0, out.lambda0.data(), n_b);
         if (n_ghost > 0)
             C_DGEMM('T', 'N', n, n_b, n_ghost, -1.0, const_cast<double*>(v.ghost_rows), n, Gg.data(), n_b, 1.0,
                     out.lambda0.data(), n_b);
     }
-    std::vector<double>().swap(Gk);
+    std::vector<double>().swap(Gt);
     std::vector<double>().swap(Gg);
 
     if (sir.iterative) {
-        // Complement: lambda0[:, b] -= x_b, x_b = (H - E_P S)^+ Q[:, b] above the kept rows.
+        // Complement: lambda0[:, b] -= x_b, x_b = (H - E_b S)^+ Q[:, b] above the kept rows, E_b = E_P or E_col[b].
         DavidsonSettings set;
         set.s_identity = sir.overlap_sigma == 0.0;
         set.sigma = sir.overlap_sigma;
@@ -1129,12 +1117,11 @@ PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const 
         std::vector<double> rhs(static_cast<size_t>(n_b) * n);
         for (int i = 0; i < n; ++i)
             for (int b = 0; b < n_b; ++b) rhs[static_cast<size_t>(b) * n + i] = Q[static_cast<size_t>(i) * n_b + b];
-        const std::vector<double> computed(v.rows, v.rows + static_cast<size_t>(n_vec) * n);
-        out.pcg = complement_solve(sir.hamiltonian, sir.overlap, sir.s_evals, sir.s_evecs, set, E_P, computed, rhs);
+        const std::vector<double> E_b = single ? std::vector<double>(n_b, E_P) : std::vector<double>(E_col, E_col + n_b);
+        out.pcg = complement_solve(sir.hamiltonian, sir.overlap, sir.s_evals, sir.s_evecs, set, E_b, v.rows, n_vec, rhs);
         out.complement = true;
-        for (int i = 0; i < n; ++i)
-            for (int b = 0; b < n_b; ++b)
-                out.lambda0[static_cast<size_t>(i) * n_b + b] -= out.pcg.x[static_cast<size_t>(b) * n + i];
+        C_DAXPY(out.pcg.x.size(), -1.0, out.pcg.x.data(), 1, out.lambda0.data(), 1);
+        std::vector<double>().swap(out.pcg.x);
     }
 
     // S-orthogonalization against the excluded rows C_E = rows [e0, e0 + ne) (S-orthogonal eigenvectors of the pencil):

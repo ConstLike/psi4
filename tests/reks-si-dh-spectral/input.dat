@@ -1,6 +1,8 @@
-#! SI_REKS_DH with the Spectral H_eff source (SI_REKS_DH_SOURCE SPECTRAL): dressed SI energies of the window of the k lowest SI roots and the export invariant on the kept pencil in every sector -- REKS(4,4)/6-31G HF asymmetric H4 chain (2S = 0, 2, 4; k = 2, 3, 1), the same with three external point charges, and the asymmetric stretched C2H4 REKS(4,4)/6-31G(d) DF BHHLYP/SG1 and HF (k = 2, direct path); the response on the direct SI path (SI gradients, relaxed dipoles, SSR NAC MODEL) and its stop on the Davidson path.
+#! SI_REKS_DH with the Spectral H_eff source (SI_REKS_DH_SOURCE SPECTRAL): dressed SI energies of the window of the k lowest SI roots and the export invariant on the kept pencil in every sector -- REKS(4,4)/6-31G HF asymmetric H4 chain (2S = 0, 2, 4; k = 2, 3, 1), the same with three external point charges, and the asymmetric stretched C2H4 REKS(4,4)/6-31G(d) DF BHHLYP/SG1 and HF (k = 2, direct path); the response on the direct SI path (SI gradients, relaxed dipoles, SSR NAC MODEL), and the same response on the Davidson SI path (asymmetric H6 chain REKS(6,6)/6-31G HF, k = 2).
 
 import json
+import re
+import time
 
 import numpy as np
 
@@ -28,17 +30,18 @@ SPINS = [0, 2, 4]
 CHARGES = [[-0.8, [3.1, 0.4, 1.2]], [0.4, [4.2, -0.6, 2.0]], [0.4, [3.6, 1.5, -0.3]]]
 
 
-def h4():
-    rows = [f"H {x:.6f} {y:.6f} {z:.6f}" for x, y, z in XYZ]
-    return geometry("\n".join(["0 1"] + rows + ["symmetry c1", "no_com", "no_reorient"]), name="h4_asym")
+def chain(xyz, name):
+    rows = [f"H {x:.6f} {y:.6f} {z:.6f}" for x, y, z in xyz]
+    return geometry("\n".join(["0 1"] + rows + ["symmetry c1", "no_com", "no_reorient"]), name=name)
 
 
-def pair_local_seed(name):
-    """RHF/6-31G; the lowest N MOs rotated into neighbouring-atom pairs (2k, 2k+1): bonding in slot k,
-    antibonding in slot N-1-k (pairing scheme 0)."""
+def pair_local_seed(xyz, name):
+    """RHF/6-31G of the chain xyz; the lowest N MOs rotated into neighbouring-atom pairs (2k, 2k+1): bonding in
+    slot k, antibonding in slot N-1-k (pairing scheme 0)."""
+    N = len(xyz)
     core.clean()
     core.clean_options()
-    h4()
+    chain(xyz, name)
     set_options({"basis": "6-31g", "scf_type": "pk", "reference": "rhf", "e_convergence": 10, "d_convergence": 8})
     _, rhf = energy("scf", return_wfn=True)
     rhf.to_file(name)
@@ -61,7 +64,7 @@ def pair_local_seed(name):
     return f"{name}.npy"
 
 
-SEED = pair_local_seed("h4_asym_seed")
+SEED = pair_local_seed(XYZ, "h4_asym_seed")
 SPECTRAL_H4 = {"si_reks_dh": True, "si_reks_dh_source": ["SPECTRAL", "spectral", "SPECTRAL"],
                "si_reks_dh_roots": [2, 3, 1]}
 
@@ -69,7 +72,7 @@ SPECTRAL_H4 = {"si_reks_dh": True, "si_reks_dh_source": ["SPECTRAL", "spectral",
 def reks_h4(opts=None, fn=energy, **kw):
     core.clean()
     core.clean_options()
-    mol = h4()
+    mol = chain(XYZ, "h4_asym")
     set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
                  "e_convergence": 12, "d_convergence": 10, "guess": "read",
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
@@ -87,24 +90,24 @@ def sector(k):
     return "" if k == 0 else f"REKS SECTOR {k} "
 
 
-def check_invariant(wfn, k, label):
+def check_invariant(wfn, k, label, tol=1.0e-12):
     """Exported states X (SSR COEFFICIENTS), E (SSR ENERGIES), H = H_SI + D_W (SSR HAMILTONIAN), S (SSR OVERLAP
-    SPARSE): X^T H X = diag E, X^T S X = I, U_r^T (H X - S X E) = 0 with U_r the eigenvectors of S above
+    SPARSE): X^T H X = diag E, X^T S X = I, U_r^T (H X - S X E) = 0 to tol with U_r the eigenvectors of S above
     1e-10 max eig(S); SSR DRESSING = D_W symmetric."""
     pre = sector(k)
     E = arr(wfn, f"{pre}SSR ENERGIES K={k}").ravel()
     H = arr(wfn, f"{pre}SSR HAMILTONIAN K={k}")
     n = H.shape[0]
     S = np.zeros((n, n))
-    for flat, v in arr(wfn, f"{pre}SSR OVERLAP SPARSE K={k}"):
-        S[int(flat) // n, int(flat) % n] = v
+    flat, v = arr(wfn, f"{pre}SSR OVERLAP SPARSE K={k}").T
+    S.flat[flat.astype(int)] = v
     X = arr(wfn, f"{pre}SSR COEFFICIENTS K={k}").reshape(-1, n)[:len(E)].T
     w, U = np.linalg.eigh(S)
     Ur = U[:, w > 1e-10 * w.max()]
     D = arr(wfn, f"{pre}SSR DRESSING K={k}")
-    compare_values(0.0, float(np.abs(X.T @ H @ X - np.diag(E)).max()), 1.0e-12, f"{label}: X^T H X = diag E")  #TEST
-    compare_values(0.0, float(np.abs(X.T @ S @ X - np.eye(len(E))).max()), 1.0e-12, f"{label}: X^T S X = I")  #TEST
-    compare_values(0.0, float(np.abs(Ur.T @ (H @ X - S @ X @ np.diag(E))).max()), 1.0e-12,  #TEST
+    compare_values(0.0, float(np.abs(X.T @ H @ X - np.diag(E)).max()), tol, f"{label}: X^T H X = diag E")  #TEST
+    compare_values(0.0, float(np.abs(X.T @ S @ X - np.eye(len(E))).max()), tol, f"{label}: X^T S X = I")  #TEST
+    compare_values(0.0, float(np.abs(Ur.T @ (H @ X - S @ X @ np.diag(E))).max()), tol,  #TEST
                    f"{label}: U_r^T (H X - S X E) = 0")  #TEST
     compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"{label}: SSR DRESSING symmetric")  #TEST
 
@@ -276,11 +279,62 @@ for root, label in enumerate(("S0", "S1")):
 #         fd = (e[-2][0][r] - 8 * e[-1][0][r] + 8 * e[1][0][r] - e[2][0][r]) / (12 * h)
 #         print(label, i, g_t_ref[label][i] - fd)
 
-# Spectral response on the iterative (Davidson) SI path: one stop where the response would run.
-try:
-    reks_h4({**SPECTRAL_RESPONSE, "si_reks_solver": "DAVIDSON", "si_reks_grad": [[0, 1], [], []]}, fn=gradient)
-    stop = ""
-except Exception as e:
-    stop = str(e)
-for word in ("SPECTRAL", "Davidson", "dertype=0"):
-    compare_integers(1, int(word in stop), f"Spectral response on the Davidson path stops: {word!r}")  #TEST
+# Spectral response on the iterative (Davidson) SI path: asymmetric H6 chain REKS(6,6)/6-31G HF (spacings 1.2 / 2.0 A),
+# 2S = 0 full cassette (161 configurations, rank 115), k = 2 (edge gap E_2 - E_1 = 1.35e-2 Eh, 75 max_m |Delta_m2|),
+# SI_REKS_SOLVER DAVIDSON: 7 computed rows, the roots above them through the complement solve at the column energies.
+# References: the same input on the direct SI path (Davidson - direct: energies 2.2e-15, gradients 9.1e-15, relaxed
+# dipole 7.8e-14, NAC MODEL 1.3e-15), confirmed once against finite differences of the Davidson path (from the
+# converged REKS orbitals of this geometry):
+#   S0, S1 gradients vs 5-point FD, h 0.00125 a0: 3.4e-9 / 3.2e-9 (h 0.005: 1.3e-8 / 7.8e-7, the h^4 error of the z
+#   components);
+#   relaxed dipole S0 vs 5-point FD of the SI energies under H' = +F.mu (F 2.5e-4 a.u. on x, y, 1.25e-4 on z) <= 1.0e-9;
+#   SSR NAC MODEL 0 1 vs the FD of Psi_0^T S dPsi_1 (exported SSR COEFFICIENTS and SSR OVERLAP SPARSE, h 0.01 ..
+#   0.00125 a0, Richardson) <= 1.8e-9 on the z components, the FD at its noise on x, y (|MODEL - FD| <= 5.8e-10).
+H6 = [(0.00, 0.00, 0.00), (0.05, 0.00, 1.20), (0.00, 0.07, 3.20), (-0.04, 0.03, 4.40), (0.03, -0.05, 6.40),
+      (0.00, 0.02, 7.60)]
+E_h6_ref = [-3.253310412812, -2.905633492258]                                                        #TEST
+g_h6_ref = {                                                                                         #TEST
+    "S0": [-0.002653208739, 0.000037044035, -0.062070751517, 0.002619468976, -0.000002662909,        #TEST
+           0.064882675636, 0.002106818087, 0.002022750378, -0.062725521817, -0.002053968692,         #TEST
+           -0.002104236461, 0.062719485651, 0.001595496884, -0.003674836073, -0.064915513900,        #TEST
+           -0.001614606517, 0.003721941031, 0.062109625947],                                         #TEST
+    "S1": [0.000399314818, 0.000075379085, 0.013123288293, 0.000179129835, -0.000842588614,          #TEST
+           -0.032893952212, -0.003139344458, -0.001790812696, 0.098094514785, 0.001748268819,        #TEST
+           0.003496472701, -0.098775790683, 0.000454084277, -0.000028366281, 0.039539889556,         #TEST
+           0.000358546709, -0.000910084195, -0.019087949739],                                        #TEST
+}                                                                                                    #TEST
+mu_h6_ref = [-0.000242816160, 0.000214366901, 0.000208816092]                                        #TEST
+nac_h6_ref = [-0.000041365859, -0.000033758602, -0.002494802557, -0.000201201007, 0.000371299285,    #TEST
+              0.010702765277, 0.001752541786, 0.001190685974, -0.055163575839, -0.001139262423,      #TEST
+              -0.001938843722, 0.055530998506, -0.000373454054, 0.000370295768, -0.010974353053,     #TEST
+              0.000002741557, 0.000040321296, 0.002398967665]                                        #TEST
+SEED6 = pair_local_seed(H6, "h6_asym_seed")
+core.clean()
+core.clean_options()
+mol6 = chain(H6, "h6_asym")
+set_options({"basis": "6-31g", "reference": "reks", "reks": [6, 6], "scf_type": "pk", "e_convergence": 13,
+             "d_convergence": 12, "guess": "read", "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 4,
+             "sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1] * 6 + [0] * 6],
+             "si_reks_2spin": [0], "si_reks_configs": [[["full"]]], "si_reks_analysis": [], "si_reks_print_states": 0,
+             "si_reks_dh": True, "si_reks_dh_source": ["SPECTRAL"], "si_reks_dh_roots": [2],
+             "si_reks_solver": "DAVIDSON", "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
+             "si_reks_nac": [[[0, 1]]], "si_reks_property_for": [[0]]})
+t0 = time.time()
+dav = gradient("hf", molecule=mol6, restart_file=SEED6, return_wfn=True)[1]
+print_out(f"\n    Spectral Davidson block: {time.time() - t0:.1f} s\n")
+compare_values(E_h6_ref, arr(dav, "SSR ENERGIES K=0").ravel()[:2], 1.0e-9, "Spectral H6 Davidson: S0, S1 energies")  #TEST
+for root, label in enumerate(("S0", "S1")):
+    g = arr(dav, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    compare_values(g_h6_ref[label], g, 1.0e-9, f"Spectral H6 Davidson {label} gradient")  #TEST
+mu = arr(dav, "SSR ROOT 0 RELAXED DIPOLE CASSETTE 0").ravel()
+compare_values(mu_h6_ref, mu, 1.0e-9, "Spectral H6 Davidson S0 relaxed dipole")  #TEST
+d01 = arr(dav, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()
+d01 = d01 * np.sign(d01 @ np.array(nac_h6_ref))
+compare_values(nac_h6_ref, d01, 1.0e-8, "Spectral H6 Davidson S0-S1 NAC model part")  #TEST
+check_invariant(dav, 0, "H6 Davidson", 1.0e-10)
+# The complement solve ran on a nonempty complement (operator applications > 0) and converged every column.
+core.flush_outfile()
+pcg = re.findall(r"Spectral complement solve, cassette 0: (\d+) Davidson rows .*?, (\d+) matvecs, \d+ restarts, "
+                 r"(\d+) unconverged, (\d+) breakdowns", open(core.get_output_file()).read())
+compare_integers(1, int(len(pcg) == 1 and int(pcg[0][1]) > 0 and pcg[0][2:] == ("0", "0")),  #TEST
+                 "Spectral H6 Davidson: complement solve applied and converged")  #TEST

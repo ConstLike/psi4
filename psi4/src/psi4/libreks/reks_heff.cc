@@ -147,8 +147,7 @@ HeffResult Phase::spectral(size_t kc, const studio::Cassette& cassette, SIResult
                             k, kc, h.n_rows, h.n_rows);
         k = h.n_rows;
     }
-    int kw = k;
-    while (kw > 0 && kw < h.n_rows && h.E_si[kw] - h.E_si[kw - 1] <= degen_tol) ++kw;
+    const int kw = k > 0 ? si::cluster_cut(h.E_si.data(), h.n_rows, k, h.n_rows, k, degen_tol) : 0;
     h.k = k;
     h.k_win = kw;
     h.has_edge = kw > 0 && kw < h.n_rows;
@@ -343,7 +342,7 @@ SpectralWeights spectral_target_weights(const si::SIRootView& v, int kw, const s
                                         const DressQPart* Q, const CsrMatrix* B, const CsrMatrix* C,
                                         std::vector<double> Zt, std::vector<double> Ud,
                                         const std::function<void(int, const double*, double*)>& apply_H,
-                                        double degen_tol) {
+                                        double tol, double degen_tol) {
     const SIResult& sir = *v.sir;
     const int n = sir.n_states;
     const int nT = static_cast<int>(targets.size());
@@ -451,11 +450,13 @@ SpectralWeights spectral_target_weights(const si::SIRootView& v, int kw, const s
     if (has_x) {
         std::vector<double> E_col(static_cast<size_t>(nc));
         for (int t = 0; t < nT; ++t) std::copy_n(E, kw, E_col.data() + static_cast<size_t>(t) * kw);
-        si::PolarizerResponse pr = si::polarizer_response(v, 0, kw, Y, nc, E_col.data(), nullptr, 0.0, degen_tol);
+        si::PolarizerResponse pr = si::polarizer_response(v, 0, kw, Y, nc, E_col.data(), nullptr, tol, degen_tol);
         has_lambda = pr.n_spectral > 0 || pr.complement;
         if (has_lambda) lambda = std::move(pr.lambda0);
         x = std::move(pr.excl_G);
         out.min_ghost_gap = pr.min_ghost_gap;
+        out.complement = pr.complement;
+        out.pcg = std::move(pr.pcg);
         for (double l : lambda) out.max_lambda = std::max(out.max_lambda, std::abs(l));
         if (!rank_deficient) std::vector<double>().swap(Y);
     }
@@ -566,7 +567,7 @@ SpectralWeights spectral_target_weights(const si::SIRootView& v, int kw, const s
 
 Adjoint adjoint(studio::grad::GradDeck& deck, const std::vector<SIResult>& si_results, std::vector<HeffResult>& heff,
                 const cpreks::FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
-                const studio::Reel& reel, double degen_tol) {
+                const studio::Reel& reel, double tol, double degen_tol) {
     Adjoint out(si_results.size());
     bool any_scalar = false;
     for (size_t ce = 0; ce < si_results.size(); ++ce) {
@@ -615,7 +616,7 @@ Adjoint adjoint(studio::grad::GradDeck& deck, const std::vector<SIResult>& si_re
                 };
                 SpectralWeights w = spectral_target_weights(
                     root_view(h, sir), kw, st, chan ? h.shared->q.get() : nullptr, chan ? &h.shared->B : nullptr,
-                    chan ? &h.C : nullptr, std::move(h.Zt), std::move(h.Ud), apply_H, degen_tol);
+                    chan ? &h.C : nullptr, std::move(h.Zt), std::move(h.Ud), apply_H, tol, degen_tol);
                 for (size_t a = 0; a < mine.size(); ++a) {
                     studio::grad::GradTarget& tg = deck.targets[mine[a]];
                     tg.n_slot = kw;
@@ -630,6 +631,9 @@ Adjoint adjoint(studio::grad::GradDeck& deck, const std::vector<SIResult>& si_re
                                     "max |(I - P) y| %.3e, min |E_m - E_ghost| %.3e\n",
                                     ce, mine.size(), kw, chan ? kw * (static_cast<int>(mine.size()) + 1) : 0,
                                     w.resp.n_d, w.resp.n_q, w.max_lambda, w.max_rho, w.max_null_y, w.min_ghost_gap);
+                if (report::reports(4) && w.complement)
+                    outfile->Printf("       Spectral complement solve, cassette %zu: %d Davidson rows (%d deflated), %s\n",
+                                    ce, h.n_rows, w.pcg.n_deflated, w.pcg.summary().c_str());
                 if (chan) {
                     out.resp[ce] = std::move(w.resp);
                     out.of[ce] = &out.resp[ce];

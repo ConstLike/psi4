@@ -4008,8 +4008,8 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
     if (pr.complement)
         outfile->Printf("      Path                 Davidson: %d computed roots + complement solve\n", sir.n_vec);
     else
-        outfile->Printf("      Path                 direct: %d retained roots (%d ghost)\n", sir.n_vec + pr.n_ghost,
-                        pr.n_ghost);
+        outfile->Printf("      Path                 direct: %d retained roots (%d ghost)\n",
+                        pr.n_rows + pr.n_ghost, pr.n_ghost);
     if (pr.nearest >= 0)
         outfile->Printf("      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest, pr.gap);
     if (pr.near.empty()) {
@@ -4026,10 +4026,7 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
     else
         outfile->Printf("      Capacitance          none (no environment kernel)\n");
     if (pr.complement)
-        outfile->Printf("      Complement solve     %d iterations, %lld operator applications, %d restarts, "
-                        "max |r| = %.3e (floor %.3e), %d unconverged, %d breakdowns\n",
-                        pr.pcg.iterations, pr.pcg.matvecs, pr.pcg.restarts, pr.pcg.max_residual, pr.pcg.max_floor,
-                        pr.pcg.n_unconverged, pr.pcg.n_breakdown);
+        outfile->Printf("      Complement solve     %s\n", pr.pcg.summary().c_str());
     outfile->Printf("      S-orthogonality      max |c_P^T S Lambda0| before the projection = %.3e\n",
                     pr.max_projected);
     outfile->Printf("\n      Lambda0 = d c_P / d h_b on the S-complement of c_P; near partners (gap within the "
@@ -5586,12 +5583,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         solve_deck.targets.push_back(tg);
     }
     const size_t n_state_targets = deck.targets.size();
-    for (const auto& tg : solve_deck.targets)
-        if (heff_of(tg.cassette) && si_results_[tg.cassette].iterative)
-            reks::report::input_error(
-                "SI cassette " + std::to_string(tg.cassette) +
-                ": the response of the SPECTRAL H_eff source on the iterative (Davidson) SI path is not available "
-                "yet" + std::string(gradient_follows ? "; use finite differences (dertype=0)." : "."));
 
     // Environment terms: the kernel of every SA FON variable of the deck, before the FON block
     // (its curvature K_nn enters the classification of the variables and H_nn). SI-state polarizer:
@@ -5681,6 +5672,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         ScopedStage _ss_gdr(stage_bucket(), "grad_dress_response");
         dress_adj = reks::heff::adjoint(solve_deck, si_results_, heff_results_, fsys, sa_cassette_,
                                         scalar ? dress_pps_config() : -1, reel_,
+                                        options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"),
                                         options_.get_double("REKS_GRAD_DEGEN_TOL"));
     }
     const std::vector<const reks::DressResponse*>& dress_of = dress_adj.of;
@@ -5860,12 +5852,11 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             reks::report::append_printf(buf, "\n  ==> Polarizer response: %s (cassette %d) <==\n\n",
                                         reks::report::state_label(spin2, env_pol_.root).c_str(), env_pol_.cassette);
             if (pr.complement)
-                reks::report::append_printf(buf, "      Lambda0              Davidson roots + complement solve (%d "
-                                                 "iterations, max |r| = %.3e)\n",
-                                            pr.pcg.iterations, pr.pcg.max_residual);
+                reks::report::append_printf(buf, "      Lambda0              Davidson roots + complement solve (%s)\n",
+                                            pr.pcg.summary().c_str());
             else
                 reks::report::append_printf(buf, "      Lambda0              direct: %d retained roots (%d ghost)\n",
-                                            pr.n_spectral + 1, pr.n_ghost);
+                                            pr.n_rows + pr.n_ghost, pr.n_ghost);
             if (pr.nearest >= 0)
                 reks::report::append_printf(buf, "      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest,
                                             pr.gap);

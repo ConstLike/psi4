@@ -1024,15 +1024,17 @@ int orthonormal_rows(const std::vector<double>& rows, int n, int len, std::vecto
     return m;
 }
 
-/// Cut n through the ascending ev[0..len): from n0, +1 while ev[n] - ev[n - 1] <= tol and n < cap, then -1 while
-/// that gap holds and n > lo; a degen_tol cluster is never split unless it reaches cap.
-int cluster_cut(const std::vector<double>& ev, int len, int n0, int cap, int lo, double tol) {
+}  // namespace
+
+int cluster_cut(const double* ev, int len, int n0, int cap, int lo, double tol) {
     auto in_cluster = [&](int l) { return l < len && ev[l] - ev[l - 1] <= tol; };
     int n = n0;
     while (in_cluster(n) && n < cap) ++n;
     while (n > lo && in_cluster(n)) --n;
     return n;
 }
+
+namespace {
 
 /// ||B B^T - I||_F for the r x c row-major rows B, from the upper triangle of B B^T:
 /// sum_a (G_aa - 1)^2 + 2 sum_{a<b} G_ab^2.
@@ -1168,6 +1170,8 @@ void scale_p_space(const PSpace& ps, const std::vector<double>& lambda, int nb, 
 //   phi_j = gamma_m (|| |A| |x_j| ||_2 + |theta_j|) + gamma_k ||G||,  gamma_n = n eps/(1 - n eps),
 //   m = chain_length(), k = dim V (Higham, Accuracy and Stability of Numerical Algorithms,
 //   2nd ed., SIAM, 2002, Ch. 3); a root passes at ||r_j|| <= max(tol, phi_j).
+// Growth: if in a verified set the chain theta_j - theta_{j-1} <= degen_tol from root n_vec - 1
+//   reaches root k_t - 1, k_t += margin (at most na) and the iteration continues.
 // Records: sum of theta lowered by more than sum phi, or a residual below kResidualRecord of
 // its best. Two collapse cycles (or a step with no new direction) without a record trigger the
 // verification; failing it twice without a record in between throws. A failed verification
@@ -1256,7 +1260,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
                 if (nx > 0.0) C_DSCAL(na, 1.0 / nx, sp.V(j), 1);
             }
         }
-        const int m0 = cluster_cut(p_ev, mp, k_t, std::min(m_max - 1, mp), k_t, set.degen_tol);
+        const int m0 = cluster_cut(p_ev.data(), mp, k_t, std::min(m_max - 1, mp), k_t, set.degen_tol);
         for (int j = 0; j < m0; ++j) embed_p(j, sp.V(n_guess + j));
         std::mt19937_64 gen(kRandomSeed);
         std::uniform_real_distribution<double> uni(-1.0, 1.0);
@@ -1552,12 +1556,11 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
         const bool full_mode = (m_max == na);
         const bool complete = (sp.m() >= na);
 
-        // Verification outcome: converged, k_t grown (a cluster at the edge of the computed
-        // set), or failed.
+        // Verification outcome: converged, k_t grown (Growth), or failed.
         enum class Check { Converged, Grown, Failed };
         auto try_finish = [&]() -> Check {
             if (!verify()) return Check::Failed;
-            if (k_t < na && theta[k_t - 1] - theta[n_vec - 1] <= set.degen_tol) {
+            if (k_t < na && cluster_cut(theta.data(), k_t, n_vec, k_t, n_vec, set.degen_tol) == k_t) {
                 k_t = std::min(na, k_t + margin);
                 m_max = max_space(k_t);
                 if (m_max == na) k_t = na;
@@ -1875,7 +1878,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
             const int n_r = c_rand.empty() ? 0 : 1;
             const int n_fit = m_max - n_new - n_r;
             const int n_ritz = std::max(k, n_fit - static_cast<int>(prev_unconv.size()));
-            const int n_keep = cluster_cut(G_evals, m, std::min(min_space(), n_ritz), n_ritz, k, set.degen_tol);
+            const int n_keep = cluster_cut(G_evals.data(), m, std::min(min_space(), n_ritz), n_ritz, k, set.degen_tol);
             std::vector<double> rows(Yall.begin(), Yall.begin() + static_cast<size_t>(n_keep) * m);
             const int room = n_fit - n_keep;
             for (size_t u = 0; u < prev_unconv.size() && static_cast<int>(u) < room; ++u)
@@ -1984,30 +1987,33 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     return out;
 }
 
-// Deflated block PCG on the Lowdin basis W = X' (W^T S W = I), e = energy - shift:
+// Deflated block PCG on the Lowdin basis W = X' (W^T S W = I), e_j = energy_j - shift per column j:
 //   U (rows) = CGS2-orthonormalized W^T S c_k of the computed rows, Pc = I - U^T U,
-//   b_j = Pc W^T q_j,   K = Pc (A - e) Pc,   K v_j = b_j,  v_j in range(Pc),   x_j = W v_j.
-// K is SPD on range(Pc) when the computed rows hold every root at or below the energy.
-// Preconditioner Pc M Pc, M = diag(1/g(Lambda_q - e)) on Q, Z diag(1/g(ev_l - e)) Z^T on the P space
+//   b_j = Pc W^T q_j,   K_j = Pc (A - e_j) Pc,   K_j v_j = b_j,  v_j in range(Pc),   x_j = W v_j.
+// K_j is SPD on range(Pc) when the computed rows hold every root at or below energy_j.
+// Preconditioner Pc M_j Pc, M_j = diag(1/g(Lambda_q - e_j)) on Q, Z diag(1/g(ev_l - e_j)) Z^T on the P space
 // (PSpace of k = computed rows), g(d) = max(|d|, kDenomFloor).
 // Per column (Hestenes, M. R.; Stiefel, E. J. Res. Natl. Bur. Stand. 1952, 49, 409):
-//   w = K p, alpha = (r.z)/(p.w), v += alpha p, r -= alpha w, z = Pc M r, p = z + ((r.z)_new/(r.z)) p.
-// A column with ||r|| <= tol is verified: t = b - K v, floor phi = gamma_m (|| |A| |v| || + |e| ||v||);
+//   w = K_j p, alpha = (r.z)/(p.w), v += alpha p, r -= alpha w, z = Pc M_j r, p = z + ((r.z)_new/(r.z)) p.
+// A column with ||r|| <= tol is verified: t = b - K_j v, floor phi = gamma_m (|| |A| |v| || + |e_j| ||v||);
 // converged at ||t|| <= max(tol, phi); otherwise restarted from r = t while ||t|| sets a record below
-// kResidualRecord of the previous explicit residual, else stopped. p.w <= 0 (K not SPD on the column's Krylov
-// space: a root at or below the energy is missing from the computed rows) stops the column; so does
+// kResidualRecord of the previous explicit residual, else stopped. p.w <= 0 (K_j not SPD on the column's Krylov
+// space: a root at or below energy_j is missing from the computed rows) stops the column; so does
 // reaching na iterations (the Krylov dimension). A column with ||b_j|| <= tol (every column when the computed rows
 // span the Lowdin space, K = 0) keeps v_j = 0. Active columns are the leading rows of the work blocks, applied in
 // one call per iteration. The solutions are projected once more, v_j <- Pc v_j. Work: five nrhs x na blocks
 // (b, v, r, p, w; z shares w).
 ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix& S, const std::vector<double>& s_evals,
-                                    const BlockedEigenvectors& s_evecs, const DavidsonSettings& set, double energy,
-                                    const std::vector<double>& computed, const std::vector<double>& rhs) {
+                                    const BlockedEigenvectors& s_evecs, const DavidsonSettings& set,
+                                    const std::vector<double>& energy, const double* computed, int n_comp,
+                                    const std::vector<double>& rhs) {
+    const int n = H.n;
+    const int nrhs = static_cast<int>(rhs.size() / static_cast<size_t>(n));
+    if (energy.size() != static_cast<size_t>(nrhs))
+        throw PSIEXCEPTION("reks::si::complement_solve: " + std::to_string(energy.size()) + " column energies for " +
+                           std::to_string(nrhs) + " right-hand sides.");
     timer_on("REKS: si_complement_solve");
     ComplementSolution out;
-    const int n = H.n;
-    const int n_comp = static_cast<int>(computed.size() / static_cast<size_t>(n));
-    const int nrhs = static_cast<int>(rhs.size() / static_cast<size_t>(n));
     out.x.assign(static_cast<size_t>(nrhs) * n, 0.0);
     const LowdinOperator A(H, S, s_evals, s_evecs, set);
     const int na = A.na();
@@ -2017,13 +2023,18 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
     }
     std::vector<long long> cross_hist;
     const double gamma_op = gamma_n(A.chain_length(cross_hist));
-    const double e = energy - A.shift();
     const std::vector<double>& lambda = A.lambda();
+    // Slot s of the work blocks holds column col[s]; its shifted energy is e_slot(s) = e_col[col[s]].
+    std::vector<double> e_col(nrhs);
+    for (int j = 0; j < nrhs; ++j) e_col[j] = energy[j] - A.shift();
+    std::vector<int> col(nrhs);
+    for (int s = 0; s < nrhs; ++s) col[s] = s;
+    auto e_slot = [&](int s) { return e_col[col[s]]; };
 
     std::vector<double> U(static_cast<size_t>(std::max(n_comp, 1)) * na);
     int n_u = 0;
     if (n_comp > 0) {
-        A.coordinates(n_comp, computed.data(), U.data());
+        A.coordinates(n_comp, computed, U.data());
         n_u = orthogonalize_new_rows(U.data(), 0, n_comp, na);
     }
     // R <- R - (R U^T) U twice for r rows R.
@@ -2038,6 +2049,7 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
     };
     const PSpace ps = build_p_space(A, H, std::max(n_comp, 1));
     WorkRows pc_bp, pc_cp;
+    // o = Pc M_s in for the rows of slots 0..r-1.
     auto precond_rows = [&](int r, const double* in, double* o) {
         std::vector<const double*> pin(r);
         std::vector<double*> pout(r);
@@ -2047,16 +2059,19 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
         }
         scale_p_space(
             ps, lambda, r, pin.data(), pout.data(),
-            [&](int, double x) { return 1.0 / std::max(std::abs(x - e), kDenomFloor); }, pc_bp, pc_cp);
+            [&](int u, double x) { return 1.0 / std::max(std::abs(x - e_slot(u)), kDenomFloor); }, pc_bp, pc_cp);
         deflate(o, r);
     };
-    // Y = K V for r rows.
-    auto apply_k = [&](int r, const double* V, double* Y) {
+    // Y_u = K_s V_u for r rows, row u of slot s = slot(u).
+    auto apply_k = [&](int r, const double* V, double* Y, const auto& slot) {
         A.apply(r, V, Y);
         out.matvecs += r;
-        C_DAXPY(static_cast<size_t>(r) * na, -e, const_cast<double*>(V), 1, Y, 1);
+        for (int u = 0; u < r; ++u)
+            C_DAXPY(na, -e_slot(slot(u)), const_cast<double*>(V + static_cast<size_t>(u) * na), 1,
+                    Y + static_cast<size_t>(u) * na, 1);
         deflate(Y, r);
     };
+    auto same_slot = [](int u) { return u; };
     auto row = [&](std::vector<double>& M, int j) { return M.data() + static_cast<size_t>(j) * na; };
     auto dot = [&](const double* a, const double* b) {
         return C_DDOT(na, const_cast<double*>(a), 1, const_cast<double*>(b), 1);
@@ -2070,13 +2085,10 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
     R = B;
     precond_rows(nrhs, R.data(), W.data());
     P = W;
-    std::vector<int> col(nrhs), its(nrhs, 0);
+    std::vector<int> its(nrhs, 0);
     std::vector<double> rz(nrhs), best(nrhs, std::numeric_limits<double>::infinity()), res(nrhs, 0.0),
         phi(nrhs, 0.0);
-    for (int s = 0; s < nrhs; ++s) {
-        col[s] = s;
-        rz[s] = dot(row(R, s), row(W, s));
-    }
+    for (int s = 0; s < nrhs; ++s) rz[s] = dot(row(R, s), row(W, s));
     int n_act = nrhs;
     // Slot s leaves the active set: its rows move to slot n_act - 1, the first inactive one afterwards.
     auto retire = [&](int s) {
@@ -2099,9 +2111,9 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
             retire(s);
         }
     }
-    std::vector<double> T, Tabs;
+    std::vector<double> T, Tabs, Vc;
     while (n_act > 0) {
-        apply_k(n_act, P.data(), W.data());
+        apply_k(n_act, P.data(), W.data(), same_slot);
         std::vector<int> check;
         for (int s = 0; s < n_act; ++s) {
             ++its[s];
@@ -2122,11 +2134,11 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
         const int nc = static_cast<int>(check.size());
         std::vector<char> state(n_act, 0);
         if (nc > 0) {
-            std::vector<double> Vc(static_cast<size_t>(nc) * na);
+            Vc.resize(static_cast<size_t>(nc) * na);
             for (int c = 0; c < nc; ++c) std::copy_n(row(V, check[c]), na, Vc.data() + static_cast<size_t>(c) * na);
             T.resize(Vc.size());
             Tabs.resize(Vc.size());
-            apply_k(nc, Vc.data(), T.data());
+            apply_k(nc, Vc.data(), T.data(), [&](int c) { return check[c]; });
             A.apply(nc, Vc.data(), Tabs.data(), true);
             for (int c = 0; c < nc; ++c) {
                 const int s = check[c];
@@ -2134,7 +2146,7 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
                 for (int q = 0; q < na; ++q) t[q] = row(B, s)[q] - t[q];
                 const double tn = norm2(t, na);
                 const double vn = norm2(Vc.data() + static_cast<size_t>(c) * na, na);
-                phi[s] = gamma_op * (norm2(Tabs.data() + static_cast<size_t>(c) * na, na) + std::abs(e) * vn);
+                phi[s] = gamma_op * (norm2(Tabs.data() + static_cast<size_t>(c) * na, na) + std::abs(e_slot(s)) * vn);
                 res[s] = tn;
                 if (tn <= std::max(set.tol, phi[s])) {
                     state[s] = 1;
@@ -2167,15 +2179,27 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
             }
     }
 
-    // v_j <- Pc v_j (range of K), x_j = W v_j: config-space rows, slot s -> column col[s].
+    // v_j <- Pc v_j (range of K); rows swapped back to slot s = column s; x = X' V^T (n x nrhs, column j = x_j).
     deflate(V.data(), nrhs);
-    std::vector<double> Xc(static_cast<size_t>(n) * nrhs);
-    A.expand(nrhs, nrhs, V.data(), Xc.data());
     for (int s = 0; s < nrhs; ++s)
-        for (int i = 0; i < n; ++i) out.x[static_cast<size_t>(col[s]) * n + i] = Xc[static_cast<size_t>(i) * nrhs + s];
+        while (col[s] != s) {
+            const int t = col[s];
+            std::swap_ranges(row(V, s), row(V, s) + na, row(V, t));
+            std::swap(col[s], col[t]);
+        }
+    A.expand(nrhs, nrhs, V.data(), out.x.data());
     out.n_deflated = n_u;
     timer_off("REKS: si_complement_solve");
     return out;
+}
+
+std::string ComplementSolution::summary() const {
+    std::string s;
+    report::append_printf(s,
+                          "%d iterations (longest column), %lld matvecs, %d restarts, %d unconverged, %d breakdowns, "
+                          "max residual %.3e, max floor %.3e",
+                          iterations, matvecs, restarts, n_unconverged, n_breakdown, max_residual, max_floor);
+    return s;
 }
 
 }  // namespace si
