@@ -138,3 +138,50 @@ compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment 
 #     j = i if i < NAT3 else i - NAT3
 #     ana = [G[r][0 if i < NAT3 else 1][j // 3, j % 3] for r in (0, 1)]
 #     print(i, "S0, S1: |analytic - FD|", np.abs(np.asarray(ana) - fd))
+
+# Rank-deficient polarizer cassette: the same molecule, environment and deck with SI cassette 0 = 2S=0 full pool
+# (18 configurations, rank 16) and cassette 1 = 2S=2 full pool at the default REKS_FON_INTERP_DELTA 0.4, where the
+# SI Hamiltonian is not the operator matrix on the dependent configurations: r_P = H c_P - E_P S c_P != 0 and the
+# rank-deficient terms of the polarizer response (transition columns, dQ) are live. References agree with the same
+# Richardson FD as above (h 1e-2 on atoms and sites; energies): max |analytic - FD| on atoms / sites g S0
+# 3.0e-10 / 1.8e-10, g S1 1.1e-8 / 6.1e-9 (FD floor of S1: stencil 2.7e-6 at max |g| 0.40).
+OPTS_RD = {k: v for k, v in OPTS.items() if k != 'reks_fon_interp_delta'}
+OPTS_RD['si_reks_configs'] = [[['full']], [['full']]]
+OPTS_RD['reks_report_level'] = 3
+psi4.core.clean()
+psi4.core.clean_options()
+mol = psi4.geometry(H4, name="h4")
+psi4.set_options(dict(OPTS_RD, **DECK))
+_, wfn_rd = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file=seed("h4_bent"),
+                          return_wfn=True)
+H_rd = np.asarray(wfn_rd.array_variable("SSR HAMILTONIAN K=0").np)
+n_rd = H_rd.shape[0]
+S_rd = np.zeros((n_rd, n_rd))
+for flat, v in np.asarray(wfn_rd.array_variable("SSR OVERLAP SPARSE K=0").np):
+    S_rd[int(flat) // n_rd, int(flat) % n_rd] = v
+a_rd = np.asarray(wfn_rd.array_variable("SSR COEFFICIENTS K=0").np).reshape(-1, n_rd)
+E_rd = np.asarray(wfn_rd.array_variable("SSR ENERGIES K=0").np).ravel()
+r_P = H_rd @ a_rd[1] - E_rd[1] * S_rd @ a_rd[1]
+s_rd = np.linalg.eigvalsh(S_rd)
+print(f"rank-deficient cassette: n {n_rd}, rank {int((s_rd > 1e-10 * s_rd.max()).sum())}, max |r_P| {np.abs(r_P).max():.2e}")
+compare_integers(16, int((s_rd > 1e-10 * s_rd.max()).sum()), "rank-deficient cassette: rank 16 of 18")  #TEST
+compare_integers(1, int(np.abs(r_P).max() > 1.0e-4), "rank-deficient cassette: r_P = H c_P - E_P S c_P != 0")  #TEST
+G_RD_REF = {  #TEST
+    0: ([[-0.001759461038, -0.014847144677, -0.019080192910], [0.003308265889, 0.025985237661, 0.007579122842],  #TEST
+         [-0.006728414438, -0.044433139154, -0.032075460991], [0.005349216006, 0.033125397574, 0.043489905332]],  #TEST
+        [[-0.000061120235, 0.000004732874, 0.000037302914], [-0.000043972336, -0.000004654808, -0.000002288794],  #TEST
+         [0.000004729805, 0.000056209689, -0.000000486194], [-0.000031718699, 0.000143710693, -0.000049831498],  #TEST
+         [-0.000047311776, -0.000054928337, 0.000112875804], [0.000009786821, 0.000024578485, -0.000010946505]]),  #TEST
+    1: ([[0.032532412290, 0.274095859173, 0.395274723508], [-0.036076513492, -0.279917254857, -0.391843914515],  #TEST
+         [-0.032718936389, -0.191205576456, -0.282418747669], [0.032596164011, 0.196184086586, 0.273844477637]],  #TEST
+        [[0.004095935341, -0.000303426500, 0.001005276418], [-0.000337370627, 0.000984586177, 0.003413277083],  #TEST
+         [-0.000011229931, -0.000161967484, 0.000416751974], [-0.000040131673, -0.000222097664, -0.000824645483],  #TEST
+         [-0.000011949545, 0.000544615802, 0.000910583030], [-0.000028379986, 0.000001175224, 0.000222218016]]),  #TEST
+}  #TEST
+for r in (0, 1):
+    g_at = np.asarray(wfn_rd.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np)
+    g_st = np.asarray(wfn_rd.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)
+    compare_arrays(np.asarray(G_RD_REF[r][0]), g_at, 1.0e-8, f"rank-deficient cassette: S{r} gradient, QM atoms")  #TEST
+    compare_arrays(np.asarray(G_RD_REF[r][1]), g_st, 1.0e-8, f"rank-deficient cassette: S{r} gradient, sites")  #TEST
+    compare_values(0.0, float(np.abs(g_at.sum(axis=0) + g_st.sum(axis=0)).max()), 1.0e-10,  #TEST
+                   f"rank-deficient cassette: S{r} gradient, translational sum")  #TEST

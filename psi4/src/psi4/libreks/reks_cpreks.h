@@ -56,7 +56,6 @@ class JK;
 namespace reks {
 
 class ActiveEriTiles;
-struct LowdinFactor;
 
 /// CP-REKS coupled-perturbed response: FON and orbital-rotation Lagrange
 /// multipliers for state and residual-NAC targets (Y/X assembly, batched
@@ -180,29 +179,105 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const EnvKernel* env = nullptr,
                            double stat_tol = 1e-5);
 
+/// Shared half of the rank-deficient factors of one SI cassette: the rows of its truncated overlap blocks (blocks
+/// with an eigenvalue s <= overlap_sigma), the near-null modes N of each (the dropped eigenvectors of block c with
+/// |s_i| > tau_c, tau_c = max(1e-12 min s_ret(c), 10 b_c eps s_max(c)); s_ret(c), s_max(c) the retained and largest
+/// eigenvalues of the block, b_c its size, eps the machine epsilon), and on those rows g_u = (I - P) x_u for the
+/// x-columns and p_u = S^+ z_u for the z-columns of one rd_factors call (P = S S^+, the projector on the retained
+/// eigenvectors).
+struct RdLayout {
+    std::vector<int> rows;     ///< rows of the truncated blocks, block by block
+    std::vector<int> pos;      ///< n entries: position of row i in rows, -1 outside the truncated blocks
+    std::vector<int> n1_off;   ///< rows.size() + 1 offsets into u1: d'_c = |N| of the row's block per row
+    std::vector<double> u1;    ///< u_i[row] of the near-null modes i of the row's block
+    int mx = 0;                ///< x-columns
+    int mz = 0;                ///< z-columns
+    std::vector<double> g;     ///< rows x mx
+    std::vector<double> p;     ///< rows x mz
+    int n_near = 0;            ///< |N| over all blocks
+    double drop_ratio = 0.0;   ///< max over the truncated blocks with retained modes of max |s_drop| / min s_ret
+};
+
+/// One bilinear (scale x_u, z_v) of a target: x-column u, z-column v of the rd_factors call.
+struct RdBilinear {
+    int x;
+    double scale;
+    int z;
+};
+
+/// Factors of the rank-deficient term of one response target: the factor matrix F_RD = F_0 + F_1 whose
+/// contraction with dS/dn is sum_k scale_k x_k^T T(dS/dn) z_k over the target's bilinears, with the kernel
+///   T(dS) = (I - P) dS S^+ + sum_{i in N, j retained} u_i u_i^T dS u_j u_j^T s_i / (s_j (s_j - s_i)):
+///   F_0 = sum_k scale_k g_k p_k^T  (g, p of the shared layout);
+///   F_1 = sum_{i in N} u_i wt_i^T,  wt_i = U_r M[i, :]^T,  M = K1 o (U_N^T X Z^T U_r),  K1_ij = s_i / (s_j (s_j - s_i)),
+/// per block. Values on the rows of the truncated blocks only: dS is block diagonal and (I - P) vanishes on the
+/// other blocks.
+struct RdFactors {
+    std::shared_ptr<const RdLayout> layout;
+    std::vector<RdBilinear> bil;
+    std::vector<double> w1;    ///< wt_i[row], laid out as layout->u1
+
+    /// F_ij + F_ji for configurations i, j of one overlap block.
+    double pair(int i, int j) const {
+        const RdLayout& L = *layout;
+        const int qi = L.pos[i], qj = L.pos[j];
+        if (qi < 0 || qj < 0) return 0.0;
+        const double* gi = L.g.data() + static_cast<size_t>(qi) * L.mx;
+        const double* gj = L.g.data() + static_cast<size_t>(qj) * L.mx;
+        const double* pi = L.p.data() + static_cast<size_t>(qi) * L.mz;
+        const double* pj = L.p.data() + static_cast<size_t>(qj) * L.mz;
+        double s = 0.0;
+        for (const RdBilinear& b : bil) s += b.scale * (gi[b.x] * pj[b.z] + gj[b.x] * pi[b.z]);
+        const int oi = L.n1_off[qi], oj = L.n1_off[qj], d = L.n1_off[qi + 1] - oi;
+        for (int e = 0; e < d; ++e) s += L.u1[oi + e] * w1[oj + e] + L.u1[oj + e] * w1[oi + e];
+        return s;
+    }
+    /// F_ii.
+    double diag(int i) const {
+        const RdLayout& L = *layout;
+        const int q = L.pos[i];
+        if (q < 0) return 0.0;
+        const double* gq = L.g.data() + static_cast<size_t>(q) * L.mx;
+        const double* pq = L.p.data() + static_cast<size_t>(q) * L.mz;
+        double s = 0.0;
+        for (const RdBilinear& b : bil) s += b.scale * gq[b.x] * pq[b.z];
+        for (int e = L.n1_off[q]; e < L.n1_off[q + 1]; ++e) s += L.u1[e] * w1[e];
+        return s;
+    }
+};
+
+/// Rank-deficient factors of several targets from one SI result: X (n x mx) and Z (n x mz) row-major
+/// (configuration-major) hold the distinct x- and z-columns; bil the bilinears of all targets, target t owning
+/// bil[ends[t - 1], ends[t]) (ends[-1] = 0). The retained and dropped modes are sir's blocked S eigenvectors split at
+/// overlap_sigma (the rule of the SI solve). Every factor shares one RdLayout. Empty factors (no layout) when S has
+/// full rank or no block of size > 1.
+std::vector<RdFactors> rd_factors(const reks::SIResult& sir, int mx, const double* X, int mz, const double* Z,
+                                  const std::vector<RdBilinear>& bil, const std::vector<int>& ends);
+
 /// Y_m of every listed target of one SI cassette over the full flat v-range
 /// (sa then relax), one vector per target in list order:
 /// Y_m[v] = sum_K w_KK dH_KK/dn_v
-///        + sum_{K<L} w_KL ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ),
+///        + sum_{K<L} w_KL ( d(D_KL H_KL)/dn_v - E_m dS_KL/dn_v ) + F_RD . dS/dn_v,
 /// with the damping chain D dH + H dD on damped pairs (PairShape::damped) under
 /// fractional HF exchange (mirrors si::build_hamiltonian), bare dH otherwise.
 /// Weights: state target w_KK = c_K^2, w_KL = 2 c_K c_L; transition column
-/// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra --
-/// the frozen-coefficient FON rows of a_I^T (H - E_J S) a_J. The
-/// rank-deficient-S eigenvalue correction applies to state targets only.
-/// The pair derivatives dH/dn, dS/dn depend on the cassette alone, so they are
-/// evaluated once and every target's weights are applied to them in the same
-/// pass. target_idx lists deck targets of si_cassette. sir is the cassette's SI
-/// result: its damped Hamiltonian feeds the damping chain and, with its blocked
-/// overlap, the rank-deficient-S correction (H c, S c, S^+ c); the targets'
-/// (c, E_m) are its eigenpairs, built at the snapshot fon_state[s] of the
-/// cassette's run sector s; the pair derivatives reach the SA and relax variables
-/// of sector s (sa_cassette supplies the geminal widths of the variable index).
+/// (c_bra set) w_KK = b_K c_K, w_KL = b_K c_L + b_L c_K with b = c_bra.
+/// F_RD (rank-deficient S, RdFactors): the target's explicit rd when set, otherwise the implicit slot (b, c) with
+/// the bilinears (H c, b), (H b, c) -- for a state target 2 r^T T(dS) c (r = (I - P) H c, the eigenvalue
+/// derivative on the retained pencil), for a transition column (a_I, a_J) the term
+/// r_J^T T(dS) a_I + r_I^T T(dS) a_J of a_I^T S da_J (E_J - E_I).
+/// The pair derivatives dH/dn, dS/dn depend on the cassette alone and are
+/// evaluated once for all targets. target_idx lists deck targets of si_cassette.
+/// sir: the cassette's SI result; its damped Hamiltonian feeds the damping chain,
+/// its blocked overlap the rank-deficient-S term, its eigenpairs are the targets'
+/// (c, E_m), built at the snapshot fon_state[s] of the cassette's run sector s.
+/// The derivatives reach the SA and relax variables of sector s (sa_cassette
+/// supplies the geminal widths of the variable index).
+/// A target may carry empty c and c_bra only with an explicit rd (weight F_RD alone).
 /// fock_act_row/fock_act: the active blocks of each microstate's MO Fock of both spins.
 /// n_y: Y_m is formed for the first n_y listed targets; the rest return zero Y_m (their dS_rows only).
 /// dS_rows (optional): per target its dES channel alone over the same flat range,
-/// sum_K w_KK dS_KK/dn_v + sum_{K<L} w_KL dS_KL/dn_v (= c^T (dS/dn_v) c for bra = ket = c).
-/// retained (optional): the Lowdin factor of the retained range of sir's overlap, built from sir when null.
+/// sum_K w_KK dS_KK/dn_v + sum_{K<L} w_KL dS_KL/dn_v (= c^T (dS/dn_v) c for bra = ket = c), plus the explicit rd.
 /// dress (optional): the dressing response of the listed targets (dress_response, target t = column pair 2t, 2t+1);
 /// adds the FON channel of the dressing's amplitudes C[K, d] (factor windows at the cassette's snapshot),
 ///   Y_v += sum_{K,d} dC[K,d]/dn_v (cb_K r_d + c_K rb_d).
@@ -220,7 +295,6 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             double hf_exchange_fraction,
                                             int n_y,
                                             std::vector<std::vector<double>>* dS_rows = nullptr,
-                                            const LowdinFactor* retained = nullptr,
                                             const DressResponse* dress = nullptr);
 
 /// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA

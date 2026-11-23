@@ -115,9 +115,11 @@ else:  #TEST
 # Dressed analytic S0, S1 (2S = 0) and T1 (2S = 2) gradients and the S0-S1 NAC (Eh/a0; NAC 1/a0, up to the
 # arbitrary relative sign of the two states). Confirmed once against 5-point central differences of every Cartesian
 # component, h = 0.005 a0, every displaced point from the reference orbitals: gradients |analytic - FD| <= 5.2e-10;
-# the model NAC c_0^T (dA - E_1 dS) c_1 / (E_1 - E_0), A = H_SI + dH, against the FD of a_0^T (A - E_1 S) a_1 with
-# a, E_1 frozen at the reference: 8.0e-10. The residual part of the NAC
-# (configuration-function derivative) is the undressed path with the dressed eigenvectors.
+# the model NAC (CI part a_0^T S da_1 of cassette 0, rank-deficient S: 16 of 18) against the FD of
+# a_0(x0)^T S(x0) a_1(x) of the exported SI vectors (state phase aligned; SCF 1e-13 / 1e-12, CP-REKS 1e-12):
+# 1.8e-9 (h 0.005), 3.6e-10 (h 0.0025); the reference at the test convergence differs from the tight one by 1.8e-10.
+# The residual part of the NAC (configuration-function derivative) is the undressed path with the dressed
+# eigenvectors.
 g_ref = {                                                                                                #TEST
     "S0": [-0.000045575015, -0.000000002231, -0.002202874510, 0.000047906188, -0.000003104675,          #TEST
            0.002082281293, 0.000025770128, 0.000025583679, -0.001565404251, -0.000028101301,           #TEST
@@ -129,9 +131,9 @@ g_ref = {                                                                       
            0.000508598149, -0.000020428603, 0.000011598445, 0.001116558391, 0.000007330091,            #TEST
            0.000005865171, -0.000439809681],                                                             #TEST
 }                                                                                                        #TEST
-nac_ref = [-0.003198972734, 0.000000070543, -0.154609389545, -0.002067513088, 0.007022062177,          #TEST
-           0.426724996321, 0.007214791792, -0.005463492307, -0.389003853545, -0.001948211220,           #TEST
-           -0.001558598229, 0.116891036016]                                                              #TEST
+nac_ref = [-0.003245264917, 0.000000066971, -0.156847141696, -0.002020332952, 0.007020883309,          #TEST
+           0.428916572454, 0.007247393941, -0.005435523869, -0.390967081436, -0.001981701321,           #TEST
+           -0.001585384228, 0.118900439924]                                                              #TEST
 # Dressed relaxed dipoles (a.u.), mu = mu_nuc + tr(P^r d). Confirmed once against 5-point FD of the SI energies under
 # H' = +F.mu, F = 2.5e-4 a.u. along x, y, z, every point from the reference orbitals: |analytic - FD| <= 5.2e-10.
 mu_ref = {                                                                                               #TEST
@@ -159,14 +161,17 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     XYZ = [tuple(p) for p in X]
 #     w = reks({"si_reks_dh": True})
 #     XYZ = X0
-#     A = arr(w, "SSR HAMILTONIAN K=0")
-#     n = A.shape[0]
+#     n = arr(w, "SSR HAMILTONIAN K=0").shape[0]
 #     S = np.zeros((n, n))
 #     for flat, v in arr(w, "SSR OVERLAP SPARSE K=0"):
 #         S[int(flat) // n, int(flat) % n] = v
-#     return arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), A, S
-# a = arr(grad, "SSR COEFFICIENTS K=0").reshape(-1, arr(grad, "SSR HAMILTONIAN K=0").shape[0])
-# E1 = arr(grad, "SSR ENERGIES K=0").ravel()
+#     a_pt = arr(w, "SSR COEFFICIENTS K=0").reshape(-1, n)
+#     return arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), a_pt, S
+# n0 = arr(grad, "SSR HAMILTONIAN K=0").shape[0]
+# a = arr(grad, "SSR COEFFICIENTS K=0").reshape(-1, n0)
+# S0 = np.zeros((n0, n0))
+# for flat, v in arr(grad, "SSR OVERLAP SPARSE K=0"):
+#     S0[int(flat) // n0, int(flat) % n0] = v
 # h = 0.005
 # for i in range(12):
 #     pts = {k: at_displaced(i, k * h) for k in (-2, -1, 1, 2)}
@@ -174,7 +179,7 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     fd_S0 = d5({k: p[0][0] for k, p in pts.items()})
 #     fd_S1 = d5({k: p[0][1] for k, p in pts.items()})
 #     fd_T1 = d5({k: p[1][0] for k, p in pts.items()})
-#     fd_model = d5({k: a[0] @ (p[2] - E1[1] * p[3]) @ a[1] for k, p in pts.items()}) / (E1[1] - E1[0])
+#     fd_model = d5({k: np.sign(a[1] @ S0 @ p[2][1]) * (a[0] @ S0 @ p[2][1]) for k, p in pts.items()})
 #     model = arr(grad, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()[i]
 #     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1, model - fd_model)
 
@@ -198,7 +203,10 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 # 3.0e-6 / 4.0e-7 / 4.1e-6 (shares 5.2e-3 / 1.5e-3 / 5.8e-3; SG1 grid-weight floor of the full gradients 1.5e-5).
 # Relaxed dipoles of S0 / S1 against 5-point FD under H' = +F.mu (every point from the reference orbitals, SCF
 # converged to 1e-12 / 1e-10): |analytic - FD| <= 6.5e-8 at F = 5e-4, S1 mu_z 7.2e-7 at F = 2.5e-4 (F^4 truncation
-# at 5e-4: 1.1e-5); dH share of mu up to 0.034.
+# at 5e-4: 1.1e-5); dH share of mu up to 0.034. The model NAC carries the rank-deficient term of cassette 0 (16 of
+# 18; up to 1.35e-2): on the (99, 590) grid its CI part against the FD of a_0(x0)^T S(x0) a_1(x) of the exported SI
+# vectors is 2.1e-5 with dH and 2.1e-5 without (per component the two differ by <= 3.5e-7: the DFT grid floor of
+# that FD); the reference at the test convergence differs from the SCF 1e-12 / 1e-10 one by 2.1e-7.
 E_c2h4_ref = [-78.309014591410, -78.186275662104]  #TEST
 mu_c2h4_ref = {                                                                                         #TEST
     "S0": [-0.007491611522, 0.021604916804, -0.007264439800],                                            #TEST
@@ -214,10 +222,10 @@ g_c2h4_ref = {                                                                  
            -0.007293184105, -0.001997905377, -0.019825722775, 0.001547395975, 0.009558255568,          #TEST
            -0.028803688294, 0.000474569371, -0.018201825779],                                            #TEST
 }                                                                                                        #TEST
-nac_c2h4_ref = [-0.004991147614, 0.292473140386, -0.044989808733, 0.000639418170, -0.300168511354,      #TEST
-                0.011391642941, -0.005263228528, -0.040572331699, 0.015507194158, 0.008449029322,      #TEST
-                -0.042568428031, 0.008648034014, 0.001162020108, 0.056930245048, 0.002288741118,       #TEST
-                0.002793089722, 0.035202297014, 0.011674392832]                                         #TEST
+nac_c2h4_ref = [-0.004230407723, 0.278984853099, -0.043609108255, 0.001269978044, -0.286705002911,      #TEST
+                0.010250869650, -0.005801868989, -0.036032706214, 0.016229835578, 0.008236740413,      #TEST
+                -0.037983180019, 0.009550344677, 0.000756362482, 0.052017852782, 0.001457729053,       #TEST
+                0.002558376952, 0.031014594628, 0.010640525629]                                         #TEST
 
 
 def seed(name):

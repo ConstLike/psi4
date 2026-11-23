@@ -36,12 +36,17 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace psi {
 namespace reks {
 
 class ActiveEriTiles;
+
+namespace cpreks {
+struct RdFactors;
+}
 
 namespace studio {
 
@@ -313,19 +318,20 @@ std::vector<double> diag_dS_all(const Cassette& cassette,
 
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.
-/// c is the root's SIResult coeffs row (length = cassette's n_states),
-/// copied at deck build.
+/// c is the root's SIResult coeffs row (length = cassette's n_states).
 ///
-/// State target (c_bra empty): the response RHS differentiates the
-/// quadratic form c^T (H - E_m S) c.
-/// Transition column (c_bra set): c_bra = a_I, c = a_J, E_m = E_J
-/// (the KET energy weights the dS rows), root = J; the RHS differentiates
-/// the bilinear form a_I^T (H - E_J S) a_J at frozen coefficients -- the
-/// coupling numerator N_IJ = a_I^T (nabla H - E_J nabla S) a_J.
+/// State target (c_bra empty): the response RHS differentiates c^T (H - E_m S) c;
+/// at rank-deficient S (P = S S^+) it adds 2 r^T T(dS) c, r = (I - P) H c.
+/// Transition column (c_bra set): c_bra = a_I, c = a_J, E_m = E_J, root = J; the RHS
+/// differentiates a_I^T S da_J (E_J - E_I) = a_I^T (nabla H - E_J nabla S) a_J
+/// + r_J^T T(nabla S) a_I + r_I^T T(nabla S) a_J (the coupling numerator N_IJ);
+/// the last two terms are present only at rank-deficient S (kernel T, cpreks::RdFactors).
+/// rd, if set, holds the rank-deficient factors of the target explicitly and
+/// replaces the (c_bra, c) form of that term; c and c_bra may then be empty.
 ///
-/// A state target carries who requested it: gradient (SI_REKS_GRAD),
-/// properties (SI_REKS_PROPERTY_FOR), nac (root of a coupling pair). Only
-/// gradient and nac targets enter the nuclear sweep.
+/// Origin of a state target: gradient (SI_REKS_GRAD), properties
+/// (SI_REKS_PROPERTY_FOR), nac (root of a coupling pair). Only gradient and
+/// nac targets enter the nuclear sweep.
 struct GradTarget {
     int cassette;
     int root;
@@ -335,6 +341,7 @@ struct GradTarget {
     bool gradient = false;
     bool properties = false;
     bool nac = false;
+    std::shared_ptr<const cpreks::RdFactors> rd;
 
     bool swept() const { return gradient || nac; }
 };

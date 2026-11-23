@@ -124,6 +124,19 @@ compare_values(arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0") + arr(wfn, "SSR NAC RESI
 compare_values(-p12, d_s.sum(axis=0), 1.0e-9, "S1-S2 NAC: translational sum rule sum_A d_A = -p_12")  #TEST
 compare_values(1, int(float(np.abs(d_s).max()) > 1.0e-2), "S1-S2 NAC is not zero")  #TEST
 
+# S1-S2 model NAC (CI part a_1^T S da_2) of cassette 0, rank-deficient S (16 of 18 at default delta, its
+# rank-deficient term up to 3.9e-4 here). Confirmed once against the FD of a_1(x0)^T S(x0) a_2(x) of the exported
+# SI vectors (5-point, state phase aligned, every point from the reference orbitals; SCF 1e-13 / 1e-12, CP-REKS
+# 1e-12): <= 1.7e-10 (h 0.005), 4.6e-10 (h 0.0025) over the 12 components; the reference at the test convergence
+# differs from the tight one by 9e-12. Up to the relative sign of the two states.
+nac12_model_ref = [[0.000877987804, 0.006380348936, -0.054423136748],  #TEST
+                   [0.000626776754, -0.003888134558, 0.061870725390],  #TEST
+                   [-0.003050501589, -0.017408873022, 0.041764208261],  #TEST
+                   [0.001545737031, 0.014916658643, -0.049211796903]]  #TEST
+m12 = arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0")
+m12 = m12 * np.sign(np.vdot(m12, np.array(nac12_model_ref)))
+compare_values(np.array(nac12_model_ref), m12, 1.0e-8, "S1-S2 model NAC of the rank-deficient cassette 0")  #TEST
+
 for k in (0, 1):
     q = arr(wfn, f"SSR ROOT {k} RELAXED MULLIKEN CHARGES CASSETTE 2")
     compare_values(0.0, float(q.sum()), 1.0e-9, f"T{k + 1} relaxed Mulliken charges sum to 0")  #TEST
