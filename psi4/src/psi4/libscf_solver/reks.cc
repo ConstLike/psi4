@@ -101,6 +101,35 @@ using reks::properties::nuclear_charges;
 
 namespace {
 
+// Polarizer response report lines: path, nearest and near partners, capacitance (with kernel: dimension
+// n_b + #near), complement solve summary.
+std::string polarizer_report(const reks::si::PolarizerResponse& pr, bool kernel) {
+    std::string buf;
+    if (pr.complement)
+        reks::report::append_printf(buf, "      Path                 Davidson: %d computed roots + complement solve\n",
+                                    pr.n_rows);
+    else
+        reks::report::append_printf(buf, "      Path                 direct: %d retained roots (%d ghost)\n",
+                                    pr.n_rows + pr.n_ghost, pr.n_ghost);
+    if (pr.nearest >= 0)
+        reks::report::append_printf(buf, "      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest, pr.gap);
+    if (pr.near.empty()) {
+        buf += "      Near partners        none\n";
+    } else {
+        reks::report::append_printf(buf, "      Near partners        %zu:", pr.near.size());
+        for (size_t a = 0; a < pr.near.size(); ++a)
+            reks::report::append_printf(buf, " %d (%.3e Eh)", pr.near[a], pr.near_gap[a]);
+        buf += "\n";
+    }
+    if (kernel)
+        reks::report::append_printf(buf, "      Capacitance          rcond = %.3e (dimension %d)\n", pr.rcond,
+                                    pr.n_b + static_cast<int>(pr.near.size()));
+    else
+        buf += "      Capacitance          none (no environment kernel)\n";
+    if (pr.complement) reks::report::append_printf(buf, "      Complement solve     %s\n", pr.pcg.summary().c_str());
+    return buf;
+}
+
 // Orbital energy list of Post-Iterations: "header", then "<rank><irrep> <energy>" entries,
 // three per line; "header (none)" when empty.
 void print_orbital_list(const std::string& header,
@@ -4005,28 +4034,7 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
                                      options_.get_double("REKS_GRAD_DEGEN_TOL"));
 
     outfile->Printf("\n  ==> Polarizer response: cassette %d, root %d <==\n\n", cassette, root);
-    if (pr.complement)
-        outfile->Printf("      Path                 Davidson: %d computed roots + complement solve\n", sir.n_vec);
-    else
-        outfile->Printf("      Path                 direct: %d retained roots (%d ghost)\n",
-                        pr.n_rows + pr.n_ghost, pr.n_ghost);
-    if (pr.nearest >= 0)
-        outfile->Printf("      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest, pr.gap);
-    if (pr.near.empty()) {
-        outfile->Printf("      Near partners        none\n");
-    } else {
-        std::string roots;
-        for (size_t a = 0; a < pr.near.size(); ++a)
-            reks::report::append_printf(roots, " %d (%.3e Eh)", pr.near[a], pr.near_gap[a]);
-        outfile->Printf("      Near partners        %zu:%s\n", pr.near.size(), roots.c_str());
-    }
-    if (kernel)
-        outfile->Printf("      Capacitance          rcond = %.3e (dimension %d)\n", pr.rcond,
-                        n_b + static_cast<int>(pr.near.size()));
-    else
-        outfile->Printf("      Capacitance          none (no environment kernel)\n");
-    if (pr.complement)
-        outfile->Printf("      Complement solve     %s\n", pr.pcg.summary().c_str());
+    outfile->Printf(polarizer_report(pr, kernel));
     outfile->Printf("      S-orthogonality      max |c_P^T S Lambda0| before the projection = %.3e\n",
                     pr.max_projected);
     outfile->Printf("\n      Lambda0 = d c_P / d h_b on the S-complement of c_P; near partners (gap within the "
@@ -5851,17 +5859,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             std::string buf;
             reks::report::append_printf(buf, "\n  ==> Polarizer response: %s (cassette %d) <==\n\n",
                                         reks::report::state_label(spin2, env_pol_.root).c_str(), env_pol_.cassette);
-            if (pr.complement)
-                reks::report::append_printf(buf, "      Lambda0              Davidson roots + complement solve (%s)\n",
-                                            pr.pcg.summary().c_str());
-            else
-                reks::report::append_printf(buf, "      Lambda0              direct: %d retained roots (%d ghost)\n",
-                                            pr.n_rows + pr.n_ghost, pr.n_ghost);
-            if (pr.nearest >= 0)
-                reks::report::append_printf(buf, "      Nearest partner      root %d, E_J - E_P = %.6e Eh\n", pr.nearest,
-                                            pr.gap);
-            reks::report::append_printf(buf, "      Near partners        %zu\n", pr.near.size());
-            reks::report::append_printf(buf, "      Capacitance          rcond = %.3e\n", pr.rcond);
+            buf += polarizer_report(pr, true);
             reks::report::append_printf(buf, "      1 - Pi M             rcond = %.3e (n_b = %d)\n", fold->rcond,
                                         fold->n_b);
             reks::report::append_printf(buf, "      Fold columns         %d (rank of Lambda0 with the relax correction)\n",
