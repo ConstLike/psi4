@@ -88,6 +88,61 @@ for label, (name, cm, rows, atoms, nm, extra, solvers) in CASES.items():
     for e, tag in zip(energies[1:], ("CFM", "TRAH")):
         compare_values(energies[0], e, 7, f"{label}: {tag} = ORB")  #TEST
 
+# (5,5) H5 HF state properties of the 2S = 1 and 2S = 3 cassettes, seed = the scaled-geometry orbitals above.
+# Spin density at M_S = S: tr Q = 2S, Mulliken spins sum to 2S; Mayer / Wiberg-Lowdin indices and Lowdin spins =
+# OEProp UHF branch on Da,b = C (P +- Q) C^T / 2 (no core), C = NO_AO U^T; Mulliken spins = sum_{mu in A} (C Q C^T S)_mumu;
+# radical indices from the sorted natural occupations n: y_i = n[(N_el + 1)/2 + i] (the SOMO is not the LUNO),
+# N_D = sum n (2 - n), N_U = sum min(n, 2 - n), N_U,nl = sum n^2 (2 - n)^2; D1 relaxed dipole = 5-point finite field.
+h5 = mol("0 2", H5)
+H5_SI = {"si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]], "guess": "read", **ORB,
+         "e_convergence": 12, "d_convergence": 10, "reks_cpreks_conv": 1e-12}
+_, wfn = run("hf", h5, (5, 5), restart="odd_seed.npy", si_reks_property_for=[["D1"]], **H5_SI)
+wfn.to_file("h5_ref")
+mu_D1 = np.asarray(wfn.array_variable("SSR ROOT 1 RELAXED DIPOLE CASSETTE 0").np).ravel()
+S_ao = np.asarray(wfn.S())
+ao2atom = [wfn.basisset().function_to_center(mu) for mu in range(wfn.basisset().nbf())]
+clean()
+core.clean_options()
+set_options({**COMMON, "reference": "uhf", "guess": "core"})
+uhf_mol = h5.clone()
+uhf_mol.set_multiplicity(6)
+_, host = energy("hf", return_wfn=True, molecule=uhf_mol)
+off = ~np.eye(5, dtype=bool)
+dev = np.zeros(7)
+for pre, K, spin2 in (("SSR ", 0, 1), ("REKS SECTOR 1 SSR ", 1, 3)):
+    arr = lambda name: np.asarray(wfn.array_variable(pre + name + f" K={K}").np)
+    mayer, wiberg, spM, spL, rad = (arr("MAYER INDICES"), arr("WIBERG LOWDIN INDICES"), arr("MULLIKEN SPINS"),
+                                    arr("LOWDIN SPINS"), arr("RADICAL INDICES"))
+    for k in range(spM.shape[0]):
+        P = arr(f"1-RDM ACTIVE STATE={k}")
+        Q = arr(f"SPIN 1-RDM ACTIVE STATE={k}")
+        C = arr(f"NATURAL ORBITALS AO STATE={k}") @ arr(f"NATURAL ORBITALS ACTIVE STATE={k}").T
+        host.Da().np[:] = C @ (0.5 * (P + Q)) @ C.T
+        host.Db().np[:] = C @ (0.5 * (P - Q)) @ C.T
+        oeprop(host, "MAYER_INDICES", "WIBERG_LOWDIN_INDICES", "LOWDIN_CHARGES", title="UHF ORACLE")
+        mull = np.bincount(ao2atom, weights=np.diag(C @ Q @ C.T @ S_ao), minlength=5)
+        n = np.sort(np.linalg.eigvalsh(P))[::-1]
+        rad_ref = [n[3], n[4], np.sum(n * (2 - n)), np.sum(np.minimum(n, 2 - n)), np.sum(n**2 * (2 - n)**2)]
+        dev = np.maximum(dev, [abs(np.trace(Q) - spin2), abs(spM[k].sum() - spin2),
+                               np.abs(mayer[k].reshape(5, 5) - np.asarray(host.variable("MAYER INDICES")))[off].max(),
+                               np.abs(wiberg[k].reshape(5, 5) - np.asarray(host.variable("WIBERG LOWDIN INDICES")))[off].max(),
+                               np.abs(spL[k] - np.asarray(host.variable("LOWDIN SPINS")).ravel()).max(),
+                               np.abs(spM[k] - mull).max(), np.abs(rad[k] - rad_ref).max()])
+for v, what in zip(dev, ("tr Q = 2S", "Mulliken spins sum to 2S", "Mayer = OEProp UHF", "Wiberg = OEProp UHF",  #TEST
+                         "Lowdin spins = OEProp", "Mulliken spins = (C Q C^T S)_AA", "radical indices = numpy")):  #TEST
+    compare_values(0.0, v, 1.0e-10, f"(5,5) H5 2S = 1, 3 states: {what}")  #TEST
+
+F_FF = 1.0e-3
+U_FF = np.array([1.0, 2.0, -2.0]) / 3.0
+e_F = {}
+for s in (-2, -1, 1, 2):
+    _, w = run("hf", h5, (5, 5), restart="h5_ref.npy", si_reks_analysis=[], si_reks_print_states=0, perturb_h=True,
+               perturb_with="dipole", perturb_dipole=list(s * F_FF * U_FF),
+               **{**H5_SI, "si_reks_2spin": [1], "si_reks_configs": [[["full"]]]})
+    e_F[s] = np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[1]
+e_F = (e_F[-2] - 8.0 * e_F[-1] + 8.0 * e_F[1] - e_F[2]) / 12.0
+compare_values(e_F / F_FF, float(mu_D1 @ U_FF), 1.0e-6, "(5,5) H5 D1 relaxed dipole vs 5-point finite field")  #TEST
+
 # Gradients, proved once against FD, h = 0.01 a0, one hot seed:
 #   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff: SA <= 6e-8,
 #   D1 8e-7 (the relaxed SI FONs of schemes 1 and 2 sit 3e-8 below the bound 2).

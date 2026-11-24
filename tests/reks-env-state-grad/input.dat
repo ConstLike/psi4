@@ -46,7 +46,7 @@ def environment(mol, sites):
     term = psi4.core.ResponseSites("RESPONSE SITES", psi4.core.Matrix.from_array(sites),
                                    psi4.core.Matrix.from_array(RESPONSE),
                                    psi4.core.Vector.from_array(PHI0)).term(
-                                       psi4.core.BasisSet.build(mol, "ORBITAL", "6-31g"))
+                                       psi4.core.BasisSet.build(mol, "ORBITAL"))
     return [{'name': "SITES", 'potential': term.potential, 'kernel': term.kernel, 'gradient': term.gradient}]
 
 
@@ -152,19 +152,20 @@ psi4.core.clean()
 psi4.core.clean_options()
 mol = psi4.geometry(H4, name="h4")
 psi4.set_options(dict(OPTS_RD, **DECK))
-_, wfn_rd = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file=seed("h4_bent"),
+_, wfn_rd = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file="h4_bent.npy",
                           return_wfn=True)
 H_rd = np.asarray(wfn_rd.array_variable("SSR HAMILTONIAN K=0").np)
 n_rd = H_rd.shape[0]
 S_rd = np.zeros((n_rd, n_rd))
-for flat, v in np.asarray(wfn_rd.array_variable("SSR OVERLAP SPARSE K=0").np):
-    S_rd[int(flat) // n_rd, int(flat) % n_rd] = v
+sp = np.asarray(wfn_rd.array_variable("SSR OVERLAP SPARSE K=0").np)
+S_rd.flat[sp[:, 0].astype(int)] = sp[:, 1]
 a_rd = np.asarray(wfn_rd.array_variable("SSR COEFFICIENTS K=0").np).reshape(-1, n_rd)
 E_rd = np.asarray(wfn_rd.array_variable("SSR ENERGIES K=0").np).ravel()
 r_P = H_rd @ a_rd[1] - E_rd[1] * S_rd @ a_rd[1]
 s_rd = np.linalg.eigvalsh(S_rd)
-print(f"rank-deficient cassette: n {n_rd}, rank {int((s_rd > 1e-10 * s_rd.max()).sum())}, max |r_P| {np.abs(r_P).max():.2e}")
-compare_integers(16, int((s_rd > 1e-10 * s_rd.max()).sum()), "rank-deficient cassette: rank 16 of 18")  #TEST
+rank_rd = int((s_rd > 1e-10 * s_rd.max()).sum())
+print(f"rank-deficient cassette: n {n_rd}, rank {rank_rd}, max |r_P| {np.abs(r_P).max():.2e}")
+compare_integers(16, rank_rd, "rank-deficient cassette: rank 16 of 18")  #TEST
 compare_integers(1, int(np.abs(r_P).max() > 1.0e-4), "rank-deficient cassette: r_P = H c_P - E_P S c_P != 0")  #TEST
 G_RD_REF = {  #TEST
     0: ([[-0.001759461038, -0.014847144677, -0.019080192910], [0.003308265889, 0.025985237661, 0.007579122842],  #TEST
@@ -178,10 +179,103 @@ G_RD_REF = {  #TEST
          [-0.000011229931, -0.000161967484, 0.000416751974], [-0.000040131673, -0.000222097664, -0.000824645483],  #TEST
          [-0.000011949545, 0.000544615802, 0.000910583030], [-0.000028379986, 0.000001175224, 0.000222218016]]),  #TEST
 }  #TEST
-for r in (0, 1):
-    g_at = np.asarray(wfn_rd.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np)
-    g_st = np.asarray(wfn_rd.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)
-    compare_arrays(np.asarray(G_RD_REF[r][0]), g_at, 1.0e-8, f"rank-deficient cassette: S{r} gradient, QM atoms")  #TEST
-    compare_arrays(np.asarray(G_RD_REF[r][1]), g_st, 1.0e-8, f"rank-deficient cassette: S{r} gradient, sites")  #TEST
-    compare_values(0.0, float(np.abs(g_at.sum(axis=0) + g_st.sum(axis=0)).max()), 1.0e-10,  #TEST
-                   f"rank-deficient cassette: S{r} gradient, translational sum")  #TEST
+
+
+def check_site_gradients(w, refs, label, translational=True):
+    for r in (0, 1):
+        g_at = np.asarray(w.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np)
+        g_st = np.asarray(w.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)
+        compare_arrays(np.asarray(refs[r][0]), g_at, 1.0e-8, f"{label}: S{r} gradient, QM atoms")  #TEST
+        compare_arrays(np.asarray(refs[r][1]), g_st, 1.0e-8, f"{label}: S{r} gradient, sites")  #TEST
+        if translational:
+            compare_values(0.0, float(np.abs(g_at.sum(axis=0) + g_st.sum(axis=0)).max()), 1.0e-10,  #TEST
+                           f"{label}: S{r} gradient, translational sum")  #TEST
+
+
+check_site_gradients(wfn_rd, G_RD_REF, "rank-deficient cassette")
+
+# BHHLYP (hybrid, B50 damping of the SI couplings live): stretched asymmetric C2H4 (R_CC 2.320 A, inequivalent
+# carbons) REKS(4,4)/6-31G(d) DF, SG1, SA PPS1, OSS1, OSS2 + HS, SI = full 2S=0 cassette (18 configurations) at the
+# default delta, hot seed of tests/reks-c2h4-sigrad, six response sites 4.5 .. 6.4 a0 from the atoms, polarized
+# by S1. The polarizer response carries the derivative of the damping law (g_b50 of the polarizer walk).
+R_CC, DX1, DZ1, DX2, DZ2 = 2.320, 0.92892, 0.56258, 0.93747, 0.56776
+C2H4 = f"""0 1
+C  0.0      0.0  {+R_CC / 2}
+C  0.0      0.0  {-R_CC / 2}
+H  {+DX1}   0.0  {+R_CC / 2 + DZ1}
+H  {-DX1}   0.0  {+R_CC / 2 + DZ1}
+H  {+DX2}   0.0  {-R_CC / 2 - DZ2}
+H  {-DX2}   0.0  {-R_CC / 2 - DZ2}
+symmetry c1
+no_com
+no_reorient"""
+SITES_C2H4 = np.array([[6.0, 0.5, 1.0], [-6.0, 1.0, -2.0], [0.5, 6.0, 0.8], [0.3, -6.0, -1.5], [1.0, 0.4, 8.0],
+                       [-0.6, 0.7, -9.0]])
+OPTS_C2H4 = {'basis': '6-31g(d)', 'scf_type': 'df', 'reference': 'reks', 'reks': [4, 4], 'guess': 'read',
+             'df_scf_guess': False, 'dft_grid_name': 'sg1', 'e_convergence': 1e-10, 'd_convergence': 1e-8,
+             'maxiter': 150, 'diis': False, 'scf_initial_accelerator': 'NONE', 'level_shift': 0.6,
+             'level_shift_cutoff': 0.0, 'level_shift_adapt': True, 'reks_use_trah': False, 'reks_gvb_diis': True,
+             'reks_diis_formulation': 'orbital', 'reks_cpreks_conv': 1e-10, 'save_jk': True,
+             'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'], 'sa_reks_extra': [[1, 1, 1, 1, 0, 0, 0, 0]],
+             'si_reks_configs': [[['full']]], 'si_reks_env_state': [['S1']]}
+DECK_C2H4 = {'si_reks_grad': [[0, 1]], 'si_reks_nac': [[[0, 1]]]}
+psi4.core.clean()
+psi4.core.clean_options()
+mol = psi4.geometry(C2H4, name="c2h4")
+psi4.set_options(dict(OPTS_C2H4, **DECK_C2H4))
+_, wfn_dft = psi4.gradient('bhhlyp', molecule=mol, environment=environment(mol, SITES_C2H4),
+                           restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320"), return_wfn=True)
+g_b50 = max(float(np.abs(wfn_dft.polarizer_tables(0, r, None, -1, 0.0)["g_b50"].np).max()) for r in (0, 1))
+psi4.core.print_out(f"\n  BHHLYP polarizer: max |g_b50| {g_b50:.2e}\n")
+compare_integers(1, int(g_b50 > 1.0e-3), "BHHLYP: B50 term of the polarizer response is live")  #TEST
+
+# References agree with the Richardson FD above (h 1e-2 on atoms and sites, every point from the converged
+# reference): max |analytic - FD| on atoms / sites g S0 1.0e-7 / 6.0e-9, g S1 8.3e-7 / 2.6e-10 (atoms: SG1 without
+# grid-weight derivatives).
+E_C2H4_REF = [-78.311857632988, -78.192969877823]  #TEST
+G_C2H4_REF = {  #TEST
+    0: ([[-0.000036729392, -0.003181197012, 0.047301113876], [0.000088430750, -0.002254484928, -0.040803537879],  #TEST
+         [-0.000332253304, 0.001583168089, 0.016684359209], [0.000262733500, 0.001598413663, 0.016468690092],  #TEST
+         [0.005814540733, 0.001245005118, -0.019714609439], [-0.005741307491, 0.001173911402, -0.019812116636]],  #TEST
+        [[-0.000048340417, 0.000014493397, -0.000072032355], [-0.000026658023, 0.000043728951, 0.000117826252],  #TEST
+         [-0.000000959804, -0.000002035441, 0.000002006462], [0.000016210790, -0.000199435219, -0.000081245408],  #TEST
+         [0.000004275696, -0.000017480960, -0.000105954306], [0.000000056964, -0.000004087059, 0.000015500130]]),  #TEST
+    1: ([[0.000021178013, 0.004345197834, 0.002647915962], [0.000107595749, 0.004856234554, 0.003503163962],  #TEST
+         [0.000572419921, -0.002143140069, -0.002058622392], [-0.000657755933, -0.002144922443, -0.002283156964],  #TEST
+         [0.006635264229, -0.002356517701, -0.000762045991], [-0.006622503775, -0.002398211141, -0.000980643065]],  #TEST
+        [[-0.000085536347, -0.000011208820, -0.000073517891], [0.000003390782, 0.000008225411, 0.000121242601],  #TEST
+         [-0.000000919864, -0.000009619178, -0.000003158622], [0.000008640755, -0.000141202792, -0.000091439028],  #TEST
+         [0.000019493079, -0.000003718983, -0.000026935723], [-0.000001266609, -0.000001116673, 0.000007197150]]),  #TEST
+}  #TEST
+compare_integers(1, int(tuple(wfn_dft.followed_state()) == (0, 1)), "BHHLYP C2H4: followed state S1")  #TEST
+E_dft = np.asarray(wfn_dft.array_variable("SSR ENERGIES K=0").np).ravel()
+compare_arrays(np.asarray(E_C2H4_REF), E_dft[:2], 1.0e-8, "BHHLYP C2H4: E(S0), E(S1) polarized by S1")  #TEST
+check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
+d01 = np.asarray(wfn_dft.array_variable("SSR NAC 0 1 CASSETTE 0").np)
+d01_parts = sum(np.asarray(wfn_dft.array_variable(f"SSR NAC {p} 0 1 CASSETTE 0").np) for p in ("MODEL", "RESIDUAL"))
+compare_arrays(d01_parts, d01, 1.0e-10, "BHHLYP C2H4: d01 = model + residual")  #TEST
+
+# Finite-difference check of the references (not run by the test), the scheme of the H4 check above:
+# wfn_dft.to_file("c2h4_env_ref")
+# X0 = np.asarray(mol.geometry().np)
+#
+# def energies_c2h4(X, sites):
+#     body = "\n".join(f"{a} {x:.15f} {y:.15f} {z:.15f}" for a, (x, y, z) in zip("CCHHHH", X))
+#     m = psi4.geometry(f"0 1\nunits bohr\n{body}\nsymmetry c1\nno_com\nno_reorient", name="c2h4_fd")
+#     psi4.core.clean()
+#     psi4.core.clean_options()
+#     psi4.set_options(OPTS_C2H4)
+#     _, w = psi4.energy('bhhlyp', molecule=m, environment=environment(m, sites),
+#                        restart_file="c2h4_env_ref.npy", return_wfn=True)
+#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#
+# for i in range(X0.size + SITES_C2H4.size):
+#     def at(d):
+#         X, S = X0.copy(), SITES_C2H4.copy()
+#         j, part = (i, X) if i < X0.size else (i - X0.size, S)
+#         part.flat[j] += d
+#         return energies_c2h4(X, S)
+#     D = lambda h: (at(-2 * h) - 8 * at(-h) + 8 * at(h) - at(2 * h)) / (12 * h)
+#     fd = (16 * D(5e-3) - D(1e-2)) / 15
+#     j, part = (i, 0) if i < X0.size else (i - X0.size, 1)
+#     print(i, "S0, S1: |analytic - FD|", np.abs([G_C2H4_REF[r][part][j // 3][j % 3] for r in (0, 1)] - fd))

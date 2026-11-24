@@ -136,6 +136,8 @@ nac12_model_ref = [[0.000877987804, 0.006380348936, -0.054423136748],  #TEST
 m12 = arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0")
 m12 = m12 * np.sign(np.vdot(m12, np.array(nac12_model_ref)))
 compare_values(np.array(nac12_model_ref), m12, 1.0e-8, "S1-S2 model NAC of the rank-deficient cassette 0")  #TEST
+fwd = {"E": arr(wfn, "SSR ENERGIES K=0").ravel(), "mu": arr(wfn, "SSR PERMANENT DIPOLES K=0"),
+       "g T1": arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2")}
 
 for k in (0, 1):
     q = arr(wfn, f"SSR ROOT {k} RELAXED MULLIKEN CHARGES CASSETTE 2")
@@ -164,7 +166,6 @@ compare_values(1, int(wfn.has_array_variable("REKS SECTOR 1 SSR FSD COUPLINGS 1 
 # (no core in H4), C = NO_AO U^T the active orbitals; Mulliken spins = sum_{mu in A} (C Q C^T S)_mumu.
 mol_h4, S_ao = wfn.molecule(), np.asarray(wfn.S())
 ao2atom = [wfn.basisset().function_to_center(mu) for mu in range(wfn.basisset().nbf())]
-spin_wfn = wfn
 core.clean()
 set_options({"reference": "uhf", "guess": "core", "scf_type": "pk"})
 uhf_mol = mol_h4.clone()
@@ -174,13 +175,13 @@ off = ~np.eye(4, dtype=bool)
 dev = np.zeros(6)
 for sec, K, spin2 in ((1, 2, 2), (2, 3, 4)):
     pre = f"REKS SECTOR {sec} SSR "
-    mayer, wiberg = arr(spin_wfn, pre + f"MAYER INDICES K={K}"), arr(spin_wfn, pre + f"WIBERG LOWDIN INDICES K={K}")
-    spM, spL = arr(spin_wfn, pre + f"MULLIKEN SPINS K={K}"), arr(spin_wfn, pre + f"LOWDIN SPINS K={K}")
+    mayer, wiberg = arr(wfn, pre + f"MAYER INDICES K={K}"), arr(wfn, pre + f"WIBERG LOWDIN INDICES K={K}")
+    spM, spL = arr(wfn, pre + f"MULLIKEN SPINS K={K}"), arr(wfn, pre + f"LOWDIN SPINS K={K}")
     for k in range(spM.shape[0]):
-        P = arr(spin_wfn, pre + f"1-RDM ACTIVE STATE={k} K={K}")
-        Q = arr(spin_wfn, pre + f"SPIN 1-RDM ACTIVE STATE={k} K={K}")
-        C = arr(spin_wfn, pre + f"NATURAL ORBITALS AO STATE={k} K={K}") @ \
-            arr(spin_wfn, pre + f"NATURAL ORBITALS ACTIVE STATE={k} K={K}").T
+        P = arr(wfn, pre + f"1-RDM ACTIVE STATE={k} K={K}")
+        Q = arr(wfn, pre + f"SPIN 1-RDM ACTIVE STATE={k} K={K}")
+        C = arr(wfn, pre + f"NATURAL ORBITALS AO STATE={k} K={K}") @ \
+            arr(wfn, pre + f"NATURAL ORBITALS ACTIVE STATE={k} K={K}").T
         host.Da().np[:] = C @ (0.5 * (P + Q)) @ C.T
         host.Db().np[:] = C @ (0.5 * (P - Q)) @ C.T
         oeprop(host, "MAYER_INDICES", "WIBERG_LOWDIN_INDICES", "LOWDIN_CHARGES", title="UHF ORACLE")
@@ -211,14 +212,38 @@ compare_values([0.5 * abs(E_sym[J] - E_sym[I]) for I, J in gu], [abs(V_fsd[I, J]
 vals["h4 mu T1"] = arr(wfn, "REKS SECTOR 1 SSR PERMANENT DIPOLES K=2")[0]
 vals["h4 |mu T1T2|"] = float(np.linalg.norm(tdm[0]))
 
-# Reversed pair: d_10 = -s d_01, s = ratio of the T1*T2 phase products of the two runs, from <T1|nabla|T2>.
-_, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_VEL"],
+# Reversed pairs, with cassette 0 typed in reversed configuration order (the SI basis is permuted): d_10 = -s d_01,
+# s = ratio of the phase products of the two runs, from the velocity transition dipole; states, dipoles and the
+# gradients of the other cassettes are unchanged.
+_, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_VEL", "DIPOLE"],
+                           "si_reks_configs": [[list(range(17, -1, -1))], [["T_PPS1"], ["full"]], [["full"]]],
                            "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[[2, 1]], [], [[1, 0]], []]},
               grad=True)
 s = np.sign(p01 @ arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0])
 compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
 s = np.sign(p12 @ pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2))
-compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC)")  #TEST
+compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC), reversed cassette 0")  #TEST
+compare_values(fwd["E"], arr(wfn, "SSR ENERGIES K=0").ravel(), 1.0e-10, "reversed cassette 0: SI energies")  #TEST
+compare_values(fwd["mu"], arr(wfn, "SSR PERMANENT DIPOLES K=0"), 1.0e-9, "reversed cassette 0: state dipoles")  #TEST
+compare_values(fwd["g T1"], arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2"), 1.0e-10,  #TEST
+               "reversed cassette 0: T1 gradient of cassette 2")  #TEST
+
+# SI_REKS_OVERLAP_CUTOFF relative to s_max: the full 2S = 0 cassette has S eigenvalues {0 (x2), 1/2 (x14), 1 (x2)}
+# s_max; the cutoff 0.6 drops the 16 modes s <= 0.6 s_max, the kept roots are S-orthonormal eigenvectors of H.
+_, wfn = reks("h4", X_H4, {**SA44, **QUIET, "si_reks_configs": [[["full"]]], "si_reks_overlap_cutoff": 0.6,
+                           "reks_report_level": 3})
+H_c = arr(wfn, "SSR HAMILTONIAN K=0")
+n_c = H_c.shape[0]
+S_c = np.zeros((n_c, n_c))
+sp = arr(wfn, "SSR OVERLAP SPARSE K=0")
+S_c.flat[sp[:, 0].astype(int)] = sp[:, 1]
+s_c = np.linalg.eigvalsh(S_c)
+X_c = arr(wfn, "SSR COEFFICIENTS K=0").reshape(-1, n_c)
+E_c = arr(wfn, "SSR ENERGIES K=0").ravel()
+compare_integers(int((s_c > 0.6 * s_c.max()).sum()), E_c.size, "overlap cutoff 0.6: roots = modes above 0.6 s_max")  #TEST
+compare_integers(2, E_c.size, "overlap cutoff 0.6: 2 of 18 modes kept")  #TEST
+compare_values(np.eye(E_c.size), X_c @ S_c @ X_c.T, 1.0e-10, "overlap cutoff 0.6: X S X^T = 1")  #TEST
+compare_values(np.diag(E_c), X_c @ H_c @ X_c.T, 1.0e-10, "overlap cutoff 0.6: X H X^T = E")  #TEST
 
 # (4,4) gradients of T_PPS1 (cassette 1, followed root), T1 and T2 of the full 2S = 2 cassette (cassette 2,
 # FONs relaxed in sector 1) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.

@@ -130,6 +130,11 @@ for func in ("hf", "bhhlyp"):
     compare_values(ref[f"{func} S PPS1+OSS"], s_ps, 6, f"{tag} SI 2S=0 roots, PPS1 + OSS")  #TEST
     compare_values(ref[f"{func} S full"], s_full, 6, f"{tag} SI 2S=0 roots, full pool")  #TEST
     compare_values(ref[f"{func} T"], t_full, 6, f"{tag} SI 2S=2 roots")  #TEST
+    # The 3 roots of 2S=2 span the whole M_S=1 space, a U(M)-invariant space: sum_k P_k = 3 N/M 1, sum_k Q_k = 3 2S/M 1.
+    P = sum(arr(wfn, f"REKS SECTOR 1 SSR 1-RDM ACTIVE STATE={k} K=2") for k in range(t_full.size))
+    Q = sum(arr(wfn, f"REKS SECTOR 1 SSR SPIN 1-RDM ACTIVE STATE={k} K=2") for k in range(t_full.size))
+    compare_values(t_full.size * 4.0 / 3.0 * np.eye(3), P, 10, f"{tag} 2S=2: sum of the state 1-RDMs")  #TEST
+    compare_values(t_full.size * 2.0 / 3.0 * np.eye(3), Q, 10, f"{tag} 2S=2: sum of the spin 1-RDMs")  #TEST
     d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
     model, resid = arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 0"), arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 0")
     p01 = arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0")[0]

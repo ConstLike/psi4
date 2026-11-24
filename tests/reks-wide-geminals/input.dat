@@ -99,6 +99,18 @@ def high_spin_trace(wfn, n_act_el, n_act_orb):
     return trace
 
 
+def check_full_manifold_rdms(wfn, label, n_act_el, n_act_orb, spin2):
+    # The roots of the high-spin cassette K=1 (sector 1) span a whole spin manifold (dimension n), an orthonormal basis
+    # of a U(M)-invariant space at M_S = S: sum_k P_k = n N/M 1 and sum_k Q_k = n 2S/M 1 in any active basis
+    # (P state 1-RDM, Q spin 1-RDM).
+    pre = "REKS SECTOR 1 SSR "
+    n = roots(wfn, f"{pre}ENERGIES K=1").size
+    P = sum(np.asarray(wfn.array_variable(f"{pre}1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
+    Q = sum(np.asarray(wfn.array_variable(f"{pre}SPIN 1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
+    compare_values(n * n_act_el / n_act_orb * np.eye(n_act_orb), P, 10, f"{label}: sum of the {n} state 1-RDMs")  #TEST
+    compare_values(n * spin2 / n_act_orb * np.eye(n_act_orb), Q, 10, f"{label}: sum of the {n} spin 1-RDMs")  #TEST
+
+
 def directional_fd(mol, energy_at, h=5.0e-4):
     # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr, v a fixed random unit vector
     X0 = mol.geometry().np.copy()
@@ -139,6 +151,7 @@ compare_values(ref["u3 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u3 
 compare_values(ref["u3 S"], roots(wfn), 6, "u3 C1: SI 2S=0 roots")  #TEST
 compare_values(ref["u3 T"], t_roots, 6, "u3 C1: SI 2S=2 roots")  #TEST
 compare_values(high_spin_trace(wfn, 2, 3), t_roots.sum(), 9, "u3 C1: sum of 2S=2 roots = triplet trace")  #TEST
+check_full_manifold_rdms(wfn, "u3 C1 2S=2", 2, 3, 2)
 compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u3 C1: S0 gradient translational sum")  #TEST
 
 
@@ -254,6 +267,7 @@ compare_values(ref["u4 T"], t_roots, 6, "u4 Be: SI 2S=2 roots")  #TEST
 compare_values(0.0, max(np.ptp(s_roots[1:4]), np.ptp(s_roots[4:7]), np.ptp(t_roots[0:3]), np.ptp(t_roots[3:6])),  #TEST
                6, "u4 Be: 2p roots triply degenerate")  #TEST
 compare_values(high_spin_trace(wfn, 2, 4), t_roots.sum(), 9, "u4 Be: sum of 2S=2 roots = triplet trace")  #TEST
+check_full_manifold_rdms(wfn, "u4 Be 2S=2", 2, 4, 2)
 
 # reks45_u23, C1 H3+ x2 + H2 x2 at 3 A, geminals (b,e) width 2, (a,c,d) width 3: SA PPS1,
 # SI 2S=0 (PPS1 + OSS1..4) and 2S=4, S0 gradient vs FD.
@@ -268,6 +282,7 @@ compare_values(ref["u23 FON"], wfn.array_variable("REKS FON").np, 6, "u23 C1: FO
 compare_values(ref["u23 S"], roots(wfn), 5, "u23 C1: SI 2S=0 roots")  #TEST
 compare_values(ref["u23 Q"], q_roots, 5, "u23 C1: SI 2S=4 roots")  #TEST
 compare_values(high_spin_trace(wfn, 4, 5), q_roots.sum(), 9, "u23 C1: sum of 2S=4 roots = quintet trace")  #TEST
+check_full_manifold_rdms(wfn, "u23 C1 2S=4", 4, 5, 4)
 compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u23 C1: S0 gradient translational sum")  #TEST
 
 
@@ -296,7 +311,7 @@ compare_values(ref["u23 relax S"], roots(wfn), 5, "u23 SI-only geminal: SI roots
 # SI 2S=0 (PPS1 + OSS) and 2S=4 (19 configurations, 15 quintet determinants).
 build_mol("h6p2", h3p(3.0) + h3p(3.0, z=3.0), "2 1")
 reks(4, 6, [3, 3], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 4],
-                    "si_reks_configs": [[["PPS1", "OSS?1", "OSS?2"]], [["full"]]]})
+                    "si_reks_configs": [[["PPS1", "OSS?1", "OSS?2"]], [["full"]]], "si_reks_store_states": [-1, -1]})
 e_sa, wfn = energy("hf", return_wfn=True)
 q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u33 E_SA"], e_sa, 8, "u33: E_SA")  #TEST
@@ -304,3 +319,4 @@ compare_values(ref["u33 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u3
 compare_values(ref["u33 S"], roots(wfn), 5, "u33: SI 2S=0 roots")  #TEST
 compare_values(ref["u33 Q"], q_roots, 5, "u33: SI 2S=4 roots")  #TEST
 compare_values(high_spin_trace(wfn, 4, 6), q_roots.sum(), 9, "u33: sum of 2S=4 roots = quintet trace")  #TEST
+check_full_manifold_rdms(wfn, "u33 2S=4", 4, 6, 4)

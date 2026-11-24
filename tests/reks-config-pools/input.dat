@@ -55,7 +55,9 @@ def reks(restart, options=None):
                  "scf_type": "pk", "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8,
                  "guess": "read", "reks_use_trah": False, "reks_gvb_diis": True, **(options or {})})
     e_sa, wfn = energy("bhhlyp", restart_file=restart, return_wfn=True)
-    ssr = {k: variable(k).np.ravel() for k in ("SSR ENERGIES", "SSR ENERGIES K=1") if has_variable(k)}
+    ssr = {k: v.np.ravel() for k, v in core.array_variables().items() if "SSR ENERGIES" in k}
+    ssr.update({k: v for k, v in core.scalar_variables().items()
+                if k == "REKS N SECTORS" or k.startswith("SSR STORED STATES")})
     clean()
     clean_variables()
     return e_sa, wfn, ssr
@@ -94,3 +96,44 @@ for spelling in (["PPS1", "OSS1", "OSS2"], [0, 2, 3]):
 for label, options in sa_pools.items():
     e_sa, _, _ = reks("h4_converged.npy", options)
     compare_values(e_sa_pool_ref[label], e_sa, 8, f"SA {label}")  #TEST
+
+
+def same_run(label, a, b):
+    """Two inputs give the same E_SA, the same SI energy and count variables, and the same values."""
+    e_a, _, v_a = reks("h4_converged.npy", a)
+    e_b, _, v_b = reks("h4_converged.npy", b)
+    compare_values(e_a, e_b, 10, f"{label}: E_SA")  #TEST
+    compare_integers(1, int(sorted(v_a) == sorted(v_b)), f"{label}: variables {sorted(v_a)}")  #TEST
+    for k in v_a:
+        compare_values(v_a[k], v_b[k], 10, f"{label}: {k}")  #TEST
+    return v_a
+
+
+# Empty entries: a labeled [] declares its manifold, a ladder [] skips its rung, an empty cassette is dropped before
+# the per-cassette lists are counted; SI_REKS_2SPIN [x] alone puts the default cassette on manifold x.
+for label, options, n_sectors in (("labeled [] SI group", {"si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], []]}, 2),
+                                  ("ladder [] SI group", {"si_reks_configs": [[["full"]], []]}, 1)):
+    e_sa, _, v = reks("h4_converged.npy", options)
+    compare_values(e_sa_ref, e_sa, 10, f"{label}: E_SA")  #TEST
+    compare_values(ssr_default, v["SSR ENERGIES"], 10, f"{label}: singlet energies")  #TEST
+    compare_integers(n_sectors, int(v["REKS N SECTORS"]), f"{label}: run sectors")  #TEST
+    compare_integers(0, int(any("SECTOR 1" in k for k in v)), f"{label}: no SI energies of 2S=2")  #TEST
+si_02 = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], [["full"]]]}
+v_02 = same_run("labeled [] SA block",
+                {**si_02, "sa_reks_2spin": [0, 2], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], []]},
+                {**si_02, "sa_reks_configs": ["PPS1", "OSS1", "OSS2"]})
+e_sa, _, v = reks("h4_converged.npy", {"si_reks_2spin": [2]})
+compare_values(e_sa_ref, e_sa, 10, "default SI cassette on 2S=2: E_SA")  #TEST
+compare_values(v_02["REKS SECTOR 1 SSR ENERGIES K=1"], v["REKS SECTOR 1 SSR ENERGIES"], 10,  #TEST
+               "default SI cassette on 2S=2 = full 2S=2 cassette")  #TEST
+compare_integers(0, int("SSR ENERGIES" in v), "default SI cassette on 2S=2: no 2S=0 SI")  #TEST
+v = same_run("ladder [] SA block", {"sa_reks_configs": [["PPS1", "OSS1", "OSS2"], [], [0]]},
+             {"sa_reks_2spin": [0, 4], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], [0]]})
+compare_integers(2, int(v["REKS N SECTORS"]), "ladder [] SA block: run sectors 2S=0, 4")  #TEST
+e_sa, _, v = reks("h4_converged.npy", {"si_reks_configs": [[["single-scheme-0"], [], ["single-scheme-1"]]],
+                                        "si_reks_store_states": [2, 3]})
+compare_values(e_sa_ref, e_sa, 10, "empty cassette in a group: E_SA")  #TEST
+for k in ("SSR ENERGIES", "SSR ENERGIES K=1"):
+    compare_values(both[k][:v[k].size], v[k], 10, f"empty cassette in a group: {k} = two blocks")  #TEST
+compare_values([2, 3], [v["SSR STORED STATES K=0"], v["SSR STORED STATES K=1"]], 10,  #TEST
+               "empty cassette in a group: per-cassette list over the surviving cassettes")  #TEST

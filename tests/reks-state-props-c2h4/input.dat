@@ -273,6 +273,7 @@ def case_c2h4_44_veltdm_cassettes():
             "reks_gvb_diis": True,
             "reks_diis_formulation": "ORBITAL",
             "fail_on_maxiter": True,
+            "reks_report_level": 3,
         }
     )
 
@@ -282,6 +283,25 @@ def case_c2h4_44_veltdm_cassettes():
 
     def arr(name):
         return np.asarray(wfn.array_variable(name))
+
+    # Diabatic 1-RDM rho^(KL) = <K|E_pq|L> over the configurations of each cassette (row: flat index
+    # (K n + L) N^2 + p N + q, value): tr rho^(KL) = N_el S_KL, and the SI vectors X (rows = states) carry it to
+    # the adiabatic one, rho^(IJ) = sum_KL X_IK X_JL rho^(KL).
+    N = 4
+    for K, n in ((0, 5), (1, 18)):
+        rho_kl, S_kl = np.zeros(n * n * N * N), np.zeros(n * n)
+        for dense, name in ((rho_kl, "1-RDM DIABATIC SPARSE"), (S_kl, "OVERLAP SPARSE")):
+            sp = arr(f"SSR {name} K={K}")
+            dense[sp[:, 0].astype(int)] = sp[:, 1]
+        rho_kl = rho_kl.reshape(n, n, N, N)
+        X = arr(f"SSR COEFFICIENTS K={K}").reshape(-1, n)
+        rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
+        n_rep = int(round(np.sqrt(rho_ad.shape[0])))
+        rho_ad = rho_ad.reshape(n_rep, n_rep, N, N)
+        compare_values(N * S_kl.reshape(n, n), np.einsum("klpp->kl", rho_kl), 10,  #TEST
+                       f"cassette {K}: tr rho^(KL) = N_el S_KL")  #TEST
+        compare_values(rho_ad, np.einsum("ik,jl,klpq->ijpq", X[:n_rep], X[:n_rep], rho_kl), 10,  #TEST
+                       f"cassette {K}: adiabatic 1-RDM = X rho^(KL) X^T over {n_rep} states")  #TEST
 
     # Pair rows are packed I < J; S0 -> J is row J - 1.
     BRIGHT = {0: 3, 1: 7}
