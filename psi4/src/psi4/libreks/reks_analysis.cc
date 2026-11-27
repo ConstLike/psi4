@@ -130,15 +130,18 @@ std::string entry_name(Data& list, size_t i) {
 
 }  // namespace
 
-Request all_tasks() {
+Request default_tasks() {
     Request r;
     r.requested.fill(true);
+    for (Task t : {kDipole, kQuadrupole, kTransitionQuadrupole, kTransitionCharges, kMayerIndices,
+                   kWibergLowdinIndices, kRadical, kNto, kExciton})
+        r.requested[t] = false;
     close(r);
     return r;
 }
 
 Request parse(Options& options) {
-    if (!options["SI_REKS_ANALYSIS"].has_changed()) return all_tasks();
+    if (!options["SI_REKS_ANALYSIS"].has_changed()) return default_tasks();
     Data& list = options["SI_REKS_ANALYSIS"];
 
     Request r;

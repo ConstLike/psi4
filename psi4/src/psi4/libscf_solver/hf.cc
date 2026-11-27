@@ -475,7 +475,7 @@ void HF::find_occupation() {
         bool occ_changed = (nalphapi_ != old_nalphapi) || (nbetapi_ != old_nbetapi);
 
         // If print > 2 (diagnostics), print always
-        if ((print_ > 2 || (print_ && occ_changed)) && iteration_ > 0) {
+        if ((print_ > 2 || (print_ && occ_changed)) && iteration_ > 0 && aufbau_occupation_reported()) {
             outfile->Printf("    Occupation by irrep:\n");
             print_occupation();
         }

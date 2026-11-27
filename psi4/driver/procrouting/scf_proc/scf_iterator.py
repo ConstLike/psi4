@@ -286,8 +286,7 @@ def scf_initialize(self):
     diis_rms = core.get_option('SCF', 'DIIS_RMS_ERROR')
     core.print_out("  ==> Iterations <==\n\n")
     if isinstance(self, core.REKS):
-        core.print_out("  |g|_F/nmo: Frobenius norm of the SA-REKS orbital gradient (Lagrangian asymmetry)"
-                       " over the MO count, tested against D_CONVERGENCE.\n\n")
+        core.print_out("  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.\n\n")
         core.print_out("%s                        Total Energy        Delta E       |g|_F/nmo\n\n" %
                        ("   " if is_dfjk else ""))
     else:

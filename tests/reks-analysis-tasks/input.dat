@@ -45,8 +45,8 @@ def max_dev(ref, val, keys):
     return max([float(np.abs(ref[k] - val[k]).max()) for k in keys] + [0.0])
 
 
-# Default SI_REKS_ANALYSIS: every block except multipoles of order > 2.
-w_all = reks()
+# SI_REKS_ANALYSIS [ALL]: every block except multipoles of order > 2.
+w_all = reks({"si_reks_analysis": ["all"]})
 A = ssr_arrays(w_all)
 E_sa = w_all.energy()
 compare_values(ref_sa, E_sa, 8, "SA-REKS energy")                                        #TEST
@@ -123,6 +123,17 @@ for task, names in blocks.items():
     if task == "MULTIPOLE(3)":
         M3 = got
 
+# Default SI_REKS_ANALYSIS: every block except DIPOLE, QUADRUPOLE, TRANSITION_QUADRUPOLE,
+# TRANSITION_CHARGES, MAYER_INDICES, WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON; values equal to ALL.
+off = {"DIPOLE", "QUADRUPOLE", "TRANSITION_QUADRUPOLE", "TRANSITION_CHARGES", "MAYER_INDICES",
+       "WIBERG_LOWDIN_INDICES", "RADICAL", "NTO", "EXCITON", "ALL"}
+w_def = reks()
+got = ssr_arrays(w_def)
+want = std | {f"{n} K=0" for task, names in blocks.items()
+              if task not in off and not task.startswith("MULTIPOLE") for n in names}
+compare_integers(1, int(set(got) == want), "default SI_REKS_ANALYSIS: stored blocks")         #TEST
+compare_values(0.0, max_dev(A, got, sorted(got)), TOL, "default SI_REKS_ANALYSIS: same values")  #TEST
+
 # Multipoles vs MintsHelper integrals (origin 0, electronic charge in mu):
 # M_I = sum_A Z_A x^a y^b z^c + tr(D_I mu), D_I = 2 C_core C_core^T + C_act rho_I C_act^T;
 # M_IJ = tr(sym(C_act rho_IJ C_act^T) mu).
@@ -153,7 +164,7 @@ compare_values(0.0, devt, TOL, "order-3 transition multipoles vs multipole integ
 
 # SI_REKS_ANALYSIS_CHANGE_MIN: stored blocks and values unchanged.
 for cmin in (0.0, 10.0):
-    w = reks({"si_reks_analysis_change_min": cmin})
+    w = reks({"si_reks_analysis": ["all"], "si_reks_analysis_change_min": cmin})
     got = ssr_arrays(w)
     compare_integers(1, int(set(got) == set(A)), f"CHANGE_MIN {cmin}: same blocks")        #TEST
     compare_values(0.0, max_dev(A, got, A), TOL, f"CHANGE_MIN {cmin}: same values")         #TEST

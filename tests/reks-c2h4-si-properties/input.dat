@@ -61,6 +61,7 @@ for regime in ("opening", "open"):
         set_num_threads(1)
         set_options({"basis": "6-31g(d)", "reference": "reks", "reks": [4, 4], "scf_type": "pk",
                      "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, "guess": "read",
+                     "si_reks_analysis": ["all"],
                      "reks_report_level": 5 if (regime, solver) == ("opening", "GVB-DIIS CFM") else 3,
                      **solvers[solver]})
         e_sa, wfn = energy("bhhlyp", restart_file=seed(regime), return_wfn=True)

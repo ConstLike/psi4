@@ -367,6 +367,12 @@ Cassette make_cassette(Catalog                 catalog,
         c.geminal_widths[g] = templates[g].orb_n;
         c.geminal_hole[g]   = is_hole_unit(templates[g]) ? 1 : 0;
     }
+    // SCF pairs: the gen-0 geminals of the lowest pairing scheme in the pool.
+    int scf_scheme = -1;
+    for (int g : c.geminals_active_pool_[0])
+        if (scf_scheme < 0 || templates[g].scheme < scf_scheme) scf_scheme = templates[g].scheme;
+    for (int g : c.geminals_active_pool_[0])
+        if (templates[g].scheme == scf_scheme) c.scf_pairs_.push_back(g);
     // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
     // microstates_active sorted-unique without re-sorting.
     const int n_catalog = catalog.n_microstates();

@@ -324,6 +324,10 @@ class HF : public Wavefunction {
     /// Figure out how to occupy the orbitals in the absence of DOCC and SOCC
     virtual void find_occupation();
 
+    /// False when the Aufbau occupation is internal bookkeeping only (fractional-occupation methods); then
+    /// find_occupation does not print it
+    virtual bool aufbau_occupation_reported() const { return true; }
+
     /** Performs DIIS extrapolation */
     virtual bool diis(double dnorm) { return false; }
 

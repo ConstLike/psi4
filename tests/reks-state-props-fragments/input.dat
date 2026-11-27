@@ -16,6 +16,7 @@ def case_h2_22_radical():
         "basis": "6-31G(d)",
         "scf_type": "pk",
         "reference": "reks",
+        "si_reks_analysis": ["all"],
         "df_scf_guess": False,
         "maxiter": 300,
         "e_convergence": 1e-10,
@@ -247,6 +248,7 @@ def case_c2h4_dimer_44_couplings():
 
     OPTS = {
         "reference": "reks",
+        "si_reks_analysis": ["all"],
         "basis": "6-31G(d)",
         "scf_type": "df",
         "df_scf_guess": False,

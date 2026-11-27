@@ -706,6 +706,70 @@ void log_mo_sweep_split(reks::xc::MicrostateXC* xc, const char* label) {
     xc->reset_response_split();
 }
 
+// Orbital energies closer than this (Eh) are degenerate.
+constexpr double kDegenerateTol = 1e-4;
+// Smallest exchange gain (Eh) a Jacobi rotation of align_degenerate_partners applies.
+constexpr double kExchangeGainTol = 1e-10;
+
+// X[:, cols] <- X[:, cols] Q over nrow rows; Q is k x k row-major, k = cols.size().
+void rotate_column_subset(double** X, int nrow, const std::vector<int>& cols, const double* Q) {
+    const int k = static_cast<int>(cols.size());
+    std::vector<double> row(k);
+    for (int i = 0; i < nrow; ++i) {
+        for (int b = 0; b < k; ++b) {
+            double s = 0.0;
+            for (int a = 0; a < k; ++a) s += X[i][cols[a]] * Q[a * k + b];
+            row[b] = s;
+        }
+        for (int b = 0; b < k; ++b) X[i][cols[b]] = row[b];
+    }
+}
+
+// Index sets of v linked by sorted consecutive gaps <= tol with span <= tol; size >= 2, ascending indices.
+std::vector<std::vector<int>> equal_clusters(const std::vector<double>& v, double tol) {
+    std::vector<int> order(v.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return v[a] < v[b]; });
+    std::vector<std::vector<int>> out;
+    size_t i = 0;
+    while (i < order.size()) {
+        size_t j = i + 1;
+        while (j < order.size() && v[order[j]] - v[order[j - 1]] <= tol) ++j;
+        if (j - i >= 2 && v[order[j - 1]] - v[order[i]] <= tol) {
+            std::vector<int> c(order.begin() + i, order.begin() + j);
+            std::sort(c.begin(), c.end());
+            out.push_back(std::move(c));
+        }
+        i = j;
+    }
+    return out;
+}
+
+// Bv[:, J] <- Bv[:, J] Q, Q = VT^T U^T from W = Bv[R, J] = U S VT, so that Bv[R, J] Q = U S U^T;
+// R = the k rows of largest norm over the columns J; skipped when sigma_min(W)^2 < 1/2.
+void align_eigenspace(double** Bvp, int m, const std::vector<int>& J) {
+    const int k = static_cast<int>(J.size());
+    std::vector<double> norm(m, 0.0);
+    for (int i = 0; i < m; ++i)
+        for (int c : J) norm[i] += Bvp[i][c] * Bvp[i][c];
+    std::vector<int> R(m);
+    std::iota(R.begin(), R.end(), 0);
+    std::partial_sort(R.begin(), R.begin() + k, R.end(), [&](int a, int b) { return norm[a] > norm[b]; });
+    R.resize(k);
+    std::sort(R.begin(), R.end());
+    auto W = std::make_shared<Matrix>("eigenspace overlap", k, k);
+    double** Wp = W->pointer(0);
+    for (int a = 0; a < k; ++a)
+        for (int b = 0; b < k; ++b) Wp[a][b] = Bvp[R[a]][J[b]];
+    auto [U, S, VT] = W->svd_temps();
+    W->svd(U, S, VT);
+    const double s_min = S->get(k - 1);
+    if (s_min * s_min < 0.5) return;
+    auto Q = std::make_shared<Matrix>("eigenspace polar", k, k);
+    Q->gemm(true, true, 1.0, VT, U, 0.0);
+    rotate_column_subset(Bvp, m, J, Q->pointer(0)[0]);
+}
+
 }  // anonymous namespace
 
 REKS::REKS(SharedWavefunction ref_wfn, std::shared_ptr<SuperFunctional> func)
@@ -914,10 +978,13 @@ void REKS::guess() {
 
     std::string guess_type = options_.get_str("GUESS");
 
+    // Degenerate-partner alignment in the first full form_G; a REKS source (READ FON guess) is kept as is.
     if (guess_type != "READ" || !guess_Ca_) {
+        partner_align_ = PartnerAlign::Cold;
         HF::guess();
         return;
     }
+    partner_align_ = has_read_fon_guess() ? PartnerAlign::Off : PartnerAlign::Read;
 
     if (print_ && reports(2)) {
         outfile->Printf(
@@ -972,8 +1039,9 @@ void REKS::guess() {
     // the SCF box [margin, 2 - margin]; a column-count mismatch clears that generation's guess.
     if (catalog_.loaded()) {
         const double fon_bnd_margin = fon_bound_margin_;
-        // One entry "n: n_a = 1.970714, n_b = 1.390406" per restored FON set, each value
-        // labelled by its active orbital ("h: h_a = ..." for the hole occupations of a hole geminal).
+        // One report entry "m1: m1_a = 1.970714, m1_b = 1.390406" per restored FON set (generation and
+        // pairing scheme): the occupation of each free active orbital, labelled as in the post-iteration
+        // FON table (a hole geminal reports occupations 2 - h under its n/m label).
         std::vector<std::string> restored;
         auto restore_fon_layer = [&](int s, int gen, SharedMatrix& src) {
             if (!src) return;
@@ -992,11 +1060,18 @@ void REKS::guess() {
             }
             double** Gp = src->pointer(0);
             const bool narrate = reports(2);
-            if (narrate) restored.push_back(chan + ":");
+            std::string entry_label;
             int fv = 0;
             for (int k = 0; k < n; ++k) {
                 const int g = act[k];
                 const int w = sa_cassette_.geminal_width(g);
+                const std::string label =
+                    reks::studio::fon_channel_name(gen, s, sa_cassette_.geminal_templates()[g].scheme);
+                if (narrate && label != entry_label) {
+                    restored.push_back(label + ":");
+                    entry_label = label;
+                    fv = 0;
+                }
                 double sum = 0.0;
                 for (int r = 0; r < w - 1; ++r) {
                     const double f_raw = (r < rows) ? Gp[r][k] : 0.0;
@@ -1009,12 +1084,12 @@ void REKS::guess() {
                     sum += f;
                     if (narrate) {
                         reks::report::append_printf(
-                            restored.back(), "%s %c_%s = %.6f", fv ? "," : "",
-                            sa_cassette_.fon_channel(gen, g, s)[0],
+                            restored.back(), "%s %s_%s = %.6f", fv ? "," : "", label.c_str(),
                             reks::report::orbital_label(sa_cassette_.geminal_orbital(g, r)).c_str(),
-                            f);
+                            sa_cassette_.occupation(g, f));
                         if (clamped)
-                            reks::report::append_printf(restored.back(), " (clamped from %.6f)", f_raw);
+                            reks::report::append_printf(restored.back(), " (clamped from %.6f)",
+                                                        sa_cassette_.occupation(g, f_raw));
                     }
                     ++fv;
                 }
@@ -1400,67 +1475,58 @@ void REKS::finalize() {
                     rp::print_fragment_couplings(pctx, cpl, cassette, n_print);
 
                 // State-summary rows: the Adiabatic states rows of this cassette.
-                if (e_ref.n_cassettes > 1) {
-                    const int spin2 = cassette_spin2(cassette);
-                    const int n_cfg = sir.n_states;
-                    const bool absorption =
-                        tasks.wants(an::kTransitionDipole) && !props.osc_str.empty();
-                    // f_len carries the "*" of the velocity table when that table is printed.
-                    const bool gauge = absorption &&
-                                       (tasks.wants(an::kETdmVel) || tasks.wants(an::kMTdm)) &&
-                                       !props.vel_dipole.empty() && !props.osc_vel.empty();
-                    summary_twins[i] = twin_configurations(cassette, sir);
-                    // First cassette of its spin: the plain root label.
-                    const bool alt = reks::report::state_label(spin2, 0, si_cassette_pos) !=
-                                     reks::report::state_label(spin2, 0);
-                    const bool from_ref = si_cassette_pos == e_ref.K;
-                    for (int k = 0; k < std::min(sir.n_vec, n_print); ++k) {
-                        StateSummaryRow row;
-                        row.E = sir.energies[k];
-                        row.E_low = sir.energies[0];
-                        row.K = si_cassette_pos;
-                        row.k = k;
-                        row.alt = alt;
-                        row.label = reks::report::state_label(spin2, k, si_cassette_pos);
-                        row.spin = reks::report::spin_name(spin2);
-                        if (from_ref && k > 0) {
-                            const double dE = sir.energies[k] - sir.energies[0];
-                            if (dE * pc_hartree2ev >= 5.0e-4)
-                                reks::report::append_printf(row.lambda, "%.1f",
-                                                            1.0e7 / (dE * pc_hartree2wavenumbers));
-                            else
-                                row.lambda = "-";
-                            if (absorption) {
-                                const int idx = reks::si_pair_index(0, k, sir.n_prop);
-                                reks::report::append_printf(row.f_len, "%.5f", props.osc_str[idx]);
-                                if (gauge) {
-                                    row.gauge_flag =
-                                        gauge_mismatch(props.osc_str[idx], props.osc_vel[idx]);
-                                    row.f_len += row.gauge_flag ? " *" : "  ";
-                                }
+                const int spin2 = cassette_spin2(cassette);
+                const int n_cfg = sir.n_states;
+                const bool absorption = tasks.wants(an::kTransitionDipole) && !props.osc_str.empty();
+                // f_len carries the "*" of the velocity table when that table is printed.
+                const bool gauge = absorption && (tasks.wants(an::kETdmVel) || tasks.wants(an::kMTdm)) &&
+                                   !props.vel_dipole.empty() && !props.osc_vel.empty();
+                summary_twins[i] = twin_configurations(cassette, sir);
+                // First cassette of its spin: the plain root label.
+                const bool alt = reks::report::state_label(spin2, 0, si_cassette_pos) !=
+                                 reks::report::state_label(spin2, 0);
+                const bool from_ref = si_cassette_pos == e_ref.K;
+                for (int k = 0; k < std::min(sir.n_vec, n_print); ++k) {
+                    StateSummaryRow row;
+                    row.E = sir.energies[k];
+                    row.E_low = sir.energies[0];
+                    row.K = si_cassette_pos;
+                    row.k = k;
+                    row.alt = alt;
+                    row.label = reks::report::state_label(spin2, k, si_cassette_pos);
+                    row.spin = reks::report::spin_name(spin2);
+                    if (from_ref && k > 0) {
+                        const double dE = sir.energies[k] - sir.energies[0];
+                        if (dE * pc_hartree2ev >= 5.0e-4)
+                            reks::report::append_printf(row.lambda, "%.1f",
+                                                        1.0e7 / (dE * pc_hartree2wavenumbers));
+                        else
+                            row.lambda = "-";
+                        if (absorption) {
+                            const int idx = reks::si_pair_index(0, k, sir.n_prop);
+                            reks::report::append_printf(row.f_len, "%.5f", props.osc_str[idx]);
+                            if (gauge) {
+                                row.gauge_flag = gauge_mismatch(props.osc_str[idx], props.osc_vel[idx]);
+                                row.f_len += row.gauge_flag ? " *" : "  ";
                             }
                         }
-                        const double* wk = wts.data() + static_cast<size_t>(k) * n_cfg;
-                        row.weights.reserve(n_cfg);
-                        for (int j = 0; j < n_cfg; ++j)
-                            row.weights.emplace_back(cassette.K_indices[j], std::max(wk[j], 0.0));
-                        for (int j : reks::report::leading_configurations(
-                                 wk, n_cfg, kSummaryLeadCount, kSummaryLeadFloor / 100.0,
-                                 kSummaryLeadMin / 100.0)) {
-                            const int K_cfg = cassette.K_indices[j];
-                            std::string exc =
-                                reks::report::config_excitation(cassette, K_cfg, active_mo_indices_);
-                            if (exc.empty())
-                                exc = combination_excitation(cassette, K_cfg, spin2,
-                                                             active_mo_indices_);
-                            reks::report::append_printf(
-                                row.lead, "%s%s(%.1f)", row.lead.empty() ? "" : "; ",
-                                reks::report::si_config_name(cassette, K_cfg).c_str(), 100.0 * wk[j]);
-                            if (!exc.empty())
-                                row.lead += " " + with_active_letters(exc, active_mo_indices_);
-                        }
-                        state_summary.push_back(std::move(row));
                     }
+                    const double* wk = wts.data() + static_cast<size_t>(k) * n_cfg;
+                    row.weights.reserve(n_cfg);
+                    for (int j = 0; j < n_cfg; ++j)
+                        row.weights.emplace_back(cassette.K_indices[j], std::max(wk[j], 0.0));
+                    for (int j : reks::report::leading_configurations(wk, n_cfg, kSummaryLeadCount,
+                                                                      kSummaryLeadFloor / 100.0,
+                                                                      kSummaryLeadMin / 100.0)) {
+                        const int K_cfg = cassette.K_indices[j];
+                        std::string exc = reks::report::config_excitation(cassette, K_cfg, active_mo_indices_);
+                        if (exc.empty()) exc = combination_excitation(cassette, K_cfg, spin2, active_mo_indices_);
+                        reks::report::append_printf(row.lead, "%s%s(%.1f)", row.lead.empty() ? "" : "; ",
+                                                    reks::report::si_config_name(cassette, K_cfg).c_str(),
+                                                    100.0 * wk[j]);
+                        if (!exc.empty()) row.lead += " " + with_active_letters(exc, active_mo_indices_);
+                    }
+                    state_summary.push_back(std::move(row));
                 }
             }
 
@@ -1798,7 +1864,7 @@ std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
     std::vector<int> key(n_act, -1);
     if (unit) unit->assign(n_act, -1);
     if (!catalog_.loaded()) return key;
-    const auto& gems = sa_cassette_.geminals_active_gen(0);
+    const auto& gems = sa_cassette_.scf_pairs();
     const auto& layer = sa_fons().layers[0];
     // key = (w * kPatternStride + pattern) * kRankStride + rank; pattern < 2^(kMaxGemOrb - 1).
     constexpr int kRankStride = 64;
@@ -1831,8 +1897,7 @@ std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
 std::vector<char> REKS::same_role_aa_frozen() const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     std::vector<char> frozen(static_cast<size_t>(n_act) * (n_act - 1) / 2, 0);
-    if (frozen.empty() || !catalog_.loaded() || sa_cassette_.geminals_active_gen(0).size() < 2)
-        return frozen;
+    if (frozen.empty() || !catalog_.loaded() || sa_cassette_.scf_pairs().size() < 2) return frozen;
     std::vector<int> unit;
     const auto key = active_role_keys(&unit);
     int r = 0;
@@ -1842,28 +1907,30 @@ std::vector<char> REKS::same_role_aa_frozen() const {
     return frozen;
 }
 
-SharedMatrix REKS::build_uniform_active_fock() const {
+SharedMatrix REKS::build_active_fock(const std::vector<double>& occ) const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     if (n_act == 0 || static_cast<int>(reel_.J_act.size()) != n_act) return nullptr;
 
-    const double q = static_cast<double>(nelectron_ - 2 * Ncore_) / static_cast<double>(n_act);
-    const std::vector<double> w_ab(n_act, q), w_a(n_act, 0.5 * q);
+    // Active slot k carries occ[k] electrons, split evenly over the two spins.
+    std::vector<double> w_a(n_act);
+    for (int k = 0; k < n_act; ++k) w_a[k] = 0.5 * occ[k];
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
 
-    auto F_avg = std::make_shared<Matrix>("F_avg AO", nsopi_, nsopi_);
-    F_avg->copy(h_eff());
-    reks::scf::add_coulomb_pattern(F_avg, reel_, Ncore_, n_act, 2.0, w_ab.data());
-    reks::scf::add_exchange_pattern(F_avg, reel_, Ncore_, n_act, pol, 1.0, w_a.data());
-    return F_avg;
+    auto F = std::make_shared<Matrix>("F active AO", nsopi_, nsopi_);
+    F->copy(h_eff());
+    reks::scf::add_coulomb_pattern(F, reel_, Ncore_, n_act, 2.0, occ.data());
+    reks::scf::add_exchange_pattern(F, reel_, Ncore_, n_act, pol, 1.0, w_a.data());
+    return F;
 }
 
 SharedMatrix REKS::same_role_canonicalizer(std::vector<double>* eigs, double* offdiag_norm) const {
     if (eigs) eigs->clear();
     if (offdiag_norm) *offdiag_norm = 0.0;
     const int n_act = static_cast<int>(active_mo_indices_.size());
-    if (n_act < 2 || !catalog_.loaded() || sa_cassette_.geminals_active_gen(0).size() < 2)
-        return nullptr;
-    auto F_avg = build_uniform_active_fock();
+    if (n_act < 2 || !catalog_.loaded() || sa_cassette_.scf_pairs().size() < 2) return nullptr;
+    // Uniform active occupation q = N_act / n_act.
+    const double q = static_cast<double>(nelectron_ - 2 * Ncore_) / static_cast<double>(n_act);
+    auto F_avg = build_active_fock(std::vector<double>(n_act, q));
     if (!F_avg) return nullptr;
 
     // Role blocks: slots sharing a role key, ascending slot order, in ascending key order.
@@ -1895,6 +1962,12 @@ SharedMatrix REKS::same_role_canonicalizer(std::vector<double>* eigs, double* of
         auto Be = std::make_shared<Vector>("role evals", m);
         B->diagonalize(Bv, Be, ascending);
         double** Bvp = Bv->pointer(0);
+        // Degenerate eigenspace: basis of maximal overlap with the current orbitals carrying it.
+        {
+            std::vector<double> ev(m);
+            for (int c = 0; c < m; ++c) ev[c] = Be->get(c);
+            for (const auto& J : equal_clusters(ev, kDegenerateTol)) align_eigenspace(Bvp, m, J);
+        }
         // Eigenvector c goes to slot best[c], best = argmax_P sum_c Bv[P(c)][c]^2.
         std::vector<int> perm(m), best(m);
         std::iota(perm.begin(), perm.end(), 0);
@@ -1954,6 +2027,199 @@ void REKS::canonicalize_same_role_frame() {
         for (double e : eig_report) outfile->Printf(" %+.6f", e);
         outfile->Printf("\n");
     }
+}
+
+void REKS::align_degenerate_partners() {
+    const int n_act = static_cast<int>(active_mo_indices_.size());
+    if (n_act < 2 || !catalog_.loaded()) return;
+    const int nso = Ca_->rowspi()[0];
+    const int nmo = Ca_->colspi()[0];
+    const int nocc = nelectron_ / 2;
+    const int n_vir = nmo - nocc;
+    if (n_vir < 2) return;
+
+    // partners[x]: the members y != x on the doubly occupied side (MO < nocc) of the SCF pair
+    // (Cassette::scf_pairs) holding active slot x. excluded[j]: MO j is a doublet orbital of a pairing scheme of the
+    // SA pool.
+    std::vector<std::vector<int>> partners(n_act);
+    std::vector<char> excluded(nmo, 0);
+    for (int g : sa_cassette_.geminals_active_gen(0))
+        for (int o : sa_cassette_.doublet_orbitals(sa_cassette_.geminal_templates()[g].scheme))
+            excluded[Ncore_ + o] = 1;
+    for (int g : sa_cassette_.scf_pairs()) {
+        const auto span = sa_cassette_.geminal_orbital_span(g);
+        for (int x : span)
+            for (int y : span)
+                if (y != x && Ncore_ + y < nocc) partners[x].push_back(y);
+    }
+
+    // F_g: KS Fock of the guess determinant, MOs [0, nocc) doubly occupied (alpha density D = C_occ C_occ^T).
+    std::vector<double> occ(n_act, 0.0);
+    for (int k = 0; k < n_act; ++k)
+        if (active_mo_indices_[k] < nocc) occ[k] = 2.0;
+    auto F_g = build_active_fock(occ);
+    if (!F_g) return;
+    double** Cp = Ca_->pointer(0);
+    if (functional_->needs_xc() && rv_potential_) {
+        auto D = std::make_shared<Matrix>("D guess", nsopi_, nsopi_);
+        C_DGEMM('N', 'T', nso, nso, nocc, 1.0, Cp[0], nmo, Cp[0], nmo, 0.0, D->pointer(0)[0], nso);
+        auto V = std::make_shared<Matrix>("V_xc guess", nsopi_, nsopi_);
+        rv_potential_->set_D({D});
+        rv_potential_->compute_V({V});
+        F_g->add(V);
+    }
+
+    // T = F_g C_vir; F_g[i][j] = C_i^T T_j over the virtual MOs [nocc, nmo).
+    auto T = std::make_shared<Matrix>("F_g C_vir", nso, n_vir);
+    double** Tp = T->pointer(0);
+    C_DGEMM('N', 'N', nso, n_vir, nso, 1.0, F_g->pointer(0)[0], nso, &Cp[0][nocc], nmo, 0.0, Tp[0], n_vir);
+    auto f_g = [&](int i, int j) { return C_DDOT(nso, &Cp[0][i], nmo, &Tp[0][j - nocc], n_vir); };
+    std::vector<double> d(n_vir);
+    for (int j = nocc; j < nmo; ++j) d[j - nocc] = f_g(j, j);
+
+    // Degenerate sets: window of tol around each virtual active slot with partners (equal F_g diagonal, zero
+    // F_g coupling, on a cold guess equal eps), windows sharing an MO merged.
+    const bool cold = partner_align_ == PartnerAlign::Cold;
+    double* eps = epsilon_a_->pointer(0);
+    std::vector<std::vector<int>> clusters;
+    for (int s = 0; s < n_act; ++s) {
+        const int a = active_mo_indices_[s];
+        if (a < nocc || partners[s].empty() || excluded[a]) continue;
+        std::vector<int> w;
+        for (int j = nocc; j < nmo; ++j)
+            if (!excluded[j] && std::abs(d[j - nocc] - d[a - nocc]) <= kDegenerateTol &&
+                (j == a || std::abs(f_g(a, j)) <= kDegenerateTol) &&
+                (!cold || std::abs(eps[j] - eps[a]) <= kDegenerateTol))
+                w.push_back(j);
+        if (w.size() < 2) continue;
+        // Listed clusters are disjoint: a cluster merges when it meets the window as built (w0, sorted).
+        const std::vector<int> w0 = w;
+        auto shares = [&](const std::vector<int>& cl) {
+            return std::any_of(cl.begin(), cl.end(),
+                               [&](int j) { return std::binary_search(w0.begin(), w0.end(), j); });
+        };
+        for (auto it = clusters.begin(); it != clusters.end();) {
+            if (shares(*it)) {
+                w.insert(w.end(), it->begin(), it->end());
+                it = clusters.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        std::sort(w.begin(), w.end());
+        w.erase(std::unique(w.begin(), w.end()), w.end());
+        clusters.push_back(std::move(w));
+    }
+    // A set stays when its F_g diagonal (and on a cold guess eps) spans <= tol and F_g couples no pair beyond tol.
+    auto spread = [&](const std::vector<int>& cl, auto value) {
+        double lo = value(cl[0]), hi = lo;
+        for (int j : cl) {
+            lo = std::min(lo, value(j));
+            hi = std::max(hi, value(j));
+        }
+        return hi - lo;
+    };
+    clusters.erase(std::remove_if(clusters.begin(), clusters.end(),
+                                  [&](const std::vector<int>& cl) {
+                                      if (spread(cl, [&](int j) { return d[j - nocc]; }) > kDegenerateTol) return true;
+                                      if (cold && spread(cl, [&](int j) { return eps[j]; }) > kDegenerateTol)
+                                          return true;
+                                      for (size_t i = 0; i < cl.size(); ++i)
+                                          for (size_t j = i + 1; j < cl.size(); ++j)
+                                              if (std::abs(f_g(cl[i], cl[j])) > kDegenerateTol) return true;
+                                      return false;
+                                  }),
+                   clusters.end());
+    if (clusters.empty()) return;
+
+    // ERI MO list L: the active MOs (position = active slot), then the outside cluster MOs (each in one cluster);
+    // lc[c] = positions of cluster c in L.
+    std::vector<int> L(active_mo_indices_);
+    std::vector<std::vector<int>> lc(clusters.size());
+    for (size_t c = 0; c < clusters.size(); ++c)
+        for (int j : clusters[c]) {
+            if (j >= Ncore_ && j < Ncore_ + n_act) {
+                lc[c].push_back(j - Ncore_);
+            } else {
+                lc[c].push_back(static_cast<int>(L.size()));
+                L.push_back(j);
+            }
+        }
+    static const std::vector<int> kNoPartners;
+    auto partners_at = [&](int p) -> const std::vector<int>& { return p < n_act ? partners[p] : kNoPartners; };
+
+    // (y b | y b') tiles for every cluster MO b and partner y of an active cluster member.
+    std::set<std::pair<int, int>> key_set;
+    for (const auto& pc : lc)
+        for (int x : pc)
+            for (int y : partners_at(x))
+                for (int b : pc) key_set.emplace(std::min(y, b), std::max(y, b));
+    const reks::ActiveEriTiles eri =
+        compute_active_mo_eri(L, std::vector<std::pair<int, int>>(key_set.begin(), key_set.end()), nullptr);
+
+    bool rotated = false;
+    for (size_t c = 0; c < clusters.size(); ++c) {
+        const auto& cl = clusters[c];
+        const auto& pc = lc[c];
+        const int k = static_cast<int>(cl.size());
+        // M[x][a][b] = sum_y (y c_a | y c_b) over cluster MOs c_a, c_b and the partners y of x.
+        std::vector<std::vector<double>> M(k, std::vector<double>(k * k, 0.0));
+        for (int x = 0; x < k; ++x)
+            for (int y : partners_at(pc[x]))
+                for (int a = 0; a < k; ++a)
+                    for (int b = 0; b < k; ++b)
+                        M[x][a * k + b] += 0.5 * (eri.at(y, pc[a], y, pc[b]) + eri.at(y, pc[b], y, pc[a]));
+        double k_before = 0.0;
+        for (int x = 0; x < k; ++x) k_before += M[x][x * k + x];
+
+        // Jacobi on f(U) = sum_x (U^T M_x U)[x][x]: f(theta) = const + A cos 2theta + B sin 2theta.
+        std::vector<double> U(k * k, 0.0);
+        for (int a = 0; a < k; ++a) U[a * k + a] = 1.0;
+        bool any = false;
+        for (bool sweep = true; sweep;) {
+            sweep = false;
+            for (int a = 0; a < k; ++a)
+                for (int b = a + 1; b < k; ++b) {
+                    const auto& Ma = M[a];
+                    const auto& Mb = M[b];
+                    const double A = 0.5 * (Ma[a * k + a] - Ma[b * k + b] - Mb[a * k + a] + Mb[b * k + b]);
+                    const double B = Ma[a * k + b] - Mb[a * k + b];
+                    if (std::hypot(A, B) - A <= kExchangeGainTol) continue;
+                    const double theta = 0.5 * std::atan2(B, A);
+                    const double cs = std::cos(theta), sn = std::sin(theta);
+                    // M_x <- G^T M_x G, U <- U G, G = [[c, -s], [s, c]] on (a, b): columns, then rows.
+                    for (auto& Mx : M) {
+                        C_DROT(k, &Mx[a], k, &Mx[b], k, cs, sn);
+                        C_DROT(k, &Mx[a * k], 1, &Mx[b * k], 1, cs, sn);
+                    }
+                    C_DROT(k, &U[a], k, &U[b], k, cs, sn);
+                    sweep = true;
+                    any = true;
+                }
+        }
+        if (!any) continue;
+        double k_after = 0.0;
+        for (int x = 0; x < k; ++x) k_after += M[x][x * k + x];
+
+        // C[:, cl] <- C[:, cl] U; eps[cl] <- diag(U^T diag(eps[cl]) U).
+        rotate_column_subset(Cp, nso, cl, U.data());
+        std::vector<double> row(k, 0.0);
+        for (int b = 0; b < k; ++b)
+            for (int a = 0; a < k; ++a) row[b] += U[a * k + b] * U[a * k + b] * eps[cl[a]];
+        for (int b = 0; b < k; ++b) eps[cl[b]] = row[b];
+        rotated = true;
+        if (print_ && reports(4)) {
+            outfile->Printf("  REKS guess: degenerate partners aligned, MOs");
+            for (int j : cl) outfile->Printf(" %dA", j + 1);
+            outfile->Printf(": sum K %.10f -> %.10f\n", k_before, k_after);
+        }
+    }
+    if (!rotated) return;
+
+    epsilon_b_->copy(*epsilon_a_);
+    // A frozen SI-state polarizer is rebuilt from the aligned orbitals.
+    if (env_state_mode()) env_state_density_ = reks::EnvPolarizerDensity();
+    evaluate_frame();
 }
 
 void REKS::print_orbitals() {
@@ -2067,7 +2333,6 @@ void REKS::print_orbitals() {
         for (const auto& c : cols) all_schemes.push_back(c.scheme);
         std::sort(all_schemes.begin(), all_schemes.end());
         all_schemes.erase(std::unique(all_schemes.begin(), all_schemes.end()), all_schemes.end());
-        const bool multi_scheme = all_schemes.size() > 1;
 
         // Slot-letter partition "(a,f) & ..." for scheme s and its energy-rank
         // twin, pooled over all generations and de-duplicated. A geminal of width
@@ -2106,7 +2371,7 @@ void REKS::print_orbitals() {
             if (partition_strings(all_schemes[0], slots, ranks) > 0)
                 outfile->Printf("        Pairing scheme %d: %s = %s\n\n", all_schemes[0],
                                 slots.c_str(), ranks.c_str());
-        } else if (multi_scheme) {
+        } else if (all_schemes.size() > 1) {
             for (size_t i = 0; i < all_schemes.size(); ++i) {
                 std::string slots, ranks;
                 partition_strings(all_schemes[i], slots, ranks);
@@ -2116,10 +2381,9 @@ void REKS::print_orbitals() {
             outfile->Printf("\n");
         }
 
-        // Cell body "<label> = <fon>"; label carries a scheme index only when
-        // more than one pairing scheme is present.
+        // Cell body "<label> = <fon>", label = FON set with its pairing scheme index (n0_a, m1_b, ...).
         auto make_body = [&](const FonColumn& c, const std::string& orb, double v) {
-            std::string lab = reks::studio::fon_channel_name(c.gen, c.sector, multi_scheme ? c.scheme : -1);
+            std::string lab = reks::studio::fon_channel_name(c.gen, c.sector, c.scheme);
             lab += "_" + orb;
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%s = %9.6f", lab.c_str(), v);
@@ -6759,6 +7023,11 @@ void REKS::form_G() {
 
     evaluate_frame();
 
+    if (partner_align_ != PartnerAlign::Off) {
+        align_degenerate_partners();
+        partner_align_ = PartnerAlign::Off;
+    }
+
     if (reports(4)) {
         reks::report::print_sa_diagnostics(report_frame(), iteration_, trace_);
     }
@@ -7359,8 +7628,7 @@ void REKS::form_C_step(double shift) {
     // A unit is one geminal's active-position orbital indices, so a geminal of any
     // width is one unit.
     std::vector<std::vector<int>> gvb_units;
-    for (int u = 0; u < static_cast<int>(sa_cassette_.geminals_active_gen(0).size()); ++u) {
-        int g = sa_cassette_.geminals_active_gen(0)[u];
+    for (int g : sa_cassette_.scf_pairs()) {
         const auto orbs = sa_cassette_.geminal_orbital_span(g);
         gvb_units.emplace_back(orbs.begin(), orbs.end());
     }
@@ -7653,9 +7921,7 @@ double REKS::compute_E() {
 SharedVector REKS::occupation_a() const {
     SharedVector occ = HF::occupation_a();
     if (reel_.fon_state.empty()) return occ;
-    for (int g : sa_cassette_.geminals_active_gen(0)) {    // gen 0 = n
-        const auto& tpl = sa_cassette_.geminal_templates()[g];
-        if (tpl.scheme != 0) continue;                 // scheme 0 = canonical SCF pairs
+    for (int g : sa_cassette_.scf_pairs()) {
         const int w = sa_cassette_.geminal_width(g);
         for (int k = 0; k < w; ++k)
             occ->set(0, active_mo_indices_[sa_cassette_.geminal_orbital(g, k)],
@@ -7974,7 +8240,7 @@ double REKS::active_pr_min() const {
     return pr_min;
 }
 
-// Geminal delocalization. For an orbital pair (a, b) of one gen-0 geminal, rotated as
+// Geminal delocalization. For an orbital pair (a, b) of one SCF pair (Cassette::scf_pairs), rotated as
 //   a' = cos(th) a + sin(th) b,   b' = -sin(th) a + cos(th) b,
 // the Loewdin IPR of the pair is
 //   IPR_ab(th) = IPR_ab(0) + A (1 - cos 4th) + B sin 4th,
@@ -7983,7 +8249,7 @@ double REKS::active_pr_min() const {
 //   x = (r - A) / (2 r)
 // is 0 at the IPR minimum and 1 at the maximum; a pair with x > 1/2 is rotated by th* = -atan2(B, A) / 4
 // to the minimum. Below r = 64 eps IPR_ab(0) the pair IPR is rotation-invariant to roundoff and the pair
-// is left alone. Jacobi sweeps over the pairs of every gen-0 geminal repeat until a sweep rotates nothing;
+// is left alone. Jacobi sweeps over the pairs of every SCF-pair geminal repeat until a sweep rotates nothing;
 // each rotation lowers the geminal IPR by 2 r x > r.
 bool REKS::geminal_deloc_start() {
     const int n_act = static_cast<int>(active_mo_indices_.size());
@@ -8013,7 +8279,7 @@ bool REKS::geminal_deloc_start() {
     bool rotated = true;
     while (rotated) {
         rotated = false;
-        for (int g : sa_cassette_.geminals_active_gen(0)) {
+        for (int g : sa_cassette_.scf_pairs()) {
             const auto span = sa_cassette_.geminal_orbital_span(g);
             const int w = static_cast<int>(span.size());
             for (int u = 0; u < w; ++u) {

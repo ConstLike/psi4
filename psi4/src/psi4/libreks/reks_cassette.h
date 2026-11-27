@@ -70,6 +70,8 @@ struct Cassette {
     /// gen (gen=0 n, 1 m, 2 u, ...). Only [0, n_generations()) are populated.
     /// The aggregate view; per-sector slots live in sector_gem_active_.
     std::array<std::vector<int>, kMaxGen>  geminals_active_pool_;
+    /// Geminals of geminals_active_pool_[0] that belong to the lowest pairing scheme present; ascending.
+    std::vector<int>           scf_pairs_;
     /// Orbital count (width) of each global geminal slot; generation-independent,
     /// length n_geminals().
     std::vector<int>           geminal_widths;
@@ -252,6 +254,8 @@ struct Cassette {
     const std::vector<int>& geminals_active_gen(int gen) const {
         return geminals_active_pool_[gen];
     }
+    /// Whole-pool generation-0 geminals of the lowest pairing scheme present in the pool, ascending.
+    const std::vector<int>& scf_pairs() const { return scf_pairs_; }
     /// Active geminals of run sector s in generation gen (per-sector view).
     const std::vector<int>& geminals_active(int s, int gen) const {
         return sector_gem_active_[s][gen];

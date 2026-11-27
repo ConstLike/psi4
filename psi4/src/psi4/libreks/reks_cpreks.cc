@@ -536,7 +536,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                                             });
             const std::vector<double>& G_eff = sk.G_eff;
             const bool facet = sk.facet;
-            if (facet)
+            if (facet && report::reports(4))
                 outfile->Printf(
                     "  [GRAD-FON] SA slot (sector %d, gen %d, g %d) on its sum facet: dependent "
                     "n = %.3e, mean dE_SA/dn = %.3e; components on the facet tangent\n",
@@ -547,11 +547,12 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 const int comp = vars[k].comp;
                 switch (sk.kind[k]) {
                     case Kind::Pinned:
-                        outfile->Printf(
-                            "  [GRAD-FON] SA variable (sector %d, gen %d, g %d, comp %d) pinned at "
-                            "n = %.10f (dE_SA/dn = %.3e, d2E_SA/dn2 = %.3e): "
-                            "frozen, no response row\n",
-                            s, gen, g, comp, p[k], G_eff[k], H[k]);
+                        if (report::reports(4))
+                            outfile->Printf(
+                                "  [GRAD-FON] SA variable (sector %d, gen %d, g %d, comp %d) pinned at "
+                                "n = %.10f (dE_SA/dn = %.3e, d2E_SA/dn2 = %.3e): "
+                                "frozen, no response row\n",
+                                s, gen, g, comp, p[k], G_eff[k], H[k]);
                         break;
                     case Kind::Free:
                         if (report::reports(4))

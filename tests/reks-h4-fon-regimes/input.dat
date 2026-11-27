@@ -53,7 +53,7 @@ def reks(solver, regime, extra=None):
     set_num_threads(1)
     set_options({"basis": "6-31g", "reference": "reks", "reks": [4, 4], "reks_m_fon": 1.99999999,
                  "scf_type": "pk", "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8,
-                 "guess": "read", "si_reks_2spin": [0, 2, 4],
+                 "guess": "read", "si_reks_2spin": [0, 2, 4], "si_reks_analysis": ["all"],
                  "si_reks_configs": [[["full"]], [["full"]], [["full"]]], **solvers[solver], **(extra or {})})
     return energy("bhhlyp", restart_file=seed(regime), return_wfn=True)
 

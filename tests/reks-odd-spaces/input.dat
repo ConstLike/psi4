@@ -9,7 +9,8 @@ ref = {                                                                #TEST
     "beh2 g D1": 0.05364665,                                           #TEST
 }                                                                      #TEST
 
-COMMON = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 10, "d_convergence": 7, "maxiter": 200, "dft_grid_name": "sg1"}
+COMMON = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 10, "d_convergence": 7, "maxiter": 200, "dft_grid_name": "sg1",
+          "si_reks_analysis": ["all"]}
 ORB = {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "orbital"}
 CFM = {"reks_use_trah": False, "reks_gvb_diis": True, "reks_diis_formulation": "cfm"}
 TRAH = {"reks_use_trah": True, "reks_gvb_diis": False}

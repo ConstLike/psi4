@@ -60,7 +60,7 @@ def setup(options):
     core.clean_options()
     set_num_threads(1)
     set_options({"reference": "reks", "basis": "6-31g", "scf_type": "pk", "e_convergence": 10,
-                 "d_convergence": 8, "dft_grid_name": "sg1", **options})
+                 "d_convergence": 8, "dft_grid_name": "sg1", "si_reks_analysis": ["all"], **options})
 
 
 # (2,2) H2O HF, GVB-DIIS: SI gradient of S1 (followed) and the S0-S1 nonadiabatic coupling.

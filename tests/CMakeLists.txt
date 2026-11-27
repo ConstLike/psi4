@@ -146,6 +146,8 @@ foreach(test_name aediis-1
                   reks-env-state-refusals
                   reks-env-state-energy
                   reks-env-state-grad
+                  reks-degenerate-pairs
+                  reks-pairing-scheme
                   )
     add_subdirectory(${test_name})
 endforeach()

@@ -73,7 +73,7 @@ def reks(system, X, options, grad=False):
         space = [6, 6]
     set_options({"basis": "6-31g", "reference": "reks", "reks": space, "reks_m_fon": 1.99999999,
                  "scf_type": "pk", "e_convergence": 10, "d_convergence": 9, "guess": "read",
-                 "reks_use_trah": False, "reks_gvb_diis": True, **options})
+                 "reks_use_trah": False, "reks_gvb_diis": True, "si_reks_analysis": ["all"], **options})
     run = gradient if grad else energy
     return run("hf", restart_file=restart, return_wfn=True)
 

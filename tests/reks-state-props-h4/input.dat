@@ -31,6 +31,7 @@ def case_hf_h4_44_ff_dipole():
         "basis": "6-31g(d)",
         "scf_type": "pk",
         "reference": "reks",
+        "si_reks_analysis": ["all"],
         "df_scf_guess": False,
         "maxiter": 400,
         "e_convergence": 1e-11,

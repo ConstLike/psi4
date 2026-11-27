@@ -1929,8 +1929,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             with properties or an ordered root. -*/
         options.add_int("SI_REKS_PRINT_STATES", 5);
         /*- SI state-property blocks to compute, print and store (psi4
-            property-task style). Absent: every block below except MULTIPOLE(n)
-            orders above 2. [] : the standard set TRANSITION_DIPOLE and
+            property-task style). Absent: every block below except DIPOLE,
+            QUADRUPOLE, TRANSITION_QUADRUPOLE, TRANSITION_CHARGES, MAYER_INDICES,
+            WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON and MULTIPOLE(n) orders
+            above 2.
+            [] : the standard set TRANSITION_DIPOLE and
             NO_OCCUPATIONS. A list: the standard set plus the listed names
             (case-insensitive). A block not selected is neither computed,
             printed nor stored. Names: DIPOLE (SSR PERMANENT DIPOLES, SSR

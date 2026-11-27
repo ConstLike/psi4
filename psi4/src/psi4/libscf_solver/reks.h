@@ -120,7 +120,7 @@ class REKS : public HF {
     int si_print_states_ = 5;
 
     /// SI_REKS_ANALYSIS: the state-property blocks computed, printed and stored.
-    reks::analysis::Request si_analysis_ = reks::analysis::all_tasks();
+    reks::analysis::Request si_analysis_ = reks::analysis::default_tasks();
 
     /// REKS_MOLDEN_FOR: the Molden file families written under MOLDEN_WRITE.
     reks::analysis::MoldenRequest molden_for_{};
@@ -787,27 +787,41 @@ class REKS : public HF {
     double compute_full_gradient_norm(SharedMatrix F_gen, const std::vector<char>& frozen = {},
                                       reks::GradientBlocks* blocks = nullptr) const;
 
-    /// Role of every active slot: role_key[k] = (width, r) of the gen-0 geminal holding slot k,
-    /// r = rank of its SA occupation inside that geminal (0 = highest occupancy); -1 for a slot
-    /// outside every open geminal. Two slots share a role when their keys are equal.
-    /// unit, if non-null, receives the open-geminal index of every slot (-1 outside).
+    /// Role of every active slot: role_key[k] = (width, r) of the SCF pair (Cassette::scf_pairs)
+    /// holding slot k, r = rank of its SA occupation inside that geminal (0 = highest occupancy); -1 for
+    /// a slot outside every SCF pair. Two slots share a role when their keys are equal.
+    /// unit, if non-null, receives the SCF-pair index of every slot (-1 outside).
     std::vector<int> active_role_keys(std::vector<int>* unit = nullptr) const;
 
     /// Same-role inter-geminal rotations over the active i<j packing: 1 for a pair of slots
     /// with equal role keys in two different geminals. Length n_act*(n_act-1)/2, all zero
-    /// below two open geminals.
+    /// below two SCF pairs.
     std::vector<char> same_role_aa_frozen() const;
 
-    /// AO Fock of the uniform active density, invariant under every active-active rotation:
-    ///   F_avg = h + J[2 D_core + q sum_k D_k] - x K[D_core + (q/2) sum_k D_k],  q = N_act / n_act
-    /// from the reel J/K cache (no JK build). Null when that cache is absent.
-    SharedMatrix build_uniform_active_fock() const;
+    /// AO Fock of the active occupations occ_k over the active slots k:
+    ///   F = h + J[2 D_core + sum_k occ_k D_k] - x K[D_core + sum_k (occ_k/2) D_k]
+    /// from the reel J/K cache (no JK build). Null when that cache is absent. occ_k = N_act / n_act
+    /// gives the Fock of the uniform active density, invariant under every active-active rotation.
+    SharedMatrix build_active_fock(const std::vector<double>& occ) const;
 
-    /// Active-space rotation V: identity outside the role blocks, eigenvectors of the active
-    /// block of build_uniform_active_fock() inside every role block, each eigenvector placed in
-    /// the slot of largest overlap, positive diagonal. Null below two open geminals or without
-    /// the reel J/K cache. eigs / offdiag_norm receive the role-block eigenvalues and the
-    /// Frobenius norm of the role blocks' off-diagonal part.
+    /// Inside every degenerate set of virtual-class MOs (diagonal of the KS Fock F_g of the guess
+    /// determinant, MOs [0, nelectron/2) doubly occupied) that holds an active slot x with partners,
+    /// rotates the set to maximal sum_x sum_y K(y, x); y runs over the members of the SCF-pair
+    /// geminal holding x on the doubly occupied side. Doublet orbitals stay out of every set.
+    /// Re-evaluates the frame when any set rotated.
+    void align_degenerate_partners();
+
+    /// Guess kind that triggers align_degenerate_partners() at the first full form_G;
+    /// Off = no alignment pending.
+    enum class PartnerAlign { Off, Read, Cold };
+    PartnerAlign partner_align_ = PartnerAlign::Off;
+
+    /// Active-space rotation V: identity outside the role blocks; inside every role block the
+    /// eigenvectors of the active block of build_active_fock(q = N_act / n_act) (a degenerate
+    /// eigenspace in its basis closest to the current orbitals), each placed in the slot of
+    /// largest overlap, positive diagonal. Null below two open geminals or without the reel J/K
+    /// cache. eigs / offdiag_norm receive the role-block eigenvalues and the Frobenius norm of
+    /// the role blocks' off-diagonal part.
     SharedMatrix same_role_canonicalizer(std::vector<double>* eigs = nullptr,
                                          double* offdiag_norm = nullptr) const;
 
@@ -820,7 +834,7 @@ class REKS : public HF {
     /// diagonals of the Newton denominators over all nmo MOs (reel_.curv_diag).
     bool want_curvature_diagonals() const { return use_gvb_diis_; }
 
-    /// Const snapshot of the SCF state read by the reks::report printers.
+    /// Const snapshot of the SCF state for reks::report.
     reks::report::ReportFrame report_frame() const;
 
     /// READ-guess FON channel bypassing the reks_common_init reset of reel_.fon_state
@@ -1130,6 +1144,9 @@ class REKS : public HF {
     /// Active accelerators of this SCF iteration, in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN"};
     /// empty at iter<=0.
     [[nodiscard]] std::vector<std::string> iteration_labels() const override;
+
+    /// REKS occupations are the FONs of the SA ensemble; the Aufbau occupation is bookkeeping only.
+    [[nodiscard]] bool aufbau_occupation_reported() const override { return false; }
 
     /// Asymmetric generalized Fock for orbital gradient G[i,a] = 2*(F_gen[i,a]-F_gen[a,i]):
     ///   F_gen[p,q] = sum_L C_L * (n_alpha_L[p] * Fa_L[p,q] + n_beta_L[p] * Fb_L[p,q]).

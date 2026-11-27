@@ -104,10 +104,11 @@ struct Request {
     bool any() const;
 };
 
-/// Every block, no moments above order 2: the request of an absent SI_REKS_ANALYSIS.
-Request all_tasks();
+/// Request of an absent SI_REKS_ANALYSIS: every block except DIPOLE, QUADRUPOLE, TRANSITION_QUADRUPOLE,
+/// TRANSITION_CHARGES, MAYER_INDICES, WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON and moments above order 2.
+Request default_tasks();
 
-/// SI_REKS_ANALYSIS of options: absent -> all_tasks(); [] -> {TRANSITION_DIPOLE,
+/// SI_REKS_ANALYSIS of options: absent -> default_tasks(); [] -> {TRANSITION_DIPOLE,
 /// NO_OCCUPATIONS}; a list -> that standard set plus the listed names (case-insensitive,
 /// ALL = every block, MULTIPOLE(n) with n >= 1). An unknown name is an input error.
 Request parse(Options& options);
