@@ -1,5 +1,6 @@
 #! REKS(4,4) with the SA pool of pairing scheme 1 (PPS2 + OSS3 + OSS4, pairs (a,c),(b,d)) and the last two active
-#! orbitals swapped gives the same solution as scheme 0 (PPS1 + OSS1 + OSS2, pairs (a,d),(b,c)): H4 GVB-DIIS, TRAH; N2.
+#! orbitals swapped gives the same solution as scheme 0 (PPS1 + OSS1 + OSS2, pairs (a,d),(b,c)): H4 GVB-DIIS, TRAH; N2;
+#! H4 HF SI energies, S0/S1 gradients, S0-S1 NAC and W_PPS.
 
 import numpy as np
 
@@ -79,6 +80,22 @@ def check_schemes(mol, solver, seed):
     compare_values(lag0, lag1, 6, f"{tag}: |Lagrangians| scheme 1 = scheme 0")  #TEST
 
 
+def reks_si(scheme):
+    pool, window = schemes[scheme]
+    set_options({"reference": "rks", "guess": "sad"})
+    _, rks = energy("bhhlyp", return_wfn=True)
+    rks.to_file("seed")
+    set_options(solvers["GVB-DIIS"])
+    set_options({"reference": "reks", "reks": [4, 4], "guess": "read", "sa_reks_configs": pool,
+                 "guess_active_window": window, "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]]})
+    _, wfn = gradient("hf", dertype=1, restart_file="seed.npy", return_wfn=True)
+    out = {k: np.array(wfn.array_variable(k).np) for k in
+           ("SSR ENERGIES", "SSR ROOT 0 GRADIENT CASSETTE 0", "SSR ROOT 1 GRADIENT CASSETTE 0", "SSR NAC 0 1 CASSETTE 0")}
+    out["W_PPS"] = wfn.scalar_variable("REKS W_PPS")
+    clean()
+    return out
+
+
 activate(h4)
 for solver in ("GVB-DIIS", "TRAH"):
     check_schemes("H4", solver, (0.0, 0.0))
@@ -86,3 +103,13 @@ for solver in ("GVB-DIIS", "TRAH"):
 activate(n2)
 for seed in ((0.0, 0.0), (0.3, 1.1)):
     check_schemes("N2", "GVB-DIIS", seed)
+
+# HF: the SI states, their gradients and the NAC of the scheme-1 SCF equal those of scheme 0.
+activate(h4)
+si0, si1 = reks_si(0), reks_si(1)
+compare_values(si0["SSR ENERGIES"], si1["SSR ENERGIES"], 8, "H4 HF: SI energies scheme 1 = scheme 0")  #TEST
+for k in ("SSR ROOT 0 GRADIENT CASSETTE 0", "SSR ROOT 1 GRADIENT CASSETTE 0"):
+    compare_values(si0[k], si1[k], 8, f"H4 HF: {k} scheme 1 = scheme 0")  #TEST
+nac0, nac1 = si0["SSR NAC 0 1 CASSETTE 0"], si1["SSR NAC 0 1 CASSETTE 0"]
+compare_values(nac0, nac1 if np.dot(nac0.ravel(), nac1.ravel()) > 0 else -nac1, 8, "H4 HF: NAC 0-1 scheme 1 = scheme 0")  #TEST
+compare_values(si0["W_PPS"], si1["W_PPS"], 12, "H4 HF: W_PPS scheme 1 = scheme 0")  #TEST
