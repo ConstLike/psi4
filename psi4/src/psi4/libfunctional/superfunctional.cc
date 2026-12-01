@@ -733,7 +733,6 @@ std::map<std::string, SharedVector>& SuperFunctional::compute_functional(
             UKS_vals["GAMMA_BB"] = UKS_vals["GAMMA_AA"];
         }
 
-        auto temp = UKS->compute_functional(UKS_vals, npoints);
         values_ = std::move(UKS->compute_functional(UKS_vals, npoints));
 
         // Now we take the magic triplet combinations.
