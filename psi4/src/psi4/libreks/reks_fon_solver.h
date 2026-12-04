@@ -38,7 +38,6 @@
 #include <functional>
 #include <cmath>
 #include <algorithm>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -49,12 +48,14 @@ namespace reks {
 /// point internally before evaluating; the solver holds no FON state.
 struct FONObjective {
     int ndim;
-    std::function<double(const std::vector<double>&)> energy;
+    /// Returns E(x) and sets B >= |fl(E(x)) - E(x)|, the running error bound
+    /// (Higham, N. J. Accuracy and Stability of Numerical Algorithms, 2nd ed.; SIAM, 2002, Sec. 3.3):
+    /// for E = sum_k t_k summed in order with partial sums s_k, unit roundoff u,
+    ///   B = u [ sum_k |s_k| + sum_k (1 + p_k) |t_k| ],
+    /// p_k a bound on the rounding depth of the x-dependent factor of t_k.
+    std::function<double(const std::vector<double>&, double& B)> energy;
     std::function<std::vector<double>(const std::vector<double>&)> gradient;
     std::function<std::vector<double>(const std::vector<double>&)> hessian;
-    /// Magnitude S(x) whose eps-multiple bounds the rounding of energy(x): for E = sum_t e_t,
-    /// S = sum_t |e_t|. Unset: S = max(1, |E|).
-    std::function<double(const std::vector<double>&)> energy_scale;
 };
 
 struct MicroSolverIterInfo {
@@ -188,11 +189,15 @@ struct MicroSolverConfig {
 struct MicroSolverResult {
     std::vector<double> fon;
     double energy = 0.0;
-    double residual = 0.0;   ///< KKT residual at the last gradient evaluation
+    double energy_error = 0.0;  ///< rounding bound B of FONObjective::energy at fon
+    double residual = 0.0;      ///< KKT residual at the last gradient evaluation
     bool converged = false;
     int nr_iterations = 0;
     std::vector<MicroSolverIterInfo> history;  ///< populated if cfg.collect_history
 };
+
+/// E_c lies below E_w beyond the rounding bounds B_c, B_w of the two evaluations.
+inline bool lower_beyond_noise(double E_c, double B_c, double E_w, double B_w) { return E_c < E_w - (B_w + B_c); }
 
 /// Projected Newton minimizer of a FON energy over the product P of the
 /// per-geminal blocks P_b = { x_i >= lb_i, sum_i x_i <= budget_b } (two-metric
@@ -215,30 +220,20 @@ struct MicroSolverResult {
 ///      facet with sum_F d > 0) joins W and d is recomputed on the smaller face.
 ///   4. Projected full step s = P(x + d) - x. Converged when ||s|| <= convergence_tol:
 ///      the residual test alone is unreachable in a stiff direction (H ~ 1e6 at the
-///      n = 2 cap puts the minimum within 1e-16 of x at |g| = 1e-10). When the
-///      predicted change g^T s is below the resolution of E, 10 eps S(x)
-///      (FONObjective::energy_scale), the step is taken as is: Newton converges on the
-///      analytic gradient where an energy comparison is noise.
-///   5. Otherwise Armijo backtracking along the projection arc x(a) = P(x + a d),
-///      a = 1, 1/2, 1/4, ...:  E(x(a)) <= E(x) + c g^T (x(a) - x), c = 1e-4. Facets
-///      d crosses at a < 1 are entered exactly by the projection, so the next
-///      iteration sees them active.
+///      n = 2 cap puts the minimum within 1e-16 of x at |g| = 1e-10).
+///   5. Backtracking along the projection arc x(a) = P(x + a d), a = 1, 1/2, 1/4, ...;
+///      trial x_t = x(a), E_t = E(x_t), B, B_t = rounding bounds of FONObjective::energy at x, x_t,
+///      dE_lin = g^T (x_t - x), c = kArmijo. The trial is accepted iff
+///        E_t <= E + c dE_lin                                         (Armijo), or
+///        |dE_lin| (1/2 - c) <= B + B_t  and  E_t <= E + B + B_t      (noise band).
+///      On a locally quadratic E a Newton trial lowers E by |dE_lin|/2, so Armijo is
+///      resolved above rounding once |dE_lin| (1/2 - c) > B + B_t; below that the trial
+///      is taken unless E rose by more than B + B_t.
 ///
 /// An iteration whose line search finds no acceptable step, and the iteration cap,
 /// return converged = false.
 class FONMicroSolver {
 public:
-    /// Predicted |dE| below kEnergyResolution * eps * S(x) is not resolvable by an
-    /// energy comparison.
-    static constexpr double kEnergyResolution = 10.0;
-
-    /// kEnergyResolution * eps * S(x), E = obj.energy(x);
-    /// S = obj.energy_scale(x) if set, else max(1, |E|).
-    static double energy_resolution(const FONObjective& obj, const std::vector<double>& x, double E) {
-        const double scale = obj.energy_scale ? obj.energy_scale(x) : std::max(1.0, std::abs(E));
-        return kEnergyResolution * std::numeric_limits<double>::epsilon() * scale;
-    }
-
     explicit FONMicroSolver(int ndim) : ndim_(ndim) {}
 
     MicroSolverResult solve(const FONObjective& obj,
@@ -258,11 +253,31 @@ public:
         project_fon_blocks(result.fon, blocks);
         std::vector<double>& x = result.fon;
 
-        double E = obj.energy(x);
-        result.energy = E;
+        double B = 0.0;
+        double E = obj.energy(x, B);
+        auto finish = [&](bool conv, int it) -> MicroSolverResult {
+            result.energy = E;
+            result.energy_error = B;
+            result.converged = conv;
+            result.nr_iterations = it;
+            return std::move(result);
+        };
 
         std::vector<double> y(ndim_), d(ndim_), x_trial(ndim_), g, H;
         std::vector<char> frozen(ndim_), sum_on(nb);
+        // x_trial = P(x + a d); dE_lin = g^T (x_trial - x), sq = ||x_trial - x||^2.
+        double dE_lin = 0.0, sq = 0.0;
+        auto trial = [&](double a) {
+            for (int i = 0; i < ndim_; ++i) x_trial[i] = x[i] + a * d[i];
+            project_fon_blocks(x_trial, blocks);
+            dE_lin = 0.0;
+            sq = 0.0;
+            for (int i = 0; i < ndim_; ++i) {
+                const double s = x_trial[i] - x[i];
+                dE_lin += g[i] * s;
+                sq += s * s;
+            }
+        };
 
         for (int iter = 0; iter < cfg.max_nr_iter; ++iter) {
             g = obj.gradient(x);
@@ -270,12 +285,7 @@ public:
             const double r = fon_projected_step(x, g, blocks, y);
             result.residual = r;
 
-            if (cfg.gradient_tol > 0.0 && r < cfg.gradient_tol) {
-                result.energy = E;
-                result.converged = true;
-                result.nr_iterations = iter;
-                return result;
-            }
+            if (cfg.gradient_tol > 0.0 && r < cfg.gradient_tol) return finish(true, iter);
 
             // Hessian only needed for the Newton step; skip it on the converged iter.
             H = obj.hessian(x);
@@ -293,63 +303,29 @@ public:
                 }
             }
 
-            // Projected full step: the step test, and the energy-resolution test.
-            for (int i = 0; i < ndim_; ++i) x_trial[i] = x[i] + d[i];
-            project_fon_blocks(x_trial, blocks);
-            double dE_full = 0.0, sq_full = 0.0;
-            for (int i = 0; i < ndim_; ++i) {
-                const double s = x_trial[i] - x[i];
-                dE_full += g[i] * s;
-                sq_full += s * s;
-            }
-            const double step_full = std::sqrt(sq_full);
-            if (cfg.convergence_tol > 0.0 && step_full <= cfg.convergence_tol) {
-                result.energy = E;
-                result.converged = true;
-                result.nr_iterations = iter;
-                return result;
-            }
-            const double dE_res = energy_resolution(obj, x, E);
+            trial(1.0);
+            if (cfg.convergence_tol > 0.0 && std::sqrt(sq) <= cfg.convergence_tol) return finish(true, iter);
 
-            double step_norm = step_full;
-            if (std::abs(dE_full) < dE_res) {
-                E = obj.energy(x_trial);
-            } else {
-                // Armijo backtracking along the projection arc; ls = 0 is the full step.
-                bool accepted = false;
-                double alpha = 1.0;
-                double dE_lin = dE_full, sq = sq_full;
-                for (int ls = 0; ls < cfg.max_ls_iter; ++ls) {
-                    if (ls > 0) {
-                        alpha *= 0.5;
-                        dE_lin = 0.0;
-                        sq = 0.0;
-                        for (int i = 0; i < ndim_; ++i) {
-                            x_trial[i] = x[i] + alpha * d[i];
-                        }
-                        project_fon_blocks(x_trial, blocks);
-                        for (int i = 0; i < ndim_; ++i) {
-                            const double s = x_trial[i] - x[i];
-                            dE_lin += g[i] * s;
-                            sq += s * s;
-                        }
-                    }
-                    if (sq == 0.0) continue;
-                    const double E_trial = obj.energy(x_trial);
-                    if (E_trial <= E + kArmijo * dE_lin) {
-                        accepted = true;
-                        step_norm = std::sqrt(sq);
-                        E = E_trial;
-                        break;
-                    }
-                }
-                if (!accepted) {
-                    result.energy = E;
-                    result.converged = false;
-                    result.nr_iterations = iter + 1;
-                    return result;
+            // Backtracking a = 2^-ls (ls = 0: the full step); accept
+            //   E_t <= E + c g.s   or   ( |g.s| (1/2 - c) <= B + B_t  and  E_t <= E + B + B_t ).
+            bool accepted = false;
+            double alpha = 1.0, step_norm = 0.0;
+            for (int ls = 0; ls < cfg.max_ls_iter; ++ls) {
+                if (ls > 0) trial(alpha *= 0.5);
+                if (sq == 0.0) continue;
+                double B_t = 0.0;
+                const double E_t = obj.energy(x_trial, B_t);
+                const double noise = B + B_t;
+                if (E_t <= E + kArmijo * dE_lin ||
+                    (std::abs(dE_lin) * (0.5 - kArmijo) <= noise && E_t <= E + noise)) {
+                    accepted = true;
+                    step_norm = std::sqrt(sq);
+                    E = E_t;
+                    B = B_t;
+                    break;
                 }
             }
+            if (!accepted) return finish(false, iter + 1);
             x.swap(x_trial);
 
             if (cfg.collect_history) {
@@ -363,10 +339,7 @@ public:
             }
         }
 
-        result.energy = E;
-        result.converged = false;
-        result.nr_iterations = cfg.max_nr_iter;
-        return result;
+        return finish(false, cfg.max_nr_iter);
     }
 
 private:

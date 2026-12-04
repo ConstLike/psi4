@@ -141,6 +141,9 @@ struct Cassette {
                                      int gen_j, int g_j, int c_j,
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
+    /// P(margin) = fixed + per_log |ln margin| of the WeightDepth over the weight terms of K_indices:
+    /// |fl(C_L(K)) - C_L(K)| <= P u |C_L(K)| for K in K_indices at occupations >= margin.
+    double weight_rounding_depth(double margin) const;
 
     /// Shared determinants of the cassette's sector, held by determinant (see SharedDets):
     /// a holder names the config expanding over d (run K) together with the term carrying
@@ -342,6 +345,8 @@ struct Cassette {
     std::shared_ptr<MissCache> miss_;
     /// Block-evaluator pools of every shelf file.
     std::vector<BlockPools> file_pools_;
+    /// WeightDepth over the weight terms of the records.
+    WeightDepth weight_depth_;
 
     friend Cassette make_cassette(Catalog, std::vector<int>, std::vector<double>,
                                   CassetteRole, std::vector<Microstate>,

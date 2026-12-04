@@ -48,33 +48,46 @@ namespace reks {
 namespace {
 
 // Run sector s's partial SA energy at a trial FON snapshot, over all generations
-// the snapshot carries:
+// the snapshot carries, and its rounding bound B:
 //   E = sum_L C_L E_L,  C_L = sum_{K in sector s} w_K C_L^(K)(fons)
+//   B = u [ sum_L |s_L| + p1 A ],  A = sum_K |w_K| sum_L |C_L^(K) E_L|
+// u = unit roundoff, s_L = partial sums of E, p1 = rounding depth of C_L E_L. A is taken per
+// config (|w_K C_L^(K)|), not per |C_L|, since configs cancel in C_L but their rounding stays.
+// Extra determinants are fixed in x and add no A term.
 double geminal_target_energy(int s,
                              const studio::Cassette& sa_cassette,
                              const studio::FONSnapshot& fons,
                              const std::vector<double>& E_L,
+                             double p1,
                              std::vector<double>& C_K_buf,
-                             std::vector<double>& C_L_buf) {
+                             std::vector<double>& C_L_buf,
+                             double& B) {
     const int n_micro = static_cast<int>(E_L.size());
     const auto& positions = sa_cassette.sector_config_positions(s);
 
     if (static_cast<int>(C_K_buf.size()) < n_micro) C_K_buf.resize(n_micro);
     C_L_buf.assign(n_micro, 0.0);
+    double A = 0.0;
     for (int pos : positions) {
         const int    K   = sa_cassette.K_indices[pos];
         const double w_K = sa_cassette.K_weights[pos];
         sa_cassette.compute_C_L(K, fons, C_K_buf);
-        for (int L : sa_cassette.config_dep(K).microstate_writes)
+        double a = 0.0;
+        for (int L : sa_cassette.config_dep(K).microstate_writes) {
             C_L_buf[L] += w_K * C_K_buf[L];
+            a += std::abs(C_K_buf[L] * E_L[L]);
+        }
+        A += std::abs(w_K) * a;
     }
     const int n_catalog = sa_cassette.n_catalog_microstates();
     const int n_extra   = sa_cassette.n_extra_microstates();
     for (int e = 0; e < n_extra; ++e)
         C_L_buf[n_catalog + e] = sa_cassette.extra_weights[e];
-    double E = 0.0;
-    for (int L : sa_cassette.microstates_active) E += C_L_buf[L] * E_L[L];
-    return E;
+    RunningSum sum;
+    for (int L : sa_cassette.microstates_active) sum.add(C_L_buf[L] * E_L[L], 0.0);
+    sum.R += p1 * A;
+    B = sum.bound();
+    return sum.E;
 }
 
 // Weight-derivative sweep cached at its trial point x.
@@ -91,7 +104,8 @@ build_geminal_objective(int s,
                         int gen,
                         const studio::Cassette& sa_cassette,
                         std::shared_ptr<studio::FONSnapshot> snap,
-                        const std::vector<double>& E_L) {
+                        const std::vector<double>& E_L,
+                        double margin) {
     FONObjective obj;
     obj.ndim = n_free_fon_dofs(s, gen, sa_cassette);
 
@@ -100,6 +114,10 @@ build_geminal_objective(int s,
     const int n_micro = sa_cassette.n_catalog_microstates();
     auto C_K_buf = std::make_shared<std::vector<double>>(n_micro);
     auto C_L_buf = std::make_shared<std::vector<double>>(n_micro);
+    // p1 = 1 (product C_L E_L) + P (depth of C_L^(K) and w_K C_L^(K)) + n_K (sum over the
+    // n_K configs of sector s).
+    const double p1 = 1.0 + sa_cassette.weight_rounding_depth(margin) +
+                      static_cast<double>(sa_cassette.sector_config_positions(s).size());
 
     // x holds only the free occupations of run sector s; the last occupation of
     // each active geminal is dependent: n_{w-1} = 2 - sum_{c < w-1} n_c.
@@ -120,10 +138,10 @@ build_geminal_objective(int s,
 
     // energy, gradient, hessian evaluate the same sector-s partial SA energy;
     // extras are a FON-independent offset, omitted from gradient/hessian.
-    obj.energy = [snap, &sa_cassette, &E_L, write, s, C_K_buf, C_L_buf]
-                 (const std::vector<double>& x) {
+    obj.energy = [snap, &sa_cassette, &E_L, write, s, p1, C_K_buf, C_L_buf]
+                 (const std::vector<double>& x, double& B) {
         write(x);
-        return geminal_target_energy(s, sa_cassette, *snap, E_L, *C_K_buf, *C_L_buf);
+        return geminal_target_energy(s, sa_cassette, *snap, E_L, p1, *C_K_buf, *C_L_buf, B);
     };
     obj.gradient = [&sa_cassette, &E_L, write, sweep]
                    (const std::vector<double>& x) {

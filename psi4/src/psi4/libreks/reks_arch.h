@@ -504,6 +504,20 @@ inline Term load_term(const BlockPools& bp, int64_t t) {
                 static_cast<int>(bp.term_window[w + 1] - lo)};
 }
 
+/// Rounding depth of one weight C = coeff prod_f phi_f (eval_weight), u the unit roundoff; to first
+/// order in u: |fl(C) - C| <= p u |C| with
+///   p = fon_n + 1 + sum_radical ((w - 1)/2 + 1) + sum_interp (w + 2 |ln x|),
+/// w the factor's window, x = prod of its occupations; for occupations >= margin (margin < 1/2) and
+/// x <= 1 (f_interp), |ln x| <= w |ln margin|. Over a set of terms
+///   fixed = max (fon_n + 1 + sum_radical ((w - 1)/2 + 1) + sum_interp w),  per_log = max sum_interp 2 w,
+/// and P(margin) = fixed + per_log |ln margin| >= p of every term.
+/// Not covered: the rounding of a wide geminal's dependent occupation n_{w-1} = 2 - sum of its free
+/// ones (write_free_fons), whose effect on E scales with the multiplier of the sum facet.
+struct WeightDepth {
+    double fixed   = 0.0;
+    double per_log = 0.0;
+};
+
 /// Allocator whose resize leaves new elements default-initialised (no zero fill), so the pages
 /// are first touched by the threads that later write them. Storage is aligned to kCacheLine bytes.
 template <class T>

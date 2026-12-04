@@ -59,7 +59,8 @@ std::vector<double> fon_init_from_ci(int s,
 /// order -- the free occupations of geminals_active(s, gen)[0], then the next
 /// geminal's -- and each geminal's dependent occupation is written from its own
 /// free ones into snap->layers[gen][g]. The energy is sector s's partial SA
-/// energy; snap must carry sector s's own FON state.
+/// energy; snap must carry sector s's own FON state. Its out-parameter B bounds its rounding
+/// for occupations >= margin (Cassette::weight_rounding_depth).
 /// Precondition: sa_cassette, E_L must outlive the returned objective (captured
 /// by reference); snap must outlive it (shared).
 FONObjective
@@ -67,7 +68,8 @@ build_geminal_objective(int                                s,
                         int                                gen,
                         const studio::Cassette&              sa_cassette,
                         std::shared_ptr<studio::FONSnapshot> snap,
-                        const std::vector<double>&         E_L);
+                        const std::vector<double>&         E_L,
+                        double                             margin);
 
 }  // namespace reks
 }  // namespace psi

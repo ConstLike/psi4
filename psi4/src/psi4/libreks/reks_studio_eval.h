@@ -187,6 +187,29 @@ inline void eval_weight(const BlockPools& bp, int64_t cell_off, int cell_n, cons
     }
 }
 
+// depth := max(depth, WeightDepth of the terms of a weight row), the factors read as eval_weight reads them.
+inline void raise_weight_depth(const BlockPools& bp, int64_t cell_off, int cell_n, WeightDepth& depth) {
+    for (int c = 0; c < cell_n; ++c) {
+        const Cell cell = load_cell(bp, cell_off + c);
+        for (int t = 0; t < cell.term_n; ++t) {
+            const Term tm = load_term(bp, cell.term_off + t);
+            double fixed = tm.fon_n + 1.0, per_log = 0.0;
+            for (int i = 0; i < tm.fon_n; ++i) {
+                const OccupationFactor& f = bp.factor[bp.diag_factor_ref[tm.fon_off + i]];
+                const double w = f.window_n;
+                if (f.kind == kFactorRadical) {
+                    fixed += 0.5 * (w - 1.0) + 1.0;
+                } else if (f.kind == kFactorInterp) {
+                    fixed += w;
+                    per_log += 2.0 * w;
+                }
+            }
+            depth.fixed   = std::max(depth.fixed, fixed);
+            depth.per_log = std::max(depth.per_log, per_log);
+        }
+    }
+}
+
 // Weight-derivative kernels below. The differentiation variable x is one free FON DOF
 // (gen, g, comp): occupation comp of geminal slot g, whose last occupation is dependent,
 // n_{width-1} = 2 - sum of the free ones. Each derivative is a Leibniz product rule over

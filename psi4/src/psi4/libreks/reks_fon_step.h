@@ -134,7 +134,7 @@ struct FonStepContext {
 /// (the block's FON on entry) and the start set above; an unconverged solve is no candidate. The key
 /// of a block minimum is (b, E), b = 1 for a boundary result at the first call and 0 otherwise; a
 /// pattern replaces the kept one when its key is lexicographically lower, at equal b by more than the
-/// micro solver's energy resolution. Coordinate sweeps over the wide geminals repeat until a sweep
+/// sum of the two minima's energy_error bounds (lower_beyond_noise). Coordinate sweeps over the wide geminals repeat until a sweep
 /// changes no pattern; the block continues from the winner's (s, n). A sweep that ends at the entry
 /// pattern keeps the step's own minimum. Generations >= 1 are not solved at the first call and get
 /// no choice there.
@@ -171,7 +171,7 @@ class FonStep {
         std::vector<double> fon;
         double E = std::numeric_limits<double>::infinity();
         int b = 0;
-        double dE_res = 0.0;  ///< energy resolution of the objective at fon
+        double energy_error = 0.0;  ///< rounding bound B of FONObjective::energy at fon
         int start = -1;       ///< index of the start it came from
         int nr_iterations = 0;
         bool found() const { return !fon.empty(); }

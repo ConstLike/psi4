@@ -180,6 +180,9 @@ Cassette make_cassette(Catalog                 catalog,
     c.miss_ = std::make_shared<Cassette::MissCache>();
     c.records_.reserve(c.K_indices.size());
     for (int K : c.K_indices) c.records_.push_back(Cassette::resolve_record_(catalog, K));
+    for (const Cassette::ConfigRecord& r : c.records_)
+        if (r.weight)
+            raise_weight_depth(c.file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, c.weight_depth_);
     // Microstate writes of configs from a file with its own microstate numbering, in run
     // L and ascending, in one buffer the cassette owns.
     size_t n_translated = 0;
@@ -464,6 +467,10 @@ void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
     DerivCtx dctx{ ::psi::reks::f_interp, ::psi::reks::f_interp_jet, geminal_widths.data() };
     eval_weight_mixed_deriv(file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, fons, dctx,
                             gen_i, g_i, c_i, gen_j, g_j, c_j, d2C_mixed);
+}
+
+double Cassette::weight_rounding_depth(double margin) const {
+    return weight_depth_.fixed + weight_depth_.per_log * std::abs(std::log(margin));
 }
 
 // The cell windows come from gamma_blocks(), which holds the cassette to one sector, so

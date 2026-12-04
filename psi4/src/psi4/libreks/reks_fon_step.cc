@@ -168,7 +168,7 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             const std::vector<double> x0 = fon_vector(reel, cass, sec, 0);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, 0, cass, snap, reel.E_L);
+            auto obj  = build_geminal_objective(sec, 0, cass, snap, reel.E_L, cfg_.lower_bound);
             const MicroSolverConfig init_blk_cfg = block_config(ctx, sec, 0, /*seed=*/true);
 
             auto starts = seed_starts(ctx, sec, 0);
@@ -217,7 +217,7 @@ bool FonStep::relax(FonStepContext& ctx) {
 
             const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L);
+            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L, cfg_.lower_bound);
             const MicroSolverConfig cfg = block_config(ctx, sec, gen, /*seed=*/false);
 
             BlockMinimum win = minimize_block(ctx, obj, {x0}, cfg, /*seed=*/false, x0,
@@ -269,7 +269,7 @@ bool FonStep::choose_root_signs(FonStepContext& ctx) {
 
             const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L);
+            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L, cfg_.lower_bound);
             const MicroSolverConfig cfg = block_config(ctx, sec, gen, seed);
             auto starts = seed_starts(ctx, sec, gen);
 
@@ -349,12 +349,18 @@ FonStep::BlockMinimum FonStep::minimize_block(const FonStepContext& ctx, const F
     for (size_t st = 0; st < starts.size(); ++st) {
         auto res = solver.solve(obj, starts[st], cfg);
         // Non-seed: snap to the boundary only on a fresh crossing from x0 (per free DOF).
+        bool snapped = false;
         if (!seed)
             for (int k = 0; k < n; ++k) {
-                if (res.fon[k] >= cfg.upper_bound && x0[k] < cfg.upper_bound) res.fon[k] = cfg.upper_bound;
-                if (res.fon[k] <= cfg.lower_bound && x0[k] > cfg.lower_bound) res.fon[k] = cfg.lower_bound;
+                double& f = res.fon[k];
+                const double f_in = f;
+                if (f >= cfg.upper_bound && x0[k] < cfg.upper_bound) f = cfg.upper_bound;
+                if (f <= cfg.lower_bound && x0[k] > cfg.lower_bound) f = cfg.lower_bound;
+                snapped = snapped || f != f_in;
             }
-        const double E = obj.energy(res.fon);
+        // Solver energy and its error bound B are reused unless snapping moved fon.
+        double B = res.energy_error;
+        const double E = snapped ? obj.energy(res.fon, B) : res.energy;
         const bool boundary = seed && is_boundary(res.fon);
         if (narrate) {
             outfile->Printf("  [GVB-FON] iter=%d multi-start %zu: start=(", ctx.iteration, st);
@@ -367,15 +373,14 @@ FonStep::BlockMinimum FonStep::minimize_block(const FonStepContext& ctx, const F
         auto take = [&](BlockMinimum& m) {
             m.fon = res.fon;
             m.E = E;
+            m.energy_error = B;
             m.start = static_cast<int>(st);
             m.nr_iterations = res.nr_iterations;
         };
         if (E < best_any.E) take(best_any);
         if (!boundary && E < best_interior.E) take(best_interior);
     }
-    BlockMinimum& best = best_interior.found() ? best_interior : best_any;
-    if (best.found()) best.dE_res = FONMicroSolver::energy_resolution(obj, best.fon, best.E);
-    return best;
+    return best_interior.found() ? best_interior : best_any;
 }
 
 bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool seed, const std::vector<double>& x0,
@@ -400,9 +405,9 @@ bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool s
     for (int i = 0; i < n_wide; ++i) s_kept[i] = s_entry[i] = layer[wide[i]].s;
     const BlockMinimum entry = win;
 
-    // (b, E) of cand below that of win: b lower, or b equal and E lower by more than win's resolution.
+    // (b, E) of cand below that of win: b lower, or b equal and E lower beyond the energy_error bounds.
     auto lower_key = [](const BlockMinimum& cand, const BlockMinimum& w) {
-        return cand.b < w.b || (cand.b == w.b && cand.E < w.E - w.dE_res);
+        return cand.b < w.b || (cand.b == w.b && lower_beyond_noise(cand.E, cand.energy_error, w.E, w.energy_error));
     };
 
     // won[i]: a candidate pattern of geminal i replaced the kept minimum in this step.
@@ -422,7 +427,7 @@ bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool s
                 set_root_sign_code(snap->layers[gen][g].s, w, hole, code);
                 const auto s_cand = snap->layers[gen][g].s;
                 // One objective per pattern: its derivative memo is keyed on x, not on s.
-                auto obj = build_geminal_objective(sec, gen, cass, snap, ctx.reel.E_L);
+                auto obj = build_geminal_objective(sec, gen, cass, snap, ctx.reel.E_L, cfg_.lower_bound);
                 BlockMinimum cand = minimize_block(ctx, obj, starts, cfg, seed, x0, /*require_converged=*/true, false);
                 if (!cand.found()) continue;
                 if (lower_key(cand, win)) {

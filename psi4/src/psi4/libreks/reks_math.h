@@ -50,6 +50,21 @@ namespace reks {
 /// Interpolation parameter delta for the FON interpolant f(x). Process-wide.
 inline double delta_interp = 0.4;
 
+/// Unit roundoff of double, u = eps / 2.
+constexpr double kUnitRoundoff = 0.5 * std::numeric_limits<double>::epsilon();
+
+/// Running error bound of E = sum_k t_k summed in order (Higham 2002, Sec. 3.3):
+///   R = sum_k [ |s_k| + a_k ],  s_k the partial sums, a_k the rounding weight of t_k;
+///   |fl(E) - E| <= u R.
+struct RunningSum {
+    double E = 0.0, R = 0.0;
+    void add(double t, double a) {
+        E += t;
+        R += std::abs(E) + a;
+    }
+    double bound() const { return kUnitRoundoff * R; }
+};
+
 /// Numerical thresholds for FON optimization and convergence checks.
 namespace constants {
 constexpr double ENERGY_THRESHOLD = 1e-10;
