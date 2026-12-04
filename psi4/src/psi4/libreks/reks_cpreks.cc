@@ -1028,13 +1028,6 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
     // Report level 4: the differentiated diagonal against the SI Hamiltonian's, and
     // every dH_KK/dn_v, dS_KK/dn_v against (X_KK(n_v + h) - X_KK(n_v - h)) / 2h.
     if (report::reports(4)) {
-        auto S_diag = [&](const studio::FONSnapshot& at) {
-            std::vector<double> S(static_cast<size_t>(n));
-            for (int i = 0; i < n; ++i)
-                S[i] = studio::coupling::eval_pair_S(
-                    si_cassette.config_overlap_rows(si_cassette.K_indices[i]), cp, at, nullptr);
-            return S;
-        };
         const std::vector<double> Hdiag = si::config_weights(si_cassette, fons, E_L, fon_cache.data()).Hdiag;
         for (int i = 0; i < n; ++i) {
             const double h_si = H_si.diag[i] - (H_si.dressing ? H_si.dressing->d[i] : 0.0);
@@ -1049,22 +1042,20 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
             auto& cell = work.layers[x.gen][x.g];
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
-            const std::vector<double> Hp = si::config_weights(si_cassette, work, E_L, nullptr).Hdiag;
-            const std::vector<double> Sp = S_diag(work);
+            const si::ConfigWeights wp = si::config_weights(si_cassette, work, E_L, nullptr, &cp);
             cell.n[x.comp] -= 2.0 * h;
             cell.n[x.width - 1] += 2.0 * h;
-            const std::vector<double> Hm = si::config_weights(si_cassette, work, E_L, nullptr).Hdiag;
-            const std::vector<double> Sm = S_diag(work);
+            const si::ConfigWeights wm = si::config_weights(si_cassette, work, E_L, nullptr, &cp);
             cell.n[x.comp] += h;
             cell.n[x.width - 1] -= h;
             for (int i = 0; i < n; ++i) {
-                const double fd = (Hp[i] - Hm[i]) / (2.0 * h);
+                const double fd = (wp.Hdiag[i] - wm.Hdiag[i]) / (2.0 * h);
                 const double an = dHdiag[static_cast<size_t>(i) * n_var + v];
                 if (std::abs(fd - an) > 1e-5 * std::max(1.0, std::abs(an)))
                     outfile->Printf("  [GRAD-Y] dH_KK/dn check: K %d var (gen %d, g %d) analytic "
                                     "%.8e  FD %.8e\n",
                                     si_cassette.K_indices[i], x.gen, x.g, an, fd);
-                const double fd_s = (Sp[i] - Sm[i]) / (2.0 * h);
+                const double fd_s = (wp.S[i] - wm.S[i]) / (2.0 * h);
                 const double an_s = dSdiag[static_cast<size_t>(i) * n_var + v];
                 if (std::abs(fd_s - an_s) > 1e-5 * std::max(1.0, std::abs(an_s)))
                     outfile->Printf("  [GRAD-Y] dS_KK/dn check: K %d var (gen %d, g %d) analytic "

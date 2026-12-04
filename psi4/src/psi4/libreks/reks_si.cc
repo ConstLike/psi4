@@ -137,7 +137,7 @@ ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FON
     cw.off.assign(static_cast<size_t>(n) + 1, 0);
     for (int i = 0; i < n; ++i)
         cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).n;
-    cw.C.assign(static_cast<size_t>(cw.off[n]), 0.0);
+    cw.C.assign(cw.off[n], 0.0);
     cw.Hdiag.assign(static_cast<size_t>(n), 0.0);
     if (cp) {
         cw.S.assign(static_cast<size_t>(n), 0.0);
@@ -211,7 +211,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
         H.blocks.tile(c)[ii] = H.diag[i];
         if (!check_norm) continue;
         double C_sum = 0.0;
-        for (int k = cw.off[i]; k < cw.off[i + 1]; ++k) C_sum += cw.C[k];
+        for (size_t k = cw.off[i]; k < cw.off[i + 1]; ++k) C_sum += cw.C[k];
         norm_err = std::max(norm_err, std::abs(C_sum - cw.S[i]));
     }
     if (check_norm)
@@ -363,7 +363,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
     // snapshot of its own from config_weights with S_ii, inv_S_i, e_i = H_ii / S_ii (as build_hamiltonian_overlap).
     const ConfigWeights cw =
         own_diag ? config_weights(si_cassette, fons, reel.E_L, fon_cache.data(), &cp) : ConfigWeights{};
-    const int* const cfg_off = own_diag ? cw.off.data() : H.cfg_off.data();
+    const size_t* const cfg_off = own_diag ? cw.off.data() : H.cfg_off.data();
     const double* const cfg_C = own_diag ? cw.C.data() : H.cfg_C.data();
     std::vector<double> Rd(static_cast<size_t>(n) * na, 0.0);
 #pragma omp parallel for schedule(static)

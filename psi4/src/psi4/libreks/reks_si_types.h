@@ -194,7 +194,7 @@ struct SIHamiltonian {
     std::vector<double> e_cfg;   ///< e_i = H_ii / S_ii
     /// Microstate weights C_L(K_i) of config i at cfg_C[cfg_off[i], cfg_off[i+1]), in the order of
     /// config_microstate_writes(K_i) (si::ConfigWeights off / C at the snapshot of H).
-    std::vector<int>    cfg_off;
+    std::vector<size_t> cfg_off;
     std::vector<double> cfg_C;
     std::vector<size_t> row_ptr;
     studio::UninitVector<int>    col;
@@ -243,7 +243,7 @@ struct SIHamiltonian {
     /// Drop the pair slots, the config weights and the dressing; diag and blocks stay.
     void release_pairs() {
         dressing.reset();
-        std::vector<int>().swap(cfg_off);
+        std::vector<size_t>().swap(cfg_off);
         std::vector<double>().swap(cfg_C);
         std::vector<size_t>().swap(row_ptr);
         decltype(col)().swap(col);

@@ -76,7 +76,7 @@ std::vector<double> damping_arg_derivs(int n, int n_var, const double* inv_S, co
 /// With cp also the diagonal overlap S[i] = S_ii (config_overlap_rows), inv_S[i] = 1 / S_ii (0 at S_ii = 0)
 /// and e_cfg[i] = Hdiag[i] inv_S[i]. fon_cache: studio::build_fon_cache of fons, or nullptr.
 struct ConfigWeights {
-    std::vector<int> off;
+    std::vector<size_t> off;
     std::vector<double> C;
     std::vector<double> Hdiag;
     std::vector<double> S;
