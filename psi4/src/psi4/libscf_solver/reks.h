@@ -461,8 +461,10 @@ class REKS : public HF {
     [[nodiscard]] const reks::heff::HeffResult* heff_of(size_t k) const {
         return k < heff_results_.size() && heff_results_[k].spectral ? &heff_results_[k] : nullptr;
     }
-    /// Global config index of the scheme-0 PPS configuration of the SA cassette, whose energy is the E0 of the
-    /// dressing; an SA ensemble without it is an input error.
+    /// Global config index of the PPS configuration of pairing scheme `scheme` in the SA cassette, -1 when none.
+    [[nodiscard]] int sa_pps_config(int scheme) const;
+    /// sa_pps_config(0), whose energy is the E0 of the dressing (Q space built on the scheme-0 geminals); an SA
+    /// ensemble without it is an input error.
     [[nodiscard]] int dress_pps_config() const;
     /// E0 of the dressing: E_PPS = sum_L w_L(PPS) E_L, w_L the microstate weights of the PPS configuration at the
     /// FON snapshot of the SA sector (not the determinant amplitudes C[K, d] of the dressing).
@@ -1112,7 +1114,7 @@ class REKS : public HF {
     /// Total geminal slots in the catalog (generation-independent).
     [[nodiscard]] int n_pairs() const { return sa_cassette_.n_geminals(); }
 
-    /// Scheme tag of geminal slot g (0 = SCF-optimized, >0 = post-SCF).
+    /// Pairing scheme of geminal slot g, -1 when g is out of range.
     [[nodiscard]] int get_n_scheme(int g) const {
         return (g >= 0 && g < sa_cassette_.n_geminals())
             ? sa_cassette_.geminal_templates()[g].scheme : -1;

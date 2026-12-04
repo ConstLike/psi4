@@ -72,6 +72,8 @@ struct Cassette {
     std::array<std::vector<int>, kMaxGen>  geminals_active_pool_;
     /// Geminals of geminals_active_pool_[0] that belong to the lowest pairing scheme present; ascending.
     std::vector<int>           scf_pairs_;
+    /// The lowest pairing scheme of geminals_active_pool_[0] (0 for a pool without a geminal).
+    int                        scf_scheme_ = 0;
     /// Orbital count (width) of each global geminal slot; generation-independent,
     /// length n_geminals().
     std::vector<int>           geminal_widths;
@@ -164,8 +166,8 @@ struct Cassette {
     I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
-    /// Lagrangian pairs (orb_from, orb_to) of the scheme-0 units: the geminal templates,
-    /// then the doublet as one unit.
+    /// Lagrangian pairs (orb_from, orb_to) of the units of the SCF scheme (scf_scheme): the
+    /// geminal templates, then the doublet as one unit.
     std::vector<LagrangianPair> lagrangian_pairs() const;
     /// Geminal templates: one table shared across all FON generations (geometry
     /// is generation-independent). Length n_geminals().
@@ -256,6 +258,8 @@ struct Cassette {
     }
     /// Whole-pool generation-0 geminals of the lowest pairing scheme present in the pool, ascending.
     const std::vector<int>& scf_pairs() const { return scf_pairs_; }
+    /// Pairing scheme of scf_pairs (0 for a pool without a geminal).
+    int scf_scheme() const { return scf_scheme_; }
     /// Active geminals of run sector s in generation gen (per-sector view).
     const std::vector<int>& geminals_active(int s, int gen) const {
         return sector_gem_active_[s][gen];

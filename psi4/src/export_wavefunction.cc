@@ -581,7 +581,8 @@ void export_wavefunction(py::module& m) {
              "Returns antibonding-orbital FON of geminal g in generation gen of run sector s",
              "pair"_a, "gen"_a = 0, "s"_a = 0)
         .def("get_n_scheme", &scf::REKS::get_n_scheme,
-             "Returns scheme tag of geminal g (0 = SCF-optimized, >0 = post-SCF)", "g"_a)
+             "Returns the pairing scheme of geminal g; the SCF pairs are the gen-0 geminals of the lowest scheme "
+             "in the SA pool", "g"_a)
         .def("get_lagrangian", &scf::REKS::get_lagrangian, "Returns Lagrangian element by index", "idx"_a)
         .def("get_config_energy", &scf::REKS::get_config_energy,
              "Returns configuration energy by index K evaluated against run sector s",

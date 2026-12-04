@@ -1265,8 +1265,8 @@ void REKS::finalize() {
                             static_cast<double>(sa_cassette_.n_active_orbitals()));
         set_scalar_variable("REKS G",
                             static_cast<double>(sa_cassette_.n_orbitals_per_geminal()));
-        // W_PPS only exists for catalogs that carry a PPS1 config (lowest sectors).
-        const int k_pps = reks::studio::find_config_index(catalog_, "PPS1");
+        // W_PPS: SA weight of the PPS of the SCF scheme; absent when the SA pool holds none.
+        const int k_pps = sa_pps_config(sa_cassette_.scf_scheme());
         if (k_pps >= 0)
             set_scalar_variable("REKS W_PPS", sa_cassette_.w_configs[k_pps]);
         if (!sa_cassette_.K_weights.empty()) {
@@ -2322,10 +2322,12 @@ void REKS::print_orbitals() {
                 }
             }
         }
-        // No active geminal in the SA pool: the doublet of scheme 0 still has its SA occupation.
-        if (cols.empty() && !sa_cassette_.doublet_orbitals(0).empty()) {
-            FonColumn col{0, 0, 0, std::vector<double>(n_active, std::numeric_limits<double>::quiet_NaN())};
-            for (int o : sa_cassette_.doublet_orbitals(0)) col.fon[o] = 2.0 * f_sa[o];
+        // No active geminal in the SA pool: the doublet of the SCF scheme still has its SA occupation.
+        const reks::studio::IntSpan scf_dbl = sa_cassette_.doublet_orbitals(sa_cassette_.scf_scheme());
+        if (cols.empty() && !scf_dbl.empty()) {
+            FonColumn col{0, 0, sa_cassette_.scf_scheme(),
+                          std::vector<double>(n_active, std::numeric_limits<double>::quiet_NaN())};
+            for (int o : scf_dbl) col.fon[o] = 2.0 * f_sa[o];
             cols.push_back(std::move(col));
         }
 
@@ -4022,15 +4024,21 @@ bool REKS::scalar_dress() const {
            });
 }
 
-int REKS::dress_pps_config() const {
+int REKS::sa_pps_config(int scheme) const {
     for (int K : sa_cassette_.K_indices) {
         const char* type = catalog_.config_type_name(K);
-        if (type != nullptr && std::string(type) == "PPS" && catalog_.config_meta(K).scheme == 0) return K;
+        if (type != nullptr && std::string(type) == "PPS" && catalog_.config_meta(K).scheme == scheme) return K;
     }
-    reks::report::input_error(
-        "SI_REKS_DH: the SA ensemble holds no scheme-0 PPS configuration, whose energy E_PPS is the E0 of the "
-        "dressing (add PPS1 to SA_REKS_CONFIGS).");
     return -1;
+}
+
+int REKS::dress_pps_config() const {
+    const int K = sa_pps_config(0);
+    if (K < 0)
+        reks::report::input_error(
+            "SI_REKS_DH: the SA ensemble holds no scheme-0 PPS configuration, whose energy E_PPS is the E0 of the "
+            "dressing; its Q space is built on the scheme-0 geminals (add PPS1 to SA_REKS_CONFIGS).");
+    return K;
 }
 
 void REKS::check_environment() const {
@@ -7927,7 +7935,7 @@ SharedVector REKS::occupation_a() const {
             occ->set(0, active_mo_indices_[sa_cassette_.geminal_orbital(g, k)],
                      0.5 * sa_cassette_.occupation(g, get_fon(g, k, 0, 0)));
     }
-    const reks::studio::IntSpan dbl = sa_cassette_.doublet_orbitals(0);
+    const reks::studio::IntSpan dbl = sa_cassette_.doublet_orbitals(sa_cassette_.scf_scheme());
     if (!dbl.empty()) {
         const std::vector<double> f = reks::scf::active_occupations(sa_cassette_, reel_.C_L);
         for (int o : dbl) occ->set(0, active_mo_indices_[o], f[o]);

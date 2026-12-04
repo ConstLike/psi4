@@ -373,6 +373,7 @@ Cassette make_cassette(Catalog                 catalog,
         if (scf_scheme < 0 || templates[g].scheme < scf_scheme) scf_scheme = templates[g].scheme;
     for (int g : c.geminals_active_pool_[0])
         if (templates[g].scheme == scf_scheme) c.scf_pairs_.push_back(g);
+    c.scf_scheme_ = std::max(scf_scheme, 0);
     // Extra L = n_catalog + e exceeds every catalog L, so push_back keeps
     // microstates_active sorted-unique without re-sorting.
     const int n_catalog = catalog.n_microstates();
@@ -564,14 +565,15 @@ const Microstate& Cassette::microstate(int L) const {
 }
 
 std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
-    // o_i = orbitals of the i-th unit: the scheme-0 geminal templates, then the scheme-0
-    // doublet. Pairs, each as (min, max):
+    // o_i = orbitals of the i-th unit: the geminal templates of the SCF scheme (scf_scheme), then
+    // its doublet. Pairs, each as (min, max):
     //   intra: (o_i[a], o_i[b]), a < b, for every i
     //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
     std::vector<IntSpan> units;
     for (int g = 0; g < n_geminals(); ++g)
-        if (geminal_templates()[g].scheme == 0) units.push_back(geminal_orbital_span(g));
-    if (!doublet_orbitals(0).empty()) units.push_back(doublet_orbitals(0));
+        if (geminal_templates()[g].scheme == scf_scheme_) units.push_back(geminal_orbital_span(g));
+    const IntSpan dbl = doublet_orbitals(scf_scheme_);
+    if (!dbl.empty()) units.push_back(dbl);
     std::vector<LagrangianPair> pairs;
     auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
     for (const IntSpan& u : units)

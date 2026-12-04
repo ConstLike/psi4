@@ -66,15 +66,17 @@ def reks(scheme, solver, seed):
                  "guess_active_window": window})
     e_sa, wfn = energy("bhhlyp", restart_file="seed.npy", return_wfn=True)
     fon = np.sort(np.array(wfn.array_variable("REKS FON").np).ravel())
+    lag = np.abs([wfn.get_lagrangian(k) for k in range(wfn.n_lagrangians())])
     clean()
-    return e_sa, fon
+    return e_sa, fon, lag
 
 
 def check_schemes(mol, solver, seed):
     tag = f"{mol} REKS(4,4) {solver} seed {seed}"
-    (e0, fon0), (e1, fon1) = reks(0, solver, seed), reks(1, solver, seed)
+    (e0, fon0, lag0), (e1, fon1, lag1) = reks(0, solver, seed), reks(1, solver, seed)
     compare_values(e0, e1, 7, f"{tag}: E_SA scheme 1 = scheme 0")  #TEST
     compare_values(fon0, fon1, 6, f"{tag}: FONs scheme 1 = scheme 0")  #TEST
+    compare_values(lag0, lag1, 6, f"{tag}: |Lagrangians| scheme 1 = scheme 0")  #TEST
 
 
 activate(h4)
