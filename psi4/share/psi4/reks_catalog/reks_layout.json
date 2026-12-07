@@ -1,6 +1,7 @@
 {
   "_doc": "reks{N}{M}.bin, all spin sectors of one (N,M). Fingerprint = hash of this file without `_` keys; mismatch fails load. Sector-local ids count from SectorEntry.base_*. Pair-growing counts/indices int64, active-space-bounded int32. Empty pool: offset 0. Term/cell windows: CSR boundaries. Weight cell r = config r; gamma_row_ptr: CSR over configs; a gamma block needs no pair record. gamma^{jk}_{pq} signed, gamma^{kj} = (gamma^{jk})^T. spin_gamma_block (2S > 0 sectors, j <= k, diagonal included; spin_gamma_row_ptr as gamma_row_ptr): spin density per unit M_S, Qt^{jk}_{pq} = (1/S) <j,S| a+_{p alpha} a_{q alpha} - a+_{p beta} a_{q beta} |k,S>, |k,S> = N (S+)^{S-M0} |k,M0>, M0 = canonical M_S of the sector (0 or 1/2), N keeps <k,S|l,S> = S_kl; Q^{jk}(M_S) = M_S Qt^{jk} on every M_S, Qt^{kj} = (Qt^{jk})^T, sum_p Qt^{jk}_pp = 2 S_jk. S_KK = sum over diag_overlap_ref[diag_overlap_row_ptr[K] : diag_overlap_row_ptr[K+1]] (overlap_value ids, sector-local) of coeff * prod(window); diag_overlap_row_ptr: n_configs + 1 entries, a row is never empty. shared_det: CSR over microstates, holder (term, config). n_psi_T = spin2/2. tile_palette: active MO-ERI tiles. Configs of a sector in SI enumeration order; the catalog carries no SA set.",
   "_dress_doc": "Dressing record (dress_*): H' = H_SI + dH, dH = C_S B G B^T C_S^T, G = blockdiag_b (E0 - H_QQ^b)^-1, W_S = C_S B. Presence: dress_present = 1 iff every unit is a (2,2) pair, N even, S integer, M_s canonical, no crossed schemes and no --no-dress; absent: every dress_* field 0 and a consumer asking for dH refuses; present with n_dress_q = 0: dH = 0 exactly, empty tail, dress_hq_row_ptr = [0], dress_c_row_ptr n_configs + 1 zeros; present with an empty dress_c_entry band of a sector: that sector's dH = 0. Q: M_s = 0 determinants with one electron moved between two scheme-0 geminals (donor 1 e, acceptor 3 e, spectators 2 e) and y = sum_k ([p_k doubly occupied] - [q_k empty]) != 0; S[K,q] = 0 for every configuration K. One M_s = 0 record per file serves every sector (a class block is closed under S^2); only C is per sector. Blocks (dress_block): (donor, acceptor, spectator classes), q in [q_begin, q_end), tiling [0, n_dress_q) in order; H_QQ^b = <q|H|q'> inside the block, couplings between blocks dropped (spectators through the mean field only); the class bits, the tail masks and the full in-block H_QQ also allow a per-block spectator shift or a spectator projection. Microstate tail: rows [dress_ms_begin, dress_ms_begin + n_dress_ms) of Microstate, dress_ms_begin = n_microstates, n_microstates the head count; canon(x) = min(x, flip(x)) in the engine determinant order; canon(q) in q order (first occurrence), then the M_s = +-1 K2a E-term determinants of the H_QQ cells (first occurrence); tail rows are unique within a file, a tail row may repeat a head mask, a repeat inside the head is an error; no head pool names a tail row. Tile tail: [dress_tile_begin, dress_tile_begin + n_dress_tile) of tile_palette, dress_tile_begin = n_tile_palette, the tiles only dress cells name. dress_q_ms[q] = L of canon(q); E_q = E_L(dress_q_ms[q]), no diagonal cell. dress_hq: the pair-section column set (row_ptr, key_j, shape_ref, stream_off, stream, own PairShape palette) over n_dress_d + n_dress_q rows, sector origin 0, ids into the dress pools: row d < n_dress_d holds B[d,q] = <d|H|q> under key_j = q, row n_dress_d + q holds H_QQ[q,q'] = <q|H|q'> under key_j = q' in [q + 1, q_end of its block); key_j ascending; FON-free; 8 zero bytes follow the stream; damped is written as the engine sets it and ignored. d: the M_s = 0 determinants of the file's catalog expansions within two spin-orbital excitations of some q, in the engine determinant order; a per-2S file has its own d set. dress_deps: sorted union of the microstate_dep (global L) and tile_dep windows of every dress_hq pair. dress_c_entry: CSR over the file's configurations (dress_c_row_ptr, n_configs + 1 entries; a sector's rows are its SectorEntry range), entries (d, coeff, window), d ascending, every holder: C_S[K,d] = the coefficient of determinant d, as the d row of dress_hq spells it, in configuration K; window ids are global in dress_factor_window. Dress rows index only dress pools, head rows only head pools; microstates and tiles are the two shared id spaces; no dress overlap pool. Amplitude convention: the C factors are spelled as the coupling FON pool spells a monomial without the interpolant: the same orbital twice -> Linear, other atoms -> one Radical window. E0 = E_PPS = sum_L C_L^PPS E_L of the SA ensemble, one value for every sector, the consumer's, not in the record. Exact in HF: (C B)[K,q] = <K|H|q> and the spin purity of dH; with KS microstates the M_s = 0 open-shell E_q are not S^2-adapted and spin purity rests on the K2a microstate-difference form; the two K1 halves of a dress cell name its ket and its bra determinant (d and q).",
+  "_k2b_half_doc": "K2b half lists (k2b_half), one set per file, shared by every sector and the dressing record: at off_k2b_half int64 k2b_half_ptr[n_active_orbitals + 1], then right after it (8-aligned) K2bHalf rows[k2b_half_ptr[n_active_orbitals]]; the rows of common orbital r are [k2b_half_ptr[r], k2b_half_ptr[r + 1]), (microstate, spin) ascending. The prefix is always written, so off_k2b_half != 0 even with every list empty (the one exception to `Empty pool: offset 0`). K_r(p,q) = (1/|O|) sum_{R in O} K_r^R(p,q), O = G R0 the orbit of the leading determinant R0 of scheme 0 under the relabel group G of the catalog (one G for every file of a catalog); K_r^R = (1/n_s) sum_{s in S_R(r)} 1/2 [D(Cl' r^a s^b O_R^a) + D(Cl' r^a s^a O_R^b)], S_R(r) = V_R if r in Cl_R, Cl_R if r in V_R, Cl' = Cl_R minus {r, s}, n_s = |S_R(r)|; r a SOMO of R: 1/2 [D(Cl_R r^a O'^a) + D(Cl_R r^a O'^b)], O' = O_R minus r, n_s = 1; D_L = F^beta_L - F^alpha_L. So sum_h w_h kSpinSign[spin_h] . (F^alpha, F^beta)_{L_h}(p,q) = K_r(p,q), = (p r|q r) in HF. A file lists every r of the K2b determinant pairs of its sectors and of its dress d and Q determinants (a superset of the r its K2b rows name); every row names a head microstate, the halves the sectors lack being appended as head rows that no weight names.",
   "format_version": 31,
   "enums": {
     "FactorKind": {
@@ -49,7 +50,8 @@
     "dress_c_row_ptr": {"pack": "<q"},
     "dress_factor_ref": {"pack": "for"},
     "dress_factor_window": {"pack": "for"},
-    "dress_fon_value_ref": {"pack": "<i"}
+    "dress_fon_value_ref": {"pack": "<i"},
+    "k2b_half_ptr": {"pack": "<q"}
   },
   "pack_columns": {
     "order": [
@@ -103,7 +105,7 @@
   },
   "_value_rows_doc": "(window, coeff): sector-local FON window, coeff_palette row. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1792,
+    "size": 1800,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -329,7 +331,8 @@
       "off_dress_fon_value",
       "off_dress_fon_value_ref",
       "n_dress_coeff_palette",
-      "off_dress_coeff_palette"
+      "off_dress_coeff_palette",
+      "off_k2b_half"
     ]
   },
   "for_structs": {
@@ -436,7 +439,7 @@
       ]
     },
     "ThreeOrbIndex": {
-      "_doc": "Fock index row, two halves on active MO indices p <= q (F symmetric): value = 1/2 [F^{spin1}_{microstate1}(p,q) + F^{spin2}_{microstate2}(p,q)]. Spin code: 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta, 4 F^beta - F^alpha. Halves canonical: (microstate1, spin1) < (microstate2, spin2) lexicographically, never equal; microstates global. F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC with DFT). A K1 term c (p|F|q)_[D] is one row, halves on the ket D and the bra D' (D with the sigma occupations of p and q toggled), each as (L of canon(X), sigma) if X is spin-canonical, else (L of flip(X), sigma-bar), spin 1 on a self-mirror X; a K2b Fock-difference term is one row (L1, 4 if the common orbital is alpha else 3), (L2, 4). The value row's coeff is the term's coefficient.",
+      "_doc": "Fock index row on active MO indices p <= q (F symmetric), of two kinds told apart by microstate1. K1 row (microstate1 >= 0): two halves, value = 1/2 [F^{spin1}_{microstate1}(p,q) + F^{spin2}_{microstate2}(p,q)]. Spin code: 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta, 4 F^beta - F^alpha. Halves canonical: (microstate1, spin1) < (microstate2, spin2) lexicographically, never equal; microstates global. F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC with DFT). A K1 term c (p|F|q)_[D] is one row, halves on the ket D and the bra D' (D with the sigma occupations of p and q toggled), each as (L of canon(X), sigma) if X is spin-canonical, else (L of flip(X), sigma-bar), spin 1 on a self-mirror X. K2b row (microstate1 < 0): (-1 - r, p, q, 0, 0, 0), p < q, r the common orbital of the K2b term c (p r|q r), one row per (r, p, q) and sector; value = K_r(p,q) = sum_h w_h kSpinSign[spin_h] . (F^alpha, F^beta)_{L_h}(p,q) over the rows h of r in k2b_half, kSpinSign[3] = (1, -1), kSpinSign[4] = (-1, 1). The value row's coeff is the term's coefficient.",
       "pack": "<6i",
       "size": 24,
       "align": 4,
@@ -563,6 +566,17 @@
         "open_bits",
         "q_begin",
         "q_end"
+      ]
+    },
+    "K2bHalf": {
+      "_doc": "One half of the K2b half list of a common orbital r (`_k2b_half_doc`): microstate = file microstate id of the half's canonical form (a head row), spin = 3 (F^alpha - F^beta) or 4 (F^beta - F^alpha) as read on that stored microstate, w = 1/(2 |O| n_s), equal (microstate, spin) rows of one r merged by adding w.",
+      "pack": "<iid",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        "microstate",
+        "spin",
+        "w"
       ]
     },
     "SectorEntry": {

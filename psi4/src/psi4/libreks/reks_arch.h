@@ -591,14 +591,20 @@ struct ThreeOrbTerm { int index; double coeff; int64_t fon_off; int fon_n; };
 struct FourOrbTerm { int index; int p; int q; int r; int s;
                      double coeff; int64_t fon_off; int fon_n; };
 
-// Index part of a three-orbital coupling, two halves on active p <= q; joined to its
-// value row via an (index id, value id) selector row:
-//   X = 1/2 [F^{spin1}_{microstate1}(p,q) + F^{spin2}_{microstate2}(p,q)],
+// Index part of a three-orbital coupling on active p <= q, the sum over its halves (for_each_half)
+//   X = sum_h w_h F^{spin_h}_{L_h}(p,q),
 //   spin 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta, 4 F^beta - F^alpha,
-//   F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC).
-// A K1 row's halves are its ket and bra determinants (F^alpha of a mirror determinant is
-// F^beta of the stored one); a K2b row's halves are its two Fock-difference carriers.
+//   F^sigma_L(p,q) = h_pq + core + sum_{r in L} [(pq|rr) - delta_{sigma_r sigma} (pr|rq)] (+ XC);
+// joined to its value row via an (index id, value id) selector row.
+// K1 row: the halves (microstate1, spin1), (microstate2, spin2) at w = 1/2, its ket and bra determinants
+// (F^alpha of a mirror determinant is F^beta of the stored one). K2b row of common orbital r (opposite-spin
+// double replacement on r, p, q): microstate1 = -1 - r, spin1 = microstate2 = spin2 = 0, p < q; its halves are
+// k2b_rows[k2b_ptr[r] .. k2b_ptr[r + 1]).
 struct ThreeOrbIndex { int microstate1; int p; int q; int spin1; int microstate2; int spin2; };
+
+// One half of the K2b list of a common orbital r: file microstate id L (a head row), spin code 3 or 4 on the
+// stored row, weight w;  K2b(r; p, q) = sum_h w_h kSpinSign[spin_h] . (F^alpha, F^beta)_{L_h}(p,q).
+struct K2bHalf { int32_t microstate; int32_t spin; double w; };
 
 // Signs of (F^alpha, F^beta) by spin code 1-4: 1 F^alpha, 2 F^beta, 3 F^alpha - F^beta,
 // 4 F^beta - F^alpha.
@@ -630,6 +636,8 @@ struct CouplingPools {
     const Coeff*            coeff_palette = nullptr;
     ValueRows               msenergy_value;
     const ThreeOrbIndex*    threeorb_index = nullptr;
+    const int64_t*          k2b_ptr        = nullptr;   ///< n_active_orbitals + 1 bounds of the K2b lists
+    const K2bHalf*          k2b_rows       = nullptr;
     ValueRows               threeorb_value;
     const FourOrbIndex*     fourorb_index  = nullptr;
     ValueRows               fourorb_value;
@@ -644,6 +652,21 @@ struct CouplingPools {
                        static_cast<int>(factor_window[w + 1] - lo)};
     }
 };
+
+// fn(L, spin, w) for every half (L, spin, w) of the three-orbital index row ip of pools cp.
+template <class Fn>
+inline void for_each_half(const ThreeOrbIndex& ip, const CouplingPools& cp, Fn&& fn) {
+    if (ip.microstate1 >= 0) {
+        fn(ip.microstate1, ip.spin1, 0.5);
+        fn(ip.microstate2, ip.spin2, 0.5);
+        return;
+    }
+    const int r = -1 - ip.microstate1;
+    for (int64_t h = cp.k2b_ptr[r]; h < cp.k2b_ptr[r + 1]; ++h) {
+        const K2bHalf& k = cp.k2b_rows[h];
+        fn(static_cast<int>(k.microstate), static_cast<int>(k.spin), k.w);
+    }
+}
 
 // Reassemble a three-orbital row from its index and value pools, selected by the
 // (index id, value id) selector row t.
@@ -879,6 +902,10 @@ struct CatalogData {
     uint64_t off_dress_fon_value;
     uint64_t off_dress_fon_value_ref;
     int64_t  n_dress_coeff_palette;  uint64_t off_dress_coeff_palette;
+
+    // K2b lists: int64 k2b_half_ptr[n_active_orbitals + 1], then the K2bHalf rows; the halves of common
+    // orbital r are rows [ptr[r], ptr[r + 1]).
+    uint64_t off_k2b_half;
 };
 
 /// Class block of the dressing's Q determinants q in [q_begin, q_end): donor and acceptor geminal
@@ -927,7 +954,7 @@ struct CatalogFile {
     std::vector<CellIndex> cell_index_run;
 
     /// Catalog sections prefetch reads, by need:
-    ///   load         threeorb_index, cell_index, tile_palette, diagonal overlap and
+    ///   load         threeorb_index, K2b lists, cell_index, tile_palette, diagonal overlap and
     ///                spin-density row pointers, whole;
     ///   weights      weight cells, config meta and diagonal overlap rows of the configs; when
     ///                they fill their sector, also the block pools, factor, coefficient palette
@@ -982,6 +1009,14 @@ struct CatalogFile {
 
     /// The file's SectorEntry table; the base_* origins of its pools live here.
     const SectorEntry*      sectors()           const { return pool<SectorEntry>(hdr.off_sectors); }
+    /// K2b list bounds, n_active_orbitals + 1 row offsets: the halves of common orbital r are
+    /// k2b_half_rows() [ptr[r], ptr[r + 1]).
+    const int64_t* k2b_half_ptr() const { return pool<int64_t>(hdr.off_k2b_half); }
+    /// K2bHalf rows, stored right past the bounds of k2b_half_ptr().
+    const coupling::K2bHalf* k2b_half_rows() const {
+        return reinterpret_cast<const coupling::K2bHalf*>(
+            base + hdr.off_k2b_half + static_cast<uint64_t>(hdr.n_active_orbitals + 1) * sizeof(int64_t));
+    }
     const GeminalTemplate*  geminal_templates() const { return pool<GeminalTemplate>(hdr.off_geminal_templates); }
     const int*              geminal_orbitals()  const { return pool<int>(hdr.off_geminal_orbitals); }
     const DoubletTemplate*  doublet_templates() const { return pool<DoubletTemplate>(hdr.off_doublet_templates); }
@@ -1114,6 +1149,8 @@ struct CatalogFile {
                                  se.base_msenergy_value);
         cp.threeorb_index = rebased(pool<coupling::ThreeOrbIndex>(h.off_threeorb_index),
                                     se.base_threeorb_index);
+        cp.k2b_ptr        = k2b_half_ptr();
+        cp.k2b_rows       = k2b_half_rows();
         cp.threeorb_value = rows(h.off_threeorb_value, h.offb_threeorb_value, h.based_threeorb_value,
                                  {h.w_threeorb_value_window, h.w_threeorb_value_coeff},
                                  se.base_threeorb_value);
@@ -1160,6 +1197,8 @@ struct CatalogFile {
                                  h.based_dress_msenergy_value,
                                  {h.w_dress_msenergy_value_window, h.w_dress_msenergy_value_coeff});
         cp.threeorb_index = pool<coupling::ThreeOrbIndex>(h.off_dress_threeorb_index);
+        cp.k2b_ptr        = k2b_half_ptr();
+        cp.k2b_rows       = k2b_half_rows();
         cp.threeorb_value = rows(h.off_dress_threeorb_value, h.offb_dress_threeorb_value,
                                  h.based_dress_threeorb_value,
                                  {h.w_dress_threeorb_value_window, h.w_dress_threeorb_value_coeff});
@@ -1336,9 +1375,9 @@ struct Catalog {
 SelectorPacks decode_selector_packs(const Catalog& cat);
 
 /// Value of every three-orbital index row the sector's selector rows name, once per Fock
-/// build: X[r] = 1/2 [F^{spin1}_{microstate1} + F^{spin2}_{microstate2}](p, q), read from
-/// the halves' fock_act rows (file microstate ids). A row with a half that has no Fock
-/// row is NaN; no pair of the cassette references it.
+/// build: X[r] = sum_h w_h F^{spin_h}_{L_h}(p, q) over the halves of the row
+/// (coupling::for_each_half), read from their fock_act rows (file microstate ids). A row with
+/// a half that has no Fock row is NaN.
 std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const SelectorPacks& packs,
                                     const int* fock_act_row, const std::vector<double>& fock_act,
                                     int n_active);
@@ -1609,6 +1648,8 @@ static_assert(sizeof(CellIndex) == 8 && alignof(CellIndex) == 4, "CellIndex");
 static_assert(sizeof(GeminalTemplate) == 16 && alignof(GeminalTemplate) == 4, "GeminalTemplate");
 static_assert(sizeof(DoubletTemplate) == 16 && alignof(DoubletTemplate) == 4, "DoubletTemplate");
 static_assert(sizeof(coupling::ThreeOrbIndex) == 24 && alignof(coupling::ThreeOrbIndex) == 4, "ThreeOrbIndex");
+static_assert(sizeof(coupling::K2bHalf) == 16 && alignof(coupling::K2bHalf) == 8, "K2bHalf");
+static_assert(offsetof(coupling::K2bHalf, spin) == 4 && offsetof(coupling::K2bHalf, w) == 8, "K2bHalf field offsets");
 static_assert(sizeof(coupling::FourOrbIndex) == 16 && alignof(coupling::FourOrbIndex) == 4, "FourOrbIndex");
 static_assert(sizeof(WeightCell) == 12 && alignof(WeightCell) == 4, "WeightCell");
 static_assert(offsetof(WeightCell, cell_n) == 8, "WeightCell.cell_n");
@@ -1624,7 +1665,8 @@ static_assert(sizeof(SectorEntry) == 96 && alignof(SectorEntry) == 8, "SectorEnt
 static_assert(offsetof(SectorEntry, base_msenergy_value) == 16, "SectorEntry.base_msenergy_value");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
 static_assert(sizeof(DressBlock) == 20 && alignof(DressBlock) == 4, "DressBlock");
-static_assert(sizeof(CatalogData) == 1792 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(sizeof(CatalogData) == 1800 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, off_k2b_half) == 1792, "CatalogData.off_k2b_half");
 static_assert(offsetof(CatalogData, dress_present) == 1144 && offsetof(CatalogData, n_dress_hq_pairs) == 1224 &&
                   offsetof(CatalogData, off_dress_c_row_ptr) == 1392 &&
                   offsetof(CatalogData, off_dress_fon_value) == 1760 &&

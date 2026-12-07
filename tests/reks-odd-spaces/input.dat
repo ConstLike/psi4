@@ -3,10 +3,10 @@
 import numpy as np
 
 ref = {                                                                #TEST
-    "h3 D": [-1.572538903152, -1.387435538117, -1.178873857946, -1.083946103718],  #TEST
+    "h3 D": [-1.572572028313, -1.387762210001, -1.177783135012, -1.084905066424],  #TEST
     "pps oss hs": -1.3407733687,                                       #TEST
     "beh2 g SA": 0.03845057,                                           #TEST
-    "beh2 g D1": 0.05364665,                                           #TEST
+    "beh2 g D1": 0.05320522,                                           #TEST
 }                                                                      #TEST
 
 COMMON = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 10, "d_convergence": 7, "maxiter": 200, "dft_grid_name": "sg1",
@@ -146,7 +146,8 @@ compare_values(e_F / F_FF, float(mu_D1 @ U_FF), 1.0e-6, "(5,5) H5 D1 relaxed dip
 
 # Gradients, proved once against FD, h = 0.01 a0, one hot seed:
 #   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff: SA <= 6e-8,
-#   D1 8e-7 (the relaxed SI FONs of schemes 1 and 2 sit 3e-8 below the bound 2).
+#   D1 6e-8 (the relaxed SI FONs of schemes 1 and 2 sit 3e-8 below the bound 2); at e 12 / d 10 D1 <= 1.3e-9 over
+#   three v, at the test convergence other v reach 1e-5 (SCF convergence noise of the displaced points).
 #   def e_root(x): run at x with guess read and the converged seed; return SSR ENERGIES K=0[1]
 beh2 = mol("1 2", BEH2, ["Be", "H", "H"])
 _, seed = run("hf", beh2, (3, 3))

@@ -2066,15 +2066,15 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         if (dressed && e0 != nullptr && t < nD && !dress->spectral)
             for (size_t k = 0; k < e0->L.size(); ++k) res.W_L[e0->L[k]] += dress->e[t] * e0->C[k];
 
-        // Three-orbital rows of the SI pools and of the dress pools: a term of weight w on
-        // (1/2)[F^{s1}_{L1} + F^{s2}_{L2}](p,q) puts kSpinSign[s] * w/2 on (F^a, F^b) of each half. The carrier
-        // blocks are the keys 2 L + s (global L of the SA cassette) of the rows with nonzero weight.
+        // Three-orbital rows (p,q) of weight w != 0 on sum_h w_h F^{s_h}_{L_h}(p,q) over
+        // coupling::for_each_half: half h adds kSpinSign[s_h][s] * w_h * w to F^s_{L_h}(p,q), s = a,b.
+        // Carrier keys: 2 L + s, L = global SA-cassette index.
         auto for_each_threeorb = [&](const studio::coupling::CouplingPools& pools, const std::vector<double>& w3x,
                                      auto&& fn) {
             const int n3 = static_cast<int>(w3x.size() / nT);
             for (int r = 0; r < n3; ++r) {
                 const double w = w3x[static_cast<size_t>(r) * nT + t];
-                if (w != 0.0) fn(pools.threeorb_index[r], w);
+                if (w != 0.0) fn(pools, pools.threeorb_index[r], w);
             }
         };
         std::vector<int> fock_keys;
@@ -2083,9 +2083,9 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             for (int s = 0; s < 2; ++s)
                 if (sign[s] != 0) fock_keys.push_back(2 * L + s);
         };
-        auto keys_of = [&](const studio::coupling::ThreeOrbIndex& ip, double) {
-            key_half(run_L(ip.microstate1), ip.spin1);
-            key_half(run_L(ip.microstate2), ip.spin2);
+        auto keys_of = [&](const studio::coupling::CouplingPools& pools, const studio::coupling::ThreeOrbIndex& ip,
+                           double) {
+            studio::coupling::for_each_half(ip, pools, [&](int L, int spin, double) { key_half(run_L(L), spin); });
         };
         for_each_threeorb(cp, w3, keys_of);
         if (dressed) for_each_threeorb(cp_d, w3d, keys_of);
@@ -2095,9 +2095,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
             if (sign[0] != 0) res.carriers.add_fock(L, 0, p, q, sign[0] * w);
             if (sign[1] != 0) res.carriers.add_fock(L, 1, p, q, sign[1] * w);
         };
-        auto add_row = [&](const studio::coupling::ThreeOrbIndex& ip, double w) {
-            add_half(run_L(ip.microstate1), ip.spin1, ip.p, ip.q, 0.5 * w);
-            add_half(run_L(ip.microstate2), ip.spin2, ip.p, ip.q, 0.5 * w);
+        auto add_row = [&](const studio::coupling::CouplingPools& pools, const studio::coupling::ThreeOrbIndex& ip,
+                           double w) {
+            studio::coupling::for_each_half(ip, pools, [&](int L, int spin, double wh) {
+                add_half(run_L(L), spin, ip.p, ip.q, wh * w);
+            });
         };
         for_each_threeorb(cp, w3, add_row);
         if (dressed) for_each_threeorb(cp_d, w3d, add_row);

@@ -307,7 +307,7 @@ constexpr uint32_t kEndianTag     = 0x04030201u;
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0x759b00dae76139a6ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0xeb4ffb3e8e5cf3e6ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -330,7 +330,7 @@ void validate_preamble(const uint8_t* base, size_t size, const std::string& path
     if (endian != kEndianTag)      throw PSIEXCEPTION(what + "endian mismatch");
     if (version != kBlobVersion)   throw PSIEXCEPTION(what + "format version mismatch");
     if (fingerprint != kReksLayoutFingerprint)
-        throw PSIEXCEPTION(what + "layout fingerprint mismatch");
+        throw PSIEXCEPTION(what + "layout fingerprint mismatch (this build reads catalog format 31-b)");
     // After version/fingerprint: sizeof(CatalogData) is ABI-specific.
     if (size < kPreambleSize + sizeof(CatalogData))
         throw PSIEXCEPTION(what + "file too small (truncated header)");
@@ -835,6 +835,7 @@ constexpr SectionField kHeadSections[] = {
     REKS_SECTION(off_coeff_palette),      REKS_SECTION(off_term_window),
     REKS_SECTION(offb_term_window),       REKS_SECTION(off_term_ref),
     REKS_SECTION(offb_term_ref),          REKS_SECTION(off_sectors),
+    REKS_SECTION(off_k2b_half),
 };
 // Sections of the dressing record (all offsets 0 when it is absent).
 constexpr SectionField kDressSections[] = {
@@ -925,6 +926,7 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
     switch (need) {
         case Need::load:
             items(h.off_threeorb_index, sizeof(coupling::ThreeOrbIndex), 0, h.n_threeorb_index);
+            whole(h.off_k2b_half);
             items(h.off_cell_index, sizeof(CellIndex), 0, h.n_cell_index);
             items(h.off_tile_palette, sizeof(Tile), 0, h.n_tile_palette);
             row_ptr(h.off_diag_overlap_row_ptr, 0, h.n_configs);
@@ -1330,11 +1332,13 @@ std::vector<double> threeorb_values(const coupling::CouplingPools& cp, const Sel
     std::vector<double> x(static_cast<size_t>(n_rows), std::numeric_limits<double>::quiet_NaN());
     for (int r = 0; r < n_rows; ++r) {
         const coupling::ThreeOrbIndex& ip = cp.threeorb_index[r];
-        const int row1 = fock_act_row[ip.microstate1];
-        const int row2 = fock_act_row[ip.microstate2];
-        if (row1 < 0 || row2 < 0) continue;
-        x[r] = 0.5 * (coupling::active_fock(fock_act, row1, n_active, ip.spin1, ip.p, ip.q)
-                      + coupling::active_fock(fock_act, row2, n_active, ip.spin2, ip.p, ip.q));
+        double v = 0.0;
+        coupling::for_each_half(ip, cp, [&](int L, int spin, double w) {
+            const int row = fock_act_row[L];
+            v += row < 0 ? std::numeric_limits<double>::quiet_NaN()
+                         : w * coupling::active_fock(fock_act, row, n_active, spin, ip.p, ip.q);
+        });
+        x[r] = v;
     }
     return x;
 }
