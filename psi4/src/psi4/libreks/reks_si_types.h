@@ -178,10 +178,9 @@ struct Dressing;
 
 /// SI Hamiltonian over the n configurations of a cassette, stored sparse.
 ///   diag[i]                         = H_ii
-///   row i, slots row_ptr[i] .. row_ptr[i+1]: the in-cassette pairs the catalog stores under the
-///   row of K_indices[i], in the order the pair cursor visits them, col = partner j (j < i
-///   possible), val = H_ij. Each unordered pair holds one slot, zero values included, so the
-///   k-th j >= 0 pair of a cursor walk over row i sits at slot row_ptr[i] + k.
+///   row i, slots row_ptr[i] .. row_ptr[i+1]: the pair slots of the cassette's FamilyBlocks, col =
+///   partner j (j < i possible), val = H_ij; each unordered pair holds one slot, zero values
+///   included: the intra-family pairs of row i, then its cross-family slots (FamilyBlocks::for_cross_slots).
 ///   blocks                          = H restricted to the overlap blocks of S (same layout),
 ///   diagonal and every pair inside one block.
 struct SIHamiltonian {
@@ -201,6 +200,9 @@ struct SIHamiltonian {
     studio::UninitVector<double> val;
     BlockedMatrix       blocks;
     size_t              n_intra = 0;  ///< pair slots with both configurations in one overlap block
+    /// H(n_ref), S(n_ref) of every coupled family block over its ext members, at FamilyBlocks::blk_ref.
+    std::vector<double> ref_H;
+    std::vector<double> ref_S;
     /// Inter-geminal dressing D (reks_dress.h), or null: diag and blocks carry its diagonal and
     /// in-block part (attach_dressing), multiply and dense add the rest.
     std::shared_ptr<const Dressing> dressing;

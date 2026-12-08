@@ -495,13 +495,23 @@ void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& ree
         win[w] = studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, lo,
                                      static_cast<int>(cp.factor_window[w + 1] - lo), fons, &f_interp, fac.data());
     }
-    // C[k, d] = coeff * win[w] per stored entry of the sector's rows k.
+    // C[k, d] = coeff * win[w] per stored entry of the sector's rows k; a row of a non-primary family reads its
+    // window at the family's FONs.
 #pragma omp parallel for schedule(dynamic, 16)
     for (int k = k0; k < k1; ++k) {
+        const int K = k + f.k_shift;
+        const bool own = studio::reads_family_cells(fons, K);
+        const studio::FamilyFons view = own ? studio::family_fons(fons, K) : studio::FamilyFons{};
         size_t p = v.C.row_ptr[k];
         for (int64_t e = crp[k]; e < crp[k + 1]; ++e, ++p) {
             v.C.col[p] = static_cast<int>(ce.at(e, 0));
-            v.C.val[p] = cp.coeff_palette[ce.at(e, 1)].coeff * win[ce.at(e, 2)];
+            const int64_t w = ce.at(e, 2);
+            const int64_t lo = cp.factor_window[w];
+            const double x = own ? studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, lo,
+                                                       static_cast<int>(cp.factor_window[w + 1] - lo),
+                                                       view, &f_interp, nullptr)
+                                 : win[w];
+            v.C.val[p] = cp.coeff_palette[ce.at(e, 1)].coeff * x;
         }
     }
 }

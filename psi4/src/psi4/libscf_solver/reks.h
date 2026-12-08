@@ -1059,8 +1059,10 @@ class REKS : public HF {
     [[nodiscard]] SharedMatrix SI_coefficients() const;
     [[nodiscard]] SharedMatrix SI_overlap() const;
 
-    /// FON variable of orbital k of geminal g in generation gen (0=n, 1=m, 2=u, ...) of
-    /// run sector s (the hole occupation h for a hole geminal); 0 if out of range.
+    /// FON variable of orbital k of FON cell g in generation gen (0=n, 1=m, 2=u, ...) of
+    /// run sector s (the hole occupation h for a hole geminal); 0 if out of range. Cell
+    /// g < n_pairs() is geminal slot g of the first family reading it, a later family's
+    /// cell lies past n_pairs() (FonFamilies).
     [[nodiscard]] double get_fon(int g, int k, int gen = 0, int s = 0) const {
         if (gen < 0 || gen >= reks::studio::kMaxGen) return 0.0;
         if (k < 0 || k >= reks::studio::kMaxGemOrb) return 0.0;
@@ -1089,21 +1091,28 @@ class REKS : public HF {
     }
 
     /// Configuration energy E_K = sum_L C_L(K, fons) * E_L[L], evaluated against run
-    /// sector s's FON snapshot; C_L, config_microstate_writes and the microstate
+    /// sector s's FON snapshot at the FON cells of K's family; a config of another sector
+    /// reads the snapshot's symbol slots. C_L, config_microstate_writes and the microstate
     /// count are catalog-global.
     [[nodiscard]] double get_config_energy(int K, int s = 0) const {
         if (K < 0 || K >= sa_cassette_.n_configs()) return 0.0;
         if (s < 0 || s >= static_cast<int>(reel_.fon_state.size())) return 0.0;
         std::vector<double> C_K(sa_cassette_.n_catalog_microstates(), 0.0);
-        sa_cassette_.compute_C_L(K, reel_.fon_state[s], C_K);
+        const reks::studio::FONSnapshot& fons = reel_.fon_state[s];
+        const reks::studio::FonFamilies& fam = *fons.families;
+        if (K >= fam.K0 && K < fam.K0 + static_cast<int>(fam.family_of.size()))
+            sa_cassette_.compute_C_L(K, fons, C_K);
+        else
+            sa_cassette_.compute_C_L(K, reks::studio::FONSnapshot{fons.layers, nullptr}, C_K);
         double E = 0.0;
         for (int L : sa_cassette_.config_microstate_writes(K))
             E += C_K[L] * reel_.E_L[L];
         return E;
     }
 
-    /// Public per-sector FON vector accessors (active bonding p values of run sector s,
-    /// generation gen). put mutates the live snapshot without re-running SCF.
+    /// Public per-sector FON vector accessors: the free occupations of the SA FON cells of
+    /// run sector s, generation gen (sector_fon_dofs order). put mutates the live snapshot
+    /// without re-running SCF.
     [[nodiscard]] std::vector<double> get_fon_vector(int s, int gen) const {
         return reks::fon_vector(reel_, sa_cassette_, s, gen);
     }

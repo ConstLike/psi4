@@ -333,32 +333,32 @@ for root, label in enumerate(("S0", "S1")):
 # Spectral response on the iterative (Davidson) SI path: asymmetric H6 chain REKS(6,6)/6-31G HF (spacings 1.2 / 2.0 A),
 # 2S = 0 full cassette (161 configurations, rank 115), k = 2 (edge gap E_2 - E_1 = 1.35e-2 Eh, 75 max_m |Delta_m2|),
 # SI_REKS_SOLVER DAVIDSON: 7 computed rows, the roots above them through the complement solve at the column energies.
-# References: the same input on the direct SI path (Davidson - direct: energies 2.2e-15, gradients 9.1e-15, relaxed
-# dipole 7.8e-14, NAC MODEL 1.3e-15), confirmed once against finite differences of the Davidson path (from the
+# References: the same input on the direct SI path (Davidson - direct: energies 4.4e-15, gradients 1.3e-15, relaxed
+# dipole 1.0e-13, NAC MODEL 1.3e-15), confirmed once against finite differences of the Davidson path (from the
 # converged REKS orbitals of this geometry):
-#   S0, S1 gradients vs 5-point FD, h 0.00125 a0: 3.4e-9 / 3.2e-9 (h 0.005: 1.3e-8 / 7.8e-7, the h^4 error of the z
-#   components);
-#   relaxed dipole S0 vs 5-point FD of the SI energies under H' = +F.mu (F 2.5e-4 a.u. on x, y, 1.25e-4 on z) <= 1.0e-9;
-#   SSR NAC MODEL 0 1 vs the FD of Psi_0^T S dPsi_1 (exported SSR COEFFICIENTS and SSR OVERLAP SPARSE, h 0.01 ..
-#   0.00125 a0, Richardson) <= 1.8e-9 on the z components, the FD at its noise on x, y (|MODEL - FD| <= 5.8e-10).
+#   S0, S1 gradients vs 5-point FD, h 0.00125 a0: 2.4e-9 / 3.7e-9;
+#   relaxed dipole S0 vs 5-point FD of the SI energies under H' = +F.mu (F 1e-3 a.u. on x, y, 5e-4 on z) <= 4.1e-10
+#   (F 2.5e-4 / 1.25e-4: 6.0e-9, the FD at its noise);
+#   SSR NAC MODEL 0 1 vs the 5-point FD of Psi_0^T S dPsi_1 (exported SSR COEFFICIENTS and SSR OVERLAP SPARSE,
+#   Psi_0, S at x0 of a zero-step energy run, h 0.00125 a0) <= 1.0e-9 on the z components, <= 4.2e-10 on x, y.
 H6 = [(0.00, 0.00, 0.00), (0.05, 0.00, 1.20), (0.00, 0.07, 3.20), (-0.04, 0.03, 4.40), (0.03, -0.05, 6.40),
       (0.00, 0.02, 7.60)]
-E_h6_ref = [-3.253310412812, -2.905633492258]                                                        #TEST
+E_h6_ref = [-3.253310585800, -2.905630498220]                                                        #TEST
 g_h6_ref = {                                                                                         #TEST
-    "S0": [-0.002653208739, 0.000037044035, -0.062070751517, 0.002619468976, -0.000002662909,        #TEST
-           0.064882675636, 0.002106818087, 0.002022750378, -0.062725521817, -0.002053968692,         #TEST
-           -0.002104236461, 0.062719485651, 0.001595496884, -0.003674836073, -0.064915513900,        #TEST
-           -0.001614606517, 0.003721941031, 0.062109625947],                                         #TEST
-    "S1": [0.000399314818, 0.000075379085, 0.013123288293, 0.000179129835, -0.000842588614,          #TEST
-           -0.032893952212, -0.003139344458, -0.001790812696, 0.098094514785, 0.001748268819,        #TEST
-           0.003496472701, -0.098775790683, 0.000454084277, -0.000028366281, 0.039539889556,         #TEST
-           0.000358546709, -0.000910084195, -0.019087949739],                                        #TEST
+    "S0": [-0.002653195281, 0.000037044344, -0.062070413448, 0.002619463997, -0.000002677292,        #TEST
+           0.064882000485, 0.002106888792, 0.002022843842, -0.062727470312, -0.002054056315,         #TEST
+           -0.002104306505, 0.062721647861, 0.001595488519, -0.003674802992, -0.064914541936,        #TEST
+           -0.001614589713, 0.003721898603, 0.062108777351],                                         #TEST
+    "S1": [0.000404167670, 0.000074713070, 0.013214686484, 0.000174605897, -0.000842764944,          #TEST
+           -0.033025119126, -0.003139387452, -0.001790710873, 0.098143052187, 0.001748676637,        #TEST
+           0.003496251295, -0.098747176005, 0.000457192147, -0.000035774296, 0.039370861956,         #TEST
+           0.000354745101, -0.000901714252, -0.018956305496],                                        #TEST
 }                                                                                                    #TEST
-mu_h6_ref = [-0.000242816160, 0.000214366901, 0.000208816092]                                        #TEST
-nac_h6_ref = [-0.000041365859, -0.000033758602, -0.002494802557, -0.000201201007, 0.000371299285,    #TEST
-              0.010702765277, 0.001752541786, 0.001190685974, -0.055163575839, -0.001139262423,      #TEST
-              -0.001938843722, 0.055530998506, -0.000373454054, 0.000370295768, -0.010974353053,     #TEST
-              0.000002741557, 0.000040321296, 0.002398967665]                                        #TEST
+mu_h6_ref = [-0.000242869486, 0.000214278410, 0.000206419098]                                        #TEST
+nac_h6_ref = [-0.000041013513, -0.000033719037, -0.002487340989, -0.000201800893, 0.000371735770,    #TEST
+              0.010706001220, 0.001752673101, 0.001189538298, -0.055165068092, -0.001139905559,      #TEST
+              -0.001937415917, 0.055508838497, -0.000372254683, 0.000368843008, -0.010969211363,     #TEST
+              0.000002301548, 0.000041017878, 0.002406780727]                                        #TEST
 SEED6 = pair_local_seed(H6, "h6_asym_seed")
 H6_OPTS = {"e_convergence": 13, "d_convergence": 12, "reks_report_level": 4, "si_reks_solver": "DAVIDSON",
            "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]],

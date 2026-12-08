@@ -40,8 +40,8 @@ namespace psi {
 namespace reks {
 namespace fon_relax {
 
-/// Convergence record of one generation's relaxation: primary-K groups and geminals
-/// relaxed (their slots, ascending), outer Gauss-Seidel sweeps run, the last sweep's
+/// Convergence record of one generation's relaxation: family groups and FON cells
+/// relaxed (ascending), outer Gauss-Seidel sweeps run, the last sweep's
 /// max |x_new - x_old| with its stopping threshold, and the largest KKT residual of that
 /// sweep's group solves.
 struct SideConvergence {
@@ -62,31 +62,31 @@ struct Result {
     std::array<SideConvergence, studio::kMaxGen> convergence;
 };
 
-/// Geminal slots held fixed while an SI cassette relaxes, one list per FON
+/// FON cells held fixed while an SI cassette relaxes, one list per FON
 /// generation.
 using FrozenGeminals = std::array<std::vector<int>, studio::kMaxGen>;
 
-/// The frozen set of run sector s: the SA-converged geminals of sector s (none when
-/// the SA pool has no configs there). Every run sector owns its FON snapshot, so a
-/// geminal SA-active only in another sector is relaxed in sector s. The post-SCF
-/// relaxation and the gradient deck's relax variables both use this set.
+/// The frozen set of run sector s: the SA-converged FON cells of sector s, the cells of
+/// the families of its SA configs (none when the SA pool has no configs there). Every run
+/// sector owns its FON snapshot, so a cell SA-active only in another sector is relaxed in
+/// sector s. The post-SCF relaxation and the gradient deck's relax variables both use this set.
 FrozenGeminals sector_frozen(const studio::Cassette& sa_cassette, int s);
 
-/// Relax variable attribution of one SI cassette against a frozen set:
-/// groups[gen] maps a primary config K (min-index reader of the geminal, readers with the
-/// doublet at its aufbau placement first; invariant under pool reordering) to the
-/// generation-gen geminal slots relaxed
-/// against its diagonal (SI.active \ frozen[gen]). Single source of the
+/// Relax variable attribution of one SI cassette against a frozen set: for every family of
+/// the cassette's configs, groups[gen] maps the family root K (inside or outside the pool) to
+/// the family's generation-gen FON cells not in frozen[gen], relaxed against the root's
+/// diagonal energy. A family with SA members is frozen whole. Single source of the
 /// relax-variable set.
 std::array<std::map<int, std::vector<int>>, studio::kMaxGen>
-relax_groups(const studio::Cassette& si_cassette,
-             const FrozenGeminals&   frozen);
+relax_groups(const studio::Cassette&    si_cassette,
+             const studio::FonFamilies& families,
+             const FrozenGeminals&      frozen);
 
 /// State-specific FON relaxation for one si_cassette (all its configs in run
-/// sector sa_sector). Relaxes every geminal this SI cassette adds on top of the
-/// SCF pool for that sector (SI.active \ SA.geminals_active[sa_sector]) to a
-/// box-constrained local energy minimum; geminals in that sector's SA active
-/// set keep their SA-converged FON (re-relaxing destroys the SA minimum).
+/// sector sa_sector, fons_initial carrying the sector's FON families). Every family
+/// of the cassette's configs without SA members takes the FONs of the box-constrained
+/// local minimum of its root's diagonal energy; the cells of SA families keep their
+/// SA-converged FON (re-relaxing destroys the SA minimum).
 /// sa_sector: run sector ordinal whose SA active set is frozen.
 /// E_L: per-microstate energy vector, global-L indexed.
 /// margin: FON box of the relaxation, m = SI_REKS_FON_BOUND_MARGIN in [0, 1):

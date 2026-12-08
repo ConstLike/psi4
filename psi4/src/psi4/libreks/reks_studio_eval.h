@@ -46,10 +46,16 @@ class ActiveEriTiles;
 
 namespace studio {
 
+// FonsT reads symbol (gen, g) at cell fon_cell_id(fons, gen, g): a FONSnapshot at slot g, a FamilyFons at its
+// family's cell.
+template <typename FonsT>
+inline const GeminalFON& fon_cell(const FonsT& fons, int gen, int g) {
+    return fon_at(fons, gen, fon_cell_id(fons, gen, g));
+}
+
 template <typename FonsT>
 inline double fon_value_at(const FonValue& s, const FonsT& fons) {
-    const auto& cell = fons.layers[s.generation][s.geminal];
-    return cell.n[s.orbital];
+    return fon_cell(fons, s.generation, s.geminal).n[s.orbital];
 }
 
 // Value of one FON factor at this snapshot: a linear factor reads its one value n; the
@@ -63,7 +69,7 @@ inline double fon_factor_value(const OccupationFactor& f, const FonValue* fv,
     double r = 1.0, sg = 1.0;
     for (int j = 0; j < f.window_n; ++j) {
         const FonValue& s = fv[value_ref[f.window_off + j]];
-        const auto& cell = fons.layers[s.generation][s.geminal];
+        const GeminalFON& cell = fon_cell(fons, s.generation, s.geminal);
         r *= cell.n[s.orbital];
         sg *= cell.s[s.orbital];
     }
@@ -76,6 +82,7 @@ inline bool fon_value_in_snapshot(const FonValue& s, const FonsT& fons) {
     return s.generation >= 0 && s.generation < kMaxGen && s.geminal >= 0 &&
            s.geminal < static_cast<int>(fons.layers[s.generation].size());
 }
+inline bool fon_value_in_snapshot(const FonValue& s, const FamilyFons& v) { return fon_value_in_snapshot(s, *v.fons); }
 
 /// True when every occupation a factor reads addresses a geminal this snapshot
 /// carries (a factor of another spin sector does not).
@@ -211,24 +218,24 @@ inline void raise_weight_depth(const BlockPools& bp, int64_t cell_off, int cell_
 }
 
 // Weight-derivative kernels below. The differentiation variable x is one free FON DOF
-// (gen, g, comp): occupation comp of geminal slot g, whose last occupation is dependent,
-// n_{width-1} = 2 - sum of the free ones. Each derivative is a Leibniz product rule over
-// the Term's factors, folded Horner-style because every sub-factor is linear in the
-// occupations.
+// (gen, g, comp): occupation comp of FON cell g (fon_cell_id of the reader), whose last
+// occupation is dependent, n_{width-1} = 2 - sum of the free ones. Each derivative is a
+// Leibniz product rule over the Term's factors, folded Horner-style because every
+// sub-factor is linear in the occupations.
 struct DerivCtx {
     double (*f_interp)(double);
     FJet (*f_jet)(double);
-    const int* geminal_width;   ///< geminal_width[g] = orbital count of geminal slot g
+    std::array<const int*, kMaxGen> width;   ///< width[gen][g] = orbital count of cell g of generation gen
 };
 
 /// Value + derivatives w.r.t. one FON DOF: v, d1 = dv/dx, d2 = d2v/dx2.
 struct FacJet { double v, d1, d2; };
 
-// d n_{s.orbital} / d x_comp; x_comp = free occupation comp of geminal (gt, ggt) of the given
-// width, whose last occupation is dependent: n_{width-1} = 2 - sum of the free ones. Zero
-// unless s reads (gt, ggt):  d n_j / d x_comp = [j == comp] - [j == width-1].
-inline double fon_value_dof_deriv(const FonValue& s, int gt, int ggt, int comp, int width) {
-    if (s.generation != gt || s.geminal != ggt) return 0.0;
+// d n_{s.orbital} / d x_comp for the value s read at cell id of its generation, x_comp the
+// free occupation comp of cell (gt, ggt) of the given width. Zero unless s reads cell (gt, ggt):
+// d n_j / d x_comp = [j == comp] - [j == width-1].
+inline double fon_value_dof_deriv(const FonValue& s, int id, int gt, int ggt, int comp, int width) {
+    if (s.generation != gt || id != ggt) return 0.0;
     const int occ = s.orbital;
     return (occ == comp ? 1.0 : 0.0) - (occ == width - 1 ? 1.0 : 0.0);
 }
@@ -239,12 +246,13 @@ inline double fon_value_dof_deriv(const FonValue& s, int gt, int ggt, int comp, 
 template <typename FonsT>
 inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, const int* value_ref,
                              const FonsT& fons, int gt, int ggt, int comp, const DerivCtx& ctx) {
-    const int width = ctx.geminal_width[ggt];
+    const int width = ctx.width[gt][ggt];
     switch (f.kind) {
         case kFactorLinear: {
             const FonValue& s = fv[value_ref[f.value_ref]];
-            double v  = fon_value_at(s, fons);
-            double d1 = fon_value_dof_deriv(s, gt, ggt, comp, width);
+            const int id = fon_cell_id(fons, s.generation, s.geminal);
+            double v  = fon_at(fons, s.generation, id).n[s.orbital];
+            double d1 = fon_value_dof_deriv(s, id, gt, ggt, comp, width);
             return { v, d1, 0.0 };
         }
         case kFactorRadical: {                      // one sqrt of the window's product; chain rule on R
@@ -252,9 +260,10 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
             double sg = 1.0;
             for (int j = 0; j < f.window_n; ++j) {
                 const FonValue& s = fv[value_ref[f.window_off + j]];
-                const auto& cell = fons.layers[s.generation][s.geminal];
+                const int id = fon_cell_id(fons, s.generation, s.geminal);
+                const GeminalFON& cell = fon_at(fons, s.generation, id);
                 double vs = cell.n[s.orbital];
-                double ds = fon_value_dof_deriv(s, gt, ggt, comp, width);
+                double ds = fon_value_dof_deriv(s, id, gt, ggt, comp, width);
                 sg *= cell.s[s.orbital];
                 d2R = d2R * vs + 2.0 * dR * ds;     // (old dR, old R) before they are updated
                 dR  = dR  * vs + R * ds;
@@ -271,9 +280,10 @@ inline FacJet fon_factor_jet(const OccupationFactor& f, const FonValue* fv, cons
             double sg = 1.0;
             for (int j = 0; j < f.window_n; ++j) {
                 const FonValue& s = fv[value_ref[f.window_off + j]];
-                const auto& cell = fons.layers[s.generation][s.geminal];
+                const int id = fon_cell_id(fons, s.generation, s.geminal);
+                const GeminalFON& cell = fon_at(fons, s.generation, id);
                 double vs = cell.n[s.orbital];
-                double ds = fon_value_dof_deriv(s, gt, ggt, comp, width);
+                double ds = fon_value_dof_deriv(s, id, gt, ggt, comp, width);
                 sg *= cell.s[s.orbital];
                 d2P = d2P * vs + 2.0 * dP * ds;      // (old dP, old P) before they are updated
                 dP  = dP  * vs + P * ds;
@@ -299,22 +309,24 @@ inline MixedFacJet fon_factor_mixed_jet(const OccupationFactor& f, const FonValu
                                         const int* value_ref,
                                         const FonsT& fons, int gen_i, int gi, int ci,
                                         int gen_j, int gj, int cj, const DerivCtx& ctx) {
-    const int wi = ctx.geminal_width[gi];
-    const int wj = ctx.geminal_width[gj];
+    const int wi = ctx.width[gen_i][gi];
+    const int wj = ctx.width[gen_j][gj];
     if (f.kind == kFactorLinear) {
         const FonValue& s = fv[value_ref[f.value_ref]];
-        return { fon_value_at(s, fons),
-                 fon_value_dof_deriv(s, gen_i, gi, ci, wi),
-                 fon_value_dof_deriv(s, gen_j, gj, cj, wj), 0.0 };
+        const int id = fon_cell_id(fons, s.generation, s.geminal);
+        return { fon_at(fons, s.generation, id).n[s.orbital],
+                 fon_value_dof_deriv(s, id, gen_i, gi, ci, wi),
+                 fon_value_dof_deriv(s, id, gen_j, gj, cj, wj), 0.0 };
     }
     // R, dR/dx_i, dR/dx_j, d2R/(dx_i dx_j) by Horner fold (sub-factors linear)
     double R = 1.0, dRi = 0.0, dRj = 0.0, d2Rij = 0.0, sg = 1.0;
     for (int k = 0; k < f.window_n; ++k) {
         const FonValue& s = fv[value_ref[f.window_off + k]];
-        const auto& cell = fons.layers[s.generation][s.geminal];
+        const int id = fon_cell_id(fons, s.generation, s.geminal);
+        const GeminalFON& cell = fon_at(fons, s.generation, id);
         double vs = cell.n[s.orbital];
-        double di = fon_value_dof_deriv(s, gen_i, gi, ci, wi);
-        double dj = fon_value_dof_deriv(s, gen_j, gj, cj, wj);
+        double di = fon_value_dof_deriv(s, id, gen_i, gi, ci, wi);
+        double dj = fon_value_dof_deriv(s, id, gen_j, gj, cj, wj);
         sg *= cell.s[s.orbital];
         d2Rij = d2Rij * vs + dRi * dj + dRj * di;    // old dRi,dRj,R before update
         dRi   = dRi   * vs + R * di;
@@ -419,9 +431,9 @@ namespace coupling {
 /// on_3(w, term) per three-orbital term (term.index = threeorb_index row), on_4(w, term) per
 /// four-orbital term; term carries the coefficient and the FON window. on_4 = nullptr skips the
 /// four-orbital channel.
-template <class OnE, class On3, class On4>
+template <class FonsT, class OnE, class On3, class On4>
 inline void for_each_pair_H_term(const PairValues& win, const CouplingPools& cp, const SelectorPacks& packs,
-                                 const FONSnapshot& fons, const double* fon_cache, OnE&& on_e, On3&& on_3,
+                                 const FonsT& fons, const double* fon_cache, OnE&& on_e, On3&& on_3,
                                  On4&& on_4) {
     auto fonp = [&](int64_t off, int n) {
         return fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, off, n, fons, &f_interp,
@@ -449,19 +461,22 @@ inline void for_each_pair_H_term(const PairValues& win, const CouplingPools& cp,
 /// bound sector's coupling tables `cp` and selector rows `packs`. A null fon_cache
 /// evaluates each FON factor directly. A threeorb term reads x3[index], the value of its
 /// index row (threeorb_values). E_L is indexed by the microstate ids of the pools' file.
+/// FonsT: FONSnapshot or FamilyFons.
+template <typename FonsT>
 double eval_pair_H(const PairValues& win,
                    const CouplingPools& cp,
                    const SelectorPacks& packs,
-                   const FONSnapshot& fons,
+                   const FonsT& fons,
                    const double* E_L,
                    const double* x3,
                    const reks::ActiveEriTiles& active_eri,
                    const double* fon_cache = nullptr);
 
 /// S_ij = <K_i|K_j> pure-FON SI overlap over the pair's overlap channel. A null
-/// fon_cache evaluates each FON factor directly.
+/// fon_cache evaluates each FON factor directly. FonsT: FONSnapshot or FamilyFons.
+template <typename FonsT>
 double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
-                   const FONSnapshot& fons, const double* fon_cache = nullptr);
+                   const FonsT& fons, const double* fon_cache = nullptr);
 
 }  // namespace coupling
 

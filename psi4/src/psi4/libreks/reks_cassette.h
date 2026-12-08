@@ -30,8 +30,10 @@
 
 #include "reks_arch.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace psi {
@@ -40,6 +42,116 @@ namespace studio {
 
 /// SA = SCF ensemble (diagonal H[K,K] only); SI = state-interaction pool (off-diagonal H[K_i,K_j]).
 enum class CassetteRole { SA, SI };
+
+/// Family blocks of an SI cassette of one sector: the layout of its SI matrix in the family basis, from the
+/// catalog alone. ext configs x = the pool (x = i < n, K_indices order) then the rotation partners (members of the pool's
+/// families outside the pool, ascending K); families p of the ext configs ascend by root.
+///   intra-family pair (i, j): the catalog pair at the family's FON cells, stored as the catalog stores it;
+///   cross-family block (p < q): H_fam[p, q] = U_p^T H(n_ref)[p, q] U_q over the ext members, dense over the pool
+///   members, U_p = kron over the closed units u of p of R^u(n_ref -> n_p) (unit_rotation),
+///   U_p[a, b] = prod_u R^u[state_u(a), state_u(b)]; n_ref = reference_fon of every geminal slot.
+/// Pair slots of row i: its intra-family catalog pairs (cursor order of row K_indices[i]), then, for every family
+/// q > p = fam(i) coupled to p (some catalog pair between their ext members), the pool members of q ascending.
+struct FamilyBlocks {
+    /// A closed unit of a family: geminal slot g read at generation gen, width w.
+    struct Unit {
+        int g;
+        int gen;
+        int w;
+    };
+    int n   = 0;                         ///< pool configs
+    int n_x = 0;                         ///< pool + rotation partners
+    int K0  = 0;                         ///< run config id of the sector's first config
+    std::vector<int> ext_K;              ///< [x] -> run config id
+    std::vector<int> ext_of;             ///< [K - K0] -> x, -1 outside the ext configs
+    std::vector<int> fam;                ///< [x] -> family p
+    std::vector<int> xpos;               ///< [x] -> position among the ext members of fam[x]
+    std::vector<int> ppos;               ///< [i] -> position among the pool members of fam[i]
+    std::vector<int> root;               ///< [p] -> run config id of the root
+    std::vector<int> x_off, x_mem;       ///< ext members of p: x_mem[x_off[p] .. x_off[p+1]), ascending K
+    std::vector<int> p_off, p_mem;       ///< pool members of p: p_mem[p_off[p] .. p_off[p+1]), ascending K
+    std::vector<int> unit_off;           ///< closed units of p: units[unit_off[p] .. unit_off[p+1])
+    std::vector<Unit> units;
+    /// Closed-unit states of x over the units of fam[x], parallel to units: state[x * kMaxUnits + u].
+    static constexpr int kMaxUnits = 8;
+    std::vector<uint8_t> state;
+    /// Coupled blocks (p, q > p): blk_q[blk_off[p] .. blk_off[p+1]) ascending, with their slot offset in a row of p,
+    /// B50 damped flag, overlap flag and the offset of their dense ext block A(n_ref) (SIHamiltonian::ref_H /
+    /// ref_S), row-major over (x_mem of p, x_mem of q); ref_n = total size.
+    std::vector<size_t>  blk_off;
+    std::vector<int>     blk_q;
+    std::vector<size_t>  blk_coff;
+    std::vector<uint8_t> blk_damped;
+    std::vector<uint8_t> blk_overlap;
+    std::vector<size_t>  blk_ref;
+    size_t ref_n = 0;
+    std::vector<size_t> row_ptr;         ///< n + 1 pair-slot offsets of the SI matrix
+    std::vector<size_t> cross0;          ///< [i] -> first cross-family slot of row i
+    std::vector<std::vector<int>> overlap_comps;  ///< components of the pool under the catalog overlap pairs
+    /// FON factors at n_ref over the symbol space: the cross-family values of the catalog.
+    FONSnapshot         ref_fons;
+    std::vector<double> ref_cache;
+
+    /// Ut_p at the family FONs of fons, row-major p_size(p) x x_size(p) (U_p transposed, pool columns):
+    ///   Ut[b][a] = prod_u R^u[state_u(x_mem a), state_u(p_mem b)],  R^u = unit_rotation(n_ref -> n_p) of unit u.
+    std::vector<double> rotation_t(int p, const FONSnapshot& fons, const GeminalTemplate* T) const;
+    /// dUt_p/dx, x the free occupation comp of the cell of closed unit k of p (unit_off[p] <= k < unit_off[p+1]):
+    ///   dR^u/dn_j = s_j / (2 sqrt(n_j)) M(n_ref)^T M(e_j),  M linear in the atoms a_j = s_j sqrt(n_j),
+    ///   d/dx = d/dn_comp - d/dn_{w-1}.
+    std::vector<double> rotation_t_deriv(int p, int k, int comp, const FONSnapshot& fons,
+                                         const GeminalTemplate* T) const;
+    /// Cell of closed unit k of family p in fons (the family's cell of symbol (gen, g)).
+    int unit_cell(int p, int k, const FONSnapshot& fons) const {
+        return fon_cell_of(fons, root[p], units[k].gen, units[k].g);
+    }
+    /// fn(k, comp, v) over the free FON variables of the closed units k of family p:
+    /// v = index.at(gen, cell, comp) >= 0, comp < w - 1, cell = unit_cell(p, k, fons).
+    template <class Index, class Fn>
+    void for_unit_vars(int p, const FONSnapshot& fons, const Index& index, Fn&& fn) const {
+        for (int k = unit_off[p]; k < unit_off[p + 1]; ++k) {
+            const Unit& u = units[k];
+            const int cell = unit_cell(p, k, fons);
+            for (int comp = 0; comp < u.w - 1; ++comp) {
+                const int v = index.at(u.gen, cell, comp);
+                if (v >= 0) fn(k, comp, v);
+            }
+        }
+    }
+
+    int ext_index(int K) const {
+        const int o = K - K0;
+        return o < 0 || o >= static_cast<int>(ext_of.size()) ? -1 : ext_of[o];
+    }
+    int n_family() const { return static_cast<int>(root.size()); }
+    int x_size(int p) const { return x_off[p + 1] - x_off[p]; }
+    int p_size(int p) const { return p_off[p + 1] - p_off[p]; }
+    /// Index of block (p, q > p) in the blk_* arrays.
+    size_t block(int p, int q) const {
+        const int* b = blk_q.data() + blk_off[p];
+        return blk_off[p] + static_cast<size_t>(std::lower_bound(b, blk_q.data() + blk_off[p + 1], q) - b);
+    }
+    /// fn(j, slot, k) over the cross-family slots of pool row i in the blocks k = (fam[i], q) with keep(k), slots
+    /// ascending: slot = cross0[i] + blk_coff[k] + jb, j = p_mem[p_off[q] + jb].
+    template <class Keep, class Fn>
+    void for_cross_slots(int i, Keep&& keep, Fn&& fn) const {
+        const int p = fam[i];
+        for (size_t k = blk_off[p]; k < blk_off[p + 1]; ++k) {
+            if (!keep(k)) continue;
+            const int q = blk_q[k];
+            const int* pq = p_mem.data() + p_off[q];
+            const size_t s0 = cross0[i] + blk_coff[k];
+            for (int jb = 0; jb < p_size(q); ++jb) fn(pq[jb], s0 + jb, k);
+        }
+    }
+    /// fn(ib, jb, i, j) over the pool members i of p, j of q, ib-major.
+    template <class Fn>
+    void for_pool_pairs(int p, int q, Fn&& fn) const {
+        const int* pp = p_mem.data() + p_off[p];
+        const int* pq = p_mem.data() + p_off[q];
+        for (int ib = 0; ib < p_size(p); ++ib)
+            for (int jb = 0; jb < p_size(q); ++jb) fn(ib, jb, pp[ib], pq[jb]);
+    }
+};
 
 /// Zero-order source of the H_eff correction of an SI cassette (SI_REKS_DH_SOURCE): Scalar, H0_PP = E_PPS P, the
 /// correction D is added to H_SI before the SI solve; Spectral, H0_PP = sum_m E_m |m><m| over the SI roots, the
@@ -100,10 +212,17 @@ struct Cassette {
     /// Installed via install_sector_partition; a declared sector may hold no positions.
     std::vector<std::vector<int>>  sector_config_pos;
 
-    /// Per-run-sector active geminal slots: sector_gem_active_[s][gen] are the
-    /// slots sector s's configs vary in generation gen. Empty for a declared
-    /// sector with no SA configs. Installed via install_sector_partition.
+    /// Per-run-sector active FON entries: sector_gem_active_[s][gen] are the geminal slots
+    /// sector s's configs vary in generation gen (install_sector_partition), or, once
+    /// install_fon_families ran, the FON cells of their families. Empty for a declared
+    /// sector with no SA configs.
     std::vector<std::array<std::vector<int>, kMaxGen>>  sector_gem_active_;
+
+    /// FON families per run sector, set by install_fon_families; empty before.
+    std::vector<std::shared_ptr<const FonFamilies>>     fon_families_;
+
+    /// SI role, one sector: the family-basis layout of the SI matrix; null otherwise.
+    std::shared_ptr<const FamilyBlocks>                 family_blocks_;
 
     /// max over declared sectors of n_generations; -1 = read the catalog's
     /// active-sector count instead.
@@ -125,10 +244,13 @@ struct Cassette {
     /// Defined on config_microstate_writes(K); entries outside that window keep
     /// whatever the buffer held. The buffer grows to the catalog microstate count
     /// if it is shorter. A null fon_cache evaluates each FON factor directly.
+    /// Every evaluation member below reads a snapshot with families at the FON cells
+    /// of K's family (visit_family_fons); a symbol-space fon_cache serves only a
+    /// primary family, and a DOF (gen, g, comp) names a FON cell g.
     void compute_C_L(int K, const FONSnapshot& fons,
                      std::vector<double>& C_L,
                      const double* fon_cache = nullptr) const;
-    /// dC_L/dx and d2C_L/dx^2 for the FON DOF (gen, g, comp): x = n_comp of geminal
+    /// dC_L/dx and d2C_L/dx^2 for the FON DOF (gen, g, comp): x = n_comp of FON cell
     /// g, taken along the constraint n_{width-1} = 2 - sum_{c < width-1} n_c.
     /// Same output window and sizing rule as compute_C_L.
     void compute_weight_derivs(int gen, int K, int g, int comp, const FONSnapshot& fons,
@@ -153,8 +275,8 @@ struct Cassette {
 
     /// Value and FON derivative of one holder's coefficient:
     ///   value = c_{config,D}(fons),  deriv = dc_{config,D}/dx,  x the FON DOF
-    /// (gen, g, comp), over the shared-det term the holder names.
-    void eval_shared_det_coeff_jet(int64_t term, const FONSnapshot& fons,
+    /// (gen, g, comp), over the shared-det term the holder K names, read at K's family FONs.
+    void eval_shared_det_coeff_jet(int64_t term, int K, const FONSnapshot& fons,
                                    int gen, int g, int comp, double& value, double& deriv) const;
 
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
@@ -244,9 +366,10 @@ struct Cassette {
     /// Evaluate one gamma block's cells, gamma^{K_i,K_j}_{p,q} = <K_i|E_pq|K_j>, into
     /// positions p*N_active + q (transpose=false, the row K_i) or q*N_active + p
     /// (transpose=true, the partner row K_j holding the transposed block); `out` must
-    /// hold cell_n. Returns how many were written. A null fon_cache evaluates each FON
-    /// factor directly.
-    int compute_RDM_cells(int64_t cell_off, int cell_n, const FONSnapshot& fons, int N_active,
+    /// hold cell_n. Returns how many were written. The FONs are read at the cells of the
+    /// family of run config K; the symbol-space fon_cache serves only a primary family, a
+    /// null one evaluates each FON factor directly.
+    int compute_RDM_cells(int K, int64_t cell_off, int cell_n, const FONSnapshot& fons, int N_active,
                           bool transpose, RdmCell* out, const double* fon_cache = nullptr) const;
     /// Number of distinct positions compute_RDM_cells writes for the same window (either
     /// direction), without evaluating a term. `seen` is N_active^2 scratch, zero on entry
@@ -263,10 +386,18 @@ struct Cassette {
     const std::vector<int>& scf_pairs() const { return scf_pairs_; }
     /// Pairing scheme of scf_pairs (0 for a pool without a geminal).
     int scf_scheme() const { return scf_scheme_; }
-    /// Active geminals of run sector s in generation gen (per-sector view).
+    /// Active FON entries of run sector s in generation gen (per-sector view): geminal slots,
+    /// or FON cells once install_fon_families ran.
     const std::vector<int>& geminals_active(int s, int gen) const {
         return sector_gem_active_[s][gen];
     }
+    /// Binds the FON families of every run sector (index = sector of sector_config_pos) and turns
+    /// geminals_active(s, gen) into the cells of the families of sector s's configs, ascending.
+    void install_fon_families(std::vector<std::shared_ptr<const FonFamilies>> per_sector);
+    /// FON families of run sector s (install_fon_families).
+    const FonFamilies& fon_families(int s) const { return *fon_families_[s]; }
+    /// Family blocks of an SI cassette of one sector (make_cassette).
+    const FamilyBlocks& family_blocks() const { return *family_blocks_; }
     int geminal_width(int g) const { return geminal_widths[g]; }
     /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
     IntSpan geminal_orbital_span(int g) const {

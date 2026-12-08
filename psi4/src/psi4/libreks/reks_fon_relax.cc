@@ -56,9 +56,9 @@ namespace fon_relax {
 
 namespace {
 
-// Scratch of one thread, reused across the primary-K groups of a side. snap equals the
+// Scratch of one thread, reused across the family groups of a side. snap equals the
 // shared snapshot at every group entry (resync_scratch). The microstate-length buffers
-// are read only on config_microstate_writes(K) of the group's K.
+// are read only on config_microstate_writes(K) of the group's root K.
 struct SeedScratch {
     studio::FONSnapshot snap;
     std::vector<double> C_K;
@@ -67,7 +67,7 @@ struct SeedScratch {
     std::vector<std::vector<double>> d2C;
 };
 
-// Restores slots gs of generation gen in every thread snapshot from the shared one.
+// Restores cells gs of generation gen in every thread snapshot from the shared one.
 void resync_scratch(std::vector<SeedScratch>& scratch, const studio::FONSnapshot& snap,
                     int gen, const std::vector<int>& gs) {
     for (SeedScratch& sc : scratch)
@@ -79,21 +79,17 @@ constexpr double OUTER_TOL = 1e-7;
 /// Outer Gauss-Seidel sweeps before the relaxation is declared stuck.
 constexpr int    OUTER_MAX = 100;
 
-// Accessors into the generation-indexed snapshot/cassette/ConfigDep storage,
-// keyed by `gen`. `name` is this side's FON channel display name.
+// Generation `gen` of the snapshot and its FON families. `name` is this side's FON channel
+// display name.
 struct SideOps {
     int  gen;
     std::string name;
+    const studio::FonFamilies* fam;
 
     std::vector<studio::GeminalFON>& fons(studio::FONSnapshot& s) const {
         return s.layers[gen];
     }
-    const std::vector<int>& active(const studio::Cassette& c) const {
-        return c.geminals_active_gen(gen);
-    }
-    studio::IntSpan reads(const studio::ConfigDepView& d) const {
-        return d.geminal_reads[gen];
-    }
+    int width(int c) const { return fam->width(gen, c); }
 };
 
 // Micro solver settings of the post-SCF relaxation: box [margin, 2 - margin], KKT
@@ -137,31 +133,10 @@ const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>&
                       win.nr_iterations, win.residual, win.energy + E_ref);
         throw PSIEXCEPTION(
             "REKS fon_relax: the lowest-energy multistart seed of channel " + side.name +
-            ", primary K " + std::to_string(K) + ", geminals [" + g_str +
+            ", family root K " + std::to_string(K) + ", FON cells [" + g_str +
             "] did not converge: " + tail);
     }
     return win;
-}
-
-// Primary-K of every geminal slot g: the config in si_cassette.K_indices that reads g on the
-// selected side, minimal in (doublet off its aufbau placement, global config index). The catalog
-// orders a geminal's reference config ahead of its excited mirrors within one doublet placement;
-// the minimum is invariant under pool reordering.
-// primary[g] = -1 if no config reads g (geminal inactive in this cassette).
-std::vector<int> primary_K(const studio::Cassette& si_cassette, const SideOps& side) {
-    const size_t n_gem = static_cast<size_t>(si_cassette.n_geminals());
-    std::vector<int> primary(n_gem, -1);
-    std::vector<std::pair<bool, int>> best(n_gem);
-    for (int K : si_cassette.K_indices) {
-        const std::pair<bool, int> key{
-            studio::doublet_placement_pos(si_cassette.config_label(K)) != std::string::npos, K};
-        for (int g : side.reads(si_cassette.config_dep(K)))
-            if (primary[g] < 0 || key < best[g]) {
-                primary[g] = K;
-                best[g]    = key;
-            }
-    }
-    return primary;
 }
 
 // E_K(x) - E_ref = sum_L C_L^{K}(x) dE_L[L] of group (K, gs) on side.gen over sc.snap (its root
@@ -179,8 +154,8 @@ FONObjective group_objective(const studio::Cassette& si_cassette, int K, const s
     if (static_cast<int>(sc.dC.size()) < M) sc.dC.resize(M);
     if (static_cast<int>(sc.d2C.size()) < M) sc.d2C.resize(M);
 
-    auto write_t = [&si_cassette, &gs, &side, &sc](const std::vector<double>& x) {
-        write_free_fons(side.fons(sc.snap), si_cassette, gs, x);
+    auto write_t = [&gs, &side, &sc](const std::vector<double>& x) {
+        write_free_fons(side.fons(sc.snap), *side.fam, side.gen, gs, x);
     };
     // Recomputes dC/d2C only if x != x_swept; assumes write_t(x) already ran.
     auto sweep = [&si_cassette, &dofs, &sc, &x_swept, K, gen, M](const std::vector<double>& x) {
@@ -246,7 +221,7 @@ std::vector<MicroSolverResult> solve_seeds(const studio::Cassette& si_cassette, 
                                            const MicroSolverConfig& mcfg, std::vector<SeedScratch>& scratch) {
     // C_L and its derivatives vanish outside config_dep(K).microstate_writes.
     const studio::IntSpan Ls = si_cassette.config_microstate_writes(K);
-    const std::vector<studio::FonDof> dofs = fon_dofs(si_cassette, gs);
+    const std::vector<studio::FonDof> dofs = fon_dofs(*side.fam, side.gen, gs);
     const int M = static_cast<int>(dofs.size());
     const double p1 = 1.0 + si_cassette.weight_rounding_depth(mcfg.lower_bound);
 
@@ -283,19 +258,19 @@ std::vector<MicroSolverResult> solve_seeds(const studio::Cassette& si_cassette, 
     return results;
 }
 
-// M-dimensional NR (M = free FON DOFs of gs) for one primary-K group (K, gs) on generation side.gen.
-// Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over the per-geminal 2-electron simplex;
-// L runs over K's microstate writes (C_L^{K} = 0 elsewhere). Coordinates are the free
-// comps: x[d] = n[c] of geminal gs[i] for c < w-1, w = geminal_width(gs[i]), with the
+// M-dimensional NR (M = free FON DOFs of gs) for one family group (K, gs) on generation side.gen:
+// K the family root, gs its FON cells. Minimises E_K(x) - E_ref = sum_L C_L^{K}(x) * dE_L[L] over
+// the per-cell 2-electron simplex; L runs over K's microstate writes (C_L^{K} = 0 elsewhere).
+// Coordinates are the free comps: x[d] = n[c] of cell gs[i] for c < w-1, w its width, with the
 // dependent n[w-1] = 2 - sum_{c<w-1} n[c] recomputed on every write (pair geminal:
-// x = n[0], n[1] = 2 - x). Simplex-vertex multistart (each geminal's w corners inset
+// x = n[0], n[1] = 2 - x). Simplex-vertex multistart (each cell's w corners inset
 // kSeedInset, cartesian product, + the current point) with the projected Newton solver
 // enforcing the simplex; keeps the lowest-energy result.
 //
-// Root sign pattern of every geminal of gs wider than 2: each other pattern (anchor fixed) is
+// Root sign pattern of every cell of gs wider than 2: each other pattern (anchor fixed) is
 // solved from the same seeds, its lowest converged result a candidate; a candidate replaces the
 // kept pattern when its E is lower by more than B_kept + B_cand, the energy_error of the two minima.
-// Coordinate sweeps over the wide geminals repeat until one changes no pattern. The winner's
+// Coordinate sweeps over the wide cells repeat until one changes no pattern. The winner's
 // (n, s) is written into snap. Returns max_d |x_new - x_old|; residual receives the KKT residual
 // of the winning seed.
 double run_nd_group(const studio::Cassette&      si_cassette,
@@ -311,22 +286,17 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     const int N   = static_cast<int>(gs.size());
     const int gen = side.gen;
 
-    const std::vector<studio::FonDof> dofs = fon_dofs(si_cassette, gs);
-    const int M = static_cast<int>(dofs.size());
     std::vector<int> widths(N);
-    for (int i = 0; i < N; ++i) widths[i] = si_cassette.geminal_width(gs[i]);
+    for (int i = 0; i < N; ++i) widths[i] = side.width(gs[i]);
 
-    std::vector<double> x_old(M);
-    {
-        auto& fons = side.fons(snap);
-        for (int d = 0; d < M; ++d) x_old[d] = fons[dofs[d].g].n[dofs[d].comp];
-    }
+    const std::vector<double> x_old = read_free_fons(side.fons(snap), *side.fam, gen, gs);
+    const int M = static_cast<int>(x_old.size());
 
     auto seeds = simplex::simplex_vertex_product(widths, simplex::kSeedInset);
     seeds.push_back(x_old);
 
     auto mcfg = relax_config(margin);
-    mcfg.blocks = fon_block_specs(si_cassette, gs, mcfg.lower_bound, mcfg.upper_bound);
+    mcfg.blocks = fon_block_specs(*side.fam, gen, gs, mcfg.lower_bound, mcfg.upper_bound);
 
     // Comma-joined FON vector at .16f: resolves 2 - n down to ulp(2) at any box margin.
     auto fmt_vec = [](const std::vector<double>& v) {
@@ -373,7 +343,7 @@ double run_nd_group(const studio::Cassette&      si_cassette,
     // signs between candidates.
     std::vector<int> wide;
     for (int g : gs)
-        if (si_cassette.geminal_width(g) > 2) wide.push_back(g);
+        if (side.width(g) > 2) wide.push_back(g);
     if (!wide.empty()) {
         auto set_signs = [&](int g, const RootSigns& s) {
             for (SeedScratch& sc : scratch) side.fons(sc.snap)[g].s = s;
@@ -388,8 +358,8 @@ double run_nd_group(const studio::Cassette&      si_cassette,
             changed = false;
             for (size_t i = 0; i < wide.size(); ++i) {
                 const int g = wide[i];
-                const int w = si_cassette.geminal_width(g);
-                const bool hole = si_cassette.is_hole(g);
+                const int w = side.width(g);
+                const bool hole = si_cassette.is_hole(side.fam->slot(gen, g));
                 E_other[i] = std::numeric_limits<double>::infinity();
                 unsigned kept_code = root_sign_code(s_kept[i], w, hole);
                 RootSigns probe{};
@@ -423,9 +393,9 @@ double run_nd_group(const studio::Cassette&      si_cassette,
             const int g = wide[i];
             side.fons(snap)[g].s = s_kept[i];
             if (report::reports(4)) {
-                const int w = si_cassette.geminal_width(g);
+                const int w = side.width(g);
                 const bool has_other = std::isfinite(E_other[i]);
-                outfile->Printf("  [ROOT-SIGN] fon_relax %s config=%d geminal=%d K=%d s=(%s) E=% .10f | best other "
+                outfile->Printf("  [ROOT-SIGN] fon_relax %s config=%d cell=%d w=%d s=(%s) E=% .10f | best other "
                                 "s=(%s) dE=% .3e change=%s\n",
                                 side.name.c_str(), K, g, w, root_sign_string(s_kept[i], w).c_str(), best_E + E_ref,
                                 has_other ? root_sign_string(s_other[i], w).c_str() : "none",
@@ -434,14 +404,14 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
     }
 
-    write_free_fons(side.fons(snap), si_cassette, gs, best_x);
+    write_free_fons(side.fons(snap), *side.fam, gen, gs, best_x);
     double max_delta = 0.0;
     for (int d = 0; d < M; ++d) max_delta = std::max(max_delta, std::abs(best_x[d] - x_old[d]));
     return max_delta;
 }
 
-// One side (generation): outer Gauss-Seidel sweeps over the primary-K groups
-// until max_delta < OUTER_TOL.
+// One side (generation): outer Gauss-Seidel sweeps over the family groups until
+// max_delta < OUTER_TOL.
 // Returns the side's convergence record.
 SideConvergence optimize_side(const studio::Cassette&      si_cassette,
                               const SideOps&             side,
@@ -490,7 +460,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
             std::snprintf(buf, sizeof(buf), "%.2e", max_delta);
             throw PSIEXCEPTION(
                 "REKS fon_relax: channel " + side.name + " Gauss-Seidel over " +
-                std::to_string(groups.size()) + " primary-K groups still moves max_delta = " +
+                std::to_string(groups.size()) + " family groups still moves max_delta = " +
                 buf + " after " + std::to_string(OUTER_MAX) + " sweeps.");
         }
     }
@@ -500,19 +470,21 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
 }  // namespace
 
 std::array<std::map<int, std::vector<int>>, studio::kMaxGen>
-relax_groups(const studio::Cassette& si_cassette,
-             const FrozenGeminals&   frozen) {
+relax_groups(const studio::Cassette&    si_cassette,
+             const studio::FonFamilies& families,
+             const FrozenGeminals&      frozen) {
     std::array<std::map<int, std::vector<int>>, studio::kMaxGen> groups;
-    for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
-        SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()) };
-        const std::vector<int>& sa_active = frozen[gen];
-        const std::vector<int> primary = primary_K(si_cassette, side);
-        for (int g : side.active(si_cassette)) {
-            if (std::find(sa_active.begin(), sa_active.end(), g) != sa_active.end())
-                continue;
-            const int K = primary[g];
-            if (K < 0) continue;
-            groups[gen][K].push_back(g);
+    std::vector<int> fams;
+    for (int K : si_cassette.K_indices) fams.push_back(families.family(K));
+    std::sort(fams.begin(), fams.end());
+    fams.erase(std::unique(fams.begin(), fams.end()), fams.end());
+    for (int f : fams) {
+        const studio::FonFamilies::Family& fam = families.families[f];
+        for (int i = fam.cell_off; i < fam.cell_off + fam.cell_n; ++i) {
+            const studio::FonCell& cell = families.cells[i];
+            const std::vector<int>& sa_active = frozen[cell.gen];
+            if (std::find(sa_active.begin(), sa_active.end(), cell.c) != sa_active.end()) continue;
+            groups[cell.gen][fam.root].push_back(cell.c);
         }
     }
     return groups;
@@ -531,11 +503,11 @@ Result optimize(const studio::Cassette&      si_cassette,
                              ? 0.0 : E_L[si_cassette.microstates_active.front()];
     std::vector<double> dE_L(E_L.size());
     for (size_t L = 0; L < E_L.size(); ++L) dE_L[L] = E_L[L] - E_ref;
-    const auto groups = relax_groups(si_cassette, sector_frozen(sa_cassette, sa_sector));
+    const auto groups = relax_groups(si_cassette, *snap.families, sector_frozen(sa_cassette, sa_sector));
     // Every FON generation of the SI cassette is an independent block-coordinate side.
     Result out;
     for (int gen = 0; gen < si_cassette.n_generations(); ++gen) {
-        SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()) };
+        SideOps side{ gen, studio::fon_channel_name(gen, si_cassette.sector()), snap.families.get() };
         out.convergence[gen] = optimize_side(si_cassette, side, groups[gen], dE_L, E_ref, margin, snap);
     }
     out.layers = std::move(snap.layers);

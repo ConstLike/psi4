@@ -99,6 +99,22 @@ void print_iteration_diagnostics(const ReportFrame& frame, int iteration, Conver
 /// populates, labelled by its FON channel. Reports from level 2; no-op without epsilon.
 void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette);
 
+/// Per-active-orbital FONs of pairing scheme `scheme` in generation gen: the cells `cells` of `layer` in their order,
+/// a geminal read at its first cell there (occupation, 2 - h for a hole geminal); a doublet orbital o of the scheme
+/// holds 2 f_sa[o]; every other orbital NaN.
+std::vector<double> scheme_orbital_fons(const studio::Cassette& cass, const studio::FonFamilies& fam,
+                                        const std::vector<studio::GeminalFON>& layer, int gen,
+                                        const std::vector<int>& cells, int scheme, const std::vector<double>& f_sa,
+                                        int n_active);
+
+/// FON, META and ROOT SIGNS columns of the FON cells `cells` of generation gen of `layer` (column k: cell cells[k],
+/// slot g, width w):
+///   fon[r][k] = n[r] (r < w - 1),  meta[.][k] = [scheme, orb_0 .. orb_{w-1}, family root],  sign[r][k] = s[r] (r < w);
+/// rows past a cell's width pad -1 (fon, meta) and 0 (sign).
+void fill_fon_columns(const studio::Cassette& cass, const studio::FonFamilies& fam,
+                      const std::vector<studio::GeminalFON>& layer, int gen, const std::vector<int>& cells,
+                      Matrix& fon, Matrix& meta, Matrix& sign);
+
 /// MO-consistency block: Ca vs reel.Ca_fock_transform in a window around the active orbitals.
 void print_mo_consistency(const ReportFrame& frame);
 

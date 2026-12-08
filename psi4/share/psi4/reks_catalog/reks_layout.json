@@ -10,7 +10,7 @@
       "kFactorInterp": 2
     }
   },
-  "_pair_windows_doc": "Pair p: bytes at off_pair_stream + pair_stream_off[p] = LEB128 byte length of the first `dependency_windows` windows, then all windows in `order`, counts n_<w> from PairShape. *_dep: global ids; *_ref: int64 ids local to key_i's sector. msenergy_ref element = (ms, id). lag2_delta: ms_0, id_0, ms_1-ms_0, id_1-id_0, ... per window. delta: zigzag LEB128 of v_t - v_{t-1}, v_{-1} = 0. svb_fresh_lag: `_svb_fresh_lag_doc`. Mode m_<w> (window_modes): own; copy + slot_stride*s = slot s, 0 bytes; shift + slot_stride*s = slot s + c, c != 0 as zigzag LEB128. msenergy_ref (msenergy_ref_modes): own; ms_copy + s = ms of slot s, ids as zigzag LEB128 of id_t - id_{t-1}, id_{-1} = 0. Slot s < slots: (s+1)-th latest non-empty window of the same kind (geminal generation = own kind) earlier in the CSR row. Empty window: own, 0 bytes. Dependency windows reference only dependency windows.",
+  "_pair_windows_doc": "Pair p: bytes at absolute file offset pair_stream_off[p] (within the pair stream at off_pair_stream) = LEB128 byte length of the first `dependency_windows` windows, then all windows in `order`, counts n_<w> from PairShape. *_dep: global ids; *_ref: int64 ids local to key_i's sector. msenergy_ref element = (ms, id). lag2_delta: ms_0, id_0, ms_1-ms_0, id_1-id_0, ... per window. delta: zigzag LEB128 of v_t - v_{t-1}, v_{-1} = 0. svb_fresh_lag: `_svb_fresh_lag_doc`. Mode m_<w> (window_modes): own; copy + slot_stride*s = slot s, 0 bytes; shift + slot_stride*s = slot s + c, c != 0 as zigzag LEB128. msenergy_ref (msenergy_ref_modes): own; ms_copy + s = ms of slot s, ids as zigzag LEB128 of id_t - id_{t-1}, id_{-1} = 0. Slot s < slots: (s+1)-th latest non-empty window of the same kind (geminal generation = own kind) earlier in the CSR row. Empty window: own, 0 bytes. Dependency windows reference only dependency windows.",
   "_svb_fresh_lag_doc": "State (R, o) per kind = (0, 0) at each CSR row. Each non-empty window, any mode, v_0..v_{n-1}, m = R: v_t == m -> fresh, m += 1; else o = v_t. Then R = max(R, 1 + max v). Own: u_t = 0 if fresh, else zz(v_t - r_t) + 1; r_t = o (L = 0), v_{t-L} (L = 2..8, t >= L), window-start o (t < L). U_0 = 32 u_0 + Lcode + 8 big0 + 16 wide; Lcode = 0 | L-1; big0 = U_0 >= 2^32; wide = max_{t>=1} u_t >= 2^32. Bytes: ceil(n/4) control bytes, class c_t at bits 2(t mod 4) of byte t/4, unused 0; tokens LE, minimal: t = 0: c_0 + 1 (+4 if big0); t >= 1: c_t + 1, or {1,2,4,8}[c_t] if wide. |v| < 2^55.",
   "_pack_columns_doc": "threeorb/fourorb_selector rows (index_id, value_id), row = threeorb_ref/fourorb_ref id. Index column then value column, n_*_selector each, *_selector_bytes at off_*_selector. lz_rows token T (LEB128): even -> T/2 + 1 literals, zigzag LEB128 of x_k - x_{k-1} (x_{-1} = 0, one chain per column); odd -> L = (T-1)/2 + lz_min_match, LEB128 d-1, zigzag LEB128 c if shift_coded (else 0): x_{k+j} = x_{k+j-d} + c, j < L, 1 <= d <= k, row by row. Ids sector-local; sector by index among base_*_selector.",
   "_columns_doc": "One LE integer per element as `pack`; `for`: one-field FOR pool (`_for_doc`); `leb128_row_delta`: `_row_delta_doc`.",
@@ -105,7 +105,7 @@
   },
   "_value_rows_doc": "(window, coeff): sector-local FON window, coeff_palette row. Window g = base_factor_window + window -> factor_ref[factor_window[g] : factor_window[g+1]]; window 0 = empty product. factor_window: n_factor_window + 1 entries.",
   "header": {
-    "size": 1800,
+    "size": 1808,
     "align": 8,
     "fields": [
       "n_microstates",
@@ -332,7 +332,8 @@
       "off_dress_fon_value_ref",
       "n_dress_coeff_palette",
       "off_dress_coeff_palette",
-      "off_k2b_half"
+      "off_k2b_half",
+      "off_config_family"
     ]
   },
   "for_structs": {
@@ -553,6 +554,16 @@
         "scheme",
         "n_psi1",
         "n_psi2"
+      ]
+    },
+    "ConfigFamily": {
+      "_doc": "Per config row, config_label order: its FON family. Closed unit: a geminal template of width K >= 2 in a closed singlet, the root Psi_0 / Psi_S0 or the FON-swap partner on sub-pair (i,j); every other state is open. Family: the configs of one sector and scheme with the same closed units and the same open part (open units, their states, the spin coupling), differing only in closed-unit states. root: config id, in this file's numbering, of the family member with every closed unit at its root. state[u], u = geminal template slot of the config's scheme (GeminalTemplate order within the scheme): 0 root, k = partner on the sub-pair of lex order k (pair unit: 1 = Psi_2), 255 not a rotating closed unit (open state, or a width-1 unit) or padding past the scheme's template count. Scheme -1 (spin-projected) and a config with no closed unit: own family, own root.",
+      "pack": "<i8B",
+      "size": 12,
+      "align": 4,
+      "fields": [
+        "root",
+        "state[8]"
       ]
     },
     "DressBlock": {

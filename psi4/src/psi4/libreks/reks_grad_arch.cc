@@ -136,8 +136,9 @@ void diag_dH_all(const Cassette& cassette, int K,
     const ConfigDepView dep = cassette.config_dep(K);
     const IntSpan Ls = cassette.config_microstate_writes(K);
     for (int gen = 0; gen < kMaxGen; ++gen) {
-        for (int g : dep.geminal_reads[gen]) {
-            for (int comp = 0; comp < index.width[g] - 1; ++comp) {
+        for (int g_sym : dep.geminal_reads[gen]) {
+            const int g = fon_cell_of(fons, K, gen, g_sym);
+            for (int comp = 0; comp < index.width[gen][g] - 1; ++comp) {
                 const int v = index.at(gen, g, comp);
                 if (v < 0) continue;
                 cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
@@ -151,15 +152,47 @@ void diag_dH_all(const Cassette& cassette, int K,
     }
 }
 
+ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::CouplingPools& cp, int n_factor,
+                                const FONSnapshot& fons, const FonVarIndex* index) {
+    ReaderCaches rc;
+    rc.families = fons.families.get();
+    build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, fons, &f_interp, rc.fac0);
+    if (index)
+        build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, fons, &f_interp,
+                              &f_interp_jet, rc.dfac0);
+    if (!rc.families) return rc;
+    // One cache per non-primary family present in the cassette, built from the FONs of its root.
+    rc.slot.assign(rc.families->families.size(), -1);
+    std::vector<int>& roots = rc.root;
+    for (int K : cassette.K_indices) {
+        const int f = rc.families->family(K);
+        if (rc.families->families[f].primary || rc.slot[f] >= 0) continue;
+        rc.slot[f] = static_cast<int>(roots.size());
+        roots.push_back(rc.families->families[f].root);
+    }
+    const int ne = static_cast<int>(roots.size());
+    rc.fac.resize(static_cast<size_t>(ne));
+    rc.dfac.resize(index ? static_cast<size_t>(ne) : 0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int e = 0; e < ne; ++e) {
+        const FamilyFons v = family_fons(fons, roots[e]);
+        build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, v, &f_interp, rc.fac[e]);
+        if (index)
+            build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, v, &f_interp,
+                                  &f_interp_jet, rc.dfac[e]);
+    }
+    return rc;
+}
+
 std::vector<double> diag_dS_all(const Cassette& cassette,
                                 const coupling::CouplingPools& cp,
-                                const double* fon_cache,
-                                const FonDerivCache& fon_deriv, int n_var) {
+                                const ReaderCaches& rc, int n_var) {
     const int n = static_cast<int>(cassette.K_indices.size());
     std::vector<double> out(static_cast<size_t>(n) * n_var, 0.0);
     FonDerivAcc acc(n_var);
     for (int i = 0; i < n; ++i) {
-        eval_pair_dS_dn_all(cassette.config_overlap_rows(cassette.K_indices[i]), cp, fon_cache, fon_deriv, acc);
+        const int K = cassette.K_indices[i];
+        eval_pair_dS_dn_all(cassette.config_overlap_rows(K), cp, rc.fac_of(K), rc.dfac_of(K), acc);
         double* row = out.data() + static_cast<size_t>(i) * n_var;
         for (int v : acc.touched) row[v] = acc.out[v];
         acc.clear();
@@ -397,7 +430,7 @@ GradDeck make_grad_deck(const Catalog& catalog,
     // Relax variables: relax_groups over the sector's SI pool (all its SI
     // cassettes) with the sector's SA geminals frozen.
     // The dependent occupation n_{width-1} = 2 - sum of the free comps of a
-    // geminal carries no variable.
+    // geminal carries no variable. A variable is a FON cell (gen, c) of the sector's families.
     for (int s = 0; s < sa_cassette.n_sectors(); ++s)
         for (int gen = 0; gen < kMaxGen; ++gen)
             for (const FonDof& d : reks::sector_fon_dofs(s, gen, sa_cassette))
@@ -405,12 +438,13 @@ GradDeck make_grad_deck(const Catalog& catalog,
     for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
         const Cassette& pool = relax_pools[s];
         if (pool.K_indices.empty()) continue;
-        const auto groups = fon_relax::relax_groups(pool, fon_relax::sector_frozen(sa_cassette, s));
+        const FonFamilies& fam = sa_cassette.fon_families(s);
+        const auto groups = fon_relax::relax_groups(pool, fam, fon_relax::sector_frozen(sa_cassette, s));
         for (int gen = 0; gen < pool.n_generations(); ++gen) {
             std::vector<RelaxVar> vars;
             for (const auto& kv : groups[gen])
                 for (int g : kv.second)
-                    for (int comp = 0; comp < pool.geminal_width(g) - 1; ++comp)
+                    for (int comp = 0; comp < fam.width(gen, g) - 1; ++comp)
                         vars.push_back(RelaxVar{s, g, comp, kv.first});
             std::sort(vars.begin(), vars.end(), [](const RelaxVar& a, const RelaxVar& b) {
                 return a.g != b.g ? a.g < b.g : a.comp < b.comp;

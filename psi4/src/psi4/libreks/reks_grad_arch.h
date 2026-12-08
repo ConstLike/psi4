@@ -61,50 +61,53 @@ namespace grad {
 bool grad_catalog_available(int N, int M, int spin, const UnitSpec& units = {}, bool dress = false);
 
 
-/// FON DOF (gen, g, comp) -> flat response-variable index v, -1 for a DOF that is
-/// no variable (a frozen pinned DOF, a geminal without variables); the
-/// reverse map var[v] carries the DOF and its geminal width, which is what the
-/// derivative primitive takes.
+/// FON DOF (gen, c, comp) of FON cell c -> flat response-variable index v, -1 for a DOF
+/// that is no variable (a frozen pinned DOF, a cell without variables); the reverse map
+/// var[v] carries the DOF (Dof::g = the cell) and its width, which is what the derivative
+/// primitive takes. Cells: the FonFamilies cells of a sector, or the geminal slots of a
+/// snapshot without families.
 struct FonVarIndex {
     struct Dof { int gen, g, comp, width; };
     std::vector<Dof> var;
-    std::vector<int> width;    ///< [g] -> orbital count of geminal slot g
-    std::vector<int> slot;     ///< [(gen * n_gem + g) * kMaxGemOrb + comp] -> v or -1
+    std::array<std::vector<int>, kMaxGen> width;   ///< [gen][c] -> orbital count of cell c
+    std::array<std::vector<int>, kMaxGen> slot;    ///< [gen][c * kMaxGemOrb + comp] -> v or -1
 
-    explicit FonVarIndex(const std::vector<int>& geminal_widths)
-        : width(geminal_widths),
-          slot(static_cast<size_t>(kMaxGen) * geminal_widths.size() * kMaxGemOrb, -1) {}
+    FonVarIndex(const std::vector<int>& geminal_widths, const FONSnapshot& fons) {
+        for (int gen = 0; gen < kMaxGen; ++gen) {
+            width[gen] = fon_cell_widths(fons, geminal_widths, gen);
+            slot[gen].assign(width[gen].size() * kMaxGemOrb, -1);
+        }
+    }
 
     int n_var() const { return static_cast<int>(var.size()); }
-    int at(int gen, int g, int comp) const {
-        return slot[(static_cast<size_t>(gen) * width.size() + g) * kMaxGemOrb + comp];
-    }
+    int at(int gen, int c, int comp) const { return slot[gen][static_cast<size_t>(c) * kMaxGemOrb + comp]; }
     /// Appends the DOF as the next variable; returns its index.
-    int add(int gen, int g, int comp) {
-        const int v = add_unslotted(gen, g, comp);
-        slot[(static_cast<size_t>(gen) * width.size() + g) * kMaxGemOrb + comp] = v;
+    int add(int gen, int c, int comp) {
+        const int v = n_var();
+        var.push_back(Dof{gen, c, comp, width[gen][c]});
+        slot[gen][static_cast<size_t>(c) * kMaxGemOrb + comp] = v;
         return v;
     }
     /// Appends a variable that no occupation read of this index resolves to (a DOF
-    /// of another run sector's FON snapshot); returns its index.
-    int add_unslotted(int gen, int g, int comp) {
+    /// of another run sector's FON snapshot, width 0 here); returns its index.
+    int add_unslotted(int gen, int c, int comp) {
         const int v = n_var();
-        var.push_back(Dof{gen, g, comp, width[g]});
+        var.push_back(Dof{gen, c, comp, 0});
         return v;
     }
-    /// fn(v) for every variable the occupation read s depends on: n_j with j free is
+    /// fn(v) for every variable the occupation read s at cell c depends on: n_j with j free is
     /// the DOF comp = j; the dependent n_{width-1} = 2 - sum of the free comps reads
-    /// every DOF of its geminal (the convention fon_value_dof_deriv encodes).
+    /// every DOF of its cell (the convention fon_value_dof_deriv encodes).
     template <typename Fn>
-    void for_each_var(const FonValue& s, Fn&& fn) const {
-        const int w = width[s.geminal];
+    void for_each_var(const FonValue& s, int c, Fn&& fn) const {
+        const int w = width[s.generation][c];
         if (s.orbital < w - 1) {
-            const int v = at(s.generation, s.geminal, s.orbital);
+            const int v = at(s.generation, c, s.orbital);
             if (v >= 0) fn(v);
             return;
         }
-        for (int c = 0; c < w - 1; ++c) {
-            const int v = at(s.generation, s.geminal, c);
+        for (int k = 0; k < w - 1; ++k) {
+            const int v = at(s.generation, c, k);
             if (v >= 0) fn(v);
         }
     }
@@ -165,7 +168,8 @@ inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, cons
                                   FJet (*f_jet)(double),
                                   FonDerivCache& out) {
     const int nf = n_factor < 0 ? 0 : n_factor;
-    const DerivCtx ctx{f_interp, f_jet, index.width.data()};
+    DerivCtx ctx{f_interp, f_jet, {}};
+    for (int gen = 0; gen < kMaxGen; ++gen) ctx.width[gen] = index.width[gen].data();
     out.row_ptr.assign(static_cast<size_t>(nf) + 1, 0);
     out.var.clear();
     out.d.clear();
@@ -182,11 +186,13 @@ inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, cons
                 seen[v] = stamp;
                 vars.push_back(v);
             };
+            auto read = [&](const FonValue& s) {
+                index.for_each_var(s, fon_cell_id(fons, s.generation, s.geminal), collect);
+            };
             if (f.kind == kFactorLinear) {
-                index.for_each_var(fv[value_ref[f.value_ref]], collect);
+                read(fv[value_ref[f.value_ref]]);
             } else {
-                for (int j = 0; j < f.window_n; ++j)
-                    index.for_each_var(fv[value_ref[f.window_off + j]], collect);
+                for (int j = 0; j < f.window_n; ++j) read(fv[value_ref[f.window_off + j]]);
             }
             for (int v : vars) {
                 const FonVarIndex::Dof& x = index.var[v];
@@ -309,12 +315,35 @@ void diag_dH_all(const Cassette& cassette, int K,
                  std::vector<double>& dC, std::vector<double>& d2C,
                  double* out);
 
+/// Factor values (build_fon_cache) and derivatives (build_fon_deriv_cache over an index) of the pool cp
+/// for the FON readers of a cassette's configs: the symbol snapshot for every primary family, the
+/// FamilyFons view for each non-primary one.
+struct ReaderCaches {
+    const FonFamilies*               families = nullptr;
+    std::vector<int>                 slot;     ///< [family] -> entry of fac / dfac, -1: the symbol caches
+    std::vector<int>                 root;     ///< [entry] -> root of its family
+    std::vector<double>              fac0;
+    FonDerivCache                    dfac0;
+    std::vector<std::vector<double>> fac;
+    std::vector<FonDerivCache>       dfac;
+
+    int entry(int K) const { return families ? slot[families->family(K)] : -1; }
+    /// Caches of entry e, e < 0: the symbol caches.
+    const double* fac_at(int e) const { return e < 0 ? fac0.data() : fac[e].data(); }
+    const FonDerivCache& dfac_at(int e) const { return e < 0 ? dfac0 : dfac[e]; }
+    const double* fac_of(int K) const { return fac_at(entry(K)); }
+    const FonDerivCache& dfac_of(int K) const { return dfac_at(entry(K)); }
+};
+
+/// ReaderCaches of the configs of cassette at fons; the derivative caches only when index is set.
+ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::CouplingPools& cp, int n_factor,
+                                const FONSnapshot& fons, const FonVarIndex* index);
+
 /// dS_KK/dx_v of every config of the cassette, config-major out[i * n_var + v], from the config's
-/// diagonal overlap rows; the variables are those of the index fon_deriv was built over.
+/// diagonal overlap rows at its reader's caches; the variables are those of the index rc was built over.
 std::vector<double> diag_dS_all(const Cassette& cassette,
                                 const coupling::CouplingPools& cp,
-                                const double* fon_cache,
-                                const FonDerivCache& fon_deriv, int n_var);
+                                const ReaderCaches& rc, int n_var);
 
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.

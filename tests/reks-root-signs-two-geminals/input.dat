@@ -6,8 +6,10 @@ ref = {                                                                  #TEST
     "SA E_SA": -3.491142019223,                                          #TEST
     "SA h": [9.087371672755e-04, 4.432588989776e-01,                     #TEST
              2.837710976911e-04, 4.234418664327e-01],                    #TEST
-    "SA m": [9.087353290214e-04, 4.432588819414e-01,                     #TEST
-             2.837705891258e-04, 4.234418500059e-01],                    #TEST
+    # one m cell per family (roots 5, 7, 9 on geminal 0; 4, 6, 8 on geminal 1)                     #TEST
+    "SA m": [9.087366513006e-04, 4.432588933134e-01, 9.087351156746e-04, 4.432588811794e-01,         #TEST
+             9.087342197525e-04, 4.432588713397e-01, 2.837709629177e-04, 4.234418612583e-01,         #TEST
+             2.837705238677e-04, 4.234418490408e-01, 2.837702806467e-04, 4.234418397142e-01],        #TEST
 }                                                                        #TEST
 
 
@@ -67,8 +69,8 @@ wfn.to_file("dimer_seed")
 
 reks86 = {**gvb, "reks": [8, 6], "reks_geminal_widths": ["h3", "h3"]}
 e, wfn = run(dimer, {**reks86, **pps_sqrt}, "dimer_seed.npy")
-compare_values([[0.0, 1.0, 3.0, 5.0], [0.0, 0.0, 2.0, 4.0]], arr(wfn, "REKS FON META").T, 12,  #TEST
-               "dimer: geminal 0 on window orbitals 1, 3, 5, geminal 1 on 0, 2, 4")  #TEST
+compare_values([[0.0, 1.0, 3.0, 5.0, 0.0], [0.0, 0.0, 2.0, 4.0, 0.0]], arr(wfn, "REKS FON META").T, 12,  #TEST
+               "dimer: geminal 0 on window orbitals 1, 3, 5, geminal 1 on 0, 2, 4, family root PPS1")  #TEST
 compare_values(single[90.0][0] + single[85.0][0], e, 7, "dimer PPS1, sqrt limit: E_SA = sum of the rhombi")  #TEST
 compare_values(np.ones((2, 1)) * [1.0, -1.0, 1.0], arr(wfn, "REKS ROOT SIGNS").T, 12,  #TEST
                "dimer PPS1, sqrt limit: root signs (+-+) of both geminals")  #TEST
@@ -80,5 +82,5 @@ e, wfn = run(dimer, reks86, "dimer_seed.npy")
 compare_values(ref["SA E_SA"], e, 9, "dimer SA: E_SA")  #TEST
 compare_values(ref["SA h"], arr(wfn, "REKS FON").T.ravel(), 7, "dimer SA: generation 0 FONs")  #TEST
 compare_values(ref["SA m"], arr(wfn, "REKS M_FON").T.ravel(), 7, "dimer SA: generation 1 FONs")  #TEST
-for name in ("REKS ROOT SIGNS", "REKS M_ROOT SIGNS"):
-    compare_values(np.ones((2, 1)) * [1.0, -1.0, 1.0], arr(wfn, name).T, 12, f"dimer SA: {name} (+-+)")  #TEST
+for name, n_cells in (("REKS ROOT SIGNS", 2), ("REKS M_ROOT SIGNS", 6)):
+    compare_values(np.ones((n_cells, 1)) * [1.0, -1.0, 1.0], arr(wfn, name).T, 12, f"dimer SA: {name} (+-+)")  #TEST

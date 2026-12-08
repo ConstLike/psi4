@@ -2,13 +2,13 @@
 
 import numpy as np
 
-# Dressed SI levels per sector; verified against an independent determinant-space construction of H_SI + dH on
-# the same orbitals (max deviation 4.1e-14 Eh).
+# Dressed SI levels per sector, FONs per family. The construction H_SI + dH matches an independent
+# determinant-space construction on the same orbitals at one FON per symbol (max deviation 4.1e-14 Eh).
 ref = {                                                                                                  #TEST
-    "2S=0": [-2.985696804553, -2.982504646564, -2.982210912421, -2.981187796833, -2.979701817408,       #TEST
-             -2.563867758305],                                                                           #TEST
-    "2S=2": [-2.984249349597, -2.983388227386, -2.983134025170, -2.982153948586, -2.981919909181,       #TEST
-             -2.981100223218],                                                                           #TEST
+    "2S=0": [-2.985696804564, -2.982504646519, -2.982210912398, -2.981187796820, -2.979701817405,       #TEST
+             -2.563867752353],                                                                           #TEST
+    "2S=2": [-2.984249344978, -2.983388231541, -2.983134025357, -2.982153948565, -2.981919909441,       #TEST
+             -2.981100223076],                                                                           #TEST
     "2S=4": [-2.981800116951, -2.981568817663, -2.980895419393, -2.979769374160, -2.979247400026,       #TEST
              -2.559532248874],                                                                           #TEST
     "2S=6": [-2.979066591856],                                                                           #TEST

@@ -58,65 +58,47 @@ namespace si {
 
 using report::reports;
 
-namespace {
-
-/// Connected components of the SI configs under the pair-overlap graph (edges are pairs
-/// with a nonempty overlap channel), numbered by the first index they claim, and the
-/// in-cassette pair count of each row: row_ptr[i+1] - row_ptr[i] = pairs (i, j >= 0) the
-/// cursor visits under K_indices[i].
-std::vector<std::vector<int>> overlap_blocks(const studio::Cassette& si_cassette,
-                                             std::vector<size_t>& row_ptr) {
-    const int n = static_cast<int>(si_cassette.K_indices.size());
-    std::vector<int> parent(n);
-    for (int i = 0; i < n; ++i) parent[i] = i;
-    auto find = [&parent](int x) {
-        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-        return x;
-    };
-
-    // Rows are walked in parallel into per-row pair counts and overlap partners; the
-    // unions then run serially in row order.
-    row_ptr.assign(static_cast<size_t>(n) + 1, 0);
-    std::vector<std::vector<int>> partners(n);
-    const studio::PairRowCursor cur0 = si_cassette.pair_cursor(0u);
-#pragma omp parallel
-    {
-        studio::PairRowCursor cur = cur0;
-#pragma omp for schedule(dynamic, 64)
-        for (int i = 0; i < n; ++i) {
-            cur.seek_row(si_cassette.K_indices[i]);
-            size_t count = 0;
-            while (cur.next()) {
-                const int j = si_cassette.local_index(cur.key_j());
-                if (j < 0) continue;
-                ++count;
-                if (cur.shape().n_overlap_ref != 0) partners[i].push_back(j);
-            }
-            row_ptr[i + 1] = count;
-        }
-    }
-    for (int i = 0; i < n; ++i) {
-        row_ptr[i + 1] += row_ptr[i];
-        for (int j : partners[i]) {
-            const int ri = find(i), rj = find(j);
-            if (ri != rj) parent[ri] = rj;
-        }
-    }
-
-    std::vector<std::vector<int>> comps;
-    std::vector<int> comp_of(n, -1);
-    for (int i = 0; i < n; ++i) {
-        const int r = find(i);
-        if (comp_of[r] < 0) {
-            comp_of[r] = static_cast<int>(comps.size());
-            comps.emplace_back();
-        }
-        comps[comp_of[r]].push_back(i);
-    }
-    return comps;
+std::vector<std::vector<double>> family_rotations(const studio::FamilyBlocks& F, const studio::FONSnapshot& fons,
+                                                  const studio::GeminalTemplate* T) {
+    const int nf = F.n_family();
+    std::vector<std::vector<double>> Ut(static_cast<size_t>(nf));
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int p = 0; p < nf; ++p) Ut[p] = F.rotation_t(p, fons, T);
+    return Ut;
 }
 
-}  // namespace
+void rotate_block(const studio::FamilyBlocks& F, int p, int q, const std::vector<std::vector<double>>& Ut,
+                  const double* A, std::vector<double>& AU, std::vector<double>& B) {
+    const int mxp = F.x_size(p), mpp = F.p_size(p), mxq = F.x_size(q), mpq = F.p_size(q);
+    AU.resize(static_cast<size_t>(mxp) * mpq);
+    B.resize(static_cast<size_t>(mpp) * mpq);
+    C_DGEMM('N', 'T', mxp, mpq, mxq, 1.0, const_cast<double*>(A), mxq, const_cast<double*>(Ut[q].data()), mxq, 0.0,
+            AU.data(), mpq);
+    C_DGEMM('N', 'N', mpp, mpq, mxp, 1.0, const_cast<double*>(Ut[p].data()), mxp, AU.data(), mpq, 0.0, B.data(),
+            mpq);
+}
+
+void CrossWeights::spread(int q, std::vector<double>& W) {
+    const int mxp = F_.x_size(p_), mpp = F_.p_size(p_), mxq = F_.x_size(q), mpq = F_.p_size(q);
+    W.assign(static_cast<size_t>(mxp) * mxq * nT_, 0.0);
+    Xt_.resize(static_cast<size_t>(mpp) * mpq);
+    T1_.resize(static_cast<size_t>(mxp) * mpq);
+    Wt_.resize(static_cast<size_t>(mxp) * mxq);
+    for (int t = 0; t < nT_; ++t) {
+        bool any = false;
+        for (size_t e = 0; e < Xt_.size(); ++e) {
+            Xt_[e] = X_[e * nT_ + t];
+            any = any || Xt_[e] != 0.0;
+        }
+        if (!any) continue;
+        // T1 = Ut_p^T Xt (mxp x mpq), Wt = T1 Ut_q (mxp x mxq).
+        C_DGEMM('T', 'N', mxp, mpq, mpp, 1.0, const_cast<double*>(Ut_[p_].data()), mxp, Xt_.data(), mpq, 0.0,
+                T1_.data(), mpq);
+        C_DGEMM('N', 'N', mxp, mxq, mpq, 1.0, T1_.data(), mpq, const_cast<double*>(Ut_[q].data()), mxq, 0.0,
+                Wt_.data(), mxq);
+        for (size_t e = 0; e < Wt_.size(); ++e) W[e * nT_ + t] = Wt_[e];
+    }
+}
 
 std::vector<double> damping_arg_derivs(int n, int n_var, const double* inv_S, const double* e_cfg,
                                        const std::vector<double>& dH, const std::vector<double>& dS) {
@@ -159,7 +141,9 @@ ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FON
         }
         cw.Hdiag[i] = E;
         if (!cp) continue;
-        const double S_ii = studio::coupling::eval_pair_S(cassette.config_overlap_rows(K), *cp, fons, fon_cache);
+        const double S_ii = studio::with_reader_cache(fons, K, fon_cache, [&](const auto& v, const double* fac) {
+            return studio::coupling::eval_pair_S(cassette.config_overlap_rows(K), *cp, v, fac);
+        });
         cw.S[i] = S_ii;
         cw.inv_S[i] = S_ii != 0.0 ? 1.0 / S_ii : 0.0;
         cw.e_cfg[i] = E * cw.inv_S[i];
@@ -176,18 +160,20 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             BlockedMatrix&                    S,
                             const ActiveEriTiles*             active_eri) {
     si_cassette.prefetch(studio::CatalogFile::Need::couplings);
-    const int n = static_cast<int>(si_cassette.K_indices.size());
+    const studio::FamilyBlocks& F = si_cassette.family_blocks();
+    const int n = F.n;
     H.n = n;
     H.diag.assign(n, 0.0);
     H.inv_S.assign(n, 0.0);
     H.e_cfg.assign(n, 0.0);
-    S.reset(n, overlap_blocks(si_cassette, H.row_ptr));
+    S.reset(n, F.overlap_comps);
     H.blocks.reset(n, S.blocks);
+    H.row_ptr = F.row_ptr;
     H.allocate_pairs();
 
+    // Diagonals and intra-family pairs read the family FONs (the symbol-space fon_cache serves the primary
+    // families); cross-family pairs read n_ref (F.ref_cache) and are rotated per block below.
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
-
-    // FON factors depend only on the snapshot, not on the config or pair.
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
@@ -220,8 +206,7 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     H.cfg_off = std::move(cw.off);
     H.cfg_C = std::move(cw.C);
 
-    // Off-diagonals: one slot per in-cassette pair; damped pairs scale H_ij by
-    // b50_factor(e_i - e_j), e_i = H.e_cfg[i].
+    // Damped elements scale H_ij by b50_factor(e_i - e_j), e_i = H.e_cfg[i].
     const bool b50_active = b50_live(hf_exchange_fraction);
 
     // The pair windows name microstates in the file's ids.
@@ -230,60 +215,95 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     const std::vector<double> x3 = studio::threeorb_values(
         cp, packs, fock_row_file.data(), reel.fock_act, si_cassette.n_active_orbitals());
 
-    // One visit per pair, one window decode for both channels; writes disjoint
-    // across iterations. Row lengths vary widely -- dynamic scheduling.
-    int row_mismatch = 0;
+    // (i, j) of one overlap block: H_ij into the H tile, S_ij into the S tile.
+    auto put_tiles = [&](int i, int j, double H_ij, const double* S_ij) {
+        const int c = S.block_of[i];
+        const size_t b = static_cast<size_t>(S.dim(c));
+        const size_t ij = static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j];
+        const size_t ji = static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i];
+        H.blocks.tile(c)[ij] = H_ij;
+        H.blocks.tile(c)[ji] = H_ij;
+        if (!S_ij) return;
+        S.tile(c)[ij] = *S_ij;
+        S.tile(c)[ji] = *S_ij;
+    };
+    // Catalog pairs of the rows of the pool and of the rotation partners, one window decode each:
+    //   intra-family pool pair -> its slot at the family FONs (damped: times the B50 factor), tiles;
+    //   cross-family pair      -> A_H = H(n_ref), A_S = S(n_ref) at its place in the block's ref_H / ref_S.
+    H.ref_H.assign(F.ref_n, 0.0);
+    H.ref_S.assign(F.ref_n, 0.0);
     size_t n_intra = 0;
 #pragma omp parallel
     {
         studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
-#pragma omp for schedule(dynamic, 8) reduction(max : row_mismatch) reduction(+ : n_intra)
-        for (int i = 0; i < n; ++i) {
-            const int c = S.block_of[i];
-            const int b = S.dim(c);
-            double* const tile = S.tile(c);
-            double* const h_tile = H.blocks.tile(c);
-            const size_t slot0 = H.row_ptr[i];
-            size_t k = 0;
-            cur.seek_row(si_cassette.K_indices[i]);
+#pragma omp for schedule(dynamic, 8) reduction(+ : n_intra)
+        for (int x = 0; x < F.n_x; ++x) {
+            size_t k_intra = 0;
+            cur.seek_row(F.ext_K[x]);
             while (cur.next()) {
-                const int j = si_cassette.local_index(cur.key_j());
-                if (j < 0) continue;
-
+                const int y = F.ext_index(cur.key_j());
+                if (y < 0) continue;
                 const studio::coupling::PairShape& sh = cur.shape();
                 const studio::coupling::PairValues& win = cur.values();
-                double H_ij = studio::coupling::eval_pair_H(
-                    win, cp, packs, fons, E_file.data(), x3.data(), *active_eri, fon_cache.data());
-
-                if (b50_active && sh.damped) H_ij *= b50_factor(H.e_cfg[i] - H.e_cfg[j]);
-
-                if (k < H.row_ptr[i + 1] - slot0) {
-                    H.col[slot0 + k] = j;
-                    H.val[slot0 + k] = H_ij;
+                if (F.fam[x] == F.fam[y]) {
+                    if (x >= F.n || y >= F.n) continue;
+                    double S_ij = 0.0;
+                    auto eval = [&](const auto& v, const double* fc) {
+                        if (sh.n_overlap_ref != 0) S_ij = studio::coupling::eval_pair_S(win.overlap_ref, cp, v, fc);
+                        return studio::coupling::eval_pair_H(win, cp, packs, v, E_file.data(), x3.data(), *active_eri,
+                                                             fc);
+                    };
+                    double H_ij = studio::with_reader_cache(fons, F.ext_K[x], fon_cache.data(), eval);
+                    if (b50_active && sh.damped) H_ij *= b50_factor(H.e_cfg[x] - H.e_cfg[y]);
+                    const size_t slot = F.row_ptr[x] + k_intra++;
+                    H.col[slot] = y;
+                    H.val[slot] = H_ij;
+                    if (S.block_of[x] != S.block_of[y]) continue;
+                    ++n_intra;
+                    put_tiles(x, y, H_ij, &S_ij);
+                    continue;
                 }
-                ++k;
-
-                // A pair inside one overlap block, overlap channel or not, enters the H tile.
-                if (S.block_of[j] != c) continue;
-                ++n_intra;
-                const size_t ij = static_cast<size_t>(S.pos_of[i]) * b + S.pos_of[j];
-                const size_t ji = static_cast<size_t>(S.pos_of[j]) * b + S.pos_of[i];
-                h_tile[ij] = H_ij;
-                h_tile[ji] = H_ij;
-
-                // No overlap channel: the sum is the tile's preset 0.0.
-                if (sh.n_overlap_ref == 0) continue;
-                const double S_ij =
-                    studio::coupling::eval_pair_S(win.overlap_ref, cp, fons, fon_cache.data());
-                tile[ij] = S_ij;
-                tile[ji] = S_ij;
+                const double H_ref = studio::coupling::eval_pair_H(win, cp, packs, F.ref_fons, E_file.data(),
+                                                                   x3.data(), *active_eri, F.ref_cache.data());
+                const int a = F.fam[x] < F.fam[y] ? x : y, b = a == x ? y : x;
+                const size_t o = F.blk_ref[F.block(F.fam[a], F.fam[b])] +
+                                 static_cast<size_t>(F.xpos[a]) * F.x_size(F.fam[b]) + F.xpos[b];
+                H.ref_H[o] = H_ref;
+                if (sh.n_overlap_ref != 0)
+                    H.ref_S[o] = studio::coupling::eval_pair_S(win.overlap_ref, cp, F.ref_fons, F.ref_cache.data());
             }
-            if (k != H.row_ptr[i + 1] - slot0) row_mismatch = 1;
         }
     }
-    if (row_mismatch)
-        throw PSIEXCEPTION("reks::si::build_hamiltonian_overlap: a pair row visits a different "
-                           "number of in-cassette pairs than the counting pass");
+
+    // Coupled family block (p, q > p): B = Ut_p A Ut_q^T over the pool members into the block's slots (damped
+    // block: B_ij b50_factor(e_i - e_j)), the same for S without damping.
+    const std::vector<std::vector<double>> Ut = family_rotations(F, fons, si_cassette.geminal_templates());
+    const int nf = F.n_family();
+#pragma omp parallel reduction(+ : n_intra)
+    {
+        std::vector<double> AU, B, BS;
+#pragma omp for schedule(dynamic, 1)
+        for (int p = 0; p < nf; ++p) {
+            for (size_t k = F.blk_off[p]; k < F.blk_off[p + 1]; ++k) {
+                const int q = F.blk_q[k];
+                const int mpq = F.p_size(q);
+                const bool with_s = F.blk_overlap[k] != 0;
+                rotate_block(F, p, q, Ut, H.ref_H.data() + F.blk_ref[k], AU, B);
+                if (with_s) rotate_block(F, p, q, Ut, H.ref_S.data() + F.blk_ref[k], AU, BS);
+                const bool damp = b50_active && F.blk_damped[k] != 0;
+                F.for_pool_pairs(p, q, [&](int ib, int jb, int i, int j) {
+                    const size_t slot = F.cross0[i] + F.blk_coff[k] + jb;
+                    double H_ij = B[static_cast<size_t>(ib) * mpq + jb];
+                    if (damp) H_ij *= b50_factor(H.e_cfg[i] - H.e_cfg[j]);
+                    H.col[slot] = j;
+                    H.val[slot] = H_ij;
+                    if (S.block_of[i] != S.block_of[j]) return;
+                    ++n_intra;
+                    put_tiles(i, j, H_ij, with_s ? &BS[static_cast<size_t>(ib) * mpq + jb] : nullptr);
+                });
+            }
+        }
+    }
     H.n_intra = n_intra;
 }
 
@@ -323,16 +343,27 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
         throw PSIEXCEPTION("reks::si::polarizer_walk: H is not the SI Hamiltonian of the cassette with its pair "
                            "slots.");
     si_cassette.prefetch(studio::CatalogFile::Need::couplings);
+    const studio::FamilyBlocks& fb = si_cassette.family_blocks();
+    const int n_x = fb.n_x;
+    const int nf = fb.n_family();
+    const studio::GeminalTemplate* const T = si_cassette.geminal_templates();
 
     // H holds C_L(K_i), e_cfg, inv_S and the damped H_ij at reel.fon_state of the sector; a snapshot that is that same
     // object reads them from H, any other one evaluates them here.
     const studio::FONSnapshot& fons_H = reel.fon_state[si_cassette.sector()];
     const studio::FONSnapshot& fons = final_form && fin->fons ? *fin->fons : fons_H;
     const bool own_diag = &fons != &fons_H;
-    std::vector<double> fon_cache;
-    studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(), si_cassette.fon_value(),
-                            si_cassette.fon_value_ref(), fons, &f_interp, fon_cache);
     const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+    // Factor values of every FON reader with their derivatives (rc) when the final form has variables, else the
+    // symbol-space values alone; sym_cache = the symbol-space values.
+    studio::grad::ReaderCaches rc;
+    std::vector<double> fon_cache;
+    if (n_var > 0)
+        rc = studio::grad::make_reader_caches(si_cassette, cp, si_cassette.n_factor(), fons, fin->index);
+    else
+        studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(), si_cassette.fon_value(),
+                                si_cassette.fon_value_ref(), fons, &f_interp, fon_cache);
+    const double* const sym_cache = n_var > 0 ? rc.fac0.data() : fon_cache.data();
 
     // Span index of E_pp.
     std::vector<int> b_diag(static_cast<size_t>(na));
@@ -362,7 +393,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
     // Diagonal along E_pp: Rd[i Na + p] = sum_L C_L(K_i) n_{L,p}; C_L(K_i) from H at its snapshot, at a
     // snapshot of its own from config_weights with S_ii, inv_S_i, e_i = H_ii / S_ii (as build_hamiltonian_overlap).
     const ConfigWeights cw =
-        own_diag ? config_weights(si_cassette, fons, reel.E_L, fon_cache.data(), &cp) : ConfigWeights{};
+        own_diag ? config_weights(si_cassette, fons, reel.E_L, sym_cache, &cp) : ConfigWeights{};
     const size_t* const cfg_off = own_diag ? cw.off.data() : H.cfg_off.data();
     const double* const cfg_C = own_diag ? cw.C.data() : H.cfg_C.data();
     std::vector<double> Rd(static_cast<size_t>(n) * na, 0.0);
@@ -389,12 +420,9 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
     // FON derivatives of the final form over the variables of fin->index, config-major:
     //   dRd[(i Na + p) n_var + v] = dRd_i,p/dn_v;  with B50 live dS[i n_var + v] = dS_ii/dn_v and
     //   de[i n_var + v] = de_i/dn_v = inv_S_i (dH_ii/dn_v - e_i dS_ii/dn_v).
-    studio::grad::FonDerivCache fon_deriv;
     std::vector<double> dRd, dS, de;
     if (n_var > 0) {
         const studio::grad::FonVarIndex& index = *fin->index;
-        studio::grad::build_fon_deriv_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
-                                            index, fons, &f_interp, &f_interp_jet, fon_deriv);
         // Payloads: n_{L,p} for p < Na, then E_L.
         std::vector<double> occ(static_cast<size_t>(na) * n_run);
         for (int L = 0; L < n_run; ++L) {
@@ -424,27 +452,144 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
             }
         }
         if (b50) {
-            dS = studio::grad::diag_dS_all(si_cassette, cp, fon_cache.data(), fon_deriv, n_var);
+            dS = studio::grad::diag_dS_all(si_cassette, cp, rc, n_var);
             de = damping_arg_derivs(n, n_var, inv_S, e_cfg, dH, dS);
         }
     }
 
-    // Per thread the rows [first[t], first[t+1]) of H.row_partition. Pair (i, j), coefficient cc = 2 c_i c_j,
+    // An intra-family pair reads the FONs of its family: through rc with dQ, else sym_cache (primary family) or the
+    // family view evaluated directly. fn(reader, fac).
+    auto with_reader = [&](int K, auto&& fn) {
+        if (n_var > 0) return fn(fons, rc.fac_of(K));
+        return studio::with_reader_cache(fons, K, sym_cache, fn);
+    };
+
+    // Cross-family family-basis element (i of p, j of q): H_ij = D_ij B_ij, B = Ut_p A Ut_q^T, A = H(n_ref) over the ext
+    // members (FON-free, H.ref_H), D_ij = b50(e_i - e_j) on a damped block, else 1. An undamped block enters g and Q
+    // through d = U c over the ext members,
+    //   c_p^T R_b,pq c_q = d_p^T R_b(A) d_q,   d_x = sum_i Ut_p[ppos i, xpos x] c_i,
+    // R_b(A) the catalog pairs on the unit inputs at n_ref; a damped block carries the four-orbital channel alone
+    // (R_b(A) = 0), its R_b is the damping chain of each family-basis element.
+    const std::vector<std::vector<double>> Ut = family_rotations(fb, fons, T);
+    std::vector<double> dc(static_cast<size_t>(n_x), 0.0);
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int p = 0; p < nf; ++p) {
+        const int mxp = fb.x_size(p);
+        for (int ib = 0; ib < fb.p_size(p); ++ib) {
+            const double ci = c[fb.p_mem[fb.p_off[p] + ib]];
+            if (ci == 0.0) continue;
+            const double* u = Ut[p].data() + static_cast<size_t>(ib) * mxp;
+            for (int a = 0; a < mxp; ++a) dc[fb.x_mem[fb.x_off[p] + a]] += u[a] * ci;
+        }
+    }
+
+    // FON variables of the closed units of each family p: v = index.at(gen, cell, comp) of unit k, with
+    // dU = dUt_p/dx_v (rotation_t_deriv).
+    struct UnitVar {
+        int v;
+        std::vector<double> dU;
+    };
+    std::vector<std::vector<UnitVar>> fam_vars(n_var > 0 ? static_cast<size_t>(nf) : 0);
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int p = 0; p < static_cast<int>(fam_vars.size()); ++p)
+        fb.for_unit_vars(p, fons, *fin->index, [&](int k, int comp, int v) {
+            fam_vars[p].push_back({v, fb.rotation_t_deriv(p, k, comp, fons, T)});
+        });
+
+    // Damped cross-family blocks (B50 live), entry e = e0 + ib mpq + jb of block k = (p, q):
+    //   hd[e]                 H_ij at the walk's snapshot (own_diag; at H's snapshot H.val holds it),
+    //   dB[db0 + e' nv + a]   with dQ, dB_ij/dx_v over the nv variables of p then q (e' = e - e0):
+    //                         (dUt_p A Ut_q^T)_ij for v of p,  (Ut_p A dUt_q^T)_ij for v of q.
+    struct DampedBlock {
+        int    p;
+        size_t k, e0, db0, nv;
+    };
+    std::vector<DampedBlock> dblk;
+    std::vector<int64_t> dblk_of(b50 ? fb.blk_q.size() : 0, -1);
+    size_t n_e = 0, n_db = 0;
+    if (b50)
+        for (int p = 0; p < nf; ++p)
+            for (size_t k = fb.blk_off[p]; k < fb.blk_off[p + 1]; ++k) {
+                if (!fb.blk_damped[k]) continue;
+                const int q = fb.blk_q[k];
+                const size_t m = static_cast<size_t>(fb.p_size(p)) * fb.p_size(q);
+                const size_t nv = n_var > 0 ? fam_vars[p].size() + fam_vars[q].size() : 0;
+                dblk_of[k] = static_cast<int64_t>(dblk.size());
+                dblk.push_back({p, k, n_e, n_db, nv});
+                n_e += m;
+                n_db += m * nv;
+            }
+    std::vector<double> hd(own_diag ? n_e : 0), dB(n_db);
+#pragma omp parallel
+    {
+        std::vector<double> B, AU, UA, M;
+#pragma omp for schedule(dynamic, 1)
+        for (size_t a = 0; a < dblk.size(); ++a) {
+            const DampedBlock& db = dblk[a];
+            const int p = db.p, q = fb.blk_q[db.k];
+            const int mpp = fb.p_size(p), mpq = fb.p_size(q), mxp = fb.x_size(p), mxq = fb.x_size(q);
+            const size_t m = static_cast<size_t>(mpp) * mpq;
+            double* const A = const_cast<double*>(H.ref_H.data() + fb.blk_ref[db.k]);
+            // AU = A Ut_q^T (mxp x mpq), UA = Ut_p A (mpp x mxq).
+            if (own_diag) {
+                rotate_block(fb, p, q, Ut, A, AU, B);
+                fb.for_pool_pairs(p, q, [&](int ib, int jb, int i, int j) {
+                    const size_t e = static_cast<size_t>(ib) * mpq + jb;
+                    hd[db.e0 + e] = B[e] * b50_factor(e_cfg[i] - e_cfg[j]);
+                });
+            }
+            if (db.nv == 0) continue;
+            if (!own_diag) {
+                AU.resize(static_cast<size_t>(mxp) * mpq);
+                C_DGEMM('N', 'T', mxp, mpq, mxq, 1.0, A, mxq, const_cast<double*>(Ut[q].data()), mxq, 0.0,
+                        AU.data(), mpq);
+            }
+            UA.resize(static_cast<size_t>(mpp) * mxq);
+            M.resize(m);
+            C_DGEMM('N', 'N', mpp, mxq, mxp, 1.0, const_cast<double*>(Ut[p].data()), mxp, A, mxq, 0.0, UA.data(),
+                    mxq);
+            size_t col = 0;
+            auto put = [&]() {
+                for (size_t e = 0; e < m; ++e) dB[db.db0 + e * db.nv + col] = M[e];
+                ++col;
+            };
+            for (const UnitVar& uv : fam_vars[p]) {
+                C_DGEMM('N', 'N', mpp, mpq, mxp, 1.0, const_cast<double*>(uv.dU.data()), mxp, AU.data(), mpq, 0.0,
+                        M.data(), mpq);
+                put();
+            }
+            for (const UnitVar& uv : fam_vars[q]) {
+                C_DGEMM('N', 'T', mpp, mpq, mxq, 1.0, UA.data(), mxq, const_cast<double*>(uv.dU.data()), mxq, 0.0,
+                        M.data(), mpq);
+                put();
+            }
+        }
+    }
+
+    // Per thread the pool rows [first[t], first[t+1]) of H.row_partition, then the rotation-partner rows
+    // n + t, n + t + n_thr, ... family-basis element (i, j) of one family or of a damped block, coefficient cc = 2 c_i c_j,
     // its span vector r = R_ij (touched entries listed):
     //   g += c_i^2 R_ii + cc r,  Q[i] += c_i R_ii + c_j r,  Q[j] += c_i r (scatter buffer of the chunk),
     //   dQ[v] += c_i^2 dR_ii/dn_v + cc dr/dn_v.
-    // Damped pair, D = e_i - e_j, l = d ln(b50)/dD, l' = dl/dD, dA_p = A_i,p - A_j,p:
+    // Damped element, D = e_i - e_j, l = d ln(b50)/dD, l' = dl/dD, dA_p = A_i,p - A_j,p:
     //   r_p = H_ij l dA_p,  X += w dA dA^T,  Dr[i] += w dA,  Dr[j] -= w dA,  w = cc H_ij (l^2 + l'),
     //   dr_p/dn_v = (d du_v + H_ij l dD_v) l dA_p + H_ij l' dD_v dA_p + H_ij l d(dA_p)/dn_v,
     //   d = b50(D), du_v = du_ij/dn_v, dD_v = de_i,v - de_j,v, dA_i,p/dn_v = inv_S_i (dRd_i,p,v - A_i,p dS_ii,v).
+    // Catalog pair (x, y) of an undamped cross block, r = R_b(A)_xy:
+    //   g += 2 d_x d_y r,  Q_ext[x] += d_y r,  Q_ext[y] += d_x r (scatter rows n + y);
+    // after the walk Q[i] += sum_x Ut_p[ppos i, xpos x] Q_ext[x] and dQ[v] += 2 sum_x (dUt_p/dx_v^T c_p)_x Q_ext[x].
     int n_thr = 1;
 #ifdef _OPENMP
     n_thr = omp_get_max_threads();
 #endif
     const std::vector<int> first = H.row_partition(n_thr);
-    // Q columns per walk: the n x w_chunk scatter buffers of all threads within the memory free now.
+    // Scatter rows: Q of the pool, then Q_ext of the ext members.
+    const size_t n_sc = static_cast<size_t>(n) + n_x;
+    std::vector<double> Q_ext(final_form ? static_cast<size_t>(n_x) * n_b : 0, 0.0);
+    // Q columns per walk: the n_sc x w_chunk scatter buffers of all threads within the free memory.
     const int w_chunk =
-        final_form ? static_cast<int>(std::clamp(static_cast<double>(free_doubles()) / (static_cast<double>(n) * n_thr),
+        final_form ? static_cast<int>(std::clamp(static_cast<double>(free_doubles()) /
+                                                     (static_cast<double>(n_sc) * n_thr),
                                                  1.0, static_cast<double>(n_b)))
                    : 0;
     const int n_walk = final_form ? (n_b + w_chunk - 1) / w_chunk : 1;
@@ -476,7 +621,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
             double* const Xt = final_form ? X_t.data() + static_cast<size_t>(na) * na * t : nullptr;
             double* sc = nullptr;
             if (final_form) {
-                buf[t].assign(static_cast<size_t>(n) * w, 0.0);
+                buf[t].assign(n_sc * w, 0.0);
                 sc = buf[t].data();
             }
             std::vector<double> r(static_cast<size_t>(n_b), 0.0);
@@ -489,9 +634,96 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
                     touched.push_back(b);
                 }
             };
+            // use(b, r_b) over the touched entries of r, then r = 0.
+            auto flush = [&](auto&& use) {
+                for (int b : touched) {
+                    use(b, r[b]);
+                    r[b] = 0.0;
+                    is_touched[b] = 0;
+                }
+                touched.clear();
+            };
+            // Family-basis element (i, j) of the pool, row i of this thread.
+            auto flush_pool = [&](int i, int j, double ci, double cj, bool damped) {
+                const double cc = 2.0 * ci * cj;
+                flush([&](int b, double x) {
+                    if (first_walk) {
+                        g[b] += cc * x;
+                        if (damped) g50[b] += cc * x;
+                    }
+                    if (final_form && b >= b0 && b < b0 + w) {
+                        tab.Q[static_cast<size_t>(i) * n_b + b] += cj * x;
+                        sc[static_cast<size_t>(j) * w + (b - b0)] += ci * x;
+                    }
+                });
+            };
             std::vector<double> dA(static_cast<size_t>(na));
             studio::grad::FonDerivAcc term_acc(n_var), du(n_var);
             studio::PairRowCursor cur = si_cassette.pair_cursor(studio::PairRowCursor::kValues);
+            // E_L -> sum_r n_{L,r} (Y_b)_rr of a term of weight wt at file microstate l.
+            auto add_e = [&](double wt, int64_t l) {
+                const studio::Microstate& m = occ_cassette.microstate(run[l]);
+                for (int p = 0; p < na; ++p)
+                    if (const int occ = m.alpha[p] + m.beta[p]) add(b_diag[p], wt * occ);
+            };
+            // Catalog pair (x, y) of two families on the cursor: R_b(A)_xy at n_ref; nothing on a damped pair.
+            auto cross_pair = [&](int x, int y) {
+                if (cur.shape().damped) return;
+                const double ax = dc[x], ay = dc[y];
+                if (final_form ? (ax == 0.0 && ay == 0.0) : ax * ay == 0.0) return;
+                studio::coupling::for_each_pair_H_term(
+                    cur.values(), cp, packs, fb.ref_fons, fb.ref_cache.data(),
+                    [&](double wt, int64_t l, const studio::coupling::ValTerm&) { add_e(wt, l); },
+                    [&](double wt, const studio::coupling::ThreeOrbTerm& f) {
+                        add(x3_b[f.index], wt * x3_v[f.index]);
+                    },
+                    nullptr);
+                flush([&](int b, double v) {
+                    if (first_walk) g[b] += 2.0 * ax * ay * v;
+                    if (final_form && b >= b0 && b < b0 + w) {
+                        Q_ext[static_cast<size_t>(x) * n_b + b] += ay * v;
+                        sc[(static_cast<size_t>(n) + y) * w + (b - b0)] += ax * v;
+                    }
+                });
+            };
+            // Damped family-basis element (i, j) of value H_ij, du = du_ij/dx_v of its undamped value (read with dQ).
+            auto damped_element = [&](int i, int j, double H_ij) {
+                const double cc = 2.0 * c[i] * c[j];
+                const double D = e_cfg[i] - e_cfg[j];
+                const double d = b50_factor(D);
+                const double l = b50_log_derivative(D);
+                const double lp = b50_log_derivative2(D);
+                const double* const Ri = Rd.data() + static_cast<size_t>(i) * na;
+                const double* const Rj = Rd.data() + static_cast<size_t>(j) * na;
+                for (int p = 0; p < na; ++p) {
+                    dA[p] = inv_S[i] * Ri[p] - inv_S[j] * Rj[p];
+                    add(b_diag[p], H_ij * l * dA[p]);
+                }
+                if (final_form && first_walk) {
+                    const double wx = cc * H_ij * (l * l + lp);
+                    for (int p = 0; p < na; ++p) {
+                        for (int q = 0; q < na; ++q) Xt[static_cast<size_t>(p) * na + q] += wx * dA[p] * dA[q];
+                        tab.Dr[static_cast<size_t>(i) * na + p] += wx * dA[p];
+                    }
+                    cross[t].push_back({j, i, wx});
+                }
+                if (!dq_on) return;
+                const double* dRi = dRd.data() + static_cast<size_t>(i) * na * n_var;
+                const double* dRj = dRd.data() + static_cast<size_t>(j) * na * n_var;
+                for (int v = 0; v < n_var; ++v) {
+                    const size_t iv = static_cast<size_t>(i) * n_var + v;
+                    const size_t jv = static_cast<size_t>(j) * n_var + v;
+                    const double dD = de[iv] - de[jv];
+                    const double dHd = d * du.out[v] + H_ij * l * dD;
+                    for (int p = 0; p < na; ++p) {
+                        const double ddA =
+                            inv_S[i] * (dRi[static_cast<size_t>(p) * n_var + v] - inv_S[i] * Ri[p] * dS[iv]) -
+                            inv_S[j] * (dRj[static_cast<size_t>(p) * n_var + v] - inv_S[j] * Rj[p] * dS[jv]);
+                        dQ[static_cast<size_t>(v) * n_b + b_diag[p]] +=
+                            cc * (dHd * l * dA[p] + H_ij * lp * dD * dA[p] + H_ij * l * ddA);
+                    }
+                }
+            };
             for (int i = first[t]; i < first[t + 1]; ++i) {
                 const double ci = c[i];
                 const double* const Ri = Rd.data() + static_cast<size_t>(i) * na;
@@ -510,115 +742,106 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
                         const int b = b_diag[p];
                         if (b >= b0 && b < b0 + w) tab.Q[static_cast<size_t>(i) * n_b + b] += ci * Ri[p];
                     }
-                } else if (ci == 0.0) {
+                } else if (ci == 0.0 && dc[i] == 0.0) {
                     continue;
                 }
-                size_t slot = H.row_ptr[i];
-                cur.seek_row(si_cassette.K_indices[i]);
+                const int K_i = si_cassette.K_indices[i];
+                const int p_i = fb.fam[i];
+                size_t k_intra = 0;
+                cur.seek_row(K_i);
                 while (cur.next()) {
-                    const int j = si_cassette.local_index(cur.key_j());
+                    const int j = fb.ext_index(cur.key_j());
                     if (j < 0) continue;
-                    const size_t s = slot++;
+                    if (fb.fam[j] != p_i) {
+                        cross_pair(i, j);
+                        continue;
+                    }
+                    if (j >= n) continue;
+                    const size_t s = fb.row_ptr[i] + k_intra++;
                     const double cj = c[j];
                     const double cc = 2.0 * ci * cj;
                     if (final_form ? (ci == 0.0 && cj == 0.0) : cc == 0.0) continue;
                     const studio::coupling::PairValues& win = cur.values();
                     const bool damped = b50 && cur.shape().damped;
                     if (!damped) {
-                        studio::coupling::for_each_pair_H_term(
-                            win, cp, packs, fons, fon_cache.data(),
-                            [&](double wt, int64_t l, const studio::coupling::ValTerm& e) {
-                                const studio::Microstate& m = occ_cassette.microstate(run[l]);
-                                for (int p = 0; p < na; ++p)
-                                    if (const int occ = m.alpha[p] + m.beta[p]) add(b_diag[p], wt * occ);
-                                if (!dq_on) return;
-                                studio::grad::grad_fon_product_deriv_terms(
-                                    cp.factor_ref, e.fon_off, e.fon_n, fon_cache.data(), fon_deriv, term_acc,
-                                    [&](int v, double d) {
-                                        const double x = cc * e.coeff * d;
-                                        for (int p = 0; p < na; ++p)
-                                            if (const int occ = m.alpha[p] + m.beta[p])
-                                                dQ[static_cast<size_t>(v) * n_b + b_diag[p]] += x * occ;
-                                    });
-                            },
-                            [&](double wt, const studio::coupling::ThreeOrbTerm& f) {
-                                add(x3_b[f.index], wt * x3_v[f.index]);
-                                if (!dq_on) return;
-                                studio::grad::grad_fon_product_deriv_terms(
-                                    cp.factor_ref, f.fon_off, f.fon_n, fon_cache.data(), fon_deriv, term_acc,
-                                    [&](int v, double d) {
-                                        dQ[static_cast<size_t>(v) * n_b + x3_b[f.index]] +=
-                                            cc * f.coeff * d * x3_v[f.index];
-                                    });
-                            },
-                            nullptr);
+                        with_reader(K_i, [&](const auto& reader, const double* fac) {
+                            studio::coupling::for_each_pair_H_term(
+                                win, cp, packs, reader, fac,
+                                [&](double wt, int64_t l, const studio::coupling::ValTerm& e) {
+                                    add_e(wt, l);
+                                    if (!dq_on) return;
+                                    const studio::Microstate& m = occ_cassette.microstate(run[l]);
+                                    studio::grad::grad_fon_product_deriv_terms(
+                                        cp.factor_ref, e.fon_off, e.fon_n, fac, rc.dfac_of(K_i), term_acc,
+                                        [&](int v, double dv) {
+                                            const double x = cc * e.coeff * dv;
+                                            for (int p = 0; p < na; ++p)
+                                                if (const int occ = m.alpha[p] + m.beta[p])
+                                                    dQ[static_cast<size_t>(v) * n_b + b_diag[p]] += x * occ;
+                                        });
+                                },
+                                [&](double wt, const studio::coupling::ThreeOrbTerm& f) {
+                                    add(x3_b[f.index], wt * x3_v[f.index]);
+                                    if (!dq_on) return;
+                                    studio::grad::grad_fon_product_deriv_terms(
+                                        cp.factor_ref, f.fon_off, f.fon_n, fac, rc.dfac_of(K_i), term_acc,
+                                        [&](int v, double dv) {
+                                            dQ[static_cast<size_t>(v) * n_b + x3_b[f.index]] +=
+                                                cc * f.coeff * dv * x3_v[f.index];
+                                        });
+                                },
+                                nullptr);
+                        });
                     } else {
                         if (final_form && !fin->active_eri) {
 #pragma omp atomic write
                             missing_eri = 1;
                             continue;
                         }
-                        const double D = e_cfg[i] - e_cfg[j];
-                        const double d = b50_factor(D);
-                        const double l = b50_log_derivative(D);
-                        const double lp = b50_log_derivative2(D);
                         // The SI builder's damped element: eval_pair_H times the B50 factor (the window carries
                         // the four-orbital channel alone, so x3 is not read); H's slot at its own snapshot.
-                        const double H_ij = own_diag ? studio::coupling::eval_pair_H(win, cp, packs, fons,
-                                                                                   E_file.data(), nullptr,
-                                                                                   *fin->active_eri,
-                                                                                   fon_cache.data()) * d
-                                                     : H.val[s];
-                        const double* const Rj = Rd.data() + static_cast<size_t>(j) * na;
-                        for (int p = 0; p < na; ++p) {
-                            dA[p] = inv_S[i] * Ri[p] - inv_S[j] * Rj[p];
-                            add(b_diag[p], H_ij * l * dA[p]);
-                        }
-                        if (final_form && first_walk) {
-                            const double wx = cc * H_ij * (l * l + lp);
-                            for (int p = 0; p < na; ++p) {
-                                for (int q = 0; q < na; ++q) Xt[static_cast<size_t>(p) * na + q] += wx * dA[p] * dA[q];
-                                tab.Dr[static_cast<size_t>(i) * na + p] += wx * dA[p];
-                            }
-                            cross[t].push_back({j, i, wx});
-                        }
-                        if (dq_on) {
+                        const double H_ij =
+                            own_diag ? with_reader(K_i,
+                                                   [&](const auto& reader, const double* fac) {
+                                                       return studio::coupling::eval_pair_H(
+                                                           win, cp, packs, reader, E_file.data(), nullptr,
+                                                           *fin->active_eri, fac);
+                                                   }) *
+                                           b50_factor(e_cfg[i] - e_cfg[j])
+                                     : H.val[s];
+                        if (dq_on)
                             studio::grad::eval_pair_dH_dn_all(win, cp, packs, E_file.data(), nullptr,
-                                                              *fin->active_eri, fon_cache.data(), fon_deriv, du);
-                            const double* dRi = dRd.data() + static_cast<size_t>(i) * na * n_var;
-                            const double* dRj = dRd.data() + static_cast<size_t>(j) * na * n_var;
-                            for (int v = 0; v < n_var; ++v) {
-                                const size_t iv = static_cast<size_t>(i) * n_var + v;
-                                const size_t jv = static_cast<size_t>(j) * n_var + v;
-                                const double dD = de[iv] - de[jv];
-                                const double dHd = d * du.out[v] + H_ij * l * dD;
-                                for (int p = 0; p < na; ++p) {
-                                    const double ddA =
-                                        inv_S[i] * (dRi[static_cast<size_t>(p) * n_var + v] -
-                                                    inv_S[i] * Ri[p] * dS[iv]) -
-                                        inv_S[j] * (dRj[static_cast<size_t>(p) * n_var + v] -
-                                                    inv_S[j] * Rj[p] * dS[jv]);
-                                    dQ[static_cast<size_t>(v) * n_b + b_diag[p]] +=
-                                        cc * (dHd * l * dA[p] + H_ij * lp * dD * dA[p] + H_ij * l * ddA);
-                                }
-                            }
-                            du.clear();
-                        }
+                                                              *fin->active_eri, rc.fac_of(K_i), rc.dfac_of(K_i), du);
+                        damped_element(i, j, H_ij);
+                        du.clear();
                     }
-                    for (int b : touched) {
-                        const double x = r[b];
-                        if (first_walk) {
-                            g[b] += cc * x;
-                            if (damped) g50[b] += cc * x;
-                        }
-                        if (final_form && b >= b0 && b < b0 + w) {
-                            tab.Q[static_cast<size_t>(i) * n_b + b] += cj * x;
-                            sc[static_cast<size_t>(j) * w + (b - b0)] += ci * x;
-                        }
-                        r[b] = 0.0;
-                        is_touched[b] = 0;
+                    flush_pool(i, j, ci, cj, damped);
+                }
+                if (!b50) continue;
+                // Damped cross-family elements of row i: the blocks (p_i, q > p_i) it owns.
+                fb.for_cross_slots(i, [&](size_t k) { return fb.blk_damped[k] != 0; }, [&](int j, size_t s, size_t k) {
+                    const double cj = c[j];
+                    if (final_form ? (ci == 0.0 && cj == 0.0) : ci * cj == 0.0) return;
+                    const DampedBlock& db = dblk[static_cast<size_t>(dblk_of[k])];
+                    const size_t e = static_cast<size_t>(fb.ppos[i]) * fb.p_size(fb.fam[j]) + fb.ppos[j];
+                    if (dq_on) {
+                        const std::vector<UnitVar>& vp = fam_vars[p_i];
+                        const std::vector<UnitVar>& vq = fam_vars[fb.fam[j]];
+                        const double* row = dB.data() + db.db0 + e * db.nv;
+                        for (size_t a = 0; a < vp.size(); ++a) du.add(vp[a].v, row[a]);
+                        for (size_t a = 0; a < vq.size(); ++a) du.add(vq[a].v, row[vp.size() + a]);
                     }
-                    touched.clear();
+                    damped_element(i, j, own_diag ? hd[db.e0 + e] : H.val[s]);
+                    du.clear();
+                    flush_pool(i, j, ci, cj, true);
+                });
+            }
+            for (int x = n + t; x < n_x; x += n_thr) {
+                if (!final_form && dc[x] == 0.0) continue;
+                cur.seek_row(fb.ext_K[x]);
+                while (cur.next()) {
+                    const int y = fb.ext_index(cur.key_j());
+                    if (y >= 0 && fb.fam[y] != fb.fam[x]) cross_pair(x, y);
                 }
             }
         }
@@ -626,12 +849,14 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
             throw PSIEXCEPTION("reks::si::polarizer_walk: the final form visits a B50-damped pair and needs the "
                                "active ERIs of its coupling.");
         if (!final_form) continue;
-        // Partner rows of the chunk: Q[j, b0 + x] += sum_t buf_t[j w + x], threads in order.
+        // Partner rows of the chunk, threads in order: Q[j, b0 + x] (rows j < n), Q_ext[y, b0 + x] (rows n + y).
 #pragma omp parallel for schedule(static)
-        for (int j = 0; j < n; ++j)
+        for (size_t row = 0; row < n_sc; ++row) {
+            double* const dst = row < static_cast<size_t>(n) ? tab.Q.data() + row * n_b + b0
+                                                             : Q_ext.data() + (row - n) * n_b + b0;
             for (int t = 0; t < n_thr; ++t)
-                for (int x = 0; x < w; ++x)
-                    tab.Q[static_cast<size_t>(j) * n_b + b0 + x] += buf[t][static_cast<size_t>(j) * w + x];
+                for (int x = 0; x < w; ++x) dst[x] += buf[t][row * w + x];
+        }
     }
     for (int t = 0; t < n_thr; ++t) {
         const double* const a = acc.data() + 2 * static_cast<size_t>(n_b) * t;
@@ -654,6 +879,38 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
             const double* const Rj = Rd.data() + static_cast<size_t>(cr.j) * na;
             for (int p = 0; p < na; ++p)
                 tab.Dr[static_cast<size_t>(cr.j) * na + p] -= cr.w * (inv_S[cr.i] * Ri[p] - inv_S[cr.j] * Rj[p]);
+        }
+    }
+    // Undamped cross blocks per family p (Qx = Q_ext rows of p's ext members, mxp x n_b):
+    //   Q[p_mem] += Ut_p Qx,   dQ[v] += 2 (dUt_p/dx_v^T c_p)^T Qx   for v a variable of p.
+#pragma omp parallel
+    {
+        std::vector<double> Qx, Qp, dd;
+#pragma omp for schedule(dynamic, 1)
+        for (int p = 0; p < nf; ++p) {
+            const int mpp = fb.p_size(p), mxp = fb.x_size(p);
+            Qx.resize(static_cast<size_t>(mxp) * n_b);
+            Qp.resize(static_cast<size_t>(mpp) * n_b);
+            for (int a = 0; a < mxp; ++a)
+                std::copy_n(Q_ext.data() + static_cast<size_t>(fb.x_mem[fb.x_off[p] + a]) * n_b, n_b,
+                            Qx.data() + static_cast<size_t>(a) * n_b);
+            C_DGEMM('N', 'N', mpp, n_b, mxp, 1.0, const_cast<double*>(Ut[p].data()), mxp, Qx.data(), n_b, 0.0,
+                    Qp.data(), n_b);
+            for (int ib = 0; ib < mpp; ++ib) {
+                double* const q = tab.Q.data() + static_cast<size_t>(fb.p_mem[fb.p_off[p] + ib]) * n_b;
+                for (int b = 0; b < n_b; ++b) q[b] += Qp[static_cast<size_t>(ib) * n_b + b];
+            }
+            if (n_var == 0) continue;
+            dd.resize(static_cast<size_t>(mxp));
+            for (const UnitVar& uv : fam_vars[p]) {
+                std::fill(dd.begin(), dd.end(), 0.0);
+                for (int ib = 0; ib < mpp; ++ib) {
+                    const double ci = c[fb.p_mem[fb.p_off[p] + ib]];
+                    for (int a = 0; a < mxp; ++a) dd[a] += uv.dU[static_cast<size_t>(ib) * mxp + a] * ci;
+                }
+                C_DGEMV('T', mxp, n_b, 2.0, Qx.data(), n_b, dd.data(), 1, 1.0,
+                        tab.dQ.data() + static_cast<size_t>(uv.v) * n_b, 1);
+            }
         }
     }
     tab.Rd = std::move(Rd);

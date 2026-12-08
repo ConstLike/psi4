@@ -1045,7 +1045,9 @@ void REKS::guess() {
         std::vector<std::string> restored;
         auto restore_fon_layer = [&](int s, int gen, SharedMatrix& src) {
             if (!src) return;
-            const auto& act = sa_cassette_.geminals_active(s, gen);
+            // Columns in the exported order of the SA FON cells.
+            const reks::studio::FonFamilies& fam = sa_cassette_.fon_families(s);
+            const std::vector<int> act = fam.column_order(gen, sa_cassette_.geminals_active(s, gen));
             const int n    = static_cast<int>(act.size());
             const int rows = src->nrow();
             const std::string chan = reks::studio::fon_channel_name(gen, s);
@@ -1063,7 +1065,8 @@ void REKS::guess() {
             std::string entry_label;
             int fv = 0;
             for (int k = 0; k < n; ++k) {
-                const int g = act[k];
+                const int c = act[k];
+                const int g = fam.slot(gen, c);
                 const int w = sa_cassette_.geminal_width(g);
                 const std::string label =
                     reks::studio::fon_channel_name(gen, s, sa_cassette_.geminal_templates()[g].scheme);
@@ -1080,7 +1083,7 @@ void REKS::guess() {
                     if (f < 0.0 + fon_bnd_margin) f = 0.0 + fon_bnd_margin;
                     // A FON saved at the boundary reloads equal to it; report only real moves.
                     const bool clamped = (f != f_raw);
-                    reel_.fon_state[s].layers[gen][g].n[r] = f;
+                    reel_.fon_state[s].layers[gen][c].n[r] = f;
                     sum += f;
                     if (narrate) {
                         reks::report::append_printf(
@@ -1093,14 +1096,14 @@ void REKS::guess() {
                     }
                     ++fv;
                 }
-                reel_.fon_state[s].layers[gen][g].n[w - 1] = 2.0 - sum;
+                reel_.fon_state[s].layers[gen][c].n[w - 1] = 2.0 - sum;
 
                 // The clamps above bound each free occupation but not their sum, so a
                 // restored guess can leave the dependent n[w-1] < 0. Project onto the
                 // 2-electron simplex {n_i >= margin, sum = 2}. Width 2 is feasible by
                 // construction (n[1] = 2 - n[0] with n[0] clamped).
                 if (w > 2) {
-                    auto& cell = reel_.fon_state[s].layers[gen][g];
+                    auto& cell = reel_.fon_state[s].layers[gen][c];
                     std::vector<double> occ(cell.n.begin(), cell.n.begin() + w);
                     reks::simplex::simplex_project(occ, std::vector<double>(w, fon_bnd_margin), 2.0);
                     for (int r = 0; r < w; ++r) cell.n[r] = occ[r];
@@ -1218,42 +1221,30 @@ void REKS::finalize() {
     if (catalog_.loaded()) {
         set_scalar_variable("REKS N SECTORS", static_cast<double>(sa_cassette_.n_sectors()));
         for (int s = 0; s < sa_cassette_.n_sectors(); ++s) {
+            const reks::studio::FonFamilies& fam = sa_cassette_.fon_families(s);
             for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-                const auto& act = sa_cassette_.geminals_active(s, gen);
+                const std::vector<int> act = fam.column_order(gen, sa_cassette_.geminals_active(s, gen));
                 const int n = static_cast<int>(act.size());
                 if (n == 0) continue;
                 const std::string base =
                     sector_psivar_name(s, reks::studio::fon_array_name(gen));
                 const std::string sign_name =
                     sector_psivar_name(s, reks::studio::root_sign_array_name(gen));
-                // Rows sized to the widest geminal: the width-1 free occupations
-                // n[0..w-2] per geminal (dependent n[w-1] = 2 - sum), meta
-                // [scheme, orb_0..orb_{w-1}]; unused cells pad -1. Root signs
-                // s[0..w-1] per geminal; unused cells pad 0.
+                // One column per SA FON cell, ascending slot then family root. Rows sized to
+                // the widest geminal: the width-1 free occupations n[0..w-2] per cell
+                // (dependent n[w-1] = 2 - sum), meta [scheme, orb_0..orb_{w-1}, family root];
+                // unused cells pad -1. Root signs s[0..w-1] per cell; unused cells pad 0.
                 int max_free = 1, max_orb = 2;
                 for (int k = 0; k < n; ++k) {
-                    const int w = sa_cassette_.geminal_width(act[k]);
+                    const int w = fam.width(gen, act[k]);
                     max_free = std::max(max_free, w - 1);
                     max_orb  = std::max(max_orb, w);
                 }
                 auto fon_mat  = std::make_shared<Matrix>(base, max_free, n);
-                auto fon_meta = std::make_shared<Matrix>(base + " META", 1 + max_orb, n);
+                auto fon_meta = std::make_shared<Matrix>(base + " META", 2 + max_orb, n);
                 auto sign_mat = std::make_shared<Matrix>(sign_name, max_orb, n);
-                for (int k = 0; k < n; ++k) {
-                    const int g = act[k];
-                    const auto& tmpl = sa_cassette_.geminal_templates()[g];
-                    const int w = sa_cassette_.geminal_width(g);
-                    for (int r = 0; r < max_free; ++r)
-                        fon_mat->set(r, k,
-                                     r < w - 1 ? reel_.fon_state[s].layers[gen][g].n[r] : -1.0);
-                    fon_meta->set(0, 0, k, static_cast<double>(tmpl.scheme));
-                    for (int r = 0; r < max_orb; ++r)
-                        fon_meta->set(0, 1 + r, k,
-                                      r < w ? static_cast<double>(sa_cassette_.geminal_orbital(g, r))
-                                            : -1.0);
-                    for (int r = 0; r < max_orb; ++r)
-                        sign_mat->set(r, k, r < w ? reel_.fon_state[s].layers[gen][g].s[r] : 0.0);
-                }
+                reks::report::fill_fon_columns(sa_cassette_, fam, reel_.fon_state[s].layers[gen], gen, act, *fon_mat,
+                                               *fon_meta, *sign_mat);
                 set_array_variable(base, fon_mat);
                 set_array_variable(base + " META", fon_meta);
                 set_array_variable(sign_name, sign_mat);
@@ -2298,28 +2289,20 @@ void REKS::print_orbitals() {
         };
         std::vector<FonColumn> cols;
         for (int sec = 0; sec < sa_cassette_.n_sectors(); ++sec) {
+            const reks::studio::FonFamilies& fam = sa_cassette_.fon_families(sec);
             for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-                const auto& act = sa_cassette_.geminals_active(sec, gen);
+                // The SA FON cells in column order; a geminal shows its first cell (lowest family root).
+                const std::vector<int> act = fam.column_order(gen, sa_cassette_.geminals_active(sec, gen));
                 if (act.empty()) continue;
                 std::vector<int> gen_schemes;
-                for (int g : act) gen_schemes.push_back(sa_cassette_.geminal_templates()[g].scheme);
+                for (int c : act) gen_schemes.push_back(sa_cassette_.geminal_templates()[fam.slot(gen, c)].scheme);
                 std::sort(gen_schemes.begin(), gen_schemes.end());
                 gen_schemes.erase(std::unique(gen_schemes.begin(), gen_schemes.end()), gen_schemes.end());
-                for (int s : gen_schemes) {
-                    FonColumn col;
-                    col.sector = sec;
-                    col.gen = gen;
-                    col.scheme = s;
-                    col.fon.assign(n_active, std::numeric_limits<double>::quiet_NaN());
-                    for (int g : act) {
-                        if (sa_cassette_.geminal_templates()[g].scheme != s) continue;
-                        const auto orbs = sa_cassette_.geminal_orbital_span(g);
-                        for (int j = 0; j < orbs.size(); ++j)
-                            col.fon[orbs[j]] = sa_cassette_.occupation(g, reel_.fon_state[sec].layers[gen][g].n[j]);
-                    }
-                    for (int o : sa_cassette_.doublet_orbitals(s)) col.fon[o] = 2.0 * f_sa[o];
-                    cols.push_back(std::move(col));
-                }
+                for (int s : gen_schemes)
+                    cols.push_back(FonColumn{sec, gen, s,
+                                             reks::report::scheme_orbital_fons(sa_cassette_, fam,
+                                                                               reel_.fon_state[sec].layers[gen], gen,
+                                                                               act, s, f_sa, n_active)});
             }
         }
         // No active geminal in the SA pool: the doublet of the SCF scheme still has its SA occupation.
@@ -3457,25 +3440,19 @@ void REKS::reks_common_init() {
         sa_cassette_.install_sector_partition(std::move(positions), ngen);
     }
 
-    // One FON snapshot per run sector; each entry's populated layers span its
-    // sector's generations (shared n_geminals). Reset here, including SA-empty
-    // sectors, to the equal-occupancy point of each geminal: its two electrons
-    // spread over its width orbitals, n[j] = 2/w. Width 2 gives closed-shell (1,1).
-    // Root signs s = the catalog's default pattern of each geminal.
-    const int n_gem = catalog_.n_geminals();
+    // One FON snapshot per run sector over the FON cells of its families; each entry's populated
+    // layers span its sector's generations. Reset here, including SA-empty sectors, to the
+    // equal-occupancy point of each cell's geminal: its two electrons spread over its width
+    // orbitals, n[j] = 2/w, root signs = the catalog's default pattern. The SA cassette's
+    // active FON entries become the cells of its configs' families.
     reel_.fon_state.assign(n_run_sectors, reks::studio::FONSnapshot{});
+    std::vector<std::shared_ptr<const reks::studio::FonFamilies>> sector_families(n_run_sectors);
     for (int s = 0; s < n_run_sectors; ++s) {
-        const int ngen_s = catalog_.sector_entry(run_to_blob_[s]).n_generations;
-        for (int gen = 0; gen < ngen_s; ++gen) {
-            auto& layer = reel_.fon_state[s].layers[gen];
-            layer.assign(n_gem, reks::studio::GeminalFON{});
-            for (int g = 0; g < n_gem; ++g) {
-                const int w = sa_cassette_.geminal_width(g);
-                for (int j = 0; j < w; ++j) layer[g].n[j] = 2.0 / w;
-                layer[g].s = reks::studio::default_root_signs(sa_cassette_.geminal_templates()[g]);
-            }
-        }
+        sector_families[s] = reks::studio::make_fon_families(catalog_, run_to_blob_[s]);
+        reel_.fon_state[s] = reks::studio::reference_snapshot(
+            sector_families[s], catalog_.geminal_templates(), catalog_.sector_entry(run_to_blob_[s]).n_generations);
     }
+    sa_cassette_.install_fon_families(std::move(sector_families));
 
     build_fon_blocks();
 
@@ -4207,21 +4184,21 @@ std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int roo
     const reks::studio::Cassette& cas = si_cassettes_[cassette];
     const int na = cas.n_active_orbitals();
 
-    // Every DOF (gen, g, comp) of the geminals the cassette's configurations read.
+    // Every DOF (gen, c, comp) of the FON cells the cassette's configurations read.
+    reks::studio::FONSnapshot fons = reel_.fon_state[cas.sector()];
+    reks::studio::grad::FonVarIndex index(cas.geminal_widths, fons);
     std::array<std::vector<char>, reks::studio::kMaxGen> read;
-    for (auto& r : read) r.assign(cas.geminal_widths.size(), 0);
+    for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) read[gen].assign(index.width[gen].size(), 0);
     for (int K : cas.K_indices) {
         const reks::studio::ConfigDepView dep = cas.config_dep(K);
         for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
-            for (int g : dep.geminal_reads[gen]) read[gen][g] = 1;
+            for (int g : dep.geminal_reads[gen]) read[gen][reks::studio::fon_cell_of(fons, K, gen, g)] = 1;
     }
-    reks::studio::grad::FonVarIndex index(cas.geminal_widths);
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
-        for (size_t g = 0; g < cas.geminal_widths.size(); ++g)
-            if (read[gen][g])
-                for (int comp = 0; comp < cas.geminal_widths[g] - 1; ++comp) index.add(gen, static_cast<int>(g), comp);
+        for (size_t c = 0; c < read[gen].size(); ++c)
+            if (read[gen][c])
+                for (int comp = 0; comp < index.width[gen][c] - 1; ++comp) index.add(gen, static_cast<int>(c), comp);
 
-    reks::studio::FONSnapshot fons = reel_.fon_state[cas.sector()];
     if (var >= 0) {
         if (var >= index.n_var())
             throw PSIEXCEPTION("REKS::polarizer_tables: variable " + std::to_string(var) + " of " +
@@ -4869,9 +4846,17 @@ void REKS::compute_si() {
         // KKT residual; tol = the sweep stopping threshold.
         std::vector<std::array<std::string, 5>> relax_rows;
         double relax_tol = 0.0;
-        // relaxed_occ[g] = (row of relax_rows, "n_p/n_q") of geminal slot g per relaxed set,
-        // the SA geminals of that set marked "*".
-        std::map<int, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
+        // relaxed_occ[(g, k)] = (row of relax_rows, "n_p/n_q") of the k-th FON cell (ascending family
+        // root) of geminal slot g per relaxed set, the SA cells of that set marked "*".
+        std::map<std::pair<int, int>, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
+        // "n_p/n_q/..." of FON cell c (slot g) of generation gen in fs.
+        auto occ_string = [&](const reks::studio::FONSnapshot& fs, int gen, int g, int c) {
+            std::string occ;
+            for (int j = 0; j < sa_cassette_.geminal_orbital_span(g).size(); ++j)
+                reks::report::append_printf(occ, "%s%.6f", j ? "/" : "",
+                                            sa_cassette_.occupation(g, fs.layers[gen][c].n[j]));
+            return occ;
+        };
         build_si_pools();
         for (int s = 0; s < n_run_sectors; ++s) {
             const reks::studio::Cassette& pool = si_pools_[s];
@@ -4891,14 +4876,14 @@ void REKS::compute_si() {
                                                std::to_string(cv.sweeps), "", ""};
                 reks::report::append_printf(row[3], "%.1e", cv.max_delta);
                 reks::report::append_printf(row[4], "%.1e", cv.max_residual);
-                // Occupations n_p/n_q/... of each relaxed and each SA geminal, in window order.
-                auto occupations = [&](int g, const char* mark) {
-                    std::string occ;
-                    for (int j = 0; j < sa_cassette_.geminal_orbital_span(g).size(); ++j)
-                        reks::report::append_printf(
-                            occ, "%s%.6f", j ? "/" : "",
-                            sa_cassette_.occupation(g, reel_.fon_state[s].layers[gen][g].n[j]));
-                    relaxed_occ[g].emplace_back(relax_rows.size(), occ + mark);
+                // Occupations n_p/n_q/... of each relaxed and each SA FON cell, in window order.
+                const reks::studio::FonFamilies& fam = *reel_.fon_state[s].families;
+                auto occupations = [&](int c, const char* mark) {
+                    const int g = fam.slot(gen, c);
+                    int k = 0;
+                    for (int c2 = 0; c2 < fam.n_cells(gen); ++c2)
+                        if (fam.slot(gen, c2) == g && fam.cell_root(gen, c2) < fam.cell_root(gen, c)) ++k;
+                    relaxed_occ[{g, k}].emplace_back(relax_rows.size(), occ_string(reel_.fon_state[s], gen, g, c) + mark);
                 };
                 for (int g : cv.geminals) occupations(g, "");
                 for (int g : sa_cassette_.geminals_active(s, gen)) occupations(g, "*");
@@ -4933,7 +4918,8 @@ void REKS::compute_si() {
             for (const auto& r : relax_rows)
                 reks::report::append_printf(occ_head, "  %-*s", static_cast<int>(occ_w),
                                             r[0].c_str());
-            for (const auto& [g, cells] : relaxed_occ) {
+            for (const auto& [gk, cells] : relaxed_occ) {
+                const int g = gk.first;
                 const std::string pair = "(" + reks::report::orbital_list(sa_cassette_.geminal_orbital_span(g)) + ")";
                 std::vector<std::string> col(relax_rows.size(), "-");
                 for (const auto& cell : cells) col[cell.first] = cell.second;
@@ -4952,6 +4938,8 @@ void REKS::compute_si() {
             rule = reks::report::fitted_rule(occ_head + occ_body);
             buf += "\n" + occ_head + rule + occ_body + rule;
 
+            bool shared = false;
+            for (const auto& gk : relaxed_occ) shared = shared || gk.first.second > 0;
             std::string tol;
             reks::report::append_printf(tol, "%.0e", relax_tol);
             reks::report::append_legend(
@@ -4959,8 +4947,57 @@ void REKS::compute_si() {
                      "Iterations = passes until no occupation changes by more than " + tol +
                      "; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual.\n"
                      "Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF" +
-                     std::string(dashed ? "; - = not in that set." : "."));
+                     std::string(dashed ? "; - = not in that set." : ".") +
+                     std::string(shared ? "\nA geminal read by several families has one row per family, k-th row = "
+                                          "k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3)."
+                                        : ""));
             fon_buf = std::move(buf);
+        }
+        // Report level 3: the FON cells of every family of the SI pools and the SA ensemble, per sector, families
+        // ascending by root: root configuration, then per cell set(geminal) n_p/n_q (* = SA cell, SCF-optimized).
+        if (reports(3)) {
+            std::string body;
+            for (int s = 0; s < n_run_sectors; ++s) {
+                const reks::studio::FONSnapshot& fs = reel_.fon_state[s];
+                if (!fs.families) continue;
+                const reks::studio::FonFamilies& fam = *fs.families;
+                const bool sa_s = s < sa_cassette_.n_sectors();
+                // used: families of the SI pool and the SA configs; in_sa: families of the SA configs, whose cells
+                // are the SA cells.
+                std::vector<char> used(fam.families.size(), 0), in_sa(fam.families.size(), 0);
+                for (int K : si_pools_[s].K_indices) used[fam.family(K)] = 1;
+                if (sa_s)
+                    for (int pos : sa_cassette_.sector_config_pos[s]) {
+                        const int f = fam.family(sa_cassette_.K_indices[pos]);
+                        used[f] = in_sa[f] = 1;
+                    }
+                for (size_t f = 0; f < fam.families.size(); ++f) {
+                    const reks::studio::FonFamilies::Family& F = fam.families[f];
+                    if (!used[f] || F.cell_n == 0) continue;
+                    std::string line;
+                    reks::report::append_printf(line, "      %-12s", sa_cassette_.config_label(F.root));
+                    for (int a = 0; a < F.cell_n; ++a) {
+                        const reks::studio::FonCell& cell = fam.cells[static_cast<size_t>(F.cell_off) + a];
+                        reks::report::append_printf(
+                            line, "  %s(%s) %s%s", reks::studio::fon_channel_name(cell.gen, s).c_str(),
+                            reks::report::orbital_list(sa_cassette_.geminal_orbital_span(cell.g)).c_str(),
+                            occ_string(fs, cell.gen, cell.g, cell.c).c_str(), in_sa[f] ? "*" : "");
+                    }
+                    body += line + "\n";
+                }
+            }
+            if (!body.empty()) {
+                std::string head;
+                reks::report::append_printf(head, "      %-12s  %s\n", "Family", "FON cells: set(geminal) n_p/n_q");
+                const std::string rule = reks::report::fitted_rule(head + body);
+                std::string buf;
+                reks::report::append_subsection(buf, "FONs per family");
+                buf += head + rule + body + rule;
+                reks::report::append_legend(
+                    buf, "Family = its root configuration; the family's members read these FONs, no other family "
+                         "does. * = SA cell, optimized in the SCF.");
+                fon_buf += buf;
+            }
         }
     }
 

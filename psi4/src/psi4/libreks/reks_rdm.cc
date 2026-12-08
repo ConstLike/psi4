@@ -27,6 +27,7 @@
  */
 
 #include "reks_rdm.h"
+#include "reks_si.h"
 
 #include "reks_studio_eval.h"
 #include "reks_math.h"
@@ -58,9 +59,12 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     const int N_act = out.n_active;
     const int n_mic = si_cassette.n_catalog_microstates();
 
+    // Rows over the family basis: a diagonal or intra-family block reads its family's FONs;
+    // a cross-family block of families (p, q) is
+    //   rho_ij = sum_ab Ut_p[i, a] Ut_q[j, b] gamma_ab(n_ref)
+    // over the catalog blocks of their ext members, dense over the pool members and the union of positions.
+    const studio::FamilyBlocks& fb = si_cassette.family_blocks();
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
-
-    // FON factors depend only on the snapshot, not on the block.
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
@@ -90,7 +94,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                         continue;
                     }
                     const int j = si_cassette.local_index(key_j);
-                    if (j < 0) continue;
+                    if (j < 0 || fb.fam[j] != fb.fam[i]) continue;
                     ++local[i];
                     ++local[j];
                 }
@@ -121,7 +125,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                     continue;
                 }
                 const int j = si_cassette.local_index(key_j);
-                if (j < 0) continue;
+                if (j < 0 || fb.fam[j] != fb.fam[i]) continue;
                 size_t at_i, at_j;
 #pragma omp atomic capture
                 at_i = cur[i]++;
@@ -155,7 +159,98 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
             out.row_ptr[i + 1] = cnt;
         }
     }
-    for (int i = 0; i < n_si; ++i) out.row_ptr[i + 1] += out.row_ptr[i];
+
+    // Cross-family blocks k = (p < q): the catalog cells <a|E_pq|b> of their ext members a of p, b of q at n_ref,
+    // the union U_k of positions, B_k[ib, jb, u] = (Ut_p A_u Ut_q^T)[ib, jb] over the pool members.
+    struct CrossCell {
+        int a, b, pq;
+        double val;
+    };
+    const int n_blk = static_cast<int>(fb.blk_q.size());
+    std::vector<std::vector<CrossCell>> blk_cells(static_cast<size_t>(n_blk));
+    std::vector<std::vector<int>> blk_pos(static_cast<size_t>(n_blk));
+    std::vector<std::vector<double>> blk_B(static_cast<size_t>(n_blk));
+    std::vector<int> blk_p(static_cast<size_t>(n_blk));
+    for (int p = 0; p < fb.n_family(); ++p)
+        for (size_t k = fb.blk_off[p]; k < fb.blk_off[p + 1]; ++k) blk_p[k] = p;
+    if (!rdm_rows.empty() && n_blk > 0) {
+#pragma omp parallel
+        {
+            std::vector<std::pair<size_t, CrossCell>> mine;
+            std::vector<studio::RdmCell> cl;
+#pragma omp for schedule(dynamic, 8) nowait
+            for (int x = 0; x < fb.n_x; ++x) {
+                const int Kx = fb.ext_K[x];
+                for (int64_t r = rdm_rows.row_begin(Kx); r < rdm_rows.row_end(Kx); ++r) {
+                    const int key_j = rdm_rows.key_j(r);
+                    const int y = key_j == Kx ? -1 : fb.ext_index(key_j);
+                    if (y < 0 || fb.fam[y] == fb.fam[x]) continue;
+                    const int a = fb.fam[x] < fb.fam[y] ? x : y, b = a == x ? y : x;
+                    const studio::GammaBlock br = rdm_rows[r];
+                    if (cl.size() < static_cast<size_t>(br.cell_n)) cl.resize(static_cast<size_t>(br.cell_n));
+                    const int n_c = si_cassette.compute_RDM_cells(fb.ext_K[a], br.cell_off, br.cell_n, fb.ref_fons,
+                                                                  N_act, br.key_j != fb.ext_K[b], cl.data(),
+                                                                  fb.ref_cache.data());
+                    const size_t k = fb.block(fb.fam[a], fb.fam[b]);
+                    for (int c = 0; c < n_c; ++c) mine.push_back({k, {fb.xpos[a], fb.xpos[b], cl[c].pq, cl[c].val}});
+                }
+            }
+#pragma omp critical
+            for (const auto& e : mine) blk_cells[e.first].push_back(e.second);
+        }
+        const std::vector<std::vector<double>> Ut =
+            si::family_rotations(fb, fons, si_cassette.geminal_templates());
+#pragma omp parallel
+        {
+            std::vector<double> AU, B;
+#pragma omp for schedule(dynamic, 1)
+            for (int k = 0; k < n_blk; ++k) {
+                if (blk_cells[k].empty()) continue;
+                const int p = blk_p[k], q = fb.blk_q[k];
+                std::vector<int>& U = blk_pos[k];
+                for (const CrossCell& cc : blk_cells[k]) U.push_back(cc.pq);
+                std::sort(U.begin(), U.end());
+                U.erase(std::unique(U.begin(), U.end()), U.end());
+                const int nU = static_cast<int>(U.size());
+                const int mxq = fb.x_size(q);
+                const size_t ab_n = static_cast<size_t>(fb.x_size(p)) * mxq;
+                std::vector<double> Au(ab_n * nU, 0.0);
+                for (const CrossCell& cc : blk_cells[k]) {
+                    const int u = static_cast<int>(std::lower_bound(U.begin(), U.end(), cc.pq) - U.begin());
+                    Au[static_cast<size_t>(u) * ab_n + static_cast<size_t>(cc.a) * mxq + cc.b] += cc.val;
+                }
+                std::vector<CrossCell>().swap(blk_cells[k]);
+                const size_t ij_n = static_cast<size_t>(fb.p_size(p)) * fb.p_size(q);
+                std::vector<double>& Bk = blk_B[k];
+                Bk.assign(ij_n * nU, 0.0);
+                for (int u = 0; u < nU; ++u) {
+                    si::rotate_block(fb, p, q, Ut, Au.data() + static_cast<size_t>(u) * ab_n, AU, B);
+                    for (size_t e = 0; e < ij_n; ++e) Bk[e * nU + u] = B[e];
+                }
+            }
+        }
+    }
+    // Per family the cross entries of each of its rows: block k at cross_lo[k] in the rows of its p, cross_hi[k]
+    // in the rows of its q; cross_n[p] in all.
+    std::vector<size_t> cross_lo(static_cast<size_t>(n_blk), 0), cross_hi(static_cast<size_t>(n_blk), 0);
+    std::vector<size_t> cross_n(static_cast<size_t>(fb.n_family()), 0);
+    for (int k = 0; k < n_blk; ++k) {
+        const int p = blk_p[k], q = fb.blk_q[k];
+        const size_t nU = blk_pos[k].size();
+        cross_lo[k] = cross_n[p];
+        cross_n[p] += static_cast<size_t>(fb.p_size(q)) * nU;
+        cross_hi[k] = cross_n[q];
+        cross_n[q] += static_cast<size_t>(fb.p_size(p)) * nU;
+    }
+    std::vector<size_t> cross_at(static_cast<size_t>(n_si));
+    for (int i = 0; i < n_si; ++i) {
+        cross_at[i] = out.row_ptr[i + 1];
+        out.row_ptr[i + 1] += cross_n[fb.fam[i]];
+    }
+    for (int i = 0; i < n_si; ++i) {
+        out.row_ptr[i + 1] += out.row_ptr[i];
+        cross_at[i] += out.row_ptr[i];
+    }
 
     const size_t nnz = out.row_ptr[n_si];
     out.col_L.resize(nnz);
@@ -205,7 +300,8 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                 const bool transpose = br.key_j != si_cassette.K_indices[L];
                 if (cells.size() < static_cast<size_t>(br.cell_n))
                     cells.resize(static_cast<size_t>(br.cell_n));
-                const int n_cells = si_cassette.compute_RDM_cells(br.cell_off, br.cell_n, fons,
+                const int n_cells = si_cassette.compute_RDM_cells(si_cassette.K_indices[i], br.cell_off, br.cell_n,
+                                                                 fons,
                                                                  N_act, transpose, cells.data(),
                                                                  fon_cache.data());
                 std::sort(cells.begin(), cells.begin() + n_cells);
@@ -222,7 +318,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
                 }
             }
             if (!diagonal_done) emit_diagonal(i, at);
-            if (at != out.row_ptr[i + 1]) {
+            if (at != cross_at[i]) {
 #pragma omp critical
                 mismatch_row = i;
             }
@@ -232,6 +328,29 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
         throw PSIEXCEPTION("rdm::diabatic: row " + std::to_string(mismatch_row) +
                            " was filled with a different entry count than it was sized for");
 
+    // Cross-family entries: row i of p, partner j of q at position (r, s): B_k[i, j, (r, s)]; row j, partner i at
+    // (s, r) the same value.
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int k = 0; k < n_blk; ++k) {
+        const std::vector<int>& U = blk_pos[k];
+        const int nU = static_cast<int>(U.size());
+        if (nU == 0) continue;
+        const int p = blk_p[k], q = fb.blk_q[k];
+        const int mpq = fb.p_size(q);
+        fb.for_pool_pairs(p, q, [&](int ib, int jb, int i, int j) {
+            const double* Bij = blk_B[k].data() + (static_cast<size_t>(ib) * mpq + jb) * nU;
+            size_t at_i = cross_at[i] + cross_lo[k] + static_cast<size_t>(jb) * nU;
+            size_t at_j = cross_at[j] + cross_hi[k] + static_cast<size_t>(ib) * nU;
+            for (int u = 0; u < nU; ++u, ++at_i, ++at_j) {
+                out.col_L[at_i] = j;
+                out.col_pq[at_i] = U[u];
+                out.val[at_i] = Bij[u];
+                out.col_L[at_j] = i;
+                out.col_pq[at_j] = (U[u] % N_act) * N_act + U[u] / N_act;
+                out.val[at_j] = Bij[u];
+            }
+        });
+    }
     return out;
 }
 

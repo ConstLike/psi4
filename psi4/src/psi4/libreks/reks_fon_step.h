@@ -43,24 +43,25 @@
 namespace psi {
 namespace reks {
 
-/// FON box of the geminals `gems` as projection blocks, one per geminal over its width - 1 free
-/// occupations from `offset` on: x_i >= lo, sum_i x_i <= budget (so the dependent occupation
-/// 2 - sum_i x_i >= 2 - budget).
-inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, const std::vector<int>& gems,
-                                                 double lo, double budget, int offset = 0) {
+/// FON box of the FON cells `cells` of generation gen as projection blocks, one per cell over its
+/// width - 1 free occupations from `offset` on: x_i >= lo, sum_i x_i <= budget (so the dependent
+/// occupation 2 - sum_i x_i >= 2 - budget).
+inline std::vector<FonBlockSpec> fon_block_specs(const studio::FonFamilies& fam, int gen,
+                                                 const std::vector<int>& cells, double lo, double budget,
+                                                 int offset = 0) {
     std::vector<FonBlockSpec> specs;
-    for (int g : gems) {
-        const int wf = cass.geminal_width(g) - 1;
+    for (int c : cells) {
+        const int wf = fam.width(gen, c) - 1;
         specs.push_back({offset, wf, budget, std::vector<double>(wf, lo)});
         offset += wf;
     }
     return specs;
 }
 
-/// fon_block_specs over the active geminals of block (sector s, generation gen).
+/// fon_block_specs over the active FON cells of block (sector s, generation gen).
 inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, int s, int gen, double lo,
                                                  double budget, int offset = 0) {
-    return fon_block_specs(cass, cass.geminals_active(s, gen), lo, budget, offset);
+    return fon_block_specs(cass.fon_families(s), gen, cass.geminals_active(s, gen), lo, budget, offset);
 }
 
 /// Root signs s[0..kMaxGemOrb-1] of one geminal (GeminalFON::s).
@@ -123,11 +124,13 @@ struct FonStepContext {
     bool pattern_changed = false;                          ///< OUT: any root sign pattern changed
 };
 
-/// FON relaxation over each (sector, generation) block's free FON DOFs (sum_g (width_g - 1); the
-/// dependent n[width-1] = 2 - sum is not a DOF). First call: per-sector multi-start NR over
-/// {(1,...,1), CI-init, per-geminal simplex vertices when any width > 2}, keeping the lowest-E_SA
-/// interior candidate (lowest overall when none is interior). Later calls: per-(sector, generation)
-/// joint NR from the current FON snapshot.
+/// FON relaxation over the free FON DOFs of each (sector, generation, SA family) block: the FON
+/// cells one SA family reads in that generation (sum_c (width_c - 1); the dependent n[width-1] =
+/// 2 - sum is not a DOF). The sector's SA energy is a sum over families with disjoint cells, so
+/// the blocks of one (sector, generation) are independent. First call: per-sector gen-0
+/// multi-start NR over {(1,...,1), CI-init, per-cell simplex vertices when any width > 2}, keeping
+/// the lowest-E_SA interior candidate (lowest overall when none is interior). Later calls: joint
+/// NR of each block from the current FON snapshot.
 ///
 /// Root sign pattern of every geminal of width K >= 3 in a block: after the solve at the current
 /// pattern, every other pattern of each such geminal (2^(K-1) - 1, anchor fixed) is solved from x0
@@ -177,13 +180,15 @@ class FonStep {
         bool found() const { return !fon.empty(); }
     };
 
-    /// Micro-solver settings of block (sec, gen): first call (seed) or later call.
-    MicroSolverConfig block_config(const FonStepContext& ctx, int sec, int gen, bool seed) const;
+    /// Micro-solver settings of block (sec, gen, cells): first call (seed) or later call.
+    MicroSolverConfig block_config(const FonStepContext& ctx, int sec, int gen, const std::vector<int>& cells,
+                                   bool seed) const;
 
-    /// Start set of block (sec, gen): all-1.0, the CI seed (fon_init_from_ci at ctx.reel.E_L,
-    /// generation 0 only) when it differs from all-1.0, and the per-geminal simplex vertices when
-    /// any geminal is wider than 2.
-    std::vector<std::vector<double>> seed_starts(const FonStepContext& ctx, int sec, int gen) const;
+    /// Start set of block (sec, gen, cells): all-1.0, the CI seed (fon_init_from_ci at ctx.reel.E_L,
+    /// generation 0 only) when it differs from all-1.0, and the per-cell simplex vertices when
+    /// any cell is wider than 2.
+    std::vector<std::vector<double>> seed_starts(const FonStepContext& ctx, int sec, int gen,
+                                                 const std::vector<int>& cells) const;
 
     /// Solves obj from every start. seed: rank by the key (b, E), the interior minimum before a boundary
     /// one; otherwise each result snaps to a bound it crossed from x0 and the lowest E wins (b = 0).
@@ -193,12 +198,12 @@ class FonStep {
                                 bool seed, const std::vector<double>& x0, bool require_converged,
                                 bool narrate) const;
 
-    /// Pattern sweep of block (sec, gen) from the kept minimum win (see the class comment). Writes the
-    /// winning signs into ctx.reel and the winner into win; true when the final pattern differs from
+    /// Pattern sweep of block (sec, gen, cells) from the kept minimum win (see the class comment). Writes
+    /// the winning signs into ctx.reel and the winner into win; true when the final pattern differs from
     /// the entry one (otherwise win is left as passed in). Prints the [ROOT-SIGN] rows.
-    bool choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool seed, const std::vector<double>& x0,
-                              const MicroSolverConfig& cfg, const std::vector<std::vector<double>>& starts,
-                              BlockMinimum& win);
+    bool choose_block_pattern(FonStepContext& ctx, int sec, int gen, const std::vector<int>& cells, bool seed,
+                              const std::vector<double>& x0, const MicroSolverConfig& cfg,
+                              const std::vector<std::vector<double>>& starts, BlockMinimum& win);
 
     bool initialized_ = false;
     /// choose_root_signs has run its seed call.

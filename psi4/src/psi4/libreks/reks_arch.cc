@@ -72,6 +72,7 @@
 #endif
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <string>
@@ -307,7 +308,7 @@ constexpr uint32_t kEndianTag     = 0x04030201u;
 // reks_layout_hash.h.
 constexpr uint64_t kReksLayoutFingerprint = REKS_LAYOUT_FINGERPRINT;
 // Pins the wire ABI: a reks_layout.json edit trips the build here, not a load-time mismatch.
-static_assert(REKS_LAYOUT_FINGERPRINT == 0xeb4ffb3e8e5cf3e6ULL,
+static_assert(REKS_LAYOUT_FINGERPRINT == 0x5c1934b4ab632bd0ULL,
               "reks_layout.json drifted from the frozen wire ABI (REKS_LAYOUT_FINGERPRINT pin)");
 // magic+version+endian+reserved (u32*4) + fingerprint (u64) + blob_size (u64). The
 // reserved word puts both 8-byte values on their own alignment and leaves the header
@@ -835,7 +836,7 @@ constexpr SectionField kHeadSections[] = {
     REKS_SECTION(off_coeff_palette),      REKS_SECTION(off_term_window),
     REKS_SECTION(offb_term_window),       REKS_SECTION(off_term_ref),
     REKS_SECTION(offb_term_ref),          REKS_SECTION(off_sectors),
-    REKS_SECTION(off_k2b_half),
+    REKS_SECTION(off_k2b_half),           REKS_SECTION(off_config_family),
 };
 // Sections of the dressing record (all offsets 0 when it is absent).
 constexpr SectionField kDressSections[] = {
@@ -937,6 +938,7 @@ void CatalogFile::prefetch(Need need, int file_sector, std::span<const int> file
             for (const auto& [k0, k1] : runs) {
                 items(h.off_weight_cell, sizeof(WeightCell), k0, k1);
                 items(h.off_config_meta, sizeof(ConfigMeta), k0, k1);
+                items(h.off_config_family, sizeof(ConfigFamily), k0, k1);
                 row_ptr(h.off_diag_overlap_row_ptr, k0, k1);
                 if (rp != nullptr)
                     for_rows(diag_overlap_ref(), rp[k0], rp[k1]);
@@ -1489,6 +1491,127 @@ std::string fon_channel_name(int gen, int run_sector, int scheme, bool hole) {
     // run_sector 0 adds no suffix: single-sector display stays byte-stable.
     if (run_sector > 0) s += "t" + std::to_string(run_sector);
     return s;
+}
+
+std::vector<double> unit_frame(const GeminalFON& x, const std::array<double, kMaxGemOrb>& s0, int w) {
+    const int n_col = 1 + w * (w - 1) / 2;
+    const double r2 = 1.0 / std::sqrt(2.0);
+    std::array<double, kMaxGemOrb> a{};
+    for (int i = 0; i < w; ++i) a[i] = x.s[i] * std::sqrt(x.n[i]);
+    std::vector<double> M(static_cast<size_t>(w) * n_col, 0.0);
+    for (int i = 0; i < w; ++i) M[i] = a[i] * r2;
+    int k = 1;
+    for (int i = 0; i < w; ++i)
+        for (int j = i + 1; j < w; ++j, ++k) {
+            M[static_cast<size_t>(k) * w + i] = s0[j] * a[j] * r2;
+            M[static_cast<size_t>(k) * w + j] = -s0[j] * a[i] * r2;
+        }
+    return M;
+}
+
+std::vector<double> unit_rotation(const GeminalFON& x1, const GeminalFON& x2,
+                                  const std::array<double, kMaxGemOrb>& s0, int w) {
+    const int n_col = 1 + w * (w - 1) / 2;
+    const std::vector<double> M1 = unit_frame(x1, s0, w);
+    const std::vector<double> M2 = unit_frame(x2, s0, w);
+    // R[p, q] = sum_i M1[i, p] M2[i, q]
+    std::vector<double> R(static_cast<size_t>(n_col) * n_col, 0.0);
+    for (int q = 0; q < n_col; ++q)
+        for (int p = 0; p < n_col; ++p) {
+            double v = 0.0;
+            for (int i = 0; i < w; ++i) v += M1[static_cast<size_t>(p) * w + i] * M2[static_cast<size_t>(q) * w + i];
+            R[static_cast<size_t>(q) * n_col + p] = v;
+        }
+    return R;
+}
+
+std::shared_ptr<const FonFamilies> make_fon_families(const Catalog& cat, int b) {
+    const ShelfSector& sec = cat.sector_entry(b);
+    const int n = sec.config_count;
+    const int n_gem = cat.n_geminals();
+    const GeminalTemplate* templates = cat.geminal_templates();
+    auto F = std::make_shared<FonFamilies>();
+    F->K0 = sec.config_start;
+
+    // Families ascend by root: family index = rank of the root among the sector's roots.
+    std::vector<int> root_of(static_cast<size_t>(n));
+    for (int k = 0; k < n; ++k) root_of[k] = cat.family_root(F->K0 + k);
+    std::vector<int> roots(root_of);
+    std::sort(roots.begin(), roots.end());
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    const int n_fam = static_cast<int>(roots.size());
+    F->family_of.resize(static_cast<size_t>(n));
+    std::vector<int> count(static_cast<size_t>(n_fam) + 1, 0);
+    for (int k = 0; k < n; ++k) {
+        F->family_of[k] = static_cast<int>(std::lower_bound(roots.begin(), roots.end(), root_of[k]) - roots.begin());
+        ++count[F->family_of[k] + 1];
+    }
+    for (int f = 0; f < n_fam; ++f) count[f + 1] += count[f];
+    // Run config ids of each family's members: members[count[f] .. count[f + 1]), ascending.
+    std::vector<int> members(static_cast<size_t>(n));
+    std::vector<int> at(count.begin(), count.end() - 1);
+    for (int k = 0; k < n; ++k) members[at[F->family_of[k]]++] = F->K0 + k;
+
+    // Cells: the symbols the members read; the first family (ascending root) reading a symbol
+    // holds its primary cell.
+    std::array<std::vector<int>, kMaxGen> owner;
+    for (int gen = 0; gen < kMaxGen; ++gen) {
+        owner[gen].assign(static_cast<size_t>(n_gem), -1);
+        F->cell_slot[gen].resize(static_cast<size_t>(n_gem));
+        std::iota(F->cell_slot[gen].begin(), F->cell_slot[gen].end(), 0);
+    }
+    F->families.resize(static_cast<size_t>(n_fam));
+    std::set<std::pair<int, int>> syms;
+    for (int f = 0; f < n_fam; ++f) {
+        syms.clear();
+        for (int m = count[f]; m < count[f + 1]; ++m) {
+            const int K = members[m];
+            const CatalogFile& file = cat.file_of_config(K);
+            const ConfigDepView d = resolve_config_dep(file.base, file.config_dep[K - file.k_shift]);
+            for (int gen = 0; gen < kMaxGen; ++gen)
+                for (int g : d.geminal_reads[gen]) syms.emplace(gen, g);
+        }
+        FonFamilies::Family& fam = F->families[f];
+        fam.root       = roots[f];
+        fam.cell_off   = static_cast<int>(F->cells.size());
+        fam.cell_n     = static_cast<int>(syms.size());
+        fam.primary    = true;
+        for (const auto& [gen, g] : syms) {
+            int c = g;
+            if (owner[gen][g] < 0) {
+                owner[gen][g] = f;
+            } else {
+                c = static_cast<int>(F->cell_slot[gen].size());
+                F->cell_slot[gen].push_back(g);
+                fam.primary = false;
+            }
+            F->cells.push_back(FonCell{gen, g, c});
+        }
+    }
+    for (int gen = 0; gen < kMaxGen; ++gen) {
+        F->cell_family[gen].assign(F->cell_slot[gen].size(), -1);
+        F->cell_width[gen].resize(F->cell_slot[gen].size());
+        for (size_t c = 0; c < F->cell_slot[gen].size(); ++c)
+            F->cell_width[gen][c] = templates[F->cell_slot[gen][c]].orb_n;
+    }
+    for (int f = 0; f < n_fam; ++f) {
+        const FonFamilies::Family& fam = F->families[f];
+        for (int i = fam.cell_off; i < fam.cell_off + fam.cell_n; ++i)
+            F->cell_family[F->cells[i].gen][F->cells[i].c] = f;
+    }
+    return F;
+}
+
+FONSnapshot reference_snapshot(std::shared_ptr<const FonFamilies> families, const GeminalTemplate* templates,
+                               int n_gen) {
+    FONSnapshot snap;
+    for (int gen = 0; gen < n_gen; ++gen) {
+        auto& layer = snap.layers[gen];
+        layer.resize(static_cast<size_t>(families->n_cells(gen)));
+        for (int c = 0; c < families->n_cells(gen); ++c) layer[c] = reference_fon(templates[families->slot(gen, c)]);
+    }
+    snap.families = std::move(families);
+    return snap;
 }
 
 namespace {
@@ -2246,10 +2369,11 @@ namespace coupling {
 
 // H_{KL} for one SI coupling pair: sum over the msenergy/threeorb/fourorb channels, each
 // term c_t * prod(FONs_t) * X_t, X_t in {E_L, F^spin_L(p,q), (pq|rs)}.
+template <typename FonsT>
 double eval_pair_H(const PairValues& win,
                    const CouplingPools& cp,
                    const SelectorPacks& packs,
-                   const FONSnapshot& fons,
+                   const FonsT& fons,
                    const double* E_L,
                    const double* x3,
                    const reks::ActiveEriTiles& active_eri,
@@ -2263,8 +2387,9 @@ double eval_pair_H(const PairValues& win,
 }
 
 // S_{KL} for one SI overlap pair: sum over pure-FON terms, each term c_t * prod(FONs_t).
+template <typename FonsT>
 double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
-                   const FONSnapshot& fons, const double* fon_cache) {
+                   const FonsT& fons, const double* fon_cache) {
     double v = 0.0;
     for (int t = 0; t < overlap_ref.n; ++t) {
         const ValTerm s = cp.val(cp.overlap_value, overlap_ref[t]);
@@ -2274,6 +2399,15 @@ double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
     }
     return v;
 }
+
+template double eval_pair_H<FONSnapshot>(const PairValues&, const CouplingPools&, const SelectorPacks&,
+                                         const FONSnapshot&, const double*, const double*,
+                                         const reks::ActiveEriTiles&, const double*);
+template double eval_pair_H<FamilyFons>(const PairValues&, const CouplingPools&, const SelectorPacks&,
+                                        const FamilyFons&, const double*, const double*,
+                                        const reks::ActiveEriTiles&, const double*);
+template double eval_pair_S<FONSnapshot>(const I64Span&, const CouplingPools&, const FONSnapshot&, const double*);
+template double eval_pair_S<FamilyFons>(const I64Span&, const CouplingPools&, const FamilyFons&, const double*);
 
 }  // namespace coupling
 

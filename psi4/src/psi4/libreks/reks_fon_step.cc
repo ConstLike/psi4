@@ -67,10 +67,11 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
     const int n_gen = cass.n_generations();
     for (int sec = 0; sec < cass.n_sectors(); ++sec)
         for (int gen = 0; gen < n_gen; ++gen)
-            for (int gg : cass.geminals_active(sec, gen)) {
+            for (int c : cass.geminals_active(sec, gen)) {
+                const int gg = cass.fon_families(sec).slot(gen, c);
                 const auto gs = cass.geminal_orbital_span(gg);
                 if (gs.size() != w || !std::is_permutation(gs.begin(), gs.end(), span.begin())) continue;
-                auto& cell = ctx.reel.fon_state[sec].layers[gen][gg];
+                auto& cell = ctx.reel.fon_state[sec].layers[gen][c];
                 apply_perm(cell.n.data(), perm, w);
                 apply_perm(cell.s.data(), perm, w);
                 anchor_root_signs(cell.s, w, cass.is_hole(gg));
@@ -118,10 +119,10 @@ void relabel_descending(FonStepContext& ctx, const char* what) {
     }
 }
 
-// True when a geminal of gems is wider than 2.
-bool any_wide(const studio::Cassette& cass, const std::vector<int>& gems) {
-    for (int g : gems)
-        if (cass.geminal_width(g) > 2) return true;
+// True when any of the family cells `cells` of generation gen is wider than 2.
+bool any_wide(const studio::FonFamilies& fam, int gen, const std::vector<int>& cells) {
+    for (int c : cells)
+        if (fam.width(gen, c) > 2) return true;
     return false;
 }
 
@@ -159,40 +160,40 @@ bool FonStep::relax(FonStepContext& ctx) {
         // minimum over a boundary basin (boundary basins are typically wrong-character traps
         // before the orbitals adapt), then the root sign choice.
         for (int sec = 0; sec < n_sec; ++sec) {
-            const auto& gen0 = cass.geminals_active(sec, 0);
-            if (gen0.empty()) continue;
-            const int n_dof_s = n_free_fon_dofs(sec, 0, cass);
-
+            const studio::FonFamilies& fam = cass.fon_families(sec);
             if (reports(4) && n_sec > 1)
                 outfile->Printf("  [GVB-FON] iter=%d sector %d init\n", iteration, sec);
+            for (const std::vector<int>& cells : fam.by_family(0, cass.geminals_active(sec, 0))) {
+                const int n_dof_s = n_free_fon_dofs(fam, 0, cells);
 
-            const std::vector<double> x0 = fon_vector(reel, cass, sec, 0);
-            auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, 0, cass, snap, reel.E_L, cfg_.lower_bound);
-            const MicroSolverConfig init_blk_cfg = block_config(ctx, sec, 0, /*seed=*/true);
+                const std::vector<double> x0 = fon_vector(reel, cass, sec, 0, cells);
+                auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
+                auto obj  = build_geminal_objective(sec, 0, cells, cass, snap, reel.E_L, cfg_.lower_bound);
+                const MicroSolverConfig init_blk_cfg = block_config(ctx, sec, 0, cells, /*seed=*/true);
 
-            auto starts = seed_starts(ctx, sec, 0);
+                auto starts = seed_starts(ctx, sec, 0, cells);
 
-            BlockMinimum win = minimize_block(ctx, obj, starts, init_blk_cfg, /*seed=*/true, x0,
-                                              /*require_converged=*/false, reports(4));
-            if (reports(4) && starts.size() > 1) {
-                outfile->Printf("  [GVB-FON] iter=%d multi-start picked branch %d (E=%.10f, %s)\n",
-                                iteration, win.start, win.E,
-                                win.b ? "no interior found, using best E" : "interior preferred");
-            }
+                BlockMinimum win = minimize_block(ctx, obj, starts, init_blk_cfg, /*seed=*/true, x0,
+                                                  /*require_converged=*/false, reports(4));
+                if (reports(4) && starts.size() > 1) {
+                    outfile->Printf("  [GVB-FON] iter=%d multi-start picked branch %d (E=%.10f, %s)\n",
+                                    iteration, win.start, win.E,
+                                    win.b ? "no interior found, using best E" : "interior preferred");
+                }
 
-            if (any_wide(cass, gen0)) {
-                starts.insert(starts.begin(), x0);
-                if (choose_block_pattern(ctx, sec, 0, /*seed=*/true, x0, init_blk_cfg, starts, win))
-                    ctx.pattern_changed = true;
-            }
+                if (any_wide(fam, 0, cells)) {
+                    starts.insert(starts.begin(), x0);
+                    if (choose_block_pattern(ctx, sec, 0, cells, /*seed=*/true, x0, init_blk_cfg, starts, win))
+                        ctx.pattern_changed = true;
+                }
 
-            set_fon_vector(reel, cass, sec, 0, win.fon);
-            if (reports(4)) {
-                outfile->Printf("  [GVB-FON] iter=%d init: FON=(", iteration);
-                for (int p = 0; p < n_dof_s; ++p)
-                    outfile->Printf("%.6f%s", win.fon[p], p + 1 < n_dof_s ? "," : "");
-                outfile->Printf(")\n");
+                write_free_fons(reel.fon_state[sec].layers[0], fam, 0, cells, win.fon);
+                if (reports(4)) {
+                    outfile->Printf("  [GVB-FON] iter=%d init: FON=(", iteration);
+                    for (int p = 0; p < n_dof_s; ++p)
+                        outfile->Printf("%.6f%s", win.fon[p], p + 1 < n_dof_s ? "," : "");
+                    outfile->Printf(")\n");
+                }
             }
         }
 
@@ -202,35 +203,35 @@ bool FonStep::relax(FonStepContext& ctx) {
         return true;
     }
 
-    // Per-(sector, generation) joint Newton-Raphson over the block's FONs, including the
-    // within-block off-diagonal FON-FON Hessian (compute_mixed_weight_derivs). The FON-FON
-    // Hessian is block-diagonal across (sector, generation) and a config's weight depends
-    // only on its own sector's FONs, so each block solves against its sector's snapshot
-    // with the other blocks fixed; the loop order is irrelevant.
+    // Per-(sector, generation, SA family) joint Newton-Raphson over the block's FONs, including
+    // the within-block off-diagonal FON-FON Hessian (compute_mixed_weight_derivs). The FON-FON
+    // Hessian is block-diagonal across (sector, generation, family) and a config's weight
+    // depends only on its own family's FONs, so each block solves against its sector's
+    // snapshot with the other blocks fixed; the loop order is irrelevant.
     for (int sec = 0; sec < n_sec; ++sec) {
         if (reports(4) && n_sec > 1)
             outfile->Printf("  [GVB-FON] iter=%d sector %d\n", iteration, sec);
-        for (int gen = 0; gen < n_gen; ++gen) {
-            const auto& gem = cass.geminals_active(sec, gen);
-            if (gem.empty()) continue;  // no active geminals: skip the zero-dim DSYEV.
-            const int n_dof_gen = n_free_fon_dofs(sec, gen, cass);
+        const studio::FonFamilies& fam = cass.fon_families(sec);
+        for (int gen = 0; gen < n_gen; ++gen)
+          for (const std::vector<int>& cells : fam.by_family(gen, cass.geminals_active(sec, gen))) {
+            const int n_dof_gen = n_free_fon_dofs(fam, gen, cells);
 
-            const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
+            const std::vector<double> x0 = fon_vector(reel, cass, sec, gen, cells);
             auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L, cfg_.lower_bound);
-            const MicroSolverConfig cfg = block_config(ctx, sec, gen, /*seed=*/false);
+            auto obj  = build_geminal_objective(sec, gen, cells, cass, snap, reel.E_L, cfg_.lower_bound);
+            const MicroSolverConfig cfg = block_config(ctx, sec, gen, cells, /*seed=*/false);
 
             BlockMinimum win = minimize_block(ctx, obj, {x0}, cfg, /*seed=*/false, x0,
                                               /*require_converged=*/false, false);
 
-            if (any_wide(cass, gem)) {
-                auto starts = seed_starts(ctx, sec, gen);
+            if (any_wide(fam, gen, cells)) {
+                auto starts = seed_starts(ctx, sec, gen, cells);
                 starts.insert(starts.begin(), x0);
-                if (choose_block_pattern(ctx, sec, gen, /*seed=*/false, x0, cfg, starts, win))
+                if (choose_block_pattern(ctx, sec, gen, cells, /*seed=*/false, x0, cfg, starts, win))
                     ctx.pattern_changed = true;
             }
 
-            set_fon_vector(reel, cass, sec, gen, win.fon);
+            write_free_fons(reel.fon_state[sec].layers[gen], fam, gen, cells, win.fon);
 
             if (reports(4)) {
                 const std::string chan = studio::fon_channel_name(gen, sec);
@@ -262,46 +263,51 @@ bool FonStep::choose_root_signs(FonStepContext& ctx) {
     const bool seed = !choice_seeded_;
     choice_seeded_ = true;
     const int n_gen = seed ? 1 : cass.n_generations();
-    for (int sec = 0; sec < cass.n_sectors(); ++sec)
-        for (int gen = 0; gen < n_gen; ++gen) {
-            const auto& gem = cass.geminals_active(sec, gen);
-            if (!any_wide(cass, gem)) continue;
+    for (int sec = 0; sec < cass.n_sectors(); ++sec) {
+        const studio::FonFamilies& fam = cass.fon_families(sec);
+        for (int gen = 0; gen < n_gen; ++gen)
+            for (const std::vector<int>& cells : fam.by_family(gen, cass.geminals_active(sec, gen))) {
+                if (!any_wide(fam, gen, cells)) continue;
 
-            const std::vector<double> x0 = fon_vector(reel, cass, sec, gen);
-            auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-            auto obj  = build_geminal_objective(sec, gen, cass, snap, reel.E_L, cfg_.lower_bound);
-            const MicroSolverConfig cfg = block_config(ctx, sec, gen, seed);
-            auto starts = seed_starts(ctx, sec, gen);
+                const std::vector<double> x0 = fon_vector(reel, cass, sec, gen, cells);
+                auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
+                auto obj  = build_geminal_objective(sec, gen, cells, cass, snap, reel.E_L, cfg_.lower_bound);
+                const MicroSolverConfig cfg = block_config(ctx, sec, gen, cells, seed);
+                auto starts = seed_starts(ctx, sec, gen, cells);
 
-            BlockMinimum win = seed ? minimize_block(ctx, obj, starts, cfg, true, x0, false, false)
-                                    : minimize_block(ctx, obj, {x0}, cfg, false, x0, false, false);
-            starts.insert(starts.begin(), x0);
-            if (choose_block_pattern(ctx, sec, gen, seed, x0, cfg, starts, win)) {
-                set_fon_vector(reel, cass, sec, gen, win.fon);
-                ctx.pattern_changed = true;
+                BlockMinimum win = seed ? minimize_block(ctx, obj, starts, cfg, true, x0, false, false)
+                                        : minimize_block(ctx, obj, {x0}, cfg, false, x0, false, false);
+                starts.insert(starts.begin(), x0);
+                if (choose_block_pattern(ctx, sec, gen, cells, seed, x0, cfg, starts, win)) {
+                    write_free_fons(reel.fon_state[sec].layers[gen], fam, gen, cells, win.fon);
+                    ctx.pattern_changed = true;
+                }
             }
-        }
+    }
     return true;
 }
 
-MicroSolverConfig FonStep::block_config(const FonStepContext& ctx, int sec, int gen, bool seed) const {
+MicroSolverConfig FonStep::block_config(const FonStepContext& ctx, int sec, int gen, const std::vector<int>& cells,
+                                        bool seed) const {
     MicroSolverConfig cfg = cfg_;
     // seed: box [margin, 2 - margin]; otherwise [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
     if (!seed) {
         cfg.lower_bound = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
         cfg.collect_history = reports(5);
     }
-    cfg.blocks = fon_block_specs(ctx.sa_cassette, sec, gen, cfg.lower_bound, cfg.upper_bound);
+    cfg.blocks = fon_block_specs(ctx.sa_cassette.fon_families(sec), gen, cells, cfg.lower_bound, cfg.upper_bound);
     return cfg;
 }
 
-std::vector<std::vector<double>> FonStep::seed_starts(const FonStepContext& ctx, int sec, int gen) const {
+std::vector<std::vector<double>> FonStep::seed_starts(const FonStepContext& ctx, int sec, int gen,
+                                                      const std::vector<int>& cells) const {
     const auto& cass = ctx.sa_cassette;
-    const auto& gems = cass.geminals_active(sec, gen);
-    const int n_dof = n_free_fon_dofs(sec, gen, cass);
+    const studio::FonFamilies& fam = cass.fon_families(sec);
+    const int n_dof = n_free_fon_dofs(fam, gen, cells);
     // Starts: all-ones, the CI-derived FON (gen 0 only, when it differs), then simplex vertices.
     const std::vector<double> fon_ci =
-        gen == 0 ? fon_init_from_ci(sec, cass, ctx.reel.E_L, ctx.iteration, /*narrate=*/false) : std::vector<double>{};
+        gen == 0 ? fon_init_from_ci(sec, cells, cass, ctx.reel.E_L, ctx.iteration, /*narrate=*/false)
+                 : std::vector<double>{};
     std::vector<std::vector<double>> starts;
     starts.push_back(std::vector<double>(n_dof, 1.0));
     if (static_cast<int>(fon_ci.size()) == n_dof) {
@@ -313,9 +319,9 @@ std::vector<std::vector<double>> FonStep::seed_starts(const FonStepContext& ctx,
     // Simplex-vertex seeds: product over geminals g of the width_g vertices of the 2-electron
     // simplex (free vars n[0..w-2]) -> prod_g width_g starts of length n_dof. Skipped when all
     // widths are 2 (vertices = interval endpoints).
-    if (any_wide(cass, gems)) {
+    if (any_wide(fam, gen, cells)) {
         std::vector<int> widths;
-        for (int g : gems) widths.push_back(cass.geminal_width(g));
+        for (int c : cells) widths.push_back(fam.width(gen, c));
         for (auto& s : simplex::simplex_vertex_product(widths, simplex::kSeedInset)) starts.push_back(std::move(s));
     }
     return starts;
@@ -383,20 +389,20 @@ FonStep::BlockMinimum FonStep::minimize_block(const FonStepContext& ctx, const F
     return best_interior.found() ? best_interior : best_any;
 }
 
-bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool seed, const std::vector<double>& x0,
-                                   const MicroSolverConfig& cfg, const std::vector<std::vector<double>>& starts,
-                                   BlockMinimum& win) {
+bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, const std::vector<int>& cells, bool seed,
+                                   const std::vector<double>& x0, const MicroSolverConfig& cfg,
+                                   const std::vector<std::vector<double>>& starts, BlockMinimum& win) {
     const auto& cass = ctx.sa_cassette;
     auto& layer = ctx.reel.fon_state[sec].layers[gen];
-    const auto& gem = cass.geminals_active(sec, gen);
+    const studio::FonFamilies& fam = cass.fon_families(sec);
 
-    // Wide geminals of the block with their offsets in the block FON vector (cfg.blocks follows
-    // geminals_active order), their kept signs, and per geminal the lowest other pattern of the
+    // Wide family cells of the block with their offsets in the block FON vector (cfg.blocks follows
+    // geminals_active order), their kept signs, and per cell the lowest other pattern of the
     // last sweep.
     std::vector<int> wide, wide_off;
-    for (size_t k = 0; k < gem.size(); ++k)
-        if (cass.geminal_width(gem[k]) > 2) {
-            wide.push_back(gem[k]);
+    for (size_t k = 0; k < cells.size(); ++k)
+        if (fam.width(gen, cells[k]) > 2) {
+            wide.push_back(cells[k]);
             wide_off.push_back(cfg.blocks[k].offset);
         }
     const int n_wide = static_cast<int>(wide.size());
@@ -416,8 +422,8 @@ bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool s
         changed = false;
         for (int i = 0; i < n_wide; ++i) {
             const int g = wide[i];
-            const int w = cass.geminal_width(g);
-            const bool hole = cass.is_hole(g);
+            const int w = fam.width(gen, g);
+            const bool hole = cass.is_hole(fam.slot(gen, g));
             E_other[i] = std::numeric_limits<double>::infinity();
             unsigned kept_code = root_sign_code(s_kept[i], w, hole);
             for (unsigned code = 0; code < (1u << (w - 1)); ++code) {
@@ -427,7 +433,7 @@ bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool s
                 set_root_sign_code(snap->layers[gen][g].s, w, hole, code);
                 const auto s_cand = snap->layers[gen][g].s;
                 // One objective per pattern: its derivative memo is keyed on x, not on s.
-                auto obj = build_geminal_objective(sec, gen, cass, snap, ctx.reel.E_L, cfg_.lower_bound);
+                auto obj = build_geminal_objective(sec, gen, cells, cass, snap, ctx.reel.E_L, cfg_.lower_bound);
                 BlockMinimum cand = minimize_block(ctx, obj, starts, cfg, seed, x0, /*require_converged=*/true, false);
                 if (!cand.found()) continue;
                 if (lower_key(cand, win)) {
@@ -456,7 +462,7 @@ bool FonStep::choose_block_pattern(FonStepContext& ctx, int sec, int gen, bool s
         // Occupations of geminal g at win.fon: its free entries, then 2 - their sum.
         for (int i = 0; i < n_wide; ++i) {
             const int g = wide[i];
-            const int w = cass.geminal_width(g);
+            const int w = fam.width(gen, g);
             const int off = wide_off[i];
             std::string n_str;
             double sum = 0.0;

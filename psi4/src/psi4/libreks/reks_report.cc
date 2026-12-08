@@ -1949,7 +1949,7 @@ void print_iteration_diagnostics(const ReportFrame& frame, int iteration, Conver
         const auto dofs = sector_fon_dofs(sec, 0, sa);
         if (n_sec > 1) outfile->Printf(" sector%d", sec);
         for (size_t p = 0; p < fv.size(); ++p) {
-            const char var = sa.is_hole(dofs[p].g) ? 'h' : 'f';
+            const char var = sa.is_hole(sa.fon_families(sec).slot(0, dofs[p].g)) ? 'h' : 'f';
             const double fp = fv[p];
             const double prev_fp =
                 (flat < static_cast<int>(trace.prev_fon.size())) ? trace.prev_fon[flat] : fp;
@@ -2023,32 +2023,18 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
         return out;
     };
 
-    // Per-orbital FON for one (generation, scheme tag); filled[k] flags orbitals used by the scheme.
-    // A doublet orbital o holds its SA occupation 2 f_o (active_occupations; 1 for the SOMO).
+    // Per-orbital FON for one (generation, scheme tag), NaN outside the scheme: a geminal reads its first SA FON cell
+    // in column order, a slot no SA family reads its primary cell; a doublet orbital o holds its SA occupation 2 f_o
+    // (active_occupations; 1 for the SOMO).
     const std::vector<double> f_sa = scf::active_occupations(frame.sa_cassette, frame.reel.C_L);
+    const int sec = cassette.sector();
+    const studio::FonFamilies& sa_fam = frame.sa_cassette.fon_families(sec);
     auto build_fon = [&](int gen, int tag) {
-        std::vector<double> fon(n_active, 0.0);
-        std::vector<int> filled(n_active, 0);
-        for (int o : cassette.doublet_orbitals(tag)) {
-            fon[o] = 2.0 * f_sa[o];
-            filled[o] = 1;
-        }
-        const auto& cass_fons = frame.reel.fon_state[cassette.sector()];
-        for (int g : cassette.geminals_active_gen(gen)) {
-            const auto& tmpl = tpl_tab[g];
-            if (tmpl.scheme != tag) continue;
-            const auto orbs = cassette.geminal_orbital_span(g);
-            bool in_range = true;
-            for (int k = 0; k < orbs.size(); ++k)
-                if (orbs[k] < 0 || orbs[k] >= n_active) { in_range = false; break; }
-            if (!in_range) continue;
-            const auto& fon_g = cass_fons.layers[gen][g];
-            for (int k = 0; k < orbs.size(); ++k) {
-                fon[orbs[k]] = cassette.occupation(g, fon_g.n[k]);
-                filled[orbs[k]] = 1;
-            }
-        }
-        return std::make_pair(std::move(fon), std::move(filled));
+        std::vector<int> cells = sa_fam.column_order(gen, frame.sa_cassette.geminals_active(sec, gen));
+        const std::vector<int>& slots = cassette.geminals_active_gen(gen);
+        cells.insert(cells.end(), slots.begin(), slots.end());
+        return scheme_orbital_fons(frame.sa_cassette, sa_fam, frame.reel.fon_state[sec].layers[gen], gen, cells, tag,
+                                   f_sa, n_active);
     };
 
     const int label_w = 22;
@@ -2092,20 +2078,54 @@ void print_fon_table(const ReportFrame& frame, const studio::Cassette& cassette)
     for (int tag : scheme_tags) {
         for (int gen = 0; gen < n_gen; ++gen) {
             if (!gen_has_tag(gen, tag)) continue;
-            auto [fon, filled] = build_fon(gen, tag);
+            const std::vector<double> fon = build_fon(gen, tag);
             const std::string chan = studio::fon_channel_name(gen, cassette.sector());
             char header[40];
             std::snprintf(header, sizeof(header), "%s-FON (Scheme%d)", chan.c_str(), tag);
             outfile->Printf("      %-13s", header);
             for (int k = 0; k < n_active; ++k) {
-                if (filled[k]) outfile->Printf(" %10.6f ", fon[k]);
-                else           outfile->Printf(" %10s ", "--");
+                if (!std::isnan(fon[k])) outfile->Printf(" %10.6f ", fon[k]);
+                else                     outfile->Printf(" %10s ", "--");
             }
             outfile->Printf("\n");
         }
     }
 
     outfile->Printf("    %s\n", rule.c_str());
+}
+
+std::vector<double> scheme_orbital_fons(const studio::Cassette& cass, const studio::FonFamilies& fam,
+                                        const std::vector<studio::GeminalFON>& layer, int gen,
+                                        const std::vector<int>& cells, int scheme, const std::vector<double>& f_sa,
+                                        int n_active) {
+    std::vector<double> fon(static_cast<size_t>(n_active), std::numeric_limits<double>::quiet_NaN());
+    for (int c : cells) {
+        const int g = fam.slot(gen, c);
+        if (cass.geminal_templates()[g].scheme != scheme) continue;
+        const studio::IntSpan orbs = cass.geminal_orbital_span(g);
+        if (!std::isnan(fon[orbs[0]])) continue;
+        for (int j = 0; j < orbs.size(); ++j) fon[orbs[j]] = cass.occupation(g, layer[c].n[j]);
+    }
+    for (int o : cass.doublet_orbitals(scheme)) fon[o] = 2.0 * f_sa[o];
+    return fon;
+}
+
+void fill_fon_columns(const studio::Cassette& cass, const studio::FonFamilies& fam,
+                      const std::vector<studio::GeminalFON>& layer, int gen, const std::vector<int>& cells,
+                      Matrix& fon, Matrix& meta, Matrix& sign) {
+    const int max_free = fon.rowdim(), max_orb = sign.rowdim();
+    for (int k = 0; k < static_cast<int>(cells.size()); ++k) {
+        const int c = cells[k];
+        const int g = fam.slot(gen, c);
+        const int w = cass.geminal_width(g);
+        const studio::GeminalFON& f = layer[c];
+        for (int r = 0; r < max_free; ++r) fon.set(r, k, r < w - 1 ? f.n[r] : -1.0);
+        meta.set(0, k, static_cast<double>(cass.geminal_templates()[g].scheme));
+        for (int r = 0; r < max_orb; ++r)
+            meta.set(1 + r, k, r < w ? static_cast<double>(cass.geminal_orbital(g, r)) : -1.0);
+        meta.set(1 + max_orb, k, static_cast<double>(fam.cell_root(gen, c)));
+        for (int r = 0; r < max_orb; ++r) sign.set(r, k, r < w ? f.s[r] : 0.0);
+    }
 }
 
 namespace {

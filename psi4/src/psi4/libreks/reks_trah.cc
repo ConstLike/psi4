@@ -93,8 +93,8 @@ std::vector<double> environment_hessian(EnvFrame frame, const studio::Cassette& 
     frame.n_fon = n_fon;
     frame.df.assign(static_cast<size_t>(n_fon) * n_act, 0.0);
     for (const auto& blk : blocks) {
-        const auto wd =
-            REKSGradientEngine::accumulate_weight_derivs(blk.s, blk.gen, sa_cassette, reel.fon_state[blk.s]);
+        const auto wd = REKSGradientEngine::accumulate_weight_derivs(
+            blk.s, blk.gen, sa_cassette.geminals_active(blk.s, blk.gen), sa_cassette, reel.fon_state[blk.s]);
         for (int k = 0; k < blk.count; ++k) {
             const double* dC = wd.dC_row(k);
             double* df = frame.df.data() + static_cast<size_t>(blk.offset - n_rot + k) * n_act;
@@ -234,10 +234,12 @@ void TrahDriver::step(TrahStepContext& ctx) {
         outfile->Printf("  [FON] iter=%d", iter);
         for (const auto& blk : blocks) {
             const auto& gem = cass.geminals_active(blk.s, blk.gen);
+            const studio::FonFamilies& fam = cass.fon_families(blk.s);
             for (size_t k = 0; k < gem.size(); ++k) {
                 const auto& fon = reel.fon_state[blk.s].layers[blk.gen][gem[k]];
-                const int w = cass.geminal_width(gem[k]);
-                outfile->Printf(" %s-FON%zu=(", cass.fon_channel(blk.gen, gem[k], blk.s).c_str(), k);
+                const int w = fam.width(blk.gen, gem[k]);
+                outfile->Printf(" %s-FON%zu=(", cass.fon_channel(blk.gen, fam.slot(blk.gen, gem[k]), blk.s).c_str(),
+                                k);
                 for (int j = 0; j < w; ++j)
                     outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
                 outfile->Printf(")");
@@ -250,14 +252,14 @@ void TrahDriver::step(TrahStepContext& ctx) {
     // centroid n_j = 2/width (equal occupancy); the CI-Hamiltonian-diag seed is
     // computed for debug print only.
     if (!state_.initialized) {
-        const auto& sa_gem0 = cass.geminals_active_gen(0);
-        // Equal-occupancy seed of the SA sector's generation 0: n_j = 2 / width,
+        // Equal-occupancy seed of the SA sector's generation-0 FON cells: n_j = 2 / width,
         // the centroid of the 2-electron simplex (1.0, 1.0 at width 2).
         auto seed_gen0_equal_occupancy = [&]() {
-            for (int g : sa_gem0) {
-                const int w = cass.geminal_width(g);
+            const studio::FonFamilies& fam = cass.fon_families(sa_s);
+            for (int c : cass.geminals_active(sa_s, 0)) {
+                const int w = fam.width(0, c);
                 const auto centroid = simplex::simplex_centroid(w);
-                for (int j = 0; j < w; ++j) reel.fon_state[sa_s].layers[0][g].n[j] = centroid[j];
+                for (int j = 0; j < w; ++j) reel.fon_state[sa_s].layers[0][c].n[j] = centroid[j];
             }
         };
         if (read_guess) {
@@ -276,7 +278,7 @@ void TrahDriver::step(TrahStepContext& ctx) {
             // equal occupancy and let the gradients find the FON.
             seed_gen0_equal_occupancy();
             if (reports(4)) {
-                auto ci_fon = fon_init_from_ci(sa_s, cass, reel.E_L, iter);
+                auto ci_fon = fon_init_from_ci(sa_s, cass.geminals_active(sa_s, 0), cass, reel.E_L, iter);
                 outfile->Printf("  [TRAH] iter=%d CI-init FON (raw):", iter);
                 for (size_t k = 0; k < ci_fon.size(); ++k) outfile->Printf(" %.6f", ci_fon[k]);
                 outfile->Printf(" -> reset to equal occupancy (cold path)\n");
@@ -737,7 +739,8 @@ void TrahDriver::step(TrahStepContext& ctx) {
             // share that tuple -- the component index.
             for (const auto& blk : blocks) {
                 int k = 0;
-                for (int g : cass.geminals_active(blk.s, blk.gen)) {
+                for (int c : cass.geminals_active(blk.s, blk.gen)) {
+                    const int g = cass.fon_families(blk.s).slot(blk.gen, c);
                     const std::string chan = cass.fon_channel(blk.gen, g, blk.s);
                     const auto orbs = cass.geminal_orbital_span(g);
                     std::string tuple = "(";

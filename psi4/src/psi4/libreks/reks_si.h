@@ -108,6 +108,91 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                             BlockedMatrix&                    S,
                             const ActiveEriTiles*             active_eri = nullptr);
 
+/// Ut_p = FamilyBlocks::rotation_t of every family of F at fons.
+std::vector<std::vector<double>> family_rotations(const studio::FamilyBlocks& F, const studio::FONSnapshot& fons,
+                                                  const studio::GeminalTemplate* T);
+
+/// B = Ut_p AU (mpp x mpq, row-major), AU = A Ut_q^T (mxp x mpq), of coupled block (p, q), A its dense ext block
+/// (mxp x mxq).
+void rotate_block(const studio::FamilyBlocks& F, int p, int q, const std::vector<std::vector<double>>& Ut,
+                  const double* A, std::vector<double>& AU, std::vector<double>& B);
+
+/// Weights of the cross-family catalog pairs of an SI cassette's family-basis matrix. A weight X_ij (nT values) on the
+/// family-basis element (i, j), i in the pool of p, j in the pool of q != p, reaches the catalog pairs of their ext members as
+///   W_pq = Ut_p^T X_pq Ut_q   (x_size(p) x x_size(q) per value; X_pq o D for a damped element in X).
+/// Blocks are formed per family group p: begin(p) drops those of the previous group; at(x, y, fill) returns the
+/// nT values W_pq[xpos x, xpos y] of the catalog pair (x of p, y of q), forming W_pq on first use from
+/// fill(i, j, k, double* x) for every pool pair (i of p, j of q), k = F.block(min(p, q), max(p, q)).
+class CrossWeights {
+   public:
+    CrossWeights(const studio::FamilyBlocks& F, const std::vector<std::vector<double>>& Ut, int nT)
+        : F_(F), Ut_(Ut), nT_(nT), at_q_(static_cast<size_t>(F.n_family()), -1) {}
+
+    void begin(int p) {
+        for (int q : used_) at_q_[q] = -1;
+        used_.clear();
+        p_ = p;
+    }
+
+    template <class Fill>
+    const double* at(int x, int y, Fill&& fill) {
+        const int q = F_.fam[y];
+        if (at_q_[q] < 0) {
+            const int mpp = F_.p_size(p_), mpq = F_.p_size(q);
+            const size_t k = F_.block(std::min(p_, q), std::max(p_, q));
+            X_.assign(static_cast<size_t>(mpp) * mpq * nT_, 0.0);
+            F_.for_pool_pairs(p_, q, [&](int ib, int jb, int i, int j) {
+                fill(i, j, k, X_.data() + (static_cast<size_t>(ib) * mpq + jb) * nT_);
+            });
+            at_q_[q] = static_cast<int>(used_.size());
+            used_.push_back(q);
+            if (W_.size() < used_.size()) W_.resize(used_.size());
+            spread(q, W_[at_q_[q]]);
+        }
+        return W_[at_q_[q]].data() + (static_cast<size_t>(F_.xpos[x]) * F_.x_size(q) + F_.xpos[y]) * nT_;
+    }
+
+   private:
+    /// W = Ut_p^T X_ Ut_q per value, value innermost.
+    void spread(int q, std::vector<double>& W);
+
+    const studio::FamilyBlocks&             F_;
+    const std::vector<std::vector<double>>& Ut_;
+    int                                     nT_;
+    int                                     p_ = -1;
+    std::vector<int>                        at_q_;
+    std::vector<int>                        used_;
+    std::vector<std::vector<double>>        W_;
+    std::vector<double>                     X_, Xt_, T1_, Wt_;
+};
+
+/// The catalog pairs of an SI cassette's family-basis matrix, grouped by family p (an orphaned omp for over p, nowait):
+///   intra(x, y, slot) for a pair of two pool members of one family at its pair slot;
+///   cross(x, y, w) for a pair of ext members of two families, w its nT CrossWeights values;
+/// the cursor stands on the pair (values, shape) in both calls.
+template <class Fill, class Intra, class Cross>
+void walk_family_pairs(studio::PairRowCursor& cur, const studio::FamilyBlocks& F, CrossWeights& cw, Fill&& fill,
+                       Intra&& intra, Cross&& cross) {
+#pragma omp for schedule(dynamic, 1) nowait
+    for (int p = 0; p < F.n_family(); ++p) {
+        cw.begin(p);
+        for (int a = F.x_off[p]; a < F.x_off[p + 1]; ++a) {
+            const int x = F.x_mem[a];
+            size_t k_intra = 0;
+            cur.seek_row(F.ext_K[x]);
+            while (cur.next()) {
+                const int y = F.ext_index(cur.key_j());
+                if (y < 0) continue;
+                if (F.fam[y] == p) {
+                    if (x < F.n && y < F.n) intra(x, y, F.row_ptr[x] + k_intra++);
+                    continue;
+                }
+                cross(x, y, cw.at(x, y, fill));
+            }
+        }
+    }
+}
+
 /// One-electron response of an SI state in the active span basis
 ///   E_pp = c_p c_p^T,  E_pq = c_p c_q^T + c_q c_p^T (p < q),  b = p Na - p (p - 1) / 2 + q - p,
 /// n_b = Na (Na + 1) / 2, in dual coordinates: for the S-normalized state vector c,
@@ -150,21 +235,24 @@ struct PolarizerFinalInputs {
     const ActiveEriTiles*            active_eri = nullptr;
 };
 
-/// The polarizer walk: the pair rows of si_cassette in the visit order of build_hamiltonian_overlap,
-/// every Hamiltonian channel evaluated on the unit inputs of the span at once,
+/// The polarizer walk: R_b = dH/dh_b of the SI matrix of build_hamiltonian_overlap (family blocks), every
+/// Hamiltonian channel evaluated on the unit inputs of the span at once,
 ///   E_L      -> sum_r n_{L,r} (Y_b)_rr             (n_{L,r} = alpha + beta occupation, occ_cassette.microstate(L))
 ///   fock_act -> Y_b in both spin blocks             (threeorb_values: x3_b = x3[fock_act = 1] (Y_b)_pq)
 ///   (pq|rs)  -> 0,
 ///   R_b,ii = sum_L C_L(K_i) n_{L,p} [b = (p, p)],   R_b,ij = eval_pair_H on those inputs,
-/// and on a damped pair (H_ij = d(e_i - e_j) u_ij, u_ij four-orbital alone, e_i = H_ii / S_ii, S independent of h)
+/// an intra-family pair at the FONs of its family, a cross-family element (i of p, j of q) through the rotation
+///   R_b,ij = (Ut_p R_b(A) Ut_q^T)_ij,   R_b(A) the catalog pairs of the ext members at n_ref,
+/// and on a damped element (H_ij = d(e_i - e_j) u_ij, u_ij four-orbital alone, e_i = H_ii / S_ii, S independent of h)
 ///   R_b,ij = H_ij l(e_i - e_j) (A_i,p - A_j,p) at b = (p, p),  A_i,p = inv_S_i R_b,ii.
 ///   g[b] = sum_i c_i^2 R_b,ii + 2 sum_{pairs i,j} c_i c_j R_b,ij.
 /// Energy form (fin == nullptr): g, g_b50 only; damped H_ij, e_cfg and inv_S read from H (its pair slots).
 /// Final form: every table of PolarizerTables at fin's snapshot; at reel.fon_state of the sector (the same
 /// object, or fin->fons nullptr) damped H_ij, e_cfg and inv_S are read from H, at any other snapshot they are
-/// evaluated as build_hamiltonian_overlap does (reel.E_L, fin->active_eri), so the tables at a displaced
-/// snapshot are exact. Q is built in n_b / kChunk walks: rows of H.row_partition per thread, the partner rows
-/// through per-thread n x kChunk scatter buffers reduced in thread order; dQ, X, Dr, g in the first walk.
+/// evaluated as build_hamiltonian_overlap does (reel.E_L, fin->active_eri, H.ref_H), so the tables at a displaced
+/// snapshot are exact. Q is built in n_b / kChunk walks: pool rows of H.row_partition and the rotation-partner
+/// rows per thread, the partner rows through per-thread (n + n_x) x kChunk scatter buffers reduced in thread
+/// order; dQ, X, Dr, g in the first walk.
 /// H: the SIHamiltonian of build_hamiltonian_overlap with its pair slots; c: n = H.n coefficients.
 PolarizerTables polarizer_walk(const studio::Reel&          reel,
                                const studio::Cassette&       si_cassette,

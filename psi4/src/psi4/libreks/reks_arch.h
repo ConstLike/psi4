@@ -30,6 +30,7 @@
 
 #include "reks_layout_hash.h"  // generated: REKS_FOR_BLOCK
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstddef>
@@ -68,15 +69,135 @@ struct GeminalFON {
     void set_pair(double x) { n[0] = x; n[1] = 2.0 - x; }
 };
 
-/// One FON free variable: occupation comp in [0, width(g)-1) of geminal slot g. The
-/// dependent occupation n_{width-1} = 2 - sum of free vars is not a DOF.
+/// One FON free variable: occupation comp in [0, width(g)-1) of FON cell g (a geminal slot
+/// in the symbol space). The dependent occupation n_{width-1} = 2 - sum of free vars is not a DOF.
 struct FonDof { int g; int comp; };
 
-struct FONSnapshot {
-    /// Generation-indexed FON storage: layers[gen][g] is the FON of geminal slot
-    /// g in generation gen (gen = openness order: 0=n PPS, 1=m OSS, 2=u DOSS, ...).
-    std::array<std::vector<GeminalFON>, kMaxGen> layers;
+/// A FON symbol (gen, g) a family reads and the cell c of layers[gen] that holds the family's FON.
+struct FonCell {
+    int gen;
+    int g;
+    int c;
 };
+
+/// FON families of one run sector, from the catalog's config_family column. A family is a root config
+/// and the configs that differ from it only in closed-unit states; its FON cells are the symbols
+/// (gen, g) its members read. Families ascend by root. The first family reading (gen, g) holds the
+/// primary cell c = g of layers[gen]; every later family reading it holds a cell past n_geminals, so a
+/// catalog whose symbols are each read by one family has c = g for every cell.
+struct FonFamilies {
+    struct Family {
+        int  root;         ///< run config id of the root
+        int  cell_off;     ///< cells [cell_off, cell_off + cell_n)
+        int  cell_n;
+        bool primary;      ///< every cell is the primary cell of its symbol
+    };
+    int K0 = 0;                                         ///< run config id of the sector's first config
+    std::vector<int>                       family_of;   ///< [K - K0] -> family
+    std::vector<Family>                    families;
+    std::vector<FonCell>                   cells;       ///< per family, ascending (gen, g)
+    std::array<std::vector<int>, kMaxGen>  cell_slot;    ///< [gen][c] -> geminal slot g
+    std::array<std::vector<int>, kMaxGen>  cell_family;  ///< [gen][c] -> family; -1: no config reads the symbol
+    std::array<std::vector<int>, kMaxGen>  cell_width;   ///< [gen][c] -> width of slot cell_slot[gen][c]
+
+    int family(int K) const { return family_of[K - K0]; }
+    const Family& of(int K) const { return families[family_of[K - K0]]; }
+    int n_cells(int gen) const { return static_cast<int>(cell_slot[gen].size()); }
+    int slot(int gen, int c) const { return cell_slot[gen][c]; }
+    int width(int gen, int c) const { return cell_width[gen][c]; }
+    /// Root of the family holding cell c of generation gen; -1 for a symbol no config reads.
+    int cell_root(int gen, int c) const {
+        const int f = cell_family[gen][c];
+        return f < 0 ? -1 : families[f].root;
+    }
+    /// Cells of generation gen grouped by family, families ascending, cell order kept within a group.
+    std::vector<std::vector<int>> by_family(int gen, const std::vector<int>& cells) const {
+        std::vector<std::vector<int>> groups;
+        std::vector<int> fams;
+        for (int c : cells) fams.push_back(cell_family[gen][c]);
+        std::sort(fams.begin(), fams.end());
+        fams.erase(std::unique(fams.begin(), fams.end()), fams.end());
+        groups.resize(fams.size());
+        for (int c : cells)
+            groups[std::lower_bound(fams.begin(), fams.end(), cell_family[gen][c]) - fams.begin()].push_back(c);
+        return groups;
+    }
+    /// Cells of generation gen in exported-column order: ascending slot, then ascending root.
+    std::vector<int> column_order(int gen, std::vector<int> cells) const {
+        std::sort(cells.begin(), cells.end(), [&](int a, int b) {
+            return slot(gen, a) != slot(gen, b) ? slot(gen, a) < slot(gen, b) : cell_root(gen, a) < cell_root(gen, b);
+        });
+        return cells;
+    }
+};
+
+struct FONSnapshot {
+    /// Generation-indexed FON storage: layers[gen][c] is the FON of cell c in generation gen
+    /// (gen = openness order: 0=n PPS, 1=m OSS, 2=u DOSS, ...). Without families c is the
+    /// geminal slot; with families, see FonFamilies.
+    std::array<std::vector<GeminalFON>, kMaxGen> layers;
+    /// The cells' families; null for a snapshot over the symbol space.
+    std::shared_ptr<const FonFamilies>           families;
+};
+
+/// The FONs one family reads: symbol (gen, g) -> layers[gen][id(gen, g)] of the snapshot. A symbol
+/// outside the family reads its primary cell, c = g.
+struct FamilyFons {
+    const FONSnapshot* fons;
+    const FonCell*     cell;
+    int                n;
+    int id(int gen, int g) const {
+        for (int i = 0; i < n; ++i)
+            if (cell[i].g == g && cell[i].gen == gen) return cell[i].c;
+        return g;
+    }
+};
+
+/// FamilyFons of the family of run config K.
+inline FamilyFons family_fons(const FONSnapshot& fons, int K) {
+    const FonFamilies::Family& f = fons.families->of(K);
+    return FamilyFons{ &fons, fons.families->cells.data() + f.cell_off, f.cell_n };
+}
+
+/// True when run config K reads cells of its family past the primary ones; false for a snapshot without families
+/// or a primary family, which reads every symbol at its own slot.
+inline bool reads_family_cells(const FONSnapshot& fons, int K) {
+    return fons.families && !fons.families->of(K).primary;
+}
+
+/// Calls fn(FamilyFons of K) when K reads family cells (reads_family_cells), fn(fons) otherwise.
+template <class Fn>
+inline decltype(auto) visit_family_fons(const FONSnapshot& fons, int K, Fn&& fn) {
+    if (reads_family_cells(fons, K)) return fn(family_fons(fons, K));
+    return fn(fons);
+}
+
+/// visit_family_fons with the reader's factor cache: fn(fons, symbol_cache) over the symbol space,
+/// fn(FamilyFons of K, nullptr) for a non-primary family, whose cells past n_geminals symbol_cache does not hold.
+template <class Fn>
+inline decltype(auto) with_reader_cache(const FONSnapshot& fons, int K, const double* symbol_cache, Fn&& fn) {
+    if (reads_family_cells(fons, K)) return fn(family_fons(fons, K), nullptr);
+    return fn(fons, symbol_cache);
+}
+
+/// Cell id of symbol (gen, g) and the FON of cell id of generation gen, for both readers.
+inline int fon_cell_id(const FONSnapshot&, int, int g) { return g; }
+inline int fon_cell_id(const FamilyFons& v, int gen, int g) { return v.id(gen, g); }
+inline const GeminalFON& fon_at(const FONSnapshot& f, int gen, int c) { return f.layers[gen][c]; }
+inline const GeminalFON& fon_at(const FamilyFons& v, int gen, int c) { return v.fons->layers[gen][c]; }
+/// Cell of symbol (gen, g) read by run config K: its family's cell, g for a snapshot without families.
+inline int fon_cell_of(const FONSnapshot& fons, int K, int gen, int g) {
+    return fons.families ? family_fons(fons, K).id(gen, g) : g;
+}
+/// Widths of the cells of generation gen: the family cell widths, geminal_widths for a snapshot without families.
+inline const std::vector<int>& fon_cell_widths(const FONSnapshot& fons, const std::vector<int>& geminal_widths,
+                                               int gen) {
+    return fons.families ? fons.families->cell_width[gen] : geminal_widths;
+}
+/// Width of cell c of generation gen.
+inline int fon_cell_width(const FONSnapshot& fons, const std::vector<int>& geminal_widths, int gen, int c) {
+    return fon_cell_widths(fons, geminal_widths, gen)[c];
+}
 
 /// One contiguous FON block of the joint optimizer vector, ordered lexicographically
 /// by (s, gen).
@@ -306,6 +427,25 @@ inline std::array<double, kMaxGemOrb> default_root_signs(const GeminalTemplate& 
     return s;
 }
 
+/// Reference FON of a unit: n[j] = 2/w over its width, default root signs.
+inline GeminalFON reference_fon(const GeminalTemplate& t) {
+    GeminalFON x;
+    for (int j = 0; j < t.orb_n; ++j) x.n[j] = 2.0 / t.orb_n;
+    x.s = default_root_signs(t);
+    return x;
+}
+
+/// Closed-state frame of a unit of width w at FON x, column-major w x (1 + w(w-1)/2):
+///   column 0      root            a / sqrt2,
+///   column k >= 1 partner (i, j)  s0_j (a_j e_i - a_i e_j) / sqrt2,  (i, j) the k-th pair in lex order,
+/// a_i = x.s_i sqrt(x.n_i) (hole occupations for a hole unit), s0 = default_root_signs of the unit.
+/// M M^T = I at every x with sum_i x.n_i = 2.
+std::vector<double> unit_frame(const GeminalFON& x, const std::array<double, kMaxGemOrb>& s0, int w);
+
+/// R(x1 -> x2) = M(x1)^T M(x2), square of order 1 + w(w-1)/2, column-major: M(x2) = M(x1) R.
+std::vector<double> unit_rotation(const GeminalFON& x1, const GeminalFON& x2,
+                                  const std::array<double, kMaxGemOrb>& s0, int w);
+
 struct LagrangianPair {
     int orb_from = 0;
     int orb_to   = 0;
@@ -328,6 +468,15 @@ struct ConfigMeta {
     int16_t scheme;
     int8_t  n_psi1;
     int8_t  n_psi2;
+};
+
+/// FON family of a config: root = file config id of the family member with every closed unit at its root;
+/// state[u] over the geminal templates of the config's scheme in template order: 0 root, k = partner on the
+/// sub-pair (i,j) of lex order k (pair unit: 1 = Psi_2), kOpenUnit not a rotating closed unit or padding.
+struct ConfigFamily {
+    static constexpr uint8_t kOpenUnit = 255;
+    int32_t root;
+    uint8_t state[8];
 };
 
 /// One spin manifold of the merged (N,M) catalog. Configs of sector b occupy the
@@ -906,6 +1055,8 @@ struct CatalogData {
     // K2b lists: int64 k2b_half_ptr[n_active_orbitals + 1], then the K2bHalf rows; the halves of common
     // orbital r are rows [ptr[r], ptr[r + 1]).
     uint64_t off_k2b_half;
+
+    uint64_t off_config_family;      // count n_configs (ConfigFamily records)
 };
 
 /// Class block of the dressing's Q determinants q in [q_begin, q_end): donor and acceptor geminal
@@ -1022,6 +1173,7 @@ struct CatalogFile {
     const DoubletTemplate*  doublet_templates() const { return pool<DoubletTemplate>(hdr.off_doublet_templates); }
     const Tile*             tile_palette()      const { return pool<Tile>(hdr.off_tile_palette); }
     const ConfigMeta*       config_meta()       const { return pool<ConfigMeta>(hdr.off_config_meta); }
+    const ConfigFamily*     config_family()     const { return pool<ConfigFamily>(hdr.off_config_family); }
     /// Relative label offsets of the distinct config types, in first-appearance order.
     const uint32_t*         config_types()      const { return pool<uint32_t>(hdr.off_config_types); }
     /// One weight cell per file config, in config order.
@@ -1332,6 +1484,16 @@ struct Catalog {
         const CatalogFile& f = file_of_config(K);
         return f.config_meta()[K - f.k_shift];
     }
+    /// Family record of run config K.
+    const ConfigFamily& config_family(int K) const {
+        const CatalogFile& f = file_of_config(K);
+        return f.config_family()[K - f.k_shift];
+    }
+    /// Root of the family of run config K, as a run config id.
+    int family_root(int K) const {
+        const CatalogFile& f = file_of_config(K);
+        return f.config_family()[K - f.k_shift].root + f.k_shift;
+    }
     /// Display label / wavefunction definition of K; nullptr if K is out of range.
     const char* config_label(int K) const {
         if (!config_in_range(K)) return nullptr;
@@ -1563,6 +1725,14 @@ char generation_letter(int gen);
 /// (the hole occupation variable of a hole geminal).
 std::string fon_channel_name(int gen, int run_sector, int scheme = -1, bool hole = false);
 
+/// FON families of shelf sector b of the catalog (see FonFamilies).
+std::shared_ptr<const FonFamilies> make_fon_families(const Catalog& cat, int b);
+
+/// The sector's FON snapshot at the reference point: every cell of generations [0, n_gen) at
+/// reference_fon of its slot, families attached.
+FONSnapshot reference_snapshot(std::shared_ptr<const FonFamilies> families, const GeminalTemplate* templates,
+                               int n_gen);
+
 /// Wavefunction array-variable base name for a FON generation: gen 0 -> "REKS FON",
 /// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
 std::string fon_array_name(int gen);
@@ -1665,8 +1835,10 @@ static_assert(sizeof(SectorEntry) == 96 && alignof(SectorEntry) == 8, "SectorEnt
 static_assert(offsetof(SectorEntry, base_msenergy_value) == 16, "SectorEntry.base_msenergy_value");
 // make_catalog memcpy's the header out of the blob by sizeof, so its size/layout is ABI.
 static_assert(sizeof(DressBlock) == 20 && alignof(DressBlock) == 4, "DressBlock");
-static_assert(sizeof(CatalogData) == 1800 && alignof(CatalogData) == 8, "CatalogData");
-static_assert(offsetof(CatalogData, off_k2b_half) == 1792, "CatalogData.off_k2b_half");
+static_assert(sizeof(ConfigFamily) == 12 && alignof(ConfigFamily) == 4, "ConfigFamily");
+static_assert(sizeof(CatalogData) == 1808 && alignof(CatalogData) == 8, "CatalogData");
+static_assert(offsetof(CatalogData, off_k2b_half) == 1792 && offsetof(CatalogData, off_config_family) == 1800,
+              "CatalogData.off_k2b_half, off_config_family");
 static_assert(offsetof(CatalogData, dress_present) == 1144 && offsetof(CatalogData, n_dress_hq_pairs) == 1224 &&
                   offsetof(CatalogData, off_dress_c_row_ptr) == 1392 &&
                   offsetof(CatalogData, off_dress_fon_value) == 1760 &&

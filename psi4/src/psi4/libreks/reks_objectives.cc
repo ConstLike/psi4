@@ -102,12 +102,14 @@ struct WeightDerivsMemo {
 FONObjective
 build_geminal_objective(int s,
                         int gen,
+                        std::vector<int> cells,
                         const studio::Cassette& sa_cassette,
                         std::shared_ptr<studio::FONSnapshot> snap,
                         const std::vector<double>& E_L,
                         double margin) {
     FONObjective obj;
-    obj.ndim = n_free_fon_dofs(s, gen, sa_cassette);
+    const studio::FonFamilies& fam = sa_cassette.fon_families(s);
+    obj.ndim = n_free_fon_dofs(fam, gen, cells);
 
     // Energy-evaluator scratch; shared_ptr keeps it alive in the returned
     // lambdas. Gradient/hessian use the engine's own scratch.
@@ -119,17 +121,18 @@ build_geminal_objective(int s,
     const double p1 = 1.0 + sa_cassette.weight_rounding_depth(margin) +
                       static_cast<double>(sa_cassette.sector_config_positions(s).size());
 
-    // x holds only the free occupations of run sector s; the last occupation of
-    // each active geminal is dependent: n_{w-1} = 2 - sum_{c < w-1} n_c.
-    auto write = [snap, &sa_cassette, s, gen](const std::vector<double>& x) {
-        write_free_fons(snap->layers[gen], sa_cassette, sa_cassette.geminals_active(s, gen), x);
+    // x holds only the free occupations of the cells; the last occupation of each cell is
+    // dependent: n_{w-1} = 2 - sum_{c < w-1} n_c.
+    auto block = std::make_shared<const std::vector<int>>(std::move(cells));
+    auto write = [snap, &fam, block, gen](const std::vector<double>& x) {
+        write_free_fons(snap->layers[gen], fam, gen, *block, x);
     };
 
     auto memo  = std::make_shared<WeightDerivsMemo>();
-    auto sweep = [snap, &sa_cassette, s, gen, memo](const std::vector<double>& x) {
+    auto sweep = [snap, &sa_cassette, s, gen, block, memo](const std::vector<double>& x) {
         if (!memo->valid || memo->x != x ||
             memo->wd.gen_ != REKSGradientEngine::sweep_generation()) {
-            memo->wd    = REKSGradientEngine::accumulate_weight_derivs(s, gen, sa_cassette, *snap);
+            memo->wd    = REKSGradientEngine::accumulate_weight_derivs(s, gen, *block, sa_cassette, *snap);
             memo->x     = x;
             memo->valid = true;
         }
@@ -148,15 +151,16 @@ build_geminal_objective(int s,
         write(x);
         return REKSGradientEngine::fon_gradient_from(sweep(x), sa_cassette, E_L);
     };
-    obj.hessian = [snap, &sa_cassette, &E_L, write, sweep, s, gen]
+    obj.hessian = [snap, &sa_cassette, &E_L, write, sweep, block, s, gen]
                   (const std::vector<double>& x) {
         write(x);
-        return REKSGradientEngine::fon_hessian_from(sweep(x), s, gen, sa_cassette, *snap, E_L);
+        return REKSGradientEngine::fon_hessian_from(sweep(x), s, gen, *block, sa_cassette, *snap, E_L);
     };
     return obj;
 }
 
 std::vector<double> fon_init_from_ci(int s,
+                                     const std::vector<int>&      cells,
                                      const studio::Cassette&      sa_cassette,
                                      const std::vector<double>& E_L,
                                      int iteration, bool narrate) {
@@ -165,12 +169,19 @@ std::vector<double> fon_init_from_ci(int s,
     // differ in one geminal. FON is read from the ground-state eigenvector.
     // U = active n-geminals of run sector s, N = prod_gi width_gi CS configurations
     // (one orbital of each geminal doubly occupied). Returns the free occupations
-    // n_0..n_{w-2} of every geminal (hole occupations h for a hole geminal),
-    // sum_gi (width_gi - 1) entries; the dependent n_{w-1} = 2 - sum is not stored.
-    const int U = static_cast<int>(sa_cassette.geminals_active(s, 0).size());  // active geminal count
-    const int M = sa_cassette.n_active_orbitals();                             // active orbital count
+    // n_0..n_{w-2} of every geminal (hole occupations h for a hole geminal); the dependent
+    // n_{w-1} = 2 - sum is not stored. The geminals are the distinct slots of the gen-0 FON
+    // cells of run sector s; every cell of `cells` takes the result of its slot, in fon_dofs order.
+    const studio::FonFamilies& fam = sa_cassette.fon_families(s);
+    const std::vector<int>& cells0 = sa_cassette.geminals_active(s, 0);
+    std::vector<int> gems;
+    for (int c : cells0) gems.push_back(fam.slot(0, c));
+    std::sort(gems.begin(), gems.end());
+    gems.erase(std::unique(gems.begin(), gems.end()), gems.end());
+    const int U = static_cast<int>(gems.size());           // active geminal count
+    const int M = sa_cassette.n_active_orbitals();         // active orbital count
 
-    if (U == 0) return std::vector<double>(0, 1.0);
+    if (U == 0) return {};
 
     // Runtime extra determinants (index >= n_catalog) carry no FON; the loops
     // below run over the catalog GVB-PP structure only.
@@ -192,7 +203,7 @@ std::vector<double> fon_init_from_ci(int s,
     // the doublet's odd particle at its aufbau placement (electron doublet: the electron on the
     // first window orbital; hole doublet: the hole on the last), occupation 1 in the view.
     std::vector<char> conj(M, 0), dbl_orb(M, 0), dbl_aufbau(M, 0);
-    for (int g : sa_cassette.geminals_active(s, 0)) {
+    for (int g : gems) {
         if (sa_cassette.is_hole(g))
             for (int o : sa_cassette.geminal_orbital_span(g)) conj[o] = 1;
         const int scheme = sa_cassette.geminal_templates()[g].scheme;
@@ -229,25 +240,24 @@ std::vector<double> fon_init_from_ci(int s,
         return 0.5 * d;
     };
     // Absolute orbital index j (in [0, width)) of active n-geminal gi (pool position).
-    auto gem_orb = [&](int gi, int j) {
-        return sa_cassette.geminal_orbital(sa_cassette.geminals_active(s, 0)[gi], j);
-    };
-    auto geminal_width = [&](int gi) {
-        return sa_cassette.geminal_width(sa_cassette.geminals_active(s, 0)[gi]);
-    };
+    auto gem_orb = [&](int gi, int j) { return sa_cassette.geminal_orbital(gems[gi], j); };
+    auto geminal_width = [&](int gi) { return sa_cassette.geminal_width(gems[gi]); };
     // Slot of geminal gi holding the pair in its reference: 0 for an electron geminal,
     // w-1 (h = 2) for a hole geminal.
-    auto ref_slot = [&](int gi) {
-        return sa_cassette.is_hole(sa_cassette.geminals_active(s, 0)[gi]) ? geminal_width(gi) - 1 : 0;
-    };
-    auto equal_occupancy = [&]() {
+    auto ref_slot = [&](int gi) { return sa_cassette.is_hole(gems[gi]) ? geminal_width(gi) - 1 : 0; };
+    // Per-geminal free occupations free_of[gi] spread over `cells`, in fon_dofs order.
+    auto per_cell = [&](const std::vector<std::vector<double>>& free_of) {
         std::vector<double> f;
-        f.reserve(n_free_fon_dofs(s, 0, sa_cassette));
-        for (int gi = 0; gi < U; ++gi) {
-            const int w = geminal_width(gi);
-            for (int k = 0; k < w - 1; ++k) f.push_back(2.0 / w);
+        for (int c : cells) {
+            const int gi = static_cast<int>(std::lower_bound(gems.begin(), gems.end(), fam.slot(0, c)) - gems.begin());
+            f.insert(f.end(), free_of[gi].begin(), free_of[gi].end());
         }
         return f;
+    };
+    auto equal_occupancy = [&]() {
+        std::vector<std::vector<double>> free_of(U);
+        for (int gi = 0; gi < U; ++gi) free_of[gi].assign(geminal_width(gi) - 1, 2.0 / geminal_width(gi));
+        return per_cell(free_of);
     };
 
     int N = 1;
@@ -386,8 +396,7 @@ std::vector<double> fon_init_from_ci(int s,
 
     // Per-geminal occupation n_k = 2 * sum_{i: cs_cfg[i][gi]==k} c_i^2 over the
     // ground-state eigenvector c (column 0 of H after C_DSYEV).
-    std::vector<double> fon;
-    fon.reserve(n_free_fon_dofs(s, 0, sa_cassette));
+    std::vector<std::vector<double>> free_of(U);
     for (int gi = 0; gi < U; gi++) {
         const int wg = geminal_width(gi);
         std::vector<double> occ_g(wg, 0.0);
@@ -408,8 +417,9 @@ std::vector<double> fon_init_from_ci(int s,
         std::vector<double> free_g(occ_g.begin(), occ_g.begin() + (wg - 1));
         std::vector<double> lb(wg - 1, constants::FON_BOUNDARY_EPS);
         simplex::simplex_project(free_g, lb, 2.0 - constants::FON_BOUNDARY_EPS);
-        for (double v : free_g) fon.push_back(v);
+        free_of[gi] = std::move(free_g);
     }
+    const std::vector<double> fon = per_cell(free_of);
 
     if (narrate && report::reports(4)) {
         outfile->Printf("  [CI-INIT] iter=%d result: FON =", iteration);

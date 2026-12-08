@@ -35,14 +35,13 @@
 /// N = n_rot + sum_blocks block.count, where:
 ///   n_rot        = n_act*(n_act-1)/2
 ///   FON blocks   = one per (sector s, generation gen) carrying free FON DOFs;
-///                  block.count = sum over sa_cassette.geminals_active(s, gen)
-///                  of (sa_cassette.geminal_width(g) - 1).
+///                  block.count = sum over the FON cells c of sa_cassette.geminals_active(s, gen)
+///                  of (width(c) - 1).
 ///
-/// FON DOF i of a block = sector_fon_dofs(s, gen, sa_cassette)[i] = (g, comp): the
-/// differentiation variable x_i is occupation comp of geminal slot g; the dependent
-/// occupation n_{width(g)-1} = 2 - sum of the free comps is not a DOF. The DOFs run
-/// geminal-major with comp ascending, which is the trial-vector order the FON
-/// objectives read and write.
+/// FON DOF i of a block = sector_fon_dofs(s, gen, sa_cassette)[i] = (c, comp): the
+/// differentiation variable x_i is occupation comp of FON cell c; the dependent
+/// occupation n_{width(c)-1} = 2 - sum of the free comps is not a DOF. The DOFs run
+/// cell-major with comp ascending. Cells of different families never couple in H_ff.
 ///
 /// Components:
 ///   g = [g_orb; g_fon(block 0); g_fon(block 1); ...]
@@ -75,70 +74,85 @@
 namespace psi {
 namespace reks {
 
-/// Free FON degrees of freedom of run sector s, generation gen: for each active
-/// geminal slot g of that block, the occupations comp in [0, width(g) - 1). The last
-/// occupation n_{width(g)-1} = 2 - sum of the free ones is fixed by sum_c n_c = 2 and
-/// is not a DOF, so the count is sum_g (width(g) - 1) -- the geminal count only where
-/// every width is 2. Geminal-major with comp ascending.
-inline std::vector<studio::FonDof> fon_dofs(const studio::Cassette& cassette,
-                                            const std::vector<int>& gems) {
+/// Free FON degrees of freedom of FON cells `cells` of generation gen: for each cell c,
+/// the occupations comp in [0, width(c) - 1). The last occupation n_{width(c)-1} =
+/// 2 - sum of the free ones is not a DOF, so the count is sum_c (width(c) - 1).
+/// Cell-major with comp ascending.
+inline std::vector<studio::FonDof> fon_dofs(const studio::FonFamilies& fam, int gen,
+                                            const std::vector<int>& cells) {
     std::vector<studio::FonDof> dofs;
-    for (int g : gems) {
-        const int w = cassette.geminal_width(g);
-        for (int comp = 0; comp < w - 1; ++comp) dofs.push_back(studio::FonDof{g, comp});
+    for (int c : cells) {
+        const int w = fam.width(gen, c);
+        for (int comp = 0; comp < w - 1; ++comp) dofs.push_back(studio::FonDof{c, comp});
     }
     return dofs;
 }
 
-/// fon_dofs over the active geminal slots of run sector s, generation gen.
+/// fon_dofs over the active FON cells of run sector s, generation gen (the SA block (s, gen):
+/// the cells of the families of sector s's SA configs).
 inline std::vector<studio::FonDof> sector_fon_dofs(int s, int gen,
                                                    const studio::Cassette& sa_cassette) {
-    return fon_dofs(sa_cassette, sa_cassette.geminals_active(s, gen));
+    return fon_dofs(sa_cassette.fon_families(s), gen, sa_cassette.geminals_active(s, gen));
 }
 
-/// Writes x (fon_dofs(cassette, gems) order) into the free occupations of layer and sets
-/// each geminal's dependent occupation n[width-1] = 2 - sum of its free ones.
-inline void write_free_fons(std::vector<studio::GeminalFON>& layer, const studio::Cassette& cassette,
-                            const std::vector<int>& gems, const std::vector<double>& x) {
+/// Writes x (fon_dofs(fam, gen, cells) order) into the free occupations of layer gen and
+/// sets each cell's dependent occupation n[width-1] = 2 - sum of its free ones.
+inline void write_free_fons(std::vector<studio::GeminalFON>& layer, const studio::FonFamilies& fam, int gen,
+                            const std::vector<int>& cells, const std::vector<double>& x) {
     size_t i = 0;
-    for (int g : gems) {
-        const int w = cassette.geminal_width(g);
+    for (int c : cells) {
+        const int w = fam.width(gen, c);
         double sum = 0.0;
-        for (int c = 0; c < w - 1; ++c, ++i) {
-            layer[g].n[c] = x[i];
-            sum += layer[g].n[c];
+        for (int k = 0; k < w - 1; ++k, ++i) {
+            layer[c].n[k] = x[i];
+            sum += layer[c].n[k];
         }
-        layer[g].n[w - 1] = 2.0 - sum;
+        layer[c].n[w - 1] = 2.0 - sum;
     }
+}
+
+/// Free occupations of layer gen at cells `cells`, in fon_dofs(fam, gen, cells) order.
+inline std::vector<double> read_free_fons(const std::vector<studio::GeminalFON>& layer,
+                                          const studio::FonFamilies& fam, int gen, const std::vector<int>& cells) {
+    std::vector<double> x;
+    for (int c : cells)
+        for (int comp = 0; comp < fam.width(gen, c) - 1; ++comp) x.push_back(layer[c].n[comp]);
+    return x;
+}
+
+/// Number of free FON DOFs of cells `cells` of generation gen = fon_dofs(fam, gen, cells).size().
+inline int n_free_fon_dofs(const studio::FonFamilies& fam, int gen, const std::vector<int>& cells) {
+    int n = 0;
+    for (int c : cells) n += fam.width(gen, c) - 1;
+    return n;
 }
 
 /// Number of free FON DOFs of block (sector s, generation gen) = sector_fon_dofs(s, gen).size().
 inline int n_free_fon_dofs(int s, int gen, const studio::Cassette& sa_cassette) {
-    int n = 0;
-    for (int g : sa_cassette.geminals_active(s, gen)) n += sa_cassette.geminal_width(g) - 1;
-    return n;
+    return n_free_fon_dofs(sa_cassette.fon_families(s), gen, sa_cassette.geminals_active(s, gen));
 }
 
-/// Free FON occupations of block (sector s, generation gen), in sector_fon_dofs order:
-/// position i <-> occupation d.comp of geminal d.g in reel.fon_state[s].
+/// Free FON occupations of cells `cells` of generation gen of reel.fon_state[s], in fon_dofs order:
+/// position i <-> occupation d.comp of cell d.g.
+inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Cassette& sa_cassette, int s, int gen,
+                                      const std::vector<int>& cells) {
+    return read_free_fons(reel.fon_state[s].layers[gen], sa_cassette.fon_families(s), gen, cells);
+}
+
+/// Free FON occupations of block (sector s, generation gen), in sector_fon_dofs order.
 inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Cassette& sa_cassette,
                                       int s, int gen) {
-    const auto dofs = sector_fon_dofs(s, gen, sa_cassette);
-    const auto& layer = reel.fon_state[s].layers[gen];
-    std::vector<double> v;
-    v.reserve(dofs.size());
-    for (const auto& d : dofs) v.push_back(layer[d.g].n[d.comp]);
-    return v;
+    return fon_vector(reel, sa_cassette, s, gen, sa_cassette.geminals_active(s, gen));
 }
 
-/// Writes the free FONs of block (s, gen) and sets every geminal's dependent occupation
+/// Writes the free FONs of block (s, gen) and sets every cell's dependent occupation
 /// n[width-1] = 2 - sum of its free ones.
 inline void set_fon_vector(studio::Reel& reel, const studio::Cassette& sa_cassette, int s, int gen,
                            const std::vector<double>& fons) {
     if (static_cast<int>(fons.size()) != n_free_fon_dofs(s, gen, sa_cassette))
         throw PSIEXCEPTION("set_fon_vector: size does not match FON DOF count");
-    write_free_fons(reel.fon_state[s].layers[gen], sa_cassette, sa_cassette.geminals_active(s, gen),
-                    fons);
+    write_free_fons(reel.fon_state[s].layers[gen], sa_cassette.fon_families(s), gen,
+                    sa_cassette.geminals_active(s, gen), fons);
 }
 
 /// FON snapshot indexed by FON block: entry b = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen).
@@ -263,12 +277,14 @@ class REKSGradientEngine {
     }
 
     /// Weight-derivative sweep over run sector s's configs, one evaluation per free
-    /// FON DOF of block (s, gen); Cassette::compute_weight_derivs fills dC and d2C
-    /// together.
-    static WeightDerivs accumulate_weight_derivs(int s, int gen,
+    /// FON DOF of the FON cells `cells` of generation gen (fon_dofs order);
+    /// Cassette::compute_weight_derivs fills dC and d2C together. A config reads only its
+    /// family's cells, so the configs of other families are skipped.
+    static WeightDerivs accumulate_weight_derivs(int s, int gen, const std::vector<int>& cells,
                                                  const studio::Cassette& sa_cassette,
                                                  const studio::FONSnapshot& fons) {
-        const auto dofs       = sector_fon_dofs(s, gen, sa_cassette);
+        const studio::FonFamilies& fam = sa_cassette.fon_families(s);
+        const auto dofs       = fon_dofs(fam, gen, cells);
         const auto& positions = sa_cassette.sector_config_positions(s);
         const int n_fon   = static_cast<int>(dofs.size());
         const int stride  = sa_cassette.n_total_microstates();
@@ -287,8 +303,10 @@ class REKSGradientEngine {
             double* d2C = d2C_all.data() + static_cast<size_t>(fi) * stride;
             for (int L : sa_cassette.microstates_active) { dC[L] = 0.0; d2C[L] = 0.0; }
             const int g = dofs[fi].g, comp = dofs[fi].comp;
+            const int f_g = fam.cell_family[gen][g];
             for (int pos : positions) {
                 const int    K   = sa_cassette.K_indices[pos];
+                if (fam.family(K) != f_g) continue;
                 const double w_K = sa_cassette.K_weights[pos];
                 sa_cassette.compute_weight_derivs(gen, K, g, comp, fons, dC_K, d2C_K);
                 for (int L : sa_cassette.config_dep(K).microstate_writes) {
@@ -550,20 +568,24 @@ class REKSGradientEngine {
                                                     const studio::Cassette& sa_cassette,
                                                     const studio::FONSnapshot& fons,
                                                     const std::vector<double>& E_L) {
-        return fon_gradient_from(accumulate_weight_derivs(s, gen, sa_cassette, fons),
-                                 sa_cassette, E_L);
+        return fon_gradient_from(
+            accumulate_weight_derivs(s, gen, sa_cassette.geminals_active(s, gen), sa_cassette, fons), sa_cassette,
+            E_L);
     }
 
-    /// H_ff for block (s, gen), n_fon x n_fon row-major over its free FON DOFs.
+    /// H_ff over the free FON DOFs of the cells `cells` of generation gen (the sweep wd took
+    /// over them), n_fon x n_fon row-major.
     /// H[i,i]        = sum_L wd.d2C_row(i)[L] * E_L[L]
     /// H[i,j] (i!=j) = sum_K w_K * sum_L (d2C^K / dx_i dx_j) * E_L[L]
-    ///   via sa_cassette.compute_mixed_weight_derivs(K, gen, ...). K runs over run
-    ///   sector s's configs only.
+    ///   via sa_cassette.compute_mixed_weight_derivs(K, gen, ...). K runs over the configs
+    ///   of run sector s whose family holds both cells; cells of two families couple through none.
     static std::vector<double> fon_hessian_from(const WeightDerivs& wd, int s, int gen,
+                                                const std::vector<int>& cells,
                                                 const studio::Cassette& sa_cassette,
                                                 const studio::FONSnapshot& fons,
                                                 const std::vector<double>& E_L) {
-        const auto dofs       = sector_fon_dofs(s, gen, sa_cassette);
+        const studio::FonFamilies& fam = sa_cassette.fon_families(s);
+        const auto dofs       = fon_dofs(fam, gen, cells);
         const auto& positions = sa_cassette.sector_config_positions(s);
         const int n_fon   = wd.n_fon;
         const int n_micro = static_cast<int>(E_L.size());
@@ -582,11 +604,14 @@ class REKSGradientEngine {
 
         for (int fi = 0; fi < n_fon; ++fi) {
             const int g_i = dofs[fi].g, c_i = dofs[fi].comp;
+            const int f_i = fam.cell_family[gen][g_i];
             for (int fj = fi + 1; fj < n_fon; ++fj) {
                 const int g_j = dofs[fj].g, c_j = dofs[fj].comp;
+                if (fam.cell_family[gen][g_j] != f_i) continue;
                 double acc = 0.0;
                 for (int pos : positions) {
                     const int    K   = sa_cassette.K_indices[pos];
+                    if (fam.family(K) != f_i) continue;
                     const double w_K = sa_cassette.K_weights[pos];
                     sa_cassette.compute_mixed_weight_derivs(K, gen, g_i, c_i, gen, g_j, c_j, fons,
                                                             d2C_mix);
@@ -604,8 +629,9 @@ class REKSGradientEngine {
                                                    const studio::Cassette& sa_cassette,
                                                    const studio::FONSnapshot& fons,
                                                    const std::vector<double>& E_L) {
-        return fon_hessian_from(accumulate_weight_derivs(s, gen, sa_cassette, fons),
-                                s, gen, sa_cassette, fons, E_L);
+        const std::vector<int>& cells = sa_cassette.geminals_active(s, gen);
+        return fon_hessian_from(accumulate_weight_derivs(s, gen, cells, sa_cassette, fons), s, gen, cells,
+                                sa_cassette, fons, E_L);
     }
 
     /// Assemble the combined gradient and Hessian (layout: CombinedGradient).
@@ -652,8 +678,7 @@ class REKSGradientEngine {
         for (int s = 0; s < sa_cassette.n_sectors(); ++s) {
             const int n_gen = sa_cassette.n_generations();
             for (int gen = 0; gen < n_gen; ++gen) {
-                const int cnt =
-                    static_cast<int>(sector_fon_dofs(s, gen, sa_cassette).size());
+                const int cnt = n_free_fon_dofs(s, gen, sa_cassette);
                 if (cnt == 0) continue;
                 result.fon_blocks.push_back(studio::FonBlock{s, gen, acc_off, cnt});
                 acc_off += cnt;
@@ -699,12 +724,13 @@ class REKSGradientEngine {
             const int gen = blk.gen;
             const studio::FONSnapshot& fons = reel.fon_state[blk.s];
 
-            const WeightDerivs wd = accumulate_weight_derivs(blk.s, gen, sa_cassette, fons);
+            const std::vector<int>& cells = sa_cassette.geminals_active(blk.s, gen);
+            const WeightDerivs wd = accumulate_weight_derivs(blk.s, gen, cells, sa_cassette, fons);
 
             auto g_fon = fon_gradient_from(wd, sa_cassette, E_L);
             for (int k = 0; k < nf; ++k) result.g[off + k] = g_fon[k];
 
-            auto H_ff = fon_hessian_from(wd, blk.s, gen, sa_cassette, fons, E_L);
+            auto H_ff = fon_hessian_from(wd, blk.s, gen, cells, sa_cassette, fons, E_L);
             for (int i = 0; i < nf; ++i)
                 for (int j = 0; j < nf; ++j)
                     result.H[(off + i) * N + (off + j)] = H_ff[i * nf + j];
