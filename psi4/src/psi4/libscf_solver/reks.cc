@@ -1088,13 +1088,11 @@ void REKS::finalize() {
     begin_post_scf_();
     if (reports(4)) print_memory_footprint("converged SCF");
 
-    // Base densities on the Fock-snapshot orbitals reel_.Ca_fock_transform, the orbital set
-    // of the state of record (E_L, Focks, lagrangians, FONs) read by every post-SCF consumer.
-    if (catalog_.loaded() && reel_.Ca_fock_transform &&
-        !call_sheet_.sa_referenced_bitmask.empty()) {
-        reks::scf::build_base_densities(
-            sa_cassette_, call_sheet_.sa_referenced_bitmask, reel_, Ncore_,
-            active_mo_indices_, reel_.Ca_fock_transform, h_eff());
+    // Published orbitals Ca_ (= Cb_) := the Fock-snapshot orbitals reel_.Ca_fock_transform of the
+    // state of record (E_L, Focks, lagrangians, FONs); base densities, C_occ and Da_ follow from them.
+    if (reel_.Ca_fock_transform) {
+        Ca_->copy(reel_.Ca_fock_transform);
+        form_frame_densities();
     }
 
     // Print the converged E[SA-REKS] energy decomposition (per-config + extra-microstate terms).
@@ -1255,7 +1253,7 @@ void REKS::finalize() {
         if (have_props) {
             timer_on("REKS: property_mo_cache");
             ScopedStage _ss_pc(reports(4) ? &post_scf_times_ : nullptr, "property_cache");
-            const SharedMatrix C = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
+            const SharedMatrix C = sa_orbitals();
             const int N_act = sa_cassette_.n_active_orbitals();
             if (tasks.needs_populations() || tasks.needs_bonds())
                 bond_views = reks::pop::make_bond_views(*C, Ncore_, N_act, *S_, *S_half_);
@@ -3670,8 +3668,7 @@ SharedMatrix REKS::microstate_occupied_orbitals(int L, bool alpha) const {
                                       nso, static_cast<int>(cols.size()));
     if (!cols.empty()) {
         // Fock-snapshot orbitals: base_densities were built from these, so the
-        // factorization contract C C^T == microstate_density holds exactly
-        // (live Ca_ carries the solver's post-convergence orbital update).
+        // factorization contract C C^T == microstate_density holds exactly.
         const SharedMatrix& C_src =
             reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
         double** Cp = C_src->pointer(0);
@@ -4645,14 +4642,10 @@ void REKS::print_requests(const ResponseRequest& req) const {
 void REKS::compute_si() {
     if (si_computed_) return;
     ScopedTimer si_timer("REKS: compute_si");
-    // Do NOT refresh reel_.Ca_fock_transform to the live Ca_ here. finalize()
-    // re-anchored the SA base densities onto this Fock-snapshot (the state of
-    // record: E_L, Focks, lagrangians, FONs all evaluated from it), and the live
-    // Ca_ carries the solver's last never-evaluated orbital step. Copying it in
-    // would desync the snapshot from base_densities and break the SA/SI gradient
-    // two-form identity microstate_density(L) == microstate_occupied_orbitals(L) C^T.
     // Every post-SCF consumer below (SI-only densities, fill_missing_si_focks, the
-    // gradient deck) must read the SAME snapshot the multipliers were built from.
+    // gradient deck) reads the Fock snapshot reel_.Ca_fock_transform, the orbitals
+    // the SA base densities and the multipliers were built from (finalize() publishes
+    // them as Ca_): microstate_density(L) == microstate_occupied_orbitals(L) C^T.
     begin_post_scf_();
     ScopedStage _ss_csi(reports(4) ? &post_scf_times_ : nullptr, "compute_si");
 
@@ -4713,15 +4706,11 @@ void REKS::compute_si() {
     }
 
     // SCF form_D built only the SA-referenced patterns; build the SI-only patterns
-    // here from the Reel's Fock-snapshot orbitals. The live Ca_ carries the
-    // solver's last (never re-evaluated) orbital update past the convergence
-    // check, so only the snapshot is consistent with the frozen E_L / Focks /
+    // here from the Reel's Fock-snapshot orbitals, those of the frozen E_L / Focks /
     // SA densities the SI Hamiltonian and the gradient deck read.
     if (!call_sheet_.si_only_bitmask.empty()) {
         reks::scf::build_base_densities(sa_cassette_, call_sheet_.si_only_bitmask,
-                                        reel_, Ncore_, active_mo_indices_,
-                                        reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_,
-                                        h_eff());
+                                        reel_, Ncore_, active_mo_indices_, sa_orbitals(), h_eff());
     }
 
     // Per-L Focks for the L outside the SA cassette's set, from the SCF JK cache
