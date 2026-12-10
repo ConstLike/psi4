@@ -874,8 +874,7 @@ class AEffEngine {
     const std::vector<double>& omega_row(int v) const { return omega_[v]; }
 
     /// Preconditioner diagonal: |exact 1e + Schur-fold diagonal of A_eff|
-    /// per rotation pair, floored (the 2e channel is left out; never used
-    /// for convergence decisions).
+    /// per rotation pair (the 2e channel is left out).
     std::vector<double> diagonal() const;
 
     /// f_xc functional-derivative slices at the base densities of the

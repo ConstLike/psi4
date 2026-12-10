@@ -3465,12 +3465,9 @@ std::vector<double> AEffEngine::diagonal() const {
     // Exact diagonal of the 1e channel and of the Schur fold, per pair t = (p, q):
     //   A_1e(t)    = 2 [(G_p - G_q)_qq - (G_p - G_q)_pp]
     //   A_schur(t) = -sum_v Omega_v[t] (H_nn^{-1} w_t)_v,   w_t[v] = Omega_v[t]
-    // with G_u the row-class matrix of u (G_tot core, G_i active, zero virtual):
-    // apply_block at the unit vector e_t, 1e rows of lagrangian_fock_B_block
-    // and the Schur fold read at component t. The 2e (J/K, f_xc) diagonal is
-    // not included. Absolute value and floor keep the preconditioner SPD
-    // (near-redundant active pairs have exact diagonals near zero).
-    std::vector<double> d(static_cast<size_t>(rot_.n()), 1.0);
+    // with G_u the row-class matrix of u (G_tot core, G_i active, zero virtual).
+    // The 2e (J/K, f_xc) diagonal is not included. d_t = |A_1e(t) + A_schur(t)|.
+    std::vector<double> d(static_cast<size_t>(rot_.n()));
     auto class_diag = [&](int u, int w) -> double {
         if (cls_[u] == 0) return G_tot_->pointer(0)[w][w];
         if (cls_[u] == 1) return G_act_[act_order_[u]]->pointer(0)[w][w];
@@ -3489,7 +3486,7 @@ std::vector<double> AEffEngine::diagonal() const {
             const std::vector<double> h_t = hnn_solve(fsys_, w_t);
             for (int v = 0; v < n_sa; ++v) a_schur -= omega_[v][t] * h_t[v];
         }
-        d[t] = std::max(std::abs(a_1e + a_schur), 0.05);
+        d[t] = std::abs(a_1e + a_schur);
     }
     return d;
 }
@@ -4029,29 +4026,29 @@ std::vector<std::vector<double>> solve_gcr_block(
     if (nT == 0) return Z;
     const int n = static_cast<int>(RHSs[0].size());
 
-    // Jacobi preconditioner: |diagonal| of the 1e + Schur channels (floored
-    // in A.diagonal()); the relative floor keeps a zero row finite. dmax is
-    // also the scale of A_eff for the null-direction test below.
-    const std::vector<double> diag = A.diagonal();
-    std::vector<double> dpre(static_cast<size_t>(n));
-    double dmax = 0.0;
-    for (int i = 0; i < n; ++i) dmax = std::max(dmax, std::abs(diag[i]));
-    if (dmax <= 0.0) dmax = 1.0;
-    for (int i = 0; i < n; ++i) dpre[i] = std::max(std::abs(diag[i]), 1e-8 * dmax);
     auto norm2 = [n](const std::vector<double>& v) {
         return std::sqrt(C_DDOT(n, v.data(), 1, v.data(), 1));
     };
-    // Roundoff: a direction accepted at eta = nq/q0 is rescaled by 1/nq, so
-    // its stored image errs by ~eps |A| / (eta q0); the recursive residual
-    // drifts from b - A Z by eps |A| sum_j |a_j| / (eta_j q0_j) over a cycle.
-    // eta_dep bounds 1/eta (the cap keeps eta ~ 1 safe at tight tol); the
-    // explicit check restarts the search space from b - A Z.
     const double eps = std::numeric_limits<double>::epsilon();
-    const double eta_dep = std::min(1.0e-2, 10.0 * eps / tol);
     // Explicit-residual floor (apply roundoff ~eps |A| |Z_t|): target t closes
     // at max(thresh_t, floor_t), floor_t = c_floor eps anorm |Z_t|,
     // anorm = max(dmax, max |A d| over unit search directions).
     const double c_floor = 10.0;
+    // eta_dep = min(1e-2, c_floor eps / tol): dependence threshold of the proposals within a
+    // round, and the bound 1 / eta_dep on the amplification spread of the preconditioner.
+    const double eta_dep = std::min(1.0e-2, c_floor * eps / tol);
+    // Jacobi preconditioner d_i = r_i / max(diag_i, f) on the |diagonal| of the 1e + Schur channels,
+    // f = eta_dep dmax, dmax = max diag_i (the initial estimate of |A_eff|): max / min amplification
+    // <= 1 / eta_dep.
+    std::vector<double> dpre = A.diagonal();
+    const double dmax = dpre.empty() ? 1.0 : *std::max_element(dpre.begin(), dpre.end());
+    if (dmax == 0.0) throw PSIEXCEPTION("REKS CP-REKS: zero preconditioner diagonal.");
+    const double pre_floor = eta_dep * dmax;
+    int n_floored = 0;
+    for (double& d : dpre) {
+        if (d < pre_floor) ++n_floored;
+        d = std::max(d, pre_floor);
+    }
     double anorm = dmax;
 
     // Solve A Z = -RHS per target: b_t = -RHS_t, residual r_t = b_t - A Z_t;
@@ -4082,18 +4079,29 @@ std::vector<std::vector<double>> solve_gcr_block(
     // Z_t = Z0_t + sum_j (q_j . R0_t) p_j is its least-squares solution over
     // Z0_t + span{p_j}; R_t is the matching residual.
     std::vector<double> P, Q;
+    std::vector<double> p_norm;  ///< |p_j| of the stored directions
     int m = 0;
     // Projects q onto the complement of span{Q} (twice: classical
     // reorthogonalization), moving d by the same coefficients on P so that
-    // q = A d stays exact.
+    // q = A d stays exact. Returns cp = sum_j |c_j| |p_j| over both passes: the
+    // moved d = d0 - P^T c is formed from vectors of total norm 1 + cp.
     auto orthogonalize = [&](std::vector<double>& d, std::vector<double>& q) {
-        if (m == 0) return;
+        double cp = 0.0;
+        if (m == 0) return cp;
         std::vector<double> c(static_cast<size_t>(m));
         for (int pass = 0; pass < 2; ++pass) {
             C_DGEMV('N', m, n, 1.0, Q.data(), n, q.data(), 1, 0.0, c.data(), 1);
             C_DGEMV('T', m, n, -1.0, Q.data(), n, c.data(), 1, 1.0, q.data(), 1);
             C_DGEMV('T', m, n, -1.0, P.data(), n, c.data(), 1, 1.0, d.data(), 1);
+            for (int j = 0; j < m; ++j) cp += std::abs(c[j]) * p_norm[j];
         }
+        return cp;
+    };
+    auto clear_space = [&]() {
+        P.clear();
+        Q.clear();
+        p_norm.clear();
+        m = 0;
     };
 
     // Settings (header fields and the solver's own, one key column), then the
@@ -4122,14 +4130,17 @@ std::vector<std::vector<double>> solve_gcr_block(
 
     std::vector<TargetTrace> tr(static_cast<size_t>(nT));
     int round = 0, applies = 0, explicit_applies = 0, dropped = 0;
+    bool stalled = false;
     while (true) {
         std::vector<int> act = active_targets();
-        if (act.empty()) {
+        if (act.empty() || stalled) {
             // Explicit residuals of every live target from one batched apply
             // of the solutions: B(Z_t), the reported norm and the roundoff
             // floor. If a target's explicit residual is above
             // max(thresh, floor), every live target goes on from its explicit
-            // residual in a fresh search space.
+            // residual in a fresh search space. Also after a round that
+            // accepted no direction over a nonempty search space.
+            stalled = false;
             std::vector<std::vector<double>> Zl;
             std::vector<int> lt;
             for (int t = 0; t < nT; ++t)
@@ -4157,9 +4168,7 @@ std::vector<std::vector<double>> solve_gcr_block(
                 outfile->Printf("      (explicit residuals: max |R| = %.3e, %zu target(s) open)\n",
                                 max_r, act.size());
             if (act.empty()) break;
-            P.clear();
-            Q.clear();
-            m = 0;
+            clear_space();
         }
         if (round >= max_iter) {
             double max_r = 0.0, max_th = 0.0;
@@ -4222,16 +4231,15 @@ std::vector<std::vector<double>> solve_gcr_block(
                 s.lam_max = std::max(s.lam_max, rq);
             }
             if (rq < 0.0) s.saddle_reported = true;
-            // A direction whose image is dependent on span{Q} adds nothing:
-            // the residual is already minimal along it, and its normalized
-            // remainder would be roundoff amplified by 1/remainder. A unit
-            // direction whose image vanishes on the scale of A_eff is a null
-            // direction, whose least-squares step would be unbounded.
+            // The image of the moved direction d = d0 - P^T c carries the apply roundoff
+            // c_floor eps anorm of the vectors it is formed from; a remainder within it is no
+            // information (dependent on span{Q}, or a null direction):
+            //   drop when |q - Q^T c| <= c_floor eps anorm (1 + sum_j |c_j| |p_j|).
             const double q0 = norm2(q);
             anorm = std::max(anorm, q0);
-            orthogonalize(d, q);
+            const double cp = orthogonalize(d, q);
             const double nq = norm2(q);
-            if (nq <= std::max(eta_dep * q0, 1e-12 * dmax)) {
+            if (nq <= c_floor * eps * anorm * (1.0 + cp)) {
                 ++dropped;
                 continue;
             }
@@ -4239,6 +4247,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             C_DSCAL(n, 1.0 / nq, d.data(), 1);
             P.insert(P.end(), d.begin(), d.end());
             Q.insert(Q.end(), q.begin(), q.end());
+            p_norm.push_back(norm2(d));
             ++m;
             ++accepted;
             // Least-squares update of every live target along the new direction.
@@ -4249,6 +4258,13 @@ std::vector<std::vector<double>> solve_gcr_block(
                 C_DAXPY(n, a, d.data(), 1, Z[u].data(), 1);
                 C_DAXPY(n, -a, q.data(), 1, R[u].data(), 1);
             }
+        }
+        // No direction accepted: over a nonempty search space the round restarts from the
+        // explicit residuals; over an empty one there is nothing left to try.
+        if (accepted == 0 && m > 0) {
+            stalled = true;
+            ++round;
+            continue;
         }
         if (accepted == 0) {
             double max_r = 0.0;
@@ -4319,6 +4335,7 @@ std::vector<std::vector<double>> solve_gcr_block(
         outfile->Printf("    [PROF] applies total   = %d (search %d, explicit %d)\n",
                         applies, applies - explicit_applies, explicit_applies);
         outfile->Printf("    [PROF] search space    = %d directions (%d dropped)\n", m, dropped);
+        outfile->Printf("    [PROF] preconditioner  = Jacobi; %d rows floored at %.3g\n", n_floored, pre_floor);
         outfile->Printf("    [PROF] RHS Gram rank   = %d / %d  (eval %.3e .. %.3e)\n",
                         grank, nT, gev.empty() ? 0.0 : gev[0], gmax);
         outfile->Printf("    [PROF] %4s %8s %8s %12s %12s %11s\n", "tgt",
