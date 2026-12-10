@@ -1307,11 +1307,12 @@ void print_si_hamiltonian(const reks::SIResult& sir, const studio::Cassette& cas
                       off_terms, st.fon_factors);
         grid("Terms", std::to_string(st.diag_terms + off_terms), note);
     }
-    const NearDependentCoupling nd = near_dependent_coupling(sir);
-    if (nd.i >= 0)
-        put("      %-22smax |V| = %.4f mEh over pairs with |S_ij|/sqrt(S_ii S_jj) > %.2f (%s / %s)\n",
-            "Consistency",
-            nd.v * 1000.0, kNearDependent, name(nd.i).c_str(), name(nd.j).c_str());
+    if (reports(4)) {
+        const NearDependentCoupling nd = near_dependent_coupling(sir);
+        if (nd.i >= 0)
+            put("      %-22smax |V| = %.4f mEh over pairs with |S_ij|/sqrt(S_ii S_jj) > %.2f (%s / %s)\n",
+                "Consistency", nd.v * 1000.0, kNearDependent, name(nd.i).c_str(), name(nd.j).c_str());
+    }
     if (counters && n > 1)
         put("      %-22s%lld off-diagonal terms read %d distinct values\n", "Reuse", off_terms,
             reuse);
@@ -1324,7 +1325,6 @@ void print_si_eigenproblem(const reks::SIResult& sir, const heff::HeffResult* he
     const int n = sir.n_states;
     const reks::BlockedMatrix& S = sir.overlap;
     const int n_overlap = overlapping_pairs(S);
-    const long long n_pairs = 1LL * n * (n - 1) / 2;
     std::string buf;
     auto put = [&](const char* fmt, auto... args) { append_printf(buf, fmt, args...); };
     const double diag_dev = S.max_diagonal_deviation();
@@ -1332,7 +1332,8 @@ void print_si_eigenproblem(const reks::SIResult& sir, const heff::HeffResult* he
         put("      %-22sS = I (no overlapping pair)\n", "Overlap");
         put("      %-22sH c = E c, dimension %d\n", "Eigenproblem", n);
     } else {
-        put("      %-22sS != I: %d of %lld pairs overlap", "Overlap", n_overlap, n_pairs);
+        put("      %-22sS != I", "Overlap");
+        if (reports(4)) put(": %d of %lld pairs overlap", n_overlap, 1LL * n * (n - 1) / 2);
         if (reports(3)) put(" (%lld terms)", sir.stats.overlap_terms);
         if (diag_dev >= 1e-12) put(", max |S_ii - 1| = %.2e", diag_dev);
         buf.push_back('\n');
