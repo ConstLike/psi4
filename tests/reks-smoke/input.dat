@@ -73,10 +73,7 @@ compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT 
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
 d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
-d_model = wfn.array_variable("SSR NAC MODEL 0 1 CASSETTE 0").np
-d_resid = wfn.array_variable("SSR NAC RESIDUAL 0 1 CASSETTE 0").np
 p01 = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0]
-compare_values(d_model + d_resid, d, 9, "H2O (2,2) HF: NAC d_01 = model + residual")  #TEST
 compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
 compare_values(ref["h2o_fosc"], wfn.array_variable("SSR OSCILLATOR STRENGTHS K=0").np.ravel(), 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
 compare_values(ref["h2o_dipoles"], wfn.array_variable("SSR PERMANENT DIPOLES K=0").np, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST

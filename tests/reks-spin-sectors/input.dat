@@ -103,10 +103,7 @@ compare_values([0.0, 2.0, 2.0, 4.0], [wfn.variable(f"SSR CASSETTE 2S K={K}") for
                "cassette spins 2S = 0, 2, 2, 4")  #TEST
 
 d = arr(wfn, "SSR NAC 0 1 CASSETTE 2")
-model = arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 2")
-resid = arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 2")
 p01 = arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[0]
-compare_values(model + resid, d, 1.0e-10, "T1-T2 NAC: d_full = model + residual")  #TEST
 compare_values(-p01, d.sum(axis=0), 1.0e-9, "T1-T2 NAC: translational sum rule sum_A d_A = -p_01")  #TEST
 compare_values(1, int(float(np.abs(d).max()) > 1.0e-2), "T1-T2 NAC is not zero")  #TEST
 
@@ -119,23 +116,20 @@ def pair_row(tdm, I, J):
 
 d_s = arr(wfn, "SSR NAC 1 2 CASSETTE 0")
 p12 = pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2)
-compare_values(arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0") + arr(wfn, "SSR NAC RESIDUAL 1 2 CASSETTE 0"), d_s,  #TEST
-               1.0e-10, "S1-S2 NAC: d_full = model + residual")  #TEST
 compare_values(-p12, d_s.sum(axis=0), 1.0e-9, "S1-S2 NAC: translational sum rule sum_A d_A = -p_12")  #TEST
 compare_values(1, int(float(np.abs(d_s).max()) > 1.0e-2), "S1-S2 NAC is not zero")  #TEST
 
-# S1-S2 model NAC (CI part a_1^T S da_2) of cassette 0, rank-deficient S (16 of 18 at default delta, its
-# rank-deficient term up to 3.9e-4 here). Confirmed once against the FD of a_1(x0)^T S(x0) a_2(x) of the exported
-# SI vectors (5-point, state phase aligned, every point from the reference orbitals; SCF 1e-13 / 1e-12, CP-REKS
-# 1e-12): <= 1.7e-10 (h 0.005), 4.6e-10 (h 0.0025) over the 12 components; the reference at the test convergence
-# differs from the tight one by 9e-12. Up to the relative sign of the two states.
-nac12_model_ref = [[0.000877987804, 0.006380348936, -0.054423136748],  #TEST
-                   [0.000626776754, -0.003888134558, 0.061870725390],  #TEST
-                   [-0.003050501589, -0.017408873022, 0.041764208261],  #TEST
-                   [0.001545737031, 0.014916658643, -0.049211796903]]  #TEST
-m12 = arr(wfn, "SSR NAC MODEL 1 2 CASSETTE 0")
-m12 = m12 * np.sign(np.vdot(m12, np.array(nac12_model_ref)))
-compare_values(np.array(nac12_model_ref), m12, 1.0e-8, "S1-S2 model NAC of the rank-deficient cassette 0")  #TEST
+# S1-S2 NAC d_12 = <S1|d/dR S2> of cassette 0, rank-deficient S (16 of 18 at default delta). Confirmed once
+# against the wavefunction-overlap FD of the SI states (5-point + Richardson, every point from the reference
+# orbitals; SCF 1e-13 / 1e-12, CP-REKS 1e-12; _LAB/calc/nac_full_fd): <= 1.4e-10 (h 0.005), 1.7e-10 (h 0.0025)
+# over the 12 components; the reference at the test convergence differs from the tight one by 8.7e-12. Up to the
+# relative sign of the two states.
+nac12_ref = [[-0.000150176620, -0.001930230913, -0.058070235016],  #TEST
+             [-0.002173098938, -0.029389551561, 0.022863804167],  #TEST
+             [-0.008126184823, -0.049537821326, 0.024989983362],  #TEST
+             [-0.000660684937, 0.000831024447, -0.060813393639]]  #TEST
+d12 = d_s * np.sign(np.vdot(d_s, np.array(nac12_ref)))
+compare_values(np.array(nac12_ref), d12, 1.0e-8, "S1-S2 NAC of the rank-deficient cassette 0")  #TEST
 fwd = {"E": arr(wfn, "SSR ENERGIES K=0").ravel(), "mu": arr(wfn, "SSR PERMANENT DIPOLES K=0"),
        "g T1": arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2")}
 

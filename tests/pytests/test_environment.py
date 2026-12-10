@@ -656,16 +656,16 @@ def test_reks_constant_potential_gradient(tmp_path):
     _, w_matrix = _run(si, _h4, driver=psi4.gradient, dertype=1, restart_file=seed, external_potentials={"matrix": V0})
     returned.clear()
     _, w_term = _run(si, _h4, driver=psi4.gradient, dertype=1, restart_file=seed, environment=[term])
-    # Targets of the batch: S0, S1, the residual of the pair, its model (scaled by 1 / (E_1 - E_0)) and the SA
+    # Targets of the batch: S0, S1, the pair's coupling numerator h_01 (scaled by 1 / (E_1 - E_0)) and the SA
     # density, which closes the batch of a run without an SA target.
-    assert len(returned) == 5
+    assert len(returned) == 4
     for n in (0, 1):
         key = f"SSR ROOT {n} GRADIENT CASSETTE 0"
         assert compare_values(_array(w_matrix, key) + returned[n], _array(w_term, key), 1.0e-9, f"S{n} gradient")
     E = _array(w_term, "SSR ENERGIES K=0").ravel()
     d_matrix, d_term = _array(w_matrix, "SSR NAC 0 1 CASSETTE 0"), _array(w_term, "SSR NAC 0 1 CASSETTE 0")
     sign = np.sign(np.sum(d_matrix * d_term))
-    assert compare_values(sign * d_matrix + returned[2] + returned[3] / (E[1] - E[0]), d_term, 1.0e-8,
+    assert compare_values(sign * d_matrix + returned[2] / (E[1] - E[0]), d_term, 1.0e-8,
                           "coupling d01")
 
 

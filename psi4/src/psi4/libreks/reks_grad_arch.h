@@ -363,7 +363,7 @@ std::vector<double> diag_dS_all(const Cassette& cassette,
 /// v_s = slot_s (n x n_slot, configuration-major),
 ///   Gamma_H = sum_s u_s h_s^T,  W_S = -E_m Gamma_H + sum_s u_s v_s^T + F_RD (rd),
 /// a factor F weighing a pair (K < L) by F_KL + F_LK and a diagonal by F_KK; c and
-/// c_bra stay the exported rows (residual NAC, checks) and no implicit slot is formed.
+/// c_bra stay the exported rows (coupling-pair sources, checks) and no implicit slot is formed.
 ///
 /// Origin of a state target: gradient (SI_REKS_GRAD), properties
 /// (SI_REKS_PROPERTY_FOR), nac (root of a coupling pair). Only gradient and

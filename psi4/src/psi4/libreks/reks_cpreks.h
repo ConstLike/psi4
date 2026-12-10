@@ -58,7 +58,7 @@ namespace reks {
 class ActiveEriTiles;
 
 /// CP-REKS coupled-perturbed response: FON and orbital-rotation Lagrange
-/// multipliers for state and residual-NAC targets (Y/X assembly, batched
+/// multipliers for state and NAC-pair targets (Y/X assembly, batched
 /// A_eff CG, back-substitution).
 namespace cpreks {
 
@@ -327,9 +327,10 @@ struct DressE0 {
 DressE0 dress_e0_terms(const FonSystem& fsys, const studio::Cassette& sa_cassette, int K_pps,
                        const studio::Reel& reel);
 
-/// Y and y1 of every solve column: Y_m of each deck target (assemble_Y), then the
-/// given extra_Y (full v-range, sa then relax; the residual-NAC columns' -w) in
-/// order; for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
+/// Y and y1 of every solve column: Y_m of each deck target (assemble_Y), plus
+/// pair_Y[p] (full v-range, sa then relax) added to the Y of the deck target
+/// n_targets - n_pairs + p (coupling-pair column p);
+/// for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
 /// relax Jacobian rows over the SA variables of the relax variable's sector, same
 /// policy as J). Each target indexes its own entry of si_cassettes; si_results is
 /// in the same order; dG_sa = relax_sa_rows of the run.
@@ -344,9 +345,9 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
-                                     std::vector<std::vector<double>> extra_Y = {},
-                                     const std::vector<const DressResponse*>* dress = nullptr,
-                                     const DressE0* e0 = nullptr);
+                                     const std::vector<std::vector<double>>& pair_Y,
+                                     const std::vector<const DressResponse*>* dress,
+                                     const DressE0* e0);
 
 /// Per shared determinant D (row d, holders [row[d], row[d+1])), each in-pool
 /// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_var + k] = dc_hD/dn_k
@@ -366,7 +367,7 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
                                     const std::vector<FonVar>& vars);
 
-/// Residual-NAC FON weight w for the adiabatic state pair (I, J):
+/// Configuration-function FON weight w of the coupling pair (I, J):
 ///   w_k = sum_D sum_{h != h' in D} a_hI c_hD a_h'J dc_h'D/dn_k + 1/2 sum_K a_KI a_KJ dS_KK/dn_k
 ///       = sum_D [ (sum_h a_hI c_hD)(sum_h' a_h'J dc_h'D/dn_k) - sum_h a_hI a_hJ c_hD dc_hD/dn_k ]
 ///         + 1/2 sum_K a_KI a_KJ dS_KK/dn_k,
@@ -497,15 +498,13 @@ struct XResult {
     std::vector<double> W_L;
 };
 
-/// Orbital source of a residual-NAC column as a response target: M_active is the
-/// N_act x N_act antisymmetric block M of the ordered adiabatic transition 1-RDM.
-///   X = -vec(M) over the active p < q rotations,
-///   M_value = M / 4 at the active MO block (CrewRows layout, X = -2 antisym(M_value)),
-///   W_L = 0 over the n_total global microstates, no carriers.
-/// With the FON RHS Y = -w the column solves A z = vec(M) - Omega H_nn^{-1} w[sa].
-XResult residual_source(const RotationSpace& rot, int nmo, int Ncore,
-                        const std::vector<int>& active_mo_indices,
-                        const std::vector<double>& M_active, int n_total);
+/// Adds the orbital source of the configuration-function part of a coupling numerator to the column xr:
+/// M_active = (E_J - E_I) M, M the N_act x N_act antisymmetric block of the ordered adiabatic transition 1-RDM,
+///   X += vec(M_active) over the active p < q rotations,
+///   M_value -= M_active / 4 at the active MO block (CrewRows layout, X = -2 antisym(M_value));
+/// W_L and the carriers of xr are untouched.
+void add_config_source(XResult& xr, const RotationSpace& rot, int nmo, int Ncore,
+                       const std::vector<int>& active_mo_indices, const std::vector<double>& M_active);
 
 /// Weight vectors of the class-row Fock patterns of one response run, each over the
 /// global L space of the SA cassette (length n_total, zero where the pattern has no
@@ -1017,9 +1016,9 @@ struct TargetSolution {
 /// book / cache, and cache (consumed) is released once they are folded.
 /// Returns one TargetSolution per deck target, deck order.
 ///
-/// The last 2 n_pairs entries of xrs are the coupling pairs' transition columns,
-/// then their residual columns (residual_source with FON RHS Y = -w), each an
-/// ordinary target here. header ("key = value" lines) gains an "Equations" line;
+/// The last n_pairs entries of xrs are the coupling-pair columns, each solved as an
+/// ordinary target with source h_IJ = (E_J - E_I) d_IJ.
+/// header ("key = value" lines) gains an "Equations" line;
 /// target_labels (one per xrs entry, e.g. "S1 (cassette 0)", "S0-S1 (cassette 0)"
 /// for a pair) name the equations in the printout; missing entries get
 /// positional names.

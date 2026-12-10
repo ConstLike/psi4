@@ -1569,7 +1569,7 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
-                                     std::vector<std::vector<double>> extra_Y,
+                                     const std::vector<std::vector<double>>& pair_Y,
                                      const std::vector<const DressResponse*>* dress,
                                      const DressE0* e0) {
     if (si_results.size() != si_cassettes.size())
@@ -1592,11 +1592,14 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
             rhs[targets_of[ce][k]].Y = std::move(Ys[k]);
             // Dressing, E0 = E_PPS (Scalar source): e_t dE_PPS/dn.
             if (dr != nullptr && e0 != nullptr && dr->n_q > 0 && !dr->spectral)
-                C_DAXPY(e0->dE.size(), dr->e[k], const_cast<double*>(e0->dE.data()), 1,
+                C_DAXPY(e0->dE.size(), dr->e[k], e0->dE.data(), 1,
                         rhs[targets_of[ce][k]].Y.data(), 1);
         }
     }
-    for (auto& Y : extra_Y) rhs.push_back(FonRhs{std::move(Y), {}});
+    // NAC pair columns are the last pair_Y.size() targets: Y_pair[p] += pair_Y[p].
+    const size_t pair0 = rhs.size() - pair_Y.size();
+    for (size_t p = 0; p < pair_Y.size(); ++p)
+        C_DAXPY(pair_Y[p].size(), 1.0, pair_Y[p].data(), 1, rhs[pair0 + p].Y.data(), 1);
 
     const int n_sa = fsys.n_sa();
     const int n_rx = fsys.n_relax();
@@ -1814,26 +1817,22 @@ void combine(const FockCacheMO& cache, const scf::FockExchangePolicy& pol, int N
 
 }  // namespace
 
-XResult residual_source(const RotationSpace& rot, int nmo, int Ncore,
-                        const std::vector<int>& active_mo_indices,
-                        const std::vector<double>& M_active, int n_total) {
+// Active-active source m = M_active[ap*N_act + aq] (ap < aq, p, q = active_mo_indices):
+// X += m on rotation (p,q); M_value[Ncore+ap][q] -= m/4, M_value[Ncore+aq][p] += m/4.
+void add_config_source(XResult& xr, const RotationSpace& rot, int nmo, int Ncore,
+                       const std::vector<int>& active_mo_indices, const std::vector<double>& M_active) {
     const int N_act = static_cast<int>(active_mo_indices.size());
-    XResult res;
-    res.X.assign(static_cast<size_t>(rot.n()), 0.0);
-    res.M_value = CrewRows(nmo, Ncore, active_mo_indices).make("M_value");
-    res.W_L.assign(static_cast<size_t>(n_total), 0.0);
-    double** Mv = res.M_value->pointer(0);
+    double** Mv = xr.M_value->pointer(0);
     for (int ap = 0; ap < N_act; ++ap) {
         for (int aq = ap + 1; aq < N_act; ++aq) {
             const double m = M_active[static_cast<size_t>(ap) * N_act + aq];
             const int p = active_mo_indices[ap];
             const int q = active_mo_indices[aq];
-            add_rot(res.X, rot, nmo, p, q, -m);
-            Mv[Ncore + ap][q] += 0.25 * m;
-            Mv[Ncore + aq][p] -= 0.25 * m;
+            add_rot(xr.X, rot, nmo, p, q, m);
+            Mv[Ncore + ap][q] -= 0.25 * m;
+            Mv[Ncore + aq][p] += 0.25 * m;
         }
     }
-    return res;
 }
 
 std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
@@ -4984,9 +4983,9 @@ std::vector<TargetSolution> solve_targets(
     RHSs[ti] = std::move(RHS);
     }
 
-    // Equations line: the state targets, then two equations per coupling pair (its
-    // transition column and its residual column, the last 2 n_pairs entries).
-    const int n_state_eqs = nT - 2 * n_pairs;
+    // Equations line: the state targets, then one equation per coupling pair (the last
+    // n_pairs entries).
+    const int n_state_eqs = nT - n_pairs;
     std::string solve_header = header;
     report::append_printf(solve_header, "Equations = %d: %d state%s", nT, n_state_eqs,
                           n_state_eqs == 1 ? "" : "s");
@@ -4998,7 +4997,7 @@ std::vector<TargetSolution> solve_targets(
                          ? target_labels[t]
                          : "pair " + std::to_string(t - n_state_eqs + 1);
         }
-        report::append_printf(solve_header, " + %d for NAC %s", 2 * n_pairs, pairs.c_str());
+        report::append_printf(solve_header, " + %d for NAC %s", n_pairs, pairs.c_str());
     }
     solve_header += "\n";
 

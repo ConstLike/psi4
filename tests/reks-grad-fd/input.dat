@@ -63,7 +63,7 @@ def ssr(wfn, roots, key="SSR ENERGIES K=0"):
 h2o_pk = {"basis": "6-31g", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
           "e_convergence": 1e-11, "d_convergence": 1e-10, "dft_grid_name": "sg1"}
 
-# H2O REKS(2,2)/6-31G HF: SA and SI S0, S1, S2 gradients; NAC: d = model + residual, sum_A d_A^IJ = -p_IJ.
+# H2O REKS(2,2)/6-31G HF: SA and SI S0, S1, S2 gradients; NAC: sum_A d_A^IJ = -p_IJ.
 # fd = directional_fd("OHH", R_h2o, v_h2o, h2o_pk, "hf",
 #                     lambda w: np.concatenate([[w.energy()], ssr(w, [0, 1, 2])]))
 g_sa, _ = analytic("OHH", R_h2o, h2o_pk, "hf")
@@ -95,9 +95,6 @@ p_vel = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np
 nac = {}
 for row, (I, J) in enumerate([(0, 1), (0, 2), (1, 2)]):
     nac[I, J] = wfn.array_variable(f"SSR NAC {I} {J} CASSETTE 0").np
-    model = wfn.array_variable(f"SSR NAC MODEL {I} {J} CASSETTE 0").np
-    resid = wfn.array_variable(f"SSR NAC RESIDUAL {I} {J} CASSETTE 0").np
-    compare_values(model + resid, nac[I, J], 9, f"NAC {I} {J}: d = model + residual")  #TEST
     compare_values(-p_vel[row], nac[I, J].sum(axis=0), 7, f"NAC {I} {J}: sum_A d_A = -p_{I}{J}")  #TEST
 compare_values(0.1297, float(np.linalg.norm(nac[0, 1].sum(axis=0))), 4, "NAC 0 1: |sum_A d_A| nonzero")  #TEST
 
@@ -110,8 +107,6 @@ compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")),
 d10 = wfn.array_variable("SSR NAC 1 0 CASSETTE 0").np
 s = np.sign(p_vel[0] @ wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0])
 compare_values(-s * nac[0, 1], d10, 9, "NAC [[1, 0]]: d_10 = -s d_01")  #TEST
-compare_values(wfn.array_variable("SSR NAC MODEL 1 0 CASSETTE 0").np + wfn.array_variable("SSR NAC RESIDUAL 1 0 CASSETTE 0").np,  #TEST
-               d10, 9, "NAC [[1, 0]]: d = model + residual")  #TEST
 
 # BHHLYP, singlet + triplet SA, T1 gradient (cassette 1, 2S = 2).
 trip = {**h2o_pk, "sa_reks_configs": [[0, 1], [0]], "sa_reks_weights": [1/3, 1/3, 1/3],

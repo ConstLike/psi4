@@ -45,15 +45,14 @@ namespace scfgrad {
 /// Analytic REKS nuclear gradient: one derivative sweep over the
 /// wavefunction's sweep targets. With an SI gradient deck these are the
 /// ordered SI states (channels A-G over the CP-REKS response data) plus the
-/// residual and model columns of every NAC pair; without a deck the single
+/// one column per NAC pair; without a deck the single
 /// SA-REKS ensemble target (Filatov regime 1, solve-free):
 ///   grad E^SA = tr(P_SA h^l) - tr(W_SA S^l)
 ///             + Sum_L C_L (J^l - g_HF K^l + V_xc^l)(D_L) + grad E_nuc.
 /// Returns the followed target's gradient and publishes every SI state as
 /// "SSR ROOT <root> GRADIENT CASSETTE <cassette>" with its relaxed density
 /// "SSR ROOT <root> RELAXED DENSITY CASSETTE <cassette>", each NAC pair as
-/// "SSR NAC RESIDUAL <I> <J> CASSETTE <c>", "SSR NAC MODEL <I> <J> CASSETTE <c>"
-/// and their sum "SSR NAC <I> <J> CASSETTE <c>" (couplings are not symmetrized).
+/// "SSR NAC <I> <J> CASSETTE <c>" (couplings are not symmetrized).
 SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options);
 
 }  // namespace scfgrad

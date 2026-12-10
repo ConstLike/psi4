@@ -252,9 +252,6 @@ compare_integers(1, int(tuple(wfn_dft.followed_state()) == (0, 1)), "BHHLYP C2H4
 E_dft = np.asarray(wfn_dft.array_variable("SSR ENERGIES K=0").np).ravel()
 compare_arrays(np.asarray(E_C2H4_REF), E_dft[:2], 1.0e-8, "BHHLYP C2H4: E(S0), E(S1) polarized by S1")  #TEST
 check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
-d01 = np.asarray(wfn_dft.array_variable("SSR NAC 0 1 CASSETTE 0").np)
-d01_parts = sum(np.asarray(wfn_dft.array_variable(f"SSR NAC {p} 0 1 CASSETTE 0").np) for p in ("MODEL", "RESIDUAL"))
-compare_arrays(d01_parts, d01, 1.0e-10, "BHHLYP C2H4: d01 = model + residual")  #TEST
 
 # Finite-difference check of the references (not run by the test), the scheme of the H4 check above:
 # wfn_dft.to_file("c2h4_env_ref")

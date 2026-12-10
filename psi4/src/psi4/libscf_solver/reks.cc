@@ -4261,10 +4261,8 @@ std::map<std::string, SharedMatrix> REKS::response_densities() const {
         const std::string c = std::to_string(t.cassette);
         if (t.kind == SweepKind::State)
             out["STATE " + c + " " + std::to_string(t.root)] = t.P_ao;
-        else if (t.kind == SweepKind::NacModel)
-            out["NAC MODEL " + c + " " + std::to_string(t.I) + " " + std::to_string(t.J)] = t.P_ao;
-        else if (t.kind == SweepKind::NacResidual)
-            out["NAC RESIDUAL " + c + " " + std::to_string(t.I) + " " + std::to_string(t.J)] = t.P_ao;
+        else if (t.kind == SweepKind::Nac)
+            out["NAC " + c + " " + std::to_string(t.I) + " " + std::to_string(t.J)] = t.P_ao;
     }
     return out;
 }
@@ -5526,21 +5524,20 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
 namespace {
 
 // Two-electron nuclear-sweep entries of one response column (Z, carriers)
-// over the rotation space (a state column, a transition column, or a NAC
-// residual column), times the column's sign `scale`.
+// over the rotation space (a state column or a NAC pair column).
 // Channels (D)+(E), factored per (microstate L, spin): with Zt the
 // antisymmetric MO matrix of Z and N^s_L the occupation vector of L (core 1,
 // active from the microstate, virtual 0), the bilinear density is
-//   R^s_L = scale Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
-//         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = scale Ca Zt,
+//   R^s_L = Ca [C^SA_L Zt o (N^s_v - N^s_u) + carrier aggregate] Ca^T
+//         = C^SA_L (CZ N^s_L Ca^T + transpose) + Ca_act A^{L,s} Ca_act^T,  CZ = Ca Zt,
 // carried as one ResponseColumn {w = C^SA, CY_occ = CZ over the occupied
-// window, carriers A = scale x aggregate}. Channel (F): the K2c cross-Coulomb
-// pair-density bilinears of scale x the ERI weight tensor as one tile over the
-// active window.
+// window, carriers A = 1/2 aggregate}. Channel (F): the K2c cross-Coulomb
+// pair-density bilinears of the ERI weight tensor as one tile over the active
+// window.
 void pack_two_electron_entries(
     const SharedMatrix& Ca, const std::vector<double>& C_sa,
     const reks::cpreks::RotationSpace& rot, const std::vector<double>& Z,
-    const reks::cpreks::CarrierAggregates& carriers, double scale,
+    const reks::cpreks::CarrierAggregates& carriers,
     const reks::studio::Cassette& sa_cassette, int Ncore,
     const std::vector<int>& active_mo_indices, const char* rt_name,
     reks::xc::ResponseColumn& resp, SharedMatrix& tile_W) {
@@ -5565,8 +5562,8 @@ void pack_two_electron_entries(
         Zp[pq.second][pq.first] = -Z[r];
     }
 
-    // w[L] = C^SA_L; CY_occ = CZ = scale Ca Zt over the occupied window (dropped if all w = 0);
-    // carriers: the aggregates scaled by 0.5 scale.
+    // w[L] = C^SA_L; CY_occ = CZ = Ca Zt over the occupied window (dropped if all w = 0);
+    // carriers: the aggregates scaled by 0.5.
     resp.w.assign(C_sa.size(), 0.0);
     bool any_w = false;
     for (int L : sa_cassette.microstates()) {
@@ -5575,7 +5572,7 @@ void pack_two_electron_entries(
     }
     if (any_w) {
         resp.CY_occ = std::make_shared<Matrix>(std::string(rt_name) + " CZ_occ", nso, n_p);
-        C_DGEMM('N', 'N', nso, n_p, nmo, scale, Ca->pointer(0)[0], nmo, Zp[0], nmo, 0.0,
+        C_DGEMM('N', 'N', nso, n_p, nmo, 1.0, Ca->pointer(0)[0], nmo, Zp[0], nmo, 0.0,
                 resp.CY_occ->pointer(0)[0], n_p);
     } else {
         resp.w.clear();
@@ -5584,7 +5581,7 @@ void pack_two_electron_entries(
     resp.carriers.clear();
     for (const auto& fc : carriers.fock) {
         reks::xc::ResponseColumn::Carrier car = fc;
-        for (size_t k = 0; k < na2; ++k) car.A[k] *= 0.5 * scale;
+        for (size_t k = 0; k < na2; ++k) car.A[k] *= 0.5;
         resp.carriers.push_back(std::move(car));
     }
 
@@ -5594,7 +5591,6 @@ void pack_two_electron_entries(
         tile_W = std::make_shared<Matrix>(std::string(rt_name) + " K2c W", static_cast<int>(na2),
                                           static_cast<int>(na2));
         std::copy(carriers.eri_W.begin(), carriers.eri_W.end(), tile_W->pointer(0)[0]);
-        tile_W->scale(scale);
     }
 }
 
@@ -5822,10 +5818,9 @@ std::string REKS::response_header(const reks::studio::grad::GradDeck& deck,
 
 // Solves the batched CP-REKS response (cpreks::solve_targets) for the response
 // deck, publishes the relaxed properties of its property targets and, when the
-// gradient follows, builds one SweepTarget per swept state root, per NAC
-// residual and per NAC model coupling: the shared B(Z) Lagrangian-Fock block,
-// then each target's relaxed and energy-weighted AO densities plus two-electron
-// response entries.
+// gradient follows, builds one SweepTarget per swept state root and per NAC
+// pair: the shared B(Z) Lagrangian-Fock block, then each target's relaxed and
+// energy-weighted AO densities plus two-electron response entries.
 std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) {
     if (!grad_deck_built_) {
         throw PSIEXCEPTION("REKS::build_response_data: no response deck.");
@@ -5848,11 +5843,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // (ij|kl) tiles; keys are a superset of call_sheet_.eri_pairs.
     const reks::ActiveEriTiles& eri_pool = active_eri_pool_;
 
-    // Solve deck: the ordered state targets plus one transition column per
-    // coupling pair (directed I -> J: bra a_I, ket a_J, dS rows weighted by
-    // the ket energy E_J). The pair columns ride the same batched CG;
-    // deck itself stays states-only for the sweep and publication paths, so
-    // the state indices [0, n_state_targets) coincide in both.
+    // Solve deck: the ordered state targets plus one column per coupling pair,
+    // the numerator h_IJ = (E_J - E_I) d_IJ: its transition part (directed
+    // I -> J: bra a_I, ket a_J, dS rows weighted by the ket energy E_J) plus
+    // (E_J - E_I) times its configuration-function sources (X += vec(M), Y += w),
+    // added after the X and Y assemblies. State targets occupy
+    // [0, n_state_targets) of both deck and solve_deck.
     reks::studio::grad::GradDeck solve_deck = deck;
     for (const auto& pr : deck.nac_pairs) {
         reks::studio::grad::GradTarget tg;
@@ -5893,15 +5889,15 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     const auto rot =
         reks::cpreks::make_rotation_space(nmo, Ncore_, active_mo_indices_);
 
-    // Residual-NAC sources per coupling pair: the antisymmetric block M of the
-    // ordered adiabatic transition RDM (orbital channel) and the FON weight w over
-    // every FON variable, SA then relax (FON channel).
+    // Configuration-function sources per coupling pair, each scaled by (E_J - E_I): the
+    // antisymmetric block M of the ordered adiabatic transition RDM (orbital channel)
+    // and the FON weight w over every FON variable, SA then relax (FON channel).
     std::vector<std::vector<double>> pair_M_active;
     std::vector<std::vector<double>> pair_w;
     pair_M_active.reserve(deck.nac_pairs.size());
     pair_w.reserve(deck.nac_pairs.size());
     if (!deck.nac_pairs.empty()) {
-        ScopedStage _ss_grf(stage_bucket(), "grad_residual_fon");
+        ScopedStage _ss_grf(stage_bucket(), "grad_pair_sources");
         std::vector<reks::cpreks::FonVar> fon_vars = fsys.sa;
         fon_vars.insert(fon_vars.end(), fsys.relax.begin(), fsys.relax.end());
         // Adiabatic 1-RDM of each NAC cassette over the states its pairs reach; the stored
@@ -5932,9 +5928,14 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             const int ce = pr.cassette;
             const auto& cassette = si_cassettes_[ce];
             const auto& sir = si_results_[ce];
-            pair_M_active.push_back(reks::rdm::residual_antisym_block(
-                adiab[ce], pr.I, pr.J, stride[ce], cassette.n_active_orbitals()));
-            pair_w.push_back(reks::cpreks::residual_fon_weight(fon_table[ce], sir, pr.I, pr.J));
+            const double dE = pr.E_J - pr.E_I;
+            std::vector<double> M = reks::rdm::residual_antisym_block(
+                adiab[ce], pr.I, pr.J, stride[ce], cassette.n_active_orbitals());
+            std::vector<double> w = reks::cpreks::residual_fon_weight(fon_table[ce], sir, pr.I, pr.J);
+            C_DSCAL(M.size(), dE, M.data(), 1);
+            C_DSCAL(w.size(), dE, w.data(), 1);
+            pair_M_active.push_back(std::move(M));
+            pair_w.push_back(std::move(w));
         }
     }
 
@@ -5960,14 +5961,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     const reks::cpreks::DressE0* dress_e0_ptr = scalar ? &dress_adj.e0 : nullptr;
 
     // The FON side of every solve column's RHS: Y, the relax multipliers y1 and the
-    // relax forcing of Y's SA block. A residual column's Y is -w.
+    // relax forcing of Y's SA block. A pair column's Y is Y_transition + (E_J - E_I) w.
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
-    for (auto& w : pair_w)
-        for (double& y : w) y = -y;
     const std::vector<double> dG_sa = reks::cpreks::relax_sa_rows(fsys, si_pools_, reel_);
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
         solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, dG_sa, reel_,
-        eri_pool, functional_->x_alpha(), std::move(pair_w), &dress_of, dress_e0_ptr);
+        eri_pool, functional_->x_alpha(), pair_w, &dress_of, dress_e0_ptr);
     _ss_gay.release();
 
     // SI-state polarizer P: the final walk, the span kernel images, Lambda0 and the fold deck.
@@ -5986,7 +5985,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     // Every weighted Fock of the response is a class-row pattern over the global
     // L space; the target patterns come from the solve-deck X assemblies (y1
     // relax fold included).
-    std::vector<reks::cpreks::XResult> xrs(solve_deck.targets.size() + pair_M_active.size());
+    std::vector<reks::cpreks::XResult> xrs(solve_deck.targets.size());
     ScopedStage _ss_gxd(stage_bucket(), "grad_assemble_X_deck");
     {
         // The pair term values are the cassette's: one assembly per cassette
@@ -6003,9 +6002,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             for (size_t k = 0; k < targets_of[ce].size(); ++k)
                 xrs[targets_of[ce][k]] = std::move(xs[k]);
         }
+        // Pair column p: the orbital source of (E_J - E_I) times the configuration-function part.
         for (size_t p = 0; p < pair_M_active.size(); ++p)
-            xrs[solve_deck.targets.size() + p] = reks::cpreks::residual_source(
-                rot, nmo, Ncore_, active_mo_indices_, pair_M_active[p], sa_cassette_.n_total_microstates());
+            reks::cpreks::add_config_source(xrs[n_state_targets + p], rot, nmo, Ncore_, active_mo_indices_,
+                                            pair_M_active[p]);
     }
     // The dressing folds and the composite targets' slot rows and rank-deficient factors are read only by the Y and X
     // assemblies.
@@ -6219,65 +6219,6 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             s.calls, s.prologue, s.strings, s.xc_eval, s.xc_copy, s.pieces, s.kernel, s.project);
     }
 
-    // Residual-NAC sweep inputs per coupling pair: FON-response weights,
-    // residual relaxed density (channels A/C), and the antisymmetric
-    // transition density for the half-derivative-overlap channel.
-    std::vector<SweepTarget> residuals;
-    residuals.reserve(deck.nac_pairs.size());
-    if (!deck.nac_pairs.empty()) {
-        ScopedStage _ss_grn(stage_bucket(), "grad_residual_nac");
-        const int N_act = static_cast<int>(active_mo_indices_.size());
-        const SharedMatrix C_active = reks::pop::column_block(*Ca, Ncore_, N_act);
-
-        // Residual column of pair p: sols[n_state_targets + n_pairs + p], solved with
-        // the sources (-M, -w); the residual is minus its target densities and minus
-        // the two-electron entries of its Z.
-        const size_t n_pairs = deck.nac_pairs.size();
-        for (size_t pidx = 0; pidx < n_pairs; ++pidx) {
-            const auto& pr = deck.nac_pairs[pidx];
-            const auto& sol = sols[n_state_targets + n_pairs + pidx];
-            const auto rdens = reks::response::build_target_densities(
-                rot, book, aeff, sol, sol.B, si_cassettes_[pr.cassette], sa_cassette_, reel_, Ncore_,
-                active_mo_indices_);
-
-            SweepTarget rd;
-            rd.kind = SweepKind::NacResidual;
-            rd.cassette = pr.cassette;
-            rd.I = pr.I;
-            rd.J = pr.J;
-            reks::cpreks::PatternCoefs coef = sol.coef;
-            for (auto& term : coef) term.second = -term.second;
-            rd.C_eff = rdens.C_eff;
-            for (double& c : rd.C_eff) c = -c;
-            attach_xc_energy(rd, coef);
-            rd.P_ao = linalg::triplet(Ca, rdens.P_relax, Ca, false, false, true);
-            rd.P_ao->scale(-1.0);
-            rd.P_ao->set_name("SI NAC residual P AO");
-            rd.W_ao = linalg::triplet(Ca, rdens.W_ew, Ca, false, false, true);
-            rd.W_ao->scale(-1.0);
-            rd.W_ao->set_name("SI NAC residual W AO");
-
-            // <p|d q> = theta_pq - S^x_pq / 2 + T_pq, T_pq = C_p^T <mu|nabla_ket nu> C_q;
-            // the z_M channel carries theta, this channel the antisymmetric rest:
-            //   sum_{p<q} M_pq (T_pq - T_qp) / 2 = sum_{pq} (M/2)_pq T_pq,  M antisymmetric.
-            auto M_anti = std::make_shared<Matrix>("M_anti", N_act, N_act);
-            std::copy(pair_M_active[pidx].begin(), pair_M_active[pidx].end(), M_anti->pointer()[0]);
-            M_anti->scale(0.5);
-            rd.W_anti_ao =
-                linalg::triplet(C_active, M_anti, C_active, false, false, true);
-            rd.W_anti_ao->set_name("SI NAC residual W_anti AO");
-
-            // Two-electron (Coulomb/exchange/XC) response of the column with the
-            // residual's sign: -Z and minus its carriers (the merged polarizer
-            // transition pattern of an SI-state polarizer; none otherwise).
-            pack_two_electron_entries(
-                Ca, C_sa, rot, sol.Z, sol.carriers, -1.0, sa_cassette_, Ncore_,
-                active_mo_indices_, "SI NAC residual", rd.resp, rd.tile_W);
-
-            residuals.push_back(std::move(rd));
-        }
-    }
-
     // Relaxed properties of the property targets: P^r (AO), the dipole
     // mu = mu_nuc + tr(P^r d) and quadrupole Q = q_nuc + tr(P^r Q_ao) (AO
     // integrals with the electron charge included, origin 0), the Mulliken/Lowdin
@@ -6390,7 +6331,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         d.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
         d.W_ao->set_name("SI W_ew AO");
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
+            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
             Ncore_, active_mo_indices_, "SI", d.resp, d.tile_W);
         attach_xc_energy(d, sol.coef);
 
@@ -6484,40 +6425,47 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         }
     }
 
-    // Residuals ride behind the states: the sweep publishes each pair's
-    // residual before its model composes d_full = model + residual.
-    for (auto& rd : residuals) out.push_back(std::move(rd));
-
-    // MODEL-NAC per coupling pair: the bilinear transition-density channels of
-    // the Hellmann-Feynman coupling N_IJ = a_I^T (dH - E_J dS) a_J. sol/dens
-    // come from this pair's transition column sols[n_state_targets + pidx]
-    // (bra a_I, ket a_J, E_J baked in); the sweep scales by 1 / (E_J - E_I).
-    ScopedStage _ss_gmn(deck.nac_pairs.empty() ? nullptr : stage_bucket(),
-                        "grad_model_nac");
+    // NAC per coupling pair from its column sols[n_state_targets + pidx]: the numerator
+    //   h_IJ = (E_J - E_I) d_IJ = N_IJ + (E_J - E_I) r_IJ,  N_IJ = a_I^T (dH - E_J dS) a_J,
+    // r_IJ the derivative of the configuration functions (orbital and FON response). The
+    // column's densities and two-electron entries carry h minus its W_anti channel; the
+    // sweep scales the sum by 1 / (E_J - E_I).
+    ScopedStage _ss_gnac(deck.nac_pairs.empty() ? nullptr : stage_bucket(), "grad_nac");
+    const SharedMatrix C_active =
+        deck.nac_pairs.empty() ? nullptr : reks::pop::column_block(*Ca, Ncore_, n_active);
     for (size_t pidx = 0; pidx < deck.nac_pairs.size(); ++pidx) {
         const auto& pr = deck.nac_pairs[pidx];
-        const size_t ti = n_state_targets + pidx;
-        const auto& tg = solve_deck.targets[ti];
-        const auto& sol = sols[ti];
+        const double dE = pr.E_J - pr.E_I;
+        const auto& sol = sols[n_state_targets + pidx];
         const auto dens = reks::response::build_target_densities(
-            rot, book, aeff, sol, sol.B, si_cassettes_[tg.cassette], sa_cassette_, reel_, Ncore_,
+            rot, book, aeff, sol, sol.B, si_cassettes_[pr.cassette], sa_cassette_, reel_, Ncore_,
             active_mo_indices_);
 
         SweepTarget m;
-        m.kind = SweepKind::NacModel;
+        m.kind = SweepKind::Nac;
         m.cassette = pr.cassette;
         m.I = pr.I;
         m.J = pr.J;
-        m.scale = 1.0 / (pr.E_J - pr.E_I);
+        m.scale = 1.0 / dE;
         m.C_eff = dens.C_eff;
         m.P_ao = linalg::triplet(Ca, dens.P_relax, Ca, false, false, true);
-        m.P_ao->set_name("SI NAC model P_relax AO");
+        m.P_ao->set_name("SI NAC P_relax AO");
         m.W_ao = linalg::triplet(Ca, dens.W_ew, Ca, false, false, true);
-        m.W_ao->set_name("SI NAC model W_ew AO");
+        m.W_ao->set_name("SI NAC W_ew AO");
+
+        // <p|d q> = theta_pq - S^x_pq / 2 + T_pq, T_pq = C_p^T <mu|nabla_ket nu> C_q;
+        // the z_M channel carries theta, this channel the antisymmetric rest:
+        //   sum_{p<q} M_pq (T_pq - T_qp) / 2 = sum_{pq} (M/2)_pq T_pq,  M antisymmetric,
+        // with pair_M_active = (E_J - E_I) M for the numerator.
+        auto M_anti = std::make_shared<Matrix>("M_anti", n_active, n_active);
+        std::copy(pair_M_active[pidx].begin(), pair_M_active[pidx].end(), M_anti->pointer()[0]);
+        M_anti->scale(0.5);
+        m.W_anti_ao = linalg::triplet(C_active, M_anti, C_active, false, false, true);
+        m.W_anti_ao->set_name("SI NAC W_anti AO");
 
         pack_two_electron_entries(
-            Ca, C_sa, rot, sol.Z, sol.carriers, 1.0, sa_cassette_,
-            Ncore_, active_mo_indices_, "SI NAC model", m.resp, m.tile_W);
+            Ca, C_sa, rot, sol.Z, sol.carriers, sa_cassette_,
+            Ncore_, active_mo_indices_, "SI NAC", m.resp, m.tile_W);
         attach_xc_energy(m, sol.coef);
 
         out.push_back(std::move(m));
@@ -8408,14 +8356,14 @@ const char* const kPostScfStageOrder[] = {
     "grad_response_data", "grad_env_kernel",   "grad_fon_system",   "grad_fon_jacobian",
     "grad_dress_response", "grad_assemble_Y",   "grad_polarizer_setup", "grad_assemble_X_deck",
     "grad_fock_book",     "grad_xc_patterns",   "grad_engine",        "grad_polarizer_fold",
-    "grad_residual_fon",
+    "grad_pair_sources",
     "grad_solve_targets",
-    "grad_residual_nac",  "grad_rhs_jk",        "grad_rhs_xc",        "grad_rhs_env",
+    "grad_rhs_jk",        "grad_rhs_xc",        "grad_rhs_env",
     "grad_cg_jk",         "grad_cg_xc",         "grad_cg_env",        "grad_cg_algebra",
-    "grad_assemble_X",    "grad_model_nac",
+    "grad_assemble_X",    "grad_nac",
     "grad_xc_gradient",   "grad_jk_slots",      "grad_jk_gradient",   "grad_overlap",
     "grad_one_electron",  "grad_env_gradient",
-    "grad_assemble",      "grad_nac",
+    "grad_assemble",
 };
 
 const char* const kJkSubstages[] = {

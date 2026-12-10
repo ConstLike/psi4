@@ -136,9 +136,7 @@ for func in ("hf", "bhhlyp"):
     compare_values(t_full.size * 4.0 / 3.0 * np.eye(3), P, 10, f"{tag} 2S=2: sum of the state 1-RDMs")  #TEST
     compare_values(t_full.size * 2.0 / 3.0 * np.eye(3), Q, 10, f"{tag} 2S=2: sum of the spin 1-RDMs")  #TEST
     d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
-    model, resid = arr(wfn, "SSR NAC MODEL 0 1 CASSETTE 0"), arr(wfn, "SSR NAC RESIDUAL 0 1 CASSETTE 0")
     p01 = arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0")[0]
-    compare_values(model + resid, d, 10, f"{tag} NAC d_01 = model + residual")  #TEST
     compare_values(-p01, d.sum(axis=0), 8, f"{tag} NAC sum rule sum_A d_A = -p_01")  #TEST
     compare_values(0.0, max(np.abs(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE {c}").sum(axis=0)).max()  #TEST
                             for c in (0, 1) for k in (0, 1)), 9, f"{tag} SI gradients: translational sum")  #TEST

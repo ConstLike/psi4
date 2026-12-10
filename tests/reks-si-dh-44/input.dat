@@ -115,11 +115,10 @@ else:  #TEST
 # Dressed analytic S0, S1 (2S = 0) and T1 (2S = 2) gradients and the S0-S1 NAC (Eh/a0; NAC 1/a0, up to the
 # arbitrary relative sign of the two states). Confirmed once against 5-point central differences of every Cartesian
 # component, h = 0.005 a0, every displaced point from the reference orbitals: gradients |analytic - FD| <= 5.2e-10;
-# the model NAC (CI part a_0^T S da_1 of cassette 0, rank-deficient S: 16 of 18) against the FD of
-# a_0(x0)^T S(x0) a_1(x) of the exported SI vectors (state phase aligned; SCF 1e-13 / 1e-12, CP-REKS 1e-12):
-# 1.8e-9 (h 0.005), 3.6e-10 (h 0.0025); the reference at the test convergence differs from the tight one by 1.8e-10.
-# The residual part of the NAC (configuration-function derivative) is the undressed path with the dressed
-# eigenvectors.
+# the NAC d_01 = <S0|d/dR S1> of cassette 0 (rank-deficient S: 16 of 18) against the wavefunction-overlap FD of
+# the dressed SI states (_LAB/calc/nac_full_fd, 5-point + Richardson, state phase aligned; SCF 1e-13 / 1e-12,
+# CP-REKS 1e-12): 1.9e-9 (h 0.005), 3.5e-10 (h 0.0025); the reference at the test convergence differs from the tight
+# one by 4.7e-13.
 g_ref = {                                                                                                #TEST
     "S0": [-0.000045575015, -0.000000002231, -0.002202874510, 0.000047906188, -0.000003104675,          #TEST
            0.002082281293, 0.000025770128, 0.000025583679, -0.001565404251, -0.000028101301,           #TEST
@@ -152,7 +151,8 @@ d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_ref))
 compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 
-# FD check of the S0, S1, T1 gradients and the model NAC (5-point stencil, h = 0.005 a0); disabled:
+# FD check of the S0, S1, T1 gradients (5-point stencil, h = 0.005 a0); the NAC by the wavefunction-overlap FD of
+# _LAB/calc/nac_full_fd; disabled:
 # def at_displaced(i, step):
 #     global XYZ
 #     X0 = XYZ
@@ -179,9 +179,7 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     fd_S0 = d5({k: p[0][0] for k, p in pts.items()})
 #     fd_S1 = d5({k: p[0][1] for k, p in pts.items()})
 #     fd_T1 = d5({k: p[1][0] for k, p in pts.items()})
-#     fd_model = d5({k: np.sign(a[1] @ S0 @ p[2][1]) * (a[0] @ S0 @ p[2][1]) for k, p in pts.items()})
-#     model = arr(grad, "SSR NAC MODEL 0 1 CASSETTE 0").ravel()[i]
-#     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1, model - fd_model)
+#     print(i, g_ref["S0"][i] - fd_S0, g_ref["S1"][i] - fd_S1, g_ref["T1"][i] - fd_T1)
 
 # FD check of the S0, S1, T1 relaxed dipoles (5-point stencil, F = 2.5e-4 a.u.); disabled:
 # F = 2.5e-4

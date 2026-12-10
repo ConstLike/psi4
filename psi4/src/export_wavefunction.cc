@@ -565,8 +565,7 @@ void export_wavefunction(py::module& m) {
              "(n_b x n_b, <E_a, K E_b>) and m (1 x n_b, <D_pol, K E_b>).")
         .def("response_densities", &scf::REKS::response_densities,
              "Diagnostic: the relaxed AO densities of the finished response's sweep targets, dict keyed "
-             "'STATE <cassette> <root>', 'NAC MODEL <cassette> <I> <J>' (numerator N_IJ), "
-             "'NAC RESIDUAL <cassette> <I> <J>'.")
+             "'STATE <cassette> <root>', 'NAC <cassette> <I> <J>' (numerator h_IJ = (E_J - E_I) d_IJ).")
         .def("get_microstate_energy", &scf::REKS::get_microstate_energy,
              "Returns the microstate energy for index L", "L"_a)
         .def("get_microstate_label", &scf::REKS::get_microstate_label,

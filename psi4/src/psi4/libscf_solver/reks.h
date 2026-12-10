@@ -346,8 +346,7 @@ class REKS : public HF {
     /// symmetrization, the scale and the published name.
     enum class SweepKind {
         State,        ///< SI state gradient (deck target)
-        NacModel,     ///< Hellmann-Feynman coupling numerator / (E_J - E_I)
-        NacResidual,  ///< orbital + FON response part of the coupling
+        Nac,          ///< SI coupling: target is h_IJ = (E_J - E_I) d_IJ, scale = 1 / (E_J - E_I)
         SA            ///< SA-REKS ensemble gradient (no deck)
     };
 
@@ -360,11 +359,11 @@ class REKS : public HF {
         SweepKind kind = SweepKind::State;
         int cassette = -1;              ///< index into si_cassettes_
         int root = -1;                 ///< State
-        int I = -1;                    ///< NacModel / NacResidual
+        int I = -1;                    ///< Nac
         int J = -1;
         bool followed = false;         ///< the returned gradient (State / SA)
         double E = 0.0;                ///< report only
-        double scale = 1.0;            ///< NacModel: 1 / (E_J - E_I)
+        double scale = 1.0;            ///< Nac: 1 / (E_J - E_I)
         std::vector<double> C_eff;     ///< channel (C) per-microstate weights, global L
         SharedMatrix P_ao;             ///< channel (A) density
         SharedMatrix W_ao;             ///< channel (B) energy-weighted (Pulay) density
@@ -385,8 +384,8 @@ class REKS : public HF {
         /// active tile over the window family's active columns.
         SharedMatrix tile_W;
         [[nodiscard]] bool has_tile() const { return static_cast<bool>(tile_W); }
-        /// NacResidual only: antisymmetric transition density contracted with
-        /// the ket half-derivative overlap <mu|nabla nu>.
+        /// Nac only: (E_J - E_I) times the antisymmetric transition density, contracted
+        /// with the ket half-derivative overlap <mu|nabla nu>.
         SharedMatrix W_anti_ao;
         /// XC energy term of channel (C), sum_L C_eff[L] dE_xc[rho_L]/dR, from the pattern
         /// sweep's energy gradients over the target's coefficient record (null without XC):
@@ -438,8 +437,8 @@ class REKS : public HF {
     /// finished run: M (n_b x n_b), M[a][b] = <E_a, K E_b>, and m (1 x n_b), m[b] = <D_pol, K E_b>.
     [[nodiscard]] std::map<std::string, SharedMatrix> env_span_kernel() const;
     /// Diagnostic: the relaxed one-electron densities (AO) of the finished response's sweep targets, keys
-    /// "STATE <cassette> <root>", "NAC MODEL <cassette> <I> <J>", "NAC RESIDUAL <cassette> <I> <J>" (a NAC model
-    /// density is that of the numerator N_IJ, before the 1 / (E_J - E_I) scale).
+    /// "STATE <cassette> <root>", "NAC <cassette> <I> <J>" (a NAC density is that of the numerator
+    /// h_IJ = (E_J - E_I) d_IJ, before the 1 / (E_J - E_I) scale).
     [[nodiscard]] std::map<std::string, SharedMatrix> response_densities() const;
 
     /// Input check of the environment terms against the ordered REKS paths (no frame evaluated);
@@ -557,8 +556,8 @@ class REKS : public HF {
     /// surface; it does not order the response.
     [[nodiscard]] bool response_ordered() const;
 
-    /// Nuclear-sweep targets of the SI deck: the ordered state targets, then each
-    /// NAC pair's residual, then each pair's model column. Throws when no
+    /// Nuclear-sweep targets of the SI deck: the ordered state targets, then one
+    /// coupling column per NAC pair (numerator h_IJ = (E_J - E_I) d_IJ). Throws when no
     /// response was run (no deck, or no derivative ordered).
     const std::vector<SweepTarget>& sweep_targets() const;
     /// Iterations of the Z-vector solve behind sweep_targets(); 0 before it runs.

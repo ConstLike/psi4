@@ -1,10 +1,9 @@
-#! SI-REKS nonadiabatic couplings: H4 (4,4) residual/model/d_full, H2O (4,4) translational sum rule, ethylene (2,2) MECI CI topography, reversed NAC pair.
+#! SI-REKS nonadiabatic couplings: H4 (4,4) d_full, H2O (4,4) translational sum rule, ethylene (2,2) MECI CI topography, reversed NAC pair.
 
 import numpy as np
 
-# H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,1]], pair (0,1): residual, model,
-# d_full = model + residual. References FD-verified (wavefunction overlap, z of every atom):
-# d_full to 2.5e-5, model to 1.3e-5.
+# H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,1]], pair (0,1): d_full. Reference FD-verified
+# (wavefunction overlap, z of every atom) to 2.5e-5.
 psi4.core.clean_options()
 
 molecule h4 {
@@ -47,25 +46,16 @@ set {
 grad, wfn = gradient('hf', dertype=1, return_wfn=True)
 
 ce = 0
-resid = np.asarray(wfn.array_variable(f"SSR NAC RESIDUAL 0 1 CASSETTE {ce}"))
-model = np.asarray(wfn.array_variable(f"SSR NAC MODEL 0 1 CASSETTE {ce}"))
 dfull = np.asarray(wfn.array_variable(f"SSR NAC 0 1 CASSETTE {ce}"))
 
 # z-components; x, y vanish on the chain axis.  #TEST
-REF_RESID = [+0.0550073059, -0.1771174775, +0.2370761294, -0.1149659577]  #TEST
-REF_MODEL = [+0.0717472196, -0.1761780444, +0.2149633197, -0.1105324949]  #TEST
 REF_DFULL = [+0.1267545347, -0.3532955042, +0.4520393719, -0.2254984024]  #TEST
 
 ATOL = 1.0e-5
 for a in range(4):  #TEST
-    compare_values(REF_RESID[a], resid[a, 2], ATOL, f"NAC residual a{a}_z")  #TEST
-    compare_values(REF_MODEL[a], model[a, 2], ATOL, f"NAC model a{a}_z")     #TEST
     compare_values(REF_DFULL[a], dfull[a, 2], ATOL, f"NAC d_full a{a}_z")    #TEST
-    compare_values(0.0, resid[a, 0], ATOL, f"NAC residual a{a}_x zero")      #TEST
-    compare_values(0.0, resid[a, 1], ATOL, f"NAC residual a{a}_y zero")      #TEST
-
-compare_values(0.0, float(np.max(np.abs(dfull - model - resid))), 1.0e-9,  #TEST
-               "d_full == model + residual")  #TEST
+    compare_values(0.0, dfull[a, 0], ATOL, f"NAC d_full a{a}_x zero")      #TEST
+    compare_values(0.0, dfull[a, 1], ATOL, f"NAC d_full a{a}_y zero")      #TEST
 
 # H2O, DF BHHLYP/6-31G(d), SI-REKS(4,4): sum_A d_A^01 = -<S0| sum_i nabla_i |S1> = -p_01.
 psi4.core.clean_options()
@@ -232,9 +222,10 @@ compare_arrays(s * pair[0][3], pair[1][3], 9, "reversed pair: h~_10 = s h~_01") 
 
 # Planar Cs ethylene (C-C 1.8 A, one H per carbon displaced in plane), PK BHHLYP/6-31G, SI-REKS(2,2)
 # PPS1/OSS1/DES1 from an ROHF seed with the pi window: pi and pi* share a'', so the PPS-OSS and
-# OSS-DES couplings and their XC derivatives are nonzero. Model and residual of d01, d12 at C2 z,
-# H3 x, H3 z; references FD-verified (wavefunction overlap) to 1e-6. Each pair is aligned to its
-# reference by one overall sign (the S_I phases are free per run).
+# OSS-DES couplings and their XC derivatives are nonzero. d01, d12 at C2 z, H3 x, H3 z; each reference is
+# the sum of its Hellmann-Feynman part c_I^T (dH - E_J dS) c_J / (E_J - E_I) and its configuration-function
+# part, each FD-verified (wavefunction overlap) to 1e-6. Each pair is aligned to its reference by one
+# overall sign (the S_I phases are free per run).
 psi4.core.clean()
 psi4.core.clean_options()
 
@@ -265,13 +256,10 @@ _, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, restart_file="reks_
 
 # (C2 z, H3 x, H3 z)  #TEST
 REF_CS = {  #TEST
-    "0 1": {"NAC MODEL": [+0.0989887060, +0.0105841396, -0.0418393664],  #TEST
-            "NAC RESIDUAL": [-0.2365842813, -0.0132555126, +0.0485074283]},  #TEST
-    "1 2": {"NAC MODEL": [+0.8314986163, +0.0707762404, -0.2659635177],  #TEST
-            "NAC RESIDUAL": [+0.1020805364, +0.0053547453, -0.0195951047]},  #TEST
+    "0 1": [-0.1375955753, -0.0026713730, +0.0066680619],  #TEST
+    "1 2": [+0.9335791527, +0.0761309857, -0.2855586224],  #TEST
 }  #TEST
-for p, refs in REF_CS.items():  #TEST
-    pick = {k: np.asarray(wfn.array_variable(f"SSR {k} {p} CASSETTE 0"))[[1, 2, 2], [2, 0, 2]] for k in refs}  #TEST
-    sgn = np.sign(pick["NAC MODEL"] @ np.asarray(refs["NAC MODEL"]))  #TEST
-    for k, ref in refs.items():  #TEST
-        compare_arrays(np.asarray(ref), sgn * pick[k], 1.0e-5, f"C2H4 Cs BHHLYP {k} {p}")  #TEST
+for p, ref in REF_CS.items():  #TEST
+    pick = np.asarray(wfn.array_variable(f"SSR NAC {p} CASSETTE 0"))[[1, 2, 2], [2, 0, 2]]  #TEST
+    sgn = np.sign(pick @ np.asarray(ref))  #TEST
+    compare_arrays(np.asarray(ref), sgn * pick, 1.0e-5, f"C2H4 Cs BHHLYP NAC {p}")  #TEST

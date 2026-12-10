@@ -2101,10 +2101,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             collapse to the first listing; the reverse coupling is minus the
             computed one. Each pair (I, J) publishes (e = the printed cassette
             index K) the natom x 3 arrays (1/bohr)
-            "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (model + residual;
-            its sign follows the SI eigenvector phases),
-            "SSR NAC MODEL I J CASSETTE e" (Hellmann-Feynman part) and
-            "SSR NAC RESIDUAL I J CASSETTE e", and the root gradients
+            "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (its sign follows
+            the SI eigenvector phases), and the root gradients
             "SSR ROOT I GRADIENT CASSETTE e", "SSR ROOT J GRADIENT CASSETTE e"
             (Eh/bohr). From these the conical-intersection topography is
             evaluated (Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022,
