@@ -607,6 +607,10 @@ class REKS : public HF {
     /// empty below reports(2).
     std::string response_header(const reks::studio::grad::GradDeck& deck,
                                 bool gradient_follows) const;
+    /// Block of the first-order SCF-convergence errors of the deck's state energies (error[t] of
+    /// state target t, Eh) and of the gaps of its NAC pairs, in eV; g_rms = |g|_F / nmo.
+    std::string target_scf_error_report(const reks::studio::grad::GradDeck& deck, const std::vector<double>& error,
+                                        double g_rms) const;
 
     /// Packed by the response run of a gradient deck, which always carries a
     /// swept target, so empty means "no gradient response was run".

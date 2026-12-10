@@ -5804,6 +5804,59 @@ std::string REKS::references_block(bool nac) const {
     return buf;
 }
 
+std::string REKS::target_scf_error_report(const reks::studio::grad::GradDeck& deck,
+                                          const std::vector<double>& error, double g_rms) const {
+    auto err = [](double x_eh) {
+        if (std::abs(x_eh) < 5e-16) return std::string("0.00e+00");
+        std::string s;
+        reks::report::append_printf(s, "%+.2e", x_eh * pc_hartree2ev);
+        return s;
+    };
+    auto error_of = [&](int cassette, int root) {
+        for (size_t t = 0; t < deck.targets.size(); ++t)
+            if (deck.targets[t].cassette == cassette && deck.targets[t].root == root) return error[t];
+        return 0.0;
+    };
+    // Header, rule, rows, rule; rules as wide as the widest line.
+    auto append_table = [](std::string& buf, const std::string& head, const std::string& rows) {
+        const std::string rule = reks::report::fitted_rule(head + rows);
+        buf += head + rule + rows + rule;
+    };
+    std::string buf = "\n  ==> CP-REKS: SCF convergence error of the target energies <==\n\n";
+    std::string head, rows;
+    reks::report::append_printf(head, "      %-10s%8s%16s\n", "State", "Cassette", "E error [eV]");
+    for (size_t t = 0; t < deck.targets.size(); ++t) {
+        const auto& tg = deck.targets[t];
+        reks::report::append_printf(
+            rows, "      %-10s%8d%16s\n",
+            reks::report::state_label(cassette_spin2(si_cassettes_[tg.cassette]), tg.root, tg.cassette).c_str(),
+            tg.cassette, err(error[t]).c_str());
+    }
+    append_table(buf, head, rows);
+    if (!deck.nac_pairs.empty()) {
+        std::string pair_head, pair_rows;
+        reks::report::append_printf(pair_head, "      %-10s%8s%12s%18s\n", "Pair", "Cassette", "Gap [eV]",
+                                    "Gap error [eV]");
+        for (const auto& pr : deck.nac_pairs)
+            reks::report::append_printf(
+                pair_rows, "      %-10s%8d%12.3f%18s\n",
+                reks::report::nac_label(cassette_spin2(si_cassettes_[pr.cassette]), pr.I, pr.J, pr.cassette).c_str(),
+                pr.cassette, (pr.E_J - pr.E_I) * pc_hartree2ev,
+                err(error_of(pr.cassette, pr.J) - error_of(pr.cassette, pr.I)).c_str());
+        buf.push_back('\n');
+        append_table(buf, pair_head, pair_rows);
+    }
+    std::string legend;
+    reks::report::append_printf(legend,
+                                "E error = E - E(stationary SA-REKS orbitals) = -Z.g to first order; Z: CP-REKS "
+                                "solution of the state,\ng: SA-REKS orbital gradient at the returned orbitals, "
+                                "|g|_F/nmo = %.1e.",
+                                g_rms);
+    if (!deck.nac_pairs.empty()) legend += "\nGap error of pair I/J = E error(J) - E error(I).";
+    reks::report::append_legend(buf, legend);
+    return buf;
+}
+
 std::string REKS::response_header(const reks::studio::grad::GradDeck& deck,
                                   bool gradient_follows) const {
     if (!reports(2)) return "";
@@ -6208,6 +6261,22 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         reports(4) ? 1 : 0, zvector_header, target_labels, env_kernel.get());
     _ss_gst.release();
     zvector_rounds_ = sols.empty() ? 0 : sols.front().solve_rounds;
+    if (reports(1)) {
+        // E - E(stationary SA-REKS orbitals) = -Z . g to first order per state target,
+        // g_pq = -2 (F_gen[p][q] - F_gen[q][p]) over the rotation space of Z.
+        auto F_gen = build_generalized_fock();
+        double** F = F_gen->pointer(0);
+        std::vector<double> g(rot.n());
+        for (int k = 0; k < rot.n(); ++k) {
+            const auto [p, q] = rot.pairs[k];
+            g[k] = -2.0 * (F[p][q] - F[q][p]);
+        }
+        std::vector<double> error(n_state_targets);
+        for (size_t t = 0; t < n_state_targets; ++t)
+            error[t] = -std::inner_product(g.begin(), g.end(), sols[t].Z.begin(), 0.0);
+        const double g_rms = std::sqrt(std::inner_product(g.begin(), g.end(), g.begin(), 0.0)) / nmopi_[0];
+        outfile->Printf("%s", target_scf_error_report(deck, error, g_rms).c_str());
+    }
     aeff.release_polarizer_rows();
     if (state_pol && reports(2)) {
         long long applies = 0;
