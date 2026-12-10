@@ -31,6 +31,9 @@
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/process.h"
 
+#include <algorithm>
+#include <limits>
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -145,10 +148,25 @@ std::uint64_t rss_now() {
 #endif
 }
 
+namespace {
+std::uint64_t base_bytes = std::numeric_limits<std::uint64_t>::max();
+std::uint64_t heap_base_bytes = std::numeric_limits<std::uint64_t>::max();
+}  // namespace
+
+void mark_process_base() {
+    base_bytes = std::min(base_bytes, rss_now());
+    heap_base_bytes = std::min(heap_base_bytes, heap_in_use());
+}
+
+std::uint64_t process_base() { return base_bytes; }
+
 std::int64_t free_doubles() {
     const double safety = Process::environment.options.get_double("SCF_MEM_SAFETY_FACTOR");
     const auto limit = static_cast<std::int64_t>(safety * static_cast<double>(Process::environment.get_memory()));
-    return (limit - static_cast<std::int64_t>(rss_now())) / static_cast<std::int64_t>(sizeof(double));
+    const std::uint64_t rss = rss_now();
+    const std::uint64_t heap = heap_in_use();
+    const std::uint64_t used = std::max(rss - std::min(rss, base_bytes), heap - std::min(heap, heap_base_bytes));
+    return (limit - static_cast<std::int64_t>(used)) / static_cast<std::int64_t>(sizeof(double));
 }
 
 std::uint64_t rss_peak() {

@@ -41,10 +41,18 @@ namespace reks {
 /// footprint (resident + compressed), which page compression cannot shrink;
 /// Linux: the resident set.
 std::uint64_t rss_now();
-/// Doubles free now: SCF_MEM_SAFETY_FACTOR of the memory limit less rss_now(), in units of
-/// sizeof(double); negative when the process is over that share.
+/// base = min(base, rss_now()), heap_base = min(heap_base, heap_in_use()) over all marks;
+/// the minima approximate the footprint and heap outside the major data structures
+/// (interpreter, libraries, allocator retention).
+void mark_process_base();
+/// base of mark_process_base(), bytes; UINT64_MAX before the first mark.
+std::uint64_t process_base();
+/// Free memory in units of sizeof(double); negative when over the limit:
+///   free = SCF_MEM_SAFETY_FACTOR * memory - max(rss_now() - base, heap_in_use() - heap_base)
+/// The footprint term misses untouched allocated pages and freed pages the allocator reuses;
+/// the heap term covers them.
 std::int64_t free_doubles();
-/// Process high-water mark of the same quantity, bytes.
+/// Process high-water mark of the footprint, bytes.
 std::uint64_t rss_peak();
 /// Bytes the program currently holds from malloc (allocated, not freed); 0 when
 /// unavailable. Unlike the footprint it does not depend on when the allocator

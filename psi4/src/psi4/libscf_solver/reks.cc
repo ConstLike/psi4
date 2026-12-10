@@ -2356,6 +2356,7 @@ void REKS::build_fon_blocks() {
 // One-shot setup: reads REKS options, builds the (N,M) catalog/cassette pool and
 // run-sector partition, allocates REKS matrices, and configures the FON/DIIS/TRAH solvers.
 void REKS::reks_common_init() {
+    reks::mark_process_base();
     catalog_io_init_ = reks::studio::catalog_io_totals();
     Fa_ = SharedMatrix(factory_->create_matrix("F"));
     Ca_ = SharedMatrix(factory_->create_matrix("MO coefficients (C)"));
@@ -8485,8 +8486,8 @@ void REKS::log_scf_summary_() const {
     outfile->Printf("\n");
     log_jk_xc_summary_("SCF SUMMARY", scf_total_times_, scf_total);
     log_mo_sweep_split(ms_xc_.get(), "SCF SUMMARY");
-    outfile->Printf("[MEM] SCF SUMMARY  rss=%.1fMiB  peak=%.1fMiB\n",
-                    mib(reks::rss_now()), mib(reks::rss_peak()));
+    outfile->Printf("[MEM] SCF SUMMARY  rss=%.1fMiB  peak=%.1fMiB  base=%.1fMiB\n",
+                    mib(reks::rss_now()), mib(reks::rss_peak()), mib(reks::process_base()));
 }
 
 void REKS::begin_post_scf_() const {

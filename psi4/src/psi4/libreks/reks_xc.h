@@ -229,8 +229,8 @@ struct GradientTarget {
     const double* integrand = nullptr;
 };
 
-/// Budgets of a pattern sweep from the free memory at call time (the memory limit less
-/// the resident set), in doubles: the memo up to half of it, the per-thread key tables of
+/// Budgets of a pattern sweep from the free memory at call time (reks::free_doubles()),
+/// in doubles: the memo up to half of it, the per-thread key tables of
 /// MicrostateXC::compute_patterns up to a sixteenth.
 struct SweepBudget {
     size_t memo_doubles = 0;

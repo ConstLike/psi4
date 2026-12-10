@@ -51,7 +51,6 @@
 #include "psi4/liboptions/liboptions.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libpsi4util/libpsi4util.h"
-#include "psi4/libpsi4util/process.h"
 #include "psi4/libqt/qt.h"
 #include "psi4/psi4-dec.h"
 
@@ -1039,12 +1038,10 @@ void PatternGradient::combine(const std::vector<std::pair<int, double>>& coef, S
 }
 
 SweepBudget sweep_budget() {
-    const uint64_t mem_limit = Process::environment.get_memory();
-    const uint64_t used = reks::rss_now();
-    const uint64_t free_bytes = mem_limit > used ? mem_limit - used : 0;
+    const size_t free = static_cast<size_t>(std::max<std::int64_t>(0, reks::free_doubles()));
     SweepBudget b;
-    b.memo_doubles = free_bytes / 16;
-    b.key_doubles = free_bytes / 128;
+    b.memo_doubles = free / 2;
+    b.key_doubles = free / 16;
     return b;
 }
 
