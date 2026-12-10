@@ -1355,21 +1355,11 @@ void register_nto_wfn_variables(Wavefunction& wfn, int K, int s, const StateNTO&
 }
 
 void print_state_natural(const PropertyContext& ctx, const StateNaturalOrbitals& nos, int K,
-                         const studio::Cassette& cassette, const SIResult& sir,
-                         const rdm::DiabaticRdm& rho_diab, int n_print) {
-    // n_rep (nos.n_states) bounds the state axis; n_cfg (sir.n_states) is the
-    // independent config axis.
+                         const studio::Cassette& cassette, int n_print) {
     const int n_rep = nos.n_states;
-    const int n_cfg = sir.n_states;   // config-space dimension; stride of coeffs
     const int N    = nos.n_active;
     if (n_rep < 1 || N < 1) return;
     const int spin2 = cassette_spin2(ctx, cassette);
-
-    const std::vector<int>& slice_K = cassette.K_indices;
-    auto slice_name = [&](int J) -> std::string {
-        const int idx = (static_cast<int>(slice_K.size()) == n_cfg) ? slice_K[J] : J;
-        return reks::report::si_config_name(ctx.frame.sa_cassette, idx);
-    };
 
     // Natural orbital a (descending occupation, NO a+1) = column a of the state's block, over
     // the active MOs p = a, b, ... Rows are ordered so the dominant coefficients sit on the
@@ -1413,49 +1403,6 @@ void print_state_natural(const PropertyContext& ctx, const StateNaturalOrbitals&
     buf.push_back('\n');
     reks::report::append_legend(buf, "occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.");
     print_text(buf);
-
-    if (reports(5)) {
-        outfile->Printf("\n  [DEBUG rho^(k) before diag, K=%d]\n", K);
-        for (int k = 0; k < n_rep; ++k) {
-            outfile->Printf("    state %2d:\n", k);
-            for (int p = 0; p < N; ++p) {
-                outfile->Printf("     ");
-                for (int q = 0; q < N; ++q) {
-                    outfile->Printf(" %+12.8f",
-                                    nos.rdm[k * N * N + p * N + q]);
-                }
-                outfile->Printf("\n");
-            }
-        }
-
-        // CSR row entries are sorted ascending in (L, pq): each block is the contiguous
-        // run of equal L, in J order. Unbuilt for catalogs without a diabatic RDM.
-        outfile->Printf("\n  [DEBUG diabatic rho^(IJ), nonzero blocks, K=%d]\n", K);
-        const size_t N2 = static_cast<size_t>(N) * N;
-        std::vector<double> blk(N2);
-        for (int I = 0; I < rho_diab.n_si; ++I) {
-            size_t z = rho_diab.row_ptr[I];
-            while (z < rho_diab.row_ptr[I + 1]) {
-                const int J = rho_diab.col_L[z];
-                std::fill(blk.begin(), blk.end(), 0.0);
-                double bmax = 0.0;
-                for (; z < rho_diab.row_ptr[I + 1] && rho_diab.col_L[z] == J; ++z) {
-                    blk[rho_diab.col_pq[z]] = rho_diab.val[z];
-                    bmax = std::max(bmax, std::abs(rho_diab.val[z]));
-                }
-                if (bmax < 1.0e-14) continue;
-                outfile->Printf("    rho^[%s,%s]:\n",
-                                slice_name(I).c_str(), slice_name(J).c_str());
-                for (int p = 0; p < N; ++p) {
-                    outfile->Printf("     ");
-                    for (int q = 0; q < N; ++q) {
-                        outfile->Printf(" %+12.8f", blk[p * N + q]);
-                    }
-                    outfile->Printf("\n");
-                }
-            }
-        }
-    }
 
     if (!reports(4)) return;
     // Integrity: trace = n_act_e, asym ~ 1e-14, occ in [0,2].

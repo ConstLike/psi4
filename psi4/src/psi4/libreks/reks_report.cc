@@ -2128,20 +2128,6 @@ void fill_fon_columns(const studio::Cassette& cass, const studio::FonFamilies& f
     }
 }
 
-namespace {
-
-// MO window [lo, hi] = active span [act_min, act_max] widened by 4 on each side, clipped to [0, nmo).
-struct MoWindow {
-    int act_min, act_max, lo, hi;
-};
-
-MoWindow active_mo_window(const std::vector<int>& active, int nmo) {
-    const auto [mn, mx] = std::minmax_element(active.begin(), active.end());
-    return {*mn, *mx, std::max(0, *mn - 4), std::min(nmo - 1, *mx + 4)};
-}
-
-}  // namespace
-
 void print_mo_consistency(const ReportFrame& frame) {
     if (!frame.reel.Ca_fock_transform) return;
 
@@ -2150,7 +2136,11 @@ void print_mo_consistency(const ReportFrame& frame) {
     double** Cp = frame.Ca->pointer(0);
     double** Cp_fock = frame.reel.Ca_fock_transform->pointer(0);
 
-    const auto [act_min, act_max, mo_lo, mo_hi] = active_mo_window(frame.active, nmo);
+    // MO window = active span [act_min, act_max] widened by 4 on each side, clipped to [0, nmo).
+    const auto [mn, mx] = std::minmax_element(frame.active.begin(), frame.active.end());
+    const int act_min = *mn, act_max = *mx;
+    const int mo_lo = std::max(0, act_min - 4);
+    const int mo_hi = std::min(nmo - 1, act_max + 4);
     const int nshow = mo_hi - mo_lo + 1;
 
     outfile->Printf("\n  [MO-CONSISTENCY] Ca_ (post form_C) vs reel_.Ca_fock_transform (used for F_MO / SI):\n");
@@ -2172,37 +2162,6 @@ void print_mo_consistency(const ReportFrame& frame) {
         for (int j = 0; j < nshow; ++j) {
             int mo_j = mo_lo + j;
             outfile->Printf("   %+7.4f   %+7.4f", Cp[mu][mo_j], Cp_fock[mu][mo_j]);
-        }
-        outfile->Printf("\n");
-    }
-}
-
-void print_f_reks_mo_debug(const ReportFrame& frame) {
-    if (!frame.reel.F_reks_MO) return;
-
-    const int nmo = frame.reel.F_reks_MO->ncol();
-    double** Fp = frame.reel.F_reks_MO->pointer(0);
-
-    const auto [act_min, act_max, mo_lo, mo_hi] = active_mo_window(frame.active, nmo);
-    const int nshow = mo_hi - mo_lo + 1;
-
-    outfile->Printf("\n  [F_REKS_MO] SA coupling Fock in MO basis\n");
-
-    outfile->Printf("%21s", "");
-    for (int j = 0; j < nshow; ++j) {
-        int mo_j = mo_lo + j;
-        const char* tag = (mo_j < act_min) ? "core" : (mo_j > act_max ? "virt" : "act ");
-        outfile->Printf("  %s[%4d]", tag, mo_j);
-    }
-    outfile->Printf("\n");
-
-    for (int i = 0; i < nshow; ++i) {
-        int mo_i = mo_lo + i;
-        const char* tag = (mo_i < act_min) ? "core" : (mo_i > act_max ? "virt" : "act ");
-        outfile->Printf("           %s[%4d]", tag, mo_i);
-        for (int j = 0; j < nshow; ++j) {
-            int mo_j = mo_lo + j;
-            outfile->Printf("   %+9.5f", Fp[mo_i][mo_j]);
         }
         outfile->Printf("\n");
     }

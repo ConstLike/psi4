@@ -293,11 +293,10 @@ void print_state_nto(const PropertyContext& ctx, const StateNTO& nto,
                      const std::vector<pop::ExcitonDescriptors>& exc,
                      const studio::Cassette& cassette, int n_print);
 
-/// Natural occupations and orbitals of the first n_print states; the state 1-RDMs
-/// (level 5) and the integrity block (level 4) as debug output.
+/// Natural occupations and orbitals of the first n_print states; the integrity block of the
+/// state 1-RDMs at level 4.
 void print_state_natural(const PropertyContext& ctx, const StateNaturalOrbitals& nos, int K,
-                         const studio::Cassette& cassette, const SIResult& sir,
-                         const rdm::DiabaticRdm& rho_diab, int n_print);
+                         const studio::Cassette& cassette, int n_print);
 
 /// Radical indices of the first n_print states; atomic unpaired populations are
 /// exported only.

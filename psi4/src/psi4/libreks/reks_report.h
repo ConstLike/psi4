@@ -118,9 +118,6 @@ void fill_fon_columns(const studio::Cassette& cass, const studio::FonFamilies& f
 /// MO-consistency block: Ca vs reel.Ca_fock_transform in a window around the active orbitals.
 void print_mo_consistency(const ReportFrame& frame);
 
-/// F_REKS_MO block in a window around the active orbitals (off-diag occ/act -> 0 at convergence).
-void print_f_reks_mo_debug(const ReportFrame& frame);
-
 /// Pre-diagonalization SI Hamiltonian and overlap matrices of `cassette`.
 void print_si_hamiltonian_overlap(const ReportFrame& frame, const studio::Cassette& cassette,
                                   const reks::SIResult& sir);

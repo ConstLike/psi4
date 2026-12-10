@@ -1430,7 +1430,6 @@ void REKS::finalize() {
                     reks::report::print_mo_consistency(frame);
                     mo_consistency_printed = true;
                 }
-                if (reports(5)) reks::report::print_f_reks_mo_debug(frame);
 
                 const int n_print = sir.n_print;
                 rp::print_si_block_header(pctx, cassette, si_cassette_pos);
@@ -1449,8 +1448,7 @@ void REKS::finalize() {
                                                      cassette_spin2(cassette), e_ref);
                 if (sir.n_vec > 0) mark_printed(rp::kPrintedChirgwinCoulson);
                 if (tasks.wants(an::kNoOccupations))
-                    rp::print_state_natural(pctx, nos, si_cassette_pos, cassette, sir, rho_diab,
-                                            n_print);
+                    rp::print_state_natural(pctx, nos, si_cassette_pos, cassette, n_print);
                 rp::print_state_transitions(pctx, props, cassette, sir, n_print);
                 if (tasks.wants(an::kRadical)) rp::print_state_radical(pctx, rad, cassette, n_print);
                 rp::print_state_populations(pctx, props, cassette, sir.n_prop, n_print);
