@@ -312,6 +312,7 @@ psi4.core.revoke_global_option_changed("SI_REKS_GRAD")
 psi4.core.revoke_global_option_changed("SI_REKS_NAC")
 psi4.core.revoke_global_option_changed("SI_REKS_STORE_STATES")
 set si_reks_print_states 5
+set si_reks_analysis ["all"]
 e_full, wfn7 = energy('bhhlyp', return_wfn=True)
 
 set si_reks_analysis []

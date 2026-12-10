@@ -286,15 +286,24 @@ std::string cassette_suffix(int K, int n_cassettes) {
     return n_cassettes > 1 ? ", cassette " + std::to_string(K) : std::string();
 }
 
+// Indices j by descending |w_j|: the `count` largest with |w_j| >= floor, then every further one with
+// |w_j| > cut.
 std::vector<int> leading_configurations(const double* w, int n, int count, double floor, double cut) {
-    std::vector<int> order(n);
-    std::iota(order.begin(), order.end(), 0);
+    std::vector<int> order;
+    for (int j = 0; j < n; ++j)
+        if (std::abs(w[j]) >= floor) order.push_back(j);
     std::stable_sort(order.begin(), order.end(),
                      [&](int a, int b) { return std::abs(w[a]) > std::abs(w[b]); });
-    int m = 0;
-    while (m < n && std::abs(w[order[m]]) >= floor && (m < count || std::abs(w[order[m]]) > cut)) ++m;
+    size_t m = 0;
+    while (m < order.size() && (m < static_cast<size_t>(count) || std::abs(w[order[m]]) > cut)) ++m;
     order.resize(m);
     return order;
+}
+
+std::string leading_rule_text(int count, double floor_pct, double cut_pct) {
+    std::string s;
+    append_printf(s, "the %d largest |w_j| >= %g %%, then every further |w_j| > %g %%", count, floor_pct, cut_pct);
+    return s;
 }
 
 void strip_negative_zeros(std::string& text) {
@@ -652,8 +661,18 @@ int overlapping_pairs(const reks::BlockedMatrix& S) {
     return n;
 }
 
-}  // namespace
+/// Label of active orbital p: MO active_mo_indices[p] (0-based) printed 1-based with irrep "A"
+/// (REKS forces C1), then its active letter: "8A(b)".
+std::string active_mo_label(const std::vector<int>& active_mo_indices, int p) {
+    return std::to_string(active_mo_indices[p] + 1) + "A(" + orbital_label(p) + ")";
+}
 
+/// Orbital transitions of config K of cassette c relative to all pairs Phi_0, read off its
+/// displayed catalog definition; active orbital p labelled by active_mo_label. Per non-Phi_0
+/// pair (p,q), joined by ", ":
+///   Phi_1, Phi_To/Tp/Tm -> "8A(b)->10A(d)",  Phi_2 -> "8A(b),8A(b)->10A(d),10A(d)".
+/// "" for an all-Phi_0 config, a combination of pair products, a config without a catalog
+/// definition, or a definition not of this form.
 std::string config_excitation(const studio::Cassette& c, int K,
                               const std::vector<int>& active_mo_indices) {
     const std::string def = untagged_def(c, K);
@@ -662,7 +681,7 @@ std::string config_excitation(const studio::Cassette& c, int K,
     auto mo = [&](char letter) -> std::string {
         const int p = letter - 'a';
         if (p < 0 || p >= n_act) return "";
-        return std::to_string(active_mo_indices[p] + 1) + "A";
+        return active_mo_label(active_mo_indices, p);
     };
     std::string out;
     const std::string key = "Phi_";
@@ -706,6 +725,74 @@ std::string config_excitation(const studio::Cassette& c, int K,
         else
             return "";
         out += (out.empty() ? "" : ", ") + unit;
+    }
+    return out;
+}
+
+/// Active-orbital content of configuration K of cassette c when its catalog definition is a
+/// combination of pair products (config_excitation covers the single products): the pairs of
+/// one pairing scheme, the scheme of the geminals whose FONs K reads (scheme 0 when it reads
+/// none). A read geminal (p,q) is closed shell: Phi_0 (nothing printed) or, for a DES type,
+/// Phi_2 "p,p->q,q"; every other pair of the scheme is a triplet pair "p->q".
+/// Active orbital p labelled by active_mo_label. "" unless every pair has two orbitals, the
+/// name has no open-shell singlet pair and 2 x (triplet pairs) = spin2.
+std::string combination_excitation(const studio::Cassette& c, int K, int spin2,
+                                   const std::vector<int>& active_mo_indices) {
+    const char* def = c.config_definition(K);
+    if (def == nullptr || std::string(def).compare(0, 2, "A[") == 0) return "";
+    const std::string name = si_config_name(c, K);
+    if (name.find("OSS") != std::string::npos) return "";
+    const studio::GeminalTemplate* tpl = c.geminal_templates();
+    if (tpl == nullptr) return "";
+    const studio::ConfigDepView dep = c.config_dep(K);
+    std::vector<int> closed;
+    for (int gen = 0; gen < studio::kMaxGen; ++gen)
+        for (int g : dep.geminal_reads[gen])
+            if (std::find(closed.begin(), closed.end(), g) == closed.end()) closed.push_back(g);
+    const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
+    for (int g : closed)
+        if (tpl[g].scheme != scheme) return "";
+    const int n_act = static_cast<int>(active_mo_indices.size());
+    auto mo = [&](int p) { return active_mo_label(active_mo_indices, p); };
+    const bool excited = name.find("DES") != std::string::npos;
+    std::string doubles, triplets;
+    int n_triplet = 0;
+    for (int g = 0; g < c.n_geminals(); ++g) {
+        if (tpl[g].scheme != scheme) continue;
+        if (tpl[g].orb_n != 2) return "";
+        const int p = c.geminal_orbital(g, 0);
+        const int q = c.geminal_orbital(g, 1);
+        if (p < 0 || q < 0 || p >= n_act || q >= n_act) return "";
+        if (std::find(closed.begin(), closed.end(), g) != closed.end()) {
+            if (excited)
+                doubles += (doubles.empty() ? "" : ", ") + mo(p) + "," + mo(p) + "->" + mo(q) +
+                           "," + mo(q);
+        } else {
+            triplets += (triplets.empty() ? "" : ", ") + mo(p) + "->" + mo(q);
+            ++n_triplet;
+        }
+    }
+    if (n_triplet == 0 || 2 * n_triplet != spin2) return "";
+    return doubles + (doubles.empty() ? "" : ", ") + triplets;
+}
+
+/// Orbital transitions of config K (spin 2S = spin2): config_excitation, else combination_excitation.
+std::string config_transition(const studio::Cassette& c, int K, int spin2,
+                              const std::vector<int>& active_mo_indices) {
+    const std::string exc = config_excitation(c, K, active_mo_indices);
+    return exc.empty() ? combination_excitation(c, K, spin2, active_mo_indices) : exc;
+}
+
+}  // namespace
+
+std::string leading_configs_text(const studio::Cassette& c, const std::vector<int>& order, const double* w,
+                                 int spin2, const std::vector<int>& active_mo_indices) {
+    std::string out;
+    for (int j : order) {
+        const int K = c.K_indices[j];
+        append_printf(out, "%s%s(%.1f)", out.empty() ? "" : "; ", si_config_name(c, K).c_str(), 100.0 * w[j]);
+        const std::string transition = config_transition(c, K, spin2, active_mo_indices);
+        if (!transition.empty()) out += " " + transition;
     }
     return out;
 }
@@ -756,11 +843,9 @@ void print_studio_setup(const studio::Cassette& sa, int spin, int n_core,
     }
     put("      %-22s%d electrons in %d orbitals, %d doubly occupied core orbitals\n",
         "Active space", N, M, n_core);
-    // 1-based MO index + irrep ("A": REKS forces C1), then the active-orbital letter.
     std::string mos;
     for (size_t i = 0; i < active_mo_indices.size(); ++i)
-        mos += (i ? ", " : "") + std::to_string(active_mo_indices[i] + 1) + "A(" +
-               orbital_label(static_cast<int>(i)) + ")";
+        mos += (i ? ", " : "") + active_mo_label(active_mo_indices, static_cast<int>(i));
     put("      %-22s%s\n", "Active MO indices", mos.c_str());
     for (const auto& [key, value] : solver) append_key_value(buf, key, value);
     outfile->Printf(buf);
@@ -785,7 +870,15 @@ void print_pairing_schemes(const studio::Cassette& sa, bool show_triplet) {
     std::sort(blocks.begin(), blocks.end());
     const bool any_hole = std::any_of(blocks.begin(), blocks.end(), [](const auto& b) { return b.second; });
     const bool any_electron = std::any_of(blocks.begin(), blocks.end(), [](const auto& b) { return !b.second; });
-    for (int s : scheme_order) {
+    // Above kFullListMaxActive: the first kSchemesListed schemes, "...", the last scheme.
+    const size_t n_scheme = scheme_order.size();
+    const bool cut = sa.n_active_orbitals() > kFullListMaxActive && n_scheme > kSchemesListed + 1;
+    for (size_t i = 0; i < n_scheme; ++i) {
+        if (cut && i >= kSchemesListed && i + 1 < n_scheme) {
+            if (i == kSchemesListed) outfile->Printf("      ...\n");
+            continue;
+        }
+        const int s = scheme_order[i];
         std::string gems;
         bool first = true;
         for (int g = 0; g < ng; ++g) {
@@ -1034,6 +1127,14 @@ void print_sa_energy_decomposition(const studio::Cassette&    sa_cassette,
     outfile->Printf(buf);
 }
 
+namespace {
+
+// SI pool tables: every config up to kFullListMaxActive active orbitals, above it the first
+// kPoolListPerType configs of each config type.
+constexpr int kPoolListPerType = 2;
+
+}  // namespace
+
 void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                    const std::vector<int>& print_order, const studio::Cassette& sa_cassette,
                    const std::vector<int>& sector_2S) {
@@ -1050,7 +1151,6 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                (c.store_states == 1 ? " state" : " states");
     };
 
-    // Cassette table.
     int w_spin = 4, w_method = 6;
     for (int e : print_order) {
         const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
@@ -1077,8 +1177,6 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                        "Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file "
                        "(SI_REKS_STORE_STATES).");
 
-    // Config tables: one name column for every cassette, each table ruled to its own rows; a
-    // config defined by an earlier cassette names that cassette.
     // FON set and pairing scheme of the geminals the energy of configuration K reads
     // (fon_channel_name: n0 = set n, scheme 0; "-" for none).
     auto fon_sets = [](const studio::Cassette& c, int K) {
@@ -1093,11 +1191,33 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
         }
         return s.empty() ? std::string("-") : s;
     };
+    // Configs listed per cassette in ascending K, thinned by type above kFullListMaxActive.
+    const bool by_type = sa_cassette.n_active_orbitals() > kFullListMaxActive;
+    std::vector<std::vector<int>> listed(print_order.size());
+    std::vector<int> n_types(print_order.size(), 0);
+    for (size_t o = 0; o < print_order.size(); ++o) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(print_order[o])];
+        std::vector<int> ks = c.K_indices;
+        std::sort(ks.begin(), ks.end());
+        if (!by_type) {
+            listed[o] = std::move(ks);
+            continue;
+        }
+        std::map<std::string, int> per_type;
+        for (int K : ks) {
+            const char* type = c.config_type_name(K);
+            int& n_of_type = per_type[type ? type : ""];
+            if (n_of_type++ < kPoolListPerType) listed[o].push_back(K);
+        }
+        n_types[o] = static_cast<int>(per_type.size());
+    }
+    // One name column for every cassette, each table ruled to its own rows; a config defined by an
+    // earlier cassette names that cassette.
     int wname = 6;  // at least as wide as the "Config" header
     int wset = 7;   // at least as wide as the "FON set" header
-    for (int e : print_order) {
-        const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
-        for (int K : c.K_indices) {
+    for (size_t o = 0; o < print_order.size(); ++o) {
+        const studio::Cassette& c = si_cassettes[static_cast<size_t>(print_order[o])];
+        for (int K : listed[o]) {
             wname = std::max(wname, static_cast<int>(si_config_name(c, K).size()));
             wset = std::max(wset, static_cast<int>(fon_sets(c, K).size()));
         }
@@ -1108,14 +1228,17 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
     std::string chead;
     append_printf(chead, "      %4s  %-*s  %-*s  %s\n", "Cat", wname, "Config", wset, "FON set",
                   "Definition");
-    for (int e : print_order) {
+    for (size_t o = 0; o < print_order.size(); ++o) {
+        const int e = print_order[o];
         const studio::Cassette& c = si_cassettes[static_cast<size_t>(e)];
         const int spin2 = spin_of(c);
         std::string title, cbody;
-        append_printf(title, "\n      Cassette %d, %s\n", e, spin_tag(spin2).c_str());
-        std::vector<int> ks = c.K_indices;
-        std::sort(ks.begin(), ks.end());
-        for (int K : ks) {
+        append_printf(title, "\n      Cassette %d, %s", e, spin_tag(spin2).c_str());
+        if (by_type)
+            append_printf(title, ": the first %d of each of %d config types, %zu of %zu configs", kPoolListPerType,
+                          n_types[o], listed[o].size(), c.K_indices.size());
+        title += "\n";
+        for (int K : listed[o]) {
             const std::string name = si_config_name(c, K);
             append_printf(cbody, "      %4d  %-*s  %-*s  ", K, wname, name.c_str(), wset,
                           fon_sets(c, K).c_str());
@@ -1137,6 +1260,11 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
         const std::string crule = fitted_rule(chead + bodies[i]);
         buf += titles[i] + chead + crule + bodies[i] + crule;
     }
+    if (by_type)
+        append_legend(buf, "Above " + std::to_string(kFullListMaxActive) +
+                               " active orbitals each cassette lists the first " + std::to_string(kPoolListPerType) +
+                               " configs of each config type;\nthe leading configs of each state carry their "
+                               "orbital transitions in the Adiabatic states and State summary tables.");
     outfile->Printf(buf);
 }
 
@@ -1397,8 +1525,13 @@ void print_si_eigenproblem(const reks::SIResult& sir, const heff::HeffResult* he
 
 void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>& w,
                             const studio::Cassette& cassette, int K, int spin2,
-                            const EnergyReference& ref) {
+                            const EnergyReference& ref, const std::vector<int>& active_mo_indices) {
     if (!reports(2)) return;
+    // Leading configurations of a row: the kStateLeadCount largest |w_j| >= kStateLeadFloor %, then every
+    // further |w_j| > kStateLeadMin %.
+    constexpr int kStateLeadCount = 3;
+    constexpr double kStateLeadFloor = 0.1;
+    constexpr double kStateLeadMin = 5.0;
     const int n_rep = sir.n_vec;
     if (n_rep < 1) return;
     const int n = sir.n_states;
@@ -1425,13 +1558,10 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
     std::vector<std::pair<int, int>> overlapping;
     for (int k = 0; k < n_rep; ++k) {
         const double* wk = w.data() + static_cast<size_t>(k) * n;
-        // The three largest |w_j| of at least 0.1 %, then every further one above 5 %.
-        const std::vector<int> order = leading_configurations(wk, n, 3, 0.001, 0.05);
+        const std::vector<int> order =
+            leading_configurations(wk, n, kStateLeadCount, kStateLeadFloor / 100.0, kStateLeadMin / 100.0);
         const int n_listed = static_cast<int>(order.size());
-        std::string comp;
-        for (int r = 0; r < n_listed; ++r)
-            append_printf(comp, "%s%s(%.1f)", r ? " " : "",
-                          si_config_name(cassette, cassette.K_indices[order[r]]).c_str(), 100.0 * wk[order[r]]);
+        const std::string comp = leading_configs_text(cassette, order, wk, spin2, active_mo_indices);
         for (int a = 0; reports(3) && a < n_listed; ++a)
             for (int b = a + 1; b < n_listed; ++b) {
                 const std::pair<int, int> p = std::minmax(order[a], order[b]);
@@ -1443,7 +1573,7 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
                         cell("%.3f", (sir.energies[k] - ref.E) * pc_hartree2ev), comp});
     }
     const std::string de_head = "E-E(" + ref_label + ") [eV]";
-    // "State", "E [Eh]", de_head
+    // Column widths: at least the header widths "State", "E [Eh]", de_head.
     size_t wl = 5, we = 6, wd = de_head.size();
     for (const Row& r : rows) {
         wl = std::max(wl, r.label.size());
@@ -1464,7 +1594,7 @@ void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>
     append_subsection(buf, "Adiabatic states" + cassette_suffix(K, ref.n_cassettes));
     buf += head + rule + body + rule;
     append_legend(buf, "w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;\n"
-                       "listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.");
+                       "listed: " + leading_rule_text(kStateLeadCount, kStateLeadFloor, kStateLeadMin) + ".");
     // Overlapping pairs, four per row ("PPS1 / PPS3   1.00").
     if (!overlapping.empty()) {
         buf.push_back('\n');

@@ -956,6 +956,10 @@ const char* Cassette::config_definition(int K) const {
     return catalog_.config_definition(K);
 }
 
+const char* Cassette::config_type_name(int K) const {
+    return catalog_.config_type_name(K);
+}
+
 CallSheet build_call_sheet(const Cassette&              sa_cassette,
                        const std::vector<Cassette>& si_cassettes) {
     const int n_active = sa_cassette.n_active_orbitals();

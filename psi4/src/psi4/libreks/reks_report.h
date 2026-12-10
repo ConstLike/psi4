@@ -57,6 +57,12 @@ inline constexpr int kSIMatrixReportDim = 150;
 /// Largest TRAH Hessian block (joint, and the raw XC act-act block) printed at level 4.
 inline constexpr int kTrahHessianReportDim = 25;
 
+/// Largest active space whose run-report lists print in full. Above it the SI pool lists a few
+/// configs per type, the pairing schemes list the first kSchemesListed, "..." and the last, and
+/// the post-SCF FON occupation table moves to level 3.
+inline constexpr int kFullListMaxActive = 6;
+inline constexpr size_t kSchemesListed = 4;
+
 /// Const snapshot of the SCF state behind one report call.
 struct ReportFrame {
     const studio::Catalog&  catalog;
@@ -164,14 +170,13 @@ std::string microstate_label(const studio::Cassette& sa_cassette, int L);
 std::string si_config_name(const studio::Cassette& cassette, int K);
 std::string si_config_name(const studio::Catalog& catalog, int K);
 
-/// Orbital transitions of config K of cassette c relative to all pairs Phi_0, read off its
-/// displayed catalog definition; active orbital p is MO active_mo_indices[p] (0-based),
-/// printed 1-based with irrep "A". Per non-Phi_0 pair (p,q), joined by ", ":
-///   Phi_1, Phi_To/Tp/Tm -> "8A->10A",  Phi_2 -> "8A,8A->10A,10A".
-/// "" for an all-Phi_0 config, a combination of pair products, a config without a catalog
-/// definition, or a definition not of this form.
-std::string config_excitation(const studio::Cassette& c, int K,
-                              const std::vector<int>& active_mo_indices);
+/// Leading configurations of a state, "; "-joined: for each position j of `order` the config
+/// K = c.K_indices[j] as "name(100 w[j])", followed, when its catalog definition names them, by
+/// its orbital transitions relative to Phi_0 in every pair (spin 2S = spin2). Active orbital p is
+/// MO active_mo_indices[p] (0-based), printed 1-based with irrep "A" and its active letter:
+///   Phi_1, Phi_To/Tp/Tm -> "8A(b)->10A(d)",  Phi_2 -> "8A(b),8A(b)->10A(d),10A(d)".
+std::string leading_configs_text(const studio::Cassette& c, const std::vector<int>& order, const double* w,
+                                 int spin2, const std::vector<int>& active_mo_indices);
 
 /// Compound method label "<k>SI-<l>SA-REKS(N_e,N_o)", e.g. "18SI-3SA-REKS(4,4)", with
 /// N_e active electrons in N_o active orbitals. k = n_si, the SI cassette dimension;
@@ -232,6 +237,10 @@ std::string cassette_suffix(int K, int n_cassettes);
 /// decreasing |w_j| (ties by index), the first `count` of |w_j| >= floor, then every further
 /// one of |w_j| > cut.
 std::vector<int> leading_configurations(const double* w, int n, int count, double floor, double cut);
+
+/// Legend text of that selection with floor and cut in %: "the <count> largest |w_j| >= <floor> %,
+/// then every further |w_j| > <cut> %".
+std::string leading_rule_text(int count, double floor_pct, double cut_pct);
 
 /// Rewrite every number token that reads as a negative zero, "-0", "-0.000", "-0.00e+00",
 /// into the same token with a blank in place of the sign (width kept). A token starts at a
@@ -297,15 +306,15 @@ struct EnergyReference {
 };
 
 /// "Adiabatic states" of SI cassette K (spin 2S), one row per reported state: label, E,
-/// E - ref.E, leading configurations by weight
-/// w_j = c_j (S c)_j (the three largest |w_j| of at least 0.1 %, further ones above 5 %).
-/// A cassette other than ref.K opens with the reference row, labelled "ref". State labels
-/// are the cassette forms of state_label. Under the table the w_j legend, then a grid of
-/// every pair of configurations listed in one row with |S_ij| / sqrt(S_ii S_jj) > 0.5.
+/// E - ref.E, leading configurations by weight w_j = c_j (S c)_j (leading_configurations,
+/// rule in the legend), each with its config_transition over active_mo_indices.
+/// A cassette other than ref.K opens with the reference row, labelled "ref". Labels are the
+/// cassette forms of state_label. Under the table: the w_j legend, then a grid of every pair
+/// of configurations listed in one row with |S_ij| / sqrt(S_ii S_jj) > 0.5.
 /// w = si::state_weights(sir).
 void print_adiabatic_states(const reks::SIResult& sir, const std::vector<double>& w,
                             const studio::Cassette& cassette, int K, int spin2,
-                            const EnergyReference& ref);
+                            const EnergyReference& ref, const std::vector<int>& active_mo_indices);
 
 /// Lowest SI root of one spin manifold over all its cassettes: energy E, found in
 /// cassette K; E_config = lowest configuration energy (min H_ii / S_ii) of cassette K.

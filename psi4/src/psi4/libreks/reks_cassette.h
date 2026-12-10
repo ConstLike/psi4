@@ -422,6 +422,9 @@ struct Cassette {
     /// Wavefunction definition string of config K; nullptr if K is out of range.
     const char*       config_definition(int K) const;
 
+    /// Name of the config type of config K; nullptr if K is out of range.
+    const char*       config_type_name(int K) const;
+
     /// The active-microstate work list (global L): catalog dependency union then
     /// the extra determinants at the tail.
     const std::vector<int>& microstates()  const { return microstates_active; }

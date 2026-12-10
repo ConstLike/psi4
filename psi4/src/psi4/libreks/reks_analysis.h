@@ -105,7 +105,8 @@ struct Request {
 };
 
 /// Request of an absent SI_REKS_ANALYSIS: every block except DIPOLE, QUADRUPOLE, TRANSITION_QUADRUPOLE,
-/// TRANSITION_CHARGES, MAYER_INDICES, WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON and moments above order 2.
+/// MULLIKEN_CHARGES, LOWDIN_CHARGES, MULLIKEN_SPINS, LOWDIN_SPINS, TRANSITION_CHARGES, MAYER_INDICES,
+/// WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON and moments above order 2.
 Request default_tasks();
 
 /// SI_REKS_ANALYSIS of options: absent -> default_tasks(); [] -> {TRANSITION_DIPOLE,

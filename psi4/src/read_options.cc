@@ -1930,7 +1930,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add_int("SI_REKS_PRINT_STATES", 5);
         /*- SI state-property blocks to compute, print and store (psi4
             property-task style). Absent: every block below except DIPOLE,
-            QUADRUPOLE, TRANSITION_QUADRUPOLE, TRANSITION_CHARGES, MAYER_INDICES,
+            QUADRUPOLE, TRANSITION_QUADRUPOLE, MULLIKEN_CHARGES, LOWDIN_CHARGES,
+            MULLIKEN_SPINS, LOWDIN_SPINS, TRANSITION_CHARGES, MAYER_INDICES,
             WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON and MULTIPOLE(n) orders
             above 2.
             [] : the standard set TRANSITION_DIPOLE and

@@ -133,8 +133,8 @@ std::string entry_name(Data& list, size_t i) {
 Request default_tasks() {
     Request r;
     r.requested.fill(true);
-    for (Task t : {kDipole, kQuadrupole, kTransitionQuadrupole, kTransitionCharges, kMayerIndices,
-                   kWibergLowdinIndices, kRadical, kNto, kExciton})
+    for (Task t : {kDipole, kQuadrupole, kTransitionQuadrupole, kMullikenCharges, kLowdinCharges, kMullikenSpins,
+                   kLowdinSpins, kTransitionCharges, kMayerIndices, kWibergLowdinIndices, kRadical, kNto, kExciton})
         r.requested[t] = false;
     close(r);
     return r;

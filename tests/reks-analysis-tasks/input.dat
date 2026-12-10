@@ -123,10 +123,12 @@ for task, names in blocks.items():
     if task == "MULTIPOLE(3)":
         M3 = got
 
-# Default SI_REKS_ANALYSIS: every block except DIPOLE, QUADRUPOLE, TRANSITION_QUADRUPOLE,
-# TRANSITION_CHARGES, MAYER_INDICES, WIBERG_LOWDIN_INDICES, RADICAL, NTO, EXCITON; values equal to ALL.
-off = {"DIPOLE", "QUADRUPOLE", "TRANSITION_QUADRUPOLE", "TRANSITION_CHARGES", "MAYER_INDICES",
-       "WIBERG_LOWDIN_INDICES", "RADICAL", "NTO", "EXCITON", "ALL"}
+# Default SI_REKS_ANALYSIS: every block except DIPOLE, QUADRUPOLE, TRANSITION_QUADRUPOLE, MULLIKEN_CHARGES,
+# LOWDIN_CHARGES, MULLIKEN_SPINS, LOWDIN_SPINS, TRANSITION_CHARGES, MAYER_INDICES, WIBERG_LOWDIN_INDICES, RADICAL,
+# NTO, EXCITON; values equal to ALL.
+off = {"DIPOLE", "QUADRUPOLE", "TRANSITION_QUADRUPOLE", "MULLIKEN_CHARGES", "LOWDIN_CHARGES", "MULLIKEN_SPINS",
+       "LOWDIN_SPINS", "TRANSITION_CHARGES", "MAYER_INDICES", "WIBERG_LOWDIN_INDICES", "RADICAL", "NTO", "EXCITON",
+       "ALL"}
 w_def = reks()
 got = ssr_arrays(w_def)
 want = std | {f"{n} K=0" for task, names in blocks.items()
@@ -173,7 +175,8 @@ for cmin in (0.0, 10.0):
 # full arrays, SSR ENERGIES = all roots, relaxed S0 arrays independent of both counts.
 relaxed = None
 for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
-    w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]]})
+    w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]],
+              "si_reks_analysis": ["mulliken_charges"]})
     tag = f"STORE_STATES {store} PRINT_STATES {prnt}"
     compare_integers(n_store, int(w.variable("SSR STORED STATES K=0")), f"{tag}: stored states")  #TEST
     compare_values(E, arr(w, "SSR ENERGIES K=0").ravel(), TOL, f"{tag}: every root energy")      #TEST

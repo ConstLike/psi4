@@ -169,87 +169,8 @@ constexpr double kFollowOverlapMin = 0.70710678118654752;
 // Main configurations of a State summary row: the kSummaryLeadCount of largest |w_j| with
 // |w_j| >= kSummaryLeadFloor %, then every further one of |w_j| > kSummaryLeadMin %.
 constexpr int kSummaryLeadCount = 3;
-constexpr double kSummaryLeadFloor = 1.0;
+constexpr double kSummaryLeadFloor = 0.01;
 constexpr double kSummaryLeadMin = 20.0;
-
-// `exc` with the active letter after each active MO label: "8A->9A" -> "8A(b)->9A(c)" for
-// active_mo_indices = {6, 7, 8, 9} (MO p + 1 labelled "<p + 1>A", letter orbital_label).
-std::string with_active_letters(const std::string& exc, const std::vector<int>& active_mo_indices) {
-    std::string out;
-    const size_t n = exc.size();
-    for (size_t i = 0; i < n;) {
-        const bool starts = std::isdigit(static_cast<unsigned char>(exc[i])) &&
-                            (i == 0 || !std::isalnum(static_cast<unsigned char>(exc[i - 1])));
-        if (!starts) {
-            out.push_back(exc[i++]);
-            continue;
-        }
-        size_t j = i;
-        while (j < n && std::isdigit(static_cast<unsigned char>(exc[j]))) ++j;
-        if (j == n || exc[j] != 'A') {
-            out.append(exc, i, j - i);
-            i = j;
-            continue;
-        }
-        const int mo = std::stoi(exc.substr(i, j - i)) - 1;
-        out.append(exc, i, j + 1 - i);
-        const auto it = std::find(active_mo_indices.begin(), active_mo_indices.end(), mo);
-        if (it != active_mo_indices.end())
-            out += "(" +
-                   reks::report::orbital_label(static_cast<int>(it - active_mo_indices.begin())) +
-                   ")";
-        i = j + 1;
-    }
-    return out;
-}
-
-// Active-orbital content of configuration K of cassette c when its catalog definition is a
-// combination of pair products (config_excitation covers the single products): the pairs of
-// one pairing scheme, the scheme of the geminals whose FONs K reads (scheme 0 when it reads
-// none). A read geminal (p,q) is closed shell: Phi_0 (nothing printed) or, for a DES type,
-// Phi_2 "p,p->q,q"; every other pair of the scheme is a triplet pair "p->q".
-// Active orbital p is MO active_mo_indices[p] (0-based), printed 1-based with irrep "A". ""
-// unless every pair has two orbitals, the name has no open-shell singlet pair and
-// 2 x (triplet pairs) = spin2.
-std::string combination_excitation(const reks::studio::Cassette& c, int K, int spin2,
-                                   const std::vector<int>& active_mo_indices) {
-    const char* def = c.config_definition(K);
-    if (def == nullptr || std::string(def).compare(0, 2, "A[") == 0) return "";
-    const std::string name = reks::report::si_config_name(c, K);
-    if (name.find("OSS") != std::string::npos) return "";
-    const reks::studio::GeminalTemplate* tpl = c.geminal_templates();
-    if (tpl == nullptr) return "";
-    const reks::studio::ConfigDepView dep = c.config_dep(K);
-    std::vector<int> closed;
-    for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
-        for (int g : dep.geminal_reads[gen])
-            if (std::find(closed.begin(), closed.end(), g) == closed.end()) closed.push_back(g);
-    const int scheme = closed.empty() ? 0 : tpl[closed[0]].scheme;
-    for (int g : closed)
-        if (tpl[g].scheme != scheme) return "";
-    const int n_act = static_cast<int>(active_mo_indices.size());
-    auto mo = [&](int p) { return std::to_string(active_mo_indices[p] + 1) + "A"; };
-    const bool excited = name.find("DES") != std::string::npos;
-    std::string doubles, triplets;
-    int n_triplet = 0;
-    for (int g = 0; g < c.n_geminals(); ++g) {
-        if (tpl[g].scheme != scheme) continue;
-        if (tpl[g].orb_n != 2) return "";
-        const int p = c.geminal_orbital(g, 0);
-        const int q = c.geminal_orbital(g, 1);
-        if (p < 0 || q < 0 || p >= n_act || q >= n_act) return "";
-        if (std::find(closed.begin(), closed.end(), g) != closed.end()) {
-            if (excited)
-                doubles += (doubles.empty() ? "" : ", ") + mo(p) + "," + mo(p) + "->" + mo(q) +
-                           "," + mo(q);
-        } else {
-            triplets += (triplets.empty() ? "" : ", ") + mo(p) + "->" + mo(q);
-            ++n_triplet;
-        }
-    }
-    if (n_triplet == 0 || 2 * n_triplet != spin2) return "";
-    return doubles + (doubles.empty() ? "" : ", ") + triplets;
-}
 
 // One row of the State summary: a printed SI state, its energy E, the lowest energy E_low of
 // its cassette K, root k; lambda and f_len of the absorption from the reference state (empty
@@ -465,7 +386,8 @@ void print_state_summary(std::vector<StateSummaryRow> rows, double E_ref,
     reks::report::append_legend(
         buf, "Printed states of the first cassette of each spin multiplicity, ordered by energy.\n"
              "lambda, f_len: - for a spin multiplicity other than " + ref_label + "'s (no spin-orbit coupling).\n"
-             "Main configurations: the three largest |w_j| >= 1 %, then every further |w_j| > 20 %." +
+             "Main configurations: " +
+                 reks::report::leading_rule_text(kSummaryLeadCount, kSummaryLeadFloor, kSummaryLeadMin) + "." +
                  (gauge_flag ? "\n" + std::string(kGaugeFlagLegend) : std::string()));
 
     if (!alt_rows.empty()) {
@@ -1445,7 +1367,7 @@ void REKS::finalize() {
                 reks::report::print_si_eigenproblem(sir, heff_of(i));
                 const std::vector<double> wts = reks::si::state_weights(sir);
                 reks::report::print_adiabatic_states(sir, wts, cassette, si_cassette_pos,
-                                                     cassette_spin2(cassette), e_ref);
+                                                     cassette_spin2(cassette), e_ref, active_mo_indices_);
                 if (sir.n_vec > 0) mark_printed(rp::kPrintedChirgwinCoulson);
                 if (tasks.wants(an::kNoOccupations))
                     rp::print_state_natural(pctx, nos, si_cassette_pos, cassette, n_print);
@@ -1500,17 +1422,11 @@ void REKS::finalize() {
                     row.weights.reserve(n_cfg);
                     for (int j = 0; j < n_cfg; ++j)
                         row.weights.emplace_back(cassette.K_indices[j], std::max(wk[j], 0.0));
-                    for (int j : reks::report::leading_configurations(wk, n_cfg, kSummaryLeadCount,
-                                                                      kSummaryLeadFloor / 100.0,
-                                                                      kSummaryLeadMin / 100.0)) {
-                        const int K_cfg = cassette.K_indices[j];
-                        std::string exc = reks::report::config_excitation(cassette, K_cfg, active_mo_indices_);
-                        if (exc.empty()) exc = combination_excitation(cassette, K_cfg, spin2, active_mo_indices_);
-                        reks::report::append_printf(row.lead, "%s%s(%.1f)", row.lead.empty() ? "" : "; ",
-                                                    reks::report::si_config_name(cassette, K_cfg).c_str(),
-                                                    100.0 * wk[j]);
-                        if (!exc.empty()) row.lead += " " + with_active_letters(exc, active_mo_indices_);
-                    }
+                    row.lead = reks::report::leading_configs_text(
+                        cassette,
+                        reks::report::leading_configurations(wk, n_cfg, kSummaryLeadCount, kSummaryLeadFloor / 100.0,
+                                                             kSummaryLeadMin / 100.0),
+                        wk, spin2, active_mo_indices_);
                     state_summary.push_back(std::move(row));
                 }
             }
@@ -4840,6 +4756,9 @@ void REKS::compute_si() {
         // KKT residual; tol = the sweep stopping threshold.
         std::vector<std::array<std::string, 5>> relax_rows;
         double relax_tol = 0.0;
+        // Occupation table: level 3, or level 2 when n_active <= kFullListMaxActive.
+        const bool occ_table = reports(3) || (reports(2) && sa_cassette_.n_active_orbitals() <=
+                                                                reks::report::kFullListMaxActive);
         // relaxed_occ[(g, k)] = (row of relax_rows, "n_p/n_q") of the k-th FON cell (ascending family
         // root) of geminal slot g per relaxed set, the SA cells of that set marked "*".
         std::map<std::pair<int, int>, std::vector<std::pair<size_t, std::string>>> relaxed_occ;
@@ -4879,8 +4798,10 @@ void REKS::compute_si() {
                         if (fam.slot(gen, c2) == g && fam.cell_root(gen, c2) < fam.cell_root(gen, c)) ++k;
                     relaxed_occ[{g, k}].emplace_back(relax_rows.size(), occ_string(reel_.fon_state[s], gen, g, c) + mark);
                 };
-                for (int g : cv.geminals) occupations(g, "");
-                for (int g : sa_cassette_.geminals_active(s, gen)) occupations(g, "*");
+                if (occ_table) {
+                    for (int g : cv.geminals) occupations(g, "");
+                    for (int g : sa_cassette_.geminals_active(s, gen)) occupations(g, "*");
+                }
                 relax_rows.push_back(std::move(row));
                 relax_tol = cv.tol;
             }
@@ -4902,49 +4823,55 @@ void REKS::compute_si() {
             buf += head + rule + body + rule;
 
             // Occupations: one row per relaxed geminal (scheme, orbitals), one column per set.
-            size_t occ_w = 0;
-            for (const auto& r : relax_rows) occ_w = std::max(occ_w, r[0].size());
-            for (const auto& [g, cells] : relaxed_occ)
-                for (const auto& cell : cells) occ_w = std::max(occ_w, cell.second.size());
-            std::string occ_head, occ_body;
-            bool dashed = false;
-            reks::report::append_printf(occ_head, "      %6s  %-10s", "Scheme", "Geminal");
-            for (const auto& r : relax_rows)
-                reks::report::append_printf(occ_head, "  %-*s", static_cast<int>(occ_w),
-                                            r[0].c_str());
-            for (const auto& [gk, cells] : relaxed_occ) {
-                const int g = gk.first;
-                const std::string pair = "(" + reks::report::orbital_list(sa_cassette_.geminal_orbital_span(g)) + ")";
-                std::vector<std::string> col(relax_rows.size(), "-");
-                for (const auto& cell : cells) col[cell.first] = cell.second;
-                dashed = dashed || std::find(col.begin(), col.end(), "-") != col.end();
-                std::string line;
-                reks::report::append_printf(line, "      %6d  %-10s",
-                                            sa_cassette_.geminal_templates()[g].scheme,
-                                            pair.c_str());
-                for (const auto& c : col)
-                    reks::report::append_printf(line, "  %-*s", static_cast<int>(occ_w), c.c_str());
-                while (!line.empty() && line.back() == ' ') line.pop_back();
-                occ_body += line + "\n";
+            std::string occ_legend;
+            if (occ_table) {
+                size_t occ_w = 0;
+                for (const auto& r : relax_rows) occ_w = std::max(occ_w, r[0].size());
+                for (const auto& [gk, cells] : relaxed_occ)
+                    for (const auto& cell : cells) occ_w = std::max(occ_w, cell.second.size());
+                std::string occ_head, occ_body;
+                bool dashed = false;
+                reks::report::append_printf(occ_head, "      %6s  %-10s", "Scheme", "Geminal");
+                for (const auto& r : relax_rows)
+                    reks::report::append_printf(occ_head, "  %-*s", static_cast<int>(occ_w),
+                                                r[0].c_str());
+                bool shared = false;
+                for (const auto& [gk, cells] : relaxed_occ) {
+                    const int g = gk.first;
+                    shared = shared || gk.second > 0;
+                    const std::string pair =
+                        "(" + reks::report::orbital_list(sa_cassette_.geminal_orbital_span(g)) + ")";
+                    std::vector<std::string> col(relax_rows.size(), "-");
+                    for (const auto& cell : cells) col[cell.first] = cell.second;
+                    dashed = dashed || std::find(col.begin(), col.end(), "-") != col.end();
+                    std::string line;
+                    reks::report::append_printf(line, "      %6d  %-10s",
+                                                sa_cassette_.geminal_templates()[g].scheme,
+                                                pair.c_str());
+                    for (const auto& c : col)
+                        reks::report::append_printf(line, "  %-*s", static_cast<int>(occ_w), c.c_str());
+                    while (!line.empty() && line.back() == ' ') line.pop_back();
+                    occ_body += line + "\n";
+                }
+                while (!occ_head.empty() && occ_head.back() == ' ') occ_head.pop_back();
+                occ_head += "\n";
+                rule = reks::report::fitted_rule(occ_head + occ_body);
+                buf += "\n" + occ_head + rule + occ_body + rule;
+                occ_legend = std::string("\nSecond table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, "
+                                         "optimized in the SCF") + (dashed ? "; - = not in that set." : ".") +
+                             std::string(shared ? "\nA geminal read by several families has one row per family, k-th "
+                                                  "row = k-th family by root in each set (families by name at "
+                                                  "REKS_REPORT_LEVEL 3)."
+                                                : "");
             }
-            while (!occ_head.empty() && occ_head.back() == ' ') occ_head.pop_back();
-            occ_head += "\n";
-            rule = reks::report::fitted_rule(occ_head + occ_body);
-            buf += "\n" + occ_head + rule + occ_body + rule;
 
-            bool shared = false;
-            for (const auto& gk : relaxed_occ) shared = shared || gk.first.second > 0;
             std::string tol;
             reks::report::append_printf(tol, "%.0e", relax_tol);
             reks::report::append_legend(
                 buf, "Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.\n"
                      "Iterations = passes until no occupation changes by more than " + tol +
-                     "; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual.\n"
-                     "Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF" +
-                     std::string(dashed ? "; - = not in that set." : ".") +
-                     std::string(shared ? "\nA geminal read by several families has one row per family, k-th row = "
-                                          "k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3)."
-                                        : ""));
+                     "; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual." +
+                     occ_legend);
             fon_buf = std::move(buf);
         }
         // Report level 3: the FON cells of every family of the SI pools and the SA ensemble, per sector, families
