@@ -80,7 +80,6 @@ class DiisCore {
             hist_[oldest] = std::move(slot);
             sr.wrote = oldest;
         }
-        last_store_idx_ = sr.wrote;
         if (gram_err_size_ == err_size_)
             refresh_gram_slot(sr.wrote);
         else
@@ -88,26 +87,11 @@ class DiisCore {
         return sr;
     }
 
-    /// Erases the slot written by the last store(), shifting the slots above it down. Returns the
-    /// erased index, or -1 if no store is tracked.
-    int drop_newest() {
-        int dropped = -1;
-        if (last_store_idx_ >= 0 && last_store_idx_ < static_cast<int>(hist_.size())) {
-            const int n_before = static_cast<int>(hist_.size());
-            hist_.erase(hist_.begin() + last_store_idx_);
-            dropped = last_store_idx_;
-            if (gram_err_size_ == err_size_) erase_gram_slot(dropped, n_before);
-        }
-        last_store_idx_ = -1;
-        return dropped;
-    }
-
     void reset() {
         hist_.clear();
         gram_err_size_ = -1;
         last_max_error_ = 0.0;
         last_c_norm_sq_ = 0.0;
-        last_store_idx_ = -1;
     }
 
     int    count() const { return static_cast<int>(hist_.size()); }
@@ -122,9 +106,8 @@ class DiisCore {
     }
 
     /// Full error-Gram G_ij = <e_i, e_j>.
-    /// Served from gram_, which store()/drop_newest() keep current: one store touches a single
-    /// slot, so only that slot's row and column are recomputed, and drop_newest() shifts the
-    /// cache the same way it shifts hist_. A change of err_size_ invalidates the whole cache.
+    /// Served from gram_, which store() keeps current: one store touches a single slot, so only
+    /// that slot's row and column are recomputed. A change of err_size_ invalidates the whole cache.
     std::vector<double> build_gram() const {
         const int n = count();
         if (gram_err_size_ != err_size_) rebuild_gram();
@@ -327,20 +310,6 @@ class DiisCore {
         }
     }
 
-    /// hist_ erased slot w out of n_before entries, shifting the tail down; the cache follows,
-    /// carrying its values across verbatim.
-    void erase_gram_slot(int w, int n_before) {
-        for (int i = 0; i < n_before; ++i) {
-            if (i == w) continue;
-            const int di = (i > w) ? i - 1 : i;
-            for (int j = 0; j < n_before; ++j) {
-                if (j == w) continue;
-                const int dj = (j > w) ? j - 1 : j;
-                gram_[gram_at(di, dj)] = gram_[gram_at(i, j)];
-            }
-        }
-    }
-
     struct Slot {
         std::vector<double> error;
         double q = 0.0;  ///< coefficient from the last extrapolate(), 0 until then; reported only
@@ -350,7 +319,6 @@ class DiisCore {
     int    max_vectors_ = 10;
     std::vector<Slot> hist_;
     long   seq_counter_ = 0;
-    int    last_store_idx_ = -1;
     int    err_size_ = 0;
     double last_max_error_ = 0.0;
     double last_c_norm_sq_ = 0.0;

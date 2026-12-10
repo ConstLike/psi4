@@ -33,7 +33,6 @@
 #include "reks_diis_config.h"
 #include "reks_diis_controller.h"
 #include "reks_diis_outcome.h"
-#include "reks_diis_state.h"
 #include "reks_gvb_diis.h"
 #include "reks_orbital_diis.h"
 #include "reks_reel.h"
@@ -70,12 +69,12 @@ struct GvbFockContext {
     int Ncore;
     int nmo;
     const studio::Cassette& sa_cassette;
-    /// E_L, C_L, curv_diag, slot_diag/pair_k, F_reks(_MO) read; fon_state written by a rewind.
+    /// E_L, C_L, curv_diag, slot_diag/pair_k, F_reks(_MO) read; fon_state written by the MAXITER landing.
     studio::Reel& reel;
     const std::vector<studio::FonBlock>& fon_blocks;  ///< blocks of the best-iterate FON memento
-    SharedMatrix Ca;                                  ///< MO coefficients, rewound in place
+    SharedMatrix Ca;                                  ///< MO coefficients, overwritten by the landing
     SharedMatrix Cb;
-    SharedVector eps;                                 ///< orbital energies of Ca, rewound in place
+    SharedVector eps;                                 ///< orbital energies of Ca, overwritten by the landing
     SharedMatrix Fa;                                  ///< SCF Fock targets, written in place
     SharedMatrix Fb;
     SharedMatrix SC;                                  ///< AO<-MO map S*Ca
@@ -96,9 +95,9 @@ class GvbDiisDriver {
     void configure(const GvbDriverConfig& cfg);
 
     /// Accelerator activated (one-way).
-    bool active() const { return ctrl_state_.is_active(); }
-    /// ORBITAL formulation live (vs CFM fall-back).
-    bool orbital_runtime_active() const { return orbital_runtime_active_; }
+    bool active() const { return active_; }
+    /// Activated in the ORBITAL formulation.
+    bool orbital_runtime_active() const { return active_ && diis_formulation_ == DIISFormulation::ORBITAL; }
     /// REKS_DIIS_FORMULATION == ORBITAL.
     bool orbital_formulation() const { return diis_formulation_ == DIISFormulation::ORBITAL; }
     /// Live ORBITAL cumulative kappa (packed non-redundant pairs).
@@ -112,22 +111,16 @@ class GvbDiisDriver {
         gvb_gate_e_conv_ = e_convergence;
         gvb_gate_d_conv_ = d_convergence;
     }
-    /// One-shot: a stand-on-best reported pair lives exactly one iteration.
-    void disarm_report_override() { gvb_report_E_override_armed_ = false; }
 
     /// Activation gate + the active step on this iteration's Fock; false when the driver
     /// is not active after the gate (Fa/Fb untouched).
     bool on_fock(GvbFockContext& ctx);
 
-    /// Consume the one-shot null step flagged by a rewind.
-    bool take_null_step();
-
     /// Ca_out = Ca_ref * exp(K(cum_kappa)) over the non-redundant rotation pairs.
     void apply_orbital_rotation(const SharedMatrix& Ca_out, const std::vector<int>& active, int Ncore, int N);
 
-    /// Reported energy and dE latch of the joint gate; under a stand-on-best override `energies` takes the
-    /// best iterate's components.
-    double report_energy(std::map<std::string, double>& energies, int iteration);
+    /// Reported energy (energies["Total Energy"]) and the dE latch of the joint gate.
+    double report_energy(const std::map<std::string, double>& energies, int iteration);
 
     /// Advance the joint (dE, rms) persistence streak once per iteration.
     void advance_gate(int iteration, double gate_rms);
@@ -135,24 +128,16 @@ class GvbDiisDriver {
     /// Orbital gradient Frobenius norm ||g_orb||_F at the current Fock.
     double gorb() const { return gvb_diis_gorb_norm_; }
 
-    /// ||g_orb||_F of the witnessed iterate (the reported one, not the gated one).
+    /// ||g_orb||_F of the reported iterate: the current one, or the landed frame after a terminal landing.
     double report_gorb() const { return gvb_report_gorb_; }
 
-    /// Iteration of the last executed landing; -1 = none.
-    int landed_iter() const { return gvb_landed_iter_; }
-
     /// True while the (dE, rms) gate streak is short of REKS_GVB_GATE_STREAK; false when inactive.
-    bool gate_confirm_pending() const {
-        return ctrl_state_.is_active() && ctrl_state_.gate_streak() < gvb_gate_streak_req_;
-    }
+    bool gate_confirm_pending() const { return active_ && gate_streak_ < gvb_gate_streak_req_; }
 
-    /// A landing executed on this iteration at or past MAXITER.
-    bool terminal_landing(int iteration) const {
-        return gvb_landed_iter_ == iteration && iteration >= gvb_scf_maxiter_;
-    }
+    /// The MAXITER landing on the best iterate executed on this iteration.
+    bool terminal_landing(int iteration) const { return gvb_landed_iter_ == iteration; }
 
-    /// Terminal landing: gorb of the re-evaluated landed frame becomes the reported gorb;
-    /// the stand-on-best energy override is disarmed.
+    /// Terminal landing: gorb of the re-evaluated landed frame becomes the reported gorb.
     void set_terminal_report(double gorb);
 
     /// Convergence quality of the finished run; grazing = final iterate within a decade of a gate.
@@ -160,77 +145,48 @@ class GvbDiisDriver {
         double gorb_fro;
         double gorb_rms;
         int landings;
-        int verdict_trips;
-        int rung;
         int basin_fires;
         bool grazing;
     };
     Quality quality(int nmo) const;
 
-    int verdict_trips() const { return gvb_verdict_trips_; }
-    double best_gorb() const { return gvb_best_gorb_; }
-
     /// Free the DIIS histories and orbital snapshots; counters and flags stay readable.
     void release();
 
    private:
-    /// Which single iterate the reported (E, gorb) pair describes: CURRENT = the live one,
-    /// REJECTED (bad/bad) on a null-step rewind, BEST (best/best) on stand-on-best paths.
-    enum class GvbReportWitness { CURRENT, REJECTED, BEST };
-
     /// REKS_DIIS_FORMULATION: ORBITAL (orbital-rotation DIIS) or CFM (composite Fock matrix).
     enum class DIISFormulation { CFM, ORBITAL };
 
-    /// Anti-cycling ladder past the restart budget: ARMED -> RETAIN (rewind keeping the subspace, damped
-    /// base map) -> FALLBACK (live DIIS, verdicts ignored); reset at activation and basin transition.
-    using QuiesceLadder = ControllerState::Rung;
-
-    /// Restore the best iterate, flush DIIS (retain_history: drop only the newest, ORB only in the
-    /// memento's anchor frame), flag the null step, record the landing iteration and witness.
-    void execute_landed_rewind(GvbFockContext& ctx, GvbReportWitness witness, bool retain_history = false);
-
-    /// Reported gorb: best (BEST, arms the report_energy override) or current (CURRENT/REJECTED, disarms it).
-    void report_pair(GvbReportWitness witness);
-
-    /// Drop the best iterate and its engine memento, and re-arm the trajectory monitors.
+    /// Drop the best iterate and re-arm the restart monitor.
     void clear_best();
 
-    /// Activation state at ctx's frame: both controller axes, landing accounting, fock-redefined flag,
+    /// Activation state at ctx's frame: gate streak, landing accounting, fock-redefined flag,
     /// best iterate, outcome guard; ORBITAL also anchors Ca_ref_ = Ca with cum_kappa = 0.
     void activate(GvbFockContext& ctx);
 
-    ControllerState ctrl_state_;                ///< Activation x quiescence axes + landing accounting
-    GVBDIISEngine gvb_diis_;                    ///< DIIS engine (F^g storage + extrapolation)
+    bool active_ = false;                       ///< accelerator activated (one-way, at the burn-in handoff)
+    GVBDIISEngine gvb_diis_;                   ///< DIIS engine (F^g storage + extrapolation)
     double gvb_diis_gorb_norm_ = 0.0;           ///< Orbital gradient Frobenius norm ||g_orb||_F (not rms)
     bool gvb_diis_had_swaps_ = false;           ///< Orbital swaps since the last active on_fock
     int gvb_diis_start_ = 5;                    ///< First iteration to use F^g (burn-in with F_reks)
     double cfm_activation_gorb_ = 1e-3;         ///< CFM activation threshold on ||g_orb||_F
     bool activation_gradient_ = false;          ///< ORBITAL activation also gated on ||g_orb||_F
 
-    /// Best-iterate memento: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies,
-    /// FONs, root signs and engine frame form one snapshot, captured and restored together.
+    /// Best iterate: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies, FONs and
+    /// root signs form one snapshot, captured and restored together.
     SharedMatrix gvb_best_Ca_;
     SharedVector gvb_best_eps_;
     std::vector<std::vector<double>> gvb_best_fons_;  ///< [block][i] as reks::capture_fons()
     std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>> gvb_best_signs_;  ///< as reks::capture_root_signs()
-    EngineMemento gvb_best_engine_memento_;
     double gvb_best_gorb_ = -1.0;               ///< -1 = no best captured yet
-    bool gvb_prev_did_extrap_ = false;
-    int gvb_verdict_trips_ = 0;                 ///< Monitor-verdict rewinds this SCF
-    int gvb_landing_count_ = 0;                 ///< Executed landings this SCF (any path)
-    bool gvb_null_step_ = false;                ///< One-shot: this iteration takes no step
     int gvb_landed_iter_ = -1;                  ///< iteration of the last executed landing; -1 = none
     bool gvb_fock_redefined_ = false;           ///< Fock definition changed since the last active on_fock
-    double gvb_best_E_ = 0.0;                   ///< E_SA at the best iterate (valid when best is set)
-    int gvb_best_iter_ = -1;                    ///< iteration of the best capture; -1 = none
-    std::map<std::string, double> gvb_best_energies_;  ///< energy components of the best iterate
 
-    GvbReportWitness gvb_report_witness_ = GvbReportWitness::CURRENT;
-    bool gvb_report_E_override_armed_ = false;  ///< One-shot report_energy override (BEST pair)
-    double gvb_report_gorb_ = 0.0;              ///< ||g_orb||_F of the witnessed iterate (reported, not gated)
+    double gvb_report_gorb_ = 0.0;             ///< ||g_orb||_F of the reported iterate (not the gated one)
 
-    /// Streak of iterations with |dE| < E_CONVERGENCE and rms < D_CONVERGENCE (counter in ctrl_state_).
-    int gvb_gate_streak_iter_ = -1;             ///< iteration of the last streak update
+    /// Streak of iterations with |dE| < E_CONVERGENCE and rms < D_CONVERGENCE.
+    int gate_streak_ = 0;
+    int gvb_gate_streak_iter_ = -1;            ///< iteration of the last streak update
     int gvb_gate_streak_req_ = 2;               ///< REKS_GVB_GATE_STREAK: confirmation depth
     double gvb_gate_E_cur_ = 0.0;               ///< report_energy return this iteration
     double gvb_gate_E_prev_ = 0.0;              ///< report_energy return the previous iteration
@@ -255,7 +211,6 @@ class GvbDiisDriver {
     /// step; set at activation and re-anchored (kappa = 0) on every engine restart.
     SharedMatrix Ca_ref_;
     std::vector<double> orbital_diis_cum_kappa_;  ///< Packed non-redundant pairs (size n_nonred)
-    bool orbital_runtime_active_ = false;       ///< ORBITAL formulation live (vs CFM fall-back)
     bool orbital_cap_fired_this_iter_ = false;  ///< The last ORBITAL step hit its cap
 };
 

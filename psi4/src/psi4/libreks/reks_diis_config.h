@@ -54,17 +54,12 @@ struct DiisConfig {
     double max_step_kappa = 0.5;      ///< cap on |kappa^opt[i]|
     bool   two_level_saturation = true;  ///< per-rotation 2-level eigenvector-angle step bound
 
-    // Restart monitors.
-    bool   mon_verdict     = true;    ///< A9 post-hoc verdict (REKS_GVB_ROBUST_VERDICT)
-    double verdict_rho     = 1.5;     ///< A9 trip ratio (Frobenius gorb): rewind if gorb > rho * max(gorb over last mon_nonmonotone_m iterates) (REKS_DIIS_MON_VERDICT_RHO)
-    int    verdict_rewind_streak = 3; ///< consecutive A9 trips without sufficient decrease -> escalate-restart (REKS_DIIS_MON_VERDICT_STREAK)
-    int    mon_suppress_window = 3;   ///< iterations after an executed rewind/restart/switch with no A9 verdict (REKS_DIIS_MON_SUPPRESS_WINDOW)
-    int    mon_nonmonotone_m = 3;     ///< depth M of both nonmonotone references: max(gorb over last M iterates) and min(E_SA over last M observations) (REKS_DIIS_MON_NONMONOTONE_M)
+    // Restart monitor and outcome guard.
+    int    mon_nonmonotone_m = 3;     ///< depth M of the nonmonotone energy reference min(E_SA over last M observations) (REKS_DIIS_MON_NONMONOTONE_M)
     int    guard_latch_grace = 3;     ///< consecutive B-false iterations before the basin latch clears (REKS_DIIS_GUARD_LATCH_GRACE)
-    double guard_landing_rtol = 1e-12;  ///< relative tolerance of the rewind-landing fingerprint match (REKS_DIIS_GUARD_LANDING_TOLERANCE)
     double mon_progress_eps = 1e-2;   ///< eps in new <= (1 - eps) * old, a relative sufficient-decrease test (REKS_DIIS_MON_PROGRESS_EPS)
     double fon_branch_tol   = 0.1;    ///< theta_f: min FON displacement (vs best) of a branch transition (REKS_DIIS_FON_BRANCH_CUTOFF)
-    int    restart_budget   = 2;      ///< monitor restarts without sufficient improvement before quiesce (REKS_DIIS_RESTART_BUDGET)
+    int    restart_budget   = 2;      ///< cycle-monitor restarts without sufficient improvement of the best, after which the monitor is silenced until the best improves (REKS_DIIS_RESTART_BUDGET)
     bool   mon_cycle       = true;    ///< no-progress / cap-streak restart monitor (REKS_DIIS_MON_CYCLE)
     int    cycle_window    = 12;      ///< no-progress window: iters without sufficient decrease before restart (REKS_DIIS_MON_CYCLE_WINDOW)
     int    cycle_cap_streak = 3;      ///< consecutive step-cap fires before restart (REKS_DIIS_MON_CYCLE_CAP_STREAK)

@@ -30,34 +30,28 @@
 #define REKS_DIIS_OUTCOME_H
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <vector>
 
 namespace psi {
 namespace reks {
 
-/// Energy-band departure verdicts (basin transition B vs localization signature S) and the
-/// restart budget. fon_disp = FON displacement from the best iterate; E_best, g_best = energy
-/// and orbital gradient of the captured best iterate.
+/// Basin-transition verdict B, its latch, the energy-descent reference and the restart budget.
+/// fon_disp = FON displacement from the best iterate; E_best = E_SA of the captured best iterate;
+/// dE_best = model energy decrease of the Newton step at best.
 ///
-///   dE_best = sum_i A_i^2 / |denom_i|           [model energy decrease of the Newton step at best]
 ///   band = max(tau_E, dE_best)
 ///   B    = (E_sa <= E_best - band) AND (fon_disp >= theta_f)
-///   S    = (E_sa <  E_best - band) AND (fon_disp <  theta_f)
-///          AND (best met the SCF orbital-gradient convergence criterion)   [stationary best]
-/// Both are false while best is unset.
+/// B is false while best is unset.
 class OutcomeGuard {
    public:
     void configure(double tau_E, double theta_f, int latch_grace,
-                   int restart_budget, double progress_eps, double landing_rtol,
-                   int nonmonotone_m) {
+                   int restart_budget, double progress_eps, int nonmonotone_m) {
         tau_e_ = tau_E;
         theta_f_ = theta_f;
         latch_grace_ = latch_grace;
         restart_budget_ = restart_budget;
         progress_eps_ = progress_eps;
-        landing_rtol_ = landing_rtol;
         nonmonotone_m_ = std::max(1, nonmonotone_m);
     }
 
@@ -68,16 +62,13 @@ class OutcomeGuard {
         latch_clear_streak_ = 0;
         b_fire_count_ = 0;
         restarts_since_improvement_ = 0;
-        landing_set_ = false;
-        landing_e_ = 0.0;
-        landing_g_ = -1.0;
         have_cur_ = false;
         cur_e_sa_ = nan_();
         e_ring_.clear();
         cur_fon_disp_ = 0.0;
     }
 
-    /// Must be called every iteration, null steps included: the latch-clear streak counts
+    /// Called every iteration, null steps included: the latch-clear streak counts
     /// observations, and energy_descent() reads the ring of preceding ones.
     void observe(double E_sa, double fon_disp) {
         if (have_cur_) {
@@ -97,19 +88,15 @@ class OutcomeGuard {
         }
     }
 
-    /// converged: the captured iterate meets the SCF orbital-gradient convergence criterion.
-    void on_capture(double E_sa, double gorb, bool converged) {
+    /// model_de: model energy decrease of the Newton step at the captured iterate.
+    void on_capture(double E_sa, double gorb, double model_de) {
         // Reset the restart streak only on a relative gorb drop >= progress_eps_.
         if (best_gorb_mirror_ >= 0.0 && gorb <= (1.0 - progress_eps_) * best_gorb_mirror_)
             restarts_since_improvement_ = 0;
         best_e_sa_ = E_sa;
         best_gorb_mirror_ = gorb;
-        best_converged_ = converged;
-        best_model_de_ = 0.0;
+        best_model_de_ = model_de;
     }
-
-    /// Model energy decrease of the Newton step at the best iterate captured this iteration.
-    void on_best_model_decrease(double dE) { best_model_de_ = dE; }
 
     /// Precondition: called only after a basin transition (B) has fired.
     void on_best_invalidated() {
@@ -119,41 +106,18 @@ class OutcomeGuard {
         latch_clear_streak_ = 0;
         ++b_fire_count_;
         restarts_since_improvement_ = 0;
-        landing_set_ = false;
-        landing_e_ = 0.0;
-        landing_g_ = -1.0;
     }
 
     void on_monitor_restart() { ++restarts_since_improvement_; }
-
-    /// True when (E_best, gorb_best) matches the last recorded landing within relative
-    /// tolerance landing_rtol:
-    ///   |E_best - landing_e| <= rtol * max(1, |E_best|)
-    ///   |gorb_best - landing_g| <= rtol * gorb_best
-    bool landing_repeat(double E_best, double gorb_best) const {
-        return landing_set_ &&
-               std::abs(E_best - landing_e_) <= landing_rtol_ * std::max(1.0, std::abs(E_best)) &&
-               std::abs(gorb_best - landing_g_) <= landing_rtol_ * gorb_best;
-    }
-
-    void record_landing(double E_best, double gorb_best) {
-        landing_set_ = true;
-        landing_e_ = E_best;
-        landing_g_ = gorb_best;
-    }
 
     bool budget_exhausted() const { return restarts_since_improvement_ >= restart_budget_; }
 
     bool basin_transition_fire() const { return b_raw() && !basin_latch_; }
 
-    bool localization_signature() const { return s_raw(); }
-
-    /// True on localization (S), or on a basin transition (B) recurring while the latch is
-    /// still set.
-    bool refuse_capture() const { return s_raw() || (basin_latch_ && b_raw()); }
+    /// True on a basin transition (B) recurring while the latch is still set.
+    bool refuse_capture() const { return basin_latch_ && b_raw(); }
 
     int b_fire_count() const { return b_fire_count_; }
-    int restarts_since_improvement() const { return restarts_since_improvement_; }
 
     /// E_SA fell by more than tau_E against the nonmonotone reference min(E_SA over the last M
     /// observations) (Grippo, L. et al. SIAM J. Numer. Anal. 1986, 23, 707), M = nonmonotone_m.
@@ -177,30 +141,20 @@ class OutcomeGuard {
                cur_fon_disp_ >= theta_f_;
     }
 
-    bool s_raw() const {
-        return have_cur_ && best_set() && cur_e_sa_ < best_e_sa_ - band() &&
-               cur_fon_disp_ < theta_f_ && best_converged_;
-    }
-
     double tau_e_ = 1e-7;
     double theta_f_ = 0.1;
     int    latch_grace_ = 3;
     int    restart_budget_ = 2;
     double progress_eps_ = 1e-2;
-    double landing_rtol_ = 1e-12;
     int    nonmonotone_m_ = 3;   ///< depth M of the energy_descent() nonmonotone reference
 
     double best_e_sa_ = 0.0;
     double best_gorb_mirror_ = -1.0;  ///< < 0 marks best unset; best_e_sa_ is meaningless then
     double best_model_de_ = 0.0;      ///< model energy decrease of the Newton step at the best iterate
-    bool   best_converged_ = false;   ///< the best iterate met the SCF orbital-gradient criterion
     bool   basin_latch_ = false;
     int    latch_clear_streak_ = 0;
     int    b_fire_count_ = 0;
     int    restarts_since_improvement_ = 0;
-    bool   landing_set_ = false;   ///< a rewind-landing fingerprint is recorded
-    double landing_e_ = 0.0;       ///< best E_sa at the last recorded landing
-    double landing_g_ = -1.0;      ///< best gorb at the last recorded landing
 
     bool   have_cur_ = false;
     double cur_e_sa_ = std::numeric_limits<double>::quiet_NaN();

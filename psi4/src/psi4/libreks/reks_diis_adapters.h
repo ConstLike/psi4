@@ -52,7 +52,7 @@ struct StepContext {
     SharedMatrix*        Ca = nullptr;          ///< live orbitals
     SharedMatrix*        Ca_ref = nullptr;      ///< ORB DIIS frame anchor
     std::vector<double>* cum_kappa = nullptr;   ///< ORB cumulative kappa
-    double               orb_base_map_damp = 0.6;  ///< ORB damped-base-map alpha (restart / retain-rewind)
+    double               orb_base_map_damp = 0.6;  ///< ORB damped-base-map alpha after a restart
 
     // Shared build inputs (F^g / Newton step).
     SharedMatrix F_gen;                                         ///< generalized Fock (nmo x nmo, MO)
@@ -60,7 +60,7 @@ struct StepContext {
     const std::vector<int>*                 active_mo_indices = nullptr;
     int Ncore = 0;
     int nmo = 0;
-    // Optional Hessian corrections; null = off.
+    // Hessian corrections (empty = off).
     const std::vector<double>* gamma_aa = nullptr;
     const std::vector<double>* gamma_ca = nullptr;
 
@@ -79,20 +79,10 @@ struct StepContext {
 
 /// Outcome of one collapsed DIIS step.
 struct StepResult {
-    bool extrap_ok = false;  ///< an extrapolated step was taken (vs the base map)
     bool cap_fired = false;  ///< ORB step cap fired this step
     double model_decrease = 0.0;  ///< model energy decrease of the Newton step at this iterate
 };
 
-/// Frame captured for a rewind. Empty for CFM, whose AO history is frame-free.
-struct EngineMemento {
-    SharedMatrix        Ca_ref;      ///< ORB frame anchor; null for CFM
-    std::vector<double> cum_kappa;   ///< ORB cumulative kappa
-    /// Anchor-frame identity at capture. Minted only on a new anchor; restore() sets
-    /// it back (never bumps it) -- history is valid iff epoch == the adapter's live
-    /// epoch. CFM has no frames and keeps epoch 0.
-    unsigned long       epoch = 0;
-};
 
 /// Port isolating the CFM/ORBITAL engine asymmetry: one implementation per formulation.
 class IEngineAdapter {
@@ -105,22 +95,6 @@ class IEngineAdapter {
 
     /// Abandon extrapolation and re-establish the base map.
     virtual void restart(const StepContext& ctx) = 0;
-    /// A9 rewind companion: reconcile history/frame after Ca_/FONs are rewound to best.
-    virtual void on_rewind(const StepContext& ctx) = 0;
-    /// Retain-mode rewind: keep the extrapolation subspace across the rewind. Caller
-    /// guarantees the frame matches the retained history.
-    virtual void on_rewind_retain(const StepContext& ctx) { on_rewind(ctx); }
-    /// Capture / restore the frame memento for a best-iterate rewind.
-    virtual EngineMemento snapshot(const StepContext& ctx) const = 0;
-    virtual void restore(const EngineMemento& m, const StepContext& ctx) = 0;
-
-    /// Establish a new anchor frame at the current orbitals (activation).
-    /// Frame-free engines do nothing.
-    virtual void anchor_here(const StepContext&) {}
-
-    /// Identity of the live anchor frame. Retained history is valid iff a memento's
-    /// epoch equals this.
-    virtual unsigned long epoch() const { return 0; }
 };
 
 /// CFM (Muller composite-Fock) engine wrapper. Payload = F^g in AO basis.
@@ -134,12 +108,6 @@ class CfmAdapter final : public IEngineAdapter {
     }
 
     void reset() { engine_->reset(); }
-    void drop_newest() { engine_->drop_newest(); }
-    int  count() const { return engine_->count(); }
-    std::vector<double> last_coefficients() const { return engine_->last_coefficients(); }
-
-    double last_max_error() const { return engine_->last_max_error(); }
-    double last_c_norm_sq() const { return engine_->last_c_norm_sq(); }
 
     /// Build F^g + occupied-row error, store, extrapolate (else the raw F^g base map), and copy
     /// F^opt into the SCF Fock.
@@ -147,7 +115,7 @@ class CfmAdapter final : public IEngineAdapter {
         const int nmo = ctx.nmo;
         auto F_g_MO = engine_->build_multishell_fock(
             ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, nmo,
-            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration);
+            *ctx.gamma_aa, *ctx.gamma_ca, ctx.iteration);
 
         // DIIS error = F^g masked to the occupied rows (core + active), taken to AO. The mask
         // drops the diagonal (artificial: F^g[i,i] = i*level_shift) and the virt-virt block:
@@ -251,23 +219,13 @@ class CfmAdapter final : public IEngineAdapter {
                 outfile->Printf("\n");
             }
         }
-        return {extrap_ok, false, engine_->last_model_decrease()};
+        return {false, engine_->last_model_decrease()};
     }
 
     /// AO error is frame-independent: a restart is a plain history clear.
     void restart(const StepContext&) override { engine_->reset(); }
-    /// AO payloads are frame-independent: only the diverged (newest) entry needs dropping.
-    void on_rewind(const StepContext&) override { engine_->drop_newest(); }
-    /// Frame-free: no memento.
-    EngineMemento snapshot(const StepContext&) const override { return {}; }
-    void restore(const EngineMemento&, const StepContext&) override {}
 
    private:
-    static const std::vector<double>& deref(const std::vector<double>* p) {
-        static const std::vector<double> empty;
-        return p ? *p : empty;
-    }
-
     void apply(SharedMatrix F_opt, const StepContext& ctx) {
         (*ctx.Fa)->copy(F_opt);
         (*ctx.Fb)->copy(*ctx.Fa);
@@ -335,19 +293,13 @@ class OrbAdapter final : public IEngineAdapter {
     }
 
     void reset() { engine_->reset(); }
-    void drop_newest() { engine_->drop_newest(); }
-    int  count() const { return engine_->count(); }
-    std::vector<double> last_coefficients() const { return engine_->last_coefficients(); }
-
-    double last_max_error() const { return engine_->last_max_error(); }
-    double last_c_norm_sq() const { return engine_->last_c_norm_sq(); }
 
     /// Newton step + r-GDIIS cumulative trial, store, extrapolate (else the base map), cap, and
     /// commit the cumulative kappa. Sets the SCF placeholder Fock; rotates nothing.
     StepResult run_step(const StepContext& ctx) override {
         auto error = engine_->compute_newton_rotation(
             ctx.F_gen, *ctx.curv_diag, *ctx.active_mo_indices, ctx.Ncore, ctx.nmo,
-            deref(ctx.gamma_aa), deref(ctx.gamma_ca), ctx.iteration);
+            *ctx.gamma_aa, *ctx.gamma_ca, ctx.iteration);
 
         // r-GDIIS: cum_trial = previous cumulative + Newton (zeroed if the frame resized).
         std::vector<double> cum_trial = *ctx.cum_kappa;
@@ -388,7 +340,7 @@ class OrbAdapter final : public IEngineAdapter {
         ctx.reel_F_reks->copy(F_reks_AO);
         (*ctx.Fa)->copy(ctx.reel_F_reks);
         (*ctx.Fb)->copy(*ctx.Fa);
-        return {extrap_ok, capped, engine_->last_model_decrease()};
+        return {capped, engine_->last_model_decrease()};
     }
 
     /// cum_kappa is frame-relative: restart clears history AND re-anchors the frame to the current
@@ -399,46 +351,12 @@ class OrbAdapter final : public IEngineAdapter {
         damp_next_ = true;
     }
 
-    /// The frame-relative history is stale once Ca_ is rewound. History only; restore()
-    /// sets the frame.
-    void on_rewind(const StepContext&) override { engine_->reset(); }
-    /// Drops only the newest vector; the next base map is damped.
-    void on_rewind_retain(const StepContext&) override {
-        engine_->drop_newest();
-        damp_next_ = true;
-    }
-
-    /// Frame memento = the Ca_ref anchor + cumulative kappa + the frame identity.
-    EngineMemento snapshot(const StepContext& ctx) const override {
-        EngineMemento m;
-        if (ctx.Ca_ref && *ctx.Ca_ref) m.Ca_ref = (*ctx.Ca_ref)->clone();
-        if (ctx.cum_kappa) m.cum_kappa = *ctx.cum_kappa;
-        m.epoch = epoch_;
-        return m;
-    }
-    /// Restores the frame the memento was taken in, epoch included: returning to a frame
-    /// is not the establishment of a new one.
-    void restore(const EngineMemento& m, const StepContext& ctx) override {
-        if (ctx.Ca_ref && m.Ca_ref) {
-            *ctx.Ca_ref = m.Ca_ref->clone();
-            (*ctx.Ca_ref)->set_name("Ca_ref (orbital DIIS)");
-        }
-        if (ctx.cum_kappa) *ctx.cum_kappa = m.cum_kappa;
-        epoch_ = m.epoch;
-    }
-
-    void anchor_here(const StepContext& ctx) override { reanchor(ctx); }
-
-    unsigned long epoch() const override { return epoch_; }
+    /// Anchor the frame at the current orbitals with zero cumulative rotation (no history clear).
+    void anchor_here(const StepContext& ctx) { reanchor(ctx); }
 
    private:
-    static const std::vector<double>& deref(const std::vector<double>* p) {
-        static const std::vector<double> empty;
-        return p ? *p : empty;
-    }
-
     /// Base map from the current frame point: kappa = cum_kappa + alpha * Newton, alpha =
-    /// orb_base_map_damp on the step right after a restart or retain-rewind (damp), else 1.
+    /// orb_base_map_damp on the step right after a restart (damp), else 1.
     static std::vector<double> base_map(const std::vector<double>& nw, const StepContext& ctx,
                                         bool damp) {
         const double alpha = damp ? ctx.orb_base_map_damp : 1.0;
@@ -449,20 +367,18 @@ class OrbAdapter final : public IEngineAdapter {
         return kappa;
     }
 
-    /// Sole mint site for anchor frames: clones the live orbitals into the anchor, zeroes
-    /// the cumulative rotation and issues a fresh epoch.
+    /// New anchor frame: clones the live orbitals into the anchor and zeroes the cumulative
+    /// rotation.
     void reanchor(const StepContext& ctx) {
         if (ctx.Ca && *ctx.Ca && ctx.Ca_ref) {
             *ctx.Ca_ref = (*ctx.Ca)->clone();
             (*ctx.Ca_ref)->set_name("Ca_ref (orbital DIIS)");
         }
         if (ctx.cum_kappa) std::fill(ctx.cum_kappa->begin(), ctx.cum_kappa->end(), 0.0);
-        ++epoch_;
     }
 
     OrbitalDIISEngine* engine_;
-    bool damp_next_ = false;  ///< the next step damps its base map (set by restart or retain-rewind)
-    unsigned long epoch_ = 0; ///< live anchor-frame identity; owned here, minted in reanchor
+    bool damp_next_ = false;  ///< the next step damps its base map (set by restart)
 };
 
 }  // namespace reks

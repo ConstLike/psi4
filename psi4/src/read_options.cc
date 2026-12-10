@@ -2296,9 +2296,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             REKS_DIIS_CFM_ACTIVATION_GORB. Inert without REKS_USE_TRAH. Default ITERATION.
             !expert -*/
         options.add_str("REKS_DIIS_ACTIVATION", "ITERATION", "ITERATION GRADIENT");
-        /*- Enable the post-hoc acceptance verdict on extrapolated GVB-DIIS steps, whose trip
-            ratio is REKS_DIIS_MON_VERDICT_RHO. Default true. !expert -*/
-        options.add_bool("REKS_GVB_ROBUST_VERDICT", true);
         /*- DIIS formulation used by REKS_GVB_DIIS: CFM extrapolates the composite multishell
             Fock matrix, ORBITAL extrapolates skew-symmetric kappa generators in the MO basis and
             bypasses Fock diagonalization. Default ORBITAL. -*/
@@ -2331,49 +2328,34 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             REKS_DIIS_COND_TIKHONOV is true and disabling the ridge exactly at 0.0.
             Default 0.0. !expert -*/
         options.add_double("REKS_DIIS_COND_TIKHONOV_SCALE", 0.0);
-        /*- Verdict trip ratio for GVB-DIIS: an extrapolated step is rewound to the best iterate
-            when its orbital gradient norm exceeds this multiple of the nonmonotone reference
-            max(gorb over the last REKS_DIIS_MON_NONMONOTONE_M iterates). Default 1.5. !expert -*/
-        options.add_double("REKS_DIIS_MON_VERDICT_RHO", 1.5);
-        /*- Consecutive verdict rewinds without a new best iterate after which the GVB-DIIS
-            verdict monitor escalates to a base-map restart from best. Default 3. !expert -*/
-        options.add_int("REKS_DIIS_MON_VERDICT_STREAK", 3);
-        /*- Iterations after an executed GVB-DIIS rewind, restart or switch during which the
-            verdict is suspended. Default 3. !expert -*/
-        options.add_int("REKS_DIIS_MON_SUPPRESS_WINDOW", 3);
-        /*- Depth M of the nonmonotone references shared by both GVB-DIIS progress channels, the
-            verdict's max(gorb over the last M iterates) and the no-progress monitor's
-            min(E_SA over the last M observations), 1 making both monotone. Default 3. !expert -*/
+        /*- Depth M of the nonmonotone energy reference of the GVB-DIIS no-progress monitor,
+            min(E_SA over the last M observations), 1 making it monotone. Default 3. !expert -*/
         options.add_int("REKS_DIIS_MON_NONMONOTONE_M", 3);
         /*- Consecutive iterations on which both |dE| < E_CONVERGENCE and ||g_orb||_F / nmo <
             D_CONVERGENCE must hold before GVB-DIIS grants SCF convergence; must be >= 1. An
             iteration that lands on the best iterate never counts as the confirming iteration.
             Default 2. !expert -*/
         options.add_int("REKS_GVB_GATE_STREAK", 2);
-        /*- Consecutive basin-false iterations after which the GVB-DIIS OutcomeGuard clears its
-            basin latch. Default 3. !expert -*/
+        /*- Consecutive iterations without a basin transition after which the GVB-DIIS
+            basin-transition detector clears its latch. Default 3. !expert -*/
         options.add_int("REKS_DIIS_GUARD_LATCH_GRACE", 3);
-        /*- Relative tolerance of the GVB-DIIS rewind-landing fingerprint match: a landing repeats
-            when the best SA energy and the best orbital gradient norm both reproduce the recorded
-            landing to within it. Default 1e-12. !expert -*/
-        options.add_double("REKS_DIIS_GUARD_LANDING_TOLERANCE", 1e-12);
         /*- Sufficient-decrease fraction eps of the GVB-DIIS monitors, an iterate counting as
             progress only if gorb <= (1 - eps) * best_gorb. Default 1e-2. !expert -*/
         options.add_double("REKS_DIIS_MON_PROGRESS_EPS", 1e-2);
-        /*- Max-norm FON displacement theta_f at or above which the GVB-DIIS outcome guard reads
-            an energy departure below the best iterate's band as a basin transition rather than a
-            localization signature. Default 0.1. !expert -*/
+        /*- Max-norm FON displacement theta_f from the best iterate at or above which an energy
+            drop below the best iterate's band counts as a GVB-DIIS basin transition. Default 0.1.
+            !expert -*/
         options.add_double("REKS_DIIS_FON_BRANCH_CUTOFF", 0.1);
-        /*- Monitor-driven GVB-DIIS restarts without sufficient improvement of the best iterate
-            allowed before the monitors quiesce to telemetry and rewind to best once.
+        /*- Number of no-progress / cap-streak restarts without sufficient improvement of the best
+            iterate after which the monitor is silenced until the best iterate improves.
             Default 2. !expert -*/
         options.add_int("REKS_DIIS_RESTART_BUDGET", 2);
-        /*- Enable the GVB-DIIS no-progress / cap-streak monitor, which restarts the base map on a
-            re-anchored best frame in the CFM and ORBITAL formulations alike. Default true.
+        /*- Enable the GVB-DIIS no-progress / cap-streak monitor, which restarts the base map at
+            the current frame in the CFM and ORBITAL formulations alike. Default true.
             !expert -*/
         options.add_bool("REKS_DIIS_MON_CYCLE", true);
-        /*- Iterations without a new best gorb before the GVB-DIIS cycle monitor restarts the base
-            map from best. Default 12. !expert -*/
+        /*- Iterations with neither an E_SA descent nor a sufficient gorb decrease below the best
+            before the GVB-DIIS cycle monitor restarts the base map. Default 12. !expert -*/
         options.add_int("REKS_DIIS_MON_CYCLE_WINDOW", 12);
         /*- Consecutive ORBITAL step-cap fires before the GVB-DIIS cycle monitor restarts.
             Default 3. !expert -*/

@@ -330,13 +330,6 @@ class OrbitalDIISEngine {
             cum_kappa_[sr.wrote] = std::move(cum_kappa);
     }
 
-    /// Removes the entry written by the last store(); no-op if no store is tracked.
-    void drop_newest() {
-        int dropped = core_.drop_newest();
-        if (dropped >= 0 && dropped < static_cast<int>(cum_kappa_.size()))
-            cum_kappa_.erase(cum_kappa_.begin() + dropped);
-    }
-
     /// Pulay DIIS extrapolation: kappa^opt = sum_i c_i cum_kappa_i, c_i from the core solve
     /// (c_i = 0 on the slots the conditioning chain pruned).
     /// Returns an empty vector when the core declines to extrapolate.

@@ -326,13 +326,6 @@ class GVBDIISEngine {
             F_AO_[sr.wrote] = std::move(F_g_AO);
     }
 
-    /// Removes the entry written by the last store(); no-op if no store is tracked.
-    void drop_newest() {
-        int dropped = core_.drop_newest();
-        if (dropped >= 0)
-            F_AO_.erase(F_AO_.begin() + dropped);
-    }
-
     /// DIIS extrapolation over the stored F^g (AO) payloads:
     ///   F^opt = sum_i c_i F^g_AO_i,  c slot-indexed (slots the chain pruned carry c_i = 0).
     /// Returns nullptr when the core declines to extrapolate: < 2 vectors, < 2 survivors left by

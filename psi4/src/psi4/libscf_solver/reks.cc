@@ -1198,10 +1198,6 @@ void REKS::finalize() {
         outfile->Printf("  [PR] final: PR_min=%.6f over %d active MOs (Loewdin populations)\n",
                         pr_min, static_cast<int>(active_mo_indices_.size()));
 
-    if (gvb_ && gvb_->verdict_trips() > 0 && reports(4))
-        outfile->Printf("  [GVB-VERDICT] iter=%d rollbacks=%d best_gorb=%.3e\n", iteration_,
-                        gvb_->verdict_trips(), gvb_->best_gorb());
-
     if (gvb_) report_convergence_quality();
 
     // Lagrangian of pair (from, to): lambda = sum_L C_L sum_s n^s_L[from] F^s_L[from, to]
@@ -7010,8 +7006,6 @@ void REKS::evaluate_frame() {
 
 void REKS::form_G() {
     timer_on("REKS: form_G");
-    // The stand-on-best energy override lives one iteration.
-    if (gvb_) gvb_->disarm_report_override();
     // New SCF iteration: reset the per-iteration timers.
     if (reports(4) && iteration_ >= 0 && iteration_ != opened_iter_) {
         if (n_iters_logged_ == 0) {
@@ -7179,18 +7173,13 @@ void REKS::report_convergence_quality() {
     set_scalar_variable("REKS QUALITY GORB FRO", q.gorb_fro);
     set_scalar_variable("REKS QUALITY GORB RMS", q.gorb_rms);
     set_scalar_variable("REKS QUALITY LANDINGS", static_cast<double>(q.landings));
-    set_scalar_variable("REKS QUALITY VERDICT TRIPS", static_cast<double>(q.verdict_trips));
-    set_scalar_variable("REKS QUALITY MAX RUNG", static_cast<double>(q.rung));
     set_scalar_variable("REKS QUALITY BASIN FIRES", static_cast<double>(q.basin_fires));
     set_scalar_variable("REKS QUALITY GRAZING", q.grazing ? 1.0 : 0.0);
 
     if (reports(4)) {
-        static const char* kRung[] = {"ARMED", "RETAIN", "FALLBACK"};
         outfile->Printf(
-            "  [QUALITY] iter=%d gorb_fro=%.3e gorb_rms=%.3e landings=%d trips=%d rung=%s "
-            "basin_fires=%d crossing=%s\n",
-            iteration_, q.gorb_fro, q.gorb_rms, q.landings, q.verdict_trips, kRung[q.rung],
-            q.basin_fires, q.grazing ? "GRAZING" : "CLEAN");
+            "  [QUALITY] iter=%d gorb_fro=%.3e gorb_rms=%.3e landings=%d basin_fires=%d crossing=%s\n",
+            iteration_, q.gorb_fro, q.gorb_rms, q.landings, q.basin_fires, q.grazing ? "GRAZING" : "CLEAN");
     }
 }
 
@@ -7450,7 +7439,7 @@ void REKS::form_F() {
 // (generalized Brillouin condition), the same quantity for every solver:
 //   TRAH:              max(sqrt(||g_orb||^2 + ||g_fon||^2), ||V - I||_F), same-role aa pairs excluded,
 //                      V the same-role canonicalizer of the current orbitals;
-//   GVB-DIIS active:   ||g_orb|| of the current point (the witnessed one on a landing at MAXITER);
+//   GVB-DIIS active:   ||g_orb|| of the current point (the landed frame on a landing at MAXITER);
 //   PLAIN and burn-in: ||g_orb|| of the current point.
 // The SAD iteration has no REKS Fock and returns 0 (not tested by the SCF loop).
 double REKS::compute_orbital_gradient(bool, int) {
@@ -7522,8 +7511,8 @@ void REKS::form_C(double shift) {
         return;
     }
 
-    // Null step: form_F already restored the state -- hold Ca_/Cb_/epsilons untouched.
-    if (gvb_ && gvb_->take_null_step()) {
+    // MAXITER landing: null step, Ca_/Cb_/epsilons held.
+    if (gvb_ && gvb_->terminal_landing(iteration_)) {
         if (reports(4))
             outfile->Printf("  [GVB-DIIS] iter=%d form_C: null step, orbitals held\n", iteration_);
         timer_off("REKS: form_C");
@@ -7565,7 +7554,7 @@ void REKS::stage_out() {
 // Orbital step on the live state: ORB-DIIS rotation, or TRAH step and F_MO diag with staircase shift, SwapOrbs.
 void REKS::form_C_step(double shift) {
     // ORBITAL-DIIS path (Ionova-Carter): cumulative kappa rotates Ca_, bypassing Fock-diag.
-    if (gvb_ && gvb_->active() && gvb_->orbital_runtime_active()) {
+    if (gvb_ && gvb_->orbital_runtime_active()) {
         const int N_orb = Ca_->colspi()[0];
         gvb_->apply_orbital_rotation(Ca_, active_mo_indices_, Ncore_, N_orb);
 
@@ -7858,8 +7847,7 @@ void REKS::form_C_step(double shift) {
 }
 
 // SAD-guess branch returns the RHF-style component energy of Da_; otherwise the SA
-// total E_SA = sum_L C_L E_L (E_L carries E_-D), or the best
-// iterate's under a stand-on-best override.
+// total E_SA = sum_L C_L E_L (E_L carries E_-D).
 double REKS::compute_E() {
     if (sad_ && iteration_ <= 0) {
         double one_electron_E = 2.0 * Da_->vector_dot(h_eff());
@@ -7955,7 +7943,7 @@ double REKS::compute_E() {
     }
 
     const double E_report = gvb_ ? gvb_->report_energy(energies_, iteration_) : energies_["Total Energy"];
-    // Term energies of the reported iterate (the best one under a stand-on-best override).
+    // Term energies of the reported iterate.
     for (const auto& term_energy : env_energies_) {
         const std::string key = term_energy.first + " ENERGY";
         set_scalar_variable(key, energies_[key]);
@@ -8593,8 +8581,7 @@ std::vector<std::string> REKS::iteration_labels() const {
     if (iteration_ <= 0) return labels;
 
     if (gvb_ && gvb_->active()) {
-        labels.emplace_back(gvb_->orbital_formulation() && gvb_->orbital_runtime_active() ? "ORB-GVB-DIIS"
-                                                                                           : "CFM-GVB-DIIS");
+        labels.emplace_back(gvb_->orbital_runtime_active() ? "ORB-GVB-DIIS" : "CFM-GVB-DIIS");
     } else if (use_trah_) {
         labels.emplace_back("TRAH");
     } else if (use_plain_) {
@@ -8628,13 +8615,8 @@ void REKS::build_orbital_solvers() {
     dcfg.coeff_norm_max    = options_.get_double("REKS_DIIS_COND_COEFF_NORM_MAX");
     dcfg.cond_tikhonov     = options_.get_bool("REKS_DIIS_COND_TIKHONOV");
     dcfg.tikhonov_scale    = options_.get_double("REKS_DIIS_COND_TIKHONOV_SCALE");
-    dcfg.mon_verdict       = options_.get_bool("REKS_GVB_ROBUST_VERDICT");
-    dcfg.verdict_rho       = options_.get_double("REKS_DIIS_MON_VERDICT_RHO");
-    dcfg.verdict_rewind_streak = options_.get_int("REKS_DIIS_MON_VERDICT_STREAK");
-    dcfg.mon_suppress_window = options_.get_int("REKS_DIIS_MON_SUPPRESS_WINDOW");
     dcfg.mon_nonmonotone_m = options_.get_int("REKS_DIIS_MON_NONMONOTONE_M");
     dcfg.guard_latch_grace = options_.get_int("REKS_DIIS_GUARD_LATCH_GRACE");
-    dcfg.guard_landing_rtol = options_.get_double("REKS_DIIS_GUARD_LANDING_TOLERANCE");
     dcfg.mon_progress_eps  = options_.get_double("REKS_DIIS_MON_PROGRESS_EPS");
     dcfg.fon_branch_tol    = options_.get_double("REKS_DIIS_FON_BRANCH_CUTOFF");
     dcfg.restart_budget    = options_.get_int("REKS_DIIS_RESTART_BUDGET");
@@ -8680,7 +8662,7 @@ void REKS::restart_orbital_solvers(const SharedMatrix& C) {
 bool REKS::convergence_held() const {
     if (root_sign_change_iter_ == iteration_) return true;
     if (trah_live() && trah_->negative_curvature_step()) return true;
-    return gvb_ && gvb_->active() && (gvb_->gate_confirm_pending() || gvb_->landed_iter() == iteration_);
+    return gvb_ && (gvb_->gate_confirm_pending() || gvb_->terminal_landing(iteration_));
 }
 
 void REKS::fock_definition_changed() {
