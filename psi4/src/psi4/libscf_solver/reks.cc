@@ -714,12 +714,11 @@ REKS::~REKS() {
 
 void REKS::setup_potential() {
     if (functional_->needs_xc()) {
-        // The microstate XC sweeps evaluate the semilocal functional at each
-        // microstate density. GRAC reshapes the potential after this clone is
-        // taken (HF::subclass_init sets the shift on the RV potential only), and
-        // VV10 is a nonlocal functional of one density with no per-microstate
-        // energy or potential here: both would be silently dropped from the
-        // ensemble energy and Focks.
+        // Refused: each would be silently dropped from the ensemble energy and Focks.
+        //   GRAC : the shift is set on the RV potential only, after this clone is taken
+        //   VV10 : nonlocal in one density, no per-microstate energy or potential
+        //   double hybrid : MP2 part has no microstate form
+        //   Laplacian meta-GGA : the density Laplacian is not computed
         if (options_.get_double("DFT_GRAC_SHIFT") != 0.0)
             reks::report::input_error(
                 "DFT_GRAC_SHIFT is not available with REKS: the asymptotic correction "
@@ -729,14 +728,17 @@ void REKS::setup_potential() {
                 "VV10 nonlocal correlation (" + functional_->name() + ") is not available "
                 "with REKS: no per-microstate VV10 energy or potential; choose a "
                 "functional without the -V/NL term.", false);
+        if (functional_->is_c_hybrid())
+            reks::report::input_error(
+                "Double-hybrid functional (" + functional_->name() + ") is not available with "
+                "REKS: the MP2 correlation part has no microstate ensemble form.", false);
         if (functional_->needs_laplacian())
             reks::report::input_error(
                 "Laplacian-dependent meta-GGA (" + functional_->name() + ") is not supported by "
                 "psi4: the density Laplacian is not computed; choose a functional without it.", false);
         rv_potential_ = std::make_shared<psi::RV>(functional_, basisset_, options_);
         rv_potential_->initialize();
-        // The microstate XC sweeps the RV grid with the RV point workers (and their
-        // collocation cache) at the spin-polarized functional.
+        // Microstate XC: spin-polarized functional on the RV grid, RV point workers and collocation cache.
         ms_xc_ = std::make_unique<reks::xc::MicrostateXC>(rv_potential_, options_);
 
         if (reports(4)) {
@@ -2445,8 +2447,8 @@ void REKS::reks_common_init() {
             "REKS requires C1 symmetry, but the molecule has " + std::to_string(nirrep_) +
             " irreps. Add 'symmetry c1' to the molecule.", false);
 
-    // Stock SCF features that act on the single-determinant occupation, which the ensemble
-    // Fock build never reads: MOM/FRAC reorder or fractionalize the aufbau occupation of Ca_.
+    // Refused stock SCF features. MOM/FRAC act on the aufbau occupation of Ca_, which the
+    // ensemble Fock build never reads.
     if (options_.get_int("MOM_START") != 0)
         reks::report::input_error(
             "MOM_START is not available with REKS: the ensemble has no single-determinant "
@@ -2455,6 +2457,27 @@ void REKS::reks_common_init() {
         reks::report::input_error(
             "FRAC_START is not available with REKS: fractional occupations are the "
             "ensemble's own FONs.", false);
+    // Damping mixes Da_, which the ensemble Fock build never reads; stability analysis and
+    // TDSCF take the SCF determinant as reference; SCF_PROPERTIES evaluate the SA ensemble
+    // density, not a state.
+    if (options_.get_double("DAMPING_PERCENTAGE") > 0.0)
+        reks::report::input_error(
+            "DAMPING_PERCENTAGE is not available with REKS: the orbital solver has no density "
+            "to damp.", false);
+    if (options_.get_str("STABILITY_ANALYSIS") != "NONE")
+        reks::report::input_error(
+            "STABILITY_ANALYSIS is not available with REKS: it analyses a single-determinant "
+            "reference.", false);
+    const std::vector<int> tdscf_states = options_.get_int_vector("TDSCF_STATES");
+    if (std::accumulate(tdscf_states.begin(), tdscf_states.end(), 0) > 0)
+        reks::report::input_error(
+            "TDSCF_STATES is not available with REKS: TDSCF is the linear response of a "
+            "single-determinant reference; SI-SA-REKS states come from SI_REKS_CONFIGS.", false);
+    if (options_["SCF_PROPERTIES"].size() > 0)
+        reks::report::input_error(
+            "SCF_PROPERTIES is not available with REKS: they would evaluate the SA ensemble "
+            "density; SI state properties come from SI_REKS_ANALYSIS and SI_REKS_PROPERTY_FOR.",
+            false);
 
     // S^{1/2} + AO->atom maps for the population analyses.
     build_population_maps();

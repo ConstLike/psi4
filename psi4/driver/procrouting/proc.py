@@ -1756,6 +1756,7 @@ def scf_helper(name, post_scf=True, **kwargs):
         ['SCF', 'SCF_INITIAL_ACCELERATOR'],
         ['SCF', 'LEVEL_SHIFT'],
         ['SCF', 'LEVEL_SHIFT_CUTOFF'],
+        ['SCF', 'ORBITAL_OPTIMIZER_PACKAGE'],
         ['SCF_TYPE'],  # Hack: scope gets changed internally with the Andy trick
     )
 
@@ -1770,7 +1771,7 @@ def scf_helper(name, post_scf=True, **kwargs):
     core.set_global_option('INTS_TOLERANCE', core.get_option('SCF', 'INTS_TOLERANCE'))
 
     if core.get_option('SCF', 'REFERENCE') == "REKS":
-        reks_proc.force_scf_options()
+        reks_proc.force_scf_options(post_scf)
 
     # Grab a few kwargs
     use_c1 = kwargs.get('use_c1', False)

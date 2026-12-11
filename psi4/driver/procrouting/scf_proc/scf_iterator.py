@@ -309,12 +309,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
     frac_enabled = _validate_frac()
     efp_enabled = hasattr(self.molecule(), 'EFP')
     if isinstance(self, core.REKS):
-        # The ensemble Focks are built from the orbitals, not from Da_: density
-        # damping would mix a matrix nothing downstream reads. The EFP induction
-        # field is polarized by Da_ + Db_, the aufbau density during the SCF.
-        if damping_enabled:
-            core.print_out("  REKS: DAMPING_PERCENTAGE has no density to damp (orbital solver); ignored.\n")
-            damping_enabled = False
+        # The EFP induction field is polarized by Da_ + Db_, the aufbau density during the SCF.
         if efp_enabled:
             raise ValidationError("EFP is not available with REKS: the induction field would "
                                   "be polarized by the aufbau density, not the ensemble's.")

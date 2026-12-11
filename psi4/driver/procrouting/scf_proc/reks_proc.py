@@ -277,17 +277,26 @@ def _geometry_follow_projection(Ca_in, target_wfn, n_low=None):
     return core.Matrix.from_array(np.hstack([C_low, C_virt]))
 
 
-def force_scf_options():
-    """Set the SCF options a REKS reference requires."""
-    # REKS drives orbital/FON optimization with its own solver (GVB-DIIS or TRAH).
-    # The base SCF accelerators operate on the single-determinant Fock and would
-    # corrupt the REKS multishell update, so force them off for a REKS reference.
+def force_scf_options(post_scf):
+    """Set the SCF options a REKS reference requires; refuse REKS as a post-SCF reference."""
+    if post_scf:
+        raise ValidationError("REFERENCE REKS is a complete calculation and is not a reference for "
+                              "post-SCF methods.")
+    # REKS optimizes the ensemble of microstate densities with its own GVB-DIIS/TRAH; external orbital
+    # optimizers are refused, and a non-INTERNAL package default is replaced by INTERNAL.
+    if core.get_option("SCF", "ORBITAL_OPTIMIZER_PACKAGE") != "INTERNAL":
+        if core.has_option_changed("SCF", "ORBITAL_OPTIMIZER_PACKAGE"):
+            raise ValidationError("Not supported for REFERENCE REKS: ORBITAL_OPTIMIZER_PACKAGE "
+                                  f"{core.get_option('SCF', 'ORBITAL_OPTIMIZER_PACKAGE')}; REKS optimizes "
+                                  "its ensemble of microstate densities with its own GVB solver.")
+        core.set_local_option("SCF", "ORBITAL_OPTIMIZER_PACKAGE", "INTERNAL")
+    # The base SCF accelerators act on a single-determinant Fock and would corrupt the REKS
+    # update (own GVB-DIIS / TRAH solver), so they are off.
     core.set_local_option("SCF", "DIIS", False)
     core.set_local_option("SCF", "SOSCF", False)
     core.set_local_option("SCF", "SCF_INITIAL_ACCELERATOR", "NONE")
-    # REKS needs the level shift held through convergence; the base SCF iterator
-    # drops it once Dnorm <= LEVEL_SHIFT_CUTOFF, destabilizing the FON/orbital
-    # update near convergence. Default the shift on with no cutoff (overridable).
+    # Level shift held to convergence (cutoff 0: the base iterator would drop it at
+    # Dnorm <= LEVEL_SHIFT_CUTOFF); user-set values win.
     if not core.has_option_changed("SCF", "LEVEL_SHIFT"):
         core.set_local_option("SCF", "LEVEL_SHIFT", 0.6)
     if not core.has_option_changed("SCF", "LEVEL_SHIFT_CUTOFF"):
