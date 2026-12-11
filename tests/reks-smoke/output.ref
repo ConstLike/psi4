@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev537 
+                               Psi4 1.12a1.dev712 
 
-                         Git: Rev {kk/reks.v42} b0b38e9 dirty
+                         Git: Rev {kk/reks.v42} 3b36757 dirty
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,20 +32,20 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Wednesday, 07 October 2026 06:20PM
+    Psi4 started on: Friday, 11 December 2026 08:20PM
 
-    Process ID: 33513
-    Host:       constlike.local
-    PSIDATADIR: /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4
+    Process ID: 39897
+    Host:       constlike
+    PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
     Threads:    1
-    Addons:     a̶d̶c̶c̶, a̶m̶b̶i̶t̶, b̶s̶e̶, c̶c̶t̶3̶, c̶f̶o̶u̶r̶, c̶h̶e̶m̶p̶s̶2̶, c̶p̶p̶e̶, d̶d̶x̶, dftd3,
+    Addons:     a̶d̶c̶c̶, a̶m̶b̶i̶t̶, b̶s̶e̶, c̶c̶t̶3̶, c̶f̶o̶u̶r̶, c̶h̶e̶m̶p̶s̶2̶, cppe, ddx, dftd3,
                 d̶f̶t̶d̶4̶, d̶k̶h̶, e̶c̶p̶i̶n̶t̶, e̶i̶n̶s̶u̶m̶s̶, f̶o̶r̶t̶e̶, g̶a̶u̶x̶c̶,
                 g̶c̶p̶, g̶d̶m̶a̶, g̶e̶o̶m̶e̶t̶r̶i̶c̶, g̶p̶u̶_̶d̶f̶c̶c̶,
                 i̶n̶t̶e̶g̶r̶a̶t̶o̶r̶x̶x̶, i̶p̶i̶, l̶i̶b̶e̶f̶p̶, m̶d̶i̶, m̶p̶2̶d̶, m̶r̶c̶c̶,
-                o̶o̶o̶, o̶p̶e̶n̶f̶e̶r̶m̶i̶o̶n̶p̶s̶i̶4̶, p̶c̶m̶s̶o̶l̶v̶e̶r̶,
-                p̶s̶i̶4̶f̶o̶c̶k̶c̶i̶, p̶s̶i̶x̶a̶s̶, p̶y̶e̶i̶n̶s̶u̶m̶s̶, qcmanybody, r̶e̶s̶p̶,
-                s̶i̶m̶i̶n̶t̶, s̶n̶s̶m̶p̶2̶, v̶2̶r̶d̶m̶_̶c̶a̶s̶s̶c̶f̶
+                o̶o̶o̶, o̶p̶e̶n̶f̶e̶r̶m̶i̶o̶n̶p̶s̶i̶4̶, pcmsolver, p̶s̶i̶4̶f̶o̶c̶k̶c̶i̶,
+                p̶s̶i̶x̶a̶s̶, p̶y̶e̶i̶n̶s̶u̶m̶s̶, qcmanybody, r̶e̶s̶p̶, s̶i̶m̶i̶n̶t̶,
+                s̶n̶s̶m̶p̶2̶, v̶2̶r̶d̶m̶_̶c̶a̶s̶s̶c̶f̶
 
   ==> Input File <==
 
@@ -68,10 +68,10 @@ ref = {                                                                         
     "h2_t1": -0.959546466153,                                                                  #TEST
     "h2_fon": 1.787787257535,                                                                  #TEST
     "h4_hf_sa": -1.782028062737,                                                               #TEST
-    "h4_hf_ssr": [-2.158149160344, -1.805139548529, -1.746658204859, -1.574226609819],          #TEST
+    "h4_hf_ssr": [-2.152792649334, -1.811561128885, -1.746360526024, -1.593182012175],          #TEST
     "h4_hf_fon": [1.999999815430, 1.999236098297],                                             #TEST
     "h4_bhhlyp_sa": -1.905895967536,                                                           #TEST
-    "h4_bhhlyp_ssr": [-2.240239081848, -1.895551174391, -1.884856503769, -1.672398663124],      #TEST
+    "h4_bhhlyp_ssr": [-2.239532565823, -1.901634541690, -1.884460129343, -1.693834883251],      #TEST
     "h4_bhhlyp_fon": [1.999999990000, 1.999905353541],                                         #TEST
 }                                                                                              #TEST
 
@@ -112,12 +112,12 @@ def setup(options):
     core.clean_options()
     set_num_threads(1)
     set_options({"reference": "reks", "basis": "6-31g", "scf_type": "pk", "e_convergence": 10,
-                 "d_convergence": 8, "dft_grid_name": "sg1", **options})
+                 "d_convergence": 8, "dft_grid_name": "sg1", "si_reks_analysis": ["all"], **options})
 
 
 # (2,2) H2O HF, GVB-DIIS: SI gradient of S1 (followed) and the S0-S1 nonadiabatic coupling.
 setup({"reks": [2, 2], "reks_gvb_diis": True, "reks_use_trah": False,
-       "si_reks_grad": [[1]], "si_reks_nac": [[0, 1]]})
+       "si_reks_grad": [[1]], "si_reks_nac": [[[0, 1]]]})
 g, wfn = gradient("hf", dertype=1, molecule=h2o, return_wfn=True)
 e_ssr = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
 compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")  #TEST
@@ -125,10 +125,7 @@ compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT 
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
 d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
-d_model = wfn.array_variable("SSR NAC MODEL 0 1 CASSETTE 0").np
-d_resid = wfn.array_variable("SSR NAC RESIDUAL 0 1 CASSETTE 0").np
 p01 = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0]
-compare_values(d_model + d_resid, d, 9, "H2O (2,2) HF: NAC d_01 = model + residual")  #TEST
 compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
 compare_values(ref["h2o_fosc"], wfn.array_variable("SSR OSCILLATOR STRENGTHS K=0").np.ravel(), 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
 compare_values(ref["h2o_dipoles"], wfn.array_variable("SSR PERMANENT DIPOLES K=0").np, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
@@ -154,7 +151,7 @@ for method in ("hf", "bhhlyp"):
 --------------------------------------------------------------------------
   Threads set to 1 by Python driver.
 
-Scratch directory: /tmp/psi4_scratch/
+Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
    => Libint2 <=
 
@@ -163,16 +160,16 @@ gradient() will perform analytic gradient computation.
     Onebody   basis highest AM E, G, H:  -, -, -
     Solid Harmonics ordering:            Gaussian
 
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:20:46 2026
+*** tstart() called on constlike
+*** at Fri Dec 11 20:20:06 2026
 
    => Loading Basis Set <=
 
     Name: 6-31G
     Role: ORBITAL
     Keyword: BASIS
-    atoms 1   entry O          line   117 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g.gbs 
-    atoms 2-3 entry H          line    26 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g.gbs 
+    atoms 1   entry O          line   117 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+    atoms 2-3 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
 
          ---------------------------------------------------------
@@ -252,7 +249,7 @@ gradient() will perform analytic gradient computation.
       Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
       FON solver            projected Newton, interpolation delta 0.40
 
-   => Pairing schemes (GVB(2,2) geminal pairs) <=
+   => Pairing schemes (geminal orbitals) <=
 
       Scheme 0: (a,b)
 
@@ -267,7 +264,7 @@ gradient() will perform analytic gradient computation.
                         +1/sqrt(2.0) * |q,p_|
         FON constraint: n_p + n_q = 2.0
 
-      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
 
    => SA pool <=
 
@@ -301,28 +298,38 @@ gradient() will perform analytic gradient computation.
          2  DES1    n0       A[(core) Phi_2(a,b)]
       -------------------------------------------
 
-   => State analysis <=
+   => State analysis [PROPERTIES] <=
 
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
       DIPOLE                  permanent and difference dipoles of the states
-      QUADRUPOLE              quadrupoles of the states, raw and traceless
-      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
-      TRANSITION_QUADRUPOLE   transition quadrupoles
       E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
-      M_TDM                   magnetic transition moments, rotatory strengths
-      MULLIKEN_CHARGES        Mulliken charges of the states
+      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
       LOWDIN_CHARGES          Lowdin charges of the states
-      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
       MAYER_INDICES           Mayer bond indices of the states
-      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
-      NO_OCCUPATIONS          natural occupations and orbitals of the states
-      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
-      RADICAL                 radical indices, unpaired atomic populations
-      NTO                     natural transition orbitals
-      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
-      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
       M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
+      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
+      RADICAL                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
       S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
-      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition second moments, trace included
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
 
    => Gradient request <=
 
@@ -381,23 +388,25 @@ gradient() will perform analytic gradient computation.
 
   ==> Iterations <==
 
-                        Total Energy        Delta E     RMS |[F,D]|
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
 
-   @REKS iter SAD:   -75.51815736344093   -7.55182e+01   0.00000e+00 
-   @REKS iter   1:   -75.79297362937706   -2.74816e-01   1.85947e-02 SHIFT
-   @REKS iter   2:   -75.81584717034704   -2.28735e-02   7.65560e-03 SHIFT
-   @REKS iter   3:   -75.82040535610957   -4.55819e-03   1.12633e-02 ORB-GVB-DIIS
-   @REKS iter   4:   -75.82251304227074   -2.10769e-03   3.22454e-03 ORB-GVB-DIIS
-   @REKS iter   5:   -75.82264145618630   -1.28414e-04   1.40703e-03 ORB-GVB-DIIS
-   @REKS iter   6:   -75.82267349473580   -3.20385e-05   3.85573e-04 ORB-GVB-DIIS
-   @REKS iter   7:   -75.82268406739342   -1.05727e-05   2.17929e-04 ORB-GVB-DIIS
-   @REKS iter   8:   -75.82268996934566   -5.90195e-06   1.27062e-04 ORB-GVB-DIIS
-   @REKS iter   9:   -75.82269045092771   -4.81582e-07   9.22215e-06 ORB-GVB-DIIS
-   @REKS iter  10:   -75.82269045218636   -1.25866e-09   7.96698e-07 ORB-GVB-DIIS
-   @REKS iter  11:   -75.82269045219860   -1.22355e-11   1.24801e-07 ORB-GVB-DIIS
-   @REKS iter  12:   -75.82269045219938   -7.81597e-13   2.32275e-08 ORB-GVB-DIIS
-   @REKS iter  13:   -75.82269045219938    0.00000e+00   5.26287e-09 ORB-GVB-DIIS
-   @REKS iter  14:   -75.82269045219938    0.00000e+00   5.77725e-10 ORB-GVB-DIIS
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter SAD:   -75.51815736344095   -7.55182e+01   0.00000e+00 
+   @REKS iter   1:   -75.79297362937697   -2.74816e-01   4.96832e-02 SHIFT
+   @REKS iter   2:   -75.81584717034701   -2.28735e-02   2.06306e-02 SHIFT
+   @REKS iter   3:   -75.82040535610966   -4.55819e-03   1.12633e-02 ORB-GVB-DIIS
+   @REKS iter   4:   -75.82251304227078   -2.10769e-03   3.22454e-03 ORB-GVB-DIIS
+   @REKS iter   5:   -75.82264145618640   -1.28414e-04   1.40703e-03 ORB-GVB-DIIS
+   @REKS iter   6:   -75.82267349473587   -3.20385e-05   3.85573e-04 ORB-GVB-DIIS
+   @REKS iter   7:   -75.82268406739350   -1.05727e-05   2.17929e-04 ORB-GVB-DIIS
+   @REKS iter   8:   -75.82268996934570   -5.90195e-06   1.27062e-04 ORB-GVB-DIIS
+   @REKS iter   9:   -75.82269045092779   -4.81582e-07   9.22215e-06 ORB-GVB-DIIS
+   @REKS iter  10:   -75.82269045218645   -1.25866e-09   7.96698e-07 ORB-GVB-DIIS
+   @REKS iter  11:   -75.82269045219867   -1.22213e-11   1.24801e-07 ORB-GVB-DIIS
+   @REKS iter  12:   -75.82269045219945   -7.81597e-13   2.32275e-08 ORB-GVB-DIIS
+   @REKS iter  13:   -75.82269045219944    1.42109e-14   5.26286e-09 ORB-GVB-DIIS
+   @REKS iter  14:   -75.82269045219944    0.00000e+00   5.77725e-10 ORB-GVB-DIIS
 
   Energy and wave function converged.
 
@@ -414,8 +423,8 @@ gradient() will perform analytic gradient computation.
 
         Pairing scheme 0: (a,b) = (5A,6A)
 
-         5A     -0.555221  (a)    n_a =  2.000000
-         6A     -0.143939  (b)    n_b =  0.000000
+         5A     -0.555221  (a)    n0_a =  2.000000
+         6A     -0.143939  (b)    n0_b =  0.000000
 
       Virtual (7):
 
@@ -423,14 +432,14 @@ gradient() will perform analytic gradient computation.
         10A      1.121871    11A      1.178267    12A      1.313768
         13A      1.646665
 
-  @REKS Final Energy:   -75.82269045219938
+  @REKS Final Energy:   -75.82269045219944
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              9.1466312606747930
-    One-Electron Energy =                -122.0423213411419141
-    Two-Electron Energy =                  37.0729996282677376
-    Total Energy =                        -75.8226904521993816
+    One-Electron Energy =                -122.0423213411420278
+    Two-Electron Energy =                  37.0729996282677874
+    Total Energy =                        -75.8226904521994527
 
    => SA-REKS energy decomposition <=
 
@@ -447,12 +456,12 @@ gradient() will perform analytic gradient computation.
       Spin-string densities         4: 4 from the SCF, 0 built
       Fock matrices, energies       0 SI-only microstates
       FON optimization              none (no SI-only geminals)
-      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Active-MO ERIs (pq|rs)        0 active MO pairs pq
       Spin-string densities = densities of the microstate occupation bitmasks.
 
   ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
 
-   => Hamiltonian <=
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
 
       Configurations        3
       Microstates           4        entering the matrix elements of this cassette
@@ -464,45 +473,15 @@ gradient() will perform analytic gradient computation.
    => Adiabatic states <=
 
       State            E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      -------------------------------------------------------------------------
+      ----------------------------------------------------------------------------
       S0     -75.968299686107         0.000   PPS1(100.0)
-      S1     -75.677081218292         7.924   OSS1(100.0)
-      S2     -75.069085363636        24.469   DES1(100.0)
-      -------------------------------------------------------------------------
+      S1     -75.677081218292         7.924   OSS1(100.0) 5A(a)->6A(b)
+      S2     -75.069085363636        24.469   DES1(100.0) 5A(a),5A(a)->6A(b),6A(b)
+      ----------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
-   => Transitions <=
-
-      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
-      -------------------------------------------------------------------------------------------------------------
-      S0->S1         7.924        156.5    -0.252503     0.000000     0.000000     0.252503   0.641798    0.01238 *
-      S0->S2        24.469         50.7     0.000000    -0.000058    -0.000201     0.000209   0.000532    0.00000
-
-      S1->S2        16.544         74.9    -0.252539     0.000000     0.000000     0.252539   0.641889    0.02585
-      -------------------------------------------------------------------------------------------------------------
-      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
-      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
-      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
-      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
-      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
-
-   => Velocity and magnetic transition moments <=
-
-      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
-      ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.129741    0.000000    0.000000    0.000000    0.092737   -0.022801    0.038534 *    0.000000
-      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
-
-      S1->S2        0.129723    0.000000    0.000000    0.000000    0.092724   -0.022797    0.018452      0.000000
-      ------------------------------------------------------------------------------------------------------------
-      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
-      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
-      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
-      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
-      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
-
-   => Natural orbitals of the active space <=
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
       S0
         occ         2.000000    0.000000
@@ -524,7 +503,37 @@ gradient() will perform analytic gradient computation.
 
       occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
 
-   => Radical character <=
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -------------------------------------------------------------------------------------------------------------
+      S0->S1         7.924        156.5    -0.252503     0.000000     0.000000     0.252503   0.641798    0.01238 *
+      S0->S2        24.469         50.7     0.000000    -0.000058    -0.000201     0.000209   0.000532    0.00000
+
+      S1->S2        16.544         74.9    -0.252539     0.000000     0.000000     0.252539   0.641889    0.02585
+      -------------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.129741    0.000000    0.000000    0.000000    0.092737   -0.022801    0.038534 *    0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.129723    0.000000    0.000000    0.000000    0.092724   -0.022797    0.018452      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Radical character [RADICAL] <=
 
       State             y0          y1         N_D         N_U      N_U,nl
       --------------------------------------------------------------------
@@ -540,7 +549,39 @@ gradient() will perform analytic gradient computation.
       N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
       (Head-Gordon, nonlinear).
 
-   => Transition second moments <=
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE] <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      S0             0.000000    -0.027091    -1.206868     1.207172     3.068325
+      S1             0.000000     0.380771     0.216222     0.437879     1.112977
+      S2             0.000000     0.788633     1.639311     1.819143     4.623801
+      ---------------------------------------------------------------------------
+
+      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
+      ---------------------------------------------------------------------------
+      S1             0.000000     0.407862     1.423090     1.480383     3.762760
+      S2             0.000000     0.815724     2.846179     2.960767     7.525519
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states);
+      dmu = mu(I) - mu(S0) = difference dipole.
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE] <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      S0        Q_ij         -5.218958    0.000000    0.000000   -2.790413    0.039398   -4.216657
+                Q_tl_ij      -1.143615    0.000000    0.000000    1.284930    0.039398   -0.141314
+      S1        Q_ij         -5.609159    0.000000    0.000000   -6.796109   -0.533901   -7.131367
+                Q_tl_ij       0.903053    0.000000    0.000000   -0.283897   -0.533901   -0.619156
+      S2        Q_ij         -5.999360    0.000000    0.000000  -10.801804   -1.107201  -10.046077
+                Q_tl_ij       2.949721    0.000000    0.000000   -1.852724   -1.107201   -1.096997
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Transition second moments [TRANSITION_QUADRUPOLE] <=
 
       Transition          xx          xy          xz          yy          yz          zz
       ----------------------------------------------------------------------------------
@@ -552,7 +593,7 @@ gradient() will perform analytic gradient computation.
       Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
       Its traceless part governs electric-quadrupole transitions, not contained in f_len.
 
-   => Atomic charges (unrelaxed state density matrix) <=
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES] <=
 
       Mulliken
       Atom                S0          S1          S2
@@ -598,7 +639,7 @@ gradient() will perform analytic gradient computation.
       H3           -0.457800
       ----------------------
 
-   => Transition charges <=
+   => Transition charges [TRANSITION_CHARGES] <=
 
       Mulliken
       Atom            S0->S1      S0->S2      S1->S2
@@ -617,7 +658,7 @@ gradient() will perform analytic gradient computation.
       ----------------------------------------------
       Transition charge of each atom for I -> J (e); measures the localization of the transition density.
 
-   => Bond indices (unrelaxed state density matrix) <=
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES] <=
 
       Mayer
       Bond                S0          S1          S2
@@ -663,7 +704,7 @@ gradient() will perform analytic gradient computation.
       Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
       Qualitative for correlated states; compare between states, not with integer bond orders.
 
-   => Natural transition orbitals (NTO) <=
+   => Natural transition orbitals (NTO): weights and participation ratios [NTO] <=
 
       Transition        w_1        w_2         PR      Omega
       ------------------------------------------------------
@@ -679,7 +720,7 @@ gradient() will perform analytic gradient computation.
       of the one-electron transition density.
       - = Omega < 0.05, NTO decomposition not meaningful.
 
-   => Exciton descriptors <=
+   => Exciton descriptors [EXCITON] <=
 
       Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
       ----------------------------------------------------------------------
@@ -694,7 +735,7 @@ gradient() will perform analytic gradient computation.
       p_prom = number of electrons promoted I -> J.
       - = Omega < 0.05, descriptors not meaningful.
 
-   => Hole and electron populations <=
+   => Hole and electron populations [EXCITON] <=
 
       Hole h_A
       Atom            S0->S1      S0->S2      S1->S2
@@ -713,49 +754,79 @@ gradient() will perform analytic gradient computation.
       ----------------------------------------------
       Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
       origin and destination of the excited electron; each column sums to Omega of the NTO table.
-  [GRAD-FON] SA variable (gen 0, g 0) pinned at n = 1.9999999900 (dE_SA/dn = -6.713e-02, d2E_SA/dn2 = 2.252e+06): frozen, no response row
+
+  ==> State summary [SUMMARY] <==
+
+      State            E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      ------------------------------------------------------------------------------------------------------------------------
+      S0     -75.968299686107         0.000                0.00            -        -     PPS1(100.0)
+      S1     -75.677081218292         7.924              182.74        156.5  0.01238 *   OSS1(100.0) 5A(a)->6A(b)
+      S2     -75.069085363636        24.469              564.27         50.7  0.00000     DES1(100.0) 5A(a),5A(a)->6A(b),6A(b)
+      ------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
 
   ==> Coupled-perturbed REKS (CP-REKS, Z-vector) solver <==
 
       For                   gradients of S1 (cassette 0);
                             NAC S0/S1 (cassette 0)
       States                S0, S1 (cassette 0)
-      Equations             4: 2 states + 2 for NAC S0/S1 (cassette 0)
+      Equations             3: 2 states + 1 for NAC S0/S1 (cassette 0)
       Maxiter               200
       Convergence           1.000e-09
       Orbital rotations     51
 
       Iter      Mean |R|       Max |R|   Remain   Time [s]
       ----------------------------------------------------
-         1     2.042e-01     4.392e-01        4       0.00
-         2     4.394e-02     9.700e-02        4       0.00
-         3     2.338e-02     5.646e-02        4       0.00
-         4     9.901e-03     2.393e-02        4       0.00
-         5     1.330e-03     2.766e-03        4       0.00
-         6     1.435e-04     1.684e-04        4       0.00
-         7     1.081e-05     1.924e-05        4       0.00
-         8     1.068e-06     2.136e-06        2       0.00
-         9     2.565e-07     2.565e-07        2       0.00
-        10     2.803e-08     2.803e-08        2       0.00
-        11     2.061e-09     2.061e-09        2       0.00
-        12     2.043e-10     2.043e-10        0       0.00
+         1     5.885e-02     6.396e-02        3       0.00
+         2     1.652e-02     2.537e-02        3       0.00
+         3     5.102e-03     1.034e-02        3       0.00
+         4     2.752e-03     6.456e-03        3       0.00
+         5     1.011e-03     2.099e-03        3       0.00
+         6     2.362e-04     4.099e-04        3       0.00
+         7     6.671e-05     1.616e-04        3       0.00
+         8     1.305e-05     3.487e-05        3       0.00
+         9     1.825e-06     4.962e-06        3       0.00
+        10     1.548e-07     4.084e-07        3       0.00
+        11     1.831e-08     5.080e-08        3       0.00
+        12     1.040e-09     2.711e-09        1       0.00
+        13     2.610e-11     2.610e-11        0       0.00
       ----------------------------------------------------
-      Z-vectors converged in 12 iterations.
+      Z-vectors converged in 13 iterations.
+
+  ==> CP-REKS: SCF convergence error of the target energies <==
+
+      State     Cassette    E error [eV]
+      ----------------------------------
+      S0               0       +1.06e-08
+      S1               0       -1.06e-08
+      ----------------------------------
+
+      Pair      Cassette    Gap [eV]    Gap error [eV]
+      ------------------------------------------------
+      S0/S1            0       7.924         -2.13e-08
+      ------------------------------------------------
+      E error = E - E(stationary SA-REKS orbitals) = -Z.g to first order; Z: CP-REKS solution of the state,
+      g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 5.8e-10.
+      Gap error of pair I/J = E error(J) - E error(I).
 
 Computation Completed
 
-*** tstop() called on constlike.local at Wed Oct  7 18:20:46 2026
+*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
 Module time:
-	user time   =       0.10 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.10 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:20:46 2026
+*** tstart() called on constlike
+*** at Fri Dec 11 20:20:06 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -788,7 +859,7 @@ Total time:
       H2       0.000000000000    -0.024836523475    -0.002733543278
       H3       0.000000000000    -0.011297907129    -0.031182969062
       -------------------------------------------------------------
-      max |g| = 3.613e-02 Eh/a0   rms |g| = 2.155e-02 Eh/a0   |sum over atoms| = 8.9e-14 Eh/a0
+      max |g| = 3.613e-02 Eh/a0   rms |g| = 2.155e-02 Eh/a0   |sum over atoms| = 9.4e-14 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S1, cassette 0 <==
@@ -802,7 +873,7 @@ Total time:
       H2       0.000000000000    -0.081063851809     0.048792325472
       H3       0.000000000000     0.094349422426     0.063926455399
       -------------------------------------------------------------
-      max |g| = 1.127e-01 Eh/a0   rms |g| = 6.220e-02 Eh/a0   |sum over atoms| = 7.6e-14 Eh/a0
+      max |g| = 1.127e-01 Eh/a0   rms |g| = 6.220e-02 Eh/a0   |sum over atoms| = 8.1e-14 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> NAC S0/S1, cassette 0 <==
@@ -812,17 +883,14 @@ Total time:
       Nonadiabatic coupling d_01 = <S0|d/dR S1> [1/a0]
       Atom                  X                  Y                  Z
       -------------------------------------------------------------
-      O1      -0.217864700216     0.000000000000     0.000000000000
-      H2       0.042867299644     0.000000000000     0.000000000000
-      H3       0.045255956826     0.000000000000     0.000000000000
+      O1       0.055804370485     0.000000000000     0.000000000000
+      H2      -0.075350650821     0.000000000000     0.000000000000
+      H3      -0.110195163410     0.000000000000     0.000000000000
       -------------------------------------------------------------
-      |d_01| = 2.266e-01 1/a0   |E(S1) - E(S0)| |d_01| = 6.599e-02 Eh/a0
-      |d_model| = 2.749e-09, |d_residual| = 2.266e-01 (1/a0)
-      sum over atoms of d_01       = (-1.297e-01,  1.019e-16,  4.542e-16) 1/a0
-      -p from the velocity moments = (-1.297e-01,  1.019e-16,  4.542e-16) 1/a0   consistent (deviation 4.3e-15)
-      d_01 = d_model + d_residual,  d_10 = -d_01.
-      d_model = c_0^T (dH/dR - E_1 dS/dR) c_1 / (E_1 - E_0); c = SI vectors, H, S = SI Hamiltonian and overlap.
-      d_residual = derivative of the configuration functions (orbital and FON response).
+      |d_01| = 1.447e-01 1/a0   |E(S1) - E(S0)| |d_01| = 4.214e-02 Eh/a0
+      sum over atoms of d_01       = (-1.297e-01,  1.844e-16,  4.013e-16) 1/a0
+      -p from the velocity moments = (-1.297e-01,  1.844e-16,  4.013e-16) 1/a0   consistent (deviation 1.7e-14)
+      d_01 = <S0|d/dR S1> of the SI states,  d_10 = -d_01.
       sum_A d_01(A) = <S0| sum_A d/dR_A |S1> = -<S0| sum_i nabla_i |S1> = -p_01; A = atoms, i = electrons.
 
       CI topography S0/S1: not printed, E(S1) - E(S0) = 7.924 eV > 0.136 eV (5 mEh, REKS_CI_TOPOGRAPHY_GAP).
@@ -838,26 +906,25 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike.local at Wed Oct  7 18:20:46 2026
+*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.11 seconds =       0.00 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     H2O (2,2) HF: SI energies S0, S1, S2..................................................PASSED
     H2O (2,2) HF: CURRENT ENERGY = E(S1)..................................................PASSED
     H2O (2,2) HF: S1 gradient.............................................................PASSED
     H2O (2,2) HF: translational sum of the S1 gradient....................................PASSED
-    H2O (2,2) HF: NAC d_01 = model + residual.............................................PASSED
     H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01..........................................PASSED
     H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2......................................PASSED
     H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.).....................................PASSED
   Threads set to 1 by Python driver.
 
-Scratch directory: /tmp/psi4_scratch/
+Scratch directory: /tmp/
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -865,15 +932,15 @@ Scratch directory: /tmp/psi4_scratch/
     Onebody   basis highest AM E, G, H:  -, -, -
     Solid Harmonics ordering:            Gaussian
 
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:20:46 2026
+*** tstart() called on constlike
+*** at Fri Dec 11 20:20:06 2026
 
    => Loading Basis Set <=
 
     Name: 6-31G
     Role: ORBITAL
     Keyword: BASIS
-    atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g.gbs 
+    atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
 
          ---------------------------------------------------------
@@ -1007,7 +1074,7 @@ Scratch directory: /tmp/psi4_scratch/
       FON solver            joint with the orbitals (TRAH), interpolation delta 0.40
       XC evaluation         exchange {GGA_X_B88 x 0.5}, correlation {GGA_C_LYP x 1.0}, exact exchange x 0.50
 
-   => Pairing schemes (GVB(2,2) geminal pairs) <=
+   => Pairing schemes (geminal orbitals) <=
 
       Scheme 0: (a,b)
 
@@ -1027,7 +1094,7 @@ Scratch directory: /tmp/psi4_scratch/
           Phi_Tm(p,q) = |p_,q_|                      [M_S=-1]
         FON constraint: n_p + n_q = 2.0
 
-      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
 
    => SA pool <=
 
@@ -1069,28 +1136,38 @@ Scratch directory: /tmp/psi4_scratch/
          3  T1      -        A[Phi_To(a,b)]
       -------------------------------------
 
-   => State analysis <=
+   => State analysis [PROPERTIES] <=
 
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
       DIPOLE                  permanent and difference dipoles of the states
-      QUADRUPOLE              quadrupoles of the states, raw and traceless
-      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
-      TRANSITION_QUADRUPOLE   transition quadrupoles
       E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
-      M_TDM                   magnetic transition moments, rotatory strengths
-      MULLIKEN_CHARGES        Mulliken charges of the states
+      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
       LOWDIN_CHARGES          Lowdin charges of the states
-      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
       MAYER_INDICES           Mayer bond indices of the states
-      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
-      NO_OCCUPATIONS          natural occupations and orbitals of the states
-      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
-      RADICAL                 radical indices, unpaired atomic populations
-      NTO                     natural transition orbitals
-      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
-      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
       M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
+      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
+      RADICAL                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
       S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
-      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition second moments, trace included
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
 
   ==> Integral Setup <==
 
@@ -1142,24 +1219,25 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> Iterations <==
 
-                        Total Energy        Delta E     RMS |[F,D]|
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
 
    @REKS iter SAD:    -0.85294881358336   -8.52949e-01   0.00000e+00 
    @REKS iter   1:    -0.88892831944470   -3.59795e-02   2.31419e-02 TRAH/SHIFT
-   @REKS iter   2:    -0.89559333282241   -6.66501e-03   1.60454e-02 TRAH/SHIFT
-   @REKS iter   3:    -0.90111619026025   -5.52286e-03   1.33328e-02 TRAH/SHIFT
-   @REKS iter   4:    -0.91045402708004   -9.33784e-03   1.02385e-02 TRAH/SHIFT
-   @REKS iter   5:    -0.91928397035929   -8.82994e-03   5.85263e-03 TRAH/SHIFT
-   @REKS iter   6:    -0.91939061671774   -1.06646e-04   1.65154e-03 TRAH/SHIFT
-   @REKS iter   7:    -0.91939936334065   -8.74662e-06   5.79705e-04 TRAH/SHIFT
-   @REKS iter   8:    -0.91940040028809   -1.03695e-06   1.70411e-04 TRAH/SHIFT
-   @REKS iter   9:    -0.91940049612869   -9.58406e-08   3.99371e-05 TRAH/SHIFT
-   @REKS iter  10:    -0.91940050190900   -5.78031e-09   8.34291e-06 TRAH/SHIFT
-   @REKS iter  11:    -0.91940050217484   -2.65838e-10   1.62051e-06 TRAH/SHIFT
-   @REKS iter  12:    -0.91940050218528   -1.04412e-11   3.05948e-07 TRAH/SHIFT
-   @REKS iter  13:    -0.91940050218566   -3.80584e-13   5.82500e-08 TRAH/SHIFT
-   @REKS iter  14:    -0.91940050218567   -1.33227e-14   1.10292e-08 TRAH/SHIFT
-   @REKS iter  15:    -0.91940050218567   -1.11022e-15   2.09456e-09 TRAH/SHIFT
+   @REKS iter   2:    -0.89558660186111   -6.65828e-03   1.60464e-02 TRAH/SHIFT
+   @REKS iter   3:    -0.90602592770164   -1.04393e-02   1.21182e-02 TRAH/SHIFT
+   @REKS iter   4:    -0.91882571912904   -1.27998e-02   4.31689e-03 TRAH/SHIFT
+   @REKS iter   5:    -0.91936842660260   -5.42707e-04   3.22473e-03 TRAH/SHIFT
+   @REKS iter   6:    -0.91939664362730   -2.82170e-05   1.04496e-03 TRAH/SHIFT
+   @REKS iter   7:    -0.91940005720420   -3.41358e-06   3.61474e-04 TRAH/SHIFT
+   @REKS iter   8:    -0.91940047045938   -4.13255e-07   9.21213e-05 TRAH/SHIFT
+   @REKS iter   9:    -0.91940050055584   -3.00965e-08   2.02922e-05 TRAH/SHIFT
+   @REKS iter  10:    -0.91940050211732   -1.56149e-09   4.05194e-06 TRAH/SHIFT
+   @REKS iter  11:    -0.91940050218311   -6.57842e-11   7.71212e-07 TRAH/SHIFT
+   @REKS iter  12:    -0.91940050218558   -2.47224e-12   1.46382e-07 TRAH/SHIFT
+   @REKS iter  13:    -0.91940050218567   -9.08162e-14   2.77606e-08 TRAH/SHIFT
+   @REKS iter  14:    -0.91940050218567   -3.33067e-15   5.27129e-09 TRAH/SHIFT
 
   Energy and wave function converged.
 
@@ -1176,8 +1254,8 @@ Scratch directory: /tmp/psi4_scratch/
 
         Pairing scheme 0: (a,b) = (1A,2A)
 
-         1A     -0.387261  (a)    n_a =  1.787787
-         2A     -0.228112  (b)    n_b =  0.212213
+         1A     -0.387261  (a)    n0_a =  1.787787
+         2A     -0.228112  (b)    n0_b =  0.212213
 
       Virtual (2):
 
@@ -1188,20 +1266,20 @@ Scratch directory: /tmp/psi4_scratch/
    => Energetics <=
 
     Nuclear Repulsion Energy =              0.3307357566687500
-    One-Electron Energy =                  -1.6344453266109000
-    Two-Electron Energy =                   0.6745815068850530
-    DFT Exchange-Correlation Energy =      -0.2902724391285763
+    One-Electron Energy =                  -1.6344453265181271
+    Two-Electron Energy =                   0.6745815081835308
+    DFT Exchange-Correlation Energy =      -0.2902724405198274
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -0.9194005021856733
+    Total Energy =                         -0.9194005021856737
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.333333      -1.038771663730        -0.346257221243
-      OSS1          0.333333      -0.759883376673        -0.253294458891
-      T1            0.333333      -0.959546466153        -0.319848822051
+      PPS1          0.333333      -1.038771664047        -0.346257221349
+      OSS1          0.333333      -0.759883375686        -0.253294458562
+      T1            0.333333      -0.959546466825        -0.319848822275
       ------------------------------------------------------------------
       E[SA-REKS]                                         -0.919400502186
 
@@ -1211,12 +1289,12 @@ Scratch directory: /tmp/psi4_scratch/
       Spin-string densities         4: 4 from the SCF, 0 built
       Fock matrices, energies       0 SI-only microstates
       FON optimization              none (no SI-only geminals)
-      Active-MO ERIs (pq|rs)        1 active MO pairs pq
+      Active-MO ERIs (pq|rs)        0 active MO pairs pq
       Spin-string densities = densities of the microstate occupation bitmasks.
 
   ==> State interaction: cassette 0, 2SI-3SA-REKS(2,2), 2S=0 (singlet) <==
 
-   => Hamiltonian, cassette 0 <=
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem, cassette 0 <=
 
       Configurations        2
       Microstates           4        entering the matrix elements of this cassette
@@ -1229,33 +1307,13 @@ Scratch directory: /tmp/psi4_scratch/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ------------------------------------------------------------------------
-      S0     -1.038771663730         0.000   PPS1(100.0)
-      S1     -0.759883376673         7.589   OSS1(100.0)
+      S0     -1.038771664047         0.000   PPS1(100.0)
+      S1     -0.759883375686         7.589   OSS1(100.0) 1A(a)->2A(b)
       ------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
-   => Transitions, cassette 0 <=
-
-      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
-      -----------------------------------------------------------------------------------------------------------
-      S0->S1         7.589        163.4     0.000000     0.000000    -1.427765     1.427765   3.629016    0.37901
-      -----------------------------------------------------------------------------------------------------------
-      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
-      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
-      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
-
-   => Velocity and magnetic transition moments, cassette 0 <=
-
-      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
-      ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000    0.418517    0.000000    0.000000    0.000000    0.418701      0.000000
-      ------------------------------------------------------------------------------------------------------------
-      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
-      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
-      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
-
-   => Natural orbitals of the active space, cassette 0 <=
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS], cassette 0 <=
 
       S0
         occ         1.787787    0.212213
@@ -1271,11 +1329,31 @@ Scratch directory: /tmp/psi4_scratch/
 
       occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
 
-   => Radical character, cassette 0 <=
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE], cassette 0 <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -----------------------------------------------------------------------------------------------------------
+      S0->S1         7.589        163.4     0.000000     0.000000    -1.427765     1.427765   3.629016    0.37901
+      -----------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM], cassette 0 <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.418517    0.000000    0.000000    0.000000    0.418701      0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+
+   => Radical character [RADICAL], cassette 0 <=
 
       State             y0          y1         N_D         N_U      N_U,nl
       --------------------------------------------------------------------
-      S0          0.212213           -    0.758782    0.424425    0.287875
+      S0          0.212213           -    0.758783    0.424426    0.287875
       S1          1.000000           -    2.000000    2.000000    2.000000
       --------------------------------------------------------------------
       Radical character of each state. y0, y1 = diradical/tetraradical indices
@@ -1286,7 +1364,35 @@ Scratch directory: /tmp/psi4_scratch/
       N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
       (Head-Gordon, nonlinear).
 
-   => Transition second moments, cassette 0 <=
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE], cassette 0 <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      S0             0.000000     0.000000     0.000000     0.000000     0.000000
+      S1             0.000000     0.000000     0.000000     0.000000     0.000000
+      ---------------------------------------------------------------------------
+
+      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
+      ---------------------------------------------------------------------------
+      S1             0.000000     0.000000     0.000000     0.000000     0.000000
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states);
+      dmu = mu(I) - mu(S0) = difference dipole.
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE], cassette 0 <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      S0        Q_ij         -2.047051    0.000000    0.000000   -2.047051    0.000000   -1.415673
+                Q_tl_ij      -0.210459    0.000000    0.000000   -0.210459    0.000000    0.420919
+      S1        Q_ij         -2.014621    0.000000    0.000000   -2.014621    0.000000   -2.735404
+                Q_tl_ij       0.240261    0.000000    0.000000    0.240261    0.000000   -0.480522
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Transition second moments [TRANSITION_QUADRUPOLE], cassette 0 <=
 
       Transition          xx          xy          xz          yy          yz          zz
       ----------------------------------------------------------------------------------
@@ -1295,7 +1401,7 @@ Scratch directory: /tmp/psi4_scratch/
       Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
       Its traceless part governs electric-quadrupole transitions, not contained in f_len.
 
-   => Atomic charges (unrelaxed state density matrix), cassette 0 <=
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES], cassette 0 <=
 
       Mulliken
       Atom                S0          S1
@@ -1315,7 +1421,7 @@ Scratch directory: /tmp/psi4_scratch/
 
       Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
 
-   => Transition charges, cassette 0 <=
+   => Transition charges [TRANSITION_CHARGES], cassette 0 <=
 
       Mulliken
       Atom            S0->S1
@@ -1332,7 +1438,7 @@ Scratch directory: /tmp/psi4_scratch/
       ----------------------
       Transition charge of each atom for I -> J (e); measures the localization of the transition density.
 
-   => Bond indices (unrelaxed state density matrix), cassette 0 <=
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES], cassette 0 <=
 
       Mayer
       Bond                S0          S1
@@ -1343,7 +1449,7 @@ Scratch directory: /tmp/psi4_scratch/
       Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Bond            S0->S1
       ----------------------
-      H1-H2        -0.632679
+      H1-H2        -0.632678
       ----------------------
 
       Wiberg-Lowdin
@@ -1360,7 +1466,7 @@ Scratch directory: /tmp/psi4_scratch/
       Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
       Qualitative for correlated states; compare between states, not with integer bond orders.
 
-   => Natural transition orbitals (NTO), cassette 0 <=
+   => Natural transition orbitals (NTO): weights and participation ratios [NTO], cassette 0 <=
 
       Transition        w_1        w_2         PR      Omega
       ------------------------------------------------------
@@ -1372,7 +1478,7 @@ Scratch directory: /tmp/psi4_scratch/
       Omega = (1/2) sum_pq T_pq^2, T_pq = <I|E_pq|J>, a measure of the magnitude
       of the one-electron transition density.
 
-   => Exciton descriptors, cassette 0 <=
+   => Exciton descriptors [EXCITON], cassette 0 <=
 
       Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
       ----------------------------------------------------------------------
@@ -1383,7 +1489,7 @@ Scratch directory: /tmp/psi4_scratch/
       d_exc = rms electron-hole separation; R_eh = hole-electron correlation (-1..1);
       p_prom = number of electrons promoted I -> J.
 
-   => Hole and electron populations, cassette 0 <=
+   => Hole and electron populations [EXCITON], cassette 0 <=
 
       Hole h_A
       Atom            S0->S1
@@ -1403,7 +1509,7 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> State interaction: cassette 1, 1SI-3SA-REKS(2,2), 2S=2 (triplet) <==
 
-   => Hamiltonian, cassette 1 <=
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem, cassette 1 <=
 
       Configurations        1
       Microstates           1        entering the matrix elements of this cassette
@@ -1416,13 +1522,13 @@ Scratch directory: /tmp/psi4_scratch/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ------------------------------------------------------------------------
-      ref    -1.038771663730         0.000   S0 of cassette 0
-      T1     -0.959546466153         2.156   T1(100.0)
+      ref    -1.038771664047         0.000   S0 of cassette 0
+      T1     -0.959546466825         2.156   T1(100.0) 1A(a)->2A(b)
       ------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
-   => Natural orbitals of the active space, cassette 1 <=
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS], cassette 1 <=
 
       T1
         occ         1.000000    1.000000
@@ -1432,7 +1538,7 @@ Scratch directory: /tmp/psi4_scratch/
 
       occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
 
-   => Radical character, cassette 1 <=
+   => Radical character [RADICAL], cassette 1 <=
 
       State             y0          y1         N_D         N_U      N_U,nl
       --------------------------------------------------------------------
@@ -1445,8 +1551,28 @@ Scratch directory: /tmp/psi4_scratch/
       active natural orbitals: N_D = sum occ(2-occ) (Takatsuka-Fueno-Yamaguchi),
       N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
       (Head-Gordon, nonlinear).
+      2S > 0: the spin-unpaired electrons count too (N_D >= N_U >= 2S); a LUNO opened by the spin gives y ~ 1.
 
-   => Atomic charges (unrelaxed state density matrix), cassette 1 <=
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE], cassette 1 <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      T1             0.000000     0.000000     0.000000     0.000000     0.000000
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states).
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE], cassette 1 <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      T1        Q_ij         -2.014621    0.000000    0.000000   -2.014621    0.000000   -2.735404
+                Q_tl_ij       0.240261    0.000000    0.000000    0.240261    0.000000   -0.480522
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES], cassette 1 <=
 
       Mulliken
       Atom                T1
@@ -1462,44 +1588,63 @@ Scratch directory: /tmp/psi4_scratch/
       H2            0.000000
       ----------------------
 
-   => Bond indices (unrelaxed state density matrix), cassette 1 <=
+   => Atomic spin populations (unrelaxed state spin density, M_S = S) [MULLIKEN_SPINS, LOWDIN_SPINS], cassette 1 <=
+
+      Mulliken
+      Atom                T1
+      ----------------------
+      H1            1.000000
+      H2            1.000000
+      ----------------------
+
+      Lowdin
+      Atom                T1
+      ----------------------
+      H1            1.000000
+      H2            1.000000
+      ----------------------
+      Spin population of each atom: s_A = sum_{mu in A} (Q S)_mumu (Mulliken),
+      (S^1/2 Q S^1/2)_mumu (Lowdin); Q = D^alpha - D^beta of the M_S = S component,
+      sum_A s_A = 2 M_S; another M_S scales s_A by M_S/S.
+
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES], cassette 1 <=
 
       Bond indices: no pair >= 0.10 (none printed)
 
-  ==> State summary <==
+  ==> State summary [SUMMARY] <==
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------
-      S0     -1.038771663730         0.000                0.00            -        -     PPS1(100.0)
-      T1     -0.959546466153         2.156               49.71            -        -     T1(100.0) 1A(a)->2A(b)
-      S1     -0.759883376673         7.589              175.01        163.4  0.37901     OSS1(100.0) 1A(a)->2A(b)
+      S0     -1.038771664047         0.000                0.00            -        -     PPS1(100.0)
+      T1     -0.959546466825         2.156               49.71            -        -     T1(100.0) 1A(a)->2A(b)
+      S1     -0.759883375686         7.589              175.01        163.4  0.37901     OSS1(100.0) 1A(a)->2A(b)
       -----------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
-      Main configurations: the largest |w_j| (>= 0.1 %), then every further |w_j| >= 25 %.
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
 
   ==> Spin-state energetics <==
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -1.038771663730     -0.959546466153       2.156     -0.039613    -8693.96              0.000              0.000
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -1.038771664047     -0.959546466825       2.156     -0.039613    -8693.96              0.000              0.000
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      Spins = the two spin multiplicities compared (S/T = singlet/triplet). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
+      Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
       J = -Gap/(2 S_high), for H = -2J S_A.S_B. J is a spin-coupling constant only if
       the two states have the same open-shell orbitals and similar SI lowering.
 
 Computation Completed
 
-*** tstop() called on constlike.local at Wed Oct  7 18:20:47 2026
+*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
 Module time:
-	user time   =       0.29 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.44 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.23 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     H2 (2,2) BHHLYP: SA energy............................................................PASSED
     H2 (2,2) BHHLYP: FON..................................................................PASSED
     H2 (2,2) BHHLYP: singlet SI energies..................................................PASSED
@@ -1507,7 +1652,7 @@ Total time:
     H2 (2,2) BHHLYP: cassette 1 is a triplet..............................................PASSED
   Threads set to 1 by Python driver.
 
-Scratch directory: /tmp/psi4_scratch/
+Scratch directory: /tmp/
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1515,15 +1660,15 @@ Scratch directory: /tmp/psi4_scratch/
     Onebody   basis highest AM E, G, H:  -, -, -
     Solid Harmonics ordering:            Gaussian
 
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:20:47 2026
+*** tstart() called on constlike
+*** at Fri Dec 11 20:20:06 2026
 
    => Loading Basis Set <=
 
     Name: 6-31G
     Role: ORBITAL
     Keyword: BASIS
-    atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g.gbs 
+    atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
 
          ---------------------------------------------------------
@@ -1604,7 +1749,7 @@ Scratch directory: /tmp/psi4_scratch/
       Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
       FON solver            projected Newton, interpolation delta 0.40
 
-   => Pairing schemes (GVB(2,2) geminal pairs) <=
+   => Pairing schemes (geminal orbitals) <=
 
       Scheme 0: (a,d) & (b,c)
       Scheme 1: (a,c) & (b,d)
@@ -1620,15 +1765,15 @@ Scratch directory: /tmp/psi4_scratch/
                         +1/sqrt(2.0) * |q,p_|
         FON constraint: n_p + n_q = 2.0
 
-      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
 
    => SA pool <=
 
        Cat  Config       SA weight  Definition
       --------------------------------------------------------
          0  PPS1          0.333333  A[Phi_0(a,d) * Phi_0(b,c)]
-         1  OSS1          0.333333  A[Phi_1(a,d) * Phi_0(b,c)]
-         2  OSS2          0.333333  A[Phi_0(a,d) * Phi_1(b,c)]
+         2  OSS1          0.333333  A[Phi_1(a,d) * Phi_0(b,c)]
+         3  OSS2          0.333333  A[Phi_0(a,d) * Phi_1(b,c)]
       --------------------------------------------------------
                     sum = 1.000000
 
@@ -1652,9 +1797,9 @@ Scratch directory: /tmp/psi4_scratch/
        Cat  Config      FON set  Definition
       -----------------------------------------------------------------------------------------------
          0  PPS1        n0       A[Phi_0(a,d) * Phi_0(b,c)]
-         1  OSS1        m0       A[Phi_1(a,d) * Phi_0(b,c)]
-         2  OSS2        m0       A[Phi_0(a,d) * Phi_1(b,c)]
-         3  PPS2        n1       A[Phi_0(a,c) * Phi_0(b,d)]
+         1  PPS2        n1       A[Phi_0(a,c) * Phi_0(b,d)]
+         2  OSS1        m0       A[Phi_1(a,d) * Phi_0(b,c)]
+         3  OSS2        m0       A[Phi_0(a,d) * Phi_1(b,c)]
          4  OSS3        m1       A[Phi_1(a,c) * Phi_0(b,d)]
          5  OSS4        m1       A[Phi_0(a,c) * Phi_1(b,d)]
          6  DES1        n0       A[Phi_2(a,d) * Phi_0(b,c)]
@@ -1671,28 +1816,38 @@ Scratch directory: /tmp/psi4_scratch/
         17  DOSS_SPS_1  -        A[Phi_1(a,c) * Phi_1(b,d)] (orthogonalized to the preceding members)
       -----------------------------------------------------------------------------------------------
 
-   => State analysis <=
+   => State analysis [PROPERTIES] <=
 
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
       DIPOLE                  permanent and difference dipoles of the states
-      QUADRUPOLE              quadrupoles of the states, raw and traceless
-      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
-      TRANSITION_QUADRUPOLE   transition quadrupoles
       E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
-      M_TDM                   magnetic transition moments, rotatory strengths
-      MULLIKEN_CHARGES        Mulliken charges of the states
+      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
       LOWDIN_CHARGES          Lowdin charges of the states
-      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
       MAYER_INDICES           Mayer bond indices of the states
-      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
-      NO_OCCUPATIONS          natural occupations and orbitals of the states
-      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
-      RADICAL                 radical indices, unpaired atomic populations
-      NTO                     natural transition orbitals
-      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
-      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
       M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
+      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
+      RADICAL                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
       S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
-      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition second moments, trace included
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
 
   ==> Integral Setup <==
 
@@ -1742,11 +1897,13 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> Iterations <==
 
-                        Total Energy        Delta E     RMS |[F,D]|
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
 
    @REKS iter SAD:    -1.93330451932128   -1.93330e+00   0.00000e+00 
-   @REKS iter   1:    -1.48399652920316    4.49308e-01   1.49284e-02 SHIFT
-   @REKS iter   2:    -1.77127704423464   -2.87281e-01   1.22882e-02 SHIFT
+   @REKS iter   1:    -1.48399652920316    4.49308e-01   3.13994e-02 SHIFT
+   @REKS iter   2:    -1.77127704423464   -2.87281e-01   2.54919e-02 SHIFT
    @REKS iter   3:    -1.77762366982141   -6.34663e-03   1.68031e-02 ORB-GVB-DIIS
    @REKS iter   4:    -1.78182626472851   -4.20259e-03   3.37073e-03 ORB-GVB-DIIS
    @REKS iter   5:    -1.78204909773775   -2.22833e-04   7.37240e-04 ORB-GVB-DIIS
@@ -1756,28 +1913,13 @@ Scratch directory: /tmp/psi4_scratch/
    @REKS iter   9:    -1.78202818718951   -1.09079e-07   1.58799e-05 ORB-GVB-DIIS
    @REKS iter  10:    -1.78202819063752   -3.44801e-09   1.53310e-05 ORB-GVB-DIIS
    @REKS iter  11:    -1.78202819765458   -7.01705e-09   1.35536e-05 ORB-GVB-DIIS
-   @REKS iter  12:    -1.78202819185017    5.80441e-09   1.40168e-05 ORB-GVB-DIIS
-   @REKS iter  13:    -1.78202819714042   -5.29025e-09   1.36109e-05 ORB-GVB-DIIS
-   @REKS iter  14:    -1.78202819235008    4.79034e-09   1.39818e-05 ORB-GVB-DIIS
-   @REKS iter  15:    -1.78202819671946   -4.36938e-09   1.36469e-05 ORB-GVB-DIIS
-   @REKS iter  16:    -1.78202819275173    3.96773e-09   1.39532e-05 ORB-GVB-DIIS
-   @REKS iter  17:    -1.78202819637535   -3.62362e-09   1.36756e-05 ORB-GVB-DIIS
-   @REKS iter  18:    -1.78202819307840    3.29695e-09   1.39297e-05 ORB-GVB-DIIS
-   @REKS iter  19:    -1.78202819609179   -3.01339e-09   1.36990e-05 ORB-GVB-DIIS
-   @REKS iter  20:    -1.78202819334628    2.74551e-09   1.39103e-05 ORB-GVB-DIIS
-   @REKS iter  21:    -1.78202819585689   -2.51061e-09   1.37181e-05 ORB-GVB-DIIS
-   @REKS iter  22:    -1.78202819356722    2.28967e-09   1.38941e-05 ORB-GVB-DIIS
-   @REKS iter  23:    -1.78202819566161   -2.09439e-09   1.37338e-05 ORB-GVB-DIIS
-   @REKS iter  24:    -1.78202819765458   -1.99297e-09   1.35536e-05 ORB-GVB-DIIS
-   @REKS iter  25:    -1.78202821952874   -2.18742e-08   1.28635e-05 ORB-GVB-DIIS
-   @REKS iter  26:    -1.78202807152545    1.48003e-07   8.62547e-06 ORB-GVB-DIIS
-   @REKS iter  27:    -1.78202806273576    8.78969e-09   1.91336e-06 ORB-GVB-DIIS
-   @REKS iter  28:    -1.78202806292157   -1.85814e-10   5.90290e-07 ORB-GVB-DIIS
-   @REKS iter  29:    -1.78202806288099    4.05753e-11   6.49230e-07 ORB-GVB-DIIS
-   @REKS iter  30:    -1.78202806273765    1.43347e-10   1.21988e-07 ORB-GVB-DIIS
-   @REKS iter  31:    -1.78202806273671    9.32365e-13   4.95349e-08 ORB-GVB-DIIS
-   @REKS iter  32:    -1.78202806273674   -2.86438e-14   4.89446e-09 ORB-GVB-DIIS
-   @REKS iter  33:    -1.78202806273674    1.55431e-15   5.24557e-10 ORB-GVB-DIIS
+   @REKS iter  12:    -1.78202814095484    5.66997e-08   1.54897e-05 ORB-GVB-DIIS
+   @REKS iter  13:    -1.78202806272052    7.82343e-08   1.78823e-06 ORB-GVB-DIIS
+   @REKS iter  14:    -1.78202806272966   -9.13847e-12   7.24754e-07 ORB-GVB-DIIS
+   @REKS iter  15:    -1.78202806273647   -6.81299e-12   9.20329e-08 ORB-GVB-DIIS
+   @REKS iter  16:    -1.78202806273674   -2.63123e-13   2.74370e-08 ORB-GVB-DIIS
+   @REKS iter  17:    -1.78202806273674   -4.21885e-15   2.67801e-09 ORB-GVB-DIIS
+   @REKS iter  18:    -1.78202806273674   -6.66134e-16   3.22759e-10 ORB-GVB-DIIS
 
   Energy and wave function converged.
 
@@ -1791,10 +1933,10 @@ Scratch directory: /tmp/psi4_scratch/
 
         Pairing scheme 0: (a,d) & (b,c) = (1A,3A) & (2A,4A)
 
-         1A     -0.761435  (a)    n_a =  2.000000    m_a =  2.000000
-         2A     -0.436228  (b)    n_b =  1.999236    m_b =  2.000000
-         4A     -0.015297  (c)    n_c =  0.000764    m_c =  0.000000
-         3A     -0.045049  (d)    n_d =  0.000000    m_d =  0.000000
+         1A     -0.761435  (a)    n0_a =  2.000000    m0_a =  2.000000
+         2A     -0.436228  (b)    n0_b =  1.999236    m0_b =  2.000000
+         4A     -0.015297  (c)    n0_c =  0.000764    m0_c =  0.000000
+         3A     -0.045049  (d)    n0_d =  0.000000    m0_d =  0.000000
 
       Virtual (4):
 
@@ -1806,17 +1948,17 @@ Scratch directory: /tmp/psi4_scratch/
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.6345140493745487
-    One-Electron Energy =                  -6.8169700612295756
-    Two-Electron Energy =                   2.4004279491182827
-    Total Energy =                         -1.7820280627367446
+    One-Electron Energy =                  -6.8169700614721753
+    Two-Electron Energy =                   2.4004279493608829
+    Total Energy =                         -1.7820280627367433
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.333333      -2.141322744973        -0.713774248324
-      OSS1          0.333333      -1.460883358285        -0.486961119428
-      OSS2          0.333333      -1.743878084951        -0.581292694984
+      PPS1          0.333333      -2.141322745135        -0.713774248378
+      OSS1          0.333333      -1.460883358225        -0.486961119408
+      OSS2          0.333333      -1.743878084850        -0.581292694950
       ------------------------------------------------------------------
       E[SA-REKS]                                         -1.782028062737
 
@@ -1826,14 +1968,14 @@ Scratch directory: /tmp/psi4_scratch/
       Spin-string densities         14: 12 from the SCF, 2 built
       Fock matrices, energies       19 SI-only microstates
       FON optimization              2 FON sets, table below
-      Active-MO ERIs (pq|rs)        6 active MO pairs pq
+      Active-MO ERIs (pq|rs)        3 active MO pairs pq
       Spin-string densities = densities of the microstate occupation bitmasks.
 
    => FON optimization after the SCF <=
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n              2           2       0.0e+00       1.7e-10
+      n              2           2       0.0e+00       4.7e-10
       m              2           2       0.0e+00       4.9e-10
       --------------------------------------------------------
 
@@ -1851,13 +1993,12 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> State interaction: cassette 0, 18SI-3SA-REKS(4,4) <==
 
-   => Hamiltonian <=
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
 
       Configurations        18
       Microstates           37       entering the matrix elements of this cassette
       Matrix elements       171      diagonal 18, off-diagonal 153
-      Consistency           max |V| = 1.6279 mEh over pairs with |S_ij| > 0.99 (DDES1 / DDES2)
-      Overlap               S != I: 16 of 153 pairs overlap
+      Overlap               S != I
       Eigenproblem          H c = E S c, dimension 18
       Regularization        rank-revealing Lowdin, sigma = 2.00e-10: the 18 configurations
                             span 16 dimensions (2 overlap null modes removed)
@@ -1866,128 +2007,124 @@ Scratch directory: /tmp/psi4_scratch/
    => Adiabatic states <=
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      -----------------------------------------------------------------------------------------
-      S0     -2.158149160344         0.000   PPS1(49.0) PPS2(48.8) OSS3(1.1)
-      S1     -1.805139548529         9.606   OSS4(90.6) DES2(4.5) DOSS_SPS_0(1.9)
-      S2     -1.746658204859        11.197   OSS2(99.4) OSS4(0.2) OSS3(0.1)
-      S3     -1.574226609819        15.889   DES2(42.7) OSS3(40.2) OSS4(6.3)
-      S4     -1.470093371641        18.723   OSS1(98.4) OSS_DES2(1.3) OSS4(0.1)
-      S5     -1.418601521076        20.124   DES4(54.6) OSS3(32.6) DES2(7.0)
-      S6     -1.383667193366        21.075   DES2(37.0) DES4(31.4) OSS3(22.4)
-      S7     -1.119255984337        28.270   DOSS_SPS_1(47.4) DOSS_SPS_0(42.8) DES2(3.5)
-      S8     -1.022134297765        30.913   DOSS_SPS_0(38.7) DOSS_SPS_1(34.2) DES3(13.7)
-      S9     -0.827526956699        36.208   DES1(49.9) OSS_DES4(27.4) DES3(15.5)
-      S10    -0.771877541110        37.722   OSS_DES2(96.5) DES3(1.4) OSS1(1.3)
-      S11    -0.751048787820        38.289   DES3(56.5) OSS_DES4(31.6) DOSS_SPS_0(3.6)
-      S12    -0.593866764045        42.566   OSS_DES4(35.9) DES1(30.5) OSS_DES3(13.4) DES3(7.3)
-      S13    -0.426618246056        47.117   OSS_DES3(81.9) DES1(8.6) DOSS_SPS_1(5.2)
-      S14    -0.363326397814        48.840   OSS_DES1(99.7) OSS2(0.1) OSS_DES4(0.1)
-      S15    -0.066206890345        56.925   DDES1(48.9) DDES2(48.7) OSS_DES4(1.4)
-      -----------------------------------------------------------------------------------------
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.152792649334         0.000   PPS1(49.3); PPS2(49.1); OSS4(0.6) 2A(b)->4A(d)
+      S1     -1.811561128885         9.285   OSS4(87.4) 2A(b)->4A(d); DES2(4.2) 2A(b),2A(b)->3A(c),3A(c); DES4(3.1) 2A(b),2A(b)->4A(d),4A(d)
+      S2     -1.746360526024        11.060   OSS2(99.4) 2A(b)->3A(c); OSS4(0.3) 2A(b)->4A(d); OSS_DES1(0.1) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->3A(c)
+      S3     -1.593182012175        15.228   OSS3(45.5) 1A(a)->3A(c); DES2(38.4) 2A(b),2A(b)->3A(c),3A(c); OSS4(7.2) 2A(b)->4A(d)
+      S4     -1.470414015328        18.568   OSS1(98.5) 1A(a)->4A(d); OSS_DES2(1.3) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c)
+      S5     -1.410063141475        20.211   OSS3(38.9) 1A(a)->3A(c); DES4(32.3) 2A(b),2A(b)->4A(d),4A(d); DES2(22.3) 2A(b),2A(b)->3A(c),3A(c)
+      S6     -1.387244088538        20.832   DES4(54.1) 2A(b),2A(b)->4A(d),4A(d); DES2(25.7) 2A(b),2A(b)->3A(c),3A(c); OSS3(8.5) 1A(a)->3A(c)
+      S7     -1.134297059323        27.715   DOSS_SPS_1(56.3) 1A(a)->3A(c), 2A(b)->4A(d); DOSS_SPS_0(33.1) 1A(a)->4A(d), 2A(b)->3A(c); DES2(4.3) 2A(b),2A(b)->3A(c),3A(c)
+      S8     -1.025029429475        30.688   DOSS_SPS_0(48.1) 1A(a)->4A(d), 2A(b)->3A(c); DOSS_SPS_1(21.3) 1A(a)->3A(c), 2A(b)->4A(d); DES3(11.5) 1A(a),1A(a)->3A(c),3A(c)
+      S9     -0.823755271117        36.165   DES1(53.7) 1A(a),1A(a)->4A(d),4A(d); OSS_DES4(28.2) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d); DES3(10.7) 1A(a),1A(a)->3A(c),3A(c)
+      S10    -0.771479382504        37.587   OSS_DES2(97.6) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c); OSS1(1.3) 1A(a)->4A(d); DES3(0.7) 1A(a),1A(a)->3A(c),3A(c)
+      S11    -0.756705479223        37.989   DES3(60.0) 1A(a),1A(a)->3A(c),3A(c); OSS_DES4(32.6) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d); DOSS_SPS_0(2.4) 1A(a)->4A(d), 2A(b)->3A(c)
+      S12    -0.617703126312        41.772   OSS_DES4(29.0) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d); DES1(29.0) 1A(a),1A(a)->4A(d),4A(d); OSS_DES3(13.2) 1A(a),1A(a)->3A(c),3A(c), 2A(b)->4A(d); DES3(11.3) 1A(a),1A(a)->3A(c),3A(c); DOSS_SPS_1(5.1) 1A(a)->3A(c), 2A(b)->4A(d)
+      S13    -0.402568724634        47.626   OSS_DES3(80.1) 1A(a),1A(a)->3A(c),3A(c), 2A(b)->4A(d); DOSS_SPS_1(9.1) 1A(a)->3A(c), 2A(b)->4A(d); DES1(7.1) 1A(a),1A(a)->4A(d),4A(d)
+      S14    -0.363611663233        48.686   OSS_DES1(99.7) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->3A(c); OSS2(0.1) 2A(b)->3A(c)
+      S15    -0.029543895159        57.777   DDES1(46.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b),2A(b)->3A(c),3A(c); DDES2(45.9) 1A(a),1A(a)->3A(c),3A(c), 2A(b),2A(b)->4A(d),4A(d); OSS_DES4(4.8) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
-      Overlap S_ij of configuration pairs listed in the same row with |S_ij| > 0.5:
-      PPS1  / PPS2    1.00    DDES1 / DDES2   1.00
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
+      S0
+        occ         1.994403    1.983160    0.017106    0.005331
+        --------------------------------------------------------
+        NO 1        0.9999 a    0.0007 b   -0.0138 c    0.0011 d
+        NO 2       -0.0008 a    0.9984 b   -0.0026 c    0.0565 d
+        NO 3        0.0138 a    0.0027 b    0.9999 c   -0.0014 d
+        NO 4       -0.0011 a   -0.0565 b    0.0016 c    0.9984 d
 
-   => Transitions <=
+      S1
+        occ         1.952192    0.839520    0.125539    1.082749
+        --------------------------------------------------------
+        NO 1        0.9986 a   -0.0233 b   -0.0457 c   -0.0142 d
+        NO 3        0.0105 a    0.7272 b    0.0705 c   -0.6827 d
+        NO 4        0.0456 a   -0.0373 b    0.9962 c    0.0638 d
+        NO 2        0.0253 a    0.6850 b   -0.0221 c    0.7278 d
+
+      S2
+        occ         1.996302    0.996845    1.003008    0.003845
+        --------------------------------------------------------
+        NO 1        0.9998 a   -0.0203 b    0.0002 c    0.0040 d
+        NO 3        0.0157 a    0.7638 b   -0.6443 c   -0.0339 d
+        NO 2        0.0128 a    0.6451 b    0.7629 c    0.0413 d
+        NO 4       -0.0040 a   -0.0007 b   -0.0535 c    0.9986 d
+
+      S3
+        occ         1.506731    1.116043    1.260042    0.117185
+        --------------------------------------------------------
+        NO 1        0.8071 a    0.0848 b   -0.5840 c    0.0170 d
+        NO 3       -0.0349 a    0.9887 b    0.0984 c    0.1075 d
+        NO 2        0.5893 a   -0.0581 b    0.8057 c   -0.0121 d
+        NO 4       -0.0028 a   -0.1091 b    0.0091 c    0.9940 d
+
+      S4
+        occ         1.001915    1.971808    0.028207    0.998071
+        --------------------------------------------------------
+        NO 2        0.8280 a   -0.0090 b    0.0045 c   -0.5607 d
+        NO 1        0.0109 a    0.9999 b   -0.0039 c   -0.0001 d
+        NO 4        0.0000 a    0.0039 b    1.0000 c    0.0079 d
+        NO 3        0.5607 a   -0.0061 b   -0.0065 c    0.8280 d
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -----------------------------------------------------------------------------------------------------------
-      S0->S1         9.606        129.1    -0.073079    -0.024990    -0.057227     0.096125   0.244325    0.00217
-      S0->S2        11.197        110.7     0.076977    -0.662210    -2.215861     2.313977   5.881542    1.46888
-      S0->S3        15.889         78.0     0.085334     0.029020     0.076923     0.118496   0.301186    0.00547
-      S0->S4        18.723         66.2    -0.057825     0.980389    -0.554868     1.128000   2.867090    0.58365
+      S0->S1         9.285        133.5     0.066001     0.013706     0.086469     0.109640   0.278677    0.00273
+      S0->S2        11.060        112.1     0.073394    -0.624121    -2.189453     2.277854   5.789728    1.40588
+      S0->S3        15.228         81.4     0.099150    -0.002767     0.072630     0.122937   0.312475    0.00564
+      S0->S4        18.568         66.8    -0.053042     0.967479    -0.614135     1.147167   2.915807    0.59867
 
-      S1->S2         1.591        779.1    -0.022497     0.312877     0.800288     0.859570   2.184808    0.02881
-      S1->S3         6.283        197.3     0.029979    -0.050811    -0.092371     0.109603   0.278584    0.00185
-      S1->S4         9.117        136.0     0.049642    -0.679948    -1.082796     1.279547   3.252285    0.36570
+      S1->S2         1.774        698.8     0.022734    -0.305633    -0.781279     0.839241   2.133137    0.03061
+      S1->S3         5.942        208.6    -0.021301     0.027917     0.065603     0.074410   0.189132    0.00081
+      S1->S4         9.283        133.6    -0.050409     0.649475     1.105699     1.283328   3.261894    0.37456
 
-      S2->S3         4.692        264.2     0.029995    -0.207523    -1.184298     1.202717   3.057001    0.16628
-      S2->S4         7.526        164.7    -0.000541     0.009369    -0.009629     0.013446   0.034175    0.00003
+      S2->S3         4.168        297.5     0.020935    -0.127746    -0.902428     0.911666   2.317223    0.08487
+      S2->S4         7.509        165.1    -0.000032     0.004519    -0.026964     0.027340   0.069491    0.00014
 
-      S3->S4         2.834        437.5     0.004691    -0.017151    -0.357379     0.357821   0.909491    0.00889
+      S3->S4         3.341        371.1     0.009069    -0.092832    -0.302834     0.316873   0.805410    0.00822
       -----------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
       f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
 
-   => Velocity and magnetic transition moments <=
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.028929    0.005873    0.010718    0.589079    0.006069    0.016689    0.001863     -0.048882
-      S0->S2       -0.022766    0.173848    0.683551   -0.120362    0.061935   -0.041186    0.806795      0.035591
-      S0->S3       -0.044387   -0.009777   -0.028896   -0.227566    0.031164   -0.019050    0.003312     -0.017720
-      S0->S4        0.029225   -0.511239    0.363912   -0.645782   -0.015060    0.010937    0.382383      0.010455
+      S0->S1       -0.027386    0.000904   -0.023927   -0.565062   -0.007565   -0.015795    0.002585     -0.046437
+      S0->S2       -0.023129    0.187896    0.699825   -0.115776    0.062136   -0.039928    0.862129      0.033436
+      S0->S3       -0.047503    0.003495   -0.033384   -0.232572    0.033132   -0.020728    0.004030     -0.021186
+      S0->S4        0.028022   -0.516351    0.357724   -0.662941   -0.014455    0.007144    0.386266      0.012541
 
-      S1->S2        0.001138   -0.023383    0.024645   -0.018278    0.000723   -0.031042    0.013171      0.013727
-      S1->S3       -0.003995    0.010388    0.015079   -0.143345   -0.003641   -0.004136    0.001014     -0.002046
-      S1->S4       -0.015961    0.213480    0.326647    0.099027    0.027009   -0.016396    0.303494      0.003493
+      S1->S2       -0.000568    0.018151   -0.060039    0.025942   -0.002997    0.031970    0.040230      0.030499
+      S1->S3        0.002599   -0.005096   -0.006827    0.106014    0.002928    0.002906    0.000242     -0.001102
+      S1->S4        0.015758   -0.202946   -0.342136   -0.077407   -0.027454    0.018028    0.309724      0.005324
 
-      S2->S3       -0.005047    0.044556    0.175790   -0.012680    0.022939   -0.024657    0.127250      0.018839
-      S2->S4        0.000155   -0.003588    0.002436   -0.004808    0.000204   -0.000329    0.000045      0.000008
+      S2->S3       -0.005805    0.052459    0.191263   -0.009094    0.025187   -0.026749    0.171334      0.024429
+      S2->S4        0.000095   -0.002444    0.001337   -0.002864    0.000458   -0.000761    0.000019      0.000009
 
-      S3->S4       -0.001693    0.018362    0.041672    0.016881    0.008575   -0.026843    0.013295      0.009504
+      S3->S4       -0.003479    0.051574    0.024058    0.056830    0.010047   -0.029115    0.017653      0.003095
       ------------------------------------------------------------------------------------------------------------
       p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
       f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
       R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
 
-   => Natural orbitals of the active space <=
-
-      S0
-        occ         1.994476    1.980744    0.019435    0.005344
-        --------------------------------------------------------
-        NO 1       -0.9972 a    0.0024 b    0.0750 c   -0.0010 d
-        NO 2       -0.0021 a   -0.9996 b    0.0031 c   -0.0268 d
-        NO 3        0.0750 a    0.0029 b    0.9972 c    0.0006 d
-        NO 4       -0.0011 a   -0.0268 b   -0.0005 c    0.9996 d
-
-      S1
-        occ         1.971908    0.994755    0.114005    0.919331
-        --------------------------------------------------------
-        NO 1       -0.9953 a    0.0378 b    0.0891 c    0.0098 d
-        NO 2       -0.0335 a   -0.7576 b    0.0188 c   -0.6515 d
-        NO 4       -0.0886 a    0.0251 b   -0.9943 c   -0.0533 d
-        NO 3       -0.0222 a   -0.6511 b   -0.0550 c    0.7567 d
-
-      S2
-        occ         1.996309    0.990903    1.009120    0.003668
-        --------------------------------------------------------
-        NO 1       -0.9993 a    0.0363 b    0.0002 c   -0.0025 d
-        NO 3        0.0262 a    0.7242 b   -0.6883 c   -0.0319 d
-        NO 2       -0.0251 a   -0.6886 b   -0.7239 c   -0.0338 d
-        NO 4       -0.0025 a   -0.0001 b   -0.0465 c    0.9989 d
-
-      S3
-        occ         1.503544    0.993487    1.346906    0.156063
-        --------------------------------------------------------
-        NO 1        0.9862 a    0.0507 b   -0.1575 c    0.0108 d
-        NO 3       -0.0341 a    0.9887 b    0.1110 c    0.0946 d
-        NO 2       -0.1622 a    0.1040 b   -0.9813 c    0.0061 d
-        NO 4       -0.0065 a   -0.0951 b   -0.0028 c    0.9954 d
-
-      S4
-        occ         1.001887    1.972712    0.027206    0.998195
-        --------------------------------------------------------
-        NO 2       -0.7345 a    0.0251 b   -0.0138 c    0.6780 d
-        NO 1        0.0338 a    0.9994 b   -0.0036 c   -0.0005 d
-        NO 4        0.0002 a    0.0036 b    0.9998 c    0.0205 d
-        NO 3       -0.6777 a    0.0227 b    0.0151 c   -0.7348 d
-
-      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
-
-   => Radical character <=
+   => Radical character [RADICAL] <=
 
       State             y0          y1         N_D         N_U      N_U,nl
       --------------------------------------------------------------------
-      S0          0.019435    0.005344    0.098311    0.049560    0.003171
-      S1          0.919331    0.114005    2.263873    2.056183    2.036272
-      S2          0.990903    0.003668    2.014523    1.989142    1.999776
-      S3          0.993487    0.156063    2.913826    2.299098    2.413698
-      S4          0.998195    0.027206    2.107495    2.050802    2.005765
+      S0          0.017106    0.005331    0.089112    0.044874    0.002504
+      S1          0.839520    0.125539    2.296047    1.930119    1.999593
+      S2          0.996845    0.003845    2.015039    2.001380    2.000075
+      S3          1.116043    0.117185    2.882774    2.234370    2.443642
+      S4          0.998071    0.028207    2.111200    2.052555    2.006169
       --------------------------------------------------------------------
       Radical character of each state. y0, y1 = diradical/tetraradical indices
       from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
@@ -1996,233 +2133,262 @@ Scratch directory: /tmp/psi4_scratch/
       N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
       (Head-Gordon, nonlinear).
 
-   => Transition second moments <=
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE] <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      S0             0.015265    -0.025876    -0.038746     0.049029     0.124620
+      S1            -0.031660     0.074149     0.138115     0.159926     0.406491
+      S2             0.035618    -0.054347    -0.128103     0.143641     0.365098
+      S3             0.057351    -0.037380     0.017910     0.070762     0.179858
+      S4             0.009416    -0.000330    -0.002851     0.009843     0.025019
+      ---------------------------------------------------------------------------
+
+      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
+      ---------------------------------------------------------------------------
+      S1            -0.046926     0.100026     0.176861     0.208535     0.530044
+      S2             0.020353    -0.028470    -0.089357     0.095966     0.243921
+      S3             0.042086    -0.011504     0.056656     0.071508     0.181756
+      S4            -0.005850     0.025547     0.035895     0.044444     0.112966
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states);
+      dmu = mu(I) - mu(S0) = difference dipole.
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE] <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      S0        Q_ij         -3.131528    0.037060    0.077650   -3.483264   -0.745988   -3.868558
+                Q_tl_ij       0.362922    0.037060    0.077650    0.011186   -0.745988   -0.374108
+      S1        Q_ij         -3.744603    0.049576   -0.156584   -4.948601    1.510995   -3.490354
+                Q_tl_ij       0.316583    0.049576   -0.156584   -0.887414    1.510995    0.570832
+      S2        Q_ij         -3.530930    0.059290    0.211150   -3.925270   -1.429714   -7.391464
+                Q_tl_ij       1.418291    0.059290    0.211150    1.023951   -1.429714   -2.442242
+      S3        Q_ij         -3.783430    0.092659    0.273656   -4.306333   -1.703773   -9.337298
+                Q_tl_ij       2.025590    0.092659    0.273656    1.502688   -1.703773   -3.528278
+      S4        Q_ij         -3.855184    0.138113    0.021023   -5.996146    0.239800   -5.611712
+                Q_tl_ij       1.299163    0.138113    0.021023   -0.841799    0.239800   -0.457365
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Transition second moments [TRANSITION_QUADRUPOLE] <=
 
       Transition          xx          xy          xz          yy          yz          zz
       ----------------------------------------------------------------------------------
-      S0->S1        0.053802    0.007776   -0.196440   -1.126620    0.103829    3.096790
-      S0->S2       -0.032489    0.186477    0.410751   -1.071384   -3.277791   -9.608677
-      S0->S3       -0.079552    0.067381    0.237625    0.082366   -0.552540   -1.950681
-      S0->S4       -0.004725    0.036873   -0.053802    1.475972    1.600052   -2.114222
+      S0->S1       -0.059318   -0.014830    0.166627    1.056999    0.036749   -2.723298
+      S0->S2       -0.031385    0.182110    0.411486   -1.001780   -3.164936   -9.489814
+      S0->S3       -0.132612    0.079970    0.282509   -0.024401   -0.771350   -2.621451
+      S0->S4       -0.006774    0.036774   -0.023247    1.473670    1.500643   -2.470787
 
-      S1->S2        0.003602    0.033577   -0.203966    0.595993    1.226719    3.116852
-      S1->S3       -0.033027    0.007838    0.133817    0.316529   -0.824977   -2.190011
-      S1->S4       -0.004775    0.032680    0.145580   -1.083052   -2.253972   -4.407382
+      S1->S2       -0.007729   -0.034046    0.197630   -0.591972   -1.183931   -3.061145
+      S1->S3        0.023984   -0.004757   -0.112569   -0.293308    0.745268    1.839763
+      S1->S4        0.009151   -0.033976   -0.157803    1.040137    2.251139    4.610620
 
-      S2->S3       -0.016719    0.110409    0.275828   -0.400234   -1.448581   -5.044158
-      S2->S4       -0.010397    0.003918    0.000457   -0.034372    0.036753   -0.045492
+      S2->S3       -0.012431    0.085567    0.228890   -0.259158   -1.033576   -3.831653
+      S2->S4       -0.010461    0.005801    0.005816   -0.042649    0.012077   -0.117417
 
-      S3->S4        0.000330   -0.022959    0.126041   -0.050211   -0.363143   -1.501876
+      S3->S4        0.002409   -0.029925    0.135057   -0.140634   -0.504837   -1.323958
       ----------------------------------------------------------------------------------
       Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
       Its traceless part governs electric-quadrupole transitions, not contained in f_len.
 
-   => Atomic charges (unrelaxed state density matrix) <=
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES] <=
 
       Mulliken
       Atom                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1            0.090435    0.206595   -0.042819   -0.191637   -0.028069
-      H2           -0.073314   -0.254205    0.060175    0.197797    0.037570
-      H3           -0.094441   -0.225620    0.065828    0.152154    0.026269
-      H4            0.077320    0.273230   -0.083185   -0.158314   -0.035770
+      H1           -0.051811    0.084668   -0.033916   -0.140175   -0.033844
+      H2            0.063403   -0.122536    0.067658    0.155895    0.029039
+      H3            0.051959   -0.105106    0.057818    0.105441    0.035804
+      H4           -0.063551    0.142973   -0.091560   -0.121161   -0.030999
       ----------------------------------------------------------------------
 
       Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Atom            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1            0.116160   -0.133254   -0.282073   -0.118505
-      H2           -0.180891    0.133490    0.271112    0.110884
-      H3           -0.131179    0.160270    0.246596    0.120711
-      H4            0.195910   -0.160505   -0.235634   -0.113090
+      H1            0.136480           -           -           -
+      H2           -0.185938           -           -           -
+      H3           -0.157065           -           -           -
+      H4            0.206524           -           -           -
       ----------------------------------------------------------
       Atom            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1           -0.249414   -0.398232   -0.234664
-      H2            0.314380    0.452002    0.291775
-      H3            0.291448    0.377774    0.251889
-      H4           -0.356415   -0.431544   -0.309000
+      H1           -0.118584   -0.224843   -0.118512
+      H2            0.190193    0.278431    0.151574
+      H3            0.162924    0.210547    0.140910
+      H4           -0.234533   -0.264135   -0.173972
       ----------------------------------------------
       Atom            S2->S3      S2->S4
       ----------------------------------
-      H1           -0.148819           -
-      H2            0.137622           -
+      H1           -0.106259           -
       ----------------------------------
       Atom            S3->S4
       ----------------------
-      H1            0.163568
-      H2           -0.160227
-      H3           -0.125885
-      H4            0.122544
+      H1            0.106331
+      H2           -0.126856
       ----------------------
 
       Lowdin
       Atom                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1            0.000285    0.178149   -0.015170   -0.116954   -0.021631
-      H2            0.012479   -0.242905    0.040002    0.133453    0.026119
-      H3            0.005511   -0.167723    0.014791    0.074387    0.038911
-      H4           -0.018275    0.232479   -0.039623   -0.090887   -0.043399
+      H1           -0.076731    0.112583   -0.007303   -0.103208   -0.027830
+      H2            0.087309   -0.169105    0.049303    0.120885    0.022170
+      H3            0.084415   -0.100549    0.004889    0.072197    0.043321
+      H4           -0.094993    0.157071   -0.046889   -0.089874   -0.037660
       ----------------------------------------------------------------------
 
       Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Atom            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1            0.177865           -   -0.117238           -
-      H2           -0.255384           -    0.120974           -
-      H3           -0.173234           -           -           -
-      H4            0.250754           -           -           -
+      H1            0.189314           -           -           -
+      H2           -0.256414           -           -           -
+      H3           -0.184964           -           -           -
+      H4            0.252064           -           -           -
       ----------------------------------------------------------
       Atom            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1           -0.193319   -0.295103   -0.199780
-      H2            0.282907    0.376358    0.269024
-      H3            0.182514    0.242110    0.206634
-      H4           -0.272102   -0.323366   -0.275878
+      H1           -0.119886   -0.215791   -0.140413
+      H2            0.218408    0.289990    0.191275
+      H3            0.105438    0.172746    0.143870
+      H4           -0.203960   -0.246946   -0.194732
       ----------------------------------------------
-      Atom            S2->S3      S2->S4
-      ----------------------------------
-      H1           -0.101784           -
-      ----------------------------------
-      Atom            S3->S4
-      ----------------------
-      H2           -0.107335
-      ----------------------
 
-   => Transition charges <=
+   => Transition charges [TRANSITION_CHARGES] <=
 
       Mulliken
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.368764    0.552369   -0.478680    0.453101   -0.191908   -0.063099    0.247777    0.317668    0.004421    0.094908
-      H2           -0.332047   -0.152248    0.428656   -1.315018   -0.027946    0.093170    0.191891   -0.176400   -0.011383   -0.080428
-      H3           -0.378779    0.246051    0.486089    1.232748    0.071919    0.073774   -0.228143    0.200863    0.012069    0.073339
-      H4            0.342063   -0.646172   -0.436066   -0.370830    0.147936   -0.103845   -0.211524   -0.342131   -0.005106   -0.087819
+      H1           -0.347978    0.554123   -0.534857    0.449729    0.183040    0.032033   -0.251392    0.242198    0.008463    0.056195
+      H2            0.325235   -0.177201    0.507494   -1.301681    0.029316   -0.048873   -0.161643   -0.146030   -0.010989    0.027363
+      H3            0.319216    0.259841    0.508464    1.252604   -0.062550   -0.046562    0.178542    0.164324    0.011704   -0.031176
+      H4           -0.296472   -0.636763   -0.481101   -0.400653   -0.149806    0.063401    0.234492   -0.260492   -0.009178   -0.052382
       ----------------------------------------------------------------------------------------------------------------------------------
 
       Lowdin
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.247380    0.432020   -0.266029    0.171729   -0.137573   -0.052168    0.221159    0.233073    0.002174    0.052086
-      H2           -0.226863   -0.136143    0.240381   -0.496278   -0.191121    0.076976    0.199388   -0.182437   -0.008878    0.054823
-      H3           -0.233311    0.191865    0.258444    0.454795    0.227037    0.057992   -0.225316    0.197734    0.009536   -0.063179
-      H4            0.212795   -0.487742   -0.232796   -0.130247    0.101657   -0.082800   -0.195232   -0.248370   -0.002831   -0.043730
+      H1           -0.230552    0.428092   -0.294984    0.170610    0.131883    0.039174   -0.218043    0.176433    0.005608    0.036681
+      H2            0.214122   -0.149568    0.279421   -0.478799    0.194830   -0.052491   -0.196969   -0.161917   -0.012165    0.098563
+      H3            0.199291    0.199702    0.276647    0.456239   -0.225652   -0.046691    0.208023    0.171260    0.012683   -0.107477
+      H4           -0.182861   -0.478225   -0.261085   -0.148050   -0.101060    0.060008    0.206989   -0.185777   -0.006126   -0.027766
       ----------------------------------------------------------------------------------------------------------------------------------
       Transition charge of each atom for I -> J (e); measures the localization of the transition density.
 
-   => Bond indices (unrelaxed state density matrix) <=
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES] <=
 
       Mayer
       Bond                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1-H2         0.751945    0.068360    0.212873   -0.082399    0.165654
-      H1-H3        -0.045682    0.201197   -0.142329   -0.075715    0.011263
-      H1-H4         0.201384    0.053689    0.185021    0.147596    0.415546
-      H2-H3         0.227330   -0.053168    0.497299    0.379079   -0.039495
-      H2-H4        -0.040451    0.105368   -0.114618   -0.072975    0.008260
-      H3-H4         0.752990    0.099722    0.078517   -0.092932    0.238264
+      H1-H2         0.809569    0.033500    0.209787   -0.084280    0.182419
+      H1-H3        -0.032454    0.275718   -0.142953   -0.039387    0.010448
+      H1-H4         0.151714    0.044000    0.184828    0.058177    0.415906
+      H2-H3         0.171392   -0.047502    0.496917    0.450587   -0.039328
+      H2-H4        -0.030714    0.170035   -0.112862   -0.043906    0.009480
+      H3-H4         0.810786    0.090941    0.079970   -0.082421    0.218523
       ----------------------------------------------------------------------
 
       Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Bond            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1-H2        -0.683584   -0.539071   -0.834343   -0.586290
-      H1-H3         0.246879           -           -           -
-      H1-H4        -0.147695           -           -    0.214163
-      H2-H3        -0.280498    0.269969    0.151748   -0.266825
-      H2-H4         0.145820           -           -           -
-      H3-H4        -0.653268   -0.674472   -0.845922   -0.514726
+      H1-H2        -0.776069   -0.599782   -0.893848   -0.627149
+      H1-H3         0.308173   -0.110498           -           -
+      H1-H4        -0.107713           -           -    0.264192
+      H2-H3        -0.218894    0.325525    0.279196   -0.210720
+      H2-H4         0.200749           -           -           -
+      H3-H4        -0.719845   -0.730816   -0.893207   -0.592263
       ----------------------------------------------------------
       Bond            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1-H2         0.144513   -0.150759           -
-      H1-H3        -0.343526   -0.276912   -0.189934
-      H1-H4         0.131332           -    0.361857
-      H2-H3         0.550466    0.432246           -
-      H2-H4        -0.219986   -0.178344           -
-      H3-H4                -   -0.192654    0.138542
+      H1-H2         0.176287   -0.117779    0.148920
+      H1-H3        -0.418671   -0.315106   -0.265271
+      H1-H4         0.140827           -    0.371906
+      H2-H3         0.544419    0.498090           -
+      H2-H4        -0.282897   -0.213941   -0.160556
+      H3-H4                -   -0.173362    0.127582
       ----------------------------------------------
       Bond            S2->S3      S2->S4
       ----------------------------------
-      H1-H2        -0.295272           -
-      H1-H3                -    0.153592
-      H1-H4                -    0.230525
-      H2-H3        -0.118220   -0.536794
-      H2-H4                -    0.122878
-      H3-H4        -0.171450    0.159746
+      H1-H2        -0.294066           -
+      H1-H3         0.103565    0.153400
+      H1-H4        -0.126651    0.231078
+      H2-H3                -   -0.536245
+      H2-H4                -    0.122341
+      H3-H4        -0.162391    0.138552
       ----------------------------------
       Bond            S3->S4
       ----------------------
-      H1-H2         0.248053
-      H1-H4         0.267950
-      H2-H3        -0.418574
-      H3-H4         0.331196
+      H1-H2         0.266699
+      H1-H4         0.357729
+      H2-H3        -0.489915
+      H3-H4         0.300944
       ----------------------
 
       Wiberg-Lowdin
       Bond                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1-H2         0.749275    0.189679    0.270361    0.055279    0.209917
-      H1-H3         0.001338    0.195339    0.005041    0.035629    0.019824
-      H1-H4         0.219729    0.038858    0.099280    0.086300    0.436526
-      H2-H3         0.234538    0.124665    0.470124    0.327011    0.079815
-      H2-H4         0.001566    0.130859    0.005981    0.019649    0.020103
-      H3-H4         0.748231    0.193348    0.178675    0.055770    0.268321
+      H1-H2         0.769335    0.171091    0.265323    0.050088    0.224082
+      H1-H3         0.005020    0.226385    0.004640    0.054297    0.019453
+      H1-H4         0.194153    0.038217    0.099277    0.041824    0.436873
+      H2-H3         0.206703    0.117607    0.469947    0.354502    0.079893
+      H2-H4         0.003840    0.160094    0.006581    0.038970    0.020571
+      H3-H4         0.767121    0.190386    0.182917    0.056230    0.251878
       ----------------------------------------------------------------------
 
       Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Bond            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1-H2        -0.559596   -0.478914   -0.693996   -0.539359
-      H1-H3         0.194001           -           -           -
-      H1-H4        -0.180871   -0.120449   -0.133429    0.216796
-      H2-H3        -0.109873    0.235586           -   -0.154723
-      H2-H4         0.129292           -           -           -
-      H3-H4        -0.554882   -0.569556   -0.692460   -0.479909
+      H1-H2        -0.598244   -0.504012   -0.719247   -0.545253
+      H1-H3         0.221364           -           -           -
+      H1-H4        -0.155936           -   -0.152330    0.242719
+      H2-H3                -    0.263244    0.147798   -0.126810
+      H2-H4         0.156254           -           -           -
+      H3-H4        -0.576735   -0.584204   -0.710891   -0.515243
       ----------------------------------------------------------
       Bond            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1-H2                -   -0.134400           -
-      H1-H3        -0.190298   -0.159710   -0.175515
-      H1-H4                -           -    0.397667
-      H2-H3         0.345459    0.202346           -
-      H2-H4        -0.124877   -0.111209   -0.110756
-      H3-H4                -   -0.137578           -
+      H1-H2                -   -0.121003           -
+      H1-H3        -0.221744   -0.172088   -0.206932
+      H1-H4                -           -    0.398655
+      H2-H3         0.352340    0.236894           -
+      H2-H4        -0.153514   -0.121125   -0.139523
+      H3-H4                -   -0.134156           -
       ----------------------------------------------
       Bond            S2->S3      S2->S4
       ----------------------------------
-      H1-H2        -0.215083           -
-      H1-H4                -    0.337246
-      H2-H3        -0.143113   -0.390309
-      H3-H4        -0.122905           -
+      H1-H2        -0.215235           -
+      H1-H4                -    0.337596
+      H2-H3        -0.115446   -0.390054
+      H3-H4        -0.126687           -
       ----------------------------------
       Bond            S3->S4
       ----------------------
-      H1-H2         0.154638
-      H1-H4         0.350225
-      H2-H3        -0.247196
-      H3-H4         0.212551
+      H1-H2         0.173994
+      H1-H4         0.395049
+      H2-H3        -0.274609
+      H3-H4         0.195648
       ----------------------
       Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
       Qualitative for correlated states; compare between states, not with integer bond orders.
 
-   => Natural transition orbitals (NTO) <=
+   => Natural transition orbitals (NTO): weights and participation ratios [NTO] <=
 
       Transition        w_1        w_2        w_3         PR      Omega
       -----------------------------------------------------------------
-      S0->S1       0.989491   0.008844   0.001496   1.021270   0.933044
-      S0->S2       0.991760   0.007552   0.000385   1.016626   0.989543
-      S0->S3       0.881885   0.115222   0.001861   1.264221   0.504455
-      S0->S4       0.998936   0.000506   0.000336   1.002131   0.988468
+      S0->S1       0.983950   0.014287   0.001673   1.032669   0.915001
+      S0->S2       0.993046   0.006326   0.000365   1.014012   0.992361
+      S0->S3       0.871027   0.125812   0.002104   1.291119   0.547226
+      S0->S4       0.998945   0.000497   0.000349   1.002113   0.990468
 
-      S1->S2       0.907633   0.083572   0.008795   1.203573   0.522106
-      S1->S3       0.540940   0.396145   0.041662   2.213690   0.145034
-      S1->S4       0.986723   0.008472   0.004400   1.026996   0.473956
+      S1->S2       0.904355   0.077679   0.017963   1.213277   0.513476
+      S1->S3       0.602911   0.308368   0.063965   2.158443   0.126685
+      S1->S4       0.976364   0.017867   0.005272   1.048620   0.467358
 
-      S2->S3       0.623266   0.348103   0.028392   1.959087   0.674860
-      S2->S4              -          -          -          -   0.001195
+      S2->S3       0.579709   0.375055   0.044983   2.088762   0.654698
+      S2->S4              -          -          -          -   0.002525
 
-      S3->S4       0.886693   0.099174   0.013840   1.255884   0.247092
+      S3->S4       0.860214   0.130028   0.009311   1.321069   0.279689
       -----------------------------------------------------------------
       NTO decomposition of each transition into hole -> electron orbital pairs.
       w_1..w_3 = weights of the leading NTO pairs; PR = participation ratio;
@@ -2231,23 +2397,23 @@ Scratch directory: /tmp/psi4_scratch/
       of the one-electron transition density.
       - = Omega < 0.05, NTO decomposition not meaningful.
 
-   => Exciton descriptors <=
+   => Exciton descriptors [EXCITON] <=
 
       Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
       ----------------------------------------------------------------------
-      S0->S1        0.3184    2.6410    3.0135    4.0786   -0.0300    1.0470
-      S0->S2        0.0488    2.6508    3.4025    4.4139   -0.0486    0.9925
-      S0->S3        0.1570    1.8538    3.3878    3.5143    0.2060    1.4827
-      S0->S4        0.0167    1.8565    3.0328    3.5832   -0.0173    1.0146
+      S0->S1        0.2983    2.6597    2.9976    4.1153   -0.0493    1.0892
+      S0->S2        0.0830    2.6770    3.3499    4.3774   -0.0427    0.9937
+      S0->S3        0.1062    1.9415    3.3332    3.4718    0.2192    1.4472
+      S0->S4        0.0302    1.9517    3.0120    3.6176   -0.0174    1.0119
 
-      S1->S2        0.3934    3.0300    3.4007    4.8842   -0.1434    0.9492
-      S1->S3        0.1097    2.6961    3.2022    4.2822   -0.0464    1.2647
-      S1->S4        0.2334    1.7431    2.6616    3.1695    0.0141    1.0657
+      S1->S2        0.4468    3.0045    3.3952    4.8572   -0.1391    0.9792
+      S1->S3        0.0882    2.7422    3.2035    4.3672   -0.0730    1.3673
+      S1->S4        0.1482    1.7595    2.6909    3.1939    0.0166    1.0650
 
-      S2->S3        0.1219    2.3758    3.1776    4.2194   -0.1356    0.5414
-      S2->S4             -         -         -         -         -    1.9692
+      S2->S3        0.0824    2.3883    3.1510    4.3187   -0.2001    0.5920
+      S2->S4             -         -         -         -         -    1.9668
 
-      S3->S4        0.1473    3.3482    2.8107    4.3907   -0.0078    1.8171
+      S3->S4        0.1122    3.2345    2.8418    4.3329   -0.0122    1.7344
       ----------------------------------------------------------------------
       Exciton descriptors (a0): d_h->e = hole-electron centroid distance
       (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
@@ -2255,45 +2421,59 @@ Scratch directory: /tmp/psi4_scratch/
       p_prom = number of electrons promoted I -> J.
       - = Omega < 0.05, descriptors not meaningful.
 
-   => Hole and electron populations <=
+   => Hole and electron populations [EXCITON] <=
 
       Hole h_A
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.322470    0.343345    0.067229    0.148748    0.084843    0.017494    0.047759    0.173204    0.000387    0.093819
-      H2            0.108019    0.113530    0.201012    0.374528    0.202881    0.052748    0.203771    0.163484    0.000420    0.026338
-      H3            0.137300    0.143473    0.184854    0.351401    0.173685    0.046225    0.189404    0.168379    0.000292    0.030950
-      H4            0.365255    0.389194    0.051360    0.113790    0.060696    0.028567    0.033021    0.169793    0.000096    0.095985
+      H1            0.330818    0.363772    0.093143    0.167435    0.078678    0.013043    0.043039    0.174163    0.000718    0.089175
+      H2            0.104054    0.108040    0.199334    0.338731    0.208428    0.047868    0.197240    0.150361    0.000794    0.046925
+      H3            0.118477    0.122766    0.182907    0.333328    0.171449    0.041456    0.192567    0.159787    0.000791    0.048854
+      H4            0.361651    0.397783    0.071841    0.150974    0.054921    0.024319    0.034512    0.170387    0.000222    0.094735
       ----------------------------------------------------------------------------------------------------------------------------------
 
       Electron e_A
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.142385    0.342372    0.184143    0.150064    0.195085    0.036784    0.169427    0.240801    0.000126    0.021393
-      H2            0.376211    0.103561    0.065933    0.380370    0.040212    0.031558    0.051887    0.084236    0.000170    0.104426
-      H3            0.319445    0.158161    0.075066    0.339223    0.055798    0.036597    0.066738    0.089269    0.000376    0.100475
-      H4            0.095003    0.385450    0.179313    0.118810    0.231010    0.040094    0.185904    0.260554    0.000524    0.020798
+      H1            0.133352    0.313802    0.187335    0.131048    0.188585    0.032309    0.175837    0.236161    0.000516    0.028769
+      H2            0.381647    0.125367    0.095212    0.390075    0.039227    0.024192    0.050387    0.083738    0.000289    0.109696
+      H3            0.315453    0.193740    0.092631    0.357508    0.053587    0.030156    0.057168    0.088999    0.000483    0.111336
+      H4            0.084549    0.359451    0.172048    0.111837    0.232078    0.040029    0.183966    0.245801    0.001238    0.029889
       ----------------------------------------------------------------------------------------------------------------------------------
       Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
       origin and destination of the excited electron; each column sums to Omega of the NTO table.
 
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.152792649334         0.000                0.00            -        -     PPS1(49.3); PPS2(49.1); OSS4(0.6) 2A(b)->4A(d)
+      S1     -1.811561128885         9.285              214.13        133.5  0.00273     OSS4(87.4) 2A(b)->4A(d); DES2(4.2) 2A(b),2A(b)->3A(c),3A(c); DES4(3.1) 2A(b),2A(b)->4A(d),4A(d)
+      S2     -1.746360526024        11.060              255.04        112.1  1.40588     OSS2(99.4) 2A(b)->3A(c); OSS4(0.3) 2A(b)->4A(d); OSS_DES1(0.1) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->3A(c)
+      S3     -1.593182012175        15.228              351.16         81.4  0.00564     OSS3(45.5) 1A(a)->3A(c); DES2(38.4) 2A(b),2A(b)->3A(c),3A(c); OSS4(7.2) 2A(b)->4A(d)
+      S4     -1.470414015328        18.568              428.20         66.8  0.59867     OSS1(98.5) 1A(a)->4A(d); OSS_DES2(1.3) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c); DES2(0.1) 2A(b),2A(b)->3A(c),3A(c)
+      ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+
 Computation Completed
 
-*** tstop() called on constlike.local at Wed Oct  7 18:20:47 2026
+*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
 Module time:
-	user time   =       0.14 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.61 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       0.30 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     H4 (4,4) HF: SA energy................................................................PASSED
     H4 (4,4) HF: FONs.....................................................................PASSED
     H4 (4,4) HF: lowest four SI energies..................................................PASSED
   Threads set to 1 by Python driver.
 
-Scratch directory: /tmp/psi4_scratch/
+Scratch directory: /tmp/
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2301,15 +2481,15 @@ Scratch directory: /tmp/psi4_scratch/
     Onebody   basis highest AM E, G, H:  -, -, -
     Solid Harmonics ordering:            Gaussian
 
-*** tstart() called on constlike.local
-*** at Wed Oct  7 18:20:47 2026
+*** tstart() called on constlike
+*** at Fri Dec 11 20:20:07 2026
 
    => Loading Basis Set <=
 
     Name: 6-31G
     Role: ORBITAL
     Keyword: BASIS
-    atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/reks/build/stage/share/psi4/basis/6-31g.gbs 
+    atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
 
          ---------------------------------------------------------
@@ -2445,7 +2625,7 @@ Scratch directory: /tmp/psi4_scratch/
       FON solver            projected Newton, interpolation delta 0.40
       XC evaluation         exchange {GGA_X_B88 x 0.5}, correlation {GGA_C_LYP x 1.0}, exact exchange x 0.50
 
-   => Pairing schemes (GVB(2,2) geminal pairs) <=
+   => Pairing schemes (geminal orbitals) <=
 
       Scheme 0: (a,d) & (b,c)
       Scheme 1: (a,c) & (b,d)
@@ -2461,15 +2641,15 @@ Scratch directory: /tmp/psi4_scratch/
                         +1/sqrt(2.0) * |q,p_|
         FON constraint: n_p + n_q = 2.0
 
-      FON = fractional occupation number n_p of an active orbital (0..2, n_p + n_q = 2 in a pair).
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
 
    => SA pool <=
 
        Cat  Config       SA weight  Definition
       --------------------------------------------------------
          0  PPS1          0.333333  A[Phi_0(a,d) * Phi_0(b,c)]
-         1  OSS1          0.333333  A[Phi_1(a,d) * Phi_0(b,c)]
-         2  OSS2          0.333333  A[Phi_0(a,d) * Phi_1(b,c)]
+         2  OSS1          0.333333  A[Phi_1(a,d) * Phi_0(b,c)]
+         3  OSS2          0.333333  A[Phi_0(a,d) * Phi_1(b,c)]
       --------------------------------------------------------
                     sum = 1.000000
 
@@ -2493,9 +2673,9 @@ Scratch directory: /tmp/psi4_scratch/
        Cat  Config      FON set  Definition
       -----------------------------------------------------------------------------------------------
          0  PPS1        n0       A[Phi_0(a,d) * Phi_0(b,c)]
-         1  OSS1        m0       A[Phi_1(a,d) * Phi_0(b,c)]
-         2  OSS2        m0       A[Phi_0(a,d) * Phi_1(b,c)]
-         3  PPS2        n1       A[Phi_0(a,c) * Phi_0(b,d)]
+         1  PPS2        n1       A[Phi_0(a,c) * Phi_0(b,d)]
+         2  OSS1        m0       A[Phi_1(a,d) * Phi_0(b,c)]
+         3  OSS2        m0       A[Phi_0(a,d) * Phi_1(b,c)]
          4  OSS3        m1       A[Phi_1(a,c) * Phi_0(b,d)]
          5  OSS4        m1       A[Phi_0(a,c) * Phi_1(b,d)]
          6  DES1        n0       A[Phi_2(a,d) * Phi_0(b,c)]
@@ -2512,28 +2692,38 @@ Scratch directory: /tmp/psi4_scratch/
         17  DOSS_SPS_1  -        A[Phi_1(a,c) * Phi_1(b,d)] (orthogonalized to the preceding members)
       -----------------------------------------------------------------------------------------------
 
-   => State analysis <=
+   => State analysis [PROPERTIES] <=
 
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
       DIPOLE                  permanent and difference dipoles of the states
-      QUADRUPOLE              quadrupoles of the states, raw and traceless
-      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
-      TRANSITION_QUADRUPOLE   transition quadrupoles
       E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
-      M_TDM                   magnetic transition moments, rotatory strengths
-      MULLIKEN_CHARGES        Mulliken charges of the states
+      EXCITON                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
       LOWDIN_CHARGES          Lowdin charges of the states
-      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      LOWDIN_SPINS            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
       MAYER_INDICES           Mayer bond indices of the states
-      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
-      NO_OCCUPATIONS          natural occupations and orbitals of the states
-      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM
-      RADICAL                 radical indices, unpaired atomic populations
-      NTO                     natural transition orbitals
-      EXCITON                 exciton and CT descriptors, hole/electron populations, NDOs
-      FRAGMENT_COUPLINGS      FCD and FED fragment couplings
+      MULLIKEN_CHARGES        Mulliken charges of the states
+      MULLIKEN_SPINS          Mulliken spin populations of the 2S > 0 states
       M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      NTO                     NTO weights and participation ratios; natural transition orbitals (stored)
+      QUADRUPOLE              quadrupoles of the states, full Cartesian and traceless
+      RADICAL                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
       S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
-      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the states below
+      TRANSITION_CHARGES      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      TRANSITION_QUADRUPOLE   transition second moments, trace included
+      WIBERG_LOWDIN_INDICES   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
 
   ==> Integral Setup <==
 
@@ -2585,23 +2775,25 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> Iterations <==
 
-                        Total Energy        Delta E     RMS |[F,D]|
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
 
    @REKS iter SAD:    -2.02973588030403   -2.02974e+00   0.00000e+00 
-   @REKS iter   1:    -1.60965250896239    4.20083e-01   7.09493e-03 SHIFT
-   @REKS iter   2:    -1.90042119761263   -2.90769e-01   6.27878e-03 SHIFT
+   @REKS iter   1:    -1.60965250896239    4.20083e-01   1.65186e-02 SHIFT
+   @REKS iter   2:    -1.90042119761263   -2.90769e-01   1.38175e-02 SHIFT
    @REKS iter   3:    -1.90386486283040   -3.44367e-03   8.73185e-03 ORB-GVB-DIIS
    @REKS iter   4:    -1.90583319652797   -1.96833e-03   1.47840e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -1.90589332851453   -6.01320e-05   2.10426e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -1.90589586746244   -2.53895e-06   6.17750e-05 ORB-GVB-DIIS
+   @REKS iter   5:    -1.90589332851454   -6.01320e-05   2.10426e-04 ORB-GVB-DIIS
+   @REKS iter   6:    -1.90589586746243   -2.53895e-06   6.17750e-05 ORB-GVB-DIIS
    @REKS iter   7:    -1.90589649463018   -6.27168e-07   2.65923e-05 ORB-GVB-DIIS
-   @REKS iter   8:    -1.90589660034542   -1.05715e-07   1.82795e-05 ORB-GVB-DIIS
+   @REKS iter   8:    -1.90589660034543   -1.05715e-07   1.82795e-05 ORB-GVB-DIIS
    @REKS iter   9:    -1.90589631880611    2.81539e-07   1.73066e-05 ORB-GVB-DIIS
    @REKS iter  10:    -1.90589596851869    3.50287e-07   3.41139e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -1.90589596753296    9.85722e-10   3.45764e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -1.90589596753634   -3.37264e-12   4.48989e-08 ORB-GVB-DIIS
-   @REKS iter  13:    -1.90589596753635   -1.86517e-14   4.22746e-09 ORB-GVB-DIIS
-   @REKS iter  14:    -1.90589596753636   -4.44089e-16   6.12756e-10 ORB-GVB-DIIS
+   @REKS iter  11:    -1.90589596753296    9.85723e-10   3.45764e-07 ORB-GVB-DIIS
+   @REKS iter  12:    -1.90589596753634   -3.37330e-12   4.48989e-08 ORB-GVB-DIIS
+   @REKS iter  13:    -1.90589596753636   -1.88738e-14   4.22746e-09 ORB-GVB-DIIS
+   @REKS iter  14:    -1.90589596753636   -1.11022e-15   6.12756e-10 ORB-GVB-DIIS
 
   Energy and wave function converged.
 
@@ -2618,10 +2810,10 @@ Scratch directory: /tmp/psi4_scratch/
 
         Pairing scheme 0: (a,d) & (b,c) = (1A,3A) & (2A,4A)
 
-         1A     -0.665015  (a)    n_a =  2.000000    m_a =  2.000000
-         2A     -0.377989  (b)    n_b =  1.999905    m_b =  2.000000
-         4A     -0.015503  (c)    n_c =  0.000095    m_c =  0.000000
-         3A     -0.032845  (d)    n_d =  0.000000    m_d =  0.000000
+         1A     -0.665015  (a)    n0_a =  2.000000    m0_a =  2.000000
+         2A     -0.377989  (b)    n0_b =  1.999905    m0_b =  2.000000
+         4A     -0.015503  (c)    n0_c =  0.000095    m0_c =  0.000000
+         3A     -0.032845  (d)    n0_d =  0.000000    m0_d =  0.000000
 
       Virtual (4):
 
@@ -2633,12 +2825,12 @@ Scratch directory: /tmp/psi4_scratch/
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.6345140493745487
-    One-Electron Energy =                  -6.8415140165557196
-    Two-Electron Energy =                   2.9800378945444708
-    DFT Exchange-Correlation Energy =      -0.6789338948996533
+    One-Electron Energy =                  -6.8415140165557231
+    Two-Electron Energy =                   2.9800378945444730
+    DFT Exchange-Correlation Energy =      -0.6789338948996535
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -1.9058959675363529
+    Total Energy =                         -1.9058959675363545
 
    => SA-REKS energy decomposition <=
 
@@ -2656,7 +2848,7 @@ Scratch directory: /tmp/psi4_scratch/
       Spin-string densities         14: 12 from the SCF, 2 built
       Fock matrices, energies       19 SI-only microstates
       FON optimization              2 FON sets, table below
-      Active-MO ERIs (pq|rs)        6 active MO pairs pq
+      Active-MO ERIs (pq|rs)        3 active MO pairs pq
       Spin-string densities = densities of the microstate occupation bitmasks.
 
    => FON optimization after the SCF <=
@@ -2681,13 +2873,12 @@ Scratch directory: /tmp/psi4_scratch/
 
   ==> State interaction: cassette 0, 18SI-3SA-REKS(4,4) <==
 
-   => Hamiltonian <=
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
 
       Configurations        18
       Microstates           37       entering the matrix elements of this cassette
       Matrix elements       171      diagonal 18, off-diagonal 153
-      Consistency           max |V| = 0.3945 mEh over pairs with |S_ij| > 0.99 (DDES1 / DDES2)
-      Overlap               S != I: 16 of 153 pairs overlap
+      Overlap               S != I
       Eigenproblem          H c = E S c, dimension 18
       Regularization        rank-revealing Lowdin, sigma = 2.00e-10: the 18 configurations
                             span 16 dimensions (2 overlap null modes removed)
@@ -2696,48 +2887,88 @@ Scratch directory: /tmp/psi4_scratch/
    => Adiabatic states <=
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      ----------------------------------------------------------------------------------
-      S0     -2.240239081848         0.000   PPS1(49.7) PPS2(49.6) OSS3(0.4)
-      S1     -1.895551174391         9.379   OSS4(94.1) OSS2(2.3) DES2(1.8)
-      S2     -1.884856503769         9.670   OSS2(97.5) OSS4(2.3) OSS3(0.1)
-      S3     -1.672398663124        15.452   OSS3(49.6) DES2(44.0) OSS4(2.1)
-      S4     -1.602225730905        17.361   OSS1(99.0) OSS_DES2(0.7) OSS4(0.2)
-      S5     -1.564060506584        18.400   OSS3(48.1) DES2(45.8) DES4(3.3)
-      S6     -1.493929586623        20.308   DES4(89.1) DES2(4.2) DOSS_SPS_0(4.0)
-      S7     -1.275875123180        26.242   DOSS_SPS_1(54.5) DOSS_SPS_0(41.2) DES2(1.5)
-      S8     -1.205699255753        28.151   DOSS_SPS_0(48.9) DOSS_SPS_1(37.6) DES3(5.9)
-      S9     -0.970761742492        34.544   DES3(56.5) DES1(32.0) OSS_DES4(7.0)
-      S10    -0.942171988775        35.322   OSS_DES2(97.4) OSS1(0.7) DES1(0.6)
-      S11    -0.925458623450        35.777   OSS_DES4(37.3) DES3(32.1) DES1(24.4)
-      S12    -0.812605392285        38.848   OSS_DES4(53.5) DES1(35.6) DES3(3.1)
-      S13    -0.625884983705        43.929   OSS_DES3(95.7) DES1(2.2) DOSS_SPS_1(1.2)
-      S14    -0.542153740655        46.207   OSS_DES1(99.8) OSS_DES4(0.2)
-      S15    -0.235821685083        54.543   DDES1(49.6) DDES2(49.5) OSS_DES4(0.5)
-      ----------------------------------------------------------------------------------
+      ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.239532565823         0.000   PPS1(49.6); PPS2(49.6); OSS4(0.5) 2A(b)->4A(d)
+      S1     -1.901634541690         9.195   OSS4(92.2) 2A(b)->4A(d); DES2(1.8) 2A(b),2A(b)->3A(c),3A(c); OSS2(1.8) 2A(b)->3A(c)
+      S2     -1.884460129343         9.662   OSS2(98.1) 2A(b)->3A(c); OSS4(1.8) 2A(b)->4A(d)
+      S3     -1.693834883251        14.849   OSS3(56.7) 1A(a)->3A(c); DES2(35.3) 2A(b),2A(b)->3A(c),3A(c); DES3(3.8) 1A(a),1A(a)->3A(c),3A(c)
+      S4     -1.602665695822        17.330   OSS1(99.1) 1A(a)->4A(d); OSS_DES2(0.7) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c); DES2(0.2) 2A(b),2A(b)->3A(c),3A(c)
+      S5     -1.565549187172        18.340   DES2(56.2) 2A(b),2A(b)->3A(c),3A(c); OSS3(37.5) 1A(a)->3A(c); DOSS_SPS_1(3.8) 1A(a)->3A(c), 2A(b)->4A(d)
+      S6     -1.487497874348        20.464   DES4(90.6) 2A(b),2A(b)->4A(d),4A(d); DOSS_SPS_0(3.3) 1A(a)->4A(d), 2A(b)->3A(c); DES2(2.2) 2A(b),2A(b)->3A(c),3A(c)
+      S7     -1.291015134565        25.810   DOSS_SPS_1(61.8) 1A(a)->3A(c), 2A(b)->4A(d); DOSS_SPS_0(32.2) 1A(a)->4A(d), 2A(b)->3A(c); OSS_DES3(2.4) 1A(a),1A(a)->3A(c),3A(c), 2A(b)->4A(d)
+      S8     -1.204134791536        28.175   DOSS_SPS_0(58.4) 1A(a)->4A(d), 2A(b)->3A(c); DOSS_SPS_1(26.0) 1A(a)->3A(c), 2A(b)->4A(d); DES3(4.1) 1A(a),1A(a)->3A(c),3A(c)
+      S9     -0.965620819599        34.665   DES3(43.9) 1A(a),1A(a)->3A(c),3A(c); DES1(40.4) 1A(a),1A(a)->4A(d),4A(d); OSS_DES4(9.1) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d)
+      S10    -0.941699187049        35.316   OSS_DES2(99.1) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c); OSS1(0.7) 1A(a)->4A(d)
+      S11    -0.924419524947        35.786   OSS_DES4(40.7) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d); DES3(40.6) 1A(a),1A(a)->3A(c),3A(c); DES1(15.6) 1A(a),1A(a)->4A(d),4A(d)
+      S12    -0.830035391818        38.354   OSS_DES4(45.4) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d); DES1(36.3) 1A(a),1A(a)->4A(d),4A(d); DES3(6.7) 1A(a),1A(a)->3A(c),3A(c)
+      S13    -0.601732240386        44.567   OSS_DES3(92.0) 1A(a),1A(a)->3A(c),3A(c), 2A(b)->4A(d); DOSS_SPS_1(4.5) 1A(a)->3A(c), 2A(b)->4A(d); DES1(2.5) 1A(a),1A(a)->4A(d),4A(d)
+      S14    -0.542521654488        46.178   OSS_DES1(99.9) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->3A(c)
+      S15    -0.212793600383        55.150   DDES1(47.9) 1A(a),1A(a)->4A(d),4A(d), 2A(b),2A(b)->3A(c),3A(c); DDES2(47.8) 1A(a),1A(a)->3A(c),3A(c), 2A(b),2A(b)->4A(d),4A(d); OSS_DES4(3.0) 1A(a)->3A(c), 2A(b),2A(b)->4A(d),4A(d)
+      ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
-      listed: the three largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
-      Overlap S_ij of configuration pairs listed in the same row with |S_ij| > 0.5:
-      PPS1  / PPS2    1.00    DDES1 / DDES2   1.00
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
+      S0
+        occ         1.999398    1.994657    0.005506    0.000439
+        --------------------------------------------------------
+        NO 1        0.9998 a   -0.0014 b    0.0223 c    0.0005 d
+        NO 2        0.0013 a    0.9988 b    0.0019 c    0.0486 d
+        NO 3       -0.0223 a   -0.0020 b    0.9997 c    0.0022 d
+        NO 4       -0.0005 a   -0.0486 b   -0.0023 c    0.9988 d
 
-   => Transitions <=
+      S1
+        occ         1.978351    0.915554    0.052553    1.053542
+        --------------------------------------------------------
+        NO 1        0.9992 a   -0.0293 b    0.0194 c   -0.0213 d
+        NO 3        0.0097 a    0.7263 b   -0.1391 c   -0.6731 d
+        NO 4       -0.0206 a    0.0559 b    0.9878 c   -0.1442 d
+        NO 2        0.0342 a    0.6845 b    0.0678 c    0.7250 d
+
+      S2
+        occ         1.998827    1.020188    0.979261    0.001724
+        --------------------------------------------------------
+        NO 1        0.9997 a   -0.0216 b   -0.0011 c    0.0091 d
+        NO 2        0.0169 a    0.7080 b    0.7001 c   -0.0906 d
+        NO 3        0.0136 a    0.7058 b   -0.7014 c    0.0981 d
+        NO 4       -0.0090 a   -0.0050 b    0.1335 c    0.9910 d
+
+      S3
+        occ         1.205811    1.246875    1.504562    0.042753
+        --------------------------------------------------------
+        NO 3        0.7185 a    0.0069 b   -0.6955 c   -0.0064 d
+        NO 2       -0.1020 a    0.9892 b   -0.0960 c    0.0434 d
+        NO 1        0.6880 a    0.1394 b    0.7120 c    0.0146 d
+        NO 4       -0.0010 a   -0.0449 b   -0.0107 c    0.9989 d
+
+      S4
+        occ         1.003950    1.983247    0.016762    0.996041
+        --------------------------------------------------------
+        NO 2        0.8551 a   -0.0124 b   -0.0063 c   -0.5183 d
+        NO 1        0.0145 a    0.9999 b    0.0023 c   -0.0001 d
+        NO 4       -0.0001 a   -0.0023 b    0.9999 c   -0.0123 d
+        NO 3        0.5183 a   -0.0074 b    0.0105 c    0.8551 d
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -------------------------------------------------------------------------------------------------------------
-      S0->S1         9.379        132.2     0.072781     0.102537     0.304632     0.329562   0.837664    0.02496
-      S0->S2         9.670        128.2     0.088267    -0.673047    -2.308366     2.406104   6.115707    1.37162
-      S0->S3        15.452         80.2     0.089847     0.023342     0.085922     0.126491   0.321508    0.00606
-      S0->S4        17.361         71.4    -0.058271     0.982133    -0.615345     1.160444   2.949555    0.57278
+      S0->S1         9.195        134.8     0.070351     0.069772     0.285208     0.301929   0.767426    0.02054
+      S0->S2         9.662        128.3    -0.084769     0.674500     2.328499     2.425705   6.165526    1.39284
+      S0->S3        14.849         83.5    -0.102209     0.008748    -0.077351     0.128477   0.326556    0.00600
+      S0->S4        17.330         71.5    -0.054686     0.996461    -0.604386     1.166708   2.965475    0.57794
 
-      S1->S2         0.291       4260.4     0.019886    -0.381347    -0.895566     0.973580   2.474595    0.00676 *
-      S1->S3         6.072        204.2    -0.018254     0.038039     0.178149     0.183077   0.465335    0.00499
-      S1->S4         7.982        155.3    -0.051815     0.707020     1.115425     1.321641   3.359276    0.34157
+      S1->S2         0.467       2653.0    -0.021371     0.353222     0.829479     0.901808   2.292167    0.00931 *
+      S1->S3         5.655        219.3     0.017557    -0.007256    -0.100001     0.101789   0.258722    0.00144
+      S1->S4         8.135        152.4    -0.051156     0.655617     1.127848     1.305562   3.318407    0.33973
 
-      S2->S3         5.781        214.5     0.018099    -0.071668    -0.990582     0.993336   2.524809    0.13976
-      S2->S4         7.691        161.2    -0.004594     0.068918     0.071170     0.099176   0.252081    0.00185
+      S2->S3         5.187        239.0     0.008129     0.012648    -0.711632     0.711791   1.809191    0.06439
+      S2->S4         7.668        161.7     0.002809    -0.044865    -0.020874     0.049563   0.125977    0.00046
 
-      S3->S4         1.910        649.3     0.018101    -0.203410    -0.581372     0.616195   1.566212    0.01776
+      S3->S4         2.481        499.8    -0.021426     0.238290     0.575101     0.622882   1.583209    0.02358
       -------------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
@@ -2745,23 +2976,23 @@ Scratch directory: /tmp/psi4_scratch/
       * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
       the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
 
-   => Velocity and magnetic transition moments <=
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1       -0.027274   -0.027651   -0.078053   -0.589072   -0.011924   -0.013020    0.014701     -0.050516
-      S0->S2       -0.025902    0.179986    0.654090   -0.163493    0.059259   -0.040722    0.864606      0.033022
-      S0->S3       -0.042671   -0.008344   -0.031873   -0.156620    0.033408   -0.017682    0.003412     -0.012271
-      S0->S4        0.029922   -0.515711    0.352129   -0.643680   -0.016015    0.011096    0.408401      0.011118
+      S0->S1       -0.027034   -0.013225   -0.076308   -0.569104   -0.011512   -0.013565    0.013275     -0.049046
+      S0->S2        0.024802   -0.187073   -0.658903    0.146198   -0.058740    0.038631    0.882006      0.030526
+      S0->S3        0.046531   -0.005885    0.034069    0.157238   -0.036528    0.019711    0.004105     -0.015032
+      S0->S4        0.028531   -0.522944    0.340620   -0.664703   -0.015805    0.009308    0.408569      0.011822
 
-      S1->S2        0.000811   -0.002502   -0.051786    0.001369   -0.005129    0.034274    0.167606 *    0.164658
-      S1->S3        0.001880   -0.009293   -0.033258    0.082869   -0.000128    0.004482    0.003573     -0.000036
-      S1->S4        0.014998   -0.200397   -0.308890   -0.089286   -0.024431    0.014117    0.308638      0.002740
+      S1->S2       -0.001405    0.004277    0.091073   -0.014953    0.007668   -0.035469    0.322753 *    0.184956
+      S1->S3       -0.004571    0.002672    0.014414   -0.077793    0.002308   -0.004573    0.000757     -0.001424
+      S1->S4        0.014361   -0.183342   -0.334099   -0.060043   -0.025005    0.015344    0.324321      0.004696
 
-      S2->S3       -0.003731    0.024274    0.182437   -0.030397    0.022430   -0.020342    0.106331      0.014372
-      S2->S4        0.001354   -0.020113   -0.020431   -0.013121   -0.001475    0.000637    0.001943      0.000004
+      S2->S3       -0.002418    0.016058    0.148713   -0.025829    0.019657   -0.019413    0.078266      0.013161
+      S2->S4       -0.000965    0.014281    0.015687    0.008399    0.000711    0.000112    0.001067     -0.000013
 
-      S3->S4       -0.002401    0.028518    0.058723    0.020659    0.009201   -0.028549    0.040542      0.020858
+      S3->S4        0.003227   -0.044886   -0.053675   -0.039677   -0.010226    0.030811    0.035876      0.014510
       ------------------------------------------------------------------------------------------------------------
       p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
       f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
@@ -2769,59 +3000,15 @@ Scratch directory: /tmp/psi4_scratch/
       * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
       the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
 
-   => Natural orbitals of the active space <=
-
-      S0
-        occ         1.999298    1.994556    0.005671    0.000475
-        --------------------------------------------------------
-        NO 1       -0.9989 a    0.0027 b   -0.0469 c   -0.0007 d
-        NO 2       -0.0026 a   -0.9999 b   -0.0021 c   -0.0155 d
-        NO 3       -0.0469 a   -0.0020 b    0.9989 c    0.0009 d
-        NO 4       -0.0007 a   -0.0155 b   -0.0009 c    0.9999 d
-
-      S1
-        occ         1.989527    0.988644    0.042223    0.979606
-        --------------------------------------------------------
-        NO 1       -0.9973 a    0.0510 b   -0.0516 c    0.0133 d
-        NO 2        0.0499 a    0.9000 b    0.0359 c    0.4315 d
-        NO 4       -0.0510 a    0.0406 b    0.9848 c   -0.1608 d
-        NO 3       -0.0185 a   -0.4309 b    0.1618 c    0.8876 d
-
-      S2
-        occ         1.998827    0.985164    1.014813    0.001196
-        --------------------------------------------------------
-        NO 1       -0.9992 a    0.0398 b   -0.0001 c   -0.0078 d
-        NO 3        0.0274 a    0.7073 b   -0.6978 c    0.1097 d
-        NO 2        0.0289 a    0.7058 b    0.7001 c   -0.1048 d
-        NO 4       -0.0078 a   -0.0033 b    0.1517 c    0.9884 d
-
-      S3
-        occ         1.479171    1.065628    1.406143    0.049059
-        --------------------------------------------------------
-        NO 1       -0.8931 a   -0.1029 b   -0.4378 c   -0.0088 d
-        NO 3       -0.0589 a    0.9888 b   -0.1136 c    0.0770 d
-        NO 2       -0.4460 a    0.0758 b    0.8918 c    0.0022 d
-        NO 4       -0.0024 a   -0.0775 b    0.0030 c    0.9970 d
-
-      S4
-        occ         1.001777    1.985176    0.014812    0.998235
-        --------------------------------------------------------
-        NO 2       -0.8541 a    0.0358 b    0.0158 c    0.5187 d
-        NO 1        0.0417 a    0.9991 b    0.0030 c   -0.0004 d
-        NO 4        0.0003 a    0.0030 b   -0.9995 c    0.0306 d
-        NO 3        0.5185 a   -0.0214 b    0.0263 c    0.8544 d
-
-      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
-
-   => Radical character <=
+   => Radical character [RADICAL] <=
 
       State             y0          y1         N_D         N_U      N_U,nl
       --------------------------------------------------------------------
-      S0          0.005671    0.000475    0.024521    0.012292    0.000249
-      S1          0.979606    0.042223    2.102955    2.020946    2.006178
-      S2          0.985164    0.001196    2.004295    1.972720    1.999132
-      S3          1.065628    0.049059    2.696847    2.098117    2.291379
-      S4          0.998235    0.014812    2.058826    2.026094    2.001718
+      S0          0.005506    0.000439    0.023720    0.011890    0.000236
+      S1          0.915554    0.052553    2.135175    1.936214    1.992372
+      S2          0.979261    0.001724    2.004952    1.961970    1.998342
+      S3          1.205811    0.042753    2.725789    2.085505    2.361547
+      S4          0.996041    0.016762    2.066437    2.025606    2.002146
       --------------------------------------------------------------------
       Radical character of each state. y0, y1 = diradical/tetraradical indices
       from the LUNO/LUNO+1 occupations (0 = closed shell, 1 = pure radical).
@@ -2830,235 +3017,268 @@ Scratch directory: /tmp/psi4_scratch/
       N_U = sum min(occ, 2-occ) (Head-Gordon, linear), N_U,nl = sum occ^2 (2-occ)^2
       (Head-Gordon, nonlinear).
 
-   => Transition second moments <=
+   => Dipole moment (unrelaxed state density matrix) [DIPOLE] <=
+
+      State       mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]     |mu| [D]
+      ---------------------------------------------------------------------------
+      S0             0.010493    -0.027189    -0.036862     0.046991     0.119439
+      S1            -0.045588     0.139078     0.281420     0.317203     0.806250
+      S2             0.035880    -0.109782    -0.250610     0.275944     0.701379
+      S3             0.051530    -0.041545     0.021276     0.069527     0.176719
+      S4             0.009258    -0.003768    -0.001684     0.010136     0.025763
+      ---------------------------------------------------------------------------
+
+      State      dmu_x [e a0] dmu_y [e a0] dmu_z [e a0] |dmu| [e a0]    |dmu| [D]
+      ---------------------------------------------------------------------------
+      S1            -0.056081     0.166267     0.318282     0.363446     0.923787
+      S2             0.025387    -0.082593    -0.213748     0.230552     0.586006
+      S3             0.041037    -0.014356     0.058138     0.072596     0.184520
+      S4            -0.001235     0.023421     0.035178     0.042280     0.107465
+      ---------------------------------------------------------------------------
+      mu = sum_A Z_A R_A - <I|sum_i r_i|I> = permanent dipole of each state (origin 0),
+      from the unrelaxed state density of the model wavefunction (adiabatic states);
+      dmu = mu(I) - mu(S0) = difference dipole.
+
+   => Quadrupole moment (unrelaxed state density matrix) [QUADRUPOLE] <=
+
+      State                         xx          xy          xz          yy          yz          zz
+      --------------------------------------------------------------------------------------------
+      S0        Q_ij         -3.055687    0.027212    0.060150   -3.331579   -0.653980   -3.648319
+                Q_tl_ij       0.289508    0.027212    0.060150    0.013616   -0.653980   -0.303124
+      S1        Q_ij         -3.657566    0.048022   -0.224653   -4.819193    1.852145   -2.288867
+                Q_tl_ij      -0.069024    0.048022   -0.224653   -1.230651    1.852145    1.299675
+      S2        Q_ij         -3.433439    0.047212    0.226776   -3.873949   -1.529268   -7.577357
+                Q_tl_ij       1.528143    0.047212    0.226776    1.087633   -1.529268   -2.615775
+      S3        Q_ij         -3.630187    0.086719    0.261321   -4.123955   -1.807254   -8.879173
+                Q_tl_ij       1.914251    0.086719    0.261321    1.420483   -1.807254   -3.334735
+      S4        Q_ij         -3.772262    0.132891    0.019216   -5.840602    0.249836   -5.474311
+                Q_tl_ij       1.256796    0.132891    0.019216   -0.811544    0.249836   -0.445252
+      --------------------------------------------------------------------------------------------
+      Quadrupole moment of each state (e a0^2, origin 0), unrelaxed state density. Q_ij = full
+      Cartesian tensor (nuclei + electrons); Q_tl_ij = Q_ij - tr(Q)/3 delta_ij = traceless part.
+
+   => Transition second moments [TRANSITION_QUADRUPOLE] <=
 
       Transition          xx          xy          xz          yy          yz          zz
       ----------------------------------------------------------------------------------
-      S0->S1       -0.059582   -0.018545    0.173157    1.210212    0.224476   -2.213930
-      S0->S2       -0.040591    0.192997    0.452044   -0.986413   -3.412468  -10.391537
-      S0->S3       -0.101320    0.077239    0.255397   -0.040179   -0.666137   -2.133375
-      S0->S4       -0.003602    0.040928   -0.044784    1.474396    1.560837   -2.330857
+      S0->S1       -0.081892   -0.017998    0.160988    1.080000    0.254486   -2.194750
+      S0->S2        0.040150   -0.189642   -0.450566    1.013993    3.399693   10.358875
+      S0->S3        0.132045   -0.087998   -0.292817    0.119516    0.843995    2.613546
+      S0->S4       -0.006730    0.041191   -0.028009    1.521641    1.568734   -2.435863
 
-      S1->S2       -0.027362   -0.020187    0.186723   -0.858246   -1.186400   -3.137672
-      S1->S3        0.010745   -0.015623   -0.101848   -0.185106    0.604564    1.758625
-      S1->S4        0.005204   -0.039744   -0.147686    1.119453    2.331202    4.547319
+      S1->S2        0.027705    0.024412   -0.186037    0.780560    1.133395    3.020230
+      S1->S3       -0.015927    0.015962    0.098935    0.166449   -0.551713   -1.475694
+      S1->S4        0.009211   -0.041397   -0.154890    1.049180    2.279096    4.702672
 
-      S2->S3       -0.014023    0.102361    0.220802   -0.203376   -0.976437   -4.138851
-      S2->S4       -0.003554    0.001227   -0.007822    0.085789    0.207417    0.290815
+      S2->S3       -0.007995    0.077258    0.172769   -0.041878   -0.549766   -2.930076
+      S2->S4        0.003466   -0.004265   -0.001861   -0.047680   -0.120161   -0.091976
 
-      S3->S4       -0.003061   -0.013662    0.173650   -0.343271   -0.931882   -2.447616
+      S3->S4       -0.000073    0.017747   -0.188559    0.364523    1.046166    2.498630
       ----------------------------------------------------------------------------------
       Transition second moment <I|-sum r_i r_j|J> (i, j = x, y, z; e a0^2), trace included.
       Its traceless part governs electric-quadrupole transitions, not contained in f_len.
 
-   => Atomic charges (unrelaxed state density matrix) <=
+   => Atomic charges (unrelaxed state density matrix) [MULLIKEN_CHARGES, LOWDIN_CHARGES] <=
 
       Mulliken
       Atom                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1            0.056710    0.156956    0.007265   -0.225825   -0.028979
-      H2           -0.041107   -0.276284    0.066488    0.244662    0.037239
-      H3           -0.060694   -0.200064    0.036154    0.171252    0.024664
-      H4            0.045092    0.319392   -0.109906   -0.190089   -0.032925
+      H1           -0.026958    0.085174    0.000546   -0.121888   -0.033618
+      H2            0.041879   -0.166145    0.071510    0.140905    0.031640
+      H3            0.022570   -0.123420    0.036957    0.080438    0.031277
+      H4           -0.037492    0.204391   -0.109013   -0.099456   -0.029299
       ----------------------------------------------------------------------
 
       Mulliken, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Atom            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1            0.100246           -   -0.282535           -
-      H2           -0.235176    0.107595    0.285770           -
-      H3           -0.139370           -    0.231946           -
-      H4            0.274300   -0.154998   -0.235181           -
+      H1            0.112132           -           -           -
+      H2           -0.208024           -           -           -
+      H3           -0.145991           -           -           -
+      H4            0.241883           -           -           -
       ----------------------------------------------------------
       Atom            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1           -0.149692   -0.382781   -0.185935
-      H2            0.342771    0.520946    0.313523
-      H3            0.236219    0.371316    0.224728
-      H4           -0.429298   -0.509481   -0.352317
+      H1                   -   -0.207062   -0.118792
+      H2            0.237655    0.307050    0.197785
+      H3            0.160377    0.203859    0.154697
+      H4           -0.313404   -0.303847   -0.233690
       ----------------------------------------------
       Atom            S2->S3      S2->S4
       ----------------------------------
-      H1           -0.233089           -
-      H2            0.178175           -
-      H3            0.135097           -
+      H1           -0.122433           -
       ----------------------------------
       Atom            S3->S4
       ----------------------
-      H1            0.196846
-      H2           -0.207423
-      H3           -0.146587
-      H4            0.157164
+      H2           -0.109265
       ----------------------
 
       Lowdin
       Atom                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1           -0.019219    0.144848    0.019071   -0.150660   -0.025288
-      H2            0.031243   -0.292369    0.076843    0.174962    0.027654
-      H3            0.024394   -0.124242   -0.034212    0.101976    0.041648
-      H4           -0.036418    0.271763   -0.061701   -0.126278   -0.044014
+      H1           -0.066768    0.111947    0.014939   -0.109862   -0.030324
+      H2            0.078480   -0.223571    0.078871    0.128210    0.025289
+      H3            0.071940   -0.088818   -0.032211    0.077595    0.044310
+      H4           -0.083652    0.200443   -0.061598   -0.095943   -0.039275
       ----------------------------------------------------------------------
 
       Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Atom            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1            0.164067           -   -0.131441           -
-      H2           -0.323612           -    0.143719           -
-      H3           -0.148636           -           -           -
-      H4            0.308181           -           -           -
+      H1            0.178714           -           -           -
+      H2           -0.302051           -           -           -
+      H3           -0.160758   -0.104152           -           -
+      H4            0.284095           -           -           -
       ----------------------------------------------------------
       Atom            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1           -0.125778   -0.295508   -0.170136
-      H2            0.369211    0.467331    0.320023
-      H3                   -    0.226218    0.165890
-      H4           -0.333463   -0.398041   -0.315777
+      H1                   -   -0.221808   -0.142271
+      H2            0.302443    0.351781    0.248861
+      H3                   -    0.166413    0.133128
+      H4           -0.262041   -0.296386   -0.239718
       ----------------------------------------------
       Atom            S2->S3      S2->S4
       ----------------------------------
-      H1           -0.169730           -
-      H3            0.136188           -
+      H1           -0.124800           -
+      H3            0.109806           -
       ----------------------------------
       Atom            S3->S4
       ----------------------
-      H1            0.125371
-      H2           -0.147308
+      H2           -0.102921
       ----------------------
 
-   => Transition charges <=
+   => Transition charges [TRANSITION_CHARGES] <=
 
       Mulliken
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1           -0.475874    0.534054   -0.497357    0.477231    0.243675   -0.006533   -0.253528    0.291499   -0.013072    0.135056
-      H2            0.387941   -0.130320    0.451337   -1.342465    0.022899   -0.015955   -0.204474   -0.249882   -0.032416    0.009452
-      H3            0.405379    0.315019    0.492473    1.249315   -0.124286   -0.070281    0.238715    0.262834    0.036537   -0.019971
-      H4           -0.317446   -0.718753   -0.446453   -0.384081   -0.142288    0.092769    0.219286   -0.304452    0.008951   -0.124536
+      H1           -0.455717   -0.557437    0.550192    0.452061   -0.210448   -0.023188   -0.259356    0.222091    0.000663   -0.118734
+      H2            0.395534    0.150026   -0.527141   -1.326844   -0.034057    0.025202   -0.154485   -0.229137    0.027705   -0.056546
+      H3            0.356164   -0.297024   -0.513689    1.279250    0.099581    0.080413    0.170279    0.228128   -0.029512    0.057335
+      H4           -0.295982    0.704435    0.490638   -0.404467    0.144923   -0.082428    0.243561   -0.221082    0.001144    0.117945
       ----------------------------------------------------------------------------------------------------------------------------------
 
       Lowdin
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1           -0.320320    0.425173   -0.273461    0.188848    0.183932    0.001775   -0.229553    0.205514   -0.014609    0.096664
-      H2            0.262941   -0.118679    0.248990   -0.516037    0.156719   -0.013409   -0.193715   -0.224843   -0.029139    0.103914
-      H3            0.239988    0.231789    0.260632    0.467959   -0.239833   -0.061036    0.219157    0.233273    0.032683   -0.117886
-      H4           -0.182609   -0.538284   -0.236162   -0.140770   -0.100818    0.072670    0.204111   -0.213945    0.011066   -0.082692
+      H1           -0.299214   -0.439200    0.299211    0.172175   -0.158950   -0.023699   -0.225070    0.151303    0.003764   -0.089660
+      H2            0.253934    0.127116   -0.284876   -0.505229   -0.172300    0.020341   -0.183232   -0.210402    0.028607   -0.129054
+      H3            0.213784   -0.217031   -0.277716    0.483416    0.232773    0.065909    0.193165    0.209025   -0.030142    0.138072
+      H4           -0.168505    0.529116    0.263381   -0.150362    0.098476   -0.062551    0.215137   -0.149926   -0.002229    0.080642
       ----------------------------------------------------------------------------------------------------------------------------------
       Transition charge of each atom for I -> J (e); measures the localization of the transition density.
 
-   => Bond indices (unrelaxed state density matrix) <=
+   => Bond indices (unrelaxed state density matrix) [MAYER_INDICES, WIBERG_LOWDIN_INDICES] <=
 
       Mayer
       Bond                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1-H2         0.768207    0.040394    0.275345   -0.085949    0.149077
-      H1-H3        -0.042263    0.287365   -0.145388   -0.058449    0.011577
-      H1-H4         0.213585    0.041284    0.144906    0.142484    0.470309
-      H2-H3         0.231639   -0.119914    0.528387    0.439737   -0.058144
-      H2-H4        -0.038099    0.091497   -0.079774   -0.066764    0.009553
-      H3-H4         0.769849    0.193772   -0.006943   -0.088963    0.231951
+      H1-H2         0.761262    0.020864    0.249442   -0.065782    0.170174
+      H1-H3        -0.032507    0.342494   -0.143484    0.003804    0.011645
+      H1-H4         0.214769    0.035395    0.147369    0.036128    0.469917
+      H2-H3         0.245812   -0.114676    0.533469    0.439009   -0.058100
+      H2-H4        -0.030317    0.142981   -0.081582   -0.007709    0.010141
+      H3-H4         0.763120    0.181489    0.010069   -0.057369    0.206301
       ----------------------------------------------------------------------
 
       Mayer, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Bond            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1-H2        -0.727814   -0.492862   -0.854156   -0.619130
-      H1-H3         0.329628   -0.103125           -           -
-      H1-H4        -0.172301           -           -    0.256723
-      H2-H3        -0.351553    0.296748    0.208098   -0.289783
-      H2-H4         0.129595           -           -           -
-      H3-H4        -0.576077   -0.776792   -0.858812   -0.537898
+      H1-H2        -0.740398   -0.511821   -0.827045   -0.591089
+      H1-H3         0.375001   -0.110977           -           -
+      H1-H4        -0.179374           -   -0.178642    0.255147
+      H2-H3        -0.360488    0.287657    0.193198   -0.303912
+      H2-H4         0.173298           -           -           -
+      H3-H4        -0.581632   -0.753051   -0.820489   -0.556819
       ----------------------------------------------------------
       Bond            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1-H2         0.234952   -0.126342    0.108683
-      H1-H3        -0.432753   -0.345814   -0.275788
-      H1-H4         0.103622    0.101200    0.429025
-      H2-H3         0.648300    0.559651           -
-      H2-H4        -0.171271   -0.158261           -
-      H3-H4        -0.200716   -0.282735           -
+      H1-H2         0.228577           -    0.149309
+      H1-H3        -0.485978   -0.338689   -0.330848
+      H1-H4         0.111974           -    0.434522
+      H2-H3         0.648145    0.553686           -
+      H2-H4        -0.224563   -0.150690   -0.132840
+      H3-H4        -0.171420   -0.238857           -
       ----------------------------------------------
       Bond            S2->S3      S2->S4
       ----------------------------------
-      H1-H2        -0.361294   -0.126269
-      H1-H3                -    0.156965
-      H1-H4                -    0.325403
-      H2-H3                -   -0.586531
-      H3-H4                -    0.238894
+      H1-H2        -0.315224           -
+      H1-H3         0.147289    0.155130
+      H1-H4        -0.111241    0.322548
+      H2-H3                -   -0.591569
+      H3-H4                -    0.196232
       ----------------------------------
       Bond            S3->S4
       ----------------------
-      H1-H2         0.235025
-      H1-H4         0.327825
-      H2-H3        -0.497881
-      H3-H4         0.320913
+      H1-H2         0.235956
+      H1-H4         0.433789
+      H2-H3        -0.497110
+      H3-H4         0.263670
       ----------------------
 
       Wiberg-Lowdin
       Bond                S0          S1          S2          S3          S4
       ----------------------------------------------------------------------
-      H1-H2         0.756567    0.178327    0.307255    0.051744    0.199646
-      H1-H3         0.001996    0.241787    0.002796    0.057395    0.018961
-      H1-H4         0.233406    0.038473    0.079848    0.082761    0.475978
-      H2-H3         0.239751    0.103703    0.487195    0.370438    0.071372
-      H2-H4         0.001762    0.114753    0.011172    0.033846    0.018671
-      H3-H4         0.755809    0.254757    0.135243    0.056742    0.266946
+      H1-H2         0.745842    0.167382    0.288229    0.054985    0.217557
+      H1-H3         0.004848    0.264334    0.003064    0.091746    0.018557
+      H1-H4         0.237418    0.037978    0.081553    0.028848    0.475609
+      H2-H3         0.244774    0.098897    0.491125    0.343199    0.071395
+      H2-H4         0.003639    0.142438    0.011254    0.072165    0.019230
+      H3-H4         0.744500    0.246656    0.147768    0.065590    0.245538
       ----------------------------------------------------------------------
 
       Wiberg-Lowdin, change X(Sj) - X(Si); - = |change| < 0.1; unchanged rows and tables omitted
       Bond            S0->S1      S0->S2      S0->S3      S0->S4
       ----------------------------------------------------------
-      H1-H2        -0.578239   -0.449312   -0.704823   -0.556921
-      H1-H3         0.239791           -           -           -
-      H1-H4        -0.194933   -0.153558   -0.150645    0.242572
-      H2-H3        -0.136047    0.247444    0.130687   -0.168379
-      H2-H4         0.112991           -           -           -
-      H3-H4        -0.501051   -0.620566   -0.699067   -0.488863
+      H1-H2        -0.578460   -0.457613   -0.690857   -0.528285
+      H1-H3         0.259486           -           -           -
+      H1-H4        -0.199441   -0.155865   -0.208570    0.238191
+      H2-H3        -0.145878    0.246351           -   -0.173380
+      H2-H4         0.138798           -           -           -
+      H3-H4        -0.497845   -0.596732   -0.678910   -0.498962
       ----------------------------------------------------------
       Bond            S1->S2      S1->S3      S1->S4
       ----------------------------------------------
-      H1-H2         0.128928   -0.126584           -
-      H1-H3        -0.238991   -0.184392   -0.222826
-      H1-H4                -           -    0.437505
-      H2-H3         0.383492    0.266735           -
-      H2-H4        -0.103581           -           -
-      H3-H4        -0.119514   -0.198016           -
+      H1-H2         0.120847   -0.112397           -
+      H1-H3        -0.261271   -0.172588   -0.245778
+      H1-H4                -           -    0.437632
+      H2-H3         0.392229    0.244302           -
+      H2-H4        -0.131183           -   -0.123208
+      H3-H4                -   -0.181065           -
       ----------------------------------------------
       Bond            S2->S3      S2->S4
       ----------------------------------
-      H1-H2        -0.255512   -0.107609
-      H1-H4                -    0.396130
-      H2-H3        -0.116757   -0.415823
-      H3-H4                -    0.131703
+      H1-H2        -0.233244           -
+      H1-H4                -    0.394057
+      H2-H3        -0.147927   -0.419731
       ----------------------------------
       Bond            S3->S4
       ----------------------
-      H1-H2         0.147902
-      H1-H4         0.393217
-      H2-H3        -0.299066
-      H3-H4         0.210205
+      H1-H2         0.162572
+      H1-H4         0.446762
+      H2-H3        -0.271804
+      H3-H4         0.179948
       ----------------------
       Bond order of each atom pair in each state: Mayer and Wiberg-Lowdin indices; pairs with index >= 0.10 in any state.
       Qualitative for correlated states; compare between states, not with integer bond orders.
 
-   => Natural transition orbitals (NTO) <=
+   => Natural transition orbitals (NTO): weights and participation ratios [NTO] <=
 
       Transition        w_1        w_2        w_3         PR      Omega
       -----------------------------------------------------------------
-      S0->S1       0.996971   0.002875   0.000148   1.006077   0.974643
-      S0->S2       0.997329   0.002564   0.000107   1.005357   0.996972
-      S0->S3       0.962017   0.037722   0.000235   1.078866   0.535790
-      S0->S4       0.999755   0.000137   0.000107   1.000489   0.995581
+      S0->S1       0.994408   0.005487   0.000103   1.011248   0.962771
+      S0->S2       0.997346   0.002563   0.000084   1.005322   0.996564
+      S0->S3       0.958257   0.041575   0.000156   1.086974   0.608090
+      S0->S4       0.999710   0.000158   0.000127   1.000579   0.994311
 
-      S1->S2       0.964763   0.032378   0.002847   1.073165   0.508627
-      S1->S3       0.693979   0.197788   0.103059   1.881909   0.069166
-      S1->S4       0.995208   0.002905   0.001653   1.009641   0.482447
+      S1->S2       0.960413   0.032305   0.007251   1.082850   0.504920
+      S1->S3       0.599117   0.252611   0.135324   2.266371   0.059580
+      S1->S4       0.990201   0.007222   0.002228   1.019831   0.477408
 
-      S2->S3       0.619523   0.369076   0.011400   1.922501   0.691198
-      S2->S4              -          -          -          -   0.008327
+      S2->S3       0.539339   0.442953   0.017707   2.051670   0.643100
+      S2->S4              -          -          -          -   0.009434
 
-      S3->S4       0.959368   0.037906   0.002665   1.084798   0.263689
+      S3->S4       0.949919   0.047744   0.002273   1.105423   0.304261
       -----------------------------------------------------------------
       NTO decomposition of each transition into hole -> electron orbital pairs.
       w_1..w_3 = weights of the leading NTO pairs; PR = participation ratio;
@@ -3067,23 +3287,23 @@ Scratch directory: /tmp/psi4_scratch/
       of the one-electron transition density.
       - = Omega < 0.05, NTO decomposition not meaningful.
 
-   => Exciton descriptors <=
+   => Exciton descriptors [EXCITON] <=
 
       Transition    d_h->e   sigma_h   sigma_e     d_exc      R_eh    p_prom
       ----------------------------------------------------------------------
-      S0->S1        0.6091    2.6419    2.9686    4.0570   -0.0189    1.0239
-      S0->S2        0.2937    2.6476    3.3138    4.3164   -0.0316    1.0000
-      S0->S3        0.1848    1.8168    3.3410    3.5745    0.1417    1.4652
-      S0->S4        0.0150    1.8591    2.9979    3.5426   -0.0095    1.0126
+      S0->S1        0.4949    2.6683    2.9542    4.0656   -0.0277    1.0362
+      S0->S2        0.2757    2.6750    3.3024    4.3250   -0.0322    1.0104
+      S0->S3        0.1145    1.8652    3.3178    3.5663    0.1439    1.3990
+      S0->S4        0.0338    1.8973    2.9772    3.5462   -0.0098    1.0146
 
-      S1->S2        0.9655    2.9774    3.3265    4.7561   -0.0888    0.9880
-      S1->S3        0.2842    2.5167    3.0957    4.3100   -0.1654    1.4490
-      S1->S4        0.2536    1.7726    2.6526    3.1827    0.0120    1.1245
+      S1->S2        0.8729    2.9455    3.3370    4.7210   -0.0872    0.9923
+      S1->S3        0.3568    2.7240    3.0556    4.4505   -0.1756    1.5685
+      S1->S4        0.1452    1.7635    2.7004    3.2052    0.0157    1.1164
 
-      S2->S3        0.1416    2.3518    3.1124    4.2971   -0.2204    0.5936
-      S2->S4             -         -         -         -         -    1.9759
+      S2->S3        0.1478    2.3164    3.0704    4.3088   -0.2637    0.7041
+      S2->S4             -         -         -         -         -    1.9728
 
-      S3->S4        0.1424    3.3235    2.8931    4.4099   -0.0006    1.8618
+      S3->S4        0.0962    3.2744    2.8928    4.3790   -0.0040    1.6866
       ----------------------------------------------------------------------
       Exciton descriptors (a0): d_h->e = hole-electron centroid distance
       (large = stronger charge-transfer character); sigma_h/e = hole/electron sizes;
@@ -3091,44 +3311,58 @@ Scratch directory: /tmp/psi4_scratch/
       p_prom = number of electrons promoted I -> J.
       - = Omega < 0.05, descriptors not meaningful.
 
-   => Hole and electron populations <=
+   => Hole and electron populations [EXCITON] <=
 
       Hole h_A
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.341999    0.353845    0.075069    0.154215    0.102096    0.002200    0.059715    0.193816    0.001546    0.093872
-      H2            0.101335    0.107902    0.213613    0.375732    0.217469    0.031805    0.198395    0.155769    0.003424    0.032425
-      H3            0.138033    0.135053    0.194712    0.349893    0.152496    0.013330    0.182926    0.166601    0.002763    0.037967
-      H4            0.393275    0.400172    0.052396    0.115741    0.036567    0.021831    0.041410    0.175011    0.000594    0.099425
+      H1            0.358926    0.374522    0.093463    0.152881    0.083596    0.003329    0.051130    0.175258    0.001706    0.102434
+      H2            0.097700    0.102677    0.229484    0.353330    0.227269    0.022933    0.194293    0.151665    0.003602    0.047500
+      H3            0.114743    0.113810    0.214582    0.350189    0.160853    0.009140    0.190022    0.160901    0.003292    0.048053
+      H4            0.391402    0.405554    0.070562    0.137911    0.033203    0.024179    0.041963    0.155276    0.000835    0.106274
       ----------------------------------------------------------------------------------------------------------------------------------
 
       Electron e_A
       Atom            S0->S1      S0->S2      S0->S3      S0->S4      S1->S2      S1->S3      S1->S4      S2->S3      S2->S4      S3->S4
       ----------------------------------------------------------------------------------------------------------------------------------
-      H1            0.194483    0.294289    0.194562    0.145502    0.153084    0.012159    0.174605    0.249502    0.002529    0.023559
-      H2            0.428405    0.074268    0.069528    0.392767    0.031986    0.007870    0.049315    0.089587    0.000716    0.109089
-      H3            0.289164    0.210037    0.079951    0.346982    0.081649    0.019657    0.066245    0.087407    0.001411    0.106784
-      H4            0.062590    0.418378    0.191749    0.110330    0.241907    0.029481    0.192282    0.264701    0.003671    0.024257
+      H1            0.168631    0.295522    0.218592    0.123890    0.156737    0.012627    0.187924    0.235916    0.003248    0.025704
+      H2            0.433255    0.086690    0.094168    0.398850    0.033401    0.006961    0.043978    0.080118    0.000770    0.121510
+      H3            0.301112    0.216816    0.091782    0.366382    0.072104    0.017001    0.050387    0.077915    0.001173    0.125304
+      H4            0.059773    0.397536    0.203548    0.105189    0.242678    0.022992    0.195118    0.249150    0.004244    0.031744
       ----------------------------------------------------------------------------------------------------------------------------------
       Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
       origin and destination of the excited electron; each column sums to Omega of the NTO table.
 
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.239532565823         0.000                0.00            -        -     PPS1(49.6); PPS2(49.6); OSS4(0.5) 2A(b)->4A(d)
+      S1     -1.901634541690         9.195              212.03        134.8  0.02054     OSS4(92.2) 2A(b)->4A(d); DES2(1.8) 2A(b),2A(b)->3A(c),3A(c); OSS2(1.8) 2A(b)->3A(c)
+      S2     -1.884460129343         9.662              222.81        128.3  1.39284     OSS2(98.1) 2A(b)->3A(c); OSS4(1.8) 2A(b)->4A(d); OSS_DES1(0.0) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->3A(c)
+      S3     -1.693834883251        14.849              342.43         83.5  0.00600     OSS3(56.7) 1A(a)->3A(c); DES2(35.3) 2A(b),2A(b)->3A(c),3A(c); DES3(3.8) 1A(a),1A(a)->3A(c),3A(c)
+      S4     -1.602665695822        17.330              399.64         71.5  0.57794     OSS1(99.1) 1A(a)->4A(d); OSS_DES2(0.7) 1A(a)->4A(d), 2A(b),2A(b)->3A(c),3A(c); DES2(0.2) 2A(b),2A(b)->3A(c),3A(c)
+      ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+
 Computation Completed
 
-*** tstop() called on constlike.local at Wed Oct  7 18:20:48 2026
+*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
 Module time:
-	user time   =       0.61 seconds =       0.01 minutes
+	user time   =       0.36 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.68 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
-Total time:
-	user time   =       1.26 seconds =       0.02 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
     H4 (4,4) BHHLYP: SA energy............................................................PASSED
     H4 (4,4) BHHLYP: FONs.................................................................PASSED
     H4 (4,4) BHHLYP: lowest four SI energies..............................................PASSED
 
-    Psi4 stopped on: Wednesday, 07 October 2026 06:20PM
-    Psi4 wall time for execution: 0:00:01.41
+    Psi4 stopped on: Friday, 11 December 2026 08:20PM
+    Psi4 wall time for execution: 0:00:00.73
 
 *** Psi4 exiting successfully. Buy a developer a beer!
