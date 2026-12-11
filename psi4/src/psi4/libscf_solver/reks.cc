@@ -892,6 +892,7 @@ int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
 
 void REKS::guess() {
     install_report_level();
+    require_scf_iteration_state("guess");
     // The environment list is complete here and no frame has been evaluated.
     check_environment();
 
@@ -1064,6 +1065,15 @@ void REKS::guess() {
 
     format_guess();
     form_D();
+}
+
+void REKS::require_scf_iteration_state(const char* hook) const {
+    if (scf_released_)
+        throw PSIEXCEPTION(std::string("REKS::") + hook +
+                           ": the SCF of this REKS wavefunction is finalized and its iteration state (microstate "
+                           "densities and Focks, orbital solver, SCF working matrices) is released. The converged "
+                           "results stay in the wavefunction (Ca(), Da(), energy(), variables(), the FON and SI "
+                           "accessors); a new SCF needs a new energy() call.");
 }
 
 void REKS::finalize() {
@@ -1491,6 +1501,7 @@ void REKS::finalize() {
 
     // SCF-iteration state the post-SCF phase never reads: the HF working
     // matrices, the DIIS histories and the solver's orbital snapshots.
+    scf_released_ = true;
     G_.reset();
     J_.reset();
     K_.reset();
@@ -6628,6 +6639,7 @@ void REKS::compute_sa_energies() {
 
 void REKS::form_D() {
     install_report_level();
+    require_scf_iteration_state("form_D");
     timer_on("REKS: form_D");
     if (!staged_) form_frame_densities();
     if (reports(4) && iteration_ == opened_iter_ && iteration_ != last_logged_iter_) {
@@ -6718,6 +6730,7 @@ void REKS::evaluate_frame() {
 
 void REKS::form_G() {
     install_report_level();
+    require_scf_iteration_state("form_G");
     timer_on("REKS: form_G");
     // New SCF iteration: reset the per-iteration timers.
     if (reports(4) && iteration_ >= 0 && iteration_ != opened_iter_) {
@@ -6904,6 +6917,7 @@ void REKS::report_convergence_quality() {
 // SAD iteration: Fa_ = H_ + G_ of the SAD density.
 void REKS::form_initial_F() {
     install_report_level();
+    require_scf_iteration_state("form_initial_F");
     timer_on("REKS: form_F");
     if (reports(4)) outfile->Printf("\n  form_F: SAD iteration\n");
     Fa_->copy(h_eff());
@@ -6915,6 +6929,7 @@ void REKS::form_initial_F() {
 // also runs the orbital-update step, else leaves Fa_/Fb_ = F_reks.
 void REKS::form_F() {
     install_report_level();
+    require_scf_iteration_state("form_F");
     timer_on("REKS: form_F");
     ScopedStage _ss_form_F(reports(4) ? &scf_iter_times_ : nullptr, "form_F");
     if (reports(4) && iteration_ <= 2)
@@ -7159,6 +7174,7 @@ double REKS::compute_orbital_gradient(bool, int) {
 // the step goes to the stage buffers, the evaluated state stays live.
 void REKS::form_C(double shift) {
     install_report_level();
+    require_scf_iteration_state("form_C");
     timer_on("REKS: form_C");
     ScopedStage _ss_form_C(reports(4) ? &scf_iter_times_ : nullptr, "form_C");
     if (iteration_ <= 0) {
@@ -7462,6 +7478,7 @@ void REKS::form_C_step(double shift) {
 // total E_SA = sum_L C_L E_L (E_L carries E_-D).
 double REKS::compute_E() {
     install_report_level();
+    require_scf_iteration_state("compute_E");
     if (sad_ && iteration_ <= 0) {
         double one_electron_E = 2.0 * Da_->vector_dot(h_eff());
         double kinetic_E = 2.0 * Da_->vector_dot(T_);

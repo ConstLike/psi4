@@ -501,6 +501,16 @@ except RuntimeError as e:  #TEST
 else:  #TEST
     compare_integers(1, 0, "set_fon_vector wrong length raises")  #TEST
 
+# SCF hooks on the finalized wavefunction raise naming the hook; the results of record stay
+for hook in ["guess", "form_D", "form_G", "form_initial_F", "form_F", "form_C", "compute_E"]:  #TEST
+    try:  #TEST
+        getattr(wfn, hook)()  #TEST
+    except RuntimeError as e:  #TEST
+        compare_integers(1, int(f"REKS::{hook}:" in str(e) and "finalized" in str(e)), f"{hook} after finalize raises")  #TEST
+    else:  #TEST
+        compare_integers(1, 0, f"{hook} after finalize raises")  #TEST
+compare_values(e_acc, wfn.energy(), 12, "energy of record after the refused hooks")  #TEST
+
 # references_block: REKS, SA-REKS, SSR always; NAC only when asked
 refs, refs_nac = wfn.references_block(False), wfn.references_block(True)
 compare_integers(1, int("Filatov, M.; Shaik, S. Chem. Phys. Lett. 1999, 304, 429." in refs and "SSR" in refs),  #TEST

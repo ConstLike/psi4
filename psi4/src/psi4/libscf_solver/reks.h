@@ -647,6 +647,10 @@ class REKS : public HF {
     std::vector<reks::studio::FONSnapshot> stage_fons_;
     /// True between a form_C step and the head of the next form_G.
     bool staged_ = false;
+    /// True once finalize() has released the SCF iteration state; the SCF hooks then refuse.
+    bool scf_released_ = false;
+    /// Throws for an SCF hook called after finalize(): the iteration state it reads is released.
+    void require_scf_iteration_state(const char* hook) const;
 
     /// Spin-polarized XC of the microstates over rv_potential_'s grid and point workers,
     /// with the f_xc memo of the response run.
